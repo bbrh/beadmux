@@ -564,7 +564,7 @@ async fn paste_of_long_text_reaches_the_program() {
 }
 
 #[tokio::test]
-async fn capture_with_cursor_returns_the_text_and_the_cursor() {
+async fn capture_with_state_returns_the_text_the_cursor_and_the_screen() {
     let server = TestServer::new();
     let tmux = &server.tmux;
     let dir = temp_dir();
@@ -576,17 +576,19 @@ async fn capture_with_cursor_returns_the_text_and_the_cursor() {
         .expect("send text");
     tmux.send_literal("bdd-cur", "abc").await.expect("literal");
     let deadline = Instant::now() + WAIT;
-    let (text, cursor) = loop {
-        let (text, cursor) = tmux
-            .capture_with_cursor("bdd-cur", &CaptureOpts::default())
+    let (text, state) = loop {
+        let (text, state) = tmux
+            .capture_with_state("bdd-cur", &CaptureOpts::default())
             .await
             .expect("capture");
-        if cursor.x == 3 || Instant::now() > deadline {
-            break (text, cursor);
+        if state.cursor.x == 3 || Instant::now() > deadline {
+            break (text, state);
         }
         tokio::time::sleep(POLL).await;
     };
+    let cursor = state.cursor;
     assert_eq!((cursor.x, cursor.y, cursor.visible), (3, 2, true), "{text}");
+    assert!(!state.alternate, "cat draws on the normal screen");
     assert_eq!(text.lines().count(), 24, "{text:?}");
     assert_eq!(
         text.lines().take(3).collect::<Vec<_>>(),
@@ -603,13 +605,28 @@ async fn capture_with_cursor_returns_the_text_and_the_cursor() {
         text.starts_with('x')
     })
     .await;
-    let (_, cursor) = tmux
-        .capture_with_cursor("bdd-hide", &CaptureOpts::default())
+    let (_, state) = tmux
+        .capture_with_state("bdd-hide", &CaptureOpts::default())
         .await
         .expect("capture");
-    assert!(!cursor.visible, "{cursor:?}");
+    assert!(!state.cursor.visible, "{state:?}");
+
+    let script = write_script(dir.path(), "alt.sh", r"printf '\033[?1049hfull'; sleep 30");
+    let program = script.to_str().expect("path");
+    tmux.new_session(&spec("bdd-alt", dir.path(), &[program]))
+        .await
+        .expect("new session");
+    wait_for_capture(tmux, "bdd-alt", CaptureOpts::default(), |text| {
+        text.starts_with("full")
+    })
+    .await;
+    let (_, state) = tmux
+        .capture_with_state("bdd-alt", &CaptureOpts::default())
+        .await
+        .expect("capture");
+    assert!(state.alternate, "{state:?}");
     assert!(matches!(
-        tmux.capture_with_cursor("bdd-none", &CaptureOpts::default())
+        tmux.capture_with_state("bdd-none", &CaptureOpts::default())
             .await,
         Err(TmuxError::NoSession(_))
     ));

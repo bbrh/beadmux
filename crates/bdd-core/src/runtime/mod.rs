@@ -28,10 +28,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use bdd_tmux::PaneCursor;
 use bdd_tmux::{
     CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux,
 };
+pub use bdd_tmux::{PaneCursor, PaneState};
 use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
@@ -634,14 +634,15 @@ impl Runtime {
         Ok(self.inner.tmux.capture(name, &opts).await?)
     }
 
-    /// Captures the pane of a session and its cursor, with one tmux call.
-    pub async fn capture_with_cursor(
+    /// Captures the pane of a session, its cursor and its screen, with one
+    /// tmux call.
+    pub async fn capture_with_state(
         &self,
         name: &str,
         request: CaptureRequest,
-    ) -> Result<(String, PaneCursor)> {
+    ) -> Result<(String, PaneState)> {
         let opts = self.capture_opts(name, request)?;
-        Ok(self.inner.tmux.capture_with_cursor(name, &opts).await?)
+        Ok(self.inner.tmux.capture_with_state(name, &opts).await?)
     }
 
     /// Sets the pane size. Does nothing when a client is attached.

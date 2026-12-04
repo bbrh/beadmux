@@ -59,6 +59,12 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             theme::accent(),
         ));
         spans.push(Span::styled(" esc live", theme::dim()));
+    } else if app.pane_scrolled.contains(&session.name) {
+        // The agent keeps the scroll position, so bdd does not know the
+        // number of lines.
+        spans.push(sep());
+        spans.push(Span::styled("scrolled", theme::accent()));
+        spans.push(Span::styled(" esc live", theme::dim()));
     }
     if matches!(view.status, AgentStatus::Exited { .. }) {
         spans.push(sep());

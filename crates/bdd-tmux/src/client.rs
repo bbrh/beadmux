@@ -9,8 +9,8 @@ use tokio::process::Command;
 use crate::error::{TmuxError, classify};
 use crate::escape;
 use crate::model::{
-    CURSOR_FORMAT, CaptureOpts, LIST_PANES_FORMAT, NewSession, PaneCursor, PaneInfo, TmuxVersion,
-    is_valid_session_name, parse_cursor, parse_pane_line,
+    CaptureOpts, LIST_PANES_FORMAT, NewSession, PaneInfo, PaneState, STATE_FORMAT, TmuxVersion,
+    is_valid_session_name, parse_pane_line, parse_state,
 };
 
 /// Environment variables that tmux reads to find the current client.
@@ -286,28 +286,29 @@ impl Tmux {
         self.run(args, Some(name)).await
     }
 
-    /// Returns the text of the pane and its cursor, from one tmux call.
-    pub async fn capture_with_cursor(
+    /// Returns the text of the pane, its cursor and its screen, from one
+    /// tmux call.
+    pub async fn capture_with_state(
         &self,
         name: &str,
         opts: &CaptureOpts,
-    ) -> Result<(String, PaneCursor), TmuxError> {
+    ) -> Result<(String, PaneState), TmuxError> {
         let target = pane_target(name)?;
         let mut args = capture_args(&target, opts);
         args.push(SEPARATOR.to_owned());
         args.extend(strings(&["display-message", "-p", "-t", &target, "--"]));
-        args.push(CURSOR_FORMAT.to_owned());
+        args.push(STATE_FORMAT.to_owned());
         let stdout = self.run(args, Some(name)).await?;
         // capture-pane ends each line with a line feed. The last line is
-        // the cursor.
+        // the state.
         let body = stdout.strip_suffix('\n').unwrap_or(&stdout);
         let (text, line) = match body.rsplit_once('\n') {
             Some((text, line)) => (format!("{text}\n"), line),
             None => (String::new(), body),
         };
-        let cursor =
-            parse_cursor(line).ok_or_else(|| TmuxError::UnexpectedOutput(line.to_owned()))?;
-        Ok((text, cursor))
+        let state =
+            parse_state(line).ok_or_else(|| TmuxError::UnexpectedOutput(line.to_owned()))?;
+        Ok((text, state))
     }
 
     /// Sets the window size of the session. The window keeps this size when

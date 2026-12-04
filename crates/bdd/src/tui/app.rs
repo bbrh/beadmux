@@ -30,6 +30,10 @@ use crate::context::ToolReport;
 /// The largest scroll back in the Agent view, in lines.
 pub const MAX_SCROLLBACK: u32 = 10_000;
 
+/// The tmux key that sends a scrolled Claude Code pane in the alternate
+/// screen back to the latest output.
+const LIVE_END_KEY: &str = "C-End";
+
 /// The number of rows that `J` `K` and `Shift-↓` `Shift-↑` move.
 const JUMP_ROWS: isize = 13;
 
@@ -109,6 +113,8 @@ pub enum Msg {
         text: Text<'static>,
         /// The pane cursor. The stream reads it only for the live focus.
         cursor: Option<PaneCursor>,
+        /// The program in the pane uses the alternate screen.
+        alternate: bool,
     },
     PaneError {
         name: String,
@@ -303,6 +309,10 @@ pub struct DetailEntry {
 pub struct PaneView {
     pub text: Text<'static>,
     pub cursor: Option<PaneCursor>,
+    /// The program in the pane uses the alternate screen, for example
+    /// Claude Code with the setting `"tui": "fullscreen"`. The pane then has
+    /// no history, and the scroll keys go to the program.
+    pub alternate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,6 +419,9 @@ pub struct App {
     notices: VecDeque<(Level, String)>,
     pub detail_scroll: usize,
     pub agent_scroll: u32,
+    /// The sessions with an alternate screen pane that a scroll key of bdd
+    /// scrolled. `Esc` and the live focus send them back to the live end.
+    pub pane_scrolled: HashSet<String>,
     pub frames: HashMap<String, PaneView>,
     pub pane_errors: HashMap<String, String>,
     pub starting: HashSet<BeadId>,
@@ -460,6 +473,7 @@ impl App {
             notices: VecDeque::new(),
             detail_scroll: 0,
             agent_scroll: 0,
+            pane_scrolled: HashSet::new(),
             frames: HashMap::new(),
             pane_errors: HashMap::new(),
             starting: HashSet::new(),
@@ -799,9 +813,9 @@ impl App {
 
     /// `j` `k`, `J` `K` and the arrows: move the selection by `delta` rows.
     /// In the right panel of a narrow screen, they scroll the panel.
-    fn move_rows(&mut self, delta: isize) {
+    fn move_rows(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
         if self.is_narrow() && self.panel == Panel::Right {
-            self.scroll(delta);
+            self.scroll(delta, cmds);
         } else {
             self.select_by(delta);
         }
@@ -858,21 +872,66 @@ impl App {
     }
 
     /// Scrolls the right panel. A negative value scrolls up.
-    fn scroll(&mut self, delta: isize) {
+    fn scroll(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
         match self.right_view() {
             PanelView::Details => {
                 let max = self.detail_max_scroll();
                 let next = self.detail_scroll.saturating_add_signed(delta);
                 self.detail_scroll = next.min(max);
             }
-            PanelView::Agent => {
-                let lines = u32::try_from(delta.unsigned_abs()).unwrap_or(MAX_SCROLLBACK);
-                self.agent_scroll = if delta < 0 {
-                    self.agent_scroll.saturating_add(lines).min(MAX_SCROLLBACK)
-                } else {
-                    self.agent_scroll.saturating_sub(lines)
-                };
-            }
+            PanelView::Agent => match self.alternate_session().map(str::to_owned) {
+                Some(name) => self.scroll_pane(name, delta < 0, cmds),
+                None => {
+                    let lines = u32::try_from(delta.unsigned_abs()).unwrap_or(MAX_SCROLLBACK);
+                    self.agent_scroll = if delta < 0 {
+                        self.agent_scroll.saturating_add(lines).min(MAX_SCROLLBACK)
+                    } else {
+                        self.agent_scroll.saturating_sub(lines)
+                    };
+                }
+            },
+        }
+    }
+
+    /// The selected session when it is live and its pane uses the
+    /// alternate screen.
+    fn alternate_session(&self) -> Option<&str> {
+        let view = self.selected_session().filter(|s| s.is_live())?;
+        let name = view.session.name.as_str();
+        self.frames
+            .get(name)
+            .is_some_and(|f| f.alternate)
+            .then_some(name)
+    }
+
+    /// Scrolls the pane of a session in the alternate screen. The program
+    /// in the pane keeps the scroll position, so the key goes to the
+    /// program: one `PgUp` or `PgDn` for each scroll. In Claude Code, one key
+    /// scrolls a half screen.
+    fn scroll_pane(&mut self, name: String, up: bool, cmds: &mut Vec<Cmd>) {
+        if !self.right_visible() {
+            return;
+        }
+        let key = if up { "PPage" } else { "NPage" };
+        self.pane_scrolled.insert(name.clone());
+        self.send_input(name, AgentInput::Key(key.to_owned()), cmds);
+    }
+
+    /// The selected session when a scroll key of bdd scrolled its pane and
+    /// the Agent view shows it.
+    fn scrolled_session(&self) -> Option<String> {
+        if !self.right_visible() || self.right_view() != PanelView::Agent {
+            return None;
+        }
+        let name = &self.selected_session()?.session.name;
+        self.pane_scrolled.contains(name).then(|| name.clone())
+    }
+
+    /// Sends the pane of a session that bdd scrolled back to the live end:
+    /// `Ctrl+End` in Claude Code.
+    fn pane_to_live_end(&mut self, name: String, cmds: &mut Vec<Cmd>) {
+        if self.pane_scrolled.remove(&name) {
+            self.send_input(name, AgentInput::Key(LIVE_END_KEY.to_owned()), cmds);
         }
     }
 
@@ -906,8 +965,8 @@ impl App {
         match self.overlay.take() {
             Some(overlay) => self.overlay = self.on_overlay_key(overlay, key, cmds),
             None if ctrl => match key.code {
-                KeyCode::Char('u') => self.scroll(-self.page() / 2),
-                KeyCode::Char('d') => self.scroll(self.page() / 2),
+                KeyCode::Char('u') => self.scroll(-self.page() / 2, cmds),
+                KeyCode::Char('d') => self.scroll(self.page() / 2, cmds),
                 _ => {}
             },
             None => self.on_normal_key(key, cmds),
@@ -1061,13 +1120,13 @@ impl App {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Char('q') => cmds.push(Cmd::Quit),
-            KeyCode::Esc => self.escape(),
-            KeyCode::Char('J') => self.move_rows(JUMP_ROWS),
-            KeyCode::Char('K') => self.move_rows(-JUMP_ROWS),
-            KeyCode::Down if shift => self.move_rows(JUMP_ROWS),
-            KeyCode::Up if shift => self.move_rows(-JUMP_ROWS),
-            KeyCode::Char('j') | KeyCode::Down => self.move_rows(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_rows(-1),
+            KeyCode::Esc => self.escape(cmds),
+            KeyCode::Char('J') => self.move_rows(JUMP_ROWS, cmds),
+            KeyCode::Char('K') => self.move_rows(-JUMP_ROWS, cmds),
+            KeyCode::Down if shift => self.move_rows(JUMP_ROWS, cmds),
+            KeyCode::Up if shift => self.move_rows(-JUMP_ROWS, cmds),
+            KeyCode::Char('j') | KeyCode::Down => self.move_rows(1, cmds),
+            KeyCode::Char('k') | KeyCode::Up => self.move_rows(-1, cmds),
             KeyCode::Char('H') => self.collapse_all(),
             KeyCode::Char('L') => self.expand_all(),
             KeyCode::Left if shift => self.collapse_all(),
@@ -1077,8 +1136,8 @@ impl App {
             KeyCode::Char(' ') => self.with_tree(TreeState::toggle),
             KeyCode::Char('g') | KeyCode::Home => self.select_top(),
             KeyCode::Char('G') | KeyCode::End => self.select_bottom(),
-            KeyCode::PageUp => self.scroll(-self.page()),
-            KeyCode::PageDown => self.scroll(self.page()),
+            KeyCode::PageUp => self.scroll(-self.page(), cmds),
+            KeyCode::PageDown => self.scroll(self.page(), cmds),
             KeyCode::Char('/') => {
                 let input = Input::new(self.filter.query.clone());
                 self.overlay = Some(Overlay::Filter(input));
@@ -1126,7 +1185,7 @@ impl App {
             KeyCode::Char('o') => self.reopen(cmds),
             KeyCode::Char('+') => self.open_new_bead(),
             KeyCode::Char('e') => self.open_edit_bead(),
-            KeyCode::Enter => self.enter(),
+            KeyCode::Enter => self.enter(cmds),
             KeyCode::Char('f') => self.attach(cmds),
             KeyCode::Char('p') => self.open_prompt(),
             KeyCode::Char('x') => self.confirm_stop(),
@@ -1143,9 +1202,11 @@ impl App {
         }
     }
 
-    fn escape(&mut self) {
+    fn escape(&mut self, cmds: &mut Vec<Cmd>) {
         if self.right_visible() && self.right_view() == PanelView::Agent && self.agent_scroll > 0 {
             self.agent_scroll = 0;
+        } else if let Some(name) = self.scrolled_session() {
+            self.pane_to_live_end(name, cmds);
         } else if self.is_narrow() && self.panel == Panel::Right {
             self.panel = Panel::Tree;
         } else if !self.filter.query.is_empty() {
@@ -1479,7 +1540,7 @@ impl App {
     /// Enter: gives the live focus to the agent of the selected bead. For a
     /// bead without a live agent, Enter expands or collapses the children,
     /// or shows how to start or resume an agent.
-    fn enter(&mut self) {
+    fn enter(&mut self, cmds: &mut Vec<Cmd>) {
         let Some(id) = self.selected_id().cloned() else {
             return;
         };
@@ -1489,6 +1550,7 @@ impl App {
         if let Some((name, true)) = session {
             if self.require_tmux() {
                 self.agent_scroll = 0;
+                self.pane_to_live_end(name.clone(), cmds);
                 self.show_agent();
                 // The Agent view must keep this session during the focus.
                 self.chosen.insert(id.clone(), name.clone());
@@ -1671,6 +1733,7 @@ impl App {
                 .any(|s| s.session.name == old.session.name && s.is_live());
             if !live {
                 cmds.push(Cmd::DropInputQueue(old.session.name.clone()));
+                self.pane_scrolled.remove(&old.session.name);
             }
         }
         self.chosen
@@ -1874,6 +1937,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             scrollback,
             text,
             cursor,
+            alternate,
         } => {
             let current = app
                 .stream
@@ -1881,7 +1945,16 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
                 .is_some_and(|t| t.name == name && t.scrollback == scrollback);
             if current {
                 app.pane_errors.remove(&name);
-                app.frames.insert(name, PaneView { text, cursor });
+                // An alternate screen has no history: go to the live end.
+                if alternate {
+                    app.agent_scroll = 0;
+                }
+                let frame = PaneView {
+                    text,
+                    cursor,
+                    alternate,
+                };
+                app.frames.insert(name, frame);
             }
         }
         Msg::PaneError { name, error } => {

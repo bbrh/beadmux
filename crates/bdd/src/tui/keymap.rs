@@ -13,7 +13,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("H L  ⇧← ⇧→", "Collapse or expand all beads"),
     ("g G", "Go to the first or last row"),
     ("/", "Filter the tree by id and title"),
-    ("esc", "Close a dialog, clear the filter"),
+    (
+        "esc",
+        "Close a dialog, go to the live end, clear the filter",
+    ),
     ("a", "Show or hide closed beads"),
     ("A", "Show only beads with an agent"),
     ("n N", "Next or previous agent that waits"),

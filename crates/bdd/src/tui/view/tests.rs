@@ -114,9 +114,35 @@ fn agent_view_with_a_frame() {
             scrollback: 0,
             text: to_text(PANE),
             cursor: None,
+            alternate: false,
         },
     );
     assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn agent_view_shows_a_scrolled_alternate_screen() {
+    let mut app = loaded(160, 20);
+    select(&mut app, "bdtest-hkd.2");
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+            alternate: true,
+        },
+    );
+    assert!(!draw(&app).contains("scrolled"));
+    update(&mut app, key(KeyCode::PageUp));
+    let screen = draw(&app);
+    assert!(
+        screen.contains("bdd-bdtest-hkd_2 · scrolled esc live"),
+        "{screen}"
+    );
+    update(&mut app, key(KeyCode::Esc));
+    assert!(!draw(&app).contains("scrolled"));
 }
 
 #[test]
@@ -135,6 +161,7 @@ fn focused_agent_view_with_the_pane_cursor() {
                 y: 4,
                 visible: true,
             }),
+            alternate: false,
         },
     );
     let mut terminal = terminal(&app);
@@ -171,6 +198,7 @@ fn narrow_layout_tree_and_right_panel() {
             scrollback: 0,
             text: to_text(PANE),
             cursor: None,
+            alternate: false,
         },
     );
     let agent = draw(&app);
@@ -326,6 +354,7 @@ fn agent_view_with_two_sessions() {
             scrollback: 0,
             text: to_text(PANE),
             cursor: None,
+            alternate: false,
         },
     );
     let running = draw(&app);
@@ -372,6 +401,7 @@ fn project_section_with_its_sessions_and_the_confirmation() {
             scrollback: 0,
             text: to_text("> \n"),
             cursor: None,
+            alternate: false,
         },
     );
     let project = draw(&app);
@@ -396,6 +426,7 @@ fn agent_view_with_a_wider_tree_panel() {
             scrollback: 0,
             text: to_text(PANE),
             cursor: None,
+            alternate: false,
         },
     );
     assert_snapshot!(draw(&app));

@@ -12,7 +12,7 @@ expression: draw(&app)
 "│     ⊘ P3 bdtest-h│ H L  ⇧← ⇧→  Collapse or expand all beads                             │                  │"
 "│ ▾ ○ P2 bdtest-k2m│ g G         Go to the first or last row                              │                  │"
 "│     ○ P2 bdtest-k│ /           Filter the tree by id and title                          │                  │"
-"│   ◌ P3 bdtest-q7d│ esc         Close a dialog, clear the filter                         │                  │"
+"│   ◌ P3 bdtest-q7d│ esc         Close a dialog, go to the live end, clear the filter     │                  │"
 "│                  │ a           Show or hide closed beads                                │                  │"
 "│                  │ A           Show only beads with an agent                            │                  │"
 "│                  │ n N         Next or previous agent that waits                        │                  │"

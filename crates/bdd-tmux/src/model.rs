@@ -166,19 +166,29 @@ pub struct PaneCursor {
     pub visible: bool,
 }
 
-/// The `display-message` format for [`PaneCursor`].
-pub(crate) const CURSOR_FORMAT: &str = "#{cursor_x} #{cursor_y} #{cursor_flag}";
+/// The state of a pane at a capture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneState {
+    pub cursor: PaneCursor,
+    /// The program in the pane uses the alternate screen. Such a pane has
+    /// no history: the program keeps its own scroll position.
+    pub alternate: bool,
+}
 
-/// Parses the expanded [`CURSOR_FORMAT`].
-pub(crate) fn parse_cursor(line: &str) -> Option<PaneCursor> {
+/// The `display-message` format for [`PaneState`].
+pub(crate) const STATE_FORMAT: &str = "#{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on}";
+
+/// Parses the expanded [`STATE_FORMAT`].
+pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
     let mut fields = line.trim().split(' ');
     let x = fields.next()?.parse().ok()?;
     let y = fields.next()?.parse().ok()?;
     let visible = fields.next()? == "1";
-    fields
-        .next()
-        .is_none()
-        .then_some(PaneCursor { x, y, visible })
+    let alternate = fields.next()? == "1";
+    fields.next().is_none().then_some(PaneState {
+        cursor: PaneCursor { x, y, visible },
+        alternate,
+    })
 }
 
 /// A tmux version from `tmux -V`.
@@ -255,25 +265,31 @@ mod tests {
     }
 
     #[test]
-    fn parse_cursors() {
+    fn parse_states() {
         assert_eq!(
-            parse_cursor("3 7 1\n"),
-            Some(PaneCursor {
-                x: 3,
-                y: 7,
-                visible: true
+            parse_state("3 7 1 0\n"),
+            Some(PaneState {
+                cursor: PaneCursor {
+                    x: 3,
+                    y: 7,
+                    visible: true
+                },
+                alternate: false
             })
         );
         assert_eq!(
-            parse_cursor("0 0 0"),
-            Some(PaneCursor {
-                x: 0,
-                y: 0,
-                visible: false
+            parse_state("0 0 0 1"),
+            Some(PaneState {
+                cursor: PaneCursor {
+                    x: 0,
+                    y: 0,
+                    visible: false
+                },
+                alternate: true
             })
         );
-        for line in ["", "1 2", "a 2 1", "1 2 1 4", "-1 2 1"] {
-            assert_eq!(parse_cursor(line), None, "{line:?}");
+        for line in ["", "1 2 1", "a 2 1 0", "1 2 1 0 4", "-1 2 1 0"] {
+            assert_eq!(parse_state(line), None, "{line:?}");
         }
     }
 

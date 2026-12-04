@@ -14,5 +14,5 @@ pub use client::Tmux;
 pub use error::TmuxError;
 pub use model::{
     CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneCursor, PaneInfo,
-    TmuxVersion, is_valid_session_name, session_name_for,
+    PaneState, TmuxVersion, is_valid_session_name, session_name_for,
 };

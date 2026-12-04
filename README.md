@@ -182,6 +182,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `a` | Show or hide closed beads |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent |
+| `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width (start width: setting `ui.tree_width`). Only on a screen of 100 columns or more |
 | `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdd` asks before it starts a second agent |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |

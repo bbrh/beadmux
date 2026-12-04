@@ -849,6 +849,7 @@ fn frames_keep_the_cursor() {
             scrollback: 0,
             text: Text::raw("> hi"),
             cursor: Some(cursor),
+            alternate: false,
         },
     );
     assert_eq!(app.frames["bdd-bdtest-hkd_1"].cursor, Some(cursor));
@@ -900,6 +901,117 @@ fn scrolling_the_agent_view_changes_the_capture() {
     );
 }
 
+/// A frame of the agent on `bdtest-hkd.1` in the alternate screen.
+fn alternate_frame(scrollback: u32) -> Msg {
+    Msg::PaneFrame {
+        name: "bdd-bdtest-hkd_1".to_owned(),
+        scrollback,
+        text: Text::raw("> hi"),
+        cursor: None,
+        alternate: true,
+    }
+}
+
+#[test]
+fn scroll_keys_go_to_an_agent_in_the_alternate_screen() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, alternate_frame(0));
+    let mut cmds = Vec::new();
+    for msg in [
+        key(KeyCode::PageUp),
+        ctrl('u'),
+        ctrl('d'),
+        key(KeyCode::PageDown),
+    ] {
+        cmds.extend(update(&mut app, msg));
+    }
+    assert_eq!(
+        inputs(&cmds),
+        [
+            key_input("PPage"),
+            key_input("PPage"),
+            key_input("NPage"),
+            key_input("NPage"),
+        ]
+    );
+    assert_eq!(app.agent_scroll, 0, "the pane has no history");
+    assert!(app.pane_scrolled.contains("bdd-bdtest-hkd_1"));
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert_eq!(inputs(&cmds), [key_input("C-End")]);
+    assert!(app.pane_scrolled.is_empty());
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert!(inputs(&cmds).is_empty(), "the second esc sends nothing");
+}
+
+#[test]
+fn scroll_keys_in_a_narrow_agent_panel_go_to_the_alternate_screen() {
+    let mut app = loaded(80, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.panel, Panel::Right);
+    update(&mut app, alternate_frame(0));
+    let cmds = [press(&mut app, 'k'), press(&mut app, 'j')].concat();
+    assert_eq!(inputs(&cmds), [key_input("PPage"), key_input("NPage")]);
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert_eq!(inputs(&cmds), [key_input("C-End")]);
+    assert_eq!(
+        app.panel,
+        Panel::Right,
+        "the first esc goes to the live end"
+    );
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.panel, Panel::Tree);
+    let cmds = update(&mut app, key(KeyCode::PageUp));
+    assert!(inputs(&cmds).is_empty(), "the agent panel is not visible");
+    assert_eq!(app.agent_scroll, 0);
+}
+
+#[test]
+fn an_alternate_screen_frame_ends_the_history_scroll() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::PageUp));
+    let scrollback = app.agent_scroll;
+    assert!(scrollback > 0, "without a frame, bdd scrolls the history");
+    let cmds = update(&mut app, alternate_frame(scrollback));
+    assert_eq!(app.agent_scroll, 0);
+    assert_eq!(
+        stream_target(&cmds).flatten().map(|t| t.scrollback),
+        Some(0)
+    );
+}
+
+#[test]
+fn the_live_focus_sends_a_scrolled_pane_to_the_live_end() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, alternate_frame(0));
+    update(&mut app, key(KeyCode::PageUp));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(inputs(&cmds), [key_input("C-End")]);
+    assert!(app.focus.is_some());
+    assert!(app.pane_scrolled.is_empty());
+}
+
+#[test]
+fn an_exited_agent_forgets_the_scrolled_pane() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, alternate_frame(0));
+    update(&mut app, key(KeyCode::PageUp));
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        session("bdtest-hkd.1", AgentStatus::Exited { code: Some(0) }),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert!(app.pane_scrolled.is_empty());
+    let cmds = update(&mut app, key(KeyCode::PageUp));
+    assert!(inputs(&cmds).is_empty(), "an exited pane gets no keys");
+    assert!(app.agent_scroll > 0, "bdd scrolls the last capture");
+}
+
 #[test]
 fn frames_for_an_old_target_are_dropped() {
     let mut app = loaded(120, 30);
@@ -909,6 +1021,7 @@ fn frames_for_an_old_target_are_dropped() {
         scrollback,
         text: Text::raw("hello"),
         cursor: None,
+        alternate: false,
     };
     update(&mut app, frame(7));
     assert!(app.frames.is_empty());

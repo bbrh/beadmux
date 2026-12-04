@@ -473,8 +473,8 @@ fn resize_wait(
 }
 
 /// The last frame that the pane stream sent: the session, the scroll back,
-/// the raw text and the cursor.
-type FrameKey = (String, u32, String, Option<PaneCursor>);
+/// the raw text, the cursor and the alternate screen flag.
+type FrameKey = (String, u32, String, Option<PaneCursor>, bool);
 
 /// Captures the pane of the target session at each interval, and at once
 /// on `capture_now`. Sends a frame when the text or the cursor changed.
@@ -535,22 +535,19 @@ async fn pane_stream(
             ansi: true,
             scrollback: target.scrollback,
         };
-        // The cursor shows only with the live focus.
-        let captured = if target.focused {
-            runtime
-                .capture_with_cursor(&target.name, request)
-                .await
-                .map(|(raw, cursor)| (raw, Some(cursor)))
-        } else {
-            runtime
-                .capture(&target.name, request)
-                .await
-                .map(|raw| (raw, None))
-        };
-        match captured {
-            Ok((raw, cursor)) => {
+        match runtime.capture_with_state(&target.name, request).await {
+            Ok((raw, state)) => {
                 last_error = None;
-                let key = (target.name.clone(), target.scrollback, raw, cursor);
+                // The cursor shows only with the live focus. Without the
+                // focus, a cursor move does not send a new frame.
+                let cursor = target.focused.then_some(state.cursor);
+                let key = (
+                    target.name.clone(),
+                    target.scrollback,
+                    raw,
+                    cursor,
+                    state.alternate,
+                );
                 if last_text.as_ref() != Some(&key) {
                     let text = to_text(&key.2);
                     let msg = Msg::PaneFrame {
@@ -558,6 +555,7 @@ async fn pane_stream(
                         scrollback: target.scrollback,
                         text,
                         cursor,
+                        alternate: state.alternate,
                     };
                     if tx.send(msg).is_err() {
                         return;

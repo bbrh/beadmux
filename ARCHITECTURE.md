@@ -696,7 +696,9 @@ time changes. Thus each hook event sends a message. A change to
 `PaneStream` runs only while the Agent view shows a session.
 
 - Every 100 ms it runs `tmux capture-pane -p -e -N -t <name>`. With a scroll
-  offset, it adds `-S -<offset>`.
+  offset, it adds `-S -<offset>`. The same tmux call runs
+  `display-message -p` for the cursor and for `#{alternate_on}`: true when
+  the program in the pane uses the alternate screen.
 - It converts the text with `ansi-to-tui` and sends `Msg::PaneFrame`.
 - It sends a frame only when the text changed since the last frame.
 - When the right panel changes size, and no client is attached
@@ -704,6 +706,21 @@ time changes. Thus each hook event sends a message. A change to
   Claude Code then draws for the size of the panel. It resizes a pane not
   more often than one time in each capture interval, because a key repeat of
   `<` or `>` changes the size many times.
+
+The scroll keys of the Agent view (9.3) have two modes:
+
+- **History**: the program in the pane draws on the normal screen. tmux
+  keeps the lines that leave the screen (`history-limit 10000`). `bdd`
+  keeps the scroll offset and captures with `-S -<offset>`.
+- **Alternate screen**: the program in the pane uses the alternate screen,
+  for example Claude Code with the setting `"tui": "fullscreen"`. tmux
+  keeps no history for this screen, and the program keeps its own scroll
+  position. Thus the scroll keys go to the agent. `PgUp` and `Ctrl-u` send
+  `PPage`, and `PgDn` and `Ctrl-d` send `NPage`. Claude Code scrolls a half
+  screen for each key. `Esc` and the live focus send `C-End`: Claude Code
+  goes to the latest message. `bdd` sends `C-End` only to a pane that a
+  `bdd` scroll key scrolled. The status line shows `scrolled · esc live` for
+  this pane. A frame in the alternate screen sets the scroll offset to 0.
 
 This method starts 10 `tmux` processes per second for one visible session. The
 cost is low on a local machine. Phase 3 replaces it with tmux control mode
@@ -951,7 +968,9 @@ Tests call `update` directly with messages. They do not need a terminal,
 When the selected bead has an agent session, the right panel shows the mode
 that the user selected last. When the bead has no agent session, the panel
 shows Details. The tree keeps the focus. `PgUp`, `PgDn`, `Ctrl-u` and `Ctrl-d`
-scroll the right panel.
+scroll the right panel. In the Agent view, the scroll uses the history of the
+pane, or sends the scroll keys to the agent when the agent uses the alternate
+screen (8.7). `Esc` goes back to the live end.
 
 ### 9.4 Live focus
 

@@ -607,12 +607,14 @@ async fn keys_literal_text_and_paste_reach_a_live_agent_only() {
         .await
         .expect("paste");
     wait_pane(&runtime, "bdd-t_1", "got: pasted; text").await;
-    let (pane, cursor) = runtime
-        .capture_with_cursor("bdd-t_1", CaptureRequest::default())
+    let (pane, state) = runtime
+        .capture_with_state("bdd-t_1", CaptureRequest::default())
         .await
-        .expect("capture with cursor");
+        .expect("capture with state");
     assert!(pane.contains("got: pasted; text"), "{pane}");
+    let cursor = state.cursor;
     assert!(cursor.visible && cursor.x == 0, "{cursor:?}");
+    assert!(!state.alternate, "{state:?}");
 
     for result in [
         runtime.send_literal("bdd-nothing", "x").await,
