@@ -1,0 +1,587 @@
+//! The launch plan of an agent session: argv, environment, prompt and the
+//! hook settings file (ARCHITECTURE 8.3 and 8.4).
+//!
+//! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_settings`] writes the
+//! settings file.
+//!
+//! Each hook command in the settings file has this form:
+//!
+//! ```text
+//! '<bdd>' hook --event <event> --status <status> [--waiting-tool <tool>]...
+//! ```
+//!
+//! The agent runs the command through `sh`, so every element is quoted for
+//! `sh`. The command carries the status, so `bdd hook` needs no
+//! configuration. The session name comes from `BDD_SESSION` and the data
+//! directory from `BDD_DATA_DIR`. The plan puts both in the environment.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use crate::agent::def::{AgentDef, HookDef};
+use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
+use crate::config::AgentConfig;
+use crate::error::{CoreError, Result};
+use crate::fsutil::atomic_write;
+use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
+use crate::session::model::is_valid_session_name;
+
+/// The environment variable that tells `bd` the workspace path.
+pub const BEADS_DIR_ENV: &str = "BEADS_DIR";
+/// The environment variable that gives the `bd` audit trail actor.
+pub const BEADS_ACTOR_ENV: &str = "BEADS_ACTOR";
+/// The timeout of one hook command, in seconds.
+pub const HOOK_TIMEOUT_SECS: u64 = 10;
+
+/// Start a new agent session, or resume an old one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LaunchMode {
+    /// A new session with a new agent session id and the prompt.
+    Start,
+    /// A resume of the agent session id, without a prompt.
+    Resume,
+}
+
+/// The input of [`LaunchPlan::build`].
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchRequest<'a> {
+    /// The agent definition.
+    pub def: &'a AgentDef,
+    /// The agent configuration.
+    pub config: &'a AgentConfig,
+    /// The directories of `bdd`.
+    pub paths: &'a Paths,
+    /// The bead id.
+    pub bead_id: &'a str,
+    /// The bead title. It is untrusted text.
+    pub bead_title: &'a str,
+    /// The tmux session name.
+    pub session_name: &'a str,
+    /// The agent session id.
+    pub agent_session_id: Uuid,
+    /// The project root, where the agent runs.
+    pub project_root: &'a Path,
+    /// The workspace (`.beads`) path.
+    pub workspace: &'a Path,
+    /// The absolute path of the `bdd` executable.
+    pub bdd_exe: &'a Path,
+    /// Start or resume.
+    pub mode: LaunchMode,
+}
+
+/// Everything that is necessary to start the agent in tmux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchPlan {
+    /// The agent program and its arguments. tmux runs them without a shell.
+    pub argv: Vec<String>,
+    /// The environment for the tmux session (`new-session -e`).
+    pub env: Vec<(String, String)>,
+    /// The working directory (`new-session -c`).
+    pub workdir: PathBuf,
+    /// The content of the settings file.
+    pub settings: Value,
+    /// The path of the settings file.
+    pub settings_path: PathBuf,
+    /// The rendered prompt. `None` for a resume.
+    pub prompt: Option<String>,
+    /// The rendered system prompt.
+    pub system_prompt: String,
+}
+
+impl LaunchPlan {
+    /// Builds the plan. This function does no I/O.
+    pub fn build(req: &LaunchRequest<'_>) -> Result<Self> {
+        if !is_valid_session_name(req.session_name) {
+            return Err(CoreError::InvalidSessionName(req.session_name.to_string()));
+        }
+        let launch = &req.def.launch;
+        let uuid = req.agent_session_id.to_string();
+        let settings_path = req.paths.session_settings_file(req.session_name);
+        let settings_str = utf8(&settings_path)?;
+        let bead_id = clean_text(req.bead_id);
+        let bead_title = clean_text(req.bead_title);
+        let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
+        let system_prompt = expand_placeholders(&req.config.system_prompt, &vars)
+            .trim()
+            .to_string();
+        let prompt = match req.mode {
+            LaunchMode::Start => Some(render_prompt(&req.config.prompt, &bead_id, &bead_title)),
+            LaunchMode::Resume => None,
+        };
+
+        let command = req.config.command.as_deref().unwrap_or(&req.def.command);
+        let mut argv = vec![command.to_string()];
+        argv.extend(req.config.args.iter().cloned());
+        let session_args = match req.mode {
+            LaunchMode::Start => &launch.session_id_args,
+            LaunchMode::Resume => &launch.resume_args,
+        };
+        push_expanded(&mut argv, session_args, &[("uuid", &uuid)]);
+        push_expanded(&mut argv, &launch.settings_args, &[("path", settings_str)]);
+        if !system_prompt.is_empty() {
+            push_expanded(
+                &mut argv,
+                &launch.system_prompt_args,
+                &[("text", &system_prompt)],
+            );
+        }
+        if let Some(mode) = &req.config.permission_mode {
+            push_expanded(&mut argv, &launch.permission_mode_args, &[("mode", mode)]);
+        }
+        if let Some(prompt) = &prompt {
+            push_expanded(&mut argv, &launch.prompt_args, &[("prompt", prompt)]);
+        }
+
+        // The directories go to the agent, so that `bdd hook` writes to the
+        // data directory of this `bdd` and does not need the home directory.
+        let mut env = vec![
+            (SESSION_ENV.to_string(), req.session_name.to_string()),
+            (
+                CONFIG_DIR_ENV.to_string(),
+                utf8(req.paths.config_dir())?.to_string(),
+            ),
+            (
+                DATA_DIR_ENV.to_string(),
+                utf8(req.paths.data_dir())?.to_string(),
+            ),
+            (BEADS_DIR_ENV.to_string(), utf8(req.workspace)?.to_string()),
+        ];
+        if let Some(actor) = &req.config.actor {
+            let actor = expand_placeholders(
+                actor,
+                &[
+                    ("id", &bead_id),
+                    ("agent", &req.def.id),
+                    ("session", req.session_name),
+                ],
+            );
+            env.push((BEADS_ACTOR_ENV.to_string(), actor));
+        }
+
+        Ok(Self {
+            argv,
+            env,
+            workdir: req.project_root.to_path_buf(),
+            settings: hook_settings(req.def, req.bdd_exe)?,
+            settings_path,
+            prompt,
+            system_prompt,
+        })
+    }
+
+    /// Writes the settings file atomically. It creates the parent directories.
+    pub fn write_settings(&self) -> Result<()> {
+        let mut bytes =
+            serde_json::to_vec_pretty(&self.settings).map_err(|source| CoreError::Json {
+                path: self.settings_path.clone(),
+                source,
+            })?;
+        bytes.push(b'\n');
+        atomic_write(&self.settings_path, &bytes)
+    }
+}
+
+/// The settings JSON with one matcher group per `[[hooks]]` entry:
+/// `{ "hooks": { "<event>": [ { "matcher": "...", "hooks": [ { "type":
+/// "command", "command": "...", "timeout": 10 } ] } ] } }`.
+pub fn hook_settings(def: &AgentDef, bdd_exe: &Path) -> Result<Value> {
+    let exe = utf8(bdd_exe)?;
+    let mut events = Map::new();
+    for hook in &def.hooks {
+        let mut group = Map::new();
+        if let Some(matcher) = hook.matcher.as_deref().filter(|m| !m.is_empty()) {
+            group.insert("matcher".to_string(), Value::String(matcher.to_string()));
+        }
+        group.insert(
+            "hooks".to_string(),
+            json!([{
+                "type": "command",
+                "command": hook_command(exe, hook),
+                "timeout": HOOK_TIMEOUT_SECS,
+            }]),
+        );
+        if let Value::Array(groups) = events
+            .entry(hook.event.clone())
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            groups.push(Value::Object(group));
+        }
+    }
+    Ok(json!({ "hooks": events }))
+}
+
+/// The shell command of one hook entry. `waiting_tools` go on the command
+/// line only when they can change the status.
+pub fn hook_command(bdd_exe: &str, hook: &HookDef) -> String {
+    let waiting_tools = if hook.status == HookStatus::Waiting {
+        Vec::new()
+    } else {
+        hook.waiting_tools.clone()
+    };
+    let args = HookArgs {
+        event: Some(hook.event.clone()),
+        status: Some(hook.status),
+        waiting_tools,
+    };
+    let mut command = shell_quote(bdd_exe);
+    command.push_str(" hook");
+    for arg in args.to_args() {
+        command.push(' ');
+        command.push_str(&shell_quote(&arg));
+    }
+    command
+}
+
+/// Quotes one word for `sh`. A word of safe characters stays as it is.
+/// Other words go in single quotes, and each `'` becomes `'\''`.
+pub fn shell_quote(word: &str) -> String {
+    let safe = !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-./:@%+,".contains(&b));
+    if safe {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// Replaces each `{name}` of `vars` in one pass. Other text, and a value
+/// that contains a placeholder, stays as it is.
+pub fn expand_placeholders(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let value = after.find('}').and_then(|end| {
+            let name = &after[..end];
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value, end))
+        });
+        match value {
+            Some((value, end)) => {
+                out.push_str(value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Renders the prompt template with `{id}` and `{title}`, and removes the
+/// whitespace at the end.
+pub fn render_prompt(template: &str, bead_id: &str, bead_title: &str) -> String {
+    let prompt = expand_placeholders(template, &[("id", bead_id), ("title", bead_title)]);
+    let prompt = prompt.trim_end();
+    // A leading `-` would make the agent read the prompt as an option.
+    if prompt.starts_with('-') {
+        format!(" {prompt}")
+    } else {
+        prompt.to_string()
+    }
+}
+
+/// Replaces control characters in untrusted bead text with spaces.
+fn clean_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn push_expanded(argv: &mut Vec<String>, args: &[String], vars: &[(&str, &str)]) {
+    argv.extend(args.iter().map(|arg| expand_placeholders(arg, vars)));
+}
+
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| CoreError::NonUtf8Path(path.to_path_buf()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::hook::HookArgs;
+    use crate::config::{DEFAULT_PROMPT, DEFAULT_SYSTEM_PROMPT};
+
+    const UUID: &str = "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10";
+
+    fn claude() -> AgentDef {
+        AgentDef::builtin("claude").unwrap().unwrap()
+    }
+
+    fn plan(def: &AgentDef, config: &AgentConfig, mode: LaunchMode) -> LaunchPlan {
+        let paths = Paths::new("/cfg", "/data");
+        LaunchPlan::build(&LaunchRequest {
+            def,
+            config,
+            paths: &paths,
+            bead_id: "bdtest-hkd.2",
+            bead_title: "Session store",
+            session_name: "bdd-bdtest-hkd_2",
+            agent_session_id: Uuid::parse_str(UUID).unwrap(),
+            project_root: Path::new("/repo"),
+            workspace: Path::new("/repo/.beads"),
+            bdd_exe: Path::new("/usr/local/bin/bdd"),
+            mode,
+        })
+        .unwrap()
+    }
+
+    fn system_prompt() -> String {
+        DEFAULT_SYSTEM_PROMPT.replace("{id}", "bdtest-hkd.2")
+    }
+
+    #[test]
+    fn start_plan_argv_env_and_prompt() {
+        let config = AgentConfig {
+            args: vec!["--model".to_string(), "opus".to_string()],
+            permission_mode: Some("acceptEdits".to_string()),
+            ..AgentConfig::default()
+        };
+        let plan = plan(&claude(), &config, LaunchMode::Start);
+        let prompt = DEFAULT_PROMPT
+            .replace("{id}", "bdtest-hkd.2")
+            .replace("{title}", "Session store")
+            .trim_end()
+            .to_string();
+        assert_eq!(
+            plan.argv,
+            vec![
+                "claude".to_string(),
+                "--model".to_string(),
+                "opus".to_string(),
+                "--session-id".to_string(),
+                UUID.to_string(),
+                "--settings".to_string(),
+                "/data/sessions/bdd-bdtest-hkd_2/settings.json".to_string(),
+                "--append-system-prompt".to_string(),
+                system_prompt(),
+                "--permission-mode".to_string(),
+                "acceptEdits".to_string(),
+                prompt.clone(),
+            ]
+        );
+        assert_eq!(plan.prompt.as_deref(), Some(prompt.as_str()));
+        assert!(prompt.starts_with("You work on bead bdtest-hkd.2: \"Session store\"."));
+        assert_eq!(
+            plan.env,
+            vec![
+                ("BDD_SESSION".to_string(), "bdd-bdtest-hkd_2".to_string()),
+                ("BDD_CONFIG_DIR".to_string(), "/cfg".to_string()),
+                ("BDD_DATA_DIR".to_string(), "/data".to_string()),
+                ("BEADS_DIR".to_string(), "/repo/.beads".to_string()),
+            ]
+        );
+        assert_eq!(plan.workdir, Path::new("/repo"));
+        assert_eq!(
+            plan.settings_path,
+            Path::new("/data/sessions/bdd-bdtest-hkd_2/settings.json")
+        );
+    }
+
+    #[test]
+    fn resume_plan_has_no_prompt() {
+        let config = AgentConfig {
+            command: Some("/opt/claude".to_string()),
+            actor: Some("{agent}@{session}".to_string()),
+            ..AgentConfig::default()
+        };
+        let plan = plan(&claude(), &config, LaunchMode::Resume);
+        assert_eq!(
+            plan.argv,
+            vec![
+                "/opt/claude".to_string(),
+                "--resume".to_string(),
+                UUID.to_string(),
+                "--settings".to_string(),
+                "/data/sessions/bdd-bdtest-hkd_2/settings.json".to_string(),
+                "--append-system-prompt".to_string(),
+                system_prompt(),
+            ]
+        );
+        assert_eq!(plan.prompt, None);
+        assert_eq!(
+            plan.env.last(),
+            Some(&(
+                "BEADS_ACTOR".to_string(),
+                "claude@bdd-bdtest-hkd_2".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn settings_json_snapshot() {
+        let plan = plan(&claude(), &AgentConfig::default(), LaunchMode::Start);
+        let cmd = |args: &str| json!([{ "type": "command", "command": format!("/usr/local/bin/bdd hook {args}"), "timeout": 10 }]);
+        let expected = json!({
+            "hooks": {
+                "SessionStart": [{ "hooks": cmd("--event SessionStart --status idle") }],
+                "UserPromptSubmit": [{ "hooks": cmd("--event UserPromptSubmit --status running") }],
+                "PreToolUse": [{ "hooks": cmd(
+                    "--event PreToolUse --status running --waiting-tool AskUserQuestion"
+                ) }],
+                "PostToolUse": [{ "hooks": cmd("--event PostToolUse --status running") }],
+                "Stop": [{ "hooks": cmd("--event Stop --status idle") }],
+                "StopFailure": [{ "hooks": cmd("--event StopFailure --status idle") }],
+                "SessionEnd": [{ "hooks": cmd("--event SessionEnd --status exited") }],
+                "Notification": [
+                    {
+                        "matcher": "permission_prompt|elicitation_dialog",
+                        "hooks": cmd("--event Notification --status waiting"),
+                    },
+                    {
+                        "matcher": "idle_prompt",
+                        "hooks": cmd("--event Notification --status idle"),
+                    },
+                ],
+            }
+        });
+        assert_eq!(plan.settings, expected);
+    }
+
+    #[test]
+    fn untrusted_title_stays_one_argument() {
+        let def = claude();
+        let config = AgentConfig {
+            prompt: "{title}".to_string(),
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let mut req = LaunchRequest {
+            def: &def,
+            config: &config,
+            paths: &paths,
+            bead_id: "x.1",
+            bead_title: "--dangerously-skip-permissions\n$(rm -rf ~) {id} '\u{1b}[2J",
+            session_name: "bdd-x_1",
+            agent_session_id: Uuid::nil(),
+            project_root: Path::new("/repo"),
+            workspace: Path::new("/repo/.beads"),
+            bdd_exe: Path::new("/bdd"),
+            mode: LaunchMode::Start,
+        };
+        let plan = LaunchPlan::build(&req).unwrap();
+        let last = plan.argv.last().unwrap();
+        assert_eq!(
+            last,
+            " --dangerously-skip-permissions $(rm -rf ~) {id} ' [2J"
+        );
+        assert!(
+            !plan
+                .argv
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+        );
+
+        req.session_name = "../x";
+        assert!(matches!(
+            LaunchPlan::build(&req),
+            Err(CoreError::InvalidSessionName(_))
+        ));
+    }
+
+    #[test]
+    fn placeholders_expand_in_one_pass() {
+        let vars = [("id", "{title}"), ("title", "T")];
+        assert_eq!(expand_placeholders("{id}/{title}", &vars), "{title}/T");
+        assert_eq!(expand_placeholders("{x} {id", &vars), "{x} {id");
+        assert_eq!(expand_placeholders("{{id}}", &vars), "{{title}}");
+        assert_eq!(expand_placeholders("ü{title}ö", &vars), "üTö");
+        assert_eq!(render_prompt("a {id}\n\n", "1", "t"), "a 1");
+    }
+
+    #[test]
+    fn shell_quote_cases() {
+        assert_eq!(shell_quote("/usr/bin/bdd"), "/usr/bin/bdd");
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote("$HOME"), "'$HOME'");
+        assert_eq!(shell_quote("A=B"), "'A=B'");
+        assert_eq!(shell_quote("~/bin"), "'~/bin'");
+    }
+
+    #[test]
+    fn write_settings_creates_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new(dir.path().join("c"), dir.path().join("d"));
+        let plan = LaunchPlan::build(&LaunchRequest {
+            def: &def,
+            config: &config,
+            paths: &paths,
+            bead_id: "x.1",
+            bead_title: "T",
+            session_name: "bdd-x_1",
+            agent_session_id: Uuid::nil(),
+            project_root: dir.path(),
+            workspace: dir.path(),
+            bdd_exe: Path::new("/bdd"),
+            mode: LaunchMode::Start,
+        })
+        .unwrap();
+        plan.write_settings().unwrap();
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(&plan.settings_path).unwrap()).unwrap();
+        assert_eq!(written, plan.settings);
+        assert!(
+            plan.settings_path
+                .starts_with(dir.path().join("d/sessions/bdd-x_1"))
+        );
+    }
+
+    /// Runs each hook command through `sh -c` with a fake `bdd` at a path
+    /// with a space and a single quote, and checks the arguments.
+    #[test]
+    fn hook_commands_survive_sh_with_a_strange_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("my tools/it's here");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("bdd $(x)");
+        let out = dir.path().join("args.txt");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$ARGS_OUT\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let def = claude();
+        let settings = hook_settings(&def, &exe).unwrap();
+        for hook in &def.hooks {
+            let group = settings["hooks"][&hook.event]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g.get("matcher").and_then(Value::as_str) == hook.matcher.as_deref())
+                .unwrap();
+            let command = group["hooks"][0]["command"].as_str().unwrap();
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .env("ARGS_OUT", &out)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{command}");
+            let text = std::fs::read_to_string(&out).unwrap();
+            let args: Vec<&str> = text.lines().collect();
+            assert_eq!(args[0], "hook");
+            let parsed = HookArgs::parse(&args[1..]);
+            assert_eq!(parsed.event.as_deref(), Some(hook.event.as_str()));
+            assert_eq!(parsed.status, Some(hook.status));
+            assert_eq!(parsed.waiting_tools, hook.waiting_tools);
+        }
+    }
+}

@@ -1,0 +1,307 @@
+//! Tests of the `bdd` binary: the `bdd hook` fast path, and a full CLI flow
+//! with a fake `bd`, a fake agent and a private tmux server.
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const BDD: &str = env!("CARGO_BIN_EXE_bdd");
+const WAIT: Duration = Duration::from_secs(5);
+
+/// Answers `where`, `version` and `show` like `bd`. `@WS@` is the workspace.
+const FAKE_BD: &str = r#"#!/bin/sh
+case "$1" in
+  where) echo '{"path": "@WS@", "prefix": "t"}' ;;
+  version) echo '{"version": "1.0.5"}' ;;
+  show)
+    id="$4"
+    printf '[{"id": "%s", "title": "Fake title of %s", "status": "open", "priority": 2, "issue_type": "task", "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z"}]\n' "$id" "$id"
+    ;;
+  *) echo "fake bd: unknown command $1" >&2; exit 1 ;;
+esac
+"#;
+
+/// Answers `--version`. Else writes its arguments and echoes input lines.
+const FAKE_AGENT: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
+dir="$BDD_DATA_DIR/argv"
+mkdir -p "$dir"
+for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDD_SESSION.tmp"
+mv "$dir/$BDD_SESSION.tmp" "$dir/$BDD_SESSION"
+echo "fake agent ready"
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    project: PathBuf,
+    socket: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical path");
+        let project = base.join("project");
+        let workspace = project.join(".beads");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let bd = FAKE_BD.replace("@WS@", &workspace.display().to_string());
+        write_script(&base.join("bd"), &bd);
+        write_script(&base.join("agent.sh"), FAKE_AGENT);
+        std::fs::create_dir_all(base.join("config")).expect("config dir");
+        std::fs::write(
+            base.join("config/config.toml"),
+            format!(
+                "[agents.claude]\ncommand = \"{}\"\n",
+                base.join("agent.sh").display()
+            ),
+        )
+        .expect("config file");
+        let socket = format!("bdd-test-{}-cli", std::process::id());
+        // A server without the configuration of the user. The binary then
+        // connects to it and does not start its own server.
+        let status = tmux(&socket)
+            .args([
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                "keep",
+                "sleep",
+                "600",
+            ])
+            .status()
+            .expect("start tmux");
+        assert!(status.success());
+        Self {
+            _dir: dir,
+            base,
+            project,
+            socket,
+        }
+    }
+
+    fn bdd(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(BDD);
+        command
+            .arg("--bd")
+            .arg(self.base.join("bd"))
+            .args(["--socket", &self.socket, "-C"])
+            .arg(&self.project)
+            .args(args)
+            .env("BDD_CONFIG_DIR", self.base.join("config"))
+            .env("BDD_DATA_DIR", self.base.join("data"))
+            .env_remove("BDD_SESSION")
+            .env_remove("TMUX")
+            .stdin(Stdio::null());
+        command.output().expect("run bdd")
+    }
+
+    fn bdd_ok(&self, args: &[&str]) -> String {
+        let output = self.bdd(args);
+        assert!(
+            output.status.success(),
+            "bdd {args:?}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8 stdout")
+    }
+
+    fn ls_json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.bdd_ok(&["ls", "--json"])).expect("ls json")
+    }
+
+    fn argv(&self, session: &str) -> Vec<String> {
+        let path = self.base.join("data/argv").join(session);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Ok(bytes) = std::fs::read(&path) {
+                return String::from_utf8_lossy(&bytes)
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect();
+            }
+            assert!(Instant::now() < deadline, "no argv file");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = tmux(&self.socket)
+            .arg("kill-server")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Some(path) = socket_path(&self.socket) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// tmux keeps its socket file after `kill-server`.
+fn socket_path(socket: &str) -> Option<PathBuf> {
+    let output = Command::new("id").arg("-u").output().ok()?;
+    let uid = String::from_utf8(output.stdout).ok()?;
+    let dir = std::env::var_os("TMUX_TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    Some(dir.join(format!("tmux-{}", uid.trim())).join(socket))
+}
+
+fn tmux(socket: &str) -> Command {
+    let mut command = Command::new("tmux");
+    command
+        .args(["-L", socket])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE");
+    command
+}
+
+fn write_script(path: &Path, body: &str) {
+    std::fs::write(path, body).expect("write script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+fn run_hook(data: &Path, session: Option<&str>, args: &[&str], input: &str) -> Output {
+    let mut command = Command::new(BDD);
+    command
+        .arg("hook")
+        .args(args)
+        .env("BDD_DATA_DIR", data)
+        .env("BDD_CONFIG_DIR", data.join("config"))
+        .env_remove("BDD_SESSION")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(session) = session {
+        command.env("BDD_SESSION", session);
+    }
+    let mut child = command.spawn().expect("run bdd hook");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait for bdd hook")
+}
+
+#[test]
+fn hook_writes_a_record_and_exits_with_zero() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let input = r#"{"hook_event_name": "Notification", "session_id": "abc", "notification_type": "permission_prompt"}"#;
+    let started = Instant::now();
+    let output = run_hook(
+        dir.path(),
+        Some("bdd-x_1"),
+        &["--event", "Notification", "--status", "waiting"],
+        input,
+    );
+    let elapsed = started.elapsed();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("hooks/bdd-x_1.json")).expect("hook record"),
+    )
+    .expect("json record");
+    assert_eq!(record["status"], "waiting");
+    assert_eq!(record["event"], "Notification");
+    assert_eq!(record["agent_session_id"], "abc");
+    // The limit is 50 ms for a release build. A debug build under test load
+    // is slower, so this check only catches a hook that loads too much.
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+}
+
+#[test]
+fn hook_exits_with_zero_without_a_session_or_with_bad_input() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let output = run_hook(dir.path(), None, &["--status", "idle"], "{}");
+    assert!(output.status.success());
+    assert!(!dir.path().join("hooks").exists());
+
+    let output = run_hook(dir.path(), Some("bdd-x_1"), &["--bogus"], "not json");
+    assert!(output.status.success());
+
+    let output = run_hook(
+        Path::new("/dev/null/bdd"),
+        Some("bdd-x_1"),
+        &["--status", "idle"],
+        "{}",
+    );
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn cli_flow_with_fake_bd_and_fake_agent() {
+    let fx = Fixture::new();
+
+    let doctor = fx.bdd_ok(&["doctor"]);
+    assert!(doctor.contains("ok       9.9.9 (Fake Agent)"), "{doctor}");
+    assert!(
+        doctor.contains(&fx.project.display().to_string()),
+        "{doctor}"
+    );
+
+    let started = fx.bdd_ok(&["start", "t-1.2", "--size", "100x30"]);
+    assert!(
+        started.contains("Started agent session bdd-t-1_2 on bead t-1.2 (100x30)."),
+        "{started}"
+    );
+    let argv = fx.argv("bdd-t-1_2");
+    assert_eq!(argv[0], "--session-id");
+    assert!(
+        argv.last()
+            .is_some_and(|p| p.contains("Fake title of t-1.2"))
+    );
+    let refused = fx.bdd(&["start", "t-1.2"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .starts_with("bdd: bead t-1.2 has a running agent session")
+    );
+
+    // The agent runs `bdd hook`. Simulate it.
+    let output = run_hook(
+        &fx.base.join("data"),
+        Some("bdd-t-1_2"),
+        &["--event", "Notification", "--status", "waiting"],
+        "{}",
+    );
+    assert!(output.status.success());
+    let sessions = fx.ls_json();
+    assert_eq!(sessions[0]["session"], "bdd-t-1_2");
+    assert_eq!(sessions[0]["status"], "waiting");
+    let table = fx.bdd_ok(&["ls"]);
+    assert!(
+        table
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.contains("Waiting")),
+        "{table}"
+    );
+
+    fx.bdd_ok(&["stop", "t-1.2"]);
+    assert_eq!(fx.ls_json()[0]["status"], "exited");
+
+    std::fs::remove_file(fx.base.join("data/argv/bdd-t-1_2")).expect("remove argv");
+    let resumed = fx.bdd_ok(&["resume", "t-1.2", "--size", "100x30"]);
+    assert!(
+        resumed.contains("Resumed agent session bdd-t-1_2"),
+        "{resumed}"
+    );
+    assert_eq!(fx.argv("bdd-t-1_2")[0], "--resume");
+    assert!(fx.ls_json()[0]["resumed_at"].is_string());
+
+    let missing = fx.bdd(&["attach", "nothing"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no agent session for nothing"));
+
+    fx.bdd_ok(&["stop", "bdd-t-1_2"]);
+    assert_eq!(fx.ls_json()[0]["status"], "exited");
+}

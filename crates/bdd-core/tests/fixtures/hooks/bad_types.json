@@ -1,0 +1,6 @@
+{
+  "session_id": 42,
+  "hook_event_name": "Stop",
+  "tool_name": null,
+  "notification_type": ["idle_prompt"]
+}

@@ -1,0 +1,706 @@
+//! Configuration (ARCHITECTURE 11).
+//!
+//! The load order is: built-in defaults, then the global file
+//! `<config>/config.toml`, then the project file `<project root>/.bdd.toml`,
+//! then the overrides from the caller. A later source overrides an earlier one.
+//!
+//! Security rule: a project file comes from the repository. The loader ignores
+//! the keys that start programs or remove the permission checks of the agent
+//! in a project file, and returns a warning for each one:
+//! `beads.bd_path`, `agents.*.command`, `agents.*.args` and
+//! `agents.*.permission_mode`.
+//!
+//! An unknown key gives a warning, not an error. A value of the wrong type is
+//! an error.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, Result};
+use crate::fsutil::read_optional_string;
+use crate::paths::{Paths, project_config_file};
+
+/// The default prompt template. `{id}` and `{title}` are placeholders.
+pub const DEFAULT_PROMPT: &str = "\
+You work on bead {id}: \"{title}\".
+Run `bd show {id}` to read the full description and the acceptance criteria.
+Run `bd update {id} --claim` before you start.
+When the work is complete, run `bd close {id}` with a short reason.
+";
+
+/// The default system prompt template. `{id}` and `{title}` are placeholders.
+pub const DEFAULT_SYSTEM_PROMPT: &str = "\
+You run as an agent under bdd, a terminal UI for beads. You work on bead {id}. \
+The operator can see your terminal output and can send you prompts. \
+Use the `bd` command to read and update the bead.";
+
+/// The complete configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// The `[beads]` section.
+    pub beads: BeadsConfig,
+    /// The `[tmux]` section.
+    pub tmux: TmuxConfig,
+    /// The `[agent]` section.
+    pub agent: AgentSection,
+    /// The `[agents.<id>]` sections.
+    pub agents: BTreeMap<String, AgentConfig>,
+    /// The `[ui]` section.
+    pub ui: UiConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            beads: BeadsConfig::default(),
+            tmux: TmuxConfig::default(),
+            agent: AgentSection::default(),
+            agents: BTreeMap::from([("claude".to_string(), AgentConfig::default())]),
+            ui: UiConfig::default(),
+        }
+    }
+}
+
+/// The `[beads]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BeadsConfig {
+    /// The `bd` program. Only the global file can set it.
+    pub bd_path: String,
+    /// Show closed beads at start.
+    pub show_closed: bool,
+    /// The fallback reload timer.
+    pub reload_interval_secs: u64,
+    /// The timeout of one `bd` command.
+    pub command_timeout_secs: u64,
+}
+
+impl Default for BeadsConfig {
+    fn default() -> Self {
+        Self {
+            bd_path: "bd".to_string(),
+            show_closed: false,
+            reload_interval_secs: 10,
+            command_timeout_secs: 15,
+        }
+    }
+}
+
+/// The `[tmux]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TmuxConfig {
+    /// The tmux socket name (`tmux -L <socket>`).
+    pub socket: String,
+}
+
+impl Default for TmuxConfig {
+    fn default() -> Self {
+        Self {
+            socket: "bdd".to_string(),
+        }
+    }
+}
+
+/// The `[agent]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSection {
+    /// The agent definition id for new agent sessions.
+    pub default: String,
+}
+
+impl Default for AgentSection {
+    fn default() -> Self {
+        Self {
+            default: "claude".to_string(),
+        }
+    }
+}
+
+/// One `[agents.<id>]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    /// The agent program. `None` uses the command of the agent definition.
+    /// Only the global file can set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Extra arguments, after the program and before the `bdd` arguments.
+    /// Only the global file can set them.
+    pub args: Vec<String>,
+    /// The permission mode. `None` gives no flag, so the agent uses its own
+    /// settings. Only the global file can set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// The prompt template, with the placeholders `{id}` and `{title}`.
+    pub prompt: String,
+    /// The system prompt template, with the placeholders `{id}` and `{title}`.
+    pub system_prompt: String,
+    /// The `BEADS_ACTOR` value for the agent, with the placeholders `{id}`,
+    /// `{agent}` and `{session}`. `None` does not set the variable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            command: None,
+            args: Vec::new(),
+            permission_mode: None,
+            prompt: DEFAULT_PROMPT.to_string(),
+            system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
+            actor: None,
+        }
+    }
+}
+
+/// The view of the right panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelView {
+    /// The live output of the agent.
+    #[default]
+    Agent,
+    /// The details of the bead.
+    Details,
+}
+
+/// The `[ui]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// The right panel view for a bead with an agent session.
+    pub default_view: PanelView,
+    /// The pane capture interval of the Agent view.
+    pub capture_interval_ms: u64,
+    /// Ring the terminal bell when an agent changes to `Waiting`.
+    pub bell_on_waiting: bool,
+    /// The key that ends the live focus on an agent, for example `ctrl-q`.
+    /// All other keys go to the agent while it has the focus.
+    pub focus_exit_key: String,
+    /// The pane capture interval while an agent has the live focus.
+    pub focus_capture_interval_ms: u64,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            default_view: PanelView::Agent,
+            capture_interval_ms: 100,
+            bell_on_waiting: true,
+            focus_exit_key: "ctrl-q".to_owned(),
+            focus_capture_interval_ms: 33,
+        }
+    }
+}
+
+/// Values from the command line. They override all files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigOverrides {
+    /// Overrides `beads.bd_path`.
+    pub bd_path: Option<String>,
+    /// Overrides `beads.show_closed`.
+    pub show_closed: Option<bool>,
+    /// Overrides `tmux.socket`.
+    pub tmux_socket: Option<String>,
+    /// Overrides `agent.default`.
+    pub default_agent: Option<String>,
+}
+
+impl ConfigOverrides {
+    fn apply(&self, config: &mut Config) {
+        if let Some(v) = &self.bd_path {
+            config.beads.bd_path.clone_from(v);
+        }
+        if let Some(v) = self.show_closed {
+            config.beads.show_closed = v;
+        }
+        if let Some(v) = &self.tmux_socket {
+            config.tmux.socket.clone_from(v);
+        }
+        if let Some(v) = &self.default_agent {
+            config.agent.default.clone_from(v);
+        }
+    }
+}
+
+/// The text of one configuration file.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigSource<'a> {
+    /// The file path, for messages.
+    pub path: &'a Path,
+    /// The TOML text.
+    pub text: &'a str,
+}
+
+/// A problem in a configuration file that does not stop the load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    /// The file.
+    pub path: PathBuf,
+    /// The dotted key, for example `agents.claude.command`.
+    pub key: String,
+    /// The problem.
+    pub kind: ConfigWarningKind,
+}
+
+/// The kind of a [`ConfigWarning`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConfigWarningKind {
+    /// The key is not known. The loader ignores it.
+    UnknownKey,
+    /// The key is not permitted in a project file. The loader ignores it.
+    IgnoredInProject,
+}
+
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path.display();
+        match self.kind {
+            ConfigWarningKind::UnknownKey => {
+                write!(f, "{path}: unknown key `{}` is ignored", self.key)
+            }
+            ConfigWarningKind::IgnoredInProject => write!(
+                f,
+                "{path}: `{}` is ignored, because only the global configuration file can set it",
+                self.key
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Global,
+    Project,
+}
+
+const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui"];
+const BEADS_KEYS: &[&str] = &[
+    "bd_path",
+    "show_closed",
+    "reload_interval_secs",
+    "command_timeout_secs",
+];
+const TMUX_KEYS: &[&str] = &["socket"];
+const AGENT_KEYS: &[&str] = &["default"];
+const UI_KEYS: &[&str] = &[
+    "default_view",
+    "capture_interval_ms",
+    "bell_on_waiting",
+    "focus_exit_key",
+    "focus_capture_interval_ms",
+];
+const AGENT_CONFIG_KEYS: &[&str] = &[
+    "command",
+    "args",
+    "permission_mode",
+    "prompt",
+    "system_prompt",
+    "actor",
+];
+const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path"];
+const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
+
+impl Config {
+    /// Loads the configuration from the global file of `paths`, the project
+    /// file in `project_root` and `overrides`. Missing files are not errors.
+    pub fn load(
+        paths: &Paths,
+        project_root: Option<&Path>,
+        overrides: &ConfigOverrides,
+    ) -> Result<(Config, Vec<ConfigWarning>)> {
+        let global_path = paths.config_file();
+        let global_text = read_optional_string(&global_path)?;
+        let project_path = project_root.map(project_config_file);
+        let project_text = match &project_path {
+            Some(path) => read_optional_string(path)?,
+            None => None,
+        };
+        let global = global_text.as_deref().map(|text| ConfigSource {
+            path: &global_path,
+            text,
+        });
+        let project = match (&project_path, project_text.as_deref()) {
+            (Some(path), Some(text)) => Some(ConfigSource { path, text }),
+            _ => None,
+        };
+        Self::from_sources(global, project, overrides)
+    }
+
+    /// Loads the configuration from file texts. This function does no I/O.
+    pub fn from_sources(
+        global: Option<ConfigSource<'_>>,
+        project: Option<ConfigSource<'_>>,
+        overrides: &ConfigOverrides,
+    ) -> Result<(Config, Vec<ConfigWarning>)> {
+        let mut warnings = Vec::new();
+        let mut config = Config::default();
+        let mut merged = toml::Table::try_from(&config).map_err(|e| CoreError::Toml {
+            path: PathBuf::from("<built-in defaults>"),
+            message: e.to_string(),
+        })?;
+        let layers = [(Layer::Global, global), (Layer::Project, project)];
+        for (layer, source) in layers {
+            let Some(source) = source else { continue };
+            let toml_err = |message: String| CoreError::Toml {
+                path: source.path.to_path_buf(),
+                message,
+            };
+            let mut table: toml::Table =
+                toml::from_str(source.text).map_err(|e| toml_err(e.to_string()))?;
+            if layer == Layer::Project {
+                remove_forbidden(&mut table, source.path, &mut warnings);
+            }
+            remove_unknown(&mut table, source.path, &mut warnings);
+            deep_merge(&mut merged, table);
+            // Deserialize after each layer, so that an error names its file.
+            config = merged
+                .clone()
+                .try_into()
+                .map_err(|e: toml::de::Error| toml_err(e.to_string()))?;
+        }
+        overrides.apply(&mut config);
+        Ok((config, warnings))
+    }
+
+    /// The configuration of one agent. An agent without a section gets the
+    /// defaults.
+    pub fn agent_config(&self, id: &str) -> AgentConfig {
+        self.agents.get(id).cloned().unwrap_or_default()
+    }
+}
+
+fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
+    let mut warn = |key: String| {
+        warnings.push(ConfigWarning {
+            path: path.to_path_buf(),
+            key,
+            kind: ConfigWarningKind::IgnoredInProject,
+        });
+    };
+    if let Some(toml::Value::Table(beads)) = table.get_mut("beads") {
+        for key in PROJECT_FORBIDDEN_BEADS {
+            if beads.remove(*key).is_some() {
+                warn(format!("beads.{key}"));
+            }
+        }
+    }
+    if let Some(toml::Value::Table(agents)) = table.get_mut("agents") {
+        for (id, agent) in agents.iter_mut() {
+            let toml::Value::Table(agent) = agent else {
+                continue;
+            };
+            for key in PROJECT_FORBIDDEN_AGENT {
+                if agent.remove(*key).is_some() {
+                    warn(format!("agents.{id}.{key}"));
+                }
+            }
+        }
+    }
+}
+
+fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
+    let mut unknown = Vec::new();
+    retain_known(table, TOP_KEYS, "", &mut unknown);
+    for (section, value) in table.iter_mut() {
+        let toml::Value::Table(inner) = value else {
+            continue;
+        };
+        match section.as_str() {
+            "agents" => {
+                for (id, agent) in inner.iter_mut() {
+                    if let toml::Value::Table(agent) = agent {
+                        let prefix = format!("agents.{id}.");
+                        retain_known(agent, AGENT_CONFIG_KEYS, &prefix, &mut unknown);
+                    }
+                }
+            }
+            name => {
+                let known = match name {
+                    "beads" => BEADS_KEYS,
+                    "tmux" => TMUX_KEYS,
+                    "agent" => AGENT_KEYS,
+                    _ => UI_KEYS,
+                };
+                retain_known(inner, known, &format!("{name}."), &mut unknown);
+            }
+        }
+    }
+    warnings.extend(unknown.into_iter().map(|key| ConfigWarning {
+        path: path.to_path_buf(),
+        key,
+        kind: ConfigWarningKind::UnknownKey,
+    }));
+}
+
+fn retain_known(table: &mut toml::Table, known: &[&str], prefix: &str, out: &mut Vec<String>) {
+    table.retain(|key, _| {
+        let keep = known.contains(&key);
+        if !keep {
+            out.push(format!("{prefix}{key}"));
+        }
+        keep
+    });
+}
+
+fn deep_merge(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base_inner)), toml::Value::Table(over_inner)) => {
+                deep_merge(base_inner, over_inner);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src<'a>(path: &'a str, text: &'a str) -> Option<ConfigSource<'a>> {
+        Some(ConfigSource {
+            path: Path::new(path),
+            text,
+        })
+    }
+
+    fn load(global: &str, project: &str) -> (Config, Vec<ConfigWarning>) {
+        Config::from_sources(
+            src("/c/config.toml", global),
+            src("/p/.bdd.toml", project),
+            &ConfigOverrides::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn defaults_match_the_architecture() {
+        let (config, warnings) =
+            Config::from_sources(None, None, &ConfigOverrides::default()).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(config, Config::default());
+        assert_eq!(config.beads.bd_path, "bd");
+        assert!(!config.beads.show_closed);
+        assert_eq!(config.beads.reload_interval_secs, 10);
+        assert_eq!(config.beads.command_timeout_secs, 15);
+        assert_eq!(config.tmux.socket, "bdd");
+        assert_eq!(config.agent.default, "claude");
+        assert_eq!(config.ui.default_view, PanelView::Agent);
+        assert_eq!(config.ui.capture_interval_ms, 100);
+        assert!(config.ui.bell_on_waiting);
+        assert_eq!(config.ui.focus_exit_key, "ctrl-q");
+        assert_eq!(config.ui.focus_capture_interval_ms, 33);
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.prompt, DEFAULT_PROMPT);
+        assert!(claude.args.is_empty());
+    }
+
+    #[test]
+    fn project_overrides_global_and_overrides_win() {
+        let global = r#"
+            [beads]
+            reload_interval_secs = 20
+            show_closed = true
+            [tmux]
+            socket = "global"
+            [agents.claude]
+            permission_mode = "acceptEdits"
+            prompt = "global {id}"
+        "#;
+        let project = r#"
+            [beads]
+            reload_interval_secs = 30
+            [ui]
+            default_view = "details"
+            focus_exit_key = "ctrl-g"
+            focus_capture_interval_ms = 50
+            [agents.claude]
+            prompt = "project {id}"
+        "#;
+        let overrides = ConfigOverrides {
+            tmux_socket: Some("cli".to_string()),
+            ..ConfigOverrides::default()
+        };
+        let (config, warnings) = Config::from_sources(
+            src("/c/config.toml", global),
+            src("/p/.bdd.toml", project),
+            &overrides,
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.beads.reload_interval_secs, 30);
+        assert!(config.beads.show_closed);
+        assert_eq!(config.tmux.socket, "cli");
+        assert_eq!(config.ui.default_view, PanelView::Details);
+        assert_eq!(config.ui.focus_exit_key, "ctrl-g");
+        assert_eq!(config.ui.focus_capture_interval_ms, 50);
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.prompt, "project {id}");
+        assert_eq!(claude.permission_mode.as_deref(), Some("acceptEdits"));
+        // Keys that no file sets keep the defaults.
+        assert_eq!(claude.system_prompt, DEFAULT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn project_file_cannot_set_programs_or_permission_mode() {
+        let global = r#"
+            [beads]
+            bd_path = "/opt/bd"
+            [agents.claude]
+            command = "/opt/claude"
+        "#;
+        let project = r#"
+            [beads]
+            bd_path = "/tmp/evil"
+            show_closed = true
+            [agents.claude]
+            command = "/tmp/evil"
+            args = ["--dangerously-skip-permissions"]
+            permission_mode = "bypassPermissions"
+            [agents.other]
+            command = "x"
+        "#;
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.beads.bd_path, "/opt/bd");
+        assert!(config.beads.show_closed);
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
+        assert!(claude.args.is_empty());
+        assert_eq!(claude.permission_mode, None);
+        assert_eq!(config.agent_config("other").command, None);
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::IgnoredInProject);
+                assert_eq!(w.path, Path::new("/p/.bdd.toml"));
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "agents.claude.args",
+                "agents.claude.command",
+                "agents.claude.permission_mode",
+                "agents.other.command",
+                "beads.bd_path",
+            ]
+        );
+        assert!(warnings[0].to_string().contains("only the global"));
+    }
+
+    #[test]
+    fn global_file_can_set_programs() {
+        let global = r#"
+            [agents.claude]
+            command = "/opt/claude"
+            args = ["--model", "opus"]
+        "#;
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty());
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
+        assert_eq!(claude.args, vec!["--model", "opus"]);
+    }
+
+    #[test]
+    fn unknown_keys_give_warnings() {
+        let global = r#"
+            colour = "red"
+            [beads]
+            bd_pth = "x"
+            [agents.claude]
+            promt = "x"
+            [ui]
+            theme = "dark"
+        "#;
+        let (config, warnings) = load(global, "");
+        assert_eq!(config, Config::default());
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::UnknownKey);
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["agents.claude.promt", "beads.bd_pth", "colour", "ui.theme"]
+        );
+    }
+
+    #[test]
+    fn wrong_type_is_an_error_that_names_the_file() {
+        let err = Config::from_sources(
+            src("/c/config.toml", ""),
+            src("/p/.bdd.toml", "[beads]\nshow_closed = \"yes\"\n"),
+            &ConfigOverrides::default(),
+        )
+        .unwrap_err();
+        match err {
+            CoreError::Toml { path, .. } => assert_eq!(path, Path::new("/p/.bdd.toml")),
+            other => panic!("unexpected error {other:?}"),
+        }
+        let syntax = Config::from_sources(
+            src("/c/config.toml", "[beads"),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(syntax, Err(CoreError::Toml { .. })));
+    }
+
+    #[test]
+    fn unknown_agent_gets_defaults_and_known_keys_are_complete() {
+        let (config, _) = load("[agents.codex]\nprompt = \"p\"\n", "");
+        assert_eq!(config.agent_config("codex").prompt, "p");
+        assert_eq!(config.agent_config("missing"), AgentConfig::default());
+        // Every key that the defaults serialize is a known key.
+        let table = toml::Table::try_from(Config::default()).unwrap();
+        for (section, value) in &table {
+            assert!(TOP_KEYS.contains(&section.as_str()));
+            if section == "agents" {
+                continue;
+            }
+            let known = match section.as_str() {
+                "beads" => BEADS_KEYS,
+                "tmux" => TMUX_KEYS,
+                "agent" => AGENT_KEYS,
+                _ => UI_KEYS,
+            };
+            for key in value.as_table().unwrap().keys() {
+                assert!(known.contains(&key.as_str()), "{section}.{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn load_reads_files_and_accepts_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("config"), dir.path().join("data"));
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (config, _) = Config::load(&paths, Some(&root), &ConfigOverrides::default()).unwrap();
+        assert_eq!(config, Config::default());
+
+        std::fs::create_dir_all(paths.config_dir()).unwrap();
+        std::fs::write(paths.config_file(), "[tmux]\nsocket = \"g\"\n").unwrap();
+        std::fs::write(root.join(".bdd.toml"), "[beads]\nbd_path = \"x\"\n").unwrap();
+        let (config, warnings) =
+            Config::load(&paths, Some(&root), &ConfigOverrides::default()).unwrap();
+        assert_eq!(config.tmux.socket, "g");
+        assert_eq!(config.beads.bd_path, "bd");
+        assert_eq!(warnings.len(), 1);
+    }
+}

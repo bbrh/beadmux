@@ -1,0 +1,16 @@
+● The installer of the tool prints this text:
+
+    Do you want to proceed? [y/N]
+    Enter to select a target, or q to quit.
+
+  I give the answer with the --yes flag, so the script does not stop.
+
+● Bash(./install.sh --yes)
+  ⎿  Running…
+
+✻ Pondering… (31s · ↑ 2.4k tokens · esc to interrupt)
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts

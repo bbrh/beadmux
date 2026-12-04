@@ -1,0 +1,889 @@
+//! Integration tests with a real tmux. Each test uses its own server on a
+//! private socket and kills it at the end.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use bdd_tmux::{
+    CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux, TmuxError,
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(25);
+
+/// The scrollback start for captures of dead panes. tmux moves the top line
+/// of a dead pane into the scrollback.
+const HISTORY: Option<i32> = Some(-200);
+
+static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
+
+/// A private tmux server. Drop kills it and removes its socket file.
+struct TestServer {
+    tmux: Tmux,
+    socket: String,
+}
+
+impl TestServer {
+    fn new() -> Self {
+        let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
+        let socket = format!("bdd-test-{}-{n}", std::process::id());
+        let tmux = Tmux::new(socket.clone()).with_config_file("/dev/null");
+        Self { tmux, socket }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux")
+            .args(["-L", &self.socket, "kill-server"])
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Some(path) = socket_path(&self.socket) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// tmux keeps its socket file after `kill-server`.
+fn socket_path(socket: &str) -> Option<PathBuf> {
+    let output = std::process::Command::new("id").arg("-u").output().ok()?;
+    let uid = String::from_utf8(output.stdout).ok()?;
+    let dir = std::env::var_os("TMUX_TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    Some(dir.join(format!("tmux-{}", uid.trim())).join(socket))
+}
+
+fn spec(name: &str, cwd: &Path, argv: &[&str]) -> NewSession {
+    NewSession {
+        name: name.to_owned(),
+        cwd: cwd.to_path_buf(),
+        width: 80,
+        height: 24,
+        env: Vec::new(),
+        argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+        user_options: Vec::new(),
+    }
+}
+
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::tempdir().expect("temporary directory")
+}
+
+fn write_script(dir: &Path, file_name: &str, body: &str) -> PathBuf {
+    let path = dir.join(file_name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+fn pane<'a>(panes: &'a [PaneInfo], name: &str) -> &'a PaneInfo {
+    panes
+        .iter()
+        .find(|pane| pane.session_name == name)
+        .unwrap_or_else(|| panic!("no pane for {name} in {panes:?}"))
+}
+
+fn session_names(panes: &[PaneInfo]) -> Vec<&str> {
+    panes
+        .iter()
+        .map(|pane| pane.session_name.as_str())
+        .collect()
+}
+
+fn count_lines(text: &str, line: &str) -> usize {
+    text.lines().filter(|candidate| *candidate == line).count()
+}
+
+async fn wait_for_capture(
+    tmux: &Tmux,
+    name: &str,
+    opts: CaptureOpts,
+    check: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let text = tmux.capture(name, &opts).await.expect("capture");
+        if check(&text) {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "timeout, last capture:\n{text}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn wait_for_panes(tmux: &Tmux, check: impl Fn(&[PaneInfo]) -> bool) -> Vec<PaneInfo> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let panes = tmux.list_panes().await.expect("list panes");
+        if check(&panes) {
+            return panes;
+        }
+        assert!(Instant::now() < deadline, "timeout, last panes: {panes:?}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn wait_until_dead(tmux: &Tmux, name: &str) -> PaneInfo {
+    let panes = wait_for_panes(tmux, |panes| {
+        panes
+            .iter()
+            .any(|pane| pane.session_name == name && pane.pane_dead)
+    })
+    .await;
+    pane(&panes, name).clone()
+}
+
+#[tokio::test]
+async fn version_is_supported() {
+    let version = TestServer::new().tmux.version().await.expect("version");
+    assert!(version.at_least(3, 2), "{version}");
+}
+
+#[tokio::test]
+async fn argv_reaches_program_as_literal_arguments() {
+    let server = TestServer::new();
+    let dir = temp_dir();
+    let marker = dir.path().join("pwned");
+    let args = [
+        format!("$(touch {}); echo \"a b\"", marker.display()),
+        "mid;".to_owned(),
+        r"end\;".to_owned(),
+        r"two\\;".to_owned(),
+        r"\;".to_owned(),
+        ";".to_owned(),
+        "#{session_name}".to_owned(),
+        String::new(),
+        "--".to_owned(),
+        "last;".to_owned(),
+    ];
+    let script = r#"for a in "$@"; do printf '[%s]\n' "$a"; done"#;
+    let mut argv = vec!["sh", "-c", script, "sh"];
+    argv.extend(args.iter().map(String::as_str));
+    let mut new = spec("bdd-argv", dir.path(), &argv);
+    new.width = 200;
+    server.tmux.new_session(&new).await.expect("new session");
+
+    let dead = wait_until_dead(&server.tmux, "bdd-argv").await;
+    assert_eq!(dead.dead_status, Some(0));
+    let opts = CaptureOpts {
+        join_wrapped: true,
+        start: HISTORY,
+        ..CaptureOpts::default()
+    };
+    let text = server
+        .tmux
+        .capture("bdd-argv", &opts)
+        .await
+        .expect("capture");
+    let printed: Vec<&str> = text.lines().filter(|line| line.starts_with('[')).collect();
+    let expected: Vec<String> = args.iter().map(|arg| format!("[{arg}]")).collect();
+    assert_eq!(printed, expected, "capture:\n{text}");
+    assert!(!marker.exists(), "the shell ran the argument");
+}
+
+#[tokio::test]
+async fn single_argument_runs_as_program_without_shell() {
+    let server = TestServer::new();
+    let dir = temp_dir();
+    let script = write_script(
+        dir.path(),
+        "my prog $HOME",
+        r#"echo "ran with $# arguments""#,
+    );
+    let program = script.to_str().expect("UTF-8 path");
+    server
+        .tmux
+        .new_session(&spec("bdd-one", dir.path(), &[program]))
+        .await
+        .expect("new session");
+
+    let dead = wait_until_dead(&server.tmux, "bdd-one").await;
+    assert_eq!(dead.dead_status, Some(0));
+    let opts = CaptureOpts {
+        start: HISTORY,
+        ..CaptureOpts::default()
+    };
+    let text = server
+        .tmux
+        .capture("bdd-one", &opts)
+        .await
+        .expect("capture");
+    assert_eq!(
+        count_lines(&text, "ran with 0 arguments"),
+        1,
+        "capture:\n{text}"
+    );
+}
+
+#[tokio::test]
+async fn exact_targets_do_not_match_prefixes() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    for name in ["bdd-x-10", "bdd-x-1"] {
+        tmux.new_session(&spec(name, dir.path(), &["cat", "-u"]))
+            .await
+            .expect("new session");
+    }
+    assert!(!tmux.has_session("bdd-x").await.expect("has bdd-x"));
+    assert!(tmux.has_session("bdd-x-1").await.expect("has bdd-x-1"));
+
+    tmux.send_text("bdd-x-1", "only one", Duration::from_millis(20))
+        .await
+        .expect("send text");
+    wait_for_capture(tmux, "bdd-x-1", CaptureOpts::default(), |text| {
+        count_lines(text, "only one") == 2
+    })
+    .await;
+    let other = tmux
+        .capture("bdd-x-10", &CaptureOpts::default())
+        .await
+        .expect("capture bdd-x-10");
+    assert!(!other.contains("only one"), "capture:\n{other}");
+
+    tmux.resize_window("bdd-x-1", 50, 12).await.expect("resize");
+    tmux.set_option("bdd-x-1", "@mark", "one")
+        .await
+        .expect("set");
+    let panes = tmux.list_panes().await.expect("list panes");
+    assert_eq!(
+        (
+            pane(&panes, "bdd-x-1").width,
+            pane(&panes, "bdd-x-1").height
+        ),
+        (50, 12)
+    );
+    assert_eq!(
+        (
+            pane(&panes, "bdd-x-10").width,
+            pane(&panes, "bdd-x-10").height
+        ),
+        (80, 24)
+    );
+    assert_eq!(
+        tmux.display("bdd-x-10", "#{@mark}").await.expect("display"),
+        ""
+    );
+
+    assert!(matches!(
+        tmux.kill_session("bdd-x").await,
+        Err(TmuxError::NoSession(name)) if name == "bdd-x"
+    ));
+    tmux.kill_session("bdd-x-1").await.expect("kill bdd-x-1");
+
+    // Without exact targets, "bdd-x-1" is now a prefix of "bdd-x-10".
+    assert!(!tmux.has_session("bdd-x-1").await.expect("has"));
+    let opts = CaptureOpts::default();
+    let results = [
+        tmux.kill_session("bdd-x-1").await.err(),
+        tmux.capture("bdd-x-1", &opts).await.err(),
+        tmux.send_keys("bdd-x-1", &["Enter"]).await.err(),
+        tmux.send_text("bdd-x-1", "x", Duration::ZERO).await.err(),
+        tmux.resize_window("bdd-x-1", 40, 10).await.err(),
+        tmux.set_option("bdd-x-1", "@mark", "x").await.err(),
+        tmux.display("bdd-x-1", "#{session_name}").await.err(),
+    ];
+    for (i, result) in results.iter().enumerate() {
+        assert!(
+            matches!(result, Some(TmuxError::NoSession(name)) if name == "bdd-x-1"),
+            "call {i}: {result:?}"
+        );
+    }
+    let panes = tmux.list_panes().await.expect("list panes");
+    assert_eq!(session_names(&panes), ["bdd-x-10"]);
+    assert_eq!(pane(&panes, "bdd-x-10").width, 80);
+    assert_eq!(
+        tmux.display("bdd-x-10", "#{@mark}").await.expect("display"),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn agent_that_exits_at_once_keeps_session_and_options() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    let names: Vec<String> = (0..5).map(|i| format!("bdd-fast-{i}")).collect();
+    for (i, name) in names.iter().enumerate() {
+        let mut new = spec(name, dir.path(), &["sh", "-c", "exit 3"]);
+        new.user_options = vec![
+            (OPTION_BEAD.to_owned(), format!("fast.{i}")),
+            (OPTION_PROJECT.to_owned(), "/work/a #{b};".to_owned()),
+            (OPTION_AGENT.to_owned(), "claude".to_owned()),
+        ];
+        tmux.new_session(&new).await.expect("new session");
+    }
+
+    let panes = wait_for_panes(tmux, |panes| {
+        panes.len() == names.len() && panes.iter().all(|pane| pane.pane_dead)
+    })
+    .await;
+    for (i, name) in names.iter().enumerate() {
+        let pane = pane(&panes, name);
+        assert_eq!(pane.dead_status, Some(3), "{pane:?}");
+        assert_eq!(pane.dead_signal, None);
+        assert_eq!(pane.bead.as_deref(), Some(format!("fast.{i}").as_str()));
+        assert_eq!(pane.project.as_deref(), Some("/work/a #{b};"));
+        assert_eq!(pane.agent.as_deref(), Some("claude"));
+        assert!(!pane.attached);
+        assert!(tmux.has_session(name).await.expect("has session"));
+        let options = tmux
+            .display(name, "#{remain-on-exit} #{window-size}")
+            .await
+            .expect("display");
+        assert_eq!(options, "on manual");
+    }
+}
+
+#[tokio::test]
+async fn missing_program_leaves_dead_pane() {
+    let server = TestServer::new();
+    let dir = temp_dir();
+    let new = spec("bdd-missing", dir.path(), &["/nonexistent/agent", "--flag"]);
+    server.tmux.new_session(&new).await.expect("new session");
+    let dead = wait_until_dead(&server.tmux, "bdd-missing").await;
+    assert_ne!(dead.dead_status, Some(0), "{dead:?}");
+}
+
+#[tokio::test]
+async fn no_server_gives_empty_list() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    assert!(tmux.list_panes().await.expect("list panes").is_empty());
+    assert!(!tmux.has_session("bdd-none").await.expect("has session"));
+    assert!(matches!(
+        tmux.kill_session("bdd-none").await,
+        Err(TmuxError::NoServer)
+    ));
+    assert!(matches!(
+        tmux.capture("bdd-none", &CaptureOpts::default()).await,
+        Err(TmuxError::NoServer)
+    ));
+    tmux.kill_server().await.expect("kill server");
+    let missing = tmux.kill_session("bdd-none").await.expect_err("no session");
+    assert!(missing.is_not_found());
+}
+
+#[tokio::test]
+async fn env_cwd_and_size_reach_the_program() {
+    let server = TestServer::new();
+    let dir = temp_dir();
+    let cwd = dir.path().join("dir #{session_name};");
+    std::fs::create_dir(&cwd).expect("create dir");
+    let script = r#"printf '[%s][%s][%s]\n' "$FOO" "$HASH" "$(pwd -P)"; exec cat"#;
+    let mut new = spec("bdd-env", &cwd, &["sh", "-c", script]);
+    new.width = 160;
+    new.height = 37;
+    new.env = vec![
+        ("FOO".to_owned(), "bar baz;".to_owned()),
+        ("HASH".to_owned(), "#{session_name}".to_owned()),
+    ];
+    server.tmux.new_session(&new).await.expect("new session");
+
+    let real_cwd = cwd.canonicalize().expect("canonical path");
+    let expected = format!("[bar baz;][#{{session_name}}][{}]", real_cwd.display());
+    let opts = CaptureOpts {
+        join_wrapped: true,
+        start: HISTORY,
+        ..CaptureOpts::default()
+    };
+    wait_for_capture(&server.tmux, "bdd-env", opts, |text| {
+        text.lines().any(|line| line.trim_end() == expected)
+    })
+    .await;
+    let panes = server.tmux.list_panes().await.expect("list panes");
+    let pane = pane(&panes, "bdd-env");
+    assert_eq!((pane.width, pane.height), (160, 37));
+    assert!(!pane.pane_dead);
+    assert!(pane.pane_pid.is_some());
+    assert!(pane.pane_id.starts_with('%'), "{pane:?}");
+}
+
+#[tokio::test]
+async fn send_text_types_literal_text() {
+    let server = TestServer::new();
+    let dir = temp_dir();
+    server
+        .tmux
+        .new_session(&spec("bdd-cat", dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session");
+    let texts = [
+        "hello; world;",
+        r"a\;",
+        r"b\\;",
+        "#{session_name} $(x) 'q' \"d\"",
+        "x;;",
+        "-l",
+    ];
+    for text in texts {
+        server
+            .tmux
+            .send_text("bdd-cat", text, Duration::from_millis(30))
+            .await
+            .expect("send text");
+        // The terminal echoes the line, and cat prints it again.
+        wait_for_capture(&server.tmux, "bdd-cat", CaptureOpts::default(), |capture| {
+            count_lines(capture, text) == 2
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn send_keys_sends_named_keys() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    tmux.new_session(&spec("bdd-keys", dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session");
+    tmux.send_keys("bdd-keys", &["x", ";", "Enter"])
+        .await
+        .expect("send keys");
+    wait_for_capture(tmux, "bdd-keys", CaptureOpts::default(), |text| {
+        count_lines(text, "x;") == 2
+    })
+    .await;
+    tmux.send_keys("bdd-keys", &["C-c"])
+        .await
+        .expect("send C-c");
+    let dead = wait_until_dead(tmux, "bdd-keys").await;
+    assert_eq!(dead.dead_status, None, "{dead:?}");
+    let signal = dead.dead_signal.as_deref().unwrap_or_default();
+    assert!(
+        signal.eq_ignore_ascii_case("int")
+            || signal.eq_ignore_ascii_case("sigint")
+            || signal == "2",
+        "{dead:?}"
+    );
+}
+
+#[tokio::test]
+async fn send_literal_types_text_without_enter() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    tmux.new_session(&spec("bdd-lit", dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session");
+    for text in ["a;", r"b\;", " #{x} -l;", ""] {
+        tmux.send_literal("bdd-lit", text)
+            .await
+            .expect("send literal");
+    }
+    let line = r"a;b\; #{x} -l;";
+    // The terminal echoes the text, but cat gets no line yet.
+    wait_for_capture(tmux, "bdd-lit", CaptureOpts::default(), |text| {
+        count_lines(text, line) == 1
+    })
+    .await;
+    tmux.send_keys("bdd-lit", &["Enter"]).await.expect("Enter");
+    wait_for_capture(tmux, "bdd-lit", CaptureOpts::default(), |text| {
+        count_lines(text, line) == 2
+    })
+    .await;
+    assert!(matches!(
+        tmux.send_literal("bdd-none", "x").await,
+        Err(TmuxError::NoSession(_))
+    ));
+}
+
+#[tokio::test]
+async fn paste_sends_a_bracketed_paste_and_deletes_the_buffer() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    // The program asks for bracketed paste and shows each byte that it
+    // reads: ESC as ^[ and CR as ^M.
+    let script = write_script(
+        dir.path(),
+        "show.sh",
+        r"stty raw -echo; printf '\033[?2004hready\r\n'; exec cat -uv",
+    );
+    let program = script.to_str().expect("path");
+    tmux.new_session(&spec("bdd-paste", dir.path(), &[program]))
+        .await
+        .expect("new session");
+    // The program must enable bracketed paste before the paste.
+    wait_for_capture(tmux, "bdd-paste", CaptureOpts::default(), |text| {
+        text.starts_with("ready")
+    })
+    .await;
+    tmux.paste("bdd-paste", "one\r\ntwo\nx #{y};")
+        .await
+        .expect("paste");
+    wait_for_capture(tmux, "bdd-paste", CaptureOpts::default(), |text| {
+        text.lines().any(|l| l == "^[[200~one^Mtwo^Mx #{y};^[[201~")
+    })
+    .await;
+    assert_eq!(buffers(&server.socket), "");
+
+    assert!(matches!(
+        tmux.paste("bdd-none", "x").await,
+        Err(TmuxError::NoSession(_))
+    ));
+    assert_eq!(buffers(&server.socket), "");
+}
+
+#[tokio::test]
+async fn paste_of_long_text_reaches_the_program() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    let out = dir.path().join("out.txt");
+    let script = write_script(
+        dir.path(),
+        "read.sh",
+        &format!(
+            "stty raw -echo; echo ready; head -c 40000 > '{}'; echo; echo done; sleep 30",
+            out.display()
+        ),
+    );
+    let program = script.to_str().expect("path");
+    tmux.new_session(&spec("bdd-long", dir.path(), &[program]))
+        .await
+        .expect("new session");
+    wait_for_capture(tmux, "bdd-long", CaptureOpts::default(), |text| {
+        text.starts_with("ready")
+    })
+    .await;
+    // A tmux command argument has a limit of about 16 KiB.
+    let text = "x".repeat(39_999) + ";";
+    tmux.paste("bdd-long", &text).await.expect("paste");
+    wait_for_capture(tmux, "bdd-long", CaptureOpts::default(), |capture| {
+        capture.lines().any(|l| l.trim() == "done")
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(&out).expect("output"), text);
+}
+
+#[tokio::test]
+async fn capture_with_cursor_returns_the_text_and_the_cursor() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    tmux.new_session(&spec("bdd-cur", dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session");
+    tmux.send_text("bdd-cur", "first", Duration::from_millis(20))
+        .await
+        .expect("send text");
+    tmux.send_literal("bdd-cur", "abc").await.expect("literal");
+    let deadline = Instant::now() + WAIT;
+    let (text, cursor) = loop {
+        let (text, cursor) = tmux
+            .capture_with_cursor("bdd-cur", &CaptureOpts::default())
+            .await
+            .expect("capture");
+        if cursor.x == 3 || Instant::now() > deadline {
+            break (text, cursor);
+        }
+        tokio::time::sleep(POLL).await;
+    };
+    assert_eq!((cursor.x, cursor.y, cursor.visible), (3, 2, true), "{text}");
+    assert_eq!(text.lines().count(), 24, "{text:?}");
+    assert_eq!(
+        text.lines().take(3).collect::<Vec<_>>(),
+        ["first", "first", "abc"]
+    );
+    assert!(text.ends_with('\n'));
+
+    let script = write_script(dir.path(), "hide.sh", r"printf 'x\033[?25l'; sleep 30");
+    let program = script.to_str().expect("path");
+    tmux.new_session(&spec("bdd-hide", dir.path(), &[program]))
+        .await
+        .expect("new session");
+    wait_for_capture(tmux, "bdd-hide", CaptureOpts::default(), |text| {
+        text.starts_with('x')
+    })
+    .await;
+    let (_, cursor) = tmux
+        .capture_with_cursor("bdd-hide", &CaptureOpts::default())
+        .await
+        .expect("capture");
+    assert!(!cursor.visible, "{cursor:?}");
+    assert!(matches!(
+        tmux.capture_with_cursor("bdd-none", &CaptureOpts::default())
+            .await,
+        Err(TmuxError::NoSession(_))
+    ));
+}
+
+/// The names of the paste buffers of the server.
+fn buffers(socket: &str) -> String {
+    let output = std::process::Command::new("tmux")
+        .args(["-L", socket, "list-buffers", "-F", "#{buffer_name}"])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .output()
+        .expect("list-buffers");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn capture_options() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    let script = concat!(
+        r"printf '\033[31mRED\033[0m\n'; ",
+        r"printf 'pad   \n'; ",
+        r"printf '%s\n' 0123456789012345678901234567890; ",
+        "exec cat",
+    );
+    let mut new = spec("bdd-cap", dir.path(), &["sh", "-c", script]);
+    new.width = 20;
+    new.height = 10;
+    tmux.new_session(&new).await.expect("new session");
+
+    let plain = CaptureOpts {
+        start: HISTORY,
+        ..CaptureOpts::default()
+    };
+    let text = wait_for_capture(tmux, "bdd-cap", plain, |text| {
+        text.contains("01234567890\n")
+    })
+    .await;
+    assert!(!text.contains('\x1b'), "capture:\n{text:?}");
+    assert_eq!(count_lines(&text, "RED"), 1);
+    assert_eq!(count_lines(&text, "pad"), 1);
+    assert_eq!(count_lines(&text, "01234567890123456789"), 1);
+    assert_eq!(count_lines(&text, "01234567890"), 1);
+
+    let escapes = CaptureOpts {
+        escapes: true,
+        ..plain
+    };
+    let text = tmux.capture("bdd-cap", &escapes).await.expect("capture -e");
+    assert!(text.contains("\x1b[31mRED"), "capture:\n{text:?}");
+
+    let joined = CaptureOpts {
+        join_wrapped: true,
+        ..plain
+    };
+    let text = tmux.capture("bdd-cap", &joined).await.expect("capture -J");
+    assert_eq!(
+        count_lines(&text, "0123456789012345678901234567890"),
+        1,
+        "capture:\n{text}"
+    );
+
+    let trailing = CaptureOpts {
+        trailing_spaces: true,
+        ..plain
+    };
+    let text = tmux
+        .capture("bdd-cap", &trailing)
+        .await
+        .expect("capture -N");
+    assert!(
+        text.lines().any(|line| line.starts_with("pad ")),
+        "capture:\n{text:?}"
+    );
+
+    let one_line = CaptureOpts {
+        start: Some(0),
+        end: Some(0),
+        ..CaptureOpts::default()
+    };
+    let text = tmux
+        .capture("bdd-cap", &one_line)
+        .await
+        .expect("capture -S -E");
+    assert_eq!(text.lines().count(), 1, "capture:\n{text:?}");
+}
+
+#[tokio::test]
+async fn resize_window_changes_pane_size() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    tmux.new_session(&spec("bdd-size", dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session");
+    tmux.resize_window("bdd-size", 132, 41)
+        .await
+        .expect("resize");
+    let size = tmux
+        .display("bdd-size", "#{pane_width}x#{pane_height} #{window-size}")
+        .await
+        .expect("display");
+    assert_eq!(size, "132x41 manual");
+    let panes = tmux.list_panes().await.expect("list panes");
+    assert_eq!(
+        (
+            pane(&panes, "bdd-size").width,
+            pane(&panes, "bdd-size").height
+        ),
+        (132, 41)
+    );
+}
+
+#[tokio::test]
+async fn duplicate_session_keeps_existing_options() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    let mut first = spec("bdd-dup", dir.path(), &["cat", "-u"]);
+    first.user_options = vec![(OPTION_BEAD.to_owned(), "first".to_owned())];
+    tmux.new_session(&first).await.expect("first session");
+
+    let mut second = first.clone();
+    second.user_options = vec![(OPTION_BEAD.to_owned(), "second".to_owned())];
+    let result = tmux.new_session(&second).await;
+    assert!(
+        matches!(&result, Err(TmuxError::DuplicateSession(name)) if name == "bdd-dup"),
+        "{result:?}"
+    );
+    let panes = tmux.list_panes().await.expect("list panes");
+    assert_eq!(panes.len(), 1);
+    assert_eq!(pane(&panes, "bdd-dup").bead.as_deref(), Some("first"));
+}
+
+#[tokio::test]
+async fn invalid_arguments_are_rejected_before_tmux_runs() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    let good = spec("bdd-ok", dir.path(), &["cat"]);
+
+    let mut cases = Vec::new();
+    cases.push(NewSession {
+        cwd: dir.path().join("missing"),
+        ..good.clone()
+    });
+    cases.push(NewSession {
+        argv: Vec::new(),
+        ..good.clone()
+    });
+    for name in ["", "bdd-a.b", "bdd-a:b", "=bdd", "bdd #{x}"] {
+        cases.push(NewSession {
+            name: name.to_owned(),
+            ..good.clone()
+        });
+    }
+    cases.push(NewSession {
+        env: vec![("A=B".to_owned(), "c".to_owned())],
+        ..good.clone()
+    });
+    cases.push(NewSession {
+        user_options: vec![("remain-on-exit".to_owned(), "off".to_owned())],
+        ..good.clone()
+    });
+    for case in cases {
+        let result = tmux.new_session(&case).await;
+        assert!(
+            matches!(result, Err(TmuxError::InvalidArgument(_))),
+            "{case:?}: {result:?}"
+        );
+    }
+    let result = tmux.has_session("bdd.x").await;
+    assert!(
+        matches!(result, Err(TmuxError::InvalidArgument(_))),
+        "{result:?}"
+    );
+    assert!(tmux.list_panes().await.expect("list panes").is_empty());
+}
+
+#[tokio::test]
+async fn unknown_error_is_failed_with_stderr() {
+    let server = TestServer::new();
+    let dir = temp_dir();
+    server
+        .tmux
+        .new_session(&spec("bdd-fail", dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session");
+    let result = server
+        .tmux
+        .set_option("bdd-fail", "no-such-option", "x")
+        .await;
+    match result {
+        Err(TmuxError::Failed {
+            args,
+            status,
+            stderr,
+        }) => {
+            assert!(args.contains(&"no-such-option".to_owned()), "{args:?}");
+            assert_eq!(status, Some(1));
+            assert!(!stderr.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn kill_server_stops_all_sessions() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    for name in ["bdd-k1", "bdd-k2"] {
+        tmux.new_session(&spec(name, dir.path(), &["cat", "-u"]))
+            .await
+            .expect("new session");
+    }
+    assert_eq!(tmux.list_panes().await.expect("list panes").len(), 2);
+    tmux.kill_server().await.expect("kill server");
+    assert!(tmux.list_panes().await.expect("list panes").is_empty());
+    tmux.kill_server().await.expect("kill server again");
+}
+
+#[test]
+fn attach_command_uses_exact_target_without_tmux_env() {
+    let command = Tmux::new("bdd-sock")
+        .with_config_file("/dev/null")
+        .attach_command("bdd-a_1");
+    assert_eq!(command.get_program(), "tmux");
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(
+        args,
+        [
+            "-L",
+            "bdd-sock",
+            "-f",
+            "/dev/null",
+            "attach-session",
+            "-t",
+            "=bdd-a_1"
+        ]
+    );
+    let removed: Vec<_> = command
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(key, _)| key)
+        .collect();
+    assert!(removed.contains(&"TMUX".as_ref()), "{removed:?}");
+    assert!(removed.contains(&"TMUX_PANE".as_ref()), "{removed:?}");
+}
+
+#[tokio::test]
+async fn slow_tmux_gives_timeout() {
+    let dir = temp_dir();
+    let slow = write_script(dir.path(), "slow-tmux", "sleep 10");
+    let tmux = Tmux::new("bdd-unused")
+        .with_binary(slow)
+        .with_timeout(Duration::from_millis(200));
+    let started = Instant::now();
+    let result = tmux.list_panes().await;
+    assert!(
+        matches!(&result, Err(TmuxError::Timeout { .. })),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn missing_binary_gives_not_installed() {
+    let tmux = Tmux::new("bdd-unused").with_binary("/nonexistent/tmux");
+    assert!(matches!(tmux.version().await, Err(TmuxError::NotInstalled)));
+    assert!(matches!(
+        tmux.list_panes().await,
+        Err(TmuxError::NotInstalled)
+    ));
+}

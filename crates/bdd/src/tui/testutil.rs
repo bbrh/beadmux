@@ -1,0 +1,166 @@
+//! Test data: a small bead graph, hand-made sessions and a fixed clock.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use bdd_beads::fake::{FakeBeadsClient, bead, dependency};
+use bdd_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
+use bdd_core::config::{PanelView, UiConfig};
+use bdd_core::runtime::SessionView;
+use bdd_core::{AgentSession, AgentStatus, session_name_for_bead};
+use chrono::{DateTime, TimeZone, Utc};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::app::{App, AppInit, Cmd, LoadedDetail, Msg, update};
+use crate::context::{ToolReport, ToolState};
+
+pub fn clock() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 4, 10, 4, 0)
+        .single()
+        .unwrap_or_default()
+}
+
+fn child(id: &str, title: &str, parent: &str) -> Bead {
+    let mut b = bead(id, title);
+    b.parent = Some(BeadId::from(parent));
+    b
+}
+
+/// The graph of the README mockup, with two more beads.
+pub fn beads() -> Vec<Bead> {
+    let mut epic = bead("bdtest-hkd", "Epic: auth");
+    epic.priority = 1;
+    epic.issue_type = "epic".to_owned();
+    let mut store = child("bdtest-hkd.2", "Session store", "bdtest-hkd");
+    store.status = BeadStatus::InProgress;
+    store.assignee = Some("alice".to_owned());
+    store.labels = vec!["backend".to_owned()];
+    store.description = Some(
+        "Store the sessions in **redis**.\n\n- one key per session\n- a TTL of `24h`".to_owned(),
+    );
+    store.acceptance_criteria = Some("1. Tests pass\n2. No data loss".to_owned());
+    let login = child("bdtest-hkd.1", "Login form", "bdtest-hkd");
+    let mut logout = child("bdtest-hkd.3", "Logout button", "bdtest-hkd");
+    logout.priority = 3;
+    logout.dependencies = Some(vec![dependency(
+        "bdtest-hkd.3",
+        "bdtest-hkd.1",
+        DepKind::Blocks,
+    )]);
+    let mut billing = bead("bdtest-k2m", "Epic: billing");
+    billing.issue_type = "epic".to_owned();
+    let invoice = child(
+        "bdtest-k2m.1",
+        "Invoice export with a long title that does not fit",
+        "bdtest-k2m",
+    );
+    let mut typo = bead("bdtest-a91", "Fix typo in footer");
+    typo.priority = 4;
+    typo.status = BeadStatus::Closed;
+    let mut dark = bead("bdtest-q7d", "Dark mode");
+    dark.priority = 3;
+    dark.status = BeadStatus::Deferred;
+    vec![epic, store, login, logout, billing, invoice, typo, dark]
+}
+
+pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
+    let created_at = Utc
+        .with_ymd_and_hms(2026, 12, 4, 10, 0, 0)
+        .single()
+        .unwrap_or_default();
+    SessionView {
+        session: AgentSession {
+            name: session_name_for_bead(bead_id),
+            bead_id: bead_id.to_owned(),
+            agent: "claude".to_owned(),
+            workdir: PathBuf::from("/work/demo"),
+            agent_session_id: None,
+            created_at,
+            resumed_at: None,
+            ended_at: None,
+            exit_code: None,
+        },
+        status,
+        attached: false,
+    }
+}
+
+/// A running agent on `bdtest-hkd.2` and a waiting one on `bdtest-hkd.1`.
+pub fn sessions() -> Arc<Vec<SessionView>> {
+    Arc::new(vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        session("bdtest-hkd.1", AgentStatus::Waiting),
+    ])
+}
+
+pub fn init(width: u16, height: u16) -> AppInit {
+    AppInit {
+        workspace: "demo".to_owned(),
+        tools: ToolReport {
+            bd: ToolState::Ok("1.0.5".to_owned()),
+            tmux: ToolState::Ok("3.5a".to_owned()),
+            claude: ToolState::Ok("2.0.0".to_owned()),
+        },
+        tmux: Ok(()),
+        ui: UiConfig {
+            default_view: PanelView::Agent,
+            capture_interval_ms: 100,
+            bell_on_waiting: true,
+            ..UiConfig::default()
+        },
+        show_closed: false,
+        warnings: Vec::new(),
+        clock: clock(),
+        screen: (width, height),
+    }
+}
+
+/// An app with the snapshot and the sessions loaded.
+pub fn loaded(width: u16, height: u16) -> App {
+    let mut app = App::new(init(width, height));
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    update(&mut app, Msg::Sessions(sessions()));
+    app
+}
+
+pub fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+pub fn ctrl(c: char) -> Msg {
+    Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+pub fn press(app: &mut App, c: char) -> Vec<Cmd> {
+    update(app, key(KeyCode::Char(c)))
+}
+
+/// Types each character of `text`.
+pub fn type_text(app: &mut App, text: &str) -> Vec<Cmd> {
+    text.chars().flat_map(|c| press(app, c)).collect()
+}
+
+/// Selects a bead by id with `j` presses from the top.
+pub fn select(app: &mut App, id: &str) {
+    press(app, 'g');
+    for _ in 0..50 {
+        if app.selected_id().map(BeadId::as_str) == Some(id) {
+            return;
+        }
+        press(app, 'j');
+    }
+    panic!("bead {id} is not visible");
+}
+
+/// Loads the detail of a bead from the fake client, like the DetailLoader.
+pub async fn detail(client: &FakeBeadsClient, id: &str) -> Msg {
+    let id = BeadId::from(id);
+    let result = match client.show(&id).await {
+        Ok(detail) => Ok(Box::new(LoadedDetail {
+            detail,
+            comments: client.comments(&id).await.map_err(|e| e.to_string()),
+        })),
+        Err(e) => Err(e),
+    };
+    Msg::DetailLoaded(id, result)
+}

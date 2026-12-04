@@ -1,0 +1,904 @@
+# Architecture
+
+This document gives the design of `bdd`. [README.md](README.md) gives the
+purpose and the features. Read the README first.
+
+## 1. Glossary
+
+Use these terms with these meanings in the code, the docs and the UI.
+
+**Bead**: One issue in the beads database. It has an id such as
+`bdtest-hkd.2`, a title, a status, a priority, a type and dependencies.
+
+**Workspace**: The beads database of one project. `bd where --json` gives its
+path, for example `<repo>/.beads`.
+
+**Project root**: The directory that contains the workspace. Agents start in
+this directory.
+
+**Parent**: The bead that a child bead belongs to, through a `parent-child`
+dependency. The tree shows only this relation.
+
+**Blocker**: A bead that a second bead depends on, through a `blocks`
+dependency. The tree does not show blockers as rows. It marks the blocked bead.
+
+**Agent**: A supported AI coding CLI. Version 1 has one agent: Claude Code.
+
+**Agent definition**: The data that tells `bdd` how to start an agent, how to
+install its hooks and how to read its status. It is a TOML file.
+
+**Agent session**: One run of an agent on one bead, inside one tmux session.
+It has a record in the session store.
+
+**Agent status**: The observed state of an agent session: `Starting`,
+`Running`, `Waiting`, `Idle`, `Exited` or `Unknown`.
+
+**Hook record**: A small JSON file that the `bdd hook` command writes when a
+Claude Code hook fires. It holds the last agent status.
+
+**Snapshot**: The full list of beads from one `bd list` call, with the tree
+that `bdd` builds from it.
+
+## 2. Design principles
+
+1. **The `bd` CLI is the only interface to beads data.** `bdd` does not open
+   the Dolt database. The embedded Dolt mode allows one writer, the schema has
+   a version guard, and beads has three backends (embedded, server, HTTP). The
+   `bd` CLI hides all of these. Every `bd` command that `bdd` uses has a
+   `--json` output.
+2. **tmux is the source of truth for agent liveness.** `bdd` can exit at any
+   time. The agents continue to run. At start, `bdd` reads the tmux server to
+   find the live agent sessions.
+3. **One process, no daemon.** The TUI process monitors the agents while it is
+   open. When it is closed, the Claude Code hooks continue to write hook
+   records, so `bdd` knows the status at the next start.
+4. **The core has no UI dependency.** All logic for beads, tmux, agents and
+   sessions is in the crate `bdd-core`. The crate `bdd` holds the CLI and the
+   TUI. A future daemon or web client can use `bdd-core` without changes.
+5. **Agent-specific behavior is data.** Launch flags, hook events and pane
+   patterns are in an agent definition file. A second agent needs a new file
+   and, at most, a small adapter.
+6. **Bead text is untrusted data.** Titles and descriptions can come from
+   other machines through `bd dolt pull`. `bdd` never puts bead text into a
+   shell command.
+
+## 3. System context
+
+```
+                ┌──────────────────────────── bdd (one process) ───────────────────────────┐
+  keyboard ───▶ │  TUI loop ◀── Msg channel ◀── BeadsSync · AgentMonitor · PaneStream ·      │
+  terminal ◀─── │                               HookWatcher                                │
+                └───────┬───────────────────────────────┬──────────────────────────────┬────┘
+                        │ bd … --json                   │ tmux -L bdd …                │ read
+                        ▼                               ▼                              │
+                 ┌─────────────┐              ┌──────────────────────┐                 │
+                 │  bd CLI     │              │ tmux server "bdd"    │                 │
+                 │  ▼          │              │  session bdd-<bead>  │                 │
+                 │  Dolt db    │◀── bd … ─────│   └ claude           │                 │
+                 │  (.beads/)  │   (agent)    │      │ hook events   │                 │
+                 └─────────────┘              └──────┼───────────────┘                 │
+                                                     ▼                                 │
+                                              bdd hook <event> ──▶ <data>/hooks/*.json ┘
+```
+
+The external programs are `bd`, `tmux` and `claude`. `bdd` calls each one as a
+child process. The agent calls `bd` itself, to read and close its bead.
+
+## 4. Process model
+
+`bdd` runs one tokio runtime. The main task owns the terminal and the
+application state. Background tasks send messages to the main task through one
+`mpsc` channel.
+
+| Task | Job | Trigger |
+| --- | --- | --- |
+| `BeadsSync` | Runs `bd list` and sends a new snapshot. | File change in the workspace, a timer, or a reload command. |
+| `DetailLoader` | Runs `bd show` and `bd comments` for the selected bead. | A change of selection, with a debounce. |
+| `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). |
+| `PaneStream` | Captures the pane of the agent in the right panel and sends frames. | A 100 ms timer, only while the Agent view is visible. |
+
+Three more processes are part of the system:
+
+- **The tmux server** on the socket `bdd`. It owns the agent processes.
+- **The agent** (`claude`) in a tmux pane.
+- **`bdd hook`**, a short-lived process that Claude Code starts for each hook
+  event. It writes one hook record and exits.
+
+## 5. Source layout
+
+The repository is a Cargo workspace with four crates. The three library
+crates have no terminal UI dependency. Together they are the "core" of
+principle 4. `bdd-beads` and `bdd-tmux` do not depend on other crates of the
+workspace, so they compile and test alone.
+
+```
+bdd/
+├── Cargo.toml                  # workspace, all dependency versions
+├── crates/
+│   ├── bdd-beads/              # beads integration
+│   │   └── src/
+│   │       ├── model.rs        # Bead, Dependency, BeadStatus (serde)
+│   │       ├── client.rs       # trait BeadsClient
+│   │       ├── cli.rs          # BdCli: runs `bd`, one command at a time
+│   │       ├── tree.rs         # BeadTree: build, sort, filter, roll-up
+│   │       └── watch.rs        # change detection for the workspace
+│   ├── bdd-tmux/               # async wrapper over the tmux CLI
+│   ├── bdd-core/               # agents, sessions, config, runtime
+│   │   ├── agents/
+│   │   │   └── claude.toml     # built-in agent definition, embedded with include_str!
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       ├── agent/
+│   │       │   ├── def.rs      # AgentDef, loaded from TOML
+│   │       │   ├── launch.rs   # argv, environment, hook settings file
+│   │       │   ├── status.rs   # pane rules and status precedence
+│   │       │   └── hook.rs     # hook record format, read and write
+│   │       ├── session/
+│   │       │   ├── model.rs    # AgentSession, AgentStatus
+│   │       │   ├── store.rs    # sessions.json, with a file lock
+│   │       │   └── reconcile.rs
+│   │       ├── runtime.rs      # start, stop, resume, monitor (wave 2)
+│   │       ├── config.rs
+│   │       └── paths.rs        # config, data and log directories
+│   └── bdd/                    # the binary
+│       └── src/
+│           ├── main.rs
+│           ├── cli/            # clap: start, ls, attach, stop, hook, doctor
+│           └── tui/
+│               ├── app.rs      # App state, Msg, Cmd, update()
+│               ├── exec.rs     # runs Cmd values, owns background tasks
+│               ├── keymap.rs
+│               ├── theme.rs
+│               └── view/       # tree.rs, detail.rs, agent.rs, status_bar.rs, help.rs
+```
+
+Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
+JSON output in `bdd-beads`, Claude Code pane captures and hook input in
+`bdd-core`.
+
+### Main dependencies
+
+| Crate | Use |
+| --- | --- |
+| `ratatui` 0.30, `crossterm` 0.29 (`event-stream`) | TUI. aoe uses the same versions. |
+| `tokio` | Runtime, child processes, timers, channels. |
+| `serde`, `serde_json`, `toml` | `bd` output, records, configuration. |
+| `clap` 4 (`derive`) | CLI. |
+| `notify` 8 with `notify-debouncer-full` | File change events for the workspace and hook records. |
+| `ansi-to-tui` | Converts captured pane text with ANSI codes to ratatui text. |
+| `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
+| `nucleo-matcher` | Fuzzy filter of the tree. |
+| `tui-input` | One-line input for prompts and the filter. |
+| `uuid` | The Claude Code session id. |
+| `directories` | Platform paths. |
+| `fd-lock` | File lock for the session store. |
+| `tracing`, `tracing-appender` | Logs to a file. |
+| `thiserror` (core), `anyhow` (binary) | Errors. |
+| `insta`, `tempfile` (dev) | Snapshot tests, test directories. |
+
+## 6. Domain model
+
+The types below are the contract between the modules. Field names follow the
+`bd` JSON output, which was checked against `bd` 1.0.5.
+
+```rust
+pub struct BeadId(pub String);
+
+#[derive(Deserialize)]
+pub struct Bead {
+    pub id: BeadId,
+    pub title: String,
+    #[serde(default)] pub description: Option<String>,
+    #[serde(default)] pub design: Option<String>,
+    #[serde(default)] pub acceptance_criteria: Option<String>,
+    #[serde(default)] pub notes: Option<String>,
+    pub status: BeadStatus,
+    pub priority: u8,                    // 0 is the highest
+    pub issue_type: String,              // task, bug, feature, epic, chore, ...
+    #[serde(default)] pub assignee: Option<String>,
+    #[serde(default)] pub parent: Option<BeadId>,
+    #[serde(default)] pub labels: Vec<String>,
+    #[serde(default)] pub dependencies: Option<Vec<Dependency>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)] pub closed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeadStatus { Open, InProgress, Blocked, Deferred, Closed, #[serde(other)] Other }
+
+#[derive(Deserialize)]
+pub struct Dependency {
+    pub issue_id: BeadId,
+    pub depends_on_id: BeadId,           // can be "external:<project>:<capability>"
+    #[serde(rename = "type")] pub kind: DepKind,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DepKind { Blocks, ParentChild, Related, DiscoveredFrom, Tracks, #[serde(other)] Other }
+
+pub struct AgentSession {
+    pub name: String,                    // tmux session name, for example "bdd-bdtest-hkd_2"
+    pub bead_id: BeadId,
+    pub agent: String,                   // agent definition id, "claude"
+    pub workdir: PathBuf,
+    pub agent_session_id: Uuid,          // passed to `claude --session-id`
+    pub created_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub exit_code: Option<i32>,
+}
+
+pub enum AgentStatus { Starting, Running, Waiting, Idle, Exited { code: Option<i32> }, Unknown }
+```
+
+Rules for the model:
+
+- Unknown JSON fields are ignored. Unknown enum values map to `Other`. A new
+  `bd` version must not break `bdd`.
+- `bd show --json` returns an array with one element. `bd list --json` returns
+  an array of beads.
+- In `bd show --json`, the `dependencies` field holds embedded beads with a
+  `dependency_type` field. In `bd list --json`, it holds edge records with a
+  `type` field. `bdd` uses the edge records from `bd list` for the tree and the
+  blocked marker. It uses `bd show` only for the Details view.
+- `AgentStatus` is not stored. `bdd` calculates it again from tmux, hook
+  records and pane parsing.
+
+## 7. Beads integration
+
+### 7.1 Commands
+
+`bdd` uses only these `bd` commands. All of them return JSON.
+
+| Command | Use | Phase |
+| --- | --- | --- |
+| `bd version --json` | Check the version, and select optional features. | 0 |
+| `bd where --json` | Find the workspace path and the id prefix. | 0 |
+| `bd list --all --limit 0 --json` | Load the snapshot. | 0 |
+| `bd show <id> --json` | Load the Details view. | 0 |
+| `bd comments <id> --json` | Load the comments in the Details view. | 0 |
+| `bd update <id> --claim` | Claim a bead from the UI. | 2 |
+| `bd update <id> --status <s>`, `bd close <id>` | Bead actions from the UI. | 2 |
+| `bd ready --json` | Find the next bead for an agent. | 2 |
+| `bd events tail --follow --since <seq>` | Incremental updates, when the `bd` version has it. | 3 |
+
+`bdd` runs `bd` with argv elements, never through a shell. It sets
+`BEADS_DIR` to the workspace path, so that `bd` opens the same workspace when
+the current directory changes.
+
+### 7.2 One command at a time
+
+The embedded Dolt mode allows one writer. Agents also run `bd`. To keep the
+contention low, `BdCli` is an actor with a queue:
+
+- It runs one `bd` process at a time.
+- It merges a reload request into a reload that is already in the queue.
+- Each command has a timeout of 15 seconds.
+- When `bd` fails with a lock error, `BdCli` tries again after 200 ms, 400 ms
+  and 800 ms. Then it reports the error. `BdCli` does not retry a timeout.
+- When a reload fails, `bdd` keeps the last good snapshot and shows the error
+  in the status bar.
+
+`bd` 1.0.5 in the embedded mode prints no lock error. A second process waits
+for the file lock `.beads/embeddeddolt/<db>/.dolt/noms/LOCK` with no message
+and no time limit. A measured wait was 70 seconds. Thirty parallel writes all
+succeeded, and the slowest took 14 seconds. Thus the 15 second timeout is the
+lock signal in the embedded mode. The lock texts that `BdCli` retries come
+from the server mode and from newer `bd` versions.
+
+Teams with many parallel agents can use `bd init --server`. `bdd` does not
+need a change for the server mode.
+
+### 7.3 Change detection
+
+`BeadsSync` reloads the snapshot when one of these events occurs:
+
+1. A file in the workspace directory changes. The debounce is 250 ms. The
+   minimum time between two reloads is 1 second. The signal comes about
+   0.5 seconds after a write.
+2. The fallback timer expires. The default is 10 seconds. The timer catches
+   changes that do not touch local files, for example in the server mode.
+3. The user presses `R`.
+
+Every `bd` read also rewrites files under `.beads/embeddeddolt/`, with the
+same content. `bd show` also writes `.beads/last-touched`. Without a filter,
+each reload would cause the next reload. A path filter cannot separate reads
+from writes, because a write changes the same files. Thus the watcher keeps a
+fingerprint (length and hash) of each file and sends a signal only when a
+fingerprint changes. It ignores lock files, temporary files and
+`last-touched`. A contract test proves that reads give no signal, that a
+write gives a signal, and that the reload after it gives no new signal.
+
+In phase 3, `bdd` uses `bd events tail --follow` when `bd` supports it. A new
+journal record causes a reload of one bead instead of all beads. `bd` 1.0.5
+does not have this command, so the file watch stays as the fallback.
+
+### 7.4 Tree build
+
+`BeadTree::build(snapshot, filter)` does these steps:
+
+1. Put each bead under its `parent`. A bead without a parent is a root. A
+   bead whose parent is not in the snapshot is also a root.
+2. Calculate the blocked marker. A bead is blocked when it has a `blocks`
+   dependency on a bead that is not closed, or when its stored status is
+   `blocked`.
+3. Apply the filter. When a bead matches, its ancestors are also visible, in a
+   dim style. Closed beads are hidden unless the user presses `a`.
+4. Sort the children of each node: first by status (in progress, open,
+   blocked, deferred, closed), then by priority, then by id in natural order
+   (`x.2` before `x.10`).
+5. Calculate the agent roll-up for each node: the count of agent sessions in
+   the subtree, and the most urgent status. The order of urgency is
+   `Waiting`, `Running`, `Starting`, `Idle`, `Exited`.
+
+The tree keeps the expanded state and the selection by bead id, so a reload
+does not move the cursor.
+
+## 8. Agent integration
+
+### 8.1 Agent definition
+
+An agent definition is a TOML file. The built-in file
+`crates/bdd-core/agents/claude.toml` is in the binary. A user file with the
+same id in `<config>/agents/` replaces it. The doc comment on `AgentDef` in
+`crates/bdd-core/src/agent/def.rs` is the full reference. An extract:
+
+```toml
+id = "claude"
+command = "claude"
+
+[launch]                              # each flag is a list of argv elements
+session_id_args = ["--session-id", "{uuid}"]
+resume_args = ["--resume", "{uuid}"]
+settings_args = ["--settings", "{path}"]
+system_prompt_args = ["--append-system-prompt", "{text}"]
+permission_mode_args = ["--permission-mode", "{mode}"]
+prompt_args = ["{prompt}"]
+send_enter_delay_ms = 150
+
+[[hooks]]                             # one entry per Claude Code hook group
+event = "PreToolUse"
+status = "running"
+waiting_tools = ["AskUserQuestion"]   # `bdd hook` writes "waiting" for these tools
+
+[[hooks]]
+event = "Notification"
+matcher = "permission_prompt|elicitation_dialog"
+status = "waiting"
+
+[pane]
+last_lines = 15                       # pane rules read the last 15 lines that are not empty
+
+[[pane_rules]]                        # first match wins, case is ignored
+status = "running"
+contains_any = ["esc to interrupt", "ctrl+c to interrupt"]
+```
+
+Flags are argv lists, not strings, so `bdd` never splits a string. There is
+one `PreToolUse` hook for all tools. A second hook for `AskUserQuestion` only
+would race with the general hook for the same tool call, so `bdd hook` checks
+`tool_name` itself.
+
+The pane patterns come from hand-written fixtures. Confirm them against pane
+captures of the current Claude Code version, and keep these captures as test
+fixtures.
+
+### 8.2 tmux conventions
+
+- **Socket**: `bdd` uses its own tmux server, `tmux -L bdd`. The agents do not
+  mix with the sessions of the user. The socket name is a setting.
+- **Session name**: `bdd-` and the bead id. tmux does not allow `.` and `:` in
+  session names, so `bdd` changes them to `_`. Example: `bdtest-hkd.2` gives
+  `bdd-bdtest-hkd_2`.
+- **User options** on each session hold the real data, so `bdd` can find its
+  sessions without the session store:
+  - `@bdd_bead`: the bead id.
+  - `@bdd_project`: the canonical path of the workspace.
+  - `@bdd_agent`: the agent definition id.
+- **Session options**: `remain-on-exit on`, so the last output stays visible
+  after the agent exits. `window-size manual`, so `bdd` controls the pane size
+  when no client is attached.
+- **One query for all sessions**: `AgentMonitor` runs one command per tick:
+  `tmux -L bdd list-panes -a -F '#{session_name}\t#{@bdd_bead}\t#{@bdd_project}\t#{pane_dead}\t#{pane_dead_status}\t#{session_attached}'`.
+
+### 8.3 Start an agent
+
+When the user presses `s` on a bead, `bdd` does these steps:
+
+```
+TUI          exec            session store      tmux                 claude
+ │ Cmd::StartAgent(bead)                                               │
+ │──────────▶│ 1. refuse if a live session for the bead exists         │
+ │           │ 2. new uuid, write <data>/sessions/<name>/settings.json │
+ │           │ 3. delete the old hook record of <name>                 │
+ │           │ 4. render the prompt                                    │
+ │           │ 5. new-session -d -s <name> -c <root> -x W -y H         │
+ │           │    -e BDD_SESSION=<name> -e BEADS_DIR=<ws> -- claude …  │
+ │           │──────────────────────────────────────▶│ start ─────────▶│
+ │           │ 6. set-option @bdd_bead, @bdd_project, @bdd_agent,      │
+ │           │    remain-on-exit, window-size                          │
+ │           │──────────────────────────────────────▶│                 │
+ │           │ 7. add record  ─▶│                                      │
+ │◀──────────│ Msg::AgentStarted(name)                                 │
+```
+
+The argv of the agent, for Claude Code:
+
+```
+claude --session-id <uuid>
+       --settings <data>/sessions/<name>/settings.json
+       --append-system-prompt <system prompt>
+       [--permission-mode <mode>]
+       <prompt>
+```
+
+tmux runs a command with many arguments directly, without `sh -c`. The bead
+title in the prompt therefore cannot change the command.
+
+The settings file adds hooks for this session only. It does not change the
+Claude Code settings of the user or of the project. Each hook calls the `bdd`
+binary with its absolute path from `std::env::current_exe()`, quoted for `sh`.
+The command carries the event and the status, so `bdd hook` needs no table:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "timeout": 10,
+      "command": "'/abs/path/bdd' hook --event UserPromptSubmit --status running" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "timeout": 10,
+      "command": "'/abs/path/bdd' hook --event PreToolUse --status running --waiting-tool AskUserQuestion" }] }],
+    "Notification": [{ "matcher": "permission_prompt|elicitation_dialog",
+      "hooks": [{ "type": "command", "timeout": 10,
+        "command": "'/abs/path/bdd' hook --event Notification --status waiting" }] }]
+  }
+}
+```
+
+The real file has one entry for each `[[hooks]]` entry of the agent
+definition.
+
+### 8.4 Prompt
+
+The prompt is a template in the configuration. The default:
+
+```
+You work on bead {id}: "{title}".
+Run `bd show {id}` to read the full description and the acceptance criteria.
+Run `bd update {id} --claim` before you start.
+When the work is complete, run `bd close {id}` with a short reason.
+```
+
+The system prompt tells the agent that it runs under `bdd`, and that the
+operator can see its output. The agent claims the bead itself, so the beads
+audit trail records the agent session (`bd close` records `CLAUDE_SESSION_ID`).
+
+### 8.5 The `bdd hook` command
+
+Claude Code starts `bdd hook` for each hook event and gives the event as JSON
+on stdin. The command:
+
+1. Reads `BDD_SESSION` from the environment. If it is not set, it exits with
+   code 0 and does nothing.
+2. Reads `--event`, `--status` and `--waiting-tool` from its arguments, and
+   `session_id` and `tool_name` from stdin. Bad JSON on stdin does not stop
+   the write, because the status is in the arguments.
+3. Uses the status from the arguments. When `tool_name` is one of the
+   `--waiting-tool` values, the status is `waiting`.
+4. Writes `<data>/hooks/<session>.json` atomically (a temporary file, then a
+   rename):
+
+   ```json
+   { "status": "waiting", "event": "Notification", "at": "2026-12-04T10:51:00Z",
+     "agent_session_id": "5f0c…" }
+   ```
+
+5. Exits with code 0 in all cases. A hook must never stop the agent.
+
+The command must finish in less than 50 ms. It does not load the beads
+snapshot, the configuration or connect to tmux, and it runs before the
+argument parser and without a tokio runtime. A release build takes 11.5 ms
+(median of 20 runs).
+
+### 8.6 Status detection
+
+`AgentMonitor` calculates the status of each agent session with these rules,
+in this order:
+
+1. **Exited**: the session is not in the tmux list, or `pane_dead` is `1`.
+   The exit code comes from `pane_dead_status`.
+2. **Hook status**: a hook record exists for the current run. Three
+   corrections apply. Each one uses only a capture that is newer than the
+   hook record:
+   - If the pane rules match `Waiting`, the status is `Waiting`.
+   - If the hook status is `Waiting` and the pane rules match `Running`, the
+     status is `Running`. The agent continued after the prompt.
+   - If the hook status is `Running` and the pane rules match no `Running`
+     pattern for 10 seconds, the status is `Idle`. Claude Code fires no hook
+     when the user stops a turn with `Esc`.
+3. **Pane status**: no hook record exists. The first pane rule that matches
+   gives the status. This level is the fallback when the hooks do not work.
+4. **Starting**: no hook record and no pane match during the first 30 seconds.
+5. **Unknown**: in all other cases.
+
+Pane parsing captures the visible screen without ANSI codes, and checks the
+rules against the last 15 lines that are not empty. It runs at each monitor
+tick (1 second), only for sessions that need it: sessions without a hook
+record, and sessions with the hook status `Running` or `Waiting`.
+
+The `notify` watcher on `<data>/hooks/` starts a tick 20 ms after a hook
+record changes. Thus a hook status reaches the TUI in about 50 ms. The
+1 second timer alone could not meet the 1 second target of phase 1, because
+its worst case is 1 second plus the time of the tick. An outside kill shows
+`Exited` at the next tick.
+
+`AgentMonitor` sends a message only when a status changes. A change to
+`Waiting` rings the terminal bell. The bell is a setting.
+
+### 8.7 Output in the right panel
+
+`PaneStream` runs only while the Agent view shows a session.
+
+- Every 100 ms it runs `tmux capture-pane -p -e -N -t <name>`. With a scroll
+  offset, it adds `-S -<offset>`.
+- It converts the text with `ansi-to-tui` and sends `Msg::PaneFrame`.
+- It sends a frame only when the text changed since the last frame.
+- When the right panel changes size, and no client is attached
+  (`session_attached` is `0`), it runs `tmux resize-window -t <name> -x W -y H`.
+  Claude Code then draws for the size of the panel.
+
+This method starts 10 `tmux` processes per second for one visible session. The
+cost is low on a local machine. Phase 3 replaces it with tmux control mode
+(`tmux -C`), which sends `%output` events on one connection, and a `vt100`
+parser.
+
+### 8.8 Live focus, attach, prompt, stop and resume
+
+- **Live focus** (`Enter`): the keys of the user go to the agent pane, and
+  the TUI stays on the screen (9.4). `bdd` uses these tmux calls:
+  - Text: `tmux send-keys -t =<name>: -l -- <text>`. No `Enter` follows.
+  - Other keys: `tmux send-keys -t =<name>: -- <key>...` with tmux key
+    names, for example `Enter`, `BTab` or `C-c`.
+  - Paste: `tmux load-buffer -b <buffer> -` reads the text from stdin, then
+    `paste-buffer -p -d -b <buffer> -t =<name>:` pastes it and deletes the
+    buffer. One tmux call runs both commands. The buffer name is private
+    (`bdd-paste-<pid>-<n>`). tmux adds the bracketed paste marks when the
+    agent asked for them. stdin is necessary, because a tmux command has a
+    size limit of about 16 KiB.
+  - Capture: `capture-pane` and `display-message -p '#{cursor_x}
+    #{cursor_y} #{cursor_flag}'` in one tmux call. The last output line is
+    the cursor.
+
+  The runtime methods `send_keys`, `send_literal` and `paste` accept only a
+  live session in the current session list. All values go through the
+  argument escape of `bdd-tmux`, so a text that ends with `;` stays
+  unchanged.
+- **Attach** (`f`): the main task stops the event stream, leaves the
+  alternate screen, disables raw mode, and runs
+  `tmux -L bdd attach -t =<name>` with the terminal of the user. When the
+  user detaches (`Ctrl-b d`), the main task restores the terminal and draws
+  again. When `bdd` itself runs inside tmux, the attach makes a nested
+  client. The user must press the tmux prefix two times.
+- **Prompt** (`p`): a one-line input. `bdd` runs
+  `tmux send-keys -t <name> -l -- <text>`, waits `send_enter_delay_ms`, then
+  runs `tmux send-keys -t <name> Enter`.
+- **Stop** (`x`): after a confirmation, `bdd` runs `tmux kill-session`. The
+  record stays in the store with the status `Exited`, so the user can resume.
+- **Resume** (`r`): `bdd` starts a new tmux session with the same name and
+  `claude --resume <uuid>` instead of `--session-id` and the prompt.
+
+## 9. TUI
+
+### 9.1 State and update loop
+
+The TUI uses one state value and a pure update function.
+
+```rust
+enum Msg {
+    Key(KeyEvent),
+    Paste(String),
+    Resize(u16, u16),
+    BeadsLoaded(Result<Snapshot, BeadsError>),
+    DetailLoaded(BeadId, Result<BeadDetail, BeadsError>),
+    AgentStatus(String, AgentStatus),
+    AgentStarted(String),
+    AgentFailed(BeadId, String),
+    PaneFrame(String, ratatui::text::Text<'static>, Option<PaneCursor>),
+    InputFailed(String, String),
+}
+
+enum Cmd {
+    ReloadBeads,
+    LoadDetail(BeadId),
+    StartAgent(BeadId),
+    StopAgent(String),
+    ResumeAgent(String),
+    SendPrompt(String, String),
+    Attach(String),
+    SendInput(String, AgentInput),
+    StreamPane(Option<StreamTarget>),
+}
+
+fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
+fn view(app: &App, frame: &mut Frame);
+```
+
+The main loop uses `tokio::select!` over the crossterm event stream, the `Msg`
+channel and a frame timer. It calls `update`, gives the `Cmd` values to the
+executor, and draws when the state changed. The executor handles `Cmd::Attach`
+in the main task, because the attach needs the terminal. All other commands
+run in background tasks.
+
+Tests call `update` directly with messages. They do not need a terminal,
+`bd` or tmux.
+
+### 9.2 Layout
+
+- The left panel uses 40% of the width, with a minimum of 32 columns. The
+  right panel uses the rest.
+- Below 100 columns, the TUI shows one panel at a time. `Tab` changes the
+  panel.
+- The bottom line shows the key hints on the left, and the health of `bd`
+  and `tmux` on the right.
+- The panels share one border. The style follows the aoe rules: rounded
+  borders, one column of padding, and text symbols instead of emoji, because
+  emoji do not have a stable width.
+
+### 9.3 Right panel modes
+
+- **Details**: the header has the id, the type, the status, the priority and
+  the assignee. The body has the description, design, acceptance criteria and
+  notes as markdown, then the dependencies and the comments.
+- **Agent**: a status line (`● Running · claude · 4m · bdd-bdtest-hkd_2`),
+  then the last pane frame.
+
+When the selected bead has an agent session, the right panel shows the mode
+that the user selected last. When the bead has no agent session, the panel
+shows Details. The tree keeps the focus. `PgUp`, `PgDn`, `Ctrl-u` and `Ctrl-d`
+scroll the right panel.
+
+### 9.4 Live focus
+
+`Enter` on a bead with a live agent gives the live focus to the agent. The
+layout does not change.
+
+- The right panel shows the Agent view. Its border and its header change to
+  the accent color, and the header shows `LIVE`. The status bar shows
+  `Keys go to <name> · Ctrl-q returns`.
+- All keys go to the agent, in order. `Esc`, `Ctrl-c`, `q` and `Tab` also go
+  to the agent. Only the exit key stays in `bdd`. The default exit key is
+  `Ctrl-q`. The setting `ui.focus_exit_key` changes it, for example to
+  `ctrl-g`, `alt-x` or `f12`. The exit key must have Ctrl or Alt, or be a
+  function key. `bdd` does not use `Ctrl-]` or `Ctrl-\`, because some macOS
+  terminals do not send them.
+- A character goes as text. Other keys go as tmux key names: `Enter`, `Tab`,
+  `BTab` (Shift-Tab), `BSpace`, `Escape`, the arrows, `Home`, `End`,
+  `PPage`, `NPage`, `DC`, `IC` and `F1` to `F12`, with the prefixes `C-`
+  (Ctrl), `M-` (Alt) and `S-` (Shift). A bracketed paste goes as one paste.
+- The executor keeps one input queue for each session. One task sends the
+  inputs of a queue in order. It takes all inputs that wait, and joins
+  consecutive text into one `send-keys -l` call and consecutive keys into
+  one `send-keys` call. The executor never starts one task for each key,
+  because tasks can change the order of the keys.
+- While the focus is on, the pane stream captures every
+  `ui.focus_capture_interval_ms` (default 33 ms). It also captures at once
+  after each round of the input queue. Input moves the Agent view to the
+  live end.
+- When the agent shows its cursor, the TUI shows the terminal cursor at the
+  same position in the right panel.
+- The user cannot change the selection while the focus is on. When the agent
+  exits, when its session goes away, or when its bead leaves the tree, the
+  focus ends with a message.
+- On an exited agent, `Enter` shows a message that tells the user to press
+  `r`. `Enter` does not resume the agent, because a resume starts a new
+  process.
+- `f` attaches the terminal to the agent session full screen (8.8).
+
+## 10. Persistence and start-up
+
+### 10.1 Files
+
+| Path | Content | Writer |
+| --- | --- | --- |
+| `<config>/config.toml` | Global settings. | The user. |
+| `<config>/agents/*.toml` | Agent definitions from the user. | The user. |
+| `<project root>/.bdd.toml` | Project settings. | The user. |
+| `<data>/projects/<hash>/sessions.json` | Agent session records of one workspace. `<hash>` is a hash of the workspace path. | `bdd`, `bdd start`, `bdd stop`. |
+| `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session. | `bdd`. |
+| `<data>/hooks/<name>.json` | The last hook record of one session. | `bdd hook`. |
+| `<data>/logs/bdd.log` | Logs. The TUI never writes logs to the terminal. | `bdd`. |
+
+`<config>` and `<data>` come from the `directories` crate. On Linux they are
+`~/.config/bdd` and `~/.local/share/bdd`. On macOS both are
+`~/Library/Application Support/bdd`.
+
+The TUI and the CLI can both write `sessions.json`. Each write takes a file
+lock, reads the file, changes it, writes a temporary file and renames it.
+
+### 10.2 Start-up sequence
+
+1. Load the configuration.
+2. Run `bd where --json` to find the workspace. Stop with a clear message if
+   there is no workspace.
+3. Check the versions of `bd`, `tmux` and `claude`. Show missing tools in the
+   status bar. `bdd` can show beads without tmux or `claude`.
+4. Load `sessions.json`.
+5. Read the tmux sessions on the socket. Keep only sessions whose
+   `@bdd_project` is this workspace.
+6. Reconcile the records with the tmux sessions:
+
+   | Record | tmux session | Result |
+   | --- | --- | --- |
+   | Yes | Yes | Live session. |
+   | Yes | No | Status `Exited`. The user can resume or remove it. |
+   | No | Yes | Make a record from the user options. |
+
+7. Load the snapshot and build the tree.
+8. Start the background tasks and draw the first frame.
+
+## 11. Configuration
+
+Built-in defaults come first. The global file overrides them. The project
+file overrides the global file. Command-line flags override all files.
+
+```toml
+[beads]
+bd_path = "bd"
+show_closed = false
+reload_interval_secs = 10
+command_timeout_secs = 15
+
+[tmux]
+socket = "bdd"
+
+[agent]
+default = "claude"
+
+[agents.claude]
+command = "claude"
+args = []
+permission_mode = "default"
+prompt = """
+You work on bead {id}: "{title}".
+Run `bd show {id}` to read the full description and the acceptance criteria.
+Run `bd update {id} --claim` before you start.
+When the work is complete, run `bd close {id}` with a short reason.
+"""
+
+[ui]
+default_view = "agent"         # agent or details
+capture_interval_ms = 100
+bell_on_waiting = true
+focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
+focus_capture_interval_ms = 33 # the capture interval while the agent has the focus
+```
+
+**Security rule**: a project file comes from the repository, and a repository
+can come from anybody. `bdd` ignores the keys `bd_path`, `agents.*.command`,
+`agents.*.args` and `agents.*.permission_mode` in `.bdd.toml`, and shows a
+warning. The first three start programs. The last one can turn off the
+permission prompts of the agent. Thus only the global file can set them.
+beads has the same rule for `.beads/.env`.
+
+## 12. Errors and logs
+
+- `bdd-core` returns typed errors (`BeadsError`, `TmuxError`, `AgentError`)
+  made with `thiserror`. The binary uses `anyhow` at the top level.
+- A background task never stops the TUI. It sends an error message, and the
+  status bar shows it until the next success.
+- A failed agent start shows the error and the last 20 lines of the pane in a
+  dialog.
+- `tracing` writes to `<data>/logs/bdd.log`. `BDD_LOG=debug` sets the level.
+  Each `bd` and `tmux` call is logged with its argv, duration and exit code.
+
+## 13. Tests
+
+| Level | What | How |
+| --- | --- | --- |
+| Unit | Tree build, sort, filter, roll-up, blocked marker. | JSON fixtures from real `bd list` output. |
+| Unit | Status rules and status precedence. | Text fixtures from real Claude Code panes: idle, running, permission prompt, question. |
+| Unit | `update()` transitions. | Messages in, state and commands out. |
+| Unit | Hook event mapping. | JSON fixtures of Claude Code hook input. |
+| Snapshot | Tree row, Details view, status bar. | ratatui `TestBackend` and `insta`. |
+| Integration | `BdCli`. | A fake `bd` script on `PATH` that returns fixtures, errors and delays. |
+| Integration | tmux wrapper, start, stop, monitor. | Real tmux on a private socket (`bdd-test-<pid>`), with a fake agent script instead of `claude`. |
+| Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDD_CONTRACT_TESTS=1`. |
+
+The tests never start the real `claude`.
+
+## 14. Phases
+
+Each phase ends with a check that a person can do by hand.
+
+### Phase 0: beads browser
+
+Workspace discovery, `BdCli`, snapshot, tree, Details view, filter, closed
+toggle, live reload, `bdd doctor`.
+
+**Exit check**: the tree shows the same beads as `bd list --all`. A change
+made with `bd` in a second terminal is visible in 2 seconds or less.
+
+### Phase 1: version 1
+
+tmux wrapper, agent definition, start, stop, resume, attach, prompt, `bdd
+hook`, status detection, `PaneStream`, session store, reconciliation, and the
+CLI commands `start`, `ls`, `attach` and `stop`.
+
+**Exit check**:
+
+1. Start agents on three beads. Each bead shows an agent marker.
+2. Quit `bdd` and open it again. The three agents show with the correct
+   status.
+3. Cause a permission prompt. The bead shows `Waiting` in 1 second or less.
+4. Kill an agent from outside `bdd`. The bead shows `Exited` in 2 seconds or
+   less.
+
+### Phase 2: isolation and flow
+
+- A git worktree and a branch `bead/<id>` for each agent session. This is a
+  setting.
+- Bead actions in the UI: claim, change status, close.
+- More than one agent session on one bead.
+- Desktop notifications for `Waiting`.
+- "Start an agent on the next ready bead", from `bd ready --json`.
+
+### Phase 3: scale
+
+- tmux control mode and a `vt100` parser for the Agent view.
+- More agents (Codex, OpenCode) with new agent definitions.
+- A `BeadsClient` for the `bd serve` HTTP backend.
+- Incremental updates from `bd events tail --follow`.
+- A daemon and a web client on top of `bdd-core`.
+
+## 15. Risks and open questions
+
+1. **Lock contention**: the embedded Dolt mode allows one writer, and `bd`
+   1.0.5 waits for the lock without a message (section 7.2). `bdd` reads
+   often, and many agents write. With many agents, a reload can wait longer
+   than the 15 second timeout. Measure the effect with five real agents. If
+   the contention is high, increase the reload interval or recommend the
+   server mode. In phase 2, do not kill a `bd` write at the timeout without a
+   check of its result.
+2. **Changes in the `bd` JSON output**: beads changes quickly. The local `bd`
+   1.0.5 does not have `bd events`, but the upstream source has it. Keep the
+   model tolerant and keep the contract test.
+3. **Changes in the Claude Code screen**: pane patterns break when Claude Code
+   changes its UI. The hooks are the main source for this reason. Keep the
+   pane fixtures up to date.
+4. **Agents in one working tree**: in version 1, all agents work in the
+   project root, and their changes can conflict. Phase 2 adds worktrees. Before
+   that work, confirm how `bd` finds the workspace from a linked git worktree
+   (`bd where` in the worktree).
+5. **Nested tmux**: when `bdd` runs inside tmux, the attach makes a nested
+   client. An alternative is to use the default tmux server of the user and
+   `switch-client`. Decide this in phase 1.
+6. **Blockers in the tree**: the tree shows only the parent-child hierarchy.
+   A separate dependency view (`bd dep tree`) can come later if users need it.
+7. **Pane patterns not confirmed**: the Claude Code pane fixtures are written
+   by hand. No test has run the real `claude`. Capture real panes (idle,
+   running, permission prompt, question) and replace the fixtures.
+8. **Watcher on Linux**: the workspace watcher was tested on macOS (FSEvents)
+   only. Test it on Linux (inotify).
+9. **External dependencies**: `bd show` in 1.0.5 does not return `external:`
+   dependencies. The Details view must take them from the `bd list` edges.
+10. **User tmux configuration**: when `bdd` starts the `bdd` tmux server, the
+    server reads `~/.tmux.conf`. This keeps the key bindings of the user for
+    an attach, but a user option can change the behavior of the agent panes.
+    Decide whether to start the server with `-f /dev/null` or with a `bdd`
+    configuration file.
+11. **Small known defects**: a `forget` in one process at the same time as a
+    monitor tick in a second process can bring the record back as `Exited`.
+    The session store and hook records use synchronous file I/O inside async
+    tasks. The files are small, so the delay is short.
+
+## 16. References
+
+- aoe glossary: `CONTEXT.md` in agent-of-empires.
+- aoe Claude Code hook mapping: `assets/agents/claude.toml`.
+- aoe status detection: `src/tmux/status_detection.rs` and
+  `src/tmux/detect/manifests/claude.toml`.
+- aoe visual rules: `DESIGN.md`, section "TUI".
+- beads overview: `README.md` in beads.
+- beads dependencies: `docs/cli-reference/dep.md`.
+- beads events journal: `docs/cli-reference/events.md`.

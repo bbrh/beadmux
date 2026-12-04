@@ -1,0 +1,542 @@
+//! Pane rules and the status precedence (ARCHITECTURE 8.6).
+//!
+//! The functions here do not read the clock. The caller gives the time, so
+//! tests are deterministic.
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::agent::def::AgentDef;
+use crate::agent::hook::{HookRecord, HookStatus};
+use crate::session::model::{AgentStatus, TmuxState};
+
+/// The time after the start during which no signal gives `Starting`.
+pub const STARTING_PERIOD: TimeDelta = TimeDelta::seconds(30);
+/// The time after which a `running` hook with no `Running` pane match gives `Idle`.
+pub const RUNNING_STALE_AFTER: TimeDelta = TimeDelta::seconds(10);
+
+/// The status that a pane rule gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneStatus {
+    /// The agent works on a turn.
+    Running,
+    /// The agent waits for the operator.
+    Waiting,
+    /// The agent waits for a new prompt.
+    Idle,
+}
+
+impl From<PaneStatus> for AgentStatus {
+    fn from(status: PaneStatus) -> Self {
+        match status {
+            PaneStatus::Running => AgentStatus::Running,
+            PaneStatus::Waiting => AgentStatus::Waiting,
+            PaneStatus::Idle => AgentStatus::Idle,
+        }
+    }
+}
+
+/// Removes ANSI escape sequences (CSI, OSC, DCS and others) and control
+/// characters other than newline and tab.
+pub fn strip_ansi(text: &str) -> String {
+    const ESC: char = '\u{1b}';
+    const BEL: char = '\u{7}';
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    // Skips a string sequence that ends with ST (`ESC \`) or, when `bel` is
+    // true, with BEL.
+    let skip_string = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>, bel: bool| {
+        while let Some(c) = chars.next() {
+            if bel && c == BEL {
+                break;
+            }
+            if c == ESC {
+                if chars.peek() == Some(&'\\') {
+                    chars.next();
+                }
+                break;
+            }
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            ESC => match chars.next() {
+                Some('[') => skip_csi(&mut chars),
+                Some(']') => skip_string(&mut chars, true),
+                Some('P' | 'X' | '^' | '_') => skip_string(&mut chars, false),
+                // An intermediate byte, for example `ESC ( B`, takes one more character.
+                Some('\u{20}'..='\u{2f}') => {
+                    chars.next();
+                }
+                Some(_) | None => {}
+            },
+            '\u{9b}' => skip_csi(&mut chars),
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn skip_csi(chars: &mut impl Iterator<Item = char>) {
+    for c in chars.by_ref() {
+        if ('\u{40}'..='\u{7e}').contains(&c) {
+            break;
+        }
+    }
+}
+
+/// Applies the pane rules of `def` to a pane capture. The function removes
+/// ANSI codes first. Each rule looks at the last N lines that are not empty,
+/// and matching ignores case. The first rule that matches gives the status.
+pub fn detect_pane_status(def: &AgentDef, text: &str) -> Option<AgentStatus> {
+    let plain = strip_ansi(text).to_lowercase();
+    let lines: Vec<&str> = plain
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    def.pane_rules.iter().find_map(|rule| {
+        let count = rule.last_lines.unwrap_or(def.pane.last_lines);
+        let region = lines[lines.len().saturating_sub(count)..].join("\n");
+        let contains = |p: &String| region.contains(&p.to_lowercase());
+        let any = rule.contains_any.is_empty() || rule.contains_any.iter().any(contains);
+        let all = rule.contains_all.iter().all(contains);
+        (any && all).then_some(rule.status.into())
+    })
+}
+
+/// The pane input of one [`StatusTracker::observe`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSample {
+    /// No pane capture in this tick. The tracker keeps the last result.
+    NotCaptured,
+    /// A pane capture, with the result of [`detect_pane_status`].
+    Captured(Option<AgentStatus>),
+}
+
+/// The input of one [`StatusTracker::observe`] call.
+#[derive(Debug, Clone, Copy)]
+pub struct Observation<'a> {
+    /// The tmux state of the session.
+    pub tmux: TmuxState,
+    /// The hook record of the session, if a file exists.
+    pub hook: Option<&'a HookRecord>,
+    /// The pane capture of this tick.
+    pub pane: PaneSample,
+    /// The current time.
+    pub now: DateTime<Utc>,
+}
+
+/// Calculates the status of one agent session from tmux, the hook record and
+/// pane captures. The rules, in order:
+///
+/// 1. tmux: no session or a dead pane gives `Exited`.
+/// 2. A hook record of the current run gives its status, with three
+///    corrections that use a pane capture made after the record:
+///    a pane `Waiting` gives `Waiting`; a pane `Running` changes a hook
+///    `waiting` to `Running` (the operator answered a prompt and the tool
+///    runs); a hook `running` without a pane `Running` match for 10 seconds
+///    gives `Idle`. A hook `exited` counts as no record, because tmux decides
+///    the exit.
+/// 3. Without a hook record, the last pane match gives the status.
+/// 4. `Starting` during the first 30 seconds.
+/// 5. `Unknown`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusTracker {
+    run_started_at: DateTime<Utc>,
+    current: Option<AgentStatus>,
+    last_pane: Option<AgentStatus>,
+    last_capture_at: Option<DateTime<Utc>>,
+    last_running_at: Option<DateTime<Utc>>,
+}
+
+impl StatusTracker {
+    /// Makes a tracker for a run that started at `run_started_at`. A hook
+    /// record older than this time belongs to an old run and is ignored.
+    pub fn new(run_started_at: DateTime<Utc>) -> Self {
+        Self {
+            run_started_at,
+            current: None,
+            last_pane: None,
+            last_capture_at: None,
+            last_running_at: None,
+        }
+    }
+
+    /// The start time of the run.
+    pub fn run_started_at(&self) -> DateTime<Utc> {
+        self.run_started_at
+    }
+
+    /// The last calculated status.
+    pub fn status(&self) -> Option<AgentStatus> {
+        self.current
+    }
+
+    /// Returns true when the next tick must capture the pane: the pane is
+    /// alive, and there is no hook record of the current run or its status is
+    /// `running` or `waiting`.
+    pub fn needs_pane(&self, tmux: TmuxState, hook: Option<&HookRecord>) -> bool {
+        tmux == TmuxState::Alive
+            && self
+                .current_hook(hook)
+                .is_none_or(|h| matches!(h.status, HookStatus::Running | HookStatus::Waiting))
+    }
+
+    /// Applies one observation. Returns the new status only when it changed.
+    /// The first call always returns a status.
+    pub fn observe(&mut self, obs: Observation<'_>) -> Option<AgentStatus> {
+        if let PaneSample::Captured(status) = obs.pane {
+            self.last_pane = status;
+            self.last_capture_at = Some(obs.now);
+            if status == Some(AgentStatus::Running) {
+                self.last_running_at = Some(obs.now);
+            }
+        }
+        let next = self.calculate(obs.tmux, obs.hook, obs.now);
+        if self.current == Some(next) {
+            None
+        } else {
+            self.current = Some(next);
+            Some(next)
+        }
+    }
+
+    fn current_hook<'a>(&self, hook: Option<&'a HookRecord>) -> Option<&'a HookRecord> {
+        hook.filter(|h| h.at >= self.run_started_at && h.status != HookStatus::Exited)
+    }
+
+    fn calculate(
+        &self,
+        tmux: TmuxState,
+        hook: Option<&HookRecord>,
+        now: DateTime<Utc>,
+    ) -> AgentStatus {
+        match tmux {
+            TmuxState::Missing => return AgentStatus::Exited { code: None },
+            TmuxState::Dead { code } => return AgentStatus::Exited { code },
+            TmuxState::Alive => {}
+        }
+        if let Some(hook) = self.current_hook(hook) {
+            return match (hook.status, self.pane_since(hook.at)) {
+                (_, Some(AgentStatus::Waiting)) => AgentStatus::Waiting,
+                (HookStatus::Waiting, Some(AgentStatus::Running)) => AgentStatus::Running,
+                (HookStatus::Running, _) if self.running_is_stale(hook.at, now) => {
+                    AgentStatus::Idle
+                }
+                (status, _) => status.to_agent_status(),
+            };
+        }
+        match self.last_pane {
+            Some(status) => status,
+            None if now - self.run_started_at < STARTING_PERIOD => AgentStatus::Starting,
+            None => AgentStatus::Unknown,
+        }
+    }
+
+    /// The last pane match, when the capture is not older than `at`.
+    fn pane_since(&self, at: DateTime<Utc>) -> Option<AgentStatus> {
+        match self.last_capture_at {
+            Some(captured) if captured >= at => self.last_pane,
+            _ => None,
+        }
+    }
+
+    /// True when no capture matched `Running` since the hook write or the
+    /// last `Running` match, a later capture exists, and 10 seconds passed.
+    fn running_is_stale(&self, hook_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        let since = self.last_running_at.map_or(hook_at, |t| t.max(hook_at));
+        self.last_capture_at.is_some_and(|t| t > since) && now - since >= RUNNING_STALE_AFTER
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use std::path::Path;
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/panes");
+
+    fn pane(name: &str) -> String {
+        std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
+    }
+
+    fn claude() -> AgentDef {
+        AgentDef::builtin("claude").unwrap().unwrap()
+    }
+
+    fn t(secs: i64) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap() + TimeDelta::seconds(secs)
+    }
+
+    fn hook(status: HookStatus, at: i64) -> HookRecord {
+        HookRecord {
+            status,
+            event: "Test".to_string(),
+            at: t(at),
+            agent_session_id: None,
+        }
+    }
+
+    fn obs<'a>(
+        tmux: TmuxState,
+        hook: Option<&'a HookRecord>,
+        pane: PaneSample,
+        now: i64,
+    ) -> Observation<'a> {
+        Observation {
+            tmux,
+            hook,
+            pane,
+            now: t(now),
+        }
+    }
+
+    use AgentStatus::{Idle, Running, Starting, Unknown, Waiting};
+    use PaneSample::{Captured, NotCaptured};
+    use TmuxState::Alive;
+
+    #[test]
+    fn strip_ansi_removes_escape_sequences() {
+        assert_eq!(strip_ansi("\u{1b}[1;31mred\u{1b}[0m"), "red");
+        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}text"), "text");
+        assert_eq!(
+            strip_ansi("\u{1b}]8;;http://x\u{1b}\\link\u{1b}]8;;\u{1b}\\"),
+            "link"
+        );
+        assert_eq!(strip_ansi("\u{1b}(Bplain\r\n\tx\u{7}"), "plain\n\tx");
+        assert_eq!(strip_ansi("\u{9b}2Jgone"), "gone");
+        assert_eq!(strip_ansi("● ünïcode ❯"), "● ünïcode ❯");
+        let stripped = strip_ansi(&pane("idle.ans"));
+        assert!(!stripped.contains('\u{1b}'));
+        assert!(
+            !stripped.contains("data"),
+            "DCS content stays: {stripped:?}"
+        );
+        assert!(stripped.starts_with("● Done. The tests pass.\n"));
+    }
+
+    #[test]
+    fn pane_fixtures() {
+        let def = claude();
+        let cases = [
+            ("idle.txt", Some(Idle)),
+            ("idle.ans", Some(Idle)),
+            ("running.txt", Some(Running)),
+            ("running_with_question_text.txt", Some(Running)),
+            ("permission_prompt.txt", Some(Waiting)),
+            ("ask_user_question.txt", Some(Waiting)),
+            ("exited.txt", None),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(detect_pane_status(&def, &pane(name)), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn rules_look_only_at_the_last_lines() {
+        let def = claude();
+        let mut text = String::from("Do you want to proceed?\n");
+        for i in 0..20 {
+            text.push_str(&format!("line {i}\n\n"));
+        }
+        assert_eq!(detect_pane_status(&def, &text), None);
+        text.push_str("ENTER TO SELECT · ↑/↓ to navigate\n");
+        assert_eq!(detect_pane_status(&def, &text), Some(Waiting));
+    }
+
+    #[test]
+    fn contains_all_and_rule_region() {
+        let def = AgentDef::from_toml(
+            r#"
+            id = "t"
+            name = "T"
+            command = "t"
+            [launch]
+            session_id_args = ["{uuid}"]
+            resume_args = ["{uuid}"]
+            [[pane_rules]]
+            status = "waiting"
+            contains_all = ["question", "select"]
+            last_lines = 2
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_pane_status(&def, "question\nselect\n"),
+            Some(Waiting)
+        );
+        assert_eq!(detect_pane_status(&def, "question\nnothing\n"), None);
+        assert_eq!(detect_pane_status(&def, "question\nx\nselect\n"), None);
+    }
+
+    #[test]
+    fn tmux_exit_comes_first() {
+        let mut tracker = StatusTracker::new(t(0));
+        let running = hook(HookStatus::Running, 1);
+        let dead = TmuxState::Dead { code: Some(1) };
+        assert_eq!(
+            tracker.observe(obs(dead, Some(&running), Captured(Some(Running)), 2)),
+            Some(AgentStatus::Exited { code: Some(1) })
+        );
+        assert_eq!(
+            tracker.observe(obs(TmuxState::Missing, Some(&running), NotCaptured, 3)),
+            Some(AgentStatus::Exited { code: None })
+        );
+        assert!(!tracker.needs_pane(TmuxState::Missing, None));
+    }
+
+    #[test]
+    fn starting_then_unknown_without_signals() {
+        let mut tracker = StatusTracker::new(t(0));
+        assert_eq!(
+            tracker.observe(obs(Alive, None, NotCaptured, 0)),
+            Some(Starting)
+        );
+        assert_eq!(tracker.observe(obs(Alive, None, Captured(None), 10)), None);
+        assert_eq!(tracker.observe(obs(Alive, None, NotCaptured, 29)), None);
+        assert_eq!(
+            tracker.observe(obs(Alive, None, NotCaptured, 30)),
+            Some(Unknown)
+        );
+        assert_eq!(tracker.status(), Some(Unknown));
+    }
+
+    #[test]
+    fn pane_status_without_hook_record() {
+        let mut tracker = StatusTracker::new(t(0));
+        assert!(tracker.needs_pane(Alive, None));
+        assert_eq!(
+            tracker.observe(obs(Alive, None, Captured(Some(Running)), 2)),
+            Some(Running)
+        );
+        // The last capture stays valid between captures.
+        assert_eq!(tracker.observe(obs(Alive, None, NotCaptured, 3)), None);
+        assert_eq!(
+            tracker.observe(obs(Alive, None, Captured(Some(Idle)), 4)),
+            Some(Idle)
+        );
+    }
+
+    #[test]
+    fn old_hook_record_is_ignored() {
+        let mut tracker = StatusTracker::new(t(100));
+        let old = hook(HookStatus::Waiting, 50);
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&old), NotCaptured, 101)),
+            Some(Starting)
+        );
+        assert!(tracker.needs_pane(Alive, Some(&old)));
+    }
+
+    #[test]
+    fn exited_hook_counts_as_no_record() {
+        let mut tracker = StatusTracker::new(t(0));
+        let ended = hook(HookStatus::Exited, 5);
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&ended), Captured(Some(Idle)), 6)),
+            Some(Idle)
+        );
+    }
+
+    #[test]
+    fn hook_status_wins_over_pane() {
+        let mut tracker = StatusTracker::new(t(0));
+        let idle = hook(HookStatus::Idle, 5);
+        assert!(!tracker.needs_pane(Alive, Some(&idle)));
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&idle), Captured(Some(Running)), 6)),
+            Some(Idle)
+        );
+    }
+
+    #[test]
+    fn pane_waiting_wins_over_hook() {
+        let mut tracker = StatusTracker::new(t(0));
+        let running = hook(HookStatus::Running, 5);
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), NotCaptured, 5)),
+            Some(Running)
+        );
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), Captured(Some(Waiting)), 6)),
+            Some(Waiting)
+        );
+        // A newer hook record makes the old capture invalid.
+        let idle = hook(HookStatus::Idle, 8);
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&idle), NotCaptured, 8)),
+            Some(Idle)
+        );
+    }
+
+    #[test]
+    fn pane_running_ends_a_hook_waiting() {
+        let mut tracker = StatusTracker::new(t(0));
+        let waiting = hook(HookStatus::Waiting, 5);
+        assert!(tracker.needs_pane(Alive, Some(&waiting)));
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&waiting), Captured(Some(Waiting)), 6)),
+            Some(Waiting)
+        );
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&waiting), Captured(Some(Running)), 8)),
+            Some(Running)
+        );
+    }
+
+    #[test]
+    fn hook_running_without_pane_running_becomes_idle() {
+        let mut tracker = StatusTracker::new(t(0));
+        let running = hook(HookStatus::Running, 10);
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), Captured(Some(Running)), 11)),
+            Some(Running)
+        );
+        // The operator pressed Esc: no hook fires, the pane shows no hint.
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), Captured(None), 13)),
+            None
+        );
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), Captured(None), 20)),
+            None
+        );
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), Captured(None), 21)),
+            Some(Idle)
+        );
+        // A new running hook resets the period.
+        let again = hook(HookStatus::Running, 30);
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&again), NotCaptured, 30)),
+            Some(Running)
+        );
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&again), Captured(None), 39)),
+            None
+        );
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&again), Captured(None), 40)),
+            Some(Idle)
+        );
+    }
+
+    #[test]
+    fn hook_running_stays_running_without_captures() {
+        let mut tracker = StatusTracker::new(t(0));
+        let running = hook(HookStatus::Running, 10);
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), NotCaptured, 10)),
+            Some(Running)
+        );
+        assert_eq!(
+            tracker.observe(obs(Alive, Some(&running), NotCaptured, 60)),
+            None
+        );
+    }
+}

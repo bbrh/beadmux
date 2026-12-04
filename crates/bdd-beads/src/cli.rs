@@ -1,0 +1,500 @@
+//! [`BdCli`]: the [`BeadsClient`] that runs the `bd` CLI.
+
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde::de::DeserializeOwned;
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::client::BeadsClient;
+use crate::error::BeadsError;
+use crate::model::{Bead, BeadDetail, BeadId, Comment, VersionInfo, WhereInfo};
+
+const LIST_ARGS: [&str; 5] = ["list", "--all", "--limit", "0", "--json"];
+const EXCERPT_CHARS: usize = 200;
+const MESSAGE_CHARS: usize = 500;
+
+/// The settings of a [`BdCli`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BdCliConfig {
+    /// The `bd` program: a name on the `PATH` or a path.
+    pub program: PathBuf,
+    /// The workspace path. `BdCli` puts it in `BEADS_DIR` for each `bd` process.
+    pub beads_dir: Option<PathBuf>,
+    /// The current directory of each `bd` process.
+    pub working_dir: Option<PathBuf>,
+    /// The time limit of one `bd` process.
+    pub timeout: Duration,
+    /// The waits before each retry after a lock error.
+    pub lock_retry_delays: Vec<Duration>,
+}
+
+impl Default for BdCliConfig {
+    fn default() -> Self {
+        Self {
+            program: PathBuf::from("bd"),
+            beads_dir: None,
+            working_dir: None,
+            timeout: Duration::from_secs(15),
+            lock_retry_delays: [200, 400, 800]
+                .into_iter()
+                .map(Duration::from_millis)
+                .collect(),
+        }
+    }
+}
+
+type Output = Result<Arc<Vec<u8>>, BeadsError>;
+type Waiter = oneshot::Sender<Output>;
+type PendingList = Arc<Mutex<Option<Vec<Waiter>>>>;
+
+enum Job {
+    Run { args: Vec<String>, reply: Waiter },
+    ListAll,
+}
+
+/// Runs `bd` commands, one process at a time.
+///
+/// A background task owns a queue of commands. A `list_all` call joins a
+/// `list_all` that waits in the queue, so a burst of reloads runs `bd list`
+/// once. A lock error causes a retry after each delay of
+/// [`BdCliConfig::lock_retry_delays`]. Clones share the same queue.
+///
+/// The background task starts at the first call, so the first call must run
+/// inside a tokio runtime. The task stops when all clones are dropped.
+#[derive(Debug, Clone)]
+pub struct BdCli {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    config: Arc<BdCliConfig>,
+    jobs: OnceLock<mpsc::UnboundedSender<Job>>,
+    pending_list: PendingList,
+}
+
+impl BdCli {
+    /// Makes a client. No process starts here.
+    pub fn new(config: BdCliConfig) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                config: Arc::new(config),
+                jobs: OnceLock::new(),
+                pending_list: Arc::new(Mutex::new(None)),
+            }),
+        }
+    }
+
+    /// Runs `bd where --json` with `config`, then makes a client with
+    /// `beads_dir` set to the workspace path.
+    pub async fn discover(config: BdCliConfig) -> Result<(Self, WhereInfo), BeadsError> {
+        let info = Self::new(config.clone()).where_info().await?;
+        let client = Self::new(BdCliConfig {
+            beads_dir: Some(info.path.clone()),
+            ..config
+        });
+        Ok((client, info))
+    }
+
+    /// Returns the settings.
+    pub fn config(&self) -> &BdCliConfig {
+        &self.inner.config
+    }
+
+    fn jobs(&self) -> &mpsc::UnboundedSender<Job> {
+        self.inner.jobs.get_or_init(|| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            tokio::spawn(run_queue(
+                Arc::clone(&self.inner.config),
+                Arc::clone(&self.inner.pending_list),
+                rx,
+            ));
+            tx
+        })
+    }
+
+    async fn run(&self, args: Vec<String>) -> Output {
+        let (reply, rx) = oneshot::channel();
+        self.jobs()
+            .send(Job::Run { args, reply })
+            .map_err(|_| BeadsError::Closed)?;
+        rx.await.map_err(|_| BeadsError::Closed)?
+    }
+
+    async fn run_list(&self) -> Output {
+        let (reply, rx) = oneshot::channel();
+        let first = {
+            let mut pending = lock(&self.inner.pending_list);
+            match pending.as_mut() {
+                Some(waiters) => {
+                    waiters.push(reply);
+                    false
+                }
+                None => {
+                    *pending = Some(vec![reply]);
+                    true
+                }
+            }
+        };
+        if first && self.jobs().send(Job::ListAll).is_err() {
+            for waiter in lock(&self.inner.pending_list).take().unwrap_or_default() {
+                let _ = waiter.send(Err(BeadsError::Closed));
+            }
+        }
+        rx.await.map_err(|_| BeadsError::Closed)?
+    }
+}
+
+#[async_trait]
+impl BeadsClient for BdCli {
+    async fn where_info(&self) -> Result<WhereInfo, BeadsError> {
+        let args = argv(&["where", "--json"]);
+        let command = args.join(" ");
+        parse(&command, &self.run(args).await?)
+    }
+
+    async fn version(&self) -> Result<VersionInfo, BeadsError> {
+        let args = argv(&["version", "--json"]);
+        let command = args.join(" ");
+        parse(&command, &self.run(args).await?)
+    }
+
+    async fn list_all(&self) -> Result<Vec<Bead>, BeadsError> {
+        let out = self.run_list().await?;
+        parse(&LIST_ARGS.join(" "), &out)
+    }
+
+    async fn show(&self, id: &BeadId) -> Result<BeadDetail, BeadsError> {
+        let args = argv(&["show", "--json", "--", id.as_str()]);
+        let command = args.join(" ");
+        let out = self.run(args).await.map_err(|e| not_found(e, id))?;
+        let details: Vec<BeadDetail> = parse(&command, &out)?;
+        details
+            .into_iter()
+            .find(|d| &d.id == id)
+            .ok_or_else(|| BeadsError::NotFound(id.clone()))
+    }
+
+    async fn comments(&self, id: &BeadId) -> Result<Vec<Comment>, BeadsError> {
+        let args = argv(&["comments", "--json", "--", id.as_str()]);
+        let command = args.join(" ");
+        let out = self.run(args).await.map_err(|e| not_found(e, id))?;
+        parse(&command, &out)
+    }
+}
+
+fn argv(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+async fn run_queue(
+    config: Arc<BdCliConfig>,
+    pending_list: PendingList,
+    mut jobs: mpsc::UnboundedReceiver<Job>,
+) {
+    while let Some(job) = jobs.recv().await {
+        match job {
+            Job::Run { args, reply } => {
+                if reply.is_closed() {
+                    continue;
+                }
+                let _ = reply.send(run_with_retry(&config, &args).await);
+            }
+            Job::ListAll => {
+                // Requests that come after this point join the next run, because
+                // this run can miss their change.
+                let waiters: Vec<Waiter> = lock(&pending_list)
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|w| !w.is_closed())
+                    .collect();
+                if waiters.is_empty() {
+                    continue;
+                }
+                let result = run_with_retry(&config, &argv(&LIST_ARGS)).await;
+                for waiter in waiters {
+                    let _ = waiter.send(result.clone());
+                }
+            }
+        }
+    }
+}
+
+async fn run_with_retry(config: &BdCliConfig, args: &[String]) -> Output {
+    let mut delays = config.lock_retry_delays.iter();
+    loop {
+        let result = run_once(config, args).await;
+        match (&result, delays.next()) {
+            (Err(BeadsError::Locked { message, .. }), Some(delay)) => {
+                tracing::debug!(?args, %message, ?delay, "bd lock error, retry");
+                tokio::time::sleep(*delay).await;
+            }
+            _ => return result,
+        }
+    }
+}
+
+async fn run_once(config: &BdCliConfig, args: &[String]) -> Output {
+    let command = args.join(" ");
+    let started = Instant::now();
+    let mut cmd = Command::new(&config.program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(dir) = &config.beads_dir {
+        cmd.env("BEADS_DIR", dir);
+    }
+    if let Some(dir) = &config.working_dir {
+        cmd.current_dir(dir);
+    }
+    let child = cmd.spawn().map_err(|e| {
+        let cwd_ok = config.working_dir.as_ref().is_none_or(|d| d.is_dir());
+        if e.kind() == ErrorKind::NotFound && cwd_ok {
+            BeadsError::NotInstalled {
+                program: config.program.display().to_string(),
+            }
+        } else {
+            BeadsError::Io {
+                command: command.clone(),
+                message: e.to_string(),
+            }
+        }
+    })?;
+    // On timeout the child is dropped, and `kill_on_drop` stops it.
+    let output = match tokio::time::timeout(config.timeout, child.wait_with_output()).await {
+        Err(_) => {
+            tracing::warn!(?args, timeout = ?config.timeout, "bd timed out");
+            return Err(BeadsError::Timeout {
+                command,
+                timeout: config.timeout,
+            });
+        }
+        Ok(Err(e)) => {
+            return Err(BeadsError::Io {
+                command,
+                message: e.to_string(),
+            });
+        }
+        Ok(Ok(output)) => output,
+    };
+    tracing::debug!(
+        program = %config.program.display(),
+        ?args,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        code = ?output.status.code(),
+        "bd finished"
+    );
+    if output.status.success() {
+        Ok(Arc::new(output.stdout))
+    } else {
+        Err(classify_failure(
+            command,
+            output.status.code(),
+            &output.stdout,
+            &output.stderr,
+        ))
+    }
+}
+
+/// Makes an error from a failed `bd` process.
+fn classify_failure(
+    command: String,
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> BeadsError {
+    let stderr = String::from_utf8_lossy(stderr).into_owned();
+    let json: Option<serde_json::Value> = serde_json::from_slice(stdout).ok();
+    let field = |name: &str| {
+        json.as_ref()
+            .and_then(|v| v.get(name))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let error_code = field("error");
+    let message = field("message")
+        .or_else(|| summarize_stderr(&stderr))
+        .or_else(|| error_code.clone())
+        .unwrap_or_else(|| "no error message".to_owned());
+    let message = truncate(&message, MESSAGE_CHARS);
+
+    let stderr_lower = stderr.to_lowercase();
+    if error_code.as_deref() == Some("no_beads_directory")
+        || stderr_lower.contains("no beads database found")
+        || stderr_lower.contains("no active beads workspace")
+    {
+        return BeadsError::NoWorkspace { message };
+    }
+    if is_lock_error(&stderr_lower) || is_lock_error(&message.to_lowercase()) {
+        return BeadsError::Locked { command, message };
+    }
+    BeadsError::Failed {
+        command,
+        code,
+        message,
+        stderr,
+    }
+}
+
+/// Returns true for a database lock error. `text` must be lowercase.
+///
+/// `bd` 1.0.5 in embedded mode prints no lock error: a second process waits
+/// for the lock. These messages come from the server mode (MySQL errors) and
+/// from newer `bd` versions.
+fn is_lock_error(text: &str) -> bool {
+    const PATTERNS: [&str; 6] = [
+        "database is locked",
+        "locked by another dolt process",
+        "holds the exclusive lock",
+        "noms lock",
+        "lock wait timeout exceeded",
+        "deadlock found",
+    ];
+    PATTERNS.iter().any(|p| text.contains(p))
+}
+
+/// Removes the `warning:` blocks of `bd` from stderr and joins the other lines.
+fn summarize_stderr(stderr: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut in_warning = false;
+    for line in stderr.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with("warning:") {
+            in_warning = true;
+            continue;
+        }
+        if in_warning && line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        in_warning = false;
+        lines.push(line.trim());
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
+}
+
+fn not_found(error: BeadsError, id: &BeadId) -> BeadsError {
+    match &error {
+        BeadsError::Failed { message, .. } => {
+            let lower = message.to_lowercase();
+            if lower.contains("no issue found") || lower.contains("no issues found") {
+                BeadsError::NotFound(id.clone())
+            } else {
+                error
+            }
+        }
+        _ => error,
+    }
+}
+
+fn parse<T: DeserializeOwned>(command: &str, stdout: &[u8]) -> Result<T, BeadsError> {
+    serde_json::from_slice(stdout).map_err(|e| BeadsError::Parse {
+        command: command.to_owned(),
+        error: e.to_string(),
+        excerpt: truncate(String::from_utf8_lossy(stdout).trim(), EXCERPT_CHARS),
+    })
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WARNING: &str = "warning: beads.role not configured (GH#2950).\n  Fix: git config beads.role maintainer\n  Or:  git config beads.role contributor\n";
+
+    #[test]
+    fn missing_bead_error_uses_stderr_message() {
+        let stdout = include_bytes!("../tests/fixtures/show_missing.json");
+        let stderr = include_bytes!("../tests/fixtures/show_missing.stderr");
+        let err = classify_failure("show".into(), Some(1), stdout, stderr);
+        let BeadsError::Failed { message, code, .. } = &err else {
+            panic!("unexpected {err:?}");
+        };
+        assert_eq!(*code, Some(1));
+        assert_eq!(
+            message,
+            "Error fetching ws1-nope: no issue found matching \"ws1-nope\""
+        );
+        assert_eq!(
+            not_found(err, &BeadId::from("ws1-nope")),
+            BeadsError::NotFound(BeadId::from("ws1-nope"))
+        );
+    }
+
+    #[test]
+    fn no_workspace_is_detected() {
+        let stdout = include_bytes!("../tests/fixtures/where_no_workspace.json");
+        let err = classify_failure("where --json".into(), Some(1), stdout, b"");
+        assert_eq!(
+            err,
+            BeadsError::NoWorkspace {
+                message: "No active beads workspace found.".into()
+            }
+        );
+        let err = classify_failure(
+            "list".into(),
+            Some(1),
+            b"",
+            b"Error: no beads database found\nHint: run 'bd where'\n",
+        );
+        assert!(matches!(err, BeadsError::NoWorkspace { .. }));
+    }
+
+    #[test]
+    fn lock_errors_are_detected() {
+        let stderr = format!("{WARNING}Error: database is locked\n");
+        let err = classify_failure("list".into(), Some(1), b"", stderr.as_bytes());
+        assert_eq!(
+            err,
+            BeadsError::Locked {
+                command: "list".into(),
+                message: "Error: database is locked".into()
+            }
+        );
+        let json =
+            br#"{"error": "Error 1205: Lock wait timeout exceeded; try restarting transaction"}"#;
+        let err = classify_failure("list".into(), Some(1), json, WARNING.as_bytes());
+        assert!(matches!(err, BeadsError::Locked { .. }));
+        let err = classify_failure("list".into(), Some(2), b"", b"boom\n");
+        assert!(matches!(err, BeadsError::Failed { code: Some(2), .. }));
+    }
+
+    #[test]
+    fn stderr_summary_drops_warnings() {
+        assert_eq!(summarize_stderr(WARNING), None);
+        assert_eq!(
+            summarize_stderr(&format!("{WARNING}Error: x\n  detail\n")),
+            Some("Error: x detail".into())
+        );
+    }
+
+    #[test]
+    fn parse_error_has_an_excerpt() {
+        let long = "x".repeat(500);
+        let err = parse::<Vec<Bead>>("list", long.as_bytes()).unwrap_err();
+        let BeadsError::Parse { excerpt, .. } = err else {
+            panic!("unexpected {err:?}");
+        };
+        assert_eq!(excerpt.chars().count(), EXCERPT_CHARS + 3);
+    }
+}

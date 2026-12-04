@@ -1,0 +1,18 @@
+● I run the tests now.
+
+● Bash(cargo test -p bdd-core)
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   cargo test -p bdd-core
+   Run the tests of bdd-core
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for cargo test commands in /home/dev/repo
+   3. No, and tell Claude what to do differently (esc)
+
+ Esc to cancel · Tab to amend
+
+✶ Herding… (53s · ↓ 7.0k tokens)

@@ -1,0 +1,340 @@
+//! The shared context of the CLI and the TUI.
+//!
+//! WAVE 2 CONTRACT. The public fields are the interface between the CLI
+//! owner and the TUI owner. Do not change them without an agreement.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context as _;
+use bdd_beads::{BdCli, BdCliConfig, BeadsClient, BeadsError, WhereInfo};
+use bdd_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
+use bdd_core::{AgentRegistry, Config, ConfigOverrides, Paths};
+use bdd_tmux::{Tmux, TmuxError};
+
+/// The oldest tmux version that `bdd` supports.
+const TMUX_MIN: (u32, u32) = (3, 2);
+const BD_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+const TMUX_VERSION_TIMEOUT: Duration = Duration::from_secs(2);
+const AGENT_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+const BD_INSTALL_HINT: &str =
+    "install beads (bd) 1.0 or later: https://github.com/gastownhall/beads";
+const TMUX_INSTALL_HINT: &str = "install tmux 3.2 or later, for example `brew install tmux`";
+
+/// The state of one external tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolState {
+    /// The tool works. The value is its version.
+    Ok(String),
+    /// The tool is not installed. The value is an install hint.
+    Missing(String),
+    /// The tool is installed but does not work. The value is the error.
+    Error(String),
+}
+
+impl ToolState {
+    /// Returns true when the tool works.
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Self::Ok(_))
+    }
+}
+
+/// The state of `bd`, `tmux` and the agent CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolReport {
+    pub bd: ToolState,
+    pub tmux: ToolState,
+    pub claude: ToolState,
+}
+
+impl ToolReport {
+    /// Checks the three tools at the same time, each with a short timeout.
+    /// `claude` is the default agent CLI of `config`.
+    pub async fn check(bd: &BdCli, config: &Config, agents: &AgentRegistry) -> ToolReport {
+        let (bd, tmux, claude) = tokio::join!(
+            check_bd(bd),
+            check_tmux(&config.tmux.socket),
+            check_agent(config, agents)
+        );
+        ToolReport { bd, tmux, claude }
+    }
+}
+
+/// Everything that the TUI and the CLI commands need.
+pub struct AppContext {
+    pub paths: Paths,
+    pub config: Config,
+    /// Configuration and agent definition warnings, for the status bar.
+    pub warnings: Vec<String>,
+    pub workspace: WhereInfo,
+    /// The directory that contains the workspace.
+    pub project_root: PathBuf,
+    pub beads: Arc<dyn BeadsClient>,
+    /// `None` when tmux does not work. Then the TUI shows beads only.
+    pub runtime: Option<Runtime>,
+    pub tools: ToolReport,
+}
+
+/// The command-line values that [`AppContext::load`] uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadOptions {
+    /// The directory where the workspace discovery starts.
+    pub dir: PathBuf,
+    /// Overrides `tmux.socket`.
+    pub socket: Option<String>,
+    /// Overrides `beads.bd_path`.
+    pub bd: Option<String>,
+}
+
+impl LoadOptions {
+    /// The configuration overrides of these options.
+    pub fn overrides(&self) -> ConfigOverrides {
+        ConfigOverrides {
+            bd_path: self.bd.clone(),
+            tmux_socket: self.socket.clone(),
+            ..ConfigOverrides::default()
+        }
+    }
+}
+
+impl AppContext {
+    /// Loads the configuration, finds the workspace, checks the tools and
+    /// opens the agent runtime when tmux works (ARCHITECTURE 10.2, steps 1
+    /// to 6).
+    pub async fn load(options: &LoadOptions) -> anyhow::Result<AppContext> {
+        let paths = Paths::from_env()?;
+        let overrides = options.overrides();
+        // Only the global file can set `bd_path`, so the global
+        // configuration is enough for the discovery.
+        let (global, _) = Config::load(&paths, None, &overrides)?;
+        let (bd, workspace) = discover(&global, &options.dir).await?;
+        let project_root = project_root_of(&workspace.path);
+        let (config, config_warnings) = Config::load(&paths, Some(&project_root), &overrides)?;
+        let (agents, agent_warnings) = AgentRegistry::load(&paths)?;
+        let mut warnings: Vec<String> = config_warnings
+            .iter()
+            .map(ToString::to_string)
+            .chain(agent_warnings.iter().map(ToString::to_string))
+            .collect();
+        let tools = ToolReport::check(&bd, &config, &agents).await;
+        let runtime = if tools.tmux.is_ok() {
+            let options = RuntimeOptions {
+                tmux_socket: config.tmux.socket.clone(),
+                bdd_exe: bdd_exe(&mut warnings),
+                project_root: project_root.clone(),
+                workspace: workspace.path.clone(),
+                monitor_interval: DEFAULT_MONITOR_INTERVAL,
+            };
+            match Runtime::open(paths.clone(), config.clone(), agents, options).await {
+                Ok(runtime) => Some(runtime),
+                Err(err) => {
+                    tracing::warn!(%err, "cannot open the agent runtime");
+                    warnings.push(format!("the agent runtime is not available: {err}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        tracing::info!(
+            workspace = %workspace.path.display(),
+            runtime = runtime.is_some(),
+            "context loaded"
+        );
+        Ok(AppContext {
+            paths,
+            config,
+            warnings,
+            workspace,
+            project_root,
+            beads: Arc::new(bd),
+            runtime,
+            tools,
+        })
+    }
+
+    /// The runtime, or an error that names the tmux problem.
+    pub fn require_runtime(&self) -> anyhow::Result<&Runtime> {
+        self.runtime.as_ref().ok_or_else(|| {
+            let reason = match &self.tools.tmux {
+                ToolState::Ok(_) => self
+                    .warnings
+                    .iter()
+                    .find(|w| w.starts_with("the agent runtime"))
+                    .cloned()
+                    .unwrap_or_else(|| "the agent runtime is not available".to_owned()),
+                ToolState::Missing(hint) => format!("tmux is not installed: {hint}"),
+                ToolState::Error(err) => format!("tmux does not work: {err}"),
+            };
+            anyhow::anyhow!(reason)
+        })
+    }
+}
+
+/// The `bd` settings for a discovery from `dir`.
+pub fn bd_config(config: &Config, dir: &Path) -> BdCliConfig {
+    BdCliConfig {
+        program: PathBuf::from(&config.beads.bd_path),
+        working_dir: Some(dir.to_path_buf()),
+        timeout: Duration::from_secs(config.beads.command_timeout_secs.max(1)),
+        ..BdCliConfig::default()
+    }
+}
+
+/// Runs `bd where` from `dir`. Returns a client for the workspace.
+pub async fn discover(config: &Config, dir: &Path) -> anyhow::Result<(BdCli, WhereInfo)> {
+    let dir = std::fs::canonicalize(dir)
+        .with_context(|| format!("cannot open the directory {}", dir.display()))?;
+    BdCli::discover(bd_config(config, &dir))
+        .await
+        .with_context(|| format!("cannot find a beads workspace from {}", dir.display()))
+}
+
+/// The directory that contains the workspace.
+pub fn project_root_of(workspace: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    canonical
+        .parent()
+        .map_or_else(|| canonical.clone(), Path::to_path_buf)
+}
+
+fn bdd_exe(warnings: &mut Vec<String>) -> PathBuf {
+    match std::env::current_exe().and_then(std::fs::canonicalize) {
+        Ok(path) => path,
+        Err(err) => {
+            warnings.push(format!(
+                "cannot find the path of bdd ({err}); hooks use `bdd` from the PATH"
+            ));
+            PathBuf::from("bdd")
+        }
+    }
+}
+
+async fn check_bd(bd: &BdCli) -> ToolState {
+    match tokio::time::timeout(BD_VERSION_TIMEOUT, bd.version()).await {
+        Err(_) => ToolState::Error(format!(
+            "`bd version` did not finish in {}s",
+            BD_VERSION_TIMEOUT.as_secs()
+        )),
+        Ok(Ok(info)) => match info.semver() {
+            Some((major, _, _)) if major < 1 => ToolState::Error(format!(
+                "bd {} is too old: bdd needs 1.0 or later",
+                info.version
+            )),
+            _ => ToolState::Ok(info.version),
+        },
+        Ok(Err(BeadsError::NotInstalled { .. })) => ToolState::Missing(BD_INSTALL_HINT.to_owned()),
+        Ok(Err(err)) => ToolState::Error(err.to_string()),
+    }
+}
+
+async fn check_tmux(socket: &str) -> ToolState {
+    let tmux = Tmux::new(socket).with_timeout(TMUX_VERSION_TIMEOUT);
+    match tmux.version().await {
+        Ok(version) if version.at_least(TMUX_MIN.0, TMUX_MIN.1) => ToolState::Ok(version.raw),
+        Ok(version) => ToolState::Error(format!(
+            "tmux {version} is too old: bdd needs {}.{} or later",
+            TMUX_MIN.0, TMUX_MIN.1
+        )),
+        Err(TmuxError::NotInstalled) => ToolState::Missing(TMUX_INSTALL_HINT.to_owned()),
+        Err(err) => ToolState::Error(err.to_string()),
+    }
+}
+
+/// Runs `<agent command> --version`.
+async fn check_agent(config: &Config, agents: &AgentRegistry) -> ToolState {
+    let id = &config.agent.default;
+    let Some(def) = agents.get(id) else {
+        return ToolState::Error(format!("unknown agent {id:?}"));
+    };
+    let command = config
+        .agent_config(id)
+        .command
+        .unwrap_or_else(|| def.command.clone());
+    let hint = def
+        .install_hint
+        .clone()
+        .unwrap_or_else(|| format!("install {} and put `{command}` on the PATH", def.name));
+    let mut child = tokio::process::Command::new(&command);
+    child
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    match tokio::time::timeout(AGENT_VERSION_TIMEOUT, child.output()).await {
+        Err(_) => ToolState::Error(format!(
+            "`{command} --version` did not finish in {}s",
+            AGENT_VERSION_TIMEOUT.as_secs()
+        )),
+        Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => ToolState::Missing(hint),
+        Ok(Err(err)) => ToolState::Error(format!("cannot run `{command}`: {err}")),
+        Ok(Ok(output)) if output.status.success() => {
+            ToolState::Ok(first_line(&output.stdout).unwrap_or_else(|| "unknown".to_owned()))
+        }
+        Ok(Ok(output)) => ToolState::Error(format!(
+            "`{command} --version` failed: {}",
+            first_line(&output.stderr).unwrap_or_else(|| output.status.to_string())
+        )),
+    }
+}
+
+fn first_line(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_root_is_the_parent_of_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("repo/.beads");
+        std::fs::create_dir_all(&ws).unwrap();
+        let root = project_root_of(&ws);
+        assert_eq!(
+            root,
+            std::fs::canonicalize(dir.path().join("repo")).unwrap()
+        );
+    }
+
+    #[test]
+    fn first_line_skips_empty_lines() {
+        assert_eq!(
+            first_line(b"\n  2.1.0 (Claude Code)\nx"),
+            Some("2.1.0 (Claude Code)".into())
+        );
+        assert_eq!(first_line(b" \n"), None);
+    }
+
+    #[test]
+    fn overrides_carry_socket_and_bd() {
+        let options = LoadOptions {
+            dir: PathBuf::from("."),
+            socket: Some("s".into()),
+            bd: Some("/x/bd".into()),
+        };
+        let overrides = options.overrides();
+        assert_eq!(overrides.tmux_socket.as_deref(), Some("s"));
+        assert_eq!(overrides.bd_path.as_deref(), Some("/x/bd"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_agent_command_is_missing_with_the_install_hint() {
+        let mut config = Config::default();
+        config.agents.get_mut("claude").unwrap().command =
+            Some("/nonexistent/bdd-test-agent".into());
+        let agents = AgentRegistry::builtin().unwrap();
+        match check_agent(&config, &agents).await {
+            ToolState::Missing(hint) => assert!(hint.contains("claude-code"), "{hint}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

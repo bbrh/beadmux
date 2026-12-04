@@ -1,0 +1,216 @@
+use std::sync::Arc;
+
+use bdd_beads::fake::FakeBeadsClient;
+use bdd_beads::{BeadId, Comment};
+use bdd_core::AgentStatus;
+use bdd_core::runtime::PaneCursor;
+use crossterm::event::KeyCode;
+use insta::assert_snapshot;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::layout::Position;
+
+use super::render;
+use crate::tui::app::{App, Msg, update};
+use crate::tui::exec::to_text;
+use crate::tui::testutil::{self, beads, clock, key, loaded, press, select, session, type_text};
+use crate::tui::theme;
+
+fn terminal(app: &App) -> Terminal<TestBackend> {
+    let mut terminal =
+        Terminal::new(TestBackend::new(app.screen.width, app.screen.height)).unwrap();
+    terminal.draw(|frame| render(app, frame)).unwrap();
+    terminal
+}
+
+fn draw(app: &App) -> String {
+    terminal(app).backend().to_string()
+}
+
+const PANE: &str = "\u{1b}[1m╭───────────────────────────────╮\u{1b}[0m
+\u{1b}[1m│\u{1b}[0m ✻ Welcome to Claude Code!     \u{1b}[1m│\u{1b}[0m
+\u{1b}[1m╰───────────────────────────────╯\u{1b}[0m
+
+> Implement the session store with redis
+
+\u{1b}[32m●\u{1b}[0m Read(src/session/store.rs)
+\u{1b}[32m●\u{1b}[0m Update(src/session/store.rs)
+  ⎿ Updated src/session/store.rs with 42 additions
+
+";
+
+#[test]
+fn tree_with_marks_and_details() {
+    let app = loaded(110, 20);
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn tree_styles_marks_and_selection() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    let row = (0..buf.area.width)
+        .map(|x| buf[(x, 2)].symbol().to_owned())
+        .collect::<String>();
+    assert!(row.contains("bdtest-hkd.2"), "{row}");
+    let mark = (0..44).find(|&x| buf[(x, 2)].symbol() == "●").unwrap();
+    assert_eq!(buf[(mark, 2)].fg, crate::tui::theme::GREEN);
+    assert_eq!(buf[(5, 2)].bg, crate::tui::theme::SELECTION_BG);
+    let waiting = (0..44).find(|&x| buf[(x, 3)].symbol() == "◆").unwrap();
+    assert_eq!(buf[(waiting, 3)].fg, crate::tui::theme::AMBER);
+    assert_ne!(buf[(5, 4)].bg, crate::tui::theme::SELECTION_BG);
+    assert_eq!(buf[(0, 0)].fg, crate::tui::theme::BORDER);
+}
+
+#[tokio::test]
+async fn details_view_with_markdown_dependencies_and_comments() {
+    let mut app = loaded(110, 34);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Tab));
+    let client = FakeBeadsClient::with_beads(beads());
+    client.set_comments(
+        BeadId::from("bdtest-hkd.2"),
+        vec![Comment {
+            id: "c1".to_owned(),
+            issue_id: BeadId::from("bdtest-hkd.2"),
+            author: "bob".to_owned(),
+            text: "Use the `redis` crate, not a *custom* client.".to_owned(),
+            created_at: clock(),
+        }],
+    );
+    let mut blocked = beads();
+    for bead in &mut blocked {
+        if bead.id.as_str() == "bdtest-hkd.1" {
+            bead.dependencies = Some(vec![bdd_beads::fake::dependency(
+                "bdtest-hkd.1",
+                "bdtest-hkd.2",
+                bdd_beads::DepKind::Blocks,
+            )]);
+        }
+    }
+    client.set_beads(blocked.clone());
+    update(&mut app, Msg::BeadsLoaded(Ok(blocked)));
+    update(&mut app, testutil::detail(&client, "bdtest-hkd.2").await);
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn agent_view_with_a_frame() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+        },
+    );
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn focused_agent_view_with_the_pane_cursor() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Enter));
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: Some(PaneCursor {
+                x: 7,
+                y: 4,
+                visible: true,
+            }),
+        },
+    );
+    let mut terminal = terminal(&app);
+    assert_snapshot!(terminal.backend().to_string());
+    // The right panel starts at column 46, and its status line is row 1.
+    terminal
+        .backend_mut()
+        .assert_cursor_position(Position::new(46 + 7, 2 + 4));
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf[(44, 0)].fg, theme::ACCENT, "the separator is live");
+    assert_eq!(buf[(109, 5)].fg, theme::ACCENT, "the right border is live");
+    assert_eq!(buf[(0, 5)].fg, theme::BORDER, "the tree border is not");
+}
+
+#[test]
+fn agent_view_of_an_exited_agent_without_a_frame() {
+    let mut app = loaded(110, 12);
+    let list = vec![session("bdtest-q7d", AgentStatus::Exited { code: Some(1) })];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-q7d");
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn narrow_layout_tree_and_right_panel() {
+    let mut app = loaded(72, 14);
+    select(&mut app, "bdtest-hkd.2");
+    let tree = draw(&app);
+    update(&mut app, key(KeyCode::Tab));
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+        },
+    );
+    let agent = draw(&app);
+    assert_snapshot!(format!("{tree}\n{agent}"));
+}
+
+#[test]
+fn help_overlay() {
+    let mut app = loaded(110, 32);
+    press(&mut app, '?');
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn filter_line_and_prompt_dialog() {
+    let mut app = loaded(110, 14);
+    press(&mut app, '/');
+    type_text(&mut app, "log");
+    let filter = draw(&app);
+    update(&mut app, key(KeyCode::Enter));
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'p');
+    type_text(&mut app, "yes");
+    let prompt = draw(&app);
+    assert_snapshot!(format!("{filter}\n{prompt}"));
+}
+
+#[test]
+fn status_bar_messages_and_health() {
+    let mut init = testutil::init(110, 10);
+    init.tools.tmux = tmux_missing();
+    init.tmux = Err("tmux is not installed. Install tmux 3.2 or later.".to_owned());
+    let mut app = App::new(init);
+    let first = draw(&app);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    press(&mut app, 's');
+    let second = draw(&app);
+    assert_snapshot!(format!("{first}\n{second}"));
+}
+
+fn tmux_missing() -> crate::context::ToolState {
+    crate::context::ToolState::Missing("Install tmux 3.2 or later.".to_owned())
+}
+
+#[test]
+fn small_terminal() {
+    let mut app = App::new(testutil::init(20, 5));
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert_snapshot!(draw(&app));
+}

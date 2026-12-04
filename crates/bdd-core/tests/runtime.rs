@@ -1,0 +1,757 @@
+//! Integration tests of the runtime with a real tmux. Each test uses its own
+//! server on a private socket and kills it at the end. A fake agent script
+//! replaces `claude`: it writes its arguments, its directory and its
+//! environment to `<data>/argv/`, then echoes the lines that it reads.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use bdd_core::runtime::{CaptureRequest, OPTION_AGENT_SESSION, Runtime, RuntimeOptions};
+use bdd_core::{
+    AgentConfig, AgentRegistry, AgentSession, AgentStatus, Config, CoreError, HookRecord,
+    HookStatus, Paths, SessionStore,
+};
+use bdd_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
+use chrono::{TimeDelta, Utc};
+use uuid::Uuid;
+
+const WAIT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(50);
+
+/// Writes its arguments, directory and environment, then echoes input lines.
+const AGENT: &str = r#"
+dir="$BDD_DATA_DIR/argv"
+mkdir -p "$dir"
+for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDD_SESSION.tmp"
+pwd -P > "$dir/$BDD_SESSION.cwd"
+env | grep -E '^(BDD_|BEADS_)' | sort > "$dir/$BDD_SESSION.env"
+mv "$dir/$BDD_SESSION.tmp" "$dir/$BDD_SESSION"
+echo "fake agent ready"
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+/// Writes its arguments, prints a message and exits with code 3.
+const FAILING_AGENT: &str = r#"
+dir="$BDD_DATA_DIR/argv"
+mkdir -p "$dir"
+for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDD_SESSION"
+echo "fake agent failed"
+exit 3
+"#;
+
+static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
+
+/// A temporary project with a workspace, `bdd` directories, a fake agent
+/// and a private tmux server. Drop kills the server.
+struct TestEnv {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    workspace: PathBuf,
+    paths: Paths,
+    socket: String,
+    tmux: Tmux,
+    agent: PathBuf,
+}
+
+impl TestEnv {
+    fn new(agent_body: &str) -> Self {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical path");
+        let root = base.join("project");
+        let workspace = root.join(".beads");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let paths = Paths::new(base.join("config"), base.join("data"));
+        let agent = base.join("fake-agent.sh");
+        std::fs::write(&agent, format!("#!/bin/sh\n{agent_body}")).expect("write agent");
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
+        let socket = format!("bdd-test-{}-{n}", std::process::id());
+        let tmux = Tmux::new(socket.clone()).with_config_file("/dev/null");
+        Self {
+            _dir: dir,
+            root,
+            workspace,
+            paths,
+            socket,
+            tmux,
+            agent,
+        }
+    }
+
+    fn config(&self) -> Config {
+        let mut config = Config::default();
+        config.agents.insert(
+            "claude".to_owned(),
+            AgentConfig {
+                command: Some(self.agent.display().to_string()),
+                ..AgentConfig::default()
+            },
+        );
+        config
+    }
+
+    fn options(&self, monitor_interval: Duration) -> RuntimeOptions {
+        RuntimeOptions {
+            tmux_socket: self.socket.clone(),
+            bdd_exe: PathBuf::from("/usr/local/bin/bdd"),
+            project_root: self.root.clone(),
+            workspace: self.workspace.clone(),
+            monitor_interval,
+        }
+    }
+
+    async fn open(&self) -> Runtime {
+        self.open_with_interval(Duration::from_secs(1)).await
+    }
+
+    async fn open_with_interval(&self, interval: Duration) -> Runtime {
+        let agents = AgentRegistry::builtin().expect("agents");
+        Runtime::open_with_tmux(
+            self.paths.clone(),
+            self.config(),
+            agents,
+            self.options(interval),
+            self.tmux.clone(),
+        )
+        .await
+        .expect("open runtime")
+    }
+
+    fn project_key(&self) -> String {
+        self.workspace.display().to_string()
+    }
+
+    fn store(&self) -> SessionStore {
+        SessionStore::for_workspace(&self.paths, &self.workspace)
+    }
+
+    fn argv_file(&self, session: &str) -> PathBuf {
+        self.paths.data_dir().join("argv").join(session)
+    }
+
+    /// Waits until the fake agent wrote its arguments.
+    async fn wait_argv(&self, session: &str) -> Vec<String> {
+        let path = self.argv_file(session);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Ok(bytes) = std::fs::read(&path) {
+                return String::from_utf8(bytes)
+                    .expect("utf-8 argv")
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect();
+            }
+            assert!(Instant::now() < deadline, "no argv file {}", path.display());
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Starts a tmux session with the user options of `bdd`, without the runtime.
+    async fn raw_session(&self, name: &str, bead: &str, project: &str, extra: &[(&str, &str)]) {
+        let mut user_options = vec![
+            (OPTION_BEAD.to_owned(), bead.to_owned()),
+            (OPTION_PROJECT.to_owned(), project.to_owned()),
+            (OPTION_AGENT.to_owned(), "claude".to_owned()),
+        ];
+        user_options.extend(
+            extra
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        );
+        self.tmux
+            .new_session(&NewSession {
+                name: name.to_owned(),
+                cwd: self.root.clone(),
+                width: 80,
+                height: 24,
+                env: Vec::new(),
+                argv: vec!["sleep".to_owned(), "600".to_owned()],
+                user_options,
+            })
+            .await
+            .expect("raw session");
+    }
+
+    fn write_hook(&self, session: &str, status: HookStatus, at: chrono::DateTime<Utc>) {
+        HookRecord {
+            status,
+            event: "Test".to_owned(),
+            at,
+            agent_session_id: None,
+        }
+        .write(&self.paths.hook_record_file(session))
+        .expect("write hook record");
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux")
+            .args(["-L", &self.socket, "kill-server"])
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Some(path) = socket_path(&self.socket) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// tmux keeps its socket file after `kill-server`.
+fn socket_path(socket: &str) -> Option<PathBuf> {
+    let output = std::process::Command::new("id").arg("-u").output().ok()?;
+    let uid = String::from_utf8(output.stdout).ok()?;
+    let dir = std::env::var_os("TMUX_TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    Some(dir.join(format!("tmux-{}", uid.trim())).join(socket))
+}
+
+fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
+    AgentSession {
+        name: name.to_owned(),
+        bead_id: bead.to_owned(),
+        agent: "claude".to_owned(),
+        workdir: root.to_path_buf(),
+        agent_session_id: Some(Uuid::new_v4()),
+        created_at: Utc::now() - TimeDelta::minutes(5),
+        resumed_at: None,
+        ended_at: None,
+        exit_code: None,
+    }
+}
+
+fn status_of(runtime: &Runtime, name: &str) -> Option<AgentStatus> {
+    runtime
+        .sessions()
+        .borrow()
+        .iter()
+        .find(|view| view.session.name == name)
+        .map(|view| view.status)
+}
+
+/// Runs `refresh` until `check` accepts the status of the session.
+async fn wait_status(runtime: &Runtime, name: &str, check: impl Fn(AgentStatus) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        runtime.refresh().await.expect("refresh");
+        let status = status_of(runtime, name);
+        if status.is_some_and(&check) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{name}: last status {status:?}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Captures the pane until it contains `text`.
+async fn wait_pane(runtime: &Runtime, name: &str, text: &str) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let pane = runtime
+            .capture(name, CaptureRequest::default())
+            .await
+            .expect("capture");
+        if pane.contains(text) {
+            return pane;
+        }
+        assert!(Instant::now() < deadline, "{name}: no {text:?} in {pane:?}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+fn arg_after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    let index = argv.iter().position(|arg| arg == flag)?;
+    argv.get(index + 1).map(String::as_str)
+}
+
+#[tokio::test]
+async fn open_reconciles_live_exited_and_adopted_sessions() {
+    let env = TestEnv::new(AGENT);
+    let key = env.project_key();
+    let live = record("bdd-t_live", "t.live", &env.root);
+    let gone = record("bdd-t_gone", "t.gone", &env.root);
+    env.store()
+        .update(|records| records.extend([live.clone(), gone.clone()]))
+        .expect("seed store");
+    let adopted_id = Uuid::new_v4().to_string();
+    env.raw_session("bdd-t_live", "t.live", &key, &[]).await;
+    env.raw_session(
+        "bdd-t_new",
+        "t.new",
+        &key,
+        &[(OPTION_AGENT_SESSION, &adopted_id)],
+    )
+    .await;
+    env.raw_session("bdd-t_other", "t.other", "/elsewhere/.beads", &[])
+        .await;
+    env.tmux
+        .new_session(&NewSession {
+            name: "plain".to_owned(),
+            cwd: env.root.clone(),
+            width: 80,
+            height: 24,
+            env: Vec::new(),
+            argv: vec!["sleep".to_owned(), "600".to_owned()],
+            user_options: Vec::new(),
+        })
+        .await
+        .expect("plain session");
+
+    let runtime = env.open().await;
+    let sessions = runtime.sessions().borrow().clone();
+    let names: Vec<&str> = sessions.iter().map(|v| v.session.name.as_str()).collect();
+    assert_eq!(names, ["bdd-t_live", "bdd-t_gone", "bdd-t_new"]);
+    assert!(sessions[0].is_live());
+    assert_eq!(sessions[0].session.agent_session_id, live.agent_session_id);
+    assert_eq!(sessions[1].status, AgentStatus::Exited { code: None });
+    assert!(sessions[1].session.ended_at.is_some());
+    let adopted = &sessions[2];
+    assert!(adopted.is_live());
+    assert_eq!(adopted.session.bead_id, "t.new");
+    assert_eq!(adopted.session.workdir, env.root);
+    assert_eq!(
+        adopted.session.agent_session_id.map(|id| id.to_string()),
+        Some(adopted_id)
+    );
+    assert!(Utc::now() - adopted.session.created_at < TimeDelta::minutes(1));
+
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored.len(), 3);
+    assert!(stored[1].ended_at.is_some());
+    assert_eq!(stored[2].name, "bdd-t_new");
+}
+
+#[tokio::test]
+async fn start_runs_the_agent_with_the_launch_plan() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let title = "Fix \"quotes\"; $(rm -rf /) `x`";
+    let view = runtime
+        .start_agent("t.1", title, (100, 30))
+        .await
+        .expect("start");
+    assert_eq!(view.session.name, "bdd-t_1");
+    assert_eq!(view.session.bead_id, "t.1");
+    assert_eq!(view.status, AgentStatus::Starting);
+    let uuid = view.session.agent_session_id.expect("agent session id");
+
+    let argv = env.wait_argv("bdd-t_1").await;
+    assert_eq!(argv[..2], ["--session-id".to_owned(), uuid.to_string()]);
+    let settings = arg_after(&argv, "--settings").expect("--settings");
+    assert_eq!(
+        Path::new(settings),
+        env.paths.session_settings_file("bdd-t_1")
+    );
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(settings).expect("settings file")).expect("json");
+    assert!(settings["hooks"]["Notification"].is_array());
+    assert!(arg_after(&argv, "--append-system-prompt").is_some_and(|s| s.contains("t.1")));
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.contains(&format!("bead t.1: \"{title}\"")),
+        "{prompt}"
+    );
+
+    let data = env.paths.data_dir().join("argv");
+    let cwd = std::fs::read_to_string(data.join("bdd-t_1.cwd")).expect("cwd file");
+    assert_eq!(Path::new(cwd.trim()), env.root);
+    let vars = std::fs::read_to_string(data.join("bdd-t_1.env")).expect("env file");
+    assert!(vars.contains("BDD_SESSION=bdd-t_1\n"), "{vars}");
+    assert!(
+        vars.contains(&format!("BEADS_DIR={}\n", env.workspace.display())),
+        "{vars}"
+    );
+    assert!(
+        vars.contains(&format!(
+            "BDD_DATA_DIR={}\n",
+            env.paths.data_dir().display()
+        )),
+        "{vars}"
+    );
+
+    let panes = env.tmux.list_panes().await.expect("list panes");
+    let pane = panes
+        .iter()
+        .find(|p| p.session_name == "bdd-t_1")
+        .expect("pane");
+    assert_eq!(pane.bead.as_deref(), Some("t.1"));
+    assert_eq!(pane.project.as_deref(), Some(env.project_key().as_str()));
+    assert_eq!(pane.agent.as_deref(), Some("claude"));
+    assert_eq!((pane.width, pane.height), (100, 30));
+
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].agent_session_id, Some(uuid));
+}
+
+#[tokio::test]
+async fn second_start_on_a_live_bead_is_refused() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let err = runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect_err("second start");
+    assert!(
+        matches!(&err, CoreError::SessionLive { name, bead_id } if name == "bdd-t_1" && bead_id == "t.1"),
+        "{err:?}"
+    );
+    assert_eq!(runtime.sessions().borrow().len(), 1);
+}
+
+#[tokio::test]
+async fn stop_keeps_the_record_and_resume_starts_it_again() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let view = runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let uuid = view.session.agent_session_id.expect("uuid");
+    env.wait_argv("bdd-t_1").await;
+
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    assert_eq!(
+        status_of(&runtime, "bdd-t_1"),
+        Some(AgentStatus::Exited { code: None })
+    );
+    assert!(!env.tmux.has_session("bdd-t_1").await.expect("has-session"));
+    let stored = env.store().load().expect("load store");
+    assert!(stored[0].ended_at.is_some());
+    runtime.stop_agent("bdd-t_1").await.expect("second stop");
+    runtime
+        .resize("bdd-t_1", 100, 30)
+        .await
+        .expect("resize of an exited session does nothing");
+    assert!(matches!(
+        runtime.send_prompt("bdd-t_1", "hi").await,
+        Err(CoreError::SessionNotLive(_))
+    ));
+
+    std::fs::remove_file(env.argv_file("bdd-t_1")).expect("remove argv");
+    let resumed = runtime
+        .resume_agent("bdd-t_1", (90, 20))
+        .await
+        .expect("resume");
+    assert!(resumed.is_live());
+    assert!(resumed.session.resumed_at.is_some());
+    assert_eq!(resumed.session.ended_at, None);
+    assert_eq!(resumed.session.agent_session_id, Some(uuid));
+    let argv = env.wait_argv("bdd-t_1").await;
+    assert_eq!(
+        arg_after(&argv, "--resume"),
+        Some(uuid.to_string().as_str())
+    );
+    assert!(!argv.iter().any(|arg| arg == "--session-id"));
+    // The prompt is only for a start.
+    assert!(!argv.iter().any(|arg| arg.contains("--claim")), "{argv:?}");
+
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].resumed_at.is_some());
+    assert_eq!(stored[0].ended_at, None);
+    assert!(matches!(
+        runtime.resume_agent("bdd-t_1", (80, 24)).await,
+        Err(CoreError::SessionLive { .. })
+    ));
+}
+
+#[tokio::test]
+async fn forget_removes_the_record_the_hook_record_and_the_settings() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    assert!(matches!(
+        runtime.forget_session("bdd-t_1").await,
+        Err(CoreError::SessionLive { .. })
+    ));
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    env.write_hook("bdd-t_1", HookStatus::Idle, Utc::now());
+    assert!(env.paths.session_settings_file("bdd-t_1").exists());
+
+    runtime.forget_session("bdd-t_1").await.expect("forget");
+    assert!(runtime.sessions().borrow().is_empty());
+    assert!(env.store().load().expect("load store").is_empty());
+    assert!(!env.paths.hook_record_file("bdd-t_1").exists());
+    assert!(!env.paths.session_dir("bdd-t_1").exists());
+    assert!(matches!(
+        runtime.forget_session("bdd-t_1").await,
+        Err(CoreError::UnknownSession(_))
+    ));
+    assert!(matches!(
+        runtime.forget_session("../hooks").await,
+        Err(CoreError::InvalidSessionName(_))
+    ));
+}
+
+#[tokio::test]
+async fn send_prompt_types_the_text_and_presses_enter() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_pane(&runtime, "bdd-t_1", "fake agent ready").await;
+    runtime
+        .send_prompt("bdd-t_1", "hello 'world' $HOME")
+        .await
+        .expect("send prompt");
+    wait_pane(&runtime, "bdd-t_1", "got: hello 'world' $HOME").await;
+    assert!(matches!(
+        runtime.send_prompt("bdd-nothing", "x").await,
+        Err(CoreError::UnknownSession(_))
+    ));
+}
+
+#[tokio::test]
+async fn keys_literal_text_and_paste_reach_a_live_agent_only() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_pane(&runtime, "bdd-t_1", "fake agent ready").await;
+    runtime
+        .send_literal("bdd-t_1", "abc;")
+        .await
+        .expect("send literal");
+    runtime
+        .send_keys("bdd-t_1", &["BSpace", "Enter"])
+        .await
+        .expect("send keys");
+    wait_pane(&runtime, "bdd-t_1", "got: abc\n").await;
+    // The fake agent reads lines, and the paste ends with a line break.
+    runtime
+        .paste("bdd-t_1", "pasted; text\n")
+        .await
+        .expect("paste");
+    wait_pane(&runtime, "bdd-t_1", "got: pasted; text").await;
+    let (pane, cursor) = runtime
+        .capture_with_cursor("bdd-t_1", CaptureRequest::default())
+        .await
+        .expect("capture with cursor");
+    assert!(pane.contains("got: pasted; text"), "{pane}");
+    assert!(cursor.visible && cursor.x == 0, "{cursor:?}");
+
+    for result in [
+        runtime.send_literal("bdd-nothing", "x").await,
+        runtime.send_keys("bdd-nothing", &["Enter"]).await,
+        runtime.paste("bdd-nothing", "x").await,
+    ] {
+        assert!(
+            matches!(result, Err(CoreError::UnknownSession(_))),
+            "{result:?}"
+        );
+    }
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    for result in [
+        runtime.send_literal("bdd-t_1", "x").await,
+        runtime.send_keys("bdd-t_1", &["Enter"]).await,
+        runtime.paste("bdd-t_1", "x").await,
+    ] {
+        assert!(
+            matches!(result, Err(CoreError::SessionNotLive(_))),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn capture_and_resize_work_on_a_live_session() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_pane(&runtime, "bdd-t_1", "fake agent ready").await;
+    let with_history = runtime
+        .capture(
+            "bdd-t_1",
+            CaptureRequest {
+                ansi: true,
+                scrollback: 100,
+            },
+        )
+        .await
+        .expect("capture with history");
+    assert!(with_history.contains("fake agent ready"));
+
+    runtime.resize("bdd-t_1", 120, 40).await.expect("resize");
+    let panes = env.tmux.list_panes().await.expect("list panes");
+    let pane = panes
+        .iter()
+        .find(|p| p.session_name == "bdd-t_1")
+        .expect("pane");
+    assert_eq!((pane.width, pane.height), (120, 40));
+
+    let attach = runtime.attach_command("bdd-t_1");
+    let args: Vec<_> = attach.get_args().map(|a| a.to_string_lossy()).collect();
+    assert!(args.contains(&env.socket.as_str().into()), "{args:?}");
+    assert!(args.contains(&"=bdd-t_1".into()), "{args:?}");
+}
+
+#[tokio::test]
+async fn hook_records_of_the_current_run_set_the_status() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let before = Utc::now() - TimeDelta::seconds(5);
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+
+    // A record of an old run is ignored.
+    env.write_hook("bdd-t_1", HookStatus::Waiting, before);
+    runtime.refresh().await.expect("refresh");
+    assert_eq!(status_of(&runtime, "bdd-t_1"), Some(AgentStatus::Starting));
+
+    for (hook, status) in [
+        (HookStatus::Waiting, AgentStatus::Waiting),
+        (HookStatus::Running, AgentStatus::Running),
+        (HookStatus::Idle, AgentStatus::Idle),
+    ] {
+        env.write_hook("bdd-t_1", hook, Utc::now());
+        runtime.refresh().await.expect("refresh");
+        assert_eq!(status_of(&runtime, "bdd-t_1"), Some(status), "{hook:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_hook_watcher_publishes_a_waiting_status_in_one_second() {
+    let env = TestEnv::new(AGENT);
+    // The timer alone cannot meet the limit with this interval.
+    let runtime = env.open_with_interval(Duration::from_secs(60)).await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let mut sessions = runtime.sessions();
+    let monitor = runtime.spawn_monitor();
+    // Let the watcher start and the first timer tick pass.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    sessions.mark_unchanged();
+
+    let written = Instant::now();
+    env.write_hook("bdd-t_1", HookStatus::Waiting, Utc::now());
+    let result = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            sessions.changed().await.expect("sessions channel");
+            if status_of(&runtime, "bdd-t_1") == Some(AgentStatus::Waiting) {
+                break;
+            }
+        }
+    })
+    .await;
+    monitor.abort();
+    assert!(
+        result.is_ok(),
+        "no Waiting after {:?}: {:?}",
+        written.elapsed(),
+        status_of(&runtime, "bdd-t_1")
+    );
+}
+
+#[tokio::test]
+async fn a_kill_outside_bdd_shows_exited_in_two_seconds() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let mut sessions = runtime.sessions();
+    let monitor = runtime.spawn_monitor();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let killed = Instant::now();
+    env.tmux.kill_session("bdd-t_1").await.expect("kill");
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if status_of(&runtime, "bdd-t_1").is_some_and(|s| !s.is_live()) {
+                break;
+            }
+            sessions.changed().await.expect("sessions channel");
+        }
+    })
+    .await;
+    monitor.abort();
+    assert!(result.is_ok(), "no Exited after {:?}", killed.elapsed());
+    let stored = env.store().load().expect("load store");
+    assert!(stored[0].ended_at.is_some());
+}
+
+#[tokio::test]
+async fn a_process_that_exits_at_once_shows_exited_with_its_code() {
+    let env = TestEnv::new(FAILING_AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_status(&runtime, "bdd-t_1", |s| {
+        s == AgentStatus::Exited { code: Some(3) }
+    })
+    .await;
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored[0].exit_code, Some(3));
+    assert!(stored[0].ended_at.is_some());
+    // The dead pane stays, so the output is still visible.
+    let pane = runtime
+        .capture(
+            "bdd-t_1",
+            CaptureRequest {
+                ansi: false,
+                scrollback: 200,
+            },
+        )
+        .await
+        .expect("capture dead pane");
+    assert!(pane.contains("fake agent failed"), "{pane}");
+    // A new start replaces the dead session.
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start again");
+}
+
+#[tokio::test]
+async fn a_second_process_sees_sessions_that_the_first_starts_and_stops() {
+    let env = TestEnv::new(AGENT);
+    let first = env.open().await;
+    let second = env.open().await;
+    let view = first
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+
+    second.refresh().await.expect("refresh");
+    let seen = second
+        .find_session("t.1")
+        .expect("session in second runtime");
+    assert!(seen.is_live());
+    assert_eq!(seen.session.agent_session_id, view.session.agent_session_id);
+    assert!(matches!(
+        second.start_agent("t.1", "One", (80, 24)).await,
+        Err(CoreError::SessionLive { .. })
+    ));
+
+    first.stop_agent("bdd-t_1").await.expect("stop");
+    second.refresh().await.expect("refresh");
+    let seen = second.find_session("bdd-t_1").expect("session");
+    assert!(!seen.is_live());
+    assert!(seen.session.ended_at.is_some());
+}

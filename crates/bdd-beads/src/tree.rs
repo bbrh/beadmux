@@ -1,0 +1,1075 @@
+//! [`BeadTree`]: the parent-child tree of a snapshot, with filter, sort,
+//! blocked marker and mark roll-up. [`TreeState`]: the expanded beads, the
+//! selection and the navigation.
+//!
+//! Marks are generic. A mark is a `Copy + Ord` value per bead, for example an
+//! agent status. A greater value is more urgent. A bead can have many marks.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+
+use crate::model::{Bead, BeadId, BeadStatus, DepKind};
+
+/// The marks of each bead, for example the agent statuses.
+pub type Marks<M> = HashMap<BeadId, Vec<M>>;
+
+/// The filter of the tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TreeFilter {
+    /// Show closed beads. A closed bead with a mark is always shown.
+    pub show_closed: bool,
+    /// Show only beads that have a mark.
+    pub agents_only: bool,
+    /// A fuzzy query on the id and the title. Empty means no query.
+    pub query: String,
+}
+
+impl TreeFilter {
+    /// Returns true when the filter can hide open beads: a query or
+    /// `agents_only`. Then all visible beads show as expanded.
+    pub fn is_narrowing(&self) -> bool {
+        self.agents_only || !self.query.trim().is_empty()
+    }
+}
+
+/// The count of each mark in a set of beads, the most urgent mark first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkSummary<M> {
+    counts: Vec<(M, usize)>,
+}
+
+impl<M> Default for MarkSummary<M> {
+    fn default() -> Self {
+        Self { counts: Vec::new() }
+    }
+}
+
+impl<M: Copy + Ord> MarkSummary<M> {
+    fn from_map(map: BTreeMap<M, usize>) -> Self {
+        Self {
+            counts: map.into_iter().rev().collect(),
+        }
+    }
+
+    /// Returns each mark with its count, the most urgent mark first.
+    pub fn counts(&self) -> &[(M, usize)] {
+        &self.counts
+    }
+
+    /// Returns the number of marks.
+    pub fn total(&self) -> usize {
+        self.counts.iter().map(|(_, n)| n).sum()
+    }
+
+    /// Returns the most urgent mark.
+    pub fn most_urgent(&self) -> Option<M> {
+        self.counts.first().map(|(m, _)| *m)
+    }
+
+    /// Returns the count of one mark.
+    pub fn count(&self, mark: M) -> usize {
+        self.counts
+            .iter()
+            .find(|(m, _)| *m == mark)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// Returns true when there are no marks.
+    pub fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+}
+
+/// One visible row of the tree, in display order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeRow<M> {
+    /// The bead. Use [`BeadTree::bead`] for its data.
+    pub id: BeadId,
+    /// The depth. A root has depth 0.
+    pub depth: usize,
+    /// True when the bead has visible children.
+    pub has_children: bool,
+    /// True when the children show below the row.
+    pub expanded: bool,
+    /// True when the bead is blocked.
+    pub blocked: bool,
+    /// True when the bead does not match the filter, but a descendant does.
+    pub dimmed: bool,
+    /// The marks of the bead, the most urgent first.
+    pub marks: Vec<M>,
+    /// The marks of all descendants, also the hidden ones.
+    pub descendants: MarkSummary<M>,
+}
+
+#[derive(Debug, Clone)]
+struct Node<M> {
+    bead: Bead,
+    parent: Option<usize>,
+    children: Vec<usize>,
+    blocked: bool,
+    marks: Vec<M>,
+    descendants: MarkSummary<M>,
+    matched: bool,
+    visible: bool,
+}
+
+/// The parent-child tree of one snapshot.
+///
+/// The structure, the blocked marker and the sort order come from the beads.
+/// [`BeadTree::set_filter`] and [`BeadTree::set_marks`] change the visible
+/// beads and the roll-up without a new build.
+#[derive(Debug, Clone)]
+pub struct BeadTree<M = ()> {
+    nodes: Vec<Node<M>>,
+    index: HashMap<BeadId, usize>,
+    roots: Vec<usize>,
+    /// All nodes, parents before children, in display order.
+    preorder: Vec<usize>,
+    filter: TreeFilter,
+    match_count: usize,
+}
+
+impl<M: Copy + Ord> BeadTree<M> {
+    /// Builds the tree from the beads of one `bd list` call.
+    ///
+    /// A bead without a parent is a root. A bead whose parent is not in
+    /// `beads` is also a root. A parent cycle is cut, so each bead shows once.
+    /// When two beads have the same id, the first one is used.
+    pub fn build(beads: Vec<Bead>, filter: &TreeFilter, marks: &Marks<M>) -> Self {
+        let mut nodes: Vec<Node<M>> = Vec::with_capacity(beads.len());
+        let mut index = HashMap::with_capacity(beads.len());
+        for bead in beads {
+            if index.contains_key(&bead.id) {
+                continue;
+            }
+            index.insert(bead.id.clone(), nodes.len());
+            nodes.push(Node {
+                bead,
+                parent: None,
+                children: Vec::new(),
+                blocked: false,
+                marks: Vec::new(),
+                descendants: MarkSummary::default(),
+                matched: true,
+                visible: true,
+            });
+        }
+
+        for (i, node) in nodes.iter_mut().enumerate() {
+            let parent = node.bead.parent_id().and_then(|p| index.get(p)).copied();
+            node.parent = parent.filter(|&p| p != i);
+        }
+        cut_cycles(&mut nodes);
+
+        let blocked: Vec<bool> = nodes
+            .iter()
+            .map(|n| is_blocked(&n.bead, &nodes, &index))
+            .collect();
+        for (node, blocked) in nodes.iter_mut().zip(blocked) {
+            node.blocked = blocked;
+        }
+
+        let mut roots = Vec::new();
+        for i in 0..nodes.len() {
+            match nodes[i].parent {
+                Some(p) => nodes[p].children.push(i),
+                None => roots.push(i),
+            }
+        }
+        let order = |a: &usize, b: &usize| compare(&nodes[*a], &nodes[*b]);
+        roots.sort_by(order);
+        let mut sorted_children: Vec<Vec<usize>> = nodes
+            .iter()
+            .map(|n| {
+                let mut children = n.children.clone();
+                children.sort_by(order);
+                children
+            })
+            .collect();
+        for (node, children) in nodes.iter_mut().zip(sorted_children.iter_mut()) {
+            node.children = std::mem::take(children);
+        }
+
+        let mut preorder = Vec::with_capacity(nodes.len());
+        let mut stack: Vec<usize> = roots.iter().rev().copied().collect();
+        while let Some(i) = stack.pop() {
+            preorder.push(i);
+            stack.extend(nodes[i].children.iter().rev());
+        }
+
+        let mut tree = Self {
+            nodes,
+            index,
+            roots,
+            preorder,
+            filter: filter.clone(),
+            match_count: 0,
+        };
+        tree.set_marks(marks);
+        tree
+    }
+
+    /// Sets the marks, then calculates the roll-up and the filter again.
+    /// Marks for ids that are not in the tree are ignored.
+    pub fn set_marks(&mut self, marks: &Marks<M>) {
+        for node in &mut self.nodes {
+            node.marks = marks.get(&node.bead.id).cloned().unwrap_or_default();
+            node.marks.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        for &i in self.preorder.iter().rev() {
+            let mut counts = BTreeMap::new();
+            for &c in &self.nodes[i].children {
+                let child = &self.nodes[c];
+                for &m in &child.marks {
+                    *counts.entry(m).or_insert(0) += 1;
+                }
+                for &(m, n) in child.descendants.counts() {
+                    *counts.entry(m).or_insert(0) += n;
+                }
+            }
+            self.nodes[i].descendants = MarkSummary::from_map(counts);
+        }
+        let filter = std::mem::take(&mut self.filter);
+        self.set_filter(&filter);
+    }
+
+    /// Applies a new filter.
+    pub fn set_filter(&mut self, filter: &TreeFilter) {
+        self.filter = filter.clone();
+        let query = filter.query.trim();
+        let pattern = (!query.is_empty())
+            .then(|| Pattern::parse(query, CaseMatching::Smart, Normalization::Smart));
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let mut buf = Vec::new();
+        let mut haystack = String::new();
+
+        self.match_count = 0;
+        for node in &mut self.nodes {
+            let marked = !node.marks.is_empty();
+            let mut matched =
+                (filter.show_closed || node.bead.status != BeadStatus::Closed || marked)
+                    && (!filter.agents_only || marked);
+            if matched && let Some(pattern) = &pattern {
+                haystack.clear();
+                haystack.push_str(node.bead.id.as_str());
+                haystack.push(' ');
+                haystack.push_str(&node.bead.title);
+                matched = pattern
+                    .score(Utf32Str::new(&haystack, &mut buf), &mut matcher)
+                    .is_some();
+            }
+            node.matched = matched;
+            self.match_count += usize::from(matched);
+        }
+        for &i in self.preorder.iter().rev() {
+            let visible = self.nodes[i].matched
+                || self.nodes[i]
+                    .children
+                    .iter()
+                    .any(|&c| self.nodes[c].visible);
+            self.nodes[i].visible = visible;
+        }
+    }
+
+    /// Returns the current filter.
+    pub fn filter(&self) -> &TreeFilter {
+        &self.filter
+    }
+
+    /// Returns the number of beads that match the filter. Dimmed ancestors do
+    /// not count.
+    pub fn match_count(&self) -> usize {
+        self.match_count
+    }
+
+    /// Returns the number of beads in the snapshot.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Returns true when the snapshot has no beads.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Returns true when the snapshot has a bead with this id.
+    pub fn contains(&self, id: &BeadId) -> bool {
+        self.index.contains_key(id)
+    }
+
+    /// Returns a bead.
+    pub fn bead(&self, id: &BeadId) -> Option<&Bead> {
+        self.node(id).map(|n| &n.bead)
+    }
+
+    /// Returns all beads, parents before children, in display order.
+    pub fn beads(&self) -> impl Iterator<Item = &Bead> + '_ {
+        self.preorder.iter().map(|&i| &self.nodes[i].bead)
+    }
+
+    /// Returns the root beads in display order.
+    pub fn roots(&self) -> impl Iterator<Item = &BeadId> + '_ {
+        self.roots.iter().map(|&i| &self.nodes[i].bead.id)
+    }
+
+    /// Returns the parent in the tree. A parent that is not in the snapshot
+    /// gives `None`.
+    pub fn parent(&self, id: &BeadId) -> Option<&BeadId> {
+        let parent = self.node(id)?.parent?;
+        Some(&self.nodes[parent].bead.id)
+    }
+
+    /// Returns the children in display order, also the hidden ones.
+    pub fn children(&self, id: &BeadId) -> impl Iterator<Item = &BeadId> + '_ {
+        self.node(id)
+            .map(|n| n.children.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|&c| &self.nodes[c].bead.id)
+    }
+
+    /// Returns the ancestors, the parent first.
+    pub fn ancestors(&self, id: &BeadId) -> Vec<&BeadId> {
+        let mut out = Vec::new();
+        let mut current = self.index.get(id).and_then(|&i| self.nodes[i].parent);
+        while let Some(i) = current {
+            out.push(&self.nodes[i].bead.id);
+            current = self.nodes[i].parent;
+        }
+        out
+    }
+
+    /// Returns true when the bead is blocked: it has the stored status
+    /// `blocked`, or a `blocks` dependency on a bead that is not closed.
+    ///
+    /// A target that is not in the snapshot, for example `external:...`,
+    /// counts as not closed, because `bdd` cannot see its status.
+    pub fn is_blocked(&self, id: &BeadId) -> bool {
+        self.node(id).is_some_and(|n| n.blocked)
+    }
+
+    /// Returns true when the filter shows the bead, as a match or as a dimmed
+    /// ancestor.
+    pub fn is_visible(&self, id: &BeadId) -> bool {
+        self.node(id).is_some_and(|n| n.visible)
+    }
+
+    /// Returns the marks of a bead, the most urgent first.
+    pub fn marks(&self, id: &BeadId) -> &[M] {
+        self.node(id)
+            .map(|n| n.marks.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// Returns the marks of all descendants of a bead.
+    pub fn descendant_marks(&self, id: &BeadId) -> Option<&MarkSummary<M>> {
+        self.node(id).map(|n| &n.descendants)
+    }
+
+    /// Returns the visible rows in display order. A bead shows its children
+    /// when `state` has it as expanded, or when the filter is narrowing.
+    pub fn rows(&self, state: &TreeState) -> Vec<TreeRow<M>> {
+        let force = self.filter.is_narrowing();
+        let mut rows = Vec::new();
+        let mut stack: Vec<(usize, usize)> = self
+            .roots
+            .iter()
+            .rev()
+            .filter(|&&i| self.nodes[i].visible)
+            .map(|&i| (i, 0))
+            .collect();
+        while let Some((i, depth)) = stack.pop() {
+            let node = &self.nodes[i];
+            let has_children = node.children.iter().any(|&c| self.nodes[c].visible);
+            let expanded = has_children && (force || state.is_expanded(&node.bead.id));
+            rows.push(TreeRow {
+                id: node.bead.id.clone(),
+                depth,
+                has_children,
+                expanded,
+                blocked: node.blocked,
+                dimmed: !node.matched,
+                marks: node.marks.clone(),
+                descendants: node.descendants.clone(),
+            });
+            if expanded {
+                stack.extend(
+                    node.children
+                        .iter()
+                        .rev()
+                        .filter(|&&c| self.nodes[c].visible)
+                        .map(|&c| (c, depth + 1)),
+                );
+            }
+        }
+        rows
+    }
+
+    fn node(&self, id: &BeadId) -> Option<&Node<M>> {
+        self.index.get(id).map(|&i| &self.nodes[i])
+    }
+
+    /// The visible beads in display order, with all beads expanded.
+    fn visible_preorder(&self) -> impl Iterator<Item = &BeadId> + '_ {
+        self.preorder
+            .iter()
+            .filter(|&&i| self.nodes[i].visible)
+            .map(|&i| &self.nodes[i].bead.id)
+    }
+}
+
+fn cut_cycles<M>(nodes: &mut [Node<M>]) {
+    let n = nodes.len();
+    for i in 0..n {
+        let mut current = nodes[i].parent;
+        let mut steps = 0;
+        while let Some(p) = current {
+            if p == i {
+                nodes[i].parent = None;
+                break;
+            }
+            steps += 1;
+            if steps > n {
+                break;
+            }
+            current = nodes[p].parent;
+        }
+    }
+}
+
+fn is_blocked<M>(bead: &Bead, nodes: &[Node<M>], index: &HashMap<BeadId, usize>) -> bool {
+    bead.status == BeadStatus::Blocked
+        || bead.deps().iter().any(|d| {
+            d.kind == DepKind::Blocks
+                && d.issue_id == bead.id
+                && index
+                    .get(&d.depends_on_id)
+                    .is_none_or(|&t| nodes[t].bead.status != BeadStatus::Closed)
+        })
+}
+
+fn status_rank(status: BeadStatus, blocked: bool) -> u8 {
+    match status {
+        BeadStatus::InProgress => 0,
+        BeadStatus::Open if blocked => 2,
+        BeadStatus::Open => 1,
+        BeadStatus::Blocked => 2,
+        BeadStatus::Deferred => 3,
+        BeadStatus::Other => 4,
+        BeadStatus::Closed => 5,
+    }
+}
+
+fn compare<M>(a: &Node<M>, b: &Node<M>) -> Ordering {
+    status_rank(a.bead.status, a.blocked)
+        .cmp(&status_rank(b.bead.status, b.blocked))
+        .then(a.bead.priority.cmp(&b.bead.priority))
+        .then_with(|| a.bead.id.cmp(&b.bead.id))
+}
+
+/// The expanded beads and the selected bead of a tree view.
+///
+/// The state keeps bead ids, so it stays valid when a new snapshot gives a
+/// new [`BeadTree`]. Each navigation function first calls
+/// [`TreeState::sync`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TreeState {
+    expanded: HashSet<BeadId>,
+    selected: Option<BeadId>,
+    selected_row: usize,
+}
+
+impl TreeState {
+    /// Makes a state with no expanded bead and no selection.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the selected bead.
+    pub fn selected(&self) -> Option<&BeadId> {
+        self.selected.as_ref()
+    }
+
+    /// Selects a bead. [`TreeState::sync`] corrects the selection when the
+    /// bead is not visible. Use [`TreeState::reveal`] to also expand its
+    /// ancestors.
+    pub fn select(&mut self, id: BeadId) {
+        self.selected = Some(id);
+    }
+
+    /// Returns true when the bead is expanded.
+    pub fn is_expanded(&self, id: &BeadId) -> bool {
+        self.expanded.contains(id)
+    }
+
+    /// Expands or collapses one bead.
+    pub fn set_expanded(&mut self, id: BeadId, expanded: bool) {
+        if expanded {
+            self.expanded.insert(id);
+        } else {
+            self.expanded.remove(&id);
+        }
+    }
+
+    /// Expands all beads that have children.
+    pub fn expand_all<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        for node in &tree.nodes {
+            if !node.children.is_empty() {
+                self.expanded.insert(node.bead.id.clone());
+            }
+        }
+    }
+
+    /// Collapses all beads.
+    pub fn collapse_all(&mut self) {
+        self.expanded.clear();
+    }
+
+    /// Makes the selection valid for `tree` and returns its row index.
+    ///
+    /// When the selected bead is not visible, the nearest visible ancestor is
+    /// selected. When the bead is gone, the row at the last index is selected.
+    /// With no rows, nothing is selected.
+    pub fn sync<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) -> Option<usize> {
+        self.sync_rows(tree).1
+    }
+
+    /// Moves the selection by `delta` rows, for example a page. The selection
+    /// stops at the first and the last row.
+    pub fn move_by<M: Copy + Ord>(&mut self, tree: &BeadTree<M>, delta: isize) {
+        let (rows, current) = self.sync_rows(tree);
+        if let Some(i) = current {
+            let target = i.saturating_add_signed(delta).min(rows.len() - 1);
+            self.set_row(&rows, target);
+        }
+    }
+
+    /// Selects the row above.
+    pub fn up<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        self.move_by(tree, -1);
+    }
+
+    /// Selects the row below.
+    pub fn down<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        self.move_by(tree, 1);
+    }
+
+    /// Selects the first row.
+    pub fn top<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        let (rows, _) = self.sync_rows(tree);
+        if !rows.is_empty() {
+            self.set_row(&rows, 0);
+        }
+    }
+
+    /// Selects the last row.
+    pub fn bottom<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        let (rows, _) = self.sync_rows(tree);
+        if !rows.is_empty() {
+            self.set_row(&rows, rows.len() - 1);
+        }
+    }
+
+    /// Expands the selected bead.
+    pub fn expand<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        if let Some(row) = self.current_row(tree)
+            && row.has_children
+        {
+            self.expanded.insert(row.id);
+        }
+    }
+
+    /// Collapses the selected bead.
+    pub fn collapse<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        if let Some(row) = self.current_row(tree) {
+            self.expanded.remove(&row.id);
+        }
+    }
+
+    /// Collapses the selected bead when it shows its children. Otherwise
+    /// selects its parent.
+    pub fn collapse_or_parent<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        let (rows, current) = self.sync_rows(tree);
+        let Some(i) = current else { return };
+        let row = &rows[i];
+        if row.expanded && !tree.filter().is_narrowing() {
+            self.expanded.remove(&row.id);
+        } else if let Some(p) = rows[..i].iter().rposition(|r| r.depth + 1 == row.depth) {
+            self.set_row(&rows, p);
+        }
+    }
+
+    /// Expands the selected bead when it is collapsed, and collapses it when
+    /// it is expanded.
+    pub fn toggle<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) {
+        if let Some(row) = self.current_row(tree)
+            && row.has_children
+            && !self.expanded.remove(&row.id)
+        {
+            self.expanded.insert(row.id);
+        }
+    }
+
+    /// Selects the next visible bead with a mark that satisfies `pred`, and
+    /// expands its ancestors. The search wraps at the end. Returns false when
+    /// no bead matches.
+    pub fn next_marked<M: Copy + Ord>(
+        &mut self,
+        tree: &BeadTree<M>,
+        pred: impl Fn(&M) -> bool,
+    ) -> bool {
+        let order: Vec<&BeadId> = tree.visible_preorder().collect();
+        self.find_marked(tree, order, pred)
+    }
+
+    /// Selects the previous visible bead with a mark that satisfies `pred`,
+    /// and expands its ancestors. The search wraps at the start. Returns false
+    /// when no bead matches.
+    pub fn prev_marked<M: Copy + Ord>(
+        &mut self,
+        tree: &BeadTree<M>,
+        pred: impl Fn(&M) -> bool,
+    ) -> bool {
+        let mut order: Vec<&BeadId> = tree.visible_preorder().collect();
+        order.reverse();
+        self.find_marked(tree, order, pred)
+    }
+
+    /// Expands the ancestors of a bead and selects it. Returns false when the
+    /// filter hides the bead.
+    pub fn reveal<M: Copy + Ord>(&mut self, tree: &BeadTree<M>, id: &BeadId) -> bool {
+        if !tree.is_visible(id) {
+            return false;
+        }
+        for ancestor in tree.ancestors(id) {
+            self.expanded.insert(ancestor.clone());
+        }
+        self.selected = Some(id.clone());
+        self.sync(tree);
+        true
+    }
+
+    fn find_marked<M: Copy + Ord>(
+        &mut self,
+        tree: &BeadTree<M>,
+        order: Vec<&BeadId>,
+        pred: impl Fn(&M) -> bool,
+    ) -> bool {
+        let start = self
+            .selected
+            .as_ref()
+            .and_then(|s| order.iter().position(|id| *id == s));
+        let len = order.len();
+        let first = start.map_or(0, |s| s + 1);
+        let found = (0..len)
+            .map(|k| order[(first + k) % len])
+            .find(|id| tree.marks(id).iter().any(&pred))
+            .cloned();
+        match found {
+            Some(id) => self.reveal(tree, &id),
+            None => false,
+        }
+    }
+
+    fn current_row<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) -> Option<TreeRow<M>> {
+        let (mut rows, current) = self.sync_rows(tree);
+        current.map(|i| rows.swap_remove(i))
+    }
+
+    fn set_row<M>(&mut self, rows: &[TreeRow<M>], i: usize) {
+        self.selected = Some(rows[i].id.clone());
+        self.selected_row = i;
+    }
+
+    fn sync_rows<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) -> (Vec<TreeRow<M>>, Option<usize>) {
+        let rows = tree.rows(self);
+        if rows.is_empty() {
+            self.selected = None;
+            self.selected_row = 0;
+            return (rows, None);
+        }
+        let position = |id: &BeadId| rows.iter().position(|r| &r.id == id);
+        let found = self.selected.as_ref().and_then(|selected| {
+            position(selected).or_else(|| tree.ancestors(selected).into_iter().find_map(position))
+        });
+        let i = found.unwrap_or_else(|| self.selected_row.min(rows.len() - 1));
+        self.set_row(&rows, i);
+        (rows, Some(i))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{bead, dependency};
+
+    fn id(s: &str) -> BeadId {
+        BeadId::from(s)
+    }
+
+    fn fixture() -> Vec<Bead> {
+        let path = format!("{}/tests/fixtures/list.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn ids<M>(rows: &[TreeRow<M>]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    fn all_closed() -> TreeFilter {
+        TreeFilter {
+            show_closed: true,
+            ..TreeFilter::default()
+        }
+    }
+
+    fn child(id: &str, parent: &str) -> Bead {
+        let mut b = bead(id, id);
+        b.parent = Some(BeadId::from(parent));
+        b
+    }
+
+    #[test]
+    fn builds_hierarchy_and_sorts_real_snapshot() {
+        let tree: BeadTree = BeadTree::build(fixture(), &all_closed(), &Marks::new());
+        assert_eq!(tree.len(), 15);
+        let roots: Vec<&str> = tree.roots().map(BeadId::as_str).collect();
+        // ws1-nz6 has an external blocker, so it ranks as blocked.
+        assert_eq!(roots, ["ws1-ofc", "ws1-nz6", "ws1-7on", "ws1-eml"]);
+        let children: Vec<&str> = tree.children(&id("ws1-ofc")).map(BeadId::as_str).collect();
+        assert_eq!(
+            children,
+            [
+                "ws1-ofc.1",
+                "ws1-ofc.4",
+                "ws1-ofc.5",
+                "ws1-ofc.6",
+                "ws1-ofc.7",
+                "ws1-ofc.8",
+                "ws1-ofc.9",
+                "ws1-ofc.10",
+                "ws1-ofc.2",
+                "ws1-ofc.3",
+            ]
+        );
+        assert_eq!(tree.parent(&id("ws1-ofc.1.1")), Some(&id("ws1-ofc.1")));
+        assert_eq!(
+            tree.ancestors(&id("ws1-ofc.1.1")),
+            [&id("ws1-ofc.1"), &id("ws1-ofc")]
+        );
+        assert_eq!(tree.beads().count(), 15);
+    }
+
+    #[test]
+    fn blocked_marker_of_real_snapshot() {
+        let tree: BeadTree = BeadTree::build(fixture(), &all_closed(), &Marks::new());
+        assert!(tree.is_blocked(&id("ws1-ofc.2")), "open blocker");
+        assert!(tree.is_blocked(&id("ws1-ofc.3")), "stored status blocked");
+        assert!(tree.is_blocked(&id("ws1-nz6")), "external blocker");
+        assert!(!tree.is_blocked(&id("ws1-ofc")));
+        assert!(!tree.is_blocked(&id("ws1-7on")));
+        assert!(!tree.is_blocked(&id("missing")));
+    }
+
+    #[test]
+    fn blocked_marker_rules() {
+        let mut closed = bead("x-closed", "closed");
+        closed.status = BeadStatus::Closed;
+        let mut a = bead("x-a", "a");
+        a.dependencies = Some(vec![dependency("x-a", "x-closed", DepKind::Blocks)]);
+        let mut b = bead("x-b", "b");
+        b.dependencies = Some(vec![dependency("x-b", "x-gone", DepKind::Blocks)]);
+        let mut c = bead("x-c", "c");
+        c.dependencies = Some(vec![dependency("x-c", "x-a", DepKind::Related)]);
+        let tree: BeadTree = BeadTree::build(vec![closed, a, b, c], &all_closed(), &Marks::new());
+        assert!(!tree.is_blocked(&id("x-a")), "closed blocker");
+        assert!(tree.is_blocked(&id("x-b")), "unknown blocker");
+        assert!(!tree.is_blocked(&id("x-c")), "related is not blocking");
+    }
+
+    #[test]
+    fn orphans_become_roots_and_cycles_are_cut() {
+        let orphan = child("x-1", "x-gone");
+        let a = child("x-a", "x-b");
+        let b = child("x-b", "x-a");
+        let tree: BeadTree = BeadTree::build(vec![orphan, a, b], &all_closed(), &Marks::new());
+        let mut state = TreeState::new();
+        state.expand_all(&tree);
+        let rows = tree.rows(&state);
+        assert_eq!(ids(&rows), ["x-1", "x-a", "x-b"]);
+        assert_eq!(rows[2].depth, 1);
+    }
+
+    #[test]
+    fn closed_beads_are_hidden_by_default() {
+        let tree: BeadTree = BeadTree::build(fixture(), &TreeFilter::default(), &Marks::new());
+        assert!(!tree.is_visible(&id("ws1-eml")));
+        assert_eq!(tree.match_count(), 14);
+        let rows = tree.rows(&TreeState::new());
+        assert_eq!(ids(&rows), ["ws1-ofc", "ws1-nz6", "ws1-7on"]);
+        assert!(rows[0].has_children);
+        assert!(!rows[0].expanded);
+    }
+
+    #[test]
+    fn closed_parent_of_open_child_is_dimmed() {
+        let mut parent = bead("x-1", "parent");
+        parent.status = BeadStatus::Closed;
+        let tree: BeadTree = BeadTree::build(
+            vec![parent, child("x-1.1", "x-1")],
+            &TreeFilter::default(),
+            &Marks::new(),
+        );
+        let mut state = TreeState::new();
+        state.expand_all(&tree);
+        let rows = tree.rows(&state);
+        assert_eq!(ids(&rows), ["x-1", "x-1.1"]);
+        assert!(rows[0].dimmed);
+        assert!(!rows[1].dimmed);
+    }
+
+    #[test]
+    fn fuzzy_query_keeps_ancestors_dimmed_and_expanded() {
+        let filter = TreeFilter {
+            query: "grandch".into(),
+            ..TreeFilter::default()
+        };
+        let tree: BeadTree = BeadTree::build(fixture(), &filter, &Marks::new());
+        let rows = tree.rows(&TreeState::new());
+        assert_eq!(ids(&rows), ["ws1-ofc", "ws1-ofc.1", "ws1-ofc.1.1"]);
+        assert_eq!(
+            rows.iter().map(|r| r.dimmed).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        assert!(rows[0].expanded && rows[1].expanded);
+        assert_eq!(tree.match_count(), 1);
+
+        let mut tree = tree;
+        tree.set_filter(&TreeFilter {
+            query: "ws1-nz6".into(),
+            ..TreeFilter::default()
+        });
+        assert_eq!(ids(&tree.rows(&TreeState::new())), ["ws1-nz6"]);
+        tree.set_filter(&TreeFilter {
+            query: "no such thing".into(),
+            ..TreeFilter::default()
+        });
+        assert!(tree.rows(&TreeState::new()).is_empty());
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Urgency {
+        Idle,
+        Running,
+        Waiting,
+    }
+
+    fn sample_marks() -> Marks<Urgency> {
+        Marks::from([
+            (id("ws1-ofc.1.1"), vec![Urgency::Waiting]),
+            (id("ws1-ofc.2"), vec![Urgency::Running]),
+            (id("ws1-ofc.4"), vec![Urgency::Idle, Urgency::Running]),
+            (id("ws1-eml"), vec![Urgency::Idle]),
+            (id("not-in-tree"), vec![Urgency::Waiting]),
+        ])
+    }
+
+    #[test]
+    fn marks_roll_up_to_ancestors() {
+        let tree = BeadTree::build(fixture(), &TreeFilter::default(), &sample_marks());
+        let epic = tree.descendant_marks(&id("ws1-ofc")).unwrap();
+        assert_eq!(
+            epic.counts(),
+            [
+                (Urgency::Waiting, 1),
+                (Urgency::Running, 2),
+                (Urgency::Idle, 1)
+            ]
+        );
+        assert_eq!(epic.total(), 4);
+        assert_eq!(epic.most_urgent(), Some(Urgency::Waiting));
+        assert_eq!(epic.count(Urgency::Running), 2);
+        let child_a = tree.descendant_marks(&id("ws1-ofc.1")).unwrap();
+        assert_eq!(child_a.counts(), [(Urgency::Waiting, 1)]);
+        assert!(
+            tree.descendant_marks(&id("ws1-ofc.1.1"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            tree.marks(&id("ws1-ofc.4")),
+            [Urgency::Running, Urgency::Idle]
+        );
+
+        let rows = tree.rows(&TreeState::new());
+        assert_eq!(rows[0].id, id("ws1-ofc"));
+        assert!(rows[0].marks.is_empty());
+        assert_eq!(rows[0].descendants.most_urgent(), Some(Urgency::Waiting));
+    }
+
+    #[test]
+    fn closed_bead_with_mark_stays_visible() {
+        let tree = BeadTree::build(fixture(), &TreeFilter::default(), &sample_marks());
+        assert!(tree.is_visible(&id("ws1-eml")));
+        let mut tree = tree;
+        tree.set_marks(&Marks::new());
+        assert!(!tree.is_visible(&id("ws1-eml")));
+    }
+
+    #[test]
+    fn agents_only_filter() {
+        let filter = TreeFilter {
+            agents_only: true,
+            ..TreeFilter::default()
+        };
+        let tree = BeadTree::build(fixture(), &filter, &sample_marks());
+        let rows = tree.rows(&TreeState::new());
+        assert_eq!(
+            ids(&rows),
+            [
+                "ws1-ofc",
+                "ws1-ofc.1",
+                "ws1-ofc.1.1",
+                "ws1-ofc.4",
+                "ws1-ofc.2",
+                "ws1-eml"
+            ]
+        );
+        let dimmed: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.dimmed)
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(dimmed, ["ws1-ofc", "ws1-ofc.1"]);
+    }
+
+    #[test]
+    fn navigation_moves_and_clamps() {
+        let tree: BeadTree = BeadTree::build(fixture(), &TreeFilter::default(), &Marks::new());
+        let mut state = TreeState::new();
+        assert_eq!(state.sync(&tree), Some(0));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc")));
+        state.up(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc")));
+        state.down(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-nz6")));
+        state.bottom(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-7on")));
+        state.down(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-7on")));
+        state.top(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc")));
+        state.move_by(&tree, 10);
+        assert_eq!(state.selected(), Some(&id("ws1-7on")));
+        state.move_by(&tree, -10);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc")));
+    }
+
+    #[test]
+    fn expand_collapse_and_parent() {
+        let tree: BeadTree = BeadTree::build(fixture(), &TreeFilter::default(), &Marks::new());
+        let mut state = TreeState::new();
+        state.expand(&tree);
+        assert!(state.is_expanded(&id("ws1-ofc")));
+        assert_eq!(tree.rows(&state).len(), 13);
+        state.down(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.1")));
+        state.toggle(&tree);
+        assert_eq!(tree.rows(&state)[2].id, id("ws1-ofc.1.1"));
+        state.down(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.1.1")));
+        state.collapse_or_parent(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.1")));
+        state.collapse_or_parent(&tree);
+        assert!(!state.is_expanded(&id("ws1-ofc.1")));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.1")));
+        state.collapse_or_parent(&tree);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc")));
+        state.collapse(&tree);
+        assert_eq!(tree.rows(&state).len(), 3);
+        state.toggle(&tree);
+        assert!(state.is_expanded(&id("ws1-ofc")));
+        state.toggle(&tree);
+        assert!(!state.is_expanded(&id("ws1-ofc")));
+        state.down(&tree);
+        state.expand(&tree);
+        assert!(!state.is_expanded(&id("ws1-nz6")), "a leaf does not expand");
+    }
+
+    #[test]
+    fn state_survives_rebuild() {
+        let tree: BeadTree = BeadTree::build(fixture(), &TreeFilter::default(), &Marks::new());
+        let mut state = TreeState::new();
+        state.expand(&tree);
+        state.move_by(&tree, 5);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.7")));
+
+        let mut beads = fixture();
+        beads.reverse();
+        beads.push(child("ws1-ofc.0", "ws1-ofc"));
+        let tree: BeadTree = BeadTree::build(beads, &TreeFilter::default(), &Marks::new());
+        assert_eq!(state.sync(&tree), Some(6));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.7")));
+        assert!(state.is_expanded(&id("ws1-ofc")));
+    }
+
+    #[test]
+    fn selection_recovers_when_bead_disappears() {
+        let tree: BeadTree = BeadTree::build(fixture(), &TreeFilter::default(), &Marks::new());
+        let mut state = TreeState::new();
+        state.expand(&tree);
+        state.move_by(&tree, 5);
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.7")));
+
+        let beads: Vec<Bead> = fixture()
+            .into_iter()
+            .filter(|b| b.id != id("ws1-ofc.7"))
+            .collect();
+        let tree: BeadTree = BeadTree::build(beads, &TreeFilter::default(), &Marks::new());
+        assert_eq!(state.sync(&tree), Some(5));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.8")));
+
+        let empty: BeadTree = BeadTree::build(Vec::new(), &TreeFilter::default(), &Marks::new());
+        assert_eq!(state.sync(&empty), None);
+        assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn hidden_selection_moves_to_visible_ancestor() {
+        let tree: BeadTree = BeadTree::build(fixture(), &TreeFilter::default(), &Marks::new());
+        let mut state = TreeState::new();
+        assert!(state.reveal(&tree, &id("ws1-ofc.1.1")));
+        assert!(state.is_expanded(&id("ws1-ofc.1")));
+        assert_eq!(state.sync(&tree), Some(2));
+        state.collapse_all();
+        assert_eq!(state.sync(&tree), Some(0));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc")));
+        assert!(
+            !state.reveal(&tree, &id("ws1-eml")),
+            "closed bead is hidden"
+        );
+    }
+
+    #[test]
+    fn jump_to_marked_rows() {
+        let tree = BeadTree::build(fixture(), &TreeFilter::default(), &sample_marks());
+        let mut state = TreeState::new();
+        state.sync(&tree);
+        let busy = |m: &Urgency| *m >= Urgency::Running;
+        assert!(state.next_marked(&tree, busy));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.1.1")));
+        assert!(state.is_expanded(&id("ws1-ofc.1")), "ancestors expand");
+        assert!(state.next_marked(&tree, busy));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.4")));
+        assert!(state.next_marked(&tree, busy));
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.2")));
+        assert!(state.next_marked(&tree, busy), "wraps at the end");
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.1.1")));
+        assert!(state.prev_marked(&tree, busy), "wraps at the start");
+        assert_eq!(state.selected(), Some(&id("ws1-ofc.2")));
+        assert!(!state.next_marked(&tree, |m| *m > Urgency::Waiting));
+    }
+}

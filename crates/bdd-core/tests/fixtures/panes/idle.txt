@@ -1,0 +1,19 @@
+● Read(src/session/store.rs)
+  ⎿  Read 120 lines
+
+● I added the session store in src/session/store.rs. The tests pass.
+
+  Summary:
+  - SessionStore::load reads sessions.json.
+  - SessionStore::update takes a file lock, then writes a temporary file.
+
+✻ Brewed for 1m 12s
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts                                              ◐ medium · /effort
+
+
+
+

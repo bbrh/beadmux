@@ -1,0 +1,16 @@
+[
+  {
+    "id": "01a240b9-33ad-74ca-82cb-f9eb1ab6e59d",
+    "issue_id": "ws1-nz6",
+    "author": "Test User",
+    "text": "First comment with **bold**",
+    "created_at": "2026-12-04T11:03:29Z"
+  },
+  {
+    "id": "01a240b9-3501-7547-b080-2962eb8f1353",
+    "issue_id": "ws1-nz6",
+    "author": "Test User",
+    "text": "Second comment",
+    "created_at": "2026-12-04T11:03:29Z"
+  }
+]

@@ -1,0 +1,8 @@
+{
+  "session_id": "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-repo/5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10.jsonl",
+  "cwd": "/home/dev/repo",
+  "hook_event_name": "Notification",
+  "message": "Claude is waiting for your input",
+  "notification_type": "idle_prompt"
+}

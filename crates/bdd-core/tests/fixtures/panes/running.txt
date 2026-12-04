@@ -1,0 +1,15 @@
+● Read(src/session/store.rs)
+  ⎿  Read 120 lines
+
+● Update(src/session/store.rs)
+  ⎿  Updated src/session/store.rs with 42 additions and 3 removals
+
+● Bash(cargo test -p bdd-core)
+  ⎿  Running…
+
+✶ Herding… (12s · ↓ 1.2k tokens · esc to interrupt)
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)

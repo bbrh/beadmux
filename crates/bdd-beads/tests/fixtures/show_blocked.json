@@ -1,0 +1,45 @@
+[
+  {
+    "id": "ws1-ofc.2",
+    "title": "Child B",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:15Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T12:03:26Z",
+    "dependencies": [
+      {
+        "id": "ws1-ofc.1",
+        "title": "Child A",
+        "status": "in_progress",
+        "priority": 2,
+        "issue_type": "task",
+        "assignee": "Test User",
+        "owner": "test@example.com",
+        "created_at": "2026-12-04T11:03:14Z",
+        "created_by": "Test User",
+        "updated_at": "2026-12-04T11:03:27Z",
+        "started_at": "2026-12-04T11:03:27Z",
+        "dependency_type": "blocks"
+      },
+      {
+        "id": "ws1-ofc",
+        "title": "Epic one",
+        "status": "open",
+        "priority": 1,
+        "issue_type": "epic",
+        "owner": "test@example.com",
+        "created_at": "2026-12-04T11:03:09Z",
+        "created_by": "Test User",
+        "updated_at": "2026-12-04T11:03:09Z",
+        "dependency_type": "parent-child"
+      }
+    ],
+    "parent": "ws1-ofc",
+    "dependent_count": 0,
+    "dependency_count": 2,
+    "comment_count": 0
+  }
+]

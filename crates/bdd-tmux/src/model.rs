@@ -1,0 +1,362 @@
+use std::fmt;
+use std::path::PathBuf;
+
+/// The user option that holds the bead id.
+pub const OPTION_BEAD: &str = "@bdd_bead";
+/// The user option that holds the canonical path of the workspace.
+pub const OPTION_PROJECT: &str = "@bdd_project";
+/// The user option that holds the agent definition id.
+pub const OPTION_AGENT: &str = "@bdd_agent";
+
+/// Returns the session name for a bead: `bdd-` and the bead id.
+///
+/// Each character that is not an ASCII letter, a digit, `-` or `_` becomes
+/// `_`. tmux changes `.` and `:` itself and expands `#` in names, so the
+/// result is a name that tmux keeps unchanged. Two bead ids that differ only
+/// in these characters give the same name. The user option `@bdd_bead` keeps
+/// the real id.
+pub fn session_name_for(bead_id: &str) -> String {
+    let mut name = String::with_capacity(bead_id.len() + 4);
+    name.push_str("bdd-");
+    name.extend(
+        bead_id
+            .chars()
+            .map(|c| if is_name_char(c) { c } else { '_' }),
+    );
+    name
+}
+
+/// Returns true if this crate accepts the session name.
+///
+/// A valid name is not empty and has only ASCII letters, digits, `-` and `_`.
+pub fn is_valid_session_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(is_name_char)
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// The data for a new detached session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSession {
+    /// The session name. See [`is_valid_session_name`].
+    pub name: String,
+    /// The start directory. It must exist.
+    pub cwd: PathBuf,
+    /// The initial window width in columns.
+    pub width: u16,
+    /// The initial window height in lines.
+    pub height: u16,
+    /// Environment variables for the program (`-e K=V`).
+    pub env: Vec<(String, String)>,
+    /// The program and its arguments. tmux runs it without a shell.
+    pub argv: Vec<String>,
+    /// User options for the session, for example [`OPTION_BEAD`]. Each key
+    /// starts with `@`.
+    pub user_options: Vec<(String, String)>,
+}
+
+/// One pane from `list-panes -a`.
+///
+/// tmux lists the panes in session order, then window order, then pane
+/// order. The first pane of a session is the pane of the agent, unless the
+/// user made more windows or panes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneInfo {
+    pub session_name: String,
+    /// The unique pane id, for example `%3`.
+    pub pane_id: String,
+    /// The value of [`OPTION_BEAD`].
+    pub bead: Option<String>,
+    /// The value of [`OPTION_PROJECT`].
+    pub project: Option<String>,
+    /// The value of [`OPTION_AGENT`].
+    pub agent: Option<String>,
+    /// True when the program in the pane has exited.
+    pub pane_dead: bool,
+    /// The exit status of the program, when it exited normally.
+    pub dead_status: Option<i32>,
+    /// The signal that stopped the program, when a signal stopped it.
+    /// tmux 3.8 gives the name, for example `int`. Other versions can give a
+    /// number or an upper-case name.
+    pub dead_signal: Option<String>,
+    /// True when one or more clients are attached to the session.
+    pub attached: bool,
+    pub pane_pid: Option<u32>,
+    pub width: u16,
+    pub height: u16,
+}
+
+/// The `list-panes` format. The user options come last: [`OPTION_PROJECT`]
+/// takes the remainder of the line, so a path with a tab does not break the
+/// parser.
+pub(crate) const LIST_PANES_FORMAT: &str = concat!(
+    "#{session_name}\t#{pane_id}\t#{pane_dead}\t#{pane_dead_status}\t",
+    "#{pane_dead_signal}\t#{session_attached}\t#{pane_pid}\t",
+    "#{pane_width}\t#{pane_height}\t#{@bdd_bead}\t#{@bdd_agent}\t#{@bdd_project}",
+);
+
+const LIST_PANES_FIELDS: usize = 12;
+
+/// Parses one line of `list-panes` output in [`LIST_PANES_FORMAT`].
+pub(crate) fn parse_pane_line(line: &str) -> Option<PaneInfo> {
+    let fields: Vec<&str> = line.splitn(LIST_PANES_FIELDS, '\t').collect();
+    let [
+        session_name,
+        pane_id,
+        dead,
+        status,
+        signal,
+        attached,
+        pid,
+        width,
+        height,
+        bead,
+        agent,
+        project,
+    ] = fields.as_slice()
+    else {
+        return None;
+    };
+    if session_name.is_empty() {
+        return None;
+    }
+    let text = |value: &str| (!value.is_empty()).then(|| value.to_owned());
+    Some(PaneInfo {
+        session_name: (*session_name).to_owned(),
+        pane_id: (*pane_id).to_owned(),
+        bead: text(bead),
+        project: text(project),
+        agent: text(agent),
+        pane_dead: *dead == "1",
+        dead_status: status.parse().ok(),
+        dead_signal: text(signal),
+        attached: attached.parse::<u32>().is_ok_and(|count| count > 0),
+        pane_pid: pid.parse().ok().filter(|pid| *pid > 0),
+        width: width.parse().unwrap_or(0),
+        height: height.parse().unwrap_or(0),
+    })
+}
+
+/// Options for `capture-pane`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureOpts {
+    /// Keep the escape sequences for colors and text attributes (`-e`).
+    pub escapes: bool,
+    /// Join wrapped lines and keep trailing spaces (`-J`).
+    pub join_wrapped: bool,
+    /// Keep trailing spaces at the end of each line (`-N`).
+    pub trailing_spaces: bool,
+    /// The first line (`-S`). 0 is the first visible line. A negative value
+    /// is a line in the scrollback.
+    pub start: Option<i32>,
+    /// The last line (`-E`).
+    pub end: Option<i32>,
+}
+
+/// The cursor of a pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneCursor {
+    /// The column, from 0.
+    pub x: u16,
+    /// The row in the visible part of the pane, from 0.
+    pub y: u16,
+    /// False when the program in the pane hides the cursor.
+    pub visible: bool,
+}
+
+/// The `display-message` format for [`PaneCursor`].
+pub(crate) const CURSOR_FORMAT: &str = "#{cursor_x} #{cursor_y} #{cursor_flag}";
+
+/// Parses the expanded [`CURSOR_FORMAT`].
+pub(crate) fn parse_cursor(line: &str) -> Option<PaneCursor> {
+    let mut fields = line.trim().split(' ');
+    let x = fields.next()?.parse().ok()?;
+    let y = fields.next()?.parse().ok()?;
+    let visible = fields.next()? == "1";
+    fields
+        .next()
+        .is_none()
+        .then_some(PaneCursor { x, y, visible })
+}
+
+/// A tmux version from `tmux -V`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TmuxVersion {
+    pub major: u32,
+    pub minor: u32,
+    /// The text after the minor number, for example `a` in `3.3a`.
+    pub suffix: String,
+    /// True for a development build, for example `next-3.5`.
+    pub development: bool,
+    /// The version text without the `tmux ` prefix.
+    pub raw: String,
+}
+
+impl TmuxVersion {
+    /// Parses the output of `tmux -V`, for example `tmux 3.3a` or
+    /// `tmux next-3.5`.
+    pub fn parse(output: &str) -> Option<Self> {
+        let raw = output.trim();
+        let raw = raw.strip_prefix("tmux").unwrap_or(raw).trim();
+        let start = raw.find(|c: char| c.is_ascii_digit())?;
+        let prefix = &raw[..start];
+        let rest = &raw[start..];
+        let (major, rest) = split_number(rest)?;
+        let rest = rest.strip_prefix('.')?;
+        let (minor, suffix) = split_number(rest)?;
+        Some(Self {
+            major,
+            minor,
+            suffix: suffix.to_owned(),
+            development: prefix.starts_with("next"),
+            raw: raw.to_owned(),
+        })
+    }
+
+    /// Returns true if this version is `major.minor` or later.
+    pub fn at_least(&self, major: u32, minor: u32) -> bool {
+        (self.major, self.minor) >= (major, minor)
+    }
+}
+
+impl fmt::Display for TmuxVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.raw)
+    }
+}
+
+fn split_number(text: &str) -> Option<(u32, &str)> {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let number = text[..end].parse().ok()?;
+    Some((number, &text[end..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_names() {
+        assert_eq!(session_name_for("bdtest-hkd.2"), "bdd-bdtest-hkd_2");
+        assert_eq!(session_name_for("a:b.c"), "bdd-a_b_c");
+        assert_eq!(session_name_for("x #{y} $z/é\t"), "bdd-x___y___z___");
+        assert_eq!(session_name_for("my_proj-abc"), "bdd-my_proj-abc");
+        assert_eq!(session_name_for(""), "bdd-");
+        for id in ["bdtest-hkd.2", "a:b", "x #{y}", ""] {
+            assert!(is_valid_session_name(&session_name_for(id)));
+        }
+        assert!(!is_valid_session_name(""));
+        assert!(!is_valid_session_name("a.b"));
+        assert!(!is_valid_session_name("=a"));
+    }
+
+    #[test]
+    fn parse_cursors() {
+        assert_eq!(
+            parse_cursor("3 7 1\n"),
+            Some(PaneCursor {
+                x: 3,
+                y: 7,
+                visible: true
+            })
+        );
+        assert_eq!(
+            parse_cursor("0 0 0"),
+            Some(PaneCursor {
+                x: 0,
+                y: 0,
+                visible: false
+            })
+        );
+        for line in ["", "1 2", "a 2 1", "1 2 1 4", "-1 2 1"] {
+            assert_eq!(parse_cursor(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn parse_versions() {
+        let v = TmuxVersion::parse("tmux 3.8\n").expect("3.8");
+        assert_eq!(
+            (v.major, v.minor, v.suffix.as_str(), v.development),
+            (3, 8, "", false)
+        );
+        assert_eq!(v.to_string(), "3.8");
+
+        let v = TmuxVersion::parse("tmux 3.3a").expect("3.3a");
+        assert_eq!((v.major, v.minor, v.suffix.as_str()), (3, 3, "a"));
+
+        let v = TmuxVersion::parse("tmux next-3.5").expect("next-3.5");
+        assert_eq!((v.major, v.minor, v.development), (3, 5, true));
+
+        let v = TmuxVersion::parse("tmux 3.4-rc2").expect("3.4-rc2");
+        assert_eq!((v.major, v.minor, v.suffix.as_str()), (3, 4, "-rc2"));
+
+        let v = TmuxVersion::parse("tmux 10.12").expect("10.12");
+        assert!(v.at_least(3, 2));
+        assert!(v.at_least(10, 12));
+        assert!(!v.at_least(10, 13));
+
+        assert!(
+            !TmuxVersion::parse("tmux 2.9a")
+                .expect("2.9a")
+                .at_least(3, 0)
+        );
+        assert!(TmuxVersion::parse("tmux master").is_none());
+        assert!(TmuxVersion::parse("").is_none());
+        assert!(TmuxVersion::parse("tmux 3").is_none());
+    }
+
+    #[test]
+    fn parse_full_pane_line() {
+        let line = "bdd-a_1\t%3\t1\t3\t\t2\t4242\t100\t30\ta.1\tclaude\t/work/my\tproject";
+        let pane = parse_pane_line(line).expect("pane");
+        assert_eq!(
+            pane,
+            PaneInfo {
+                session_name: "bdd-a_1".into(),
+                pane_id: "%3".into(),
+                bead: Some("a.1".into()),
+                project: Some("/work/my\tproject".into()),
+                agent: Some("claude".into()),
+                pane_dead: true,
+                dead_status: Some(3),
+                dead_signal: None,
+                attached: true,
+                pane_pid: Some(4242),
+                width: 100,
+                height: 30,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_pane_line_without_user_options() {
+        let pane = parse_pane_line("other\t%0\t0\t\t\t0\t99\t80\t24\t\t\t").expect("pane");
+        assert_eq!(pane.session_name, "other");
+        assert_eq!((pane.bead, pane.project, pane.agent), (None, None, None));
+        assert!(!pane.pane_dead);
+        assert_eq!((pane.dead_status, pane.dead_signal), (None, None));
+        assert!(!pane.attached);
+        assert_eq!(pane.pane_pid, Some(99));
+    }
+
+    #[test]
+    fn parse_pane_line_with_signal_and_bad_numbers() {
+        let pane = parse_pane_line("s\t%1\t1\t\tint\tx\t\tw\th\tb\t\t").expect("pane");
+        assert_eq!(pane.dead_signal.as_deref(), Some("int"));
+        assert!(!pane.attached);
+        assert_eq!(pane.pane_pid, None);
+        assert_eq!((pane.width, pane.height), (0, 0));
+    }
+
+    #[test]
+    fn parse_pane_line_rejects_short_lines() {
+        assert!(parse_pane_line("").is_none());
+        assert!(parse_pane_line("s\t%1\t1").is_none());
+        assert!(parse_pane_line("\t%0\t0\t\t\t0\t99\t80\t24\t\t\t").is_none());
+    }
+}

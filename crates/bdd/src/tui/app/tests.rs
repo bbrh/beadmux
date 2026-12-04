@@ -1,0 +1,886 @@
+use bdd_beads::fake::FakeBeadsClient;
+use bdd_beads::{BeadId, BeadsError};
+use bdd_core::AgentStatus;
+use bdd_core::config::PanelView;
+use chrono::TimeDelta;
+use crossterm::event::KeyCode;
+use ratatui::text::Text;
+
+use super::*;
+use crate::tui::layout::Panel;
+use crate::tui::testutil::{
+    self, beads, clock, ctrl, key, loaded, press, select, session, sessions, type_text,
+};
+
+fn ids(app: &App) -> Vec<String> {
+    app.rows().iter().map(|r| r.id.to_string()).collect()
+}
+
+fn selected(app: &App) -> &str {
+    app.selected_id().map_or("", BeadId::as_str)
+}
+
+fn flash_text(app: &App) -> &str {
+    app.flash.as_ref().map_or("", |f| f.text.as_str())
+}
+
+fn stream_target(cmds: &[Cmd]) -> Option<Option<StreamTarget>> {
+    cmds.iter().find_map(|c| match c {
+        Cmd::StreamPane(t) => Some(t.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn snapshot_builds_the_tree_and_loads_the_first_detail() {
+    let mut app = App::new(testutil::init(120, 30));
+    assert!(app.tree.is_none());
+    let cmds = update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert_eq!(
+        ids(&app),
+        [
+            "bdtest-hkd",
+            "bdtest-hkd.2",
+            "bdtest-hkd.1",
+            "bdtest-hkd.3",
+            "bdtest-k2m",
+            "bdtest-k2m.1",
+            "bdtest-q7d",
+        ]
+    );
+    assert_eq!(selected(&app), "bdtest-hkd");
+    assert_eq!(cmds, [Cmd::LoadDetail(BeadId::from("bdtest-hkd"))]);
+    assert!(app.take_dirty());
+    assert!(!app.take_dirty());
+}
+
+#[test]
+fn sessions_mark_the_tree_and_keep_the_order() {
+    let app = loaded(120, 30);
+    let rows = app.rows();
+    let marks = |id: &str| {
+        rows.iter()
+            .find(|r| r.id.as_str() == id)
+            .map(|r| r.marks.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(marks("bdtest-hkd.2"), [AgentMark(AgentStatus::Running)]);
+    assert_eq!(marks("bdtest-hkd.1"), [AgentMark(AgentStatus::Waiting)]);
+    let epic = &rows[0];
+    assert_eq!(epic.descendants.total(), 2);
+    assert_eq!(
+        epic.descendants.most_urgent(),
+        Some(AgentMark(AgentStatus::Waiting))
+    );
+    assert_eq!(app.live_agents(), 2);
+}
+
+#[test]
+fn navigation_keys_move_collapse_and_expand() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    press(&mut app, 'k');
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    press(&mut app, 'G');
+    assert_eq!(selected(&app), "bdtest-q7d");
+    press(&mut app, 'g');
+    assert_eq!(selected(&app), "bdtest-hkd");
+    press(&mut app, 'h');
+    assert_eq!(ids(&app).len(), 4);
+    press(&mut app, 'l');
+    assert_eq!(ids(&app).len(), 7);
+    press(&mut app, 'j');
+    press(&mut app, 'h');
+    assert_eq!(
+        selected(&app),
+        "bdtest-hkd",
+        "h on a leaf selects the parent"
+    );
+    press(&mut app, ' ');
+    assert_eq!(ids(&app).len(), 4);
+}
+
+#[test]
+fn filter_narrows_the_tree_and_escape_clears_it() {
+    let mut app = loaded(120, 30);
+    press(&mut app, '/');
+    assert!(matches!(app.overlay, Some(Overlay::Filter(_))));
+    type_text(&mut app, "logout");
+    assert_eq!(app.filter.query, "logout");
+    assert_eq!(ids(&app), ["bdtest-hkd", "bdtest-hkd.3"]);
+    assert!(app.rows()[0].dimmed);
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(selected(&app), "bdtest-hkd.3");
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+    assert_eq!(app.filter.query, "logout", "enter keeps the query");
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.filter.query, "");
+    assert_eq!(ids(&app).len(), 7);
+    assert_eq!(selected(&app), "bdtest-hkd.3", "the selection stays");
+
+    press(&mut app, '/');
+    type_text(&mut app, "zzz");
+    assert!(ids(&app).is_empty());
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+    assert_eq!(ids(&app).len(), 7);
+}
+
+#[test]
+fn paste_goes_into_the_open_input() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Paste("ignored".to_owned()));
+    assert_eq!(app.filter.query, "");
+    press(&mut app, '/');
+    update(&mut app, Msg::Paste("bill\ning".to_owned()));
+    assert_eq!(app.filter.query, "bill ing");
+}
+
+#[test]
+fn closed_and_agents_only_toggles() {
+    let mut app = loaded(120, 30);
+    assert!(!ids(&app).contains(&"bdtest-a91".to_owned()));
+    press(&mut app, 'a');
+    assert!(ids(&app).contains(&"bdtest-a91".to_owned()));
+    assert_eq!(flash_text(&app), "Closed beads are shown.");
+    press(&mut app, 'a');
+    assert!(!ids(&app).contains(&"bdtest-a91".to_owned()));
+
+    press(&mut app, 'A');
+    assert_eq!(ids(&app), ["bdtest-hkd", "bdtest-hkd.2", "bdtest-hkd.1"]);
+    assert!(app.rows()[0].dimmed);
+    press(&mut app, 'A');
+    assert_eq!(ids(&app).len(), 7);
+}
+
+#[test]
+fn start_produces_a_command_with_the_pane_size() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    assert_eq!(app.right_view(), PanelView::Details);
+    let cmds = press(&mut app, 's');
+    let (w, h) = app.areas().right_size();
+    assert!(cmds.contains(&Cmd::StartAgent {
+        bead: BeadId::from("bdtest-k2m.1"),
+        title: "Invoice export with a long title that does not fit".to_owned(),
+        size: (w, h - 1),
+    }));
+    assert_eq!(app.view, PanelView::Agent);
+    assert!(press(&mut app, 's').is_empty(), "a second start waits");
+    assert_eq!(flash_text(&app), "The agent on bdtest-k2m.1 is starting.");
+
+    let started = session("bdtest-k2m.1", AgentStatus::Starting);
+    let cmds = update(&mut app, Msg::AgentStarted(started));
+    assert!(app.starting.is_empty());
+    assert_eq!(app.right_view(), PanelView::Agent);
+    let target = stream_target(&cmds).flatten();
+    assert_eq!(target.map(|t| t.name), Some("bdd-bdtest-k2m_1".to_owned()));
+}
+
+#[test]
+fn start_on_a_live_agent_and_a_failed_start() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 's').is_empty());
+    assert!(flash_text(&app).starts_with("An agent already runs"));
+
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 's');
+    update(
+        &mut app,
+        Msg::AgentFailed {
+            bead: BeadId::from("bdtest-hkd.3"),
+            error: "claude: not found".to_owned(),
+        },
+    );
+    assert!(app.starting.is_empty());
+    assert!(
+        matches!(&app.overlay, Some(Overlay::Error { body, .. }) if body == "claude: not found")
+    );
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn stop_asks_for_a_confirmation() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'x').is_empty());
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmStop { .. })));
+    assert!(press(&mut app, 'n').is_empty());
+    assert!(app.overlay.is_none());
+    press(&mut app, 'x');
+    let cmds = press(&mut app, 'y');
+    assert_eq!(cmds, [Cmd::StopAgent("bdd-bdtest-hkd_2".to_owned())]);
+    assert!(app.overlay.is_none());
+
+    select(&mut app, "bdtest-k2m");
+    assert!(press(&mut app, 'x').is_empty());
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "No agent on bdtest-k2m. Press s to start one."
+    );
+}
+
+#[test]
+fn prompt_sends_the_typed_text() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'p');
+    assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
+    assert!(
+        update(&mut app, key(KeyCode::Enter)).is_empty(),
+        "an empty prompt stays open"
+    );
+    assert!(app.overlay.is_some());
+    type_text(&mut app, "yes, go on q");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        cmds,
+        [Cmd::SendPrompt {
+            name: "bdd-bdtest-hkd_1".to_owned(),
+            text: "yes, go on q".to_owned(),
+        }]
+    );
+    assert!(app.overlay.is_none());
+    press(&mut app, 'p');
+    press(&mut app, 'x');
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none(), "esc cancels the prompt");
+}
+
+#[test]
+fn mode_rule_and_tab() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    let cmds = press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    let target = stream_target(&cmds).flatten();
+    assert_eq!(
+        target,
+        Some(StreamTarget {
+            name: "bdd-bdtest-hkd_1".to_owned(),
+            size: app.pane_size(),
+            scrollback: 0,
+            live: true,
+            attached: false,
+            focused: false,
+        })
+    );
+    let cmds = press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd.3");
+    assert_eq!(
+        app.right_view(),
+        PanelView::Details,
+        "no session shows Details"
+    );
+    assert_eq!(stream_target(&cmds), Some(None));
+    assert!(cmds.contains(&Cmd::LoadDetail(BeadId::from("bdtest-hkd.3"))));
+    press(&mut app, 'k');
+    let cmds = update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.view, PanelView::Details);
+    assert_eq!(app.right_view(), PanelView::Details);
+    assert_eq!(stream_target(&cmds), Some(None));
+    assert!(cmds.contains(&Cmd::LoadDetail(BeadId::from("bdtest-hkd.1"))));
+    let cmds = press(&mut app, 'k');
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    assert_eq!(
+        app.right_view(),
+        PanelView::Details,
+        "the last selected view stays"
+    );
+    assert!(cmds.contains(&Cmd::LoadDetail(BeadId::from("bdtest-hkd.2"))));
+    let cmds = update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.right_view(), PanelView::Agent);
+    let target = stream_target(&cmds).flatten();
+    assert_eq!(target.map(|t| t.name), Some("bdd-bdtest-hkd_2".to_owned()));
+
+    select(&mut app, "bdtest-k2m");
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(
+        app.view,
+        PanelView::Agent,
+        "tab without a session changes nothing"
+    );
+    assert_eq!(
+        flash_text(&app),
+        "No agent on bdtest-k2m. Press s to start one."
+    );
+}
+
+#[test]
+fn next_and_previous_waiting_agent() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 'n');
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    press(&mut app, 'N');
+    assert_eq!(
+        selected(&app),
+        "bdtest-hkd.1",
+        "one waiting agent wraps to itself"
+    );
+
+    let mut list = sessions().as_ref().clone();
+    list.push(session("bdtest-k2m.1", AgentStatus::Waiting));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    press(&mut app, 'n');
+    assert_eq!(selected(&app), "bdtest-k2m.1");
+    press(&mut app, 'n');
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    press(&mut app, 'N');
+    assert_eq!(selected(&app), "bdtest-k2m.1");
+
+    // A collapsed parent opens for the jump.
+    select(&mut app, "bdtest-k2m");
+    press(&mut app, 'h');
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, 'h');
+    press(&mut app, 'n');
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+
+    update(&mut app, Msg::Sessions(sessions_without_waiting()));
+    press(&mut app, 'n');
+    assert_eq!(flash_text(&app), "No agent waits for input.");
+}
+
+fn sessions_without_waiting() -> Arc<Vec<SessionView>> {
+    Arc::new(vec![session("bdtest-hkd.2", AgentStatus::Running)])
+}
+
+#[test]
+fn bell_rings_when_an_agent_starts_to_wait() {
+    let mut app = App::new(testutil::init(120, 30));
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    let cmds = update(&mut app, Msg::Sessions(sessions()));
+    assert!(!cmds.contains(&Cmd::Bell), "no bell for the first list");
+    let cmds = update(&mut app, Msg::Sessions(sessions()));
+    assert!(!cmds.contains(&Cmd::Bell), "no bell without a change");
+    update(&mut app, Msg::Sessions(sessions_without_waiting()));
+    let cmds = update(&mut app, Msg::Sessions(sessions()));
+    assert!(cmds.contains(&Cmd::Bell));
+    assert!(flash_text(&app).starts_with("bdtest-hkd.1 waits for input"));
+
+    let mut init = testutil::init(120, 30);
+    init.ui.bell_on_waiting = false;
+    let mut quiet = App::new(init);
+    update(&mut quiet, Msg::Sessions(sessions_without_waiting()));
+    let cmds = update(&mut quiet, Msg::Sessions(sessions()));
+    assert!(!cmds.contains(&Cmd::Bell));
+}
+
+#[test]
+fn failed_reload_keeps_the_last_good_snapshot() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    let error = BeadsError::Locked {
+        command: "list --all --limit 0 --json".to_owned(),
+        message: "database is locked".to_owned(),
+    };
+    update(&mut app, Msg::BeadsLoaded(Err(error.clone())));
+    assert_eq!(ids(&app).len(), 7);
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    assert!(app.beads_error.is_some());
+    assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Error));
+    assert!(flash_text(&app).contains("database is locked"));
+
+    let mut changed = beads();
+    changed.retain(|b| b.id.as_str() != "bdtest-hkd.2");
+    update(&mut app, Msg::BeadsLoaded(Ok(changed)));
+    assert!(app.beads_error.is_none());
+    assert_eq!(ids(&app).len(), 6);
+    assert_eq!(
+        selected(&app),
+        "bdtest-hkd.1",
+        "a removed bead selects the row at its index"
+    );
+
+    let mut first = App::new(testutil::init(120, 30));
+    update(&mut first, Msg::BeadsLoaded(Err(error)));
+    assert!(first.tree.is_none());
+    assert!(first.beads_error.is_some());
+}
+
+#[tokio::test]
+async fn detail_cache_uses_the_snapshot_key() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m");
+    let client = FakeBeadsClient::with_beads(beads());
+    update(&mut app, testutil::detail(&client, "bdtest-k2m").await);
+    let entry = app.details.get(&BeadId::from("bdtest-k2m"));
+    assert!(entry.is_some_and(|e| !e.loading && matches!(e.data, Some(Ok(_)))));
+
+    press(&mut app, 'j');
+    let cmds = press(&mut app, 'k');
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::LoadDetail(_))),
+        "a fresh detail is cached"
+    );
+
+    let mut changed = beads();
+    for b in &mut changed {
+        if b.id.as_str() == "bdtest-k2m" {
+            b.updated_at += TimeDelta::minutes(1);
+        }
+    }
+    let cmds = update(&mut app, Msg::BeadsLoaded(Ok(changed)));
+    assert_eq!(cmds, [Cmd::LoadDetail(BeadId::from("bdtest-k2m"))]);
+    let cmds = press(&mut app, 'R');
+    assert!(cmds.contains(&Cmd::ReloadBeads));
+    assert!(cmds.contains(&Cmd::LoadDetail(BeadId::from("bdtest-k2m"))));
+}
+
+#[test]
+fn skipped_detail_loads_are_requested_again() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m");
+    press(&mut app, 'j');
+    // The debounce of the loader drops the request of `bdtest-k2m`.
+    let cmds = press(&mut app, 'k');
+    assert!(cmds.contains(&Cmd::LoadDetail(BeadId::from("bdtest-k2m"))));
+}
+
+#[test]
+fn agent_keys_without_tmux_show_the_reason() {
+    let mut init = testutil::init(120, 30);
+    init.tmux = Err("tmux is not installed. Install tmux 3.2 or later.".to_owned());
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    select(&mut app, "bdtest-k2m.1");
+    for c in ['s', 'p', 'x', 'r'] {
+        app.flash = None;
+        assert!(press(&mut app, c).is_empty(), "key {c}");
+        assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Error));
+        assert!(flash_text(&app).starts_with("tmux is not installed"));
+    }
+    app.flash = None;
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(flash_text(&app).starts_with("tmux is not installed"));
+    assert!(app.overlay.is_none());
+}
+
+fn focused(cmds: &[Cmd]) -> Option<bool> {
+    stream_target(cmds).flatten().map(|t| t.focused)
+}
+
+fn inputs(cmds: &[Cmd]) -> Vec<AgentInput> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::SendInput { name, input } => {
+                assert_eq!(name, "bdd-bdtest-hkd_1");
+                Some(input.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn text_input(s: &str) -> AgentInput {
+    AgentInput::Text(s.to_owned())
+}
+
+fn key_input(s: &str) -> AgentInput {
+    AgentInput::Key(s.to_owned())
+}
+
+#[test]
+fn enter_focuses_a_live_agent_and_f_attaches() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.right_view(), PanelView::Details);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.focus,
+        Some(Focus {
+            bead: BeadId::from("bdtest-hkd.1"),
+            name: "bdd-bdtest-hkd_1".to_owned(),
+        })
+    );
+    assert_eq!(
+        app.right_view(),
+        PanelView::Agent,
+        "the focus shows the agent"
+    );
+    assert_eq!(focused(&cmds), Some(true), "the stream captures faster");
+    assert!(!cmds.iter().any(|c| matches!(c, Cmd::Attach(_))));
+
+    let cmds = update(&mut app, ctrl('q'));
+    assert_eq!(app.focus, None);
+    assert_eq!(focused(&cmds), Some(false));
+    assert!(inputs(&cmds).is_empty(), "the exit key stays in bdd");
+
+    let cmds = press(&mut app, 'f');
+    assert_eq!(cmds, [Cmd::Attach("bdd-bdtest-hkd_1".to_owned())]);
+    assert_eq!(app.focus, None);
+
+    select(&mut app, "bdtest-hkd");
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        ids(&app).len(),
+        4,
+        "enter on a parent without an agent collapses it"
+    );
+    assert_eq!(app.focus, None);
+    select(&mut app, "bdtest-q7d");
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "No agent on bdtest-q7d. Press s to start one."
+    );
+    assert!(press(&mut app, 'f').is_empty());
+}
+
+#[test]
+fn focused_keys_and_pastes_go_to_the_agent_in_order() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    app.agent_scroll = 5;
+    let mut cmds = Vec::new();
+    for msg in [
+        key(KeyCode::Char('h')),
+        key(KeyCode::Char('i')),
+        key(KeyCode::Backspace),
+        key(KeyCode::Enter),
+        key(KeyCode::BackTab),
+        key(KeyCode::Esc),
+        ctrl('c'),
+        key(KeyCode::Char('q')),
+        key(KeyCode::Char('j')),
+        key(KeyCode::Tab),
+        key(KeyCode::Char('?')),
+        Msg::Paste("two\nlines".to_owned()),
+    ] {
+        cmds.extend(update(&mut app, msg));
+    }
+    assert_eq!(
+        inputs(&cmds),
+        [
+            text_input("h"),
+            text_input("i"),
+            key_input("BSpace"),
+            key_input("Enter"),
+            key_input("BTab"),
+            key_input("Escape"),
+            key_input("C-c"),
+            text_input("q"),
+            text_input("j"),
+            key_input("Tab"),
+            text_input("?"),
+            AgentInput::Paste("two\nlines".to_owned()),
+        ]
+    );
+    assert!(!cmds.contains(&Cmd::Quit), "q and ^c reach the agent");
+    assert_eq!(app.agent_scroll, 0, "input snaps to the live end");
+    assert_eq!(
+        selected(&app),
+        "bdtest-hkd.1",
+        "j does not move the selection"
+    );
+    assert_eq!(
+        app.right_view(),
+        PanelView::Agent,
+        "tab does not change the view"
+    );
+    assert!(app.overlay.is_none(), "? does not open the help");
+    assert!(app.focus.is_some());
+}
+
+#[test]
+fn focus_ends_when_the_agent_exits_or_goes_away() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        session("bdtest-hkd.1", AgentStatus::Exited { code: Some(0) }),
+    ];
+    let cmds = update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(app.focus, None);
+    assert_eq!(
+        flash_text(&app),
+        "The agent on bdtest-hkd.1 exited. The keys go to bdd again."
+    );
+    assert_eq!(
+        stream_target(&cmds).flatten().map(|t| t.focused),
+        Some(false)
+    );
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.focus.is_some());
+    update(&mut app, Msg::Sessions(Arc::new(Vec::new())));
+    assert_eq!(app.focus, None);
+    assert_eq!(
+        flash_text(&app),
+        "The session bdd-bdtest-hkd_2 is gone. The keys go to bdd again."
+    );
+
+    // A reload that removes the bead moves the selection.
+    update(&mut app, Msg::Sessions(sessions()));
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Enter));
+    let without: Vec<_> = beads()
+        .into_iter()
+        .filter(|b| b.id.as_str() != "bdtest-hkd.2")
+        .collect();
+    update(&mut app, Msg::BeadsLoaded(Ok(without)));
+    assert_eq!(app.focus, None);
+    assert_eq!(
+        flash_text(&app),
+        "bdtest-hkd.2 is not in the tree. The keys go to bdd again."
+    );
+}
+
+#[test]
+fn focus_shows_errors_without_a_dialog() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    update(
+        &mut app,
+        Msg::AgentFailed {
+            bead: BeadId::from("bdtest-k2m"),
+            error: "no claude".to_owned(),
+        },
+    );
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "Cannot start an agent on bdtest-k2m: no claude"
+    );
+    update(
+        &mut app,
+        Msg::InputFailed {
+            name: "bdd-bdtest-hkd_1".to_owned(),
+            error: "no pane".to_owned(),
+        },
+    );
+    assert_eq!(
+        flash_text(&app),
+        "Cannot send the keys to bdd-bdtest-hkd_1: no pane"
+    );
+    assert!(app.focus.is_some());
+}
+
+#[test]
+fn focus_in_the_narrow_layout_shows_the_agent_panel() {
+    let mut app = loaded(80, 24);
+    select(&mut app, "bdtest-hkd.1");
+    assert_eq!(app.panel, Panel::Tree);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(app.panel, Panel::Right);
+    assert_eq!(focused(&cmds), Some(true));
+    update(&mut app, ctrl('q'));
+    assert_eq!(app.focus, None);
+    assert_eq!(app.panel, Panel::Right, "the agent stays on the screen");
+}
+
+#[test]
+fn exit_key_comes_from_the_config() {
+    let mut init = testutil::init(120, 30);
+    init.ui.focus_exit_key = "alt-g".to_owned();
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    update(&mut app, Msg::Sessions(sessions()));
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    let cmds = update(&mut app, ctrl('q'));
+    assert_eq!(inputs(&cmds), [key_input("C-q")]);
+    assert!(app.focus.is_some());
+    let alt_g = Msg::Key(crossterm::event::KeyEvent::new(
+        KeyCode::Char('g'),
+        crossterm::event::KeyModifiers::ALT,
+    ));
+    update(&mut app, alt_g);
+    assert_eq!(app.focus, None);
+
+    let mut init = testutil::init(120, 30);
+    init.ui.focus_exit_key = "q".to_owned();
+    let app = App::new(init);
+    assert_eq!(app.exit_key, ExitKey::default());
+    assert!(flash_text(&app).starts_with("ui.focus_exit_key: \"q\" has no Ctrl or Alt"));
+    assert!(flash_text(&app).ends_with("bdd uses Ctrl-q."));
+}
+
+#[test]
+fn frames_keep_the_cursor() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    let cursor = PaneCursor {
+        x: 4,
+        y: 2,
+        visible: true,
+    };
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-bdtest-hkd_1".to_owned(),
+            scrollback: 0,
+            text: Text::raw("> hi"),
+            cursor: Some(cursor),
+        },
+    );
+    assert_eq!(app.frames["bdd-bdtest-hkd_1"].cursor, Some(cursor));
+}
+
+#[test]
+fn resume_an_exited_agent() {
+    let mut app = loaded(120, 30);
+    let list = vec![session("bdtest-q7d", AgentStatus::Exited { code: Some(1) })];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-q7d");
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "The agent on bdtest-q7d exited. Press r to resume it."
+    );
+    let cmds = press(&mut app, 'r');
+    let size = app.pane_size();
+    assert!(cmds.contains(&Cmd::ResumeAgent {
+        name: "bdd-bdtest-q7d".to_owned(),
+        size,
+    }));
+    let live = app.stream.as_ref().map(|t| t.live);
+    assert_eq!(live, Some(false), "an exited pane is captured once");
+}
+
+#[test]
+fn scrolling_the_agent_view_changes_the_capture() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    let page = app.page();
+    let cmds = update(&mut app, key(KeyCode::PageUp));
+    let target = stream_target(&cmds).flatten();
+    assert_eq!(
+        target.map(|t| t.scrollback),
+        Some(u32::try_from(page).unwrap_or(0))
+    );
+    update(&mut app, ctrl('u'));
+    assert!(app.agent_scroll > u32::try_from(page).unwrap_or(0));
+    update(&mut app, ctrl('d'));
+    update(&mut app, key(KeyCode::PageDown));
+    assert_eq!(app.agent_scroll, 0);
+    update(&mut app, key(KeyCode::PageUp));
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.agent_scroll, 0, "esc goes back to the live end");
+    assert_eq!(
+        stream_target(&cmds).flatten().map(|t| t.scrollback),
+        Some(0)
+    );
+}
+
+#[test]
+fn frames_for_an_old_target_are_dropped() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    let frame = |scrollback| Msg::PaneFrame {
+        name: "bdd-bdtest-hkd_2".to_owned(),
+        scrollback,
+        text: Text::raw("hello"),
+        cursor: None,
+    };
+    update(&mut app, frame(7));
+    assert!(app.frames.is_empty());
+    update(&mut app, frame(0));
+    assert!(app.frames.contains_key("bdd-bdtest-hkd_2"));
+    update(
+        &mut app,
+        Msg::PaneError {
+            name: "bdd-bdtest-hkd_2".to_owned(),
+            error: "no pane".to_owned(),
+        },
+    );
+    assert!(app.pane_errors.contains_key("bdd-bdtest-hkd_2"));
+    update(&mut app, frame(0));
+    assert!(app.pane_errors.is_empty());
+}
+
+#[test]
+fn details_scroll_stops_at_the_end() {
+    let mut app = loaded(120, 12);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Tab));
+    for _ in 0..20 {
+        update(&mut app, key(KeyCode::PageDown));
+    }
+    let max = app.detail_max_scroll();
+    assert!(max > 0);
+    assert_eq!(app.detail_scroll, max);
+    press(&mut app, 'j');
+    assert_eq!(app.detail_scroll, 0, "a new selection scrolls to the top");
+}
+
+#[test]
+fn narrow_layout_shows_one_panel() {
+    let mut app = loaded(80, 24);
+    assert!(app.is_narrow());
+    select(&mut app, "bdtest-hkd.2");
+    let cmds = press(&mut app, 'j');
+    assert_eq!(stream_target(&cmds), None, "the right panel is hidden");
+    press(&mut app, 'k');
+    let cmds = update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.panel, Panel::Right);
+    assert!(stream_target(&cmds).flatten().is_some());
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.panel, Panel::Right);
+    assert_eq!(app.right_view(), PanelView::Details);
+    press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd.2", "j scrolls the right panel");
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.panel, Panel::Tree);
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.panel, Panel::Tree, "esc goes back to the tree");
+
+    update(&mut app, Msg::Resize(140, 40));
+    assert!(!app.is_narrow());
+    assert!(app.right_visible());
+}
+
+#[test]
+fn quit_keys_and_help() {
+    let mut app = loaded(120, 30);
+    assert_eq!(press(&mut app, 'q'), [Cmd::Quit]);
+    assert_eq!(update(&mut app, ctrl('c')), [Cmd::Quit]);
+    press(&mut app, '?');
+    assert!(matches!(app.overlay, Some(Overlay::Help)));
+    assert!(press(&mut app, 'q').is_empty(), "q closes the help first");
+    assert!(app.overlay.is_none());
+    press(&mut app, '/');
+    assert_eq!(
+        update(&mut app, ctrl('c')),
+        [Cmd::Quit],
+        "ctrl-c quits from an input"
+    );
+}
+
+#[test]
+fn messages_expire_and_warnings_queue() {
+    let mut init = testutil::init(120, 30);
+    init.warnings = vec!["first warning".to_owned(), "second warning".to_owned()];
+    let mut app = App::new(init);
+    assert_eq!(flash_text(&app), "first warning");
+    app.take_dirty();
+    update(&mut app, Msg::Tick(clock() + TimeDelta::seconds(1)));
+    assert!(!app.take_dirty(), "a tick without a change does not draw");
+    update(&mut app, Msg::Tick(clock() + TimeDelta::seconds(7)));
+    assert!(app.take_dirty());
+    assert_eq!(flash_text(&app), "second warning");
+    update(&mut app, Msg::Tick(clock() + TimeDelta::seconds(14)));
+    assert!(app.flash.is_none());
+
+    update(&mut app, Msg::ActionFailed("Cannot stop x".to_owned()));
+    assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Error));
+    update(&mut app, Msg::ActionDone("Stopped x.".to_owned()));
+    assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Info));
+}

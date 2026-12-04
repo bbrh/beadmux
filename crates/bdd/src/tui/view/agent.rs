@@ -1,0 +1,106 @@
+//! The Agent view: a status line and the last pane frame.
+
+use bdd_core::AgentStatus;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::text::{Line, Span};
+
+use crate::tui::app::App;
+use crate::tui::text;
+use crate::tui::theme;
+
+/// Draws the status line and the pane. Returns the position of the pane
+/// cursor while the agent has the live focus and shows its cursor.
+pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    let view = app.selected_session()?;
+    let session = &view.session;
+    let sep = || Span::styled(" · ", theme::faint());
+    let style = theme::agent(view.status);
+    let mut spans = vec![
+        Span::styled(format!("{} {}", view.status.glyph(), view.status), style),
+        sep(),
+        Span::raw(session.agent.clone()),
+        sep(),
+        Span::styled(
+            text::age(app.clock - session.run_started_at()),
+            theme::dim(),
+        ),
+        sep(),
+        Span::styled(session.name.clone(), theme::dim()),
+    ];
+    if view.attached {
+        spans.push(sep());
+        spans.push(Span::styled("attached", theme::accent()));
+    }
+    if app.agent_scroll > 0 {
+        spans.push(sep());
+        spans.push(Span::styled(
+            format!("↑{} lines", app.agent_scroll),
+            theme::accent(),
+        ));
+        spans.push(Span::styled(" esc live", theme::dim()));
+    }
+    if matches!(view.status, AgentStatus::Exited { .. }) {
+        spans.push(sep());
+        spans.push(Span::styled("r", theme::accent()));
+        spans.push(Span::styled(" resume", theme::dim()));
+    }
+    buf.set_line(area.x, area.y, &Line::from(spans), area.width);
+
+    let body = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(1),
+    );
+    let frame = app.frames.get(&session.name);
+    let error = app.pane_errors.get(&session.name);
+    // An exited agent keeps its last frame: it often shows why it stopped.
+    let frame = match (frame, error) {
+        (Some(frame), _) if !view.is_live() => frame,
+        (_, Some(error)) => {
+            let line = Line::styled(format!("Cannot capture the pane: {error}"), theme::dim());
+            buf.set_line(body.x, body.y, &line, body.width);
+            return None;
+        }
+        (Some(frame), None) => frame,
+        (None, None) => {
+            let text = if view.is_live() {
+                "Waiting for the agent output…"
+            } else {
+                "Loading the last output…"
+            };
+            buf.set_line(
+                body.x,
+                body.y,
+                &Line::styled(text, theme::faint()),
+                body.width,
+            );
+            return None;
+        }
+    };
+    let lines = &frame.text.lines;
+    let used = lines
+        .iter()
+        .rposition(|l| l.spans.iter().any(|s| !s.content.trim().is_empty()))
+        .map_or(0, |i| i + 1);
+    // At the live end, keep the bottom of the output (the input box) on the
+    // screen when the pane is taller than the panel.
+    let skip = if app.agent_scroll == 0 {
+        used.saturating_sub(usize::from(body.height))
+    } else {
+        0
+    };
+    for (y, line) in (body.y..body.bottom()).zip(lines.iter().take(used).skip(skip)) {
+        buf.set_line(body.x, y, line, body.width);
+    }
+    let focused = app.focus.as_ref().is_some_and(|f| f.name == session.name);
+    let cursor = frame.cursor.filter(|c| c.visible)?;
+    if !focused || app.agent_scroll > 0 {
+        return None;
+    }
+    let row = usize::from(cursor.y).checked_sub(skip)?;
+    let y = body.y.checked_add(u16::try_from(row).ok()?)?;
+    let x = body.x.checked_add(cursor.x)?;
+    (y < body.bottom() && x < body.right()).then_some(Position::new(x, y))
+}

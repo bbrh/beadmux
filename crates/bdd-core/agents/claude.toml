@@ -1,0 +1,86 @@
+# Built-in agent definition of Claude Code.
+# The format is documented on `AgentDef` in crates/bdd-core/src/agent/def.rs.
+# A file <config>/agents/claude.toml replaces this file.
+
+id = "claude"
+name = "Claude Code"
+command = "claude"
+install_hint = "npm install -g @anthropic-ai/claude-code"
+
+[launch]
+session_id_args = ["--session-id", "{uuid}"]
+resume_args = ["--resume", "{uuid}"]
+settings_args = ["--settings", "{path}"]
+system_prompt_args = ["--append-system-prompt", "{text}"]
+permission_mode_args = ["--permission-mode", "{mode}"]
+prompt_args = ["{prompt}"]
+send_enter_delay_ms = 150
+
+# Claude Code hook event -> agent status. Each entry gives one matcher group
+# with one hook command in the settings file.
+[[hooks]]
+event = "SessionStart"
+status = "idle"
+
+[[hooks]]
+event = "UserPromptSubmit"
+status = "running"
+
+# One hook for all tools. `bdd hook` writes "waiting" when the tool is in
+# `waiting_tools`, so no second hook can race with this one.
+[[hooks]]
+event = "PreToolUse"
+status = "running"
+waiting_tools = ["AskUserQuestion"]
+
+[[hooks]]
+event = "PostToolUse"
+status = "running"
+
+[[hooks]]
+event = "Stop"
+status = "idle"
+
+[[hooks]]
+event = "StopFailure"
+status = "idle"
+
+[[hooks]]
+event = "SessionEnd"
+status = "exited"
+
+[[hooks]]
+event = "Notification"
+matcher = "permission_prompt|elicitation_dialog"
+status = "waiting"
+
+[[hooks]]
+event = "Notification"
+matcher = "idle_prompt"
+status = "idle"
+
+# Pane rules: the first match wins. Matching ignores case. The region is the
+# last `last_lines` lines that are not empty.
+[pane]
+last_lines = 15
+
+# Claude Code hides the interrupt hint while a dialog is open, so this rule
+# comes first: text in the agent output cannot then give a false "waiting".
+[[pane_rules]]
+status = "running"
+contains_any = ["esc to interrupt", "ctrl+c to interrupt"]
+
+[[pane_rules]]
+status = "waiting"
+contains_any = [
+  "do you want to proceed?",
+  "do you want to make this edit",
+  "do you want to create",
+  "do you want to allow",
+  "would you like to proceed?",
+  "enter to select",
+]
+
+[[pane_rules]]
+status = "idle"
+contains_any = ["? for shortcuts", "shift+tab to cycle"]

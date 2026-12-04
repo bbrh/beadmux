@@ -1,0 +1,14 @@
+● I need one decision before I continue.
+
+────────────────────────────────────────────────────────────────────────────────
+ ☐ Storage
+
+ Which storage do you want for the session store?
+
+ ❯ 1. JSON file
+      One file with a lock.
+   2. SQLite
+      A small database.
+   3. Type something.
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel

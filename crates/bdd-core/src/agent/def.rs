@@ -1,0 +1,579 @@
+//! Agent definitions, loaded from TOML.
+//!
+//! The built-in file `agents/claude.toml` is in the binary. A user file
+//! `<config>/agents/<id>.toml` replaces the built-in definition with the same id.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::hook::{HookInput, HookStatus};
+use crate::agent::status::PaneStatus;
+use crate::error::{CoreError, Result, io_err};
+use crate::paths::Paths;
+
+const BUILTIN: &[(&str, &str)] = &[("claude", include_str!("../../agents/claude.toml"))];
+
+/// An agent definition: how to start an agent, how to install its hooks and
+/// how to read its status.
+///
+/// The TOML format:
+///
+/// ```toml
+/// id = "claude"                     # [a-z0-9_-]+, equal to the file name
+/// name = "Claude Code"
+/// command = "claude"
+/// install_hint = "npm install -g @anthropic-ai/claude-code"   # optional
+///
+/// [launch]                          # each value is a list of argv elements
+/// session_id_args = ["--session-id", "{uuid}"]               # start
+/// resume_args = ["--resume", "{uuid}"]                       # resume
+/// settings_args = ["--settings", "{path}"]                   # optional
+/// system_prompt_args = ["--append-system-prompt", "{text}"]  # optional
+/// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
+/// prompt_args = ["{prompt}"]                                 # default ["{prompt}"]
+/// send_enter_delay_ms = 150                                  # default 150
+///
+/// [[hooks]]                         # one entry per matcher group
+/// event = "PreToolUse"              # the hook event name of the agent
+/// matcher = "Bash"                  # optional, given to the agent as is
+/// status = "running"                # running, waiting, idle or exited
+/// waiting_tools = ["AskUserQuestion"]   # optional: "waiting" for these tools
+///
+/// [pane]
+/// last_lines = 15                   # default region of the pane rules
+///
+/// [[pane_rules]]                    # the first match wins, case is ignored
+/// status = "waiting"                # running, waiting or idle
+/// contains_any = ["do you want to proceed?"]  # one of these strings
+/// contains_all = []                 # and all of these strings
+/// last_lines = 15                   # optional, overrides [pane]
+/// ```
+///
+/// A placeholder in a launch element is replaced in one pass, so a value that
+/// contains a placeholder name is not expanded again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDef {
+    /// The id, for example `claude`.
+    pub id: String,
+    /// The display name.
+    pub name: String,
+    /// The default program. The configuration can replace it.
+    pub command: String,
+    /// The text that tells the user how to install the agent.
+    #[serde(default)]
+    pub install_hint: Option<String>,
+    /// The launch arguments.
+    pub launch: LaunchDef,
+    /// The pane rule defaults.
+    #[serde(default)]
+    pub pane: PaneDef,
+    /// The hook events and their agent status.
+    #[serde(default)]
+    pub hooks: Vec<HookDef>,
+    /// The pane rules, in order.
+    #[serde(default)]
+    pub pane_rules: Vec<PaneRule>,
+}
+
+/// The `[launch]` table of an agent definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchDef {
+    /// Arguments for a new session, with `{uuid}`.
+    pub session_id_args: Vec<String>,
+    /// Arguments for a resume, with `{uuid}`.
+    pub resume_args: Vec<String>,
+    /// Arguments that give the settings file, with `{path}`. Empty means
+    /// that the agent gets no settings file, so it can have no hooks.
+    #[serde(default)]
+    pub settings_args: Vec<String>,
+    /// Arguments that give the system prompt, with `{text}`. Empty means no
+    /// system prompt.
+    #[serde(default)]
+    pub system_prompt_args: Vec<String>,
+    /// Arguments that give the permission mode, with `{mode}`. Empty means
+    /// that the configured permission mode is ignored.
+    #[serde(default)]
+    pub permission_mode_args: Vec<String>,
+    /// Arguments that give the prompt, with `{prompt}`. They come last.
+    #[serde(default = "default_prompt_args")]
+    pub prompt_args: Vec<String>,
+    /// The delay between the prompt text and the Enter key.
+    #[serde(default = "default_send_enter_delay_ms")]
+    pub send_enter_delay_ms: u64,
+}
+
+fn default_prompt_args() -> Vec<String> {
+    vec!["{prompt}".to_string()]
+}
+
+fn default_send_enter_delay_ms() -> u64 {
+    150
+}
+
+/// The `[pane]` table of an agent definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneDef {
+    /// The default region of a pane rule: the last N lines that are not empty.
+    #[serde(default = "default_last_lines")]
+    pub last_lines: usize,
+}
+
+impl Default for PaneDef {
+    fn default() -> Self {
+        Self {
+            last_lines: default_last_lines(),
+        }
+    }
+}
+
+fn default_last_lines() -> usize {
+    15
+}
+
+/// One `[[hooks]]` entry: a hook event, an optional matcher and the status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookDef {
+    /// The hook event name, for example `Notification`.
+    pub event: String,
+    /// The matcher that the agent applies, for example `idle_prompt`.
+    #[serde(default)]
+    pub matcher: Option<String>,
+    /// The status that the hook writes.
+    pub status: HookStatus,
+    /// Tools that give `waiting` instead of `status`.
+    #[serde(default)]
+    pub waiting_tools: Vec<String>,
+}
+
+impl HookDef {
+    /// The status for a tool call: `waiting` when the tool is in
+    /// `waiting_tools`, else `status`.
+    pub fn status_for_tool(&self, tool_name: Option<&str>) -> HookStatus {
+        match tool_name {
+            Some(tool) if self.waiting_tools.iter().any(|t| t == tool) => HookStatus::Waiting,
+            _ => self.status,
+        }
+    }
+
+    /// Returns true when this entry applies to `input`. This check is a
+    /// simple version of the agent matcher: the alternatives of `a|b` must be
+    /// equal to the tool name or the notification type. `*` and an empty
+    /// matcher apply to all values.
+    fn applies_to(&self, event: &str, input: &HookInput) -> bool {
+        if self.event != event {
+            return false;
+        }
+        let matcher = match self.matcher.as_deref() {
+            None | Some("") | Some("*") => return true,
+            Some(m) => m,
+        };
+        let subject = input
+            .notification_type
+            .as_deref()
+            .or(input.tool_name.as_deref());
+        subject.is_some_and(|s| matcher.split('|').any(|alt| alt == s))
+    }
+}
+
+/// One `[[pane_rules]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneRule {
+    /// The status when the rule matches.
+    pub status: PaneStatus,
+    /// The rule matches when the region contains one of these strings.
+    #[serde(default)]
+    pub contains_any: Vec<String>,
+    /// The rule matches only when the region contains all of these strings.
+    #[serde(default)]
+    pub contains_all: Vec<String>,
+    /// The region: the last N lines that are not empty. `None` uses
+    /// `[pane] last_lines`.
+    #[serde(default)]
+    pub last_lines: Option<usize>,
+}
+
+impl AgentDef {
+    /// Parses and checks a definition.
+    pub fn from_toml(text: &str) -> Result<Self> {
+        let def: Self = toml::from_str(text).map_err(|e| CoreError::InvalidAgentDef {
+            id: id_hint(text),
+            reason: e.to_string(),
+        })?;
+        def.validate()?;
+        Ok(def)
+    }
+
+    /// Returns the built-in definition with this id.
+    pub fn builtin(id: &str) -> Result<Option<Self>> {
+        BUILTIN
+            .iter()
+            .find(|(builtin_id, _)| *builtin_id == id)
+            .map(|(_, text)| Self::from_toml(text))
+            .transpose()
+    }
+
+    /// Returns the status for a hook event from the `hooks` table. The first
+    /// entry that applies wins. `bdd hook` uses this only when its command
+    /// line has no `--status`.
+    pub fn hook_status_for(&self, event: &str, input: &HookInput) -> Option<HookStatus> {
+        self.hooks
+            .iter()
+            .find(|hook| hook.applies_to(event, input))
+            .map(|hook| hook.status_for_tool(input.tool_name.as_deref()))
+    }
+
+    fn validate(&self) -> Result<()> {
+        let fail = |reason: String| {
+            Err(CoreError::InvalidAgentDef {
+                id: self.id.clone(),
+                reason,
+            })
+        };
+        if self.id.is_empty()
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return fail("the id must be 1 or more of a-z, 0-9, - and _".to_string());
+        }
+        if self.command.trim().is_empty() {
+            return fail("the command is empty".to_string());
+        }
+        let launch = &self.launch;
+        let checks: [(&str, &[String], &str, bool); 6] = [
+            ("session_id_args", &launch.session_id_args, "{uuid}", true),
+            ("resume_args", &launch.resume_args, "{uuid}", true),
+            ("settings_args", &launch.settings_args, "{path}", false),
+            (
+                "system_prompt_args",
+                &launch.system_prompt_args,
+                "{text}",
+                false,
+            ),
+            (
+                "permission_mode_args",
+                &launch.permission_mode_args,
+                "{mode}",
+                false,
+            ),
+            ("prompt_args", &launch.prompt_args, "{prompt}", false),
+        ];
+        for (name, args, placeholder, required) in checks {
+            if (required || !args.is_empty()) && !args.iter().any(|a| a.contains(placeholder)) {
+                return fail(format!("launch.{name} must contain {placeholder}"));
+            }
+        }
+        if !self.hooks.is_empty() && launch.settings_args.is_empty() {
+            return fail("hooks need launch.settings_args".to_string());
+        }
+        for hook in &self.hooks {
+            if hook.event.is_empty() || !hook.event.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return fail(format!("invalid hook event {:?}", hook.event));
+            }
+            if hook.waiting_tools.iter().any(|t| t.is_empty()) {
+                return fail(format!("hook {} has an empty waiting tool", hook.event));
+            }
+        }
+        if self.pane.last_lines == 0 {
+            return fail("pane.last_lines must be 1 or more".to_string());
+        }
+        for (i, rule) in self.pane_rules.iter().enumerate() {
+            if rule.contains_any.is_empty() && rule.contains_all.is_empty() {
+                return fail(format!("pane rule {i} has no pattern"));
+            }
+            let mut patterns = rule.contains_any.iter().chain(&rule.contains_all);
+            if patterns.any(|p| p.is_empty()) || rule.last_lines == Some(0) {
+                return fail(format!("pane rule {i} has an empty pattern or region"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn id_hint(text: &str) -> String {
+    toml::from_str::<toml::Table>(text)
+        .ok()
+        .and_then(|t| t.get("id").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// A problem with a user agent definition file. The loader skips the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDefWarning {
+    /// The file.
+    pub path: PathBuf,
+    /// What is wrong.
+    pub message: String,
+}
+
+impl fmt::Display for AgentDefWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.message)
+    }
+}
+
+/// All agent definitions: the built-in ones and the user files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRegistry {
+    defs: BTreeMap<String, AgentDef>,
+}
+
+impl AgentRegistry {
+    /// Only the built-in definitions.
+    pub fn builtin() -> Result<Self> {
+        let mut defs = BTreeMap::new();
+        for (_, text) in BUILTIN {
+            let def = AgentDef::from_toml(text)?;
+            defs.insert(def.id.clone(), def);
+        }
+        Ok(Self { defs })
+    }
+
+    /// The built-in definitions and the user files in `<config>/agents/`.
+    pub fn load(paths: &Paths) -> Result<(Self, Vec<AgentDefWarning>)> {
+        Self::load_dir(&paths.agents_dir())
+    }
+
+    /// The built-in definitions and the `*.toml` files in `dir`. A missing
+    /// directory is not an error. A bad file gives a warning, and the loader
+    /// skips it.
+    pub fn load_dir(dir: &Path) -> Result<(Self, Vec<AgentDefWarning>)> {
+        let mut registry = Self::builtin()?;
+        let mut warnings = Vec::new();
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((registry, warnings));
+            }
+            Err(e) => return Err(io_err("read directory", dir)(e)),
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let mut warn = |message: String| {
+                warnings.push(AgentDefWarning {
+                    path: path.clone(),
+                    message,
+                });
+            };
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) => {
+                    warn(format!("cannot read the file: {e}"));
+                    continue;
+                }
+            };
+            let def = match AgentDef::from_toml(&text) {
+                Ok(def) => def,
+                Err(e) => {
+                    warn(e.to_string());
+                    continue;
+                }
+            };
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+            if stem.as_deref() != Some(def.id.as_str()) {
+                warn(format!("the id {:?} is not equal to the file name", def.id));
+                continue;
+            }
+            registry.defs.insert(def.id.clone(), def);
+        }
+        Ok((registry, warnings))
+    }
+
+    /// The definition with this id.
+    pub fn get(&self, id: &str) -> Option<&AgentDef> {
+        self.defs.get(id)
+    }
+
+    /// The definition with this id, or [`CoreError::UnknownAgent`].
+    pub fn require(&self, id: &str) -> Result<&AgentDef> {
+        self.get(id)
+            .ok_or_else(|| CoreError::UnknownAgent(id.to_string()))
+    }
+
+    /// The ids of all definitions, in order.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.defs.keys().map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claude() -> AgentDef {
+        AgentDef::builtin("claude").unwrap().unwrap()
+    }
+
+    fn input(tool: Option<&str>, notification: Option<&str>) -> HookInput {
+        HookInput {
+            tool_name: tool.map(str::to_string),
+            notification_type: notification.map(str::to_string),
+            ..HookInput::default()
+        }
+    }
+
+    #[test]
+    fn builtin_claude_parses() {
+        let def = claude();
+        assert_eq!(def.id, "claude");
+        assert_eq!(def.command, "claude");
+        assert_eq!(def.launch.send_enter_delay_ms, 150);
+        assert_eq!(def.pane.last_lines, 15);
+        let events: Vec<_> = def.hooks.iter().map(|h| h.event.as_str()).collect();
+        assert_eq!(
+            events,
+            vec![
+                "SessionStart",
+                "UserPromptSubmit",
+                "PreToolUse",
+                "PostToolUse",
+                "Stop",
+                "StopFailure",
+                "SessionEnd",
+                "Notification",
+                "Notification",
+            ]
+        );
+        assert!(AgentDef::builtin("nope").unwrap().is_none());
+    }
+
+    #[test]
+    fn hook_mapping_of_claude() {
+        let def = claude();
+        let map = |event: &str, tool, notification| {
+            def.hook_status_for(event, &input(tool, notification))
+        };
+        assert_eq!(
+            map("UserPromptSubmit", None, None),
+            Some(HookStatus::Running)
+        );
+        assert_eq!(
+            map("PreToolUse", Some("Bash"), None),
+            Some(HookStatus::Running)
+        );
+        assert_eq!(
+            map("PreToolUse", Some("AskUserQuestion"), None),
+            Some(HookStatus::Waiting)
+        );
+        assert_eq!(map("Stop", None, None), Some(HookStatus::Idle));
+        assert_eq!(
+            map("Notification", None, Some("permission_prompt")),
+            Some(HookStatus::Waiting)
+        );
+        assert_eq!(
+            map("Notification", None, Some("elicitation_dialog")),
+            Some(HookStatus::Waiting)
+        );
+        assert_eq!(
+            map("Notification", None, Some("idle_prompt")),
+            Some(HookStatus::Idle)
+        );
+        assert_eq!(map("Notification", None, Some("auth_success")), None);
+        assert_eq!(map("Notification", None, None), None);
+        assert_eq!(map("SubagentStop", None, None), None);
+    }
+
+    #[test]
+    fn invalid_definitions_are_rejected() {
+        let base = claude_text();
+        let cases = [
+            base.replace("id = \"claude\"", "id = \"Claude!\""),
+            base.replace("command = \"claude\"", "command = \" \""),
+            base.replace("[\"--resume\", \"{uuid}\"]", "[\"--resume\"]"),
+            base.replace("prompt_args = [\"{prompt}\"]", "prompt_args = [\"x\"]"),
+            base.replace("event = \"Stop\"", "event = \"St op\""),
+            base.replace("last_lines = 15", "last_lines = 0"),
+            base.replace(
+                "status = \"idle\"\ncontains_any",
+                "status = \"idle\"\ncontains_al",
+            ),
+            base.replace(
+                "status = \"running\"\nwaiting_tools",
+                "status = \"busy\"\nwaiting_tools",
+            ),
+            format!("{base}\nunknown_key = 1\n"),
+            base.replace("settings_args = [\"--settings\", \"{path}\"]\n", ""),
+        ];
+        for (i, text) in cases.iter().enumerate() {
+            assert_ne!(text, &base, "case {i} did not change the text");
+            assert!(
+                matches!(
+                    AgentDef::from_toml(text),
+                    Err(CoreError::InvalidAgentDef { .. })
+                ),
+                "case {i} was accepted"
+            );
+        }
+    }
+
+    fn claude_text() -> String {
+        BUILTIN[0].1.to_string()
+    }
+
+    #[test]
+    fn minimal_definition_uses_defaults() {
+        let def = AgentDef::from_toml(
+            r#"
+            id = "mini"
+            name = "Mini"
+            command = "mini"
+            [launch]
+            session_id_args = ["--id={uuid}"]
+            resume_args = ["--resume={uuid}"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(def.launch.prompt_args, vec!["{prompt}"]);
+        assert!(def.hooks.is_empty());
+        assert_eq!(def.pane.last_lines, 15);
+    }
+
+    #[test]
+    fn user_file_replaces_builtin_and_bad_files_warn() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom = claude_text().replace("command = \"claude\"", "command = \"my-claude\"");
+        std::fs::write(dir.path().join("claude.toml"), custom).unwrap();
+        std::fs::write(dir.path().join("broken.toml"), "id = ").unwrap();
+        let mismatch = claude_text().replace("id = \"claude\"", "id = \"other\"");
+        std::fs::write(dir.path().join("wrong-name.toml"), mismatch).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "ignored").unwrap();
+
+        let (registry, warnings) = AgentRegistry::load_dir(dir.path()).unwrap();
+        assert_eq!(registry.require("claude").unwrap().command, "my-claude");
+        assert_eq!(registry.ids().collect::<Vec<_>>(), vec!["claude"]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].path.ends_with("broken.toml"));
+        assert!(
+            warnings[1]
+                .to_string()
+                .contains("not equal to the file name")
+        );
+        assert!(matches!(
+            registry.require("codex"),
+            Err(CoreError::UnknownAgent(_))
+        ));
+    }
+
+    #[test]
+    fn missing_user_dir_gives_builtins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, warnings) = AgentRegistry::load_dir(&dir.path().join("none")).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(registry, AgentRegistry::builtin().unwrap());
+        let paths = Paths::new(dir.path(), dir.path());
+        assert!(AgentRegistry::load(&paths).is_ok());
+    }
+}

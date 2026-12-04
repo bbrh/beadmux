@@ -1,0 +1,378 @@
+[
+  {
+    "id": "ws1-nz6",
+    "title": "Standalone bug",
+    "description": "Some *markdown* description",
+    "status": "open",
+    "priority": 0,
+    "issue_type": "bug",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:17Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:03:17Z",
+    "labels": [
+      "urgent"
+    ],
+    "dependencies": [
+      {
+        "issue_id": "ws1-nz6",
+        "depends_on_id": "external:otherproj:somecap",
+        "type": "blocks",
+        "created_at": "2026-12-04T12:03:34Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "ws1-nz6",
+        "depends_on_id": "ws1-7on",
+        "type": "related",
+        "created_at": "2026-12-04T12:03:34Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 2
+  },
+  {
+    "id": "ws1-ofc",
+    "title": "Epic one",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "epic",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:09Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:03:09Z",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "ws1-ofc.10",
+    "title": "Child 10",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "assignee": "Test User",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:16:32Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:16:32Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.10",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:16:31Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.9",
+    "title": "Child 9",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:16:31Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:16:31Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.9",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:16:30Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.8",
+    "title": "Child 8",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:16:30Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:16:30Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.8",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:16:29Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.7",
+    "title": "Child 7",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:16:29Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:16:29Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.7",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:16:28Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.6",
+    "title": "Child 6",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:16:28Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:16:28Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.6",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:16:27Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.5",
+    "title": "Child 5",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:16:27Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:16:27Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.5",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:16:27Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.4",
+    "title": "Child 4",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:16:26Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:16:26Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.4",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:16:26Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-eml",
+    "title": "Done thing",
+    "status": "closed",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:30Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:03:34Z",
+    "closed_at": "2026-12-04T11:03:34Z",
+    "close_reason": "Finished it",
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "ws1-ofc.1.1",
+    "title": "Grandchild",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:27Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:03:27Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.1.1",
+        "depends_on_id": "ws1-ofc.1",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:03:27Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc.1"
+  },
+  {
+    "id": "ws1-ofc.3",
+    "title": "Child C",
+    "status": "blocked",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:16Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:03:28Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.3",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:03:16Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "ws1-ofc.3",
+        "depends_on_id": "ws1-eml",
+        "type": "blocks",
+        "created_at": "2026-12-04T12:03:35Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.2",
+    "title": "Child B",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:15Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T12:03:26Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.2",
+        "depends_on_id": "ws1-ofc.1",
+        "type": "blocks",
+        "created_at": "2026-12-04T12:03:26Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "ws1-ofc.2",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:03:15Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-ofc.1",
+    "title": "Child A",
+    "status": "in_progress",
+    "priority": 2,
+    "issue_type": "task",
+    "assignee": "Test User",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:14Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:03:27Z",
+    "started_at": "2026-12-04T11:03:27Z",
+    "dependencies": [
+      {
+        "issue_id": "ws1-ofc.1",
+        "depends_on_id": "ws1-ofc",
+        "type": "parent-child",
+        "created_at": "2026-12-04T12:03:14Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0,
+    "parent": "ws1-ofc"
+  },
+  {
+    "id": "ws1-7on",
+    "title": "Deferred one",
+    "description": "changed again",
+    "notes": "n1",
+    "status": "deferred",
+    "priority": 3,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T11:03:18Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T11:12:09Z",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  }
+]

@@ -1,0 +1,548 @@
+//! The agent runtime: start, stop, resume and monitor agent sessions.
+//!
+//! WAVE 2 CONTRACT. The public signatures in this file are the interface
+//! between the runtime and the TUI. Do not change a public signature without
+//! an agreement with the TUI owner.
+//!
+//! One async mutex serializes the monitor ticks and the operations that
+//! change sessions, so a tick never sees a half-done start or stop. The
+//! session store is read again at each tick, so sessions that a second `bdd`
+//! process starts or stops become visible.
+
+mod monitor;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub use bdd_tmux::PaneCursor;
+use bdd_tmux::{
+    CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux,
+};
+use chrono::Utc;
+use tokio::sync::{Mutex, watch};
+use uuid::Uuid;
+
+use crate::agent::hook::delete_hook_record;
+use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
+use crate::error::{CoreError, io_err};
+use crate::paths::canonical_path;
+use crate::{
+    AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, SessionStore, StatusTracker,
+    is_valid_session_name, session_name_for_bead,
+};
+
+/// The user option that holds the agent session id. A second `bdd` process
+/// reads it when it adopts a session without a record.
+pub const OPTION_AGENT_SESSION: &str = "@bdd_agent_session";
+
+/// The default time between two monitor ticks.
+pub const DEFAULT_MONITOR_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The fixed inputs of a runtime.
+#[derive(Debug, Clone)]
+pub struct RuntimeOptions {
+    /// The tmux socket name (`tmux -L <socket>`).
+    pub tmux_socket: String,
+    /// The absolute path of the `bdd` executable. Hook commands call it.
+    pub bdd_exe: PathBuf,
+    /// The directory that contains the workspace. Agents start here.
+    pub project_root: PathBuf,
+    /// The beads workspace directory (the `path` of `bd where`).
+    pub workspace: PathBuf,
+    /// The time between two monitor ticks. The default is 1 second.
+    pub monitor_interval: Duration,
+}
+
+/// One agent session with its current status.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionView {
+    pub session: AgentSession,
+    pub status: AgentStatus,
+    /// A tmux client is attached to the session.
+    pub attached: bool,
+}
+
+impl SessionView {
+    /// The tmux session exists and its pane is not dead.
+    pub fn is_live(&self) -> bool {
+        !matches!(self.status, AgentStatus::Exited { .. })
+    }
+}
+
+/// What to capture from the pane of a session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureRequest {
+    /// Keep the ANSI escape codes (for the Agent view).
+    pub ansi: bool,
+    /// The number of history lines above the visible screen. 0 means only
+    /// the visible screen.
+    pub scrollback: u32,
+}
+
+/// The runtime of the agent sessions of one workspace. Cheap to clone.
+#[derive(Clone)]
+pub struct Runtime {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    paths: Paths,
+    config: Config,
+    agents: AgentRegistry,
+    /// The options, with canonical `workspace` and `project_root`.
+    options: RuntimeOptions,
+    /// The canonical workspace path as text: the value of `@bdd_project`.
+    project_key: String,
+    tmux: Tmux,
+    store: SessionStore,
+    sessions: watch::Sender<Arc<Vec<SessionView>>>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The pane list of the last tick, all workspaces.
+    panes: Vec<PaneInfo>,
+    trackers: HashMap<String, StatusTracker>,
+}
+
+impl Runtime {
+    /// Opens the runtime: loads the session store, reads tmux, reconciles
+    /// them (ARCHITECTURE 10.2 step 6) and publishes the first session list.
+    pub async fn open(
+        paths: Paths,
+        config: Config,
+        agents: AgentRegistry,
+        options: RuntimeOptions,
+    ) -> Result<Runtime> {
+        let tmux = Tmux::new(options.tmux_socket.clone());
+        Self::open_with_tmux(paths, config, agents, options, tmux).await
+    }
+
+    /// Like [`Runtime::open`], with a tmux client from the caller, for
+    /// example one with a tmux configuration file. The socket of `tmux`
+    /// applies, not `options.tmux_socket`.
+    pub async fn open_with_tmux(
+        paths: Paths,
+        config: Config,
+        agents: AgentRegistry,
+        options: RuntimeOptions,
+        tmux: Tmux,
+    ) -> Result<Runtime> {
+        let workspace = canonical_path(&options.workspace);
+        let project_key = workspace
+            .to_str()
+            .ok_or_else(|| CoreError::NonUtf8Path(workspace.clone()))?
+            .to_owned();
+        let options = RuntimeOptions {
+            tmux_socket: tmux.socket().to_owned(),
+            project_root: canonical_path(&options.project_root),
+            workspace,
+            ..options
+        };
+        let store = SessionStore::for_workspace(&paths, &options.workspace);
+        let (sessions, _) = watch::channel(Arc::new(Vec::new()));
+        let runtime = Runtime {
+            inner: Arc::new(Inner {
+                paths,
+                config,
+                agents,
+                options,
+                project_key,
+                tmux,
+                store,
+                sessions,
+                state: Mutex::new(State::default()),
+            }),
+        };
+        runtime.refresh().await?;
+        Ok(runtime)
+    }
+
+    /// The current session list. It changes when a session starts, stops or
+    /// changes its status.
+    pub fn sessions(&self) -> watch::Receiver<Arc<Vec<SessionView>>> {
+        self.inner.sessions.subscribe()
+    }
+
+    /// Starts the monitor loop (tmux liveness, hook records, pane parsing).
+    /// The loop publishes changes through `sessions()`. Abort the handle to
+    /// stop it.
+    pub fn spawn_monitor(&self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.clone().monitor_loop())
+    }
+
+    /// Runs one monitor tick now and publishes the result.
+    pub async fn refresh(&self) -> Result<()> {
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, true).await
+    }
+
+    /// Starts an agent on a bead. `size` is the pane size (columns, rows).
+    /// Refuses when a live session for the bead exists.
+    pub async fn start_agent(
+        &self,
+        bead_id: &str,
+        bead_title: &str,
+        size: (u16, u16),
+    ) -> Result<SessionView> {
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, false).await?;
+        let name = session_name_for_bead(bead_id);
+        if let Some(live) = self.current().iter().find(|view| {
+            view.is_live() && (view.session.bead_id == bead_id || view.session.name == name)
+        }) {
+            return Err(CoreError::SessionLive {
+                name: live.session.name.clone(),
+                bead_id: live.session.bead_id.clone(),
+            });
+        }
+        self.clear_dead_session(&state, &name).await?;
+
+        let inner = &self.inner;
+        let agent = inner.config.agent.default.clone();
+        let def = inner.agents.require(&agent)?;
+        let agent_config = inner.config.agent_config(&agent);
+        let agent_session_id = Uuid::new_v4();
+        let plan = LaunchPlan::build(&LaunchRequest {
+            def,
+            config: &agent_config,
+            paths: &inner.paths,
+            bead_id,
+            bead_title,
+            session_name: &name,
+            agent_session_id,
+            project_root: &inner.options.project_root,
+            workspace: &inner.options.workspace,
+            bdd_exe: &inner.options.bdd_exe,
+            mode: LaunchMode::Start,
+        })?;
+        plan.write_settings()?;
+        delete_hook_record(&inner.paths, &name)?;
+
+        let record = AgentSession {
+            name: name.clone(),
+            bead_id: bead_id.to_owned(),
+            agent: agent.clone(),
+            workdir: plan.workdir.clone(),
+            agent_session_id: Some(agent_session_id),
+            created_at: Utc::now(),
+            resumed_at: None,
+            ended_at: None,
+            exit_code: None,
+        };
+        self.new_session(&record, plan, size).await?;
+        inner.store.update(|records| {
+            records.retain(|r| r.name != record.name);
+            records.push(record.clone());
+        })?;
+        tracing::info!(session = %name, bead = bead_id, "agent started");
+        self.tick(&mut state, false).await?;
+        self.view(&name)
+            .ok_or_else(|| CoreError::UnknownSession(name.clone()))
+    }
+
+    /// Starts an exited session again with `--resume`.
+    pub async fn resume_agent(&self, name: &str, size: (u16, u16)) -> Result<SessionView> {
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, false).await?;
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        if view.is_live() {
+            return Err(CoreError::SessionLive {
+                name: name.to_owned(),
+                bead_id: view.session.bead_id,
+            });
+        }
+        let agent_session_id = view
+            .session
+            .agent_session_id
+            .ok_or_else(|| CoreError::NoAgentSessionId(name.to_owned()))?;
+        self.clear_dead_session(&state, name).await?;
+
+        let inner = &self.inner;
+        let mut record = view.session;
+        let def = inner.agents.require(&record.agent)?;
+        let agent_config = inner.config.agent_config(&record.agent);
+        // The agent finds its old session only in the old working directory.
+        let plan = LaunchPlan::build(&LaunchRequest {
+            def,
+            config: &agent_config,
+            paths: &inner.paths,
+            bead_id: &record.bead_id,
+            bead_title: "",
+            session_name: name,
+            agent_session_id,
+            project_root: &record.workdir,
+            workspace: &inner.options.workspace,
+            bdd_exe: &inner.options.bdd_exe,
+            mode: LaunchMode::Resume,
+        })?;
+        plan.write_settings()?;
+        delete_hook_record(&inner.paths, name)?;
+
+        record.resumed_at = Some(Utc::now());
+        record.ended_at = None;
+        record.exit_code = None;
+        self.new_session(&record, plan, size).await?;
+        inner.store.update(
+            |records| match records.iter_mut().find(|r| r.name == record.name) {
+                Some(stored) => {
+                    stored.resumed_at = record.resumed_at;
+                    stored.ended_at = None;
+                    stored.exit_code = None;
+                }
+                None => records.push(record.clone()),
+            },
+        )?;
+        tracing::info!(session = name, "agent resumed");
+        self.tick(&mut state, false).await?;
+        self.view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))
+    }
+
+    /// Kills the tmux session. The record stays, with the status `Exited`.
+    pub async fn stop_agent(&self, name: &str) -> Result<()> {
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, false).await?;
+        if self.view(name).is_none() {
+            return Err(CoreError::UnknownSession(name.to_owned()));
+        }
+        self.kill_own_session(&state, name).await?;
+        let now = Utc::now();
+        self.inner.store.update(|records| {
+            if let Some(record) = records.iter_mut().find(|r| r.name == name) {
+                record.ended_at.get_or_insert(now);
+            }
+        })?;
+        tracing::info!(session = name, "agent stopped");
+        self.tick(&mut state, false).await
+    }
+
+    /// Removes the record of an exited session.
+    pub async fn forget_session(&self, name: &str) -> Result<()> {
+        // The name becomes part of file paths below.
+        if !is_valid_session_name(name) {
+            return Err(CoreError::InvalidSessionName(name.to_owned()));
+        }
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, false).await?;
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        if view.is_live() {
+            return Err(CoreError::SessionLive {
+                name: name.to_owned(),
+                bead_id: view.session.bead_id,
+            });
+        }
+        // A dead pane that stays in tmux would come back as an adopted session.
+        self.kill_own_session(&state, name).await?;
+        self.inner
+            .store
+            .update(|records| records.retain(|r| r.name != name))?;
+        delete_hook_record(&self.inner.paths, name)?;
+        let dir = self.inner.paths.session_dir(name);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(io_err("delete", dir)(err)),
+        }
+        state.trackers.remove(name);
+        tracing::info!(session = name, "agent session forgotten");
+        self.tick(&mut state, false).await
+    }
+
+    /// Types a prompt into the agent and presses Enter.
+    pub async fn send_prompt(&self, name: &str, text: &str) -> Result<()> {
+        let view = self.live_view(name)?;
+        let delay = self
+            .inner
+            .agents
+            .get(&view.session.agent)
+            .map_or(150, |def| def.launch.send_enter_delay_ms);
+        self.inner
+            .tmux
+            .send_text(name, text, Duration::from_millis(delay))
+            .await?;
+        Ok(())
+    }
+
+    /// Sends named keys to a live agent, for example `Enter`, `BTab` or
+    /// `C-c`.
+    pub async fn send_keys(&self, name: &str, keys: &[&str]) -> Result<()> {
+        self.live_view(name)?;
+        self.inner.tmux.send_keys(name, keys).await?;
+        Ok(())
+    }
+
+    /// Types text into a live agent. No `Enter` follows.
+    pub async fn send_literal(&self, name: &str, text: &str) -> Result<()> {
+        self.live_view(name)?;
+        self.inner.tmux.send_literal(name, text).await?;
+        Ok(())
+    }
+
+    /// Pastes text into a live agent as one bracketed paste.
+    pub async fn paste(&self, name: &str, text: &str) -> Result<()> {
+        self.live_view(name)?;
+        self.inner.tmux.paste(name, text).await?;
+        Ok(())
+    }
+
+    /// Captures the pane of a session.
+    pub async fn capture(&self, name: &str, request: CaptureRequest) -> Result<String> {
+        let opts = self.capture_opts(name, request)?;
+        Ok(self.inner.tmux.capture(name, &opts).await?)
+    }
+
+    /// Captures the pane of a session and its cursor, with one tmux call.
+    pub async fn capture_with_cursor(
+        &self,
+        name: &str,
+        request: CaptureRequest,
+    ) -> Result<(String, PaneCursor)> {
+        let opts = self.capture_opts(name, request)?;
+        Ok(self.inner.tmux.capture_with_cursor(name, &opts).await?)
+    }
+
+    /// Sets the pane size. Does nothing when a client is attached.
+    pub async fn resize(&self, name: &str, width: u16, height: u16) -> Result<()> {
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        // An attached client sets the size. A dead pane draws nothing new.
+        if view.attached || !view.is_live() {
+            return Ok(());
+        }
+        self.inner
+            .tmux
+            .resize_window(name, width.max(1), height.max(1))
+            .await?;
+        Ok(())
+    }
+
+    /// The command that attaches the terminal of the user to a session.
+    pub fn attach_command(&self, name: &str) -> Command {
+        self.inner.tmux.attach_command(name)
+    }
+
+    /// Finds a session by its session name, else by its bead id. For a bead
+    /// id, a live session comes first, then the last record.
+    pub fn find_session(&self, key: &str) -> Option<SessionView> {
+        let sessions = self.current();
+        sessions
+            .iter()
+            .find(|view| view.session.name == key)
+            .or_else(|| {
+                sessions
+                    .iter()
+                    .filter(|view| view.session.bead_id == key)
+                    .max_by_key(|view| (view.is_live(), view.session.run_started_at()))
+            })
+            .cloned()
+    }
+
+    /// The options of the runtime, with canonical paths.
+    pub fn options(&self) -> &RuntimeOptions {
+        &self.inner.options
+    }
+
+    fn capture_opts(&self, name: &str, request: CaptureRequest) -> Result<CaptureOpts> {
+        if self.view(name).is_none() {
+            return Err(CoreError::UnknownSession(name.to_owned()));
+        }
+        let start = (request.scrollback > 0)
+            .then(|| -i32::try_from(request.scrollback).unwrap_or(i32::MAX));
+        Ok(CaptureOpts {
+            escapes: request.ansi,
+            trailing_spaces: request.ansi,
+            start,
+            ..CaptureOpts::default()
+        })
+    }
+
+    fn current(&self) -> Arc<Vec<SessionView>> {
+        Arc::clone(&self.inner.sessions.borrow())
+    }
+
+    fn view(&self, name: &str) -> Option<SessionView> {
+        self.current()
+            .iter()
+            .find(|view| view.session.name == name)
+            .cloned()
+    }
+
+    fn live_view(&self, name: &str) -> Result<SessionView> {
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        if view.is_live() {
+            Ok(view)
+        } else {
+            Err(CoreError::SessionNotLive(name.to_owned()))
+        }
+    }
+
+    /// The pane of the session `name` in this workspace, from the last tick.
+    fn own_pane<'a>(&self, state: &'a State, name: &str) -> Option<&'a PaneInfo> {
+        state.panes.iter().find(|pane| {
+            pane.session_name == name && pane.project.as_deref() == Some(&self.inner.project_key)
+        })
+    }
+
+    /// Prepares the name for a new tmux session: kills a dead session of this
+    /// workspace, and refuses a session of another workspace.
+    async fn clear_dead_session(&self, state: &State, name: &str) -> Result<()> {
+        if self.own_pane(state, name).is_some() {
+            return self.kill_own_session(state, name).await;
+        }
+        if state.panes.iter().any(|pane| pane.session_name == name) {
+            return Err(bdd_tmux::TmuxError::DuplicateSession(name.to_owned()).into());
+        }
+        Ok(())
+    }
+
+    /// Kills the tmux session `name` only when it belongs to this workspace.
+    async fn kill_own_session(&self, state: &State, name: &str) -> Result<()> {
+        if self.own_pane(state, name).is_none() {
+            return Ok(());
+        }
+        match self.inner.tmux.kill_session(name).await {
+            Ok(()) => Ok(()),
+            Err(err) if err.is_not_found() => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    async fn new_session(
+        &self,
+        record: &AgentSession,
+        plan: LaunchPlan,
+        (width, height): (u16, u16),
+    ) -> Result<()> {
+        let mut user_options = vec![
+            (OPTION_BEAD.to_owned(), record.bead_id.clone()),
+            (OPTION_PROJECT.to_owned(), self.inner.project_key.clone()),
+            (OPTION_AGENT.to_owned(), record.agent.clone()),
+        ];
+        if let Some(id) = record.agent_session_id {
+            user_options.push((OPTION_AGENT_SESSION.to_owned(), id.to_string()));
+        }
+        let spec = NewSession {
+            name: record.name.clone(),
+            cwd: plan.workdir,
+            width: width.max(1),
+            height: height.max(1),
+            env: plan.env,
+            argv: plan.argv,
+            user_options,
+        };
+        self.inner.tmux.new_session(&spec).await?;
+        Ok(())
+    }
+}

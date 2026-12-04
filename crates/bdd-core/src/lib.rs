@@ -1,0 +1,29 @@
+//! The core of `bdd`: configuration, paths, agent definitions, launch plans,
+//! hook records, status detection and the session store.
+//!
+//! This crate has no terminal UI dependency.
+
+pub mod agent;
+pub mod config;
+pub mod error;
+mod fsutil;
+pub mod paths;
+pub mod runtime;
+pub mod session;
+
+pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};
+pub use agent::hook::{
+    HookArgs, HookInput, HookOutcome, HookRecord, HookStatus, SkipReason, run_hook,
+};
+pub use agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
+pub use agent::status::{
+    Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
+};
+pub use config::{AgentConfig, Config, ConfigOverrides, ConfigWarning, ConfigWarningKind};
+pub use error::{CoreError, Result};
+pub use paths::Paths;
+pub use session::model::{
+    AgentSession, AgentStatus, TmuxState, is_valid_session_name, session_name_for_bead,
+};
+pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
+pub use session::store::SessionStore;
