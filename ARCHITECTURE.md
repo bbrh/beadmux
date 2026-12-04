@@ -292,10 +292,10 @@ Rules for the model:
 | `bd version --json` | Check the version, and select optional features. | 0 |
 | `bd where --json` | Find the workspace path and the id prefix. | 0 |
 | `bd list --all --limit 0 --json` | Load the snapshot. | 0 |
-| `bd show <id> --json` | Load the Details view. | 0 |
+| `bd show <id> --json` | Load the Details view, and the bead content for the prompt of a new agent (8.4). | 0 |
 | `bd comments <id> --json` | Load the comments in the Details view. | 0 |
 | `bd ready --limit 0 --json` | Find the next bead for an agent (`S`, `bdd start --next`). | 2 |
-| `bd update --claim -- <id>` | Claim a bead from the UI (`c`). | 2 |
+| `bd update --claim -- <id>` | Claim a bead from the UI (`c`), and before the start of an agent on the bead (8.4). | 2 |
 | `bd update --status <s> -- <id>` | Change the status from the UI (`m`). | 2 |
 | `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
 | `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] --json` | Create a bead from the UI (`+`). | 2 |
@@ -526,7 +526,8 @@ When the user presses `s` on a bead, `bdd` does these steps:
 ```
 TUI          exec            session store      tmux                 claude
  │ Cmd::StartAgent(bead)                                               │
- │──────────▶│ 1. refuse if a live session for the bead exists         │
+ │──────────▶│ 0. bd show <id>, bd update --claim -- <id> (8.4)        │
+ │           │ 1. refuse if a live session for the bead exists         │
  │           │ 2. new uuid, write <data>/sessions/<name>/settings.json │
  │           │ 3. delete the old hook record of <name>                 │
  │           │ 4. render the prompt                                    │
@@ -577,18 +578,51 @@ definition.
 
 ### 8.4 Prompt
 
+Before `bdd` starts an agent on a bead, it runs `bd show <id> --json` and
+`bd update --claim -- <id>`. The first prompt then gives the bead content and
+the claim result. Thus the agent does not need `bd show` and `bd update
+--claim` before it starts the work. The TUI (`s`, `w`, `S`) and `bdd start`
+do these steps in the binary, because `bdd-core` does not run `bd`. They give
+a `BeadBrief` to `Runtime::start_agent_with`.
+
 The prompt is a template in the configuration. The default:
 
 ```
 You work on bead {id}: "{title}".
-Run `bd show {id}` to read the full description and the acceptance criteria.
-Run `bd update {id} --claim` before you start.
+{claim}
+
+{content}
+
 When the work is complete, run `bd close {id}` with a short reason.
 ```
 
+The placeholders:
+
+| Placeholder | Value |
+| --- | --- |
+| `{id}`, `{title}` | The bead id and the title, on one line. |
+| `{claim}` | After a claim: `bdd claimed the bead for you. You do not need to claim it.` Else: ``Run `bd update {id} --claim` before you start.`` |
+| `{content}` | The description, the design, the acceptance criteria and the notes, each under a `## ` heading, after the line ``The bead content is below. You do not need to run `bd show {id}`.`` An empty field has no section. When the bead has comments, a last line gives their number and `bd comments {id}`. When `bd show` failed: ``Run `bd show {id}` to read the full description and the acceptance criteria.`` |
+
+The sections in `{content}` have a limit of 8 KiB (`CONTENT_LIMIT`), because
+one tmux command starts the agent with its whole argv, and tmux refuses a
+command of more than about 16 KiB. Above the limit, the text stops at a line
+break and a note tells the agent to run `bd show {id}`. The bead text keeps
+its line breaks and tabs. Other control characters become spaces.
+
+A failure of `bd` does not stop the start. The prompt then tells the agent to
+read or claim the bead itself, and the TUI or `bdd start` shows a warning. For
+example, `bd` refuses a claim of a closed bead and of a bead with a different
+assignee (7.5). `bdd` claims before the start, so a start that fails later
+leaves the bead claimed.
+
+The claim uses the `bd` actor of `bdd`, not `agents.<id>.actor`: the session
+name is not known before the start. The agent still closes the bead itself,
+so the beads audit trail records the agent session (`bd close` records
+`CLAUDE_SESSION_ID`).
+
 The system prompt tells the agent that it runs under `bdd`, and that the
-operator can see its output. The agent claims the bead itself, so the beads
-audit trail records the agent session (`bd close` records `CLAUDE_SESSION_ID`).
+operator can see its output.
 
 ### 8.5 The `bdd hook` command
 
@@ -980,8 +1014,8 @@ layout does not change.
   `worktree: Some(false)`: the agent runs in the project root.
 - `S` runs `bd ready` and starts an agent on the first ready bead that is not
   an epic, has no assignee and has no live or starting session. `bd ready`
-  includes epics and beads with an assignee (7.5), and the claim of the agent
-  fails on a bead with a different assignee. The TUI selects the bead and
+  includes epics and beads with an assignee (7.5), and the claim before the
+  start fails on a bead with a different assignee (8.4). The TUI selects the bead and
   expands its parents.
 
 ### 9.6 Bead actions
@@ -1151,8 +1185,10 @@ args = []
 permission_mode = "default"
 prompt = """
 You work on bead {id}: "{title}".
-Run `bd show {id}` to read the full description and the acceptance criteria.
-Run `bd update {id} --claim` before you start.
+{claim}
+
+{content}
+
 When the work is complete, run `bd close {id}` with a short reason.
 """
 

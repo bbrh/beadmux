@@ -2,6 +2,7 @@ use bdd_beads::fake::FakeBeadsClient;
 use bdd_beads::{BeadEdit, BeadId, BeadsClient, BeadsError};
 use bdd_core::AgentStatus;
 use bdd_core::config::PanelView;
+use bdd_core::runtime::StartWarning;
 use chrono::TimeDelta;
 use crossterm::event::KeyCode;
 use ratatui::text::Text;
@@ -263,7 +264,7 @@ fn start_produces_a_command_with_the_pane_size() {
         &mut app,
         Msg::AgentStarted {
             view: started,
-            warning: None,
+            warnings: Vec::new(),
         },
     );
     assert!(app.starting.is_empty());
@@ -285,7 +286,7 @@ fn a_start_outside_git_shows_the_warning() {
         &mut app,
         Msg::AgentStarted {
             view: session("bdtest-k2m.1", AgentStatus::Starting),
-            warning: Some(StartWarning::NotGitRepository),
+            warnings: vec![StartWarning::NotGitRepository.to_string()],
         },
     );
     assert!(app.starting.is_empty());
@@ -1422,7 +1423,7 @@ fn a_second_agent_needs_a_confirmation() {
         &mut app,
         Msg::AgentStarted {
             view: started,
-            warning: None,
+            warnings: Vec::new(),
         },
     );
     assert!(app.starting.is_empty());
@@ -2108,7 +2109,7 @@ fn p_starts_a_project_session_and_selects_the_project_section() {
         &mut app,
         Msg::AgentStarted {
             view: project_session(AgentStatus::Starting, 0),
-            warning: None,
+            warnings: Vec::new(),
         },
     );
     assert!(!app.starting.contains(&PROJECT_ID));

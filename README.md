@@ -62,7 +62,8 @@ collapsed parent shows the number of agents in its subtree.
     dependencies and comments of the bead.
   - **Agent**: the live terminal output of the agent on the bead.
 - Start a Claude Code agent on a bead with one key. The agent runs in its own
-  tmux session and gets a prompt that names the bead.
+  tmux session. Before the start, `bdd` claims the bead. The first prompt
+  gives the bead content, so the agent does not need to read the bead first.
 - Agent status (starting, running, waiting, idle, exited) from Claude Code
   hooks. Pane parsing is the fallback.
 - Type into an agent in the right panel, without a change of layout. `Enter`

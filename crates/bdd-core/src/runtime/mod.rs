@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
+use crate::agent::prompt::BeadBrief;
 use crate::error::{CoreError, io_err};
 use crate::paths::canonical_path;
 use crate::{
@@ -288,7 +289,8 @@ impl Runtime {
     /// Starts an agent on a bead. `size` is the pane size (columns, rows).
     /// Refuses when a live session for the bead exists. The setting
     /// `agent.worktree` decides about a git worktree. A [`StartWarning`]
-    /// goes only to the log.
+    /// goes only to the log. The prompt has only the title, so the agent
+    /// reads and claims the bead itself.
     pub async fn start_agent(
         &self,
         bead_id: &str,
@@ -299,7 +301,8 @@ impl Runtime {
             size,
             ..StartOptions::default()
         };
-        let started = self.start_agent_with(bead_id, bead_title, options).await?;
+        let bead = BeadBrief::title_only(bead_title);
+        let started = self.start_agent_with(bead_id, &bead, options).await?;
         Ok(started.view)
     }
 
@@ -313,10 +316,13 @@ impl Runtime {
     /// project root is not in a git repository, the agent runs in the project
     /// root and the result has [`StartWarning::NotGitRepository`].
     /// An empty bead id gives [`CoreError::EmptyBeadId`].
+    ///
+    /// `bead` gives the bead content and the claim result for the prompt
+    /// (see [`crate::agent::prompt`]). The runtime does not run `bd`.
     pub async fn start_agent_with(
         &self,
         bead_id: &str,
-        bead_title: &str,
+        bead: &BeadBrief,
         options: StartOptions,
     ) -> Result<Started> {
         if bead_id.is_empty() {
@@ -330,7 +336,7 @@ impl Runtime {
         };
         let base = session_name_for_bead(bead_id);
         let (size, allow_more) = (options.size, options.allow_more);
-        self.start(bead_id, bead_title, base, mode, size, allow_more)
+        self.start(bead_id, bead, base, mode, size, allow_more)
             .await
     }
 
@@ -349,7 +355,14 @@ impl Runtime {
     ) -> Result<SessionView> {
         let base = session_name_for_project(&self.inner.options.project_root);
         let started = self
-            .start("", "", base, WorktreeMode::Off, size, allow_more)
+            .start(
+                "",
+                &BeadBrief::default(),
+                base,
+                WorktreeMode::Off,
+                size,
+                allow_more,
+            )
             .await?;
         Ok(started.view)
     }
@@ -359,7 +372,7 @@ impl Runtime {
     async fn start(
         &self,
         bead_id: &str,
-        bead_title: &str,
+        bead: &BeadBrief,
         base: String,
         mode: WorktreeMode,
         size: (u16, u16),
@@ -423,7 +436,7 @@ impl Runtime {
             config: &agent_config,
             paths: &inner.paths,
             bead_id,
-            bead_title,
+            bead,
             session_name: &name,
             agent_session_id,
             project_root: &workdir,
@@ -495,7 +508,7 @@ impl Runtime {
             config: &agent_config,
             paths: &inner.paths,
             bead_id: &record.bead_id,
-            bead_title: "",
+            bead: &BeadBrief::default(),
             session_name: name,
             agent_session_id,
             project_root: &record.workdir,

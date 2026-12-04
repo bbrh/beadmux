@@ -19,6 +19,7 @@ pub use agent::hook::{
     HookArgs, HookInput, HookOutcome, HookRecord, HookStatus, SkipReason, run_hook,
 };
 pub use agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
+pub use agent::prompt::{BeadBrief, BeadContent};
 pub use agent::status::{
     Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
 };

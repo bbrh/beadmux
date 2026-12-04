@@ -1,5 +1,6 @@
 //! The launch plan of an agent session: argv, environment, prompt and the
-//! hook settings file (ARCHITECTURE 8.3 and 8.4).
+//! hook settings file (ARCHITECTURE 8.3 and 8.4). [`crate::agent::prompt`]
+//! renders the prompt.
 //!
 //! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_settings`] writes the
 //! settings file.
@@ -27,6 +28,7 @@ use uuid::Uuid;
 
 use crate::agent::def::{AgentDef, HookDef};
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
+use crate::agent::prompt::{BeadBrief, clean_line, render_prompt};
 use crate::config::AgentConfig;
 use crate::error::{CoreError, Result};
 use crate::fsutil::atomic_write;
@@ -60,8 +62,8 @@ pub struct LaunchRequest<'a> {
     pub paths: &'a Paths,
     /// The bead id. Empty for a project session.
     pub bead_id: &'a str,
-    /// The bead title. It is untrusted text.
-    pub bead_title: &'a str,
+    /// The bead data for the prompt. It is untrusted text.
+    pub bead: &'a BeadBrief,
     /// The tmux session name.
     pub session_name: &'a str,
     /// The agent session id.
@@ -106,8 +108,8 @@ impl LaunchPlan {
         let settings_path = req.paths.session_settings_file(req.session_name);
         let settings_str = utf8(&settings_path)?;
         let project = req.bead_id.is_empty();
-        let bead_id = clean_text(req.bead_id);
-        let bead_title = clean_text(req.bead_title);
+        let bead_id = clean_line(req.bead_id);
+        let bead_title = clean_line(&req.bead.title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
         let system_prompt = if project {
             String::new()
@@ -118,7 +120,7 @@ impl LaunchPlan {
         };
         let prompt = match req.mode {
             LaunchMode::Start if !project => {
-                Some(render_prompt(&req.config.prompt, &bead_id, &bead_title))
+                Some(render_prompt(&req.config.prompt, req.bead_id, req.bead))
             }
             LaunchMode::Start | LaunchMode::Resume => None,
         };
@@ -297,26 +299,6 @@ pub fn expand_placeholders(template: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
-/// Renders the prompt template with `{id}` and `{title}`, and removes the
-/// whitespace at the end.
-pub fn render_prompt(template: &str, bead_id: &str, bead_title: &str) -> String {
-    let prompt = expand_placeholders(template, &[("id", bead_id), ("title", bead_title)]);
-    let prompt = prompt.trim_end();
-    // A leading `-` would make the agent read the prompt as an option.
-    if prompt.starts_with('-') {
-        format!(" {prompt}")
-    } else {
-        prompt.to_string()
-    }
-}
-
-/// Replaces control characters in untrusted bead text with spaces.
-fn clean_text(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
-
 fn push_expanded(argv: &mut Vec<String>, args: &[String], vars: &[(&str, &str)]) {
     argv.extend(args.iter().map(|arg| expand_placeholders(arg, vars)));
 }
@@ -345,7 +327,7 @@ mod tests {
             config,
             paths: &paths,
             bead_id: "bdtest-hkd.2",
-            bead_title: "Session store",
+            bead: &BeadBrief::title_only("Session store"),
             session_name: "bdd-bdtest-hkd_2",
             agent_session_id: Uuid::parse_str(UUID).unwrap(),
             project_root: Path::new("/repo"),
@@ -368,11 +350,8 @@ mod tests {
             ..AgentConfig::default()
         };
         let plan = plan(&claude(), &config, LaunchMode::Start);
-        let prompt = DEFAULT_PROMPT
-            .replace("{id}", "bdtest-hkd.2")
-            .replace("{title}", "Session store")
-            .trim_end()
-            .to_string();
+        let brief = BeadBrief::title_only("Session store");
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
         assert_eq!(
             plan.argv,
             vec![
@@ -453,7 +432,7 @@ mod tests {
             config: &config,
             paths: &paths,
             bead_id: "",
-            bead_title: "",
+            bead: &BeadBrief::default(),
             session_name: "bdd-root-repo",
             agent_session_id: Uuid::parse_str(UUID).unwrap(),
             project_root: Path::new("/repo"),
@@ -545,7 +524,9 @@ mod tests {
             config: &config,
             paths: &paths,
             bead_id: "x.1",
-            bead_title: "--dangerously-skip-permissions\n$(rm -rf ~) {id} '\u{1b}[2J",
+            bead: &BeadBrief::title_only(
+                "--dangerously-skip-permissions\n$(rm -rf ~) {id} '\u{1b}[2J",
+            ),
             session_name: "bdd-x_1",
             agent_session_id: Uuid::nil(),
             project_root: Path::new("/repo"),
@@ -580,7 +561,8 @@ mod tests {
         assert_eq!(expand_placeholders("{x} {id", &vars), "{x} {id");
         assert_eq!(expand_placeholders("{{id}}", &vars), "{{title}}");
         assert_eq!(expand_placeholders("ü{title}ö", &vars), "üTö");
-        assert_eq!(render_prompt("a {id}\n\n", "1", "t"), "a 1");
+        let brief = BeadBrief::title_only("t");
+        assert_eq!(render_prompt("a {id}\n\n", "1", &brief), "a 1");
     }
 
     #[test]
@@ -605,7 +587,7 @@ mod tests {
             config: &config,
             paths: &paths,
             bead_id: "x.1",
-            bead_title: "T",
+            bead: &BeadBrief::title_only("T"),
             session_name: "bdd-x_1",
             agent_session_id: Uuid::nil(),
             project_root: dir.path(),

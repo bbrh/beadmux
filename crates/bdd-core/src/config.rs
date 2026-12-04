@@ -29,11 +29,14 @@ use crate::error::{CoreError, Result};
 use crate::fsutil::read_optional_string;
 use crate::paths::{Paths, project_config_file};
 
-/// The default prompt template. `{id}` and `{title}` are placeholders.
+/// The default prompt template. The placeholders are `{id}`, `{title}`,
+/// `{claim}` and `{content}` (see [`crate::agent::prompt`]).
 pub const DEFAULT_PROMPT: &str = "\
 You work on bead {id}: \"{title}\".
-Run `bd show {id}` to read the full description and the acceptance criteria.
-Run `bd update {id} --claim` before you start.
+{claim}
+
+{content}
+
 When the work is complete, run `bd close {id}` with a short reason.
 ";
 
@@ -156,7 +159,8 @@ pub struct AgentConfig {
     /// the `project_permission_mode` of the agent definition instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
-    /// The prompt template, with the placeholders `{id}` and `{title}`.
+    /// The prompt template, with the placeholders `{id}`, `{title}`,
+    /// `{claim}` and `{content}`.
     pub prompt: String,
     /// The system prompt template, with the placeholders `{id}` and `{title}`.
     pub system_prompt: String,

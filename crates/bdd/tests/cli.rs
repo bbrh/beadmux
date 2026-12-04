@@ -10,15 +10,17 @@ use std::time::{Duration, Instant};
 const BDD: &str = env!("CARGO_BIN_EXE_bdd");
 const WAIT: Duration = Duration::from_secs(5);
 
-/// Answers `where`, `version` and `show` like `bd`. `@WS@` is the workspace.
+/// Answers `where`, `version`, `show` and `update` like `bd`. `@WS@` is the
+/// workspace. `update` writes its arguments to `bd-updates.log`.
 const FAKE_BD: &str = r#"#!/bin/sh
 case "$1" in
   where) echo '{"path": "@WS@", "prefix": "t"}' ;;
   version) echo '{"version": "1.0.5"}' ;;
   show)
     id="$4"
-    printf '[{"id": "%s", "title": "Fake title of %s", "status": "open", "priority": 2, "issue_type": "task", "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z"}]\n' "$id" "$id"
+    printf '[{"id": "%s", "title": "Fake title of %s", "description": "Fake description of %s", "status": "open", "priority": 2, "issue_type": "task", "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z"}]\n' "$id" "$id" "$id"
     ;;
+  update) echo "$*" >> "$(dirname "$0")/bd-updates.log" ;;
   *) echo "fake bd: unknown command $1" >&2; exit 1 ;;
 esac
 "#;
@@ -255,10 +257,15 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     );
     let argv = fx.argv("bdd-t-1_2");
     assert_eq!(argv[0], "--session-id");
+    let prompt = argv.last().expect("prompt");
+    assert!(prompt.contains("Fake title of t-1.2"), "{prompt}");
+    assert!(prompt.contains("bdd claimed the bead for you."), "{prompt}");
     assert!(
-        argv.last()
-            .is_some_and(|p| p.contains("Fake title of t-1.2"))
+        prompt.contains("## Description\n\nFake description of t-1.2"),
+        "{prompt}"
     );
+    let updates = std::fs::read_to_string(fx.base.join("bd-updates.log")).expect("claim log");
+    assert_eq!(updates, "update --claim -- t-1.2\n");
     let refused = fx.bdd(&["start", "t-1.2"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(

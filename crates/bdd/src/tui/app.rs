@@ -11,7 +11,7 @@ use bdd_beads::{
 };
 use bdd_core::AgentStatus;
 use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
-use bdd_core::runtime::{PaneCursor, SessionView, StartOptions, StartWarning};
+use bdd_core::runtime::{PaneCursor, SessionView, StartOptions};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -84,11 +84,11 @@ pub enum Msg {
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
-    /// A start or a resume is complete. `warning` is a problem that did not
-    /// stop the start.
+    /// A start or a resume is complete. `warnings` are the problems that did
+    /// not stop the start.
     AgentStarted {
         view: SessionView,
-        warning: Option<StartWarning>,
+        warnings: Vec<String>,
     },
     AgentFailed {
         bead: BeadId,
@@ -1698,7 +1698,7 @@ impl App {
         Cmd::Notify { title, body }
     }
 
-    fn on_started(&mut self, view: SessionView, warning: Option<StartWarning>) {
+    fn on_started(&mut self, view: SessionView, warnings: Vec<String>) {
         let bead = BeadId::new(view.session.bead_id.clone());
         self.starting.remove(&bead);
         let name = view.session.name.clone();
@@ -1713,9 +1713,11 @@ impl App {
         list.push(view);
         self.sessions = Arc::new(list);
         self.apply_marks();
-        match warning {
-            Some(warning) => self.flash(Level::Warn, format!("{text}: {warning}.")),
-            None => self.flash(Level::Info, format!("{text}.")),
+        if warnings.is_empty() {
+            self.flash(Level::Info, format!("{text}."));
+        } else {
+            let warnings = warnings.join("; ");
+            self.flash(Level::Warn, format!("{text}: {warnings}."));
         }
     }
 
@@ -1851,7 +1853,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadsLoaded(result) => app.on_beads(result),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),
         Msg::Sessions(list) => app.on_sessions(list, &mut cmds),
-        Msg::AgentStarted { view, warning } => app.on_started(view, warning),
+        Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);
             let title = format!("Cannot start an agent on {}", label(&bead));

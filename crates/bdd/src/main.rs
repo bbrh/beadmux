@@ -1,3 +1,4 @@
+mod brief;
 mod cli;
 mod context;
 mod tui;

@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 
 use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
+use crate::brief;
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -133,12 +134,20 @@ impl Executor {
                     });
                     return;
                 }
+                let beads = Arc::clone(&self.beads);
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let msg = match rt.start_agent_with(bead.as_str(), &title, options).await {
-                        Ok(started) => Msg::AgentStarted {
-                            view: started.view,
-                            warning: started.warning,
-                        },
+                    let prepared = brief::prepare(beads.as_ref(), &bead, &title).await;
+                    let started = rt.start_agent_with(bead.as_str(), &prepared.brief, options);
+                    let msg = match started.await {
+                        Ok(started) => {
+                            let mut warnings: Vec<String> =
+                                started.warning.iter().map(ToString::to_string).collect();
+                            warnings.extend(prepared.warnings);
+                            Msg::AgentStarted {
+                                view: started.view,
+                                warnings,
+                            }
+                        }
                         Err(e) => Msg::AgentFailed {
                             bead,
                             error: e.to_string(),
@@ -159,7 +168,7 @@ impl Executor {
                     let msg = match rt.start_project_session(size, allow_more).await {
                         Ok(view) => Msg::AgentStarted {
                             view,
-                            warning: None,
+                            warnings: Vec::new(),
                         },
                         Err(e) => Msg::AgentFailed {
                             bead: PROJECT_ID.clone(),
@@ -199,7 +208,7 @@ impl Executor {
                     let msg = match rt.resume_agent(&name, size).await {
                         Ok(view) => Msg::AgentStarted {
                             view,
-                            warning: None,
+                            warnings: Vec::new(),
                         },
                         Err(e) => Msg::ActionFailed(format!("Cannot resume {name}: {e}")),
                     };

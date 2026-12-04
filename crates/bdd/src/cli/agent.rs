@@ -10,6 +10,7 @@ use bdd_beads::{Bead, BeadId};
 use bdd_core::runtime::{CaptureRequest, Runtime, SessionView, StartOptions};
 use bdd_core::{CoreError, session_name_for_bead};
 
+use crate::brief;
 use crate::context::{AppContext, ToolState};
 
 /// The pane size when the terminal size is not known.
@@ -83,9 +84,10 @@ pub struct StartArgs {
     pub size: Option<PaneSize>,
 }
 
-/// `bdd start <bead>` starts an agent with the title from `bd show`.
-/// `bdd start --next` starts an agent on the first bead of `bd ready` that
-/// [`next_ready`] accepts. `bdd start --project` starts a project session.
+/// `bdd start <bead>` starts an agent on a bead. `bdd start --next` starts
+/// an agent on the first bead of `bd ready` that [`next_ready`] accepts.
+/// Before the start, `bdd` reads and claims the bead for the prompt (see
+/// [`crate::brief`]). `bdd start --project` starts a project session.
 pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     match &ctx.tools.claude {
@@ -93,37 +95,40 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         ToolState::Missing(hint) => bail!("the agent CLI is not installed: {hint}"),
         ToolState::Error(err) => bail!("the agent CLI does not work: {err}"),
     }
-    let (id, title) = match &args.target {
+    let beads = ctx.beads.as_ref();
+    let (id, prepared) = match &args.target {
         StartTarget::Project => return start_project(runtime, args).await,
         StartTarget::Bead(bead) => {
-            let detail = ctx
-                .beads
+            let detail = beads
                 .show(&BeadId::new(bead))
                 .await
                 .with_context(|| format!("cannot read bead {bead}"))?;
-            (detail.id.as_str().to_owned(), detail.title)
+            let id = detail.id.as_str().to_owned();
+            (id, brief::prepare_detail(beads, &detail).await)
         }
         StartTarget::Next => {
-            let ready = ctx
-                .beads
-                .ready()
-                .await
-                .context("cannot read the ready beads")?;
+            let ready = beads.ready().await.context("cannot read the ready beads")?;
             let bead = next_ready(&ready, |id| has_live_session(runtime, id)).context(
                 "no ready bead to start: each ready bead is an epic, has an assignee \
                      or has a live agent session",
             )?;
             println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
-            (bead.id.as_str().to_owned(), bead.title.clone())
+            let id = bead.id.as_str().to_owned();
+            (id, brief::prepare(beads, &bead.id, &bead.title).await)
         }
     };
+    for warning in &prepared.warnings {
+        eprintln!("warning: {warning}");
+    }
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
     let options = StartOptions {
         size: (size.cols, size.rows),
         worktree: args.worktree,
         allow_more: args.another,
     };
-    let started = runtime.start_agent_with(&id, &title, options).await?;
+    let started = runtime
+        .start_agent_with(&id, &prepared.brief, options)
+        .await?;
     let view = started.view;
     if let Some(warning) = started.warning {
         eprintln!("warning: {warning}");

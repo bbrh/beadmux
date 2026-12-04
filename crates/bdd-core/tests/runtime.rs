@@ -9,13 +9,15 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use bdd_core::agent::prompt::render_prompt;
+use bdd_core::config::DEFAULT_PROMPT;
 use bdd_core::runtime::{
     CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime,
     RuntimeOptions, StartOptions, StartWarning,
 };
 use bdd_core::{
-    AgentConfig, AgentRegistry, AgentSession, AgentStatus, Config, CoreError, HookRecord,
-    HookStatus, Paths, SessionStore,
+    AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
+    CoreError, HookRecord, HookStatus, Paths, SessionStore,
 };
 use bdd_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
 use chrono::{TimeDelta, Utc};
@@ -831,6 +833,43 @@ async fn a_second_process_sees_sessions_that_the_first_starts_and_stops() {
     assert!(seen.session.ended_at.is_some());
 }
 
+/// The bead content in the prompt has a size limit, so that the tmux
+/// command stays below the limit of tmux.
+#[tokio::test]
+async fn a_start_with_the_largest_bead_content_gives_the_prompt_unchanged() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let section = "Line with \"quotes\", `code`, $(x) and ü;\n".repeat(150);
+    let bead = BeadBrief {
+        title: "T".repeat(500),
+        content: Some(BeadContent {
+            description: section.clone(),
+            design: section.clone(),
+            acceptance_criteria: section.clone(),
+            notes: format!("{section};"),
+            comment_count: 3,
+        }),
+        claimed: true,
+    };
+    runtime
+        .start_agent_with("t.1", &bead, options(None, false))
+        .await
+        .expect("start");
+    let argv = env.wait_argv("bdd-t_1").await;
+    let prompt = argv.last().expect("prompt");
+    assert_eq!(prompt, &render_prompt(DEFAULT_PROMPT, "t.1", &bead));
+    assert!(prompt.contains("bdd claimed the bead for you."), "{prompt}");
+    assert!(prompt.contains("\n\n## Design\n\nLine with"), "{prompt}");
+    assert!(
+        prompt.contains("Run `bd show t.1` to read all of it."),
+        "{prompt}"
+    );
+}
+
+fn brief(title: &str) -> BeadBrief {
+    BeadBrief::title_only(title)
+}
+
 fn options(worktree: Option<bool>, allow_more: bool) -> StartOptions {
     StartOptions {
         size: (80, 24),
@@ -844,19 +883,19 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
     let env = TestEnv::new(AGENT);
     let runtime = env.open().await;
     let first = runtime
-        .start_agent_with("t.1", "One", options(None, false))
+        .start_agent_with("t.1", &brief("One"), options(None, false))
         .await
         .expect("first start")
         .view;
     assert_eq!(first.session.name, "bdd-t_1");
     let err = runtime
-        .start_agent_with("t.1", "One", options(None, false))
+        .start_agent_with("t.1", &brief("One"), options(None, false))
         .await
         .expect_err("a start without allow_more");
     assert!(matches!(err, CoreError::SessionLive { .. }), "{err:?}");
     for expected in ["bdd-t_1-2", "bdd-t_1-3"] {
         let view = runtime
-            .start_agent_with("t.1", "One", options(None, true))
+            .start_agent_with("t.1", &brief("One"), options(None, true))
             .await
             .expect("start with allow_more")
             .view;
@@ -867,7 +906,7 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
 
     // A bead id with the same session name gets the next free name.
     let other = runtime
-        .start_agent_with("t_1", "Other", options(None, false))
+        .start_agent_with("t_1", &brief("Other"), options(None, false))
         .await
         .expect("start of t_1")
         .view;
@@ -916,7 +955,7 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
         Some("bdd-t_1".to_owned())
     );
     let again = runtime
-        .start_agent_with("t.1", "One", options(None, true))
+        .start_agent_with("t.1", &brief("One"), options(None, true))
         .await
         .expect("start again")
         .view;
@@ -1001,7 +1040,9 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     assert_eq!(second.session.name, "bdd-root-project-2");
     assert_eq!(runtime.bead_sessions("").len(), 2);
     assert!(matches!(
-        runtime.start_agent_with("", "", options(None, true)).await,
+        runtime
+            .start_agent_with("", &brief(""), options(None, true))
+            .await,
         Err(CoreError::EmptyBeadId)
     ));
 
@@ -1048,7 +1089,7 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     env.git_init();
     let runtime = env.open().await;
     let view = runtime
-        .start_agent_with("t.1", "One", options(Some(true), false))
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
         .await
         .expect("start")
         .view;
@@ -1088,7 +1129,7 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
 
     // A second session gets its own worktree and branch.
     let second = runtime
-        .start_agent_with("t.1", "One", options(Some(true), true))
+        .start_agent_with("t.1", &brief("One"), options(Some(true), true))
         .await
         .expect("second start")
         .view;
@@ -1102,7 +1143,7 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     runtime.stop_agent("bdd-t_1-2").await.expect("stop");
     assert!(tree.is_dir());
     let again = runtime
-        .start_agent_with("t.1", "One", options(Some(true), false))
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
         .await
         .expect("start again")
         .view;
@@ -1143,7 +1184,7 @@ async fn a_worktree_needs_a_git_repository() {
     let env = TestEnv::new(AGENT);
     let runtime = env.open().await;
     let err = runtime
-        .start_agent_with("t.1", "One", options(Some(true), false))
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
         .await
         .expect_err("start without git");
     assert!(matches!(err, CoreError::NotGitRepository { .. }), "{err:?}");
@@ -1151,7 +1192,7 @@ async fn a_worktree_needs_a_git_repository() {
     assert!(!env.root.join(".bdd").exists());
     // The failed start released its name.
     let started = runtime
-        .start_agent_with("t.1", "One", options(Some(false), false))
+        .start_agent_with("t.1", &brief("One"), options(Some(false), false))
         .await
         .expect("start without a worktree");
     assert_eq!(started.warning, None);
@@ -1164,7 +1205,7 @@ async fn the_default_setting_outside_git_starts_in_the_project_root_with_a_warni
     let env = TestEnv::new(AGENT);
     let runtime = env.open().await;
     let started = runtime
-        .start_agent_with("t.1", "One", options(None, false))
+        .start_agent_with("t.1", &brief("One"), options(None, false))
         .await
         .expect("start without git");
     assert_eq!(started.warning, Some(StartWarning::NotGitRepository));
@@ -1200,7 +1241,7 @@ async fn the_default_setting_gives_each_bead_session_a_worktree() {
     assert!(Config::default().agent.worktree);
     let runtime = env.open().await;
     let started = runtime
-        .start_agent_with("t.1", "One", options(None, false))
+        .start_agent_with("t.1", &brief("One"), options(None, false))
         .await
         .expect("start with the default setting");
     assert_eq!(started.warning, None);
@@ -1221,7 +1262,7 @@ async fn the_default_setting_gives_each_bead_session_a_worktree() {
     );
     // `--no-worktree` and `w` give the project root.
     let started = runtime
-        .start_agent_with("t.3", "Three", options(Some(false), false))
+        .start_agent_with("t.3", &brief("Three"), options(Some(false), false))
         .await
         .expect("start in the project root");
     assert_eq!(started.view.session.workdir, env.root);
@@ -1232,13 +1273,13 @@ async fn the_default_setting_gives_each_bead_session_a_worktree() {
     config.agent.worktree = false;
     let runtime = env.open_with(config, Duration::from_secs(1)).await;
     let started = runtime
-        .start_agent_with("t.4", "Four", options(None, false))
+        .start_agent_with("t.4", &brief("Four"), options(None, false))
         .await
         .expect("start with agent.worktree = false");
     assert_eq!(started.view.session.workdir, env.root);
     assert_eq!(started.view.session.worktree, None);
     let started = runtime
-        .start_agent_with("t.5", "Five", options(Some(true), false))
+        .start_agent_with("t.5", &brief("Five"), options(Some(true), false))
         .await
         .expect("start with --worktree");
     assert_eq!(
@@ -1288,7 +1329,7 @@ async fn a_project_root_below_the_git_top_level_runs_in_the_same_place() {
     env.git_init_at(&top);
     let runtime = env.open().await;
     let view = runtime
-        .start_agent_with("t.1", "One", options(Some(true), false))
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
         .await
         .expect("start")
         .view;
@@ -1310,9 +1351,10 @@ async fn parallel_worktree_starts_get_their_own_names_and_branches() {
     let env = TestEnv::new(AGENT);
     env.git_init();
     let runtime = env.open().await;
+    let (one, two) = (brief("One"), brief("Two"));
     let (a, b) = tokio::join!(
-        runtime.start_agent_with("t.1", "One", options(Some(true), false)),
-        runtime.start_agent_with("t.1", "One", options(Some(true), false)),
+        runtime.start_agent_with("t.1", &one, options(Some(true), false)),
+        runtime.start_agent_with("t.1", &one, options(Some(true), false)),
     );
     let (ok, err) = match (a, b) {
         (Ok(started), Err(err)) | (Err(err), Ok(started)) => (started.view, err),
@@ -1325,8 +1367,8 @@ async fn parallel_worktree_starts_get_their_own_names_and_branches() {
     );
 
     let (a, b) = tokio::join!(
-        runtime.start_agent_with("t.2", "Two", options(Some(true), true)),
-        runtime.start_agent_with("t.2", "Two", options(Some(true), true)),
+        runtime.start_agent_with("t.2", &two, options(Some(true), true)),
+        runtime.start_agent_with("t.2", &two, options(Some(true), true)),
     );
     let mut pairs: Vec<(String, String)> = [a, b]
         .into_iter()
