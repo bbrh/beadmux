@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use ansi_to_tui::IntoText;
 use bdd_beads::{BeadId, BeadsClient, NewBead, WatchConfig, WorkspaceWatcher};
-use bdd_core::Config;
 use bdd_core::runtime::{CaptureRequest, PaneCursor, Runtime, SessionView};
+use bdd_core::{Config, UiStateFile};
 use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -27,6 +27,7 @@ pub type MsgSender = mpsc::UnboundedSender<Msg>;
 pub struct Executor {
     beads: Arc<dyn BeadsClient>,
     runtime: Option<Runtime>,
+    ui_state: UiStateFile,
     tx: MsgSender,
     reload: mpsc::Sender<()>,
     detail: mpsc::UnboundedSender<BeadId>,
@@ -51,6 +52,7 @@ impl Executor {
         workspace: PathBuf,
         runtime: Option<Runtime>,
         config: &Config,
+        ui_state: UiStateFile,
         tx: MsgSender,
     ) -> Self {
         let (reload, reload_rx) = mpsc::channel(1);
@@ -92,6 +94,7 @@ impl Executor {
         Self {
             beads,
             runtime,
+            ui_state,
             tx,
             reload,
             detail,
@@ -202,6 +205,14 @@ impl Executor {
                         tracing::warn!(error = %e, "cannot show a desktop notification");
                     }
                 });
+            }
+            Cmd::SaveUiState(state) => {
+                // The file is small. A synchronous write ends before a quit.
+                if let Err(err) = self.ui_state.save(&state) {
+                    tracing::warn!(%err, "cannot save the TUI state");
+                    let text = format!("Cannot save the tree panel width: {err}");
+                    let _ = self.tx.send(Msg::ActionFailed(text));
+                }
             }
             Cmd::ResumeAgent { name, size } => {
                 self.spawn_agent_job(move |rt, tx| async move {

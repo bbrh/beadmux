@@ -2526,6 +2526,74 @@ fn tree_width_starts_from_the_setting_and_keeps_the_narrow_layout() {
     );
 }
 
+fn saved(tree_width: u16, tree_width_setting: u16) -> Cmd {
+    Cmd::SaveUiState(UiState {
+        tree_width,
+        tree_width_setting,
+    })
+}
+
+fn saves(cmds: &[Cmd]) -> Vec<Cmd> {
+    cmds.iter()
+        .filter(|c| matches!(c, Cmd::SaveUiState(_)))
+        .cloned()
+        .collect()
+}
+
+fn tick(app: &mut App, seconds: i64) -> Vec<Cmd> {
+    update(app, Msg::Tick(clock() + TimeDelta::seconds(seconds)))
+}
+
+#[test]
+fn tree_width_starts_from_the_saved_width_of_the_same_setting() {
+    let mut init = testutil::init(120, 30);
+    init.ui_state = Some(UiState {
+        tree_width: 55,
+        tree_width_setting: 40,
+    });
+    assert_eq!(App::new(init.clone()).tree_percent, 55);
+    init.ui.tree_width = 30;
+    assert_eq!(
+        App::new(init).tree_percent,
+        30,
+        "a changed setting wins over the saved width"
+    );
+}
+
+#[test]
+fn tree_width_is_saved_once_after_the_last_key_of_a_series() {
+    let mut app = loaded(120, 30);
+    assert!(saves(&press(&mut app, '>')).is_empty());
+    assert!(saves(&press(&mut app, '>')).is_empty());
+    assert!(saves(&tick(&mut app, 1)).is_empty());
+    assert!(saves(&press(&mut app, '<')).is_empty());
+    assert!(saves(&tick(&mut app, 2)).is_empty(), "the series continues");
+    assert_eq!(saves(&tick(&mut app, 3)), [saved(45, 40)]);
+    assert!(saves(&tick(&mut app, 10)).is_empty(), "one write");
+
+    // A series back to the saved width gives no write.
+    press(&mut app, '>');
+    press(&mut app, '<');
+    assert!(saves(&tick(&mut app, 20)).is_empty());
+}
+
+#[test]
+fn quit_saves_a_changed_tree_width_first() {
+    let mut app = loaded(120, 30);
+    press(&mut app, '>');
+    assert_eq!(update(&mut app, ctrl('c')), [saved(45, 40), Cmd::Quit]);
+
+    let mut app = loaded(120, 30);
+    press(&mut app, '<');
+    press(&mut app, 'q');
+    assert_eq!(press(&mut app, 'y'), [saved(35, 40), Cmd::Quit]);
+
+    let mut app = loaded(120, 30);
+    press(&mut app, '>');
+    tick(&mut app, 5);
+    assert_eq!(update(&mut app, ctrl('c')), [Cmd::Quit], "already saved");
+}
+
 #[test]
 fn beads_in_progress_sort_by_the_newest_agent_start() {
     let mut app = App::new(testutil::init(120, 30));

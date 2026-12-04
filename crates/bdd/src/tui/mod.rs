@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use bdd_core::UiStateFile;
 use bdd_core::runtime::Runtime;
 use chrono::Utc;
 use crossterm::event::{Event, EventStream};
@@ -59,11 +60,13 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .or_else(|| workspace.prefix.clone())
         .unwrap_or_default();
+    let ui_state = UiStateFile::for_workspace(&paths, &workspace.path);
     let mut app = App::new(AppInit {
         workspace: label,
         tools,
         tmux,
         ui: config.ui.clone(),
+        ui_state: ui_state.load(),
         show_closed: config.beads.show_closed,
         warnings,
         clock: Utc::now(),
@@ -71,7 +74,14 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
-    let mut exec = Executor::start(beads, workspace.path, runtime.clone(), &config, tx);
+    let mut exec = Executor::start(
+        beads,
+        workspace.path,
+        runtime.clone(),
+        &config,
+        ui_state,
+        tx,
+    );
     let result = match Term::enter().context("cannot set up the terminal") {
         Ok(mut term) => main_loop(&mut app, &mut term, &mut exec, runtime.as_ref(), &mut rx).await,
         Err(e) => Err(e),

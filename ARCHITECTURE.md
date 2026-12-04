@@ -1018,6 +1018,13 @@ Tests call `update` directly with messages. They do not need a terminal,
   that changes the width. The value stays from 10% to 90%. `update` and the
   view use the same `layout::compute` with this value, so the agent pane
   gets the size of the drawn panel (8.7).
+- `bdd` keeps the last width in `ui.json` (10.1) for the next start. The
+  write comes one to two seconds after the last `<` or `>` of a series, or
+  at the quit. The file also keeps the value of `ui.tree_width` at the
+  write. At the start, the saved width wins only when `ui.tree_width` did
+  not change after the write. Thus a change of the setting has an effect at
+  the next start. A missing or bad file is not an error: `bdd` uses
+  `ui.tree_width`.
 - Below 100 columns, the TUI shows one panel at a time. `Tab` changes the
   panel. `<` and `>` do not change this layout.
 - The bottom line shows the key hints on the left, and the health of `bd`
@@ -1220,6 +1227,7 @@ layout does not change.
 | `<config>/agents/*.toml` | Agent definitions from the user. | The user. |
 | `<project root>/.bdd.toml` | Project settings. | The user. |
 | `<data>/projects/<hash>/sessions.json` | Agent session records of one workspace. `<hash>` is a hash of the workspace path. | `bdd`, `bdd start`, `bdd stop`. |
+| `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdd`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session. | `bdd`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdd hook`. |
 | `<data>/logs/bdd.log` | Logs. The TUI never writes logs to the terminal. | `bdd`. |
@@ -1299,7 +1307,7 @@ bell_on_waiting = true
 focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
 focus_capture_interval_ms = 33 # the capture interval while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
-tree_width = 40                # the start width of the tree panel, in percent (10 to 90)
+tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > wins until this value changes
 ```
 
 **Security rule**: a project file comes from the repository, and a repository

@@ -124,6 +124,11 @@ impl Paths {
     pub fn sessions_file(&self, workspace: &Path) -> PathBuf {
         self.project_dir(workspace).join("sessions.json")
     }
+
+    /// `<data>/projects/<hash>/ui.json`, the TUI state of one workspace.
+    pub fn ui_state_file(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("ui.json")
+    }
 }
 
 /// `<project root>/.bdd.toml`.

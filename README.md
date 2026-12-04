@@ -189,7 +189,7 @@ worktree = true         # false: new bead agent sessions run in the project root
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
-tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90)
+tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
 ```
 
 | Key | Action |
@@ -203,7 +203,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
-| `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width (start width: setting `ui.tree_width`). Only on a screen of 100 columns or more |
+| `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdd` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
 | `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdd` asks before it starts a second agent |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |

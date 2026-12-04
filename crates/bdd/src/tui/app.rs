@@ -9,9 +9,9 @@ use bdd_beads::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment, Marks, NewBead,
     StartTimes, TreeFilter, TreeRow, TreeState,
 };
-use bdd_core::AgentStatus;
 use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
 use bdd_core::runtime::{PaneCursor, SessionView, StartOptions};
+use bdd_core::{AgentStatus, UiState};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -36,6 +36,11 @@ const LIVE_END_KEY: &str = "C-End";
 
 /// The number of rows that `J` `K` and `Shift-↓` `Shift-↑` move.
 const JUMP_ROWS: isize = 13;
+
+/// The wait after the last `<` or `>` before bdd saves the tree panel
+/// width. The tick is one second, so the save comes one to two seconds
+/// after the last key.
+const TREE_WIDTH_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 
 /// The id of the project section: the section of the project sessions
 /// above the beads. A project session has this empty bead id.
@@ -179,6 +184,8 @@ pub enum Cmd {
         title: String,
         body: String,
     },
+    /// Writes the TUI state file for the next start.
+    SaveUiState(UiState),
 }
 
 /// A change of a bead through `bd`.
@@ -383,6 +390,8 @@ pub struct AppInit {
     /// `Err` with the reason when tmux does not work.
     pub tmux: Result<(), String>,
     pub ui: UiConfig,
+    /// The content of the TUI state file, if it has a valid one.
+    pub ui_state: Option<UiState>,
     pub show_closed: bool,
     pub warnings: Vec<String>,
     pub clock: DateTime<Utc>,
@@ -401,8 +410,13 @@ pub struct App {
     /// The visible panel of the narrow layout.
     pub panel: Panel,
     /// The width of the tree panel in the wide layout, in percent of the
-    /// screen width. `ui.tree_width` gives the start value.
+    /// screen width. [`UiState::start_tree_width`] gives the start value.
     pub tree_percent: u16,
+    /// The tree panel width in the TUI state file, or the start value.
+    saved_tree_percent: u16,
+    /// The clock at the last `<` or `>` that changed the width, until bdd
+    /// saves the width.
+    tree_percent_changed: Option<DateTime<Utc>>,
     narrow_toggled: bool,
     pub tree: Option<BeadTree<AgentMark>>,
     pub tree_state: TreeState,
@@ -447,12 +461,15 @@ pub struct App {
 impl App {
     pub fn new(init: AppInit) -> Self {
         let exit_key = ExitKey::parse(&init.ui.focus_exit_key);
+        let tree_percent = UiState::start_tree_width(init.ui_state.as_ref(), init.ui.tree_width);
         let mut app = Self {
             workspace: init.workspace,
             tools: init.tools,
             tmux: init.tmux,
             view: init.ui.default_view,
-            tree_percent: init.ui.tree_width,
+            tree_percent,
+            saved_tree_percent: tree_percent,
+            tree_percent_changed: None,
             ui: init.ui,
             clock: init.clock,
             screen: Rect::new(0, 0, init.screen.0, init.screen.1),
@@ -978,7 +995,7 @@ impl App {
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
-            cmds.push(Cmd::Quit);
+            self.quit(cmds);
             return;
         }
         match self.overlay.take() {
@@ -1134,7 +1151,7 @@ impl App {
             },
             Overlay::ConfirmQuit => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-                    cmds.push(Cmd::Quit);
+                    self.quit(cmds);
                     None
                 }
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
@@ -1373,9 +1390,37 @@ impl App {
             percent = next;
             if width(percent) != start {
                 self.tree_percent = percent;
+                self.tree_percent_changed = Some(self.clock);
                 return;
             }
         }
+    }
+
+    /// Asks for a write of the tree panel width when the last change is
+    /// older than [`TREE_WIDTH_SAVE_DELAY`], or at once with `now`. A series
+    /// of `<` and `>` gives one write.
+    fn save_tree_width(&mut self, now: bool, cmds: &mut Vec<Cmd>) {
+        let Some(changed) = self.tree_percent_changed else {
+            return;
+        };
+        if !now && self.clock - changed < TREE_WIDTH_SAVE_DELAY {
+            return;
+        }
+        self.tree_percent_changed = None;
+        if self.tree_percent == self.saved_tree_percent {
+            return;
+        }
+        self.saved_tree_percent = self.tree_percent;
+        cmds.push(Cmd::SaveUiState(UiState {
+            tree_width: self.tree_percent,
+            tree_width_setting: self.ui.tree_width,
+        }));
+    }
+
+    /// Saves a changed tree panel width, then quits.
+    fn quit(&mut self, cmds: &mut Vec<Cmd>) {
+        self.save_tree_width(true, cmds);
+        cmds.push(Cmd::Quit);
     }
 
     fn toggle_view(&mut self) {
@@ -1943,6 +1988,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             let rows = app.rows();
             let ages = (app.age_label(), app.last_updates(&rows));
             app.clock = now;
+            app.save_tree_width(false, &mut cmds);
             let expired = app.expire_flash();
             changed = expired || (app.age_label(), app.last_updates(&rows)) != ages;
         }

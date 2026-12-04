@@ -234,7 +234,8 @@ pub struct UiConfig {
     /// Show a desktop notification when an agent changes to `Waiting`.
     pub desktop_notify: bool,
     /// The start width of the tree panel, in percent of the screen width.
-    /// The values are in [`TREE_WIDTH_RANGE`].
+    /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<` and
+    /// `>` wins until this value changes ([`crate::UiState`]).
     pub tree_width: u16,
 }
 

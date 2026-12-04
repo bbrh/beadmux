@@ -1,5 +1,5 @@
 //! The core of `bdd`: configuration, paths, agent definitions, launch plans,
-//! hook records, status detection and the session store.
+//! hook records, status detection, the session store and the TUI state.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -12,6 +12,7 @@ pub mod paths;
 pub mod runtime;
 pub mod session;
 pub mod tmux_conf;
+pub mod ui_state;
 pub mod worktree;
 
 pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};
@@ -32,4 +33,5 @@ pub use session::model::{
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;
+pub use ui_state::{UiState, UiStateFile};
 pub use worktree::{WorktreeCounts, WorktreeState};

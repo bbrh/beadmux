@@ -154,6 +154,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
             bell_on_waiting: true,
             ..UiConfig::default()
         },
+        ui_state: None,
         show_closed: false,
         warnings: Vec::new(),
         clock: clock(),
