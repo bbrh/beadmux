@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bdd_beads::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment, Marks, NewBead,
-    TreeFilter, TreeRow, TreeState,
+    StartTimes, TreeFilter, TreeRow, TreeState,
 };
 use bdd_core::AgentStatus;
 use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
@@ -686,10 +686,27 @@ impl App {
         marks
     }
 
+    /// The start time of the newest agent run on each bead. It sorts the
+    /// beads in progress.
+    fn start_times(&self) -> StartTimes {
+        let mut starts = StartTimes::new();
+        for view in self.sessions.iter() {
+            let at = view.session.run_started_at();
+            starts
+                .entry(BeadId::new(view.session.bead_id.clone()))
+                .and_modify(|t| *t = (*t).max(at))
+                .or_insert(at);
+        }
+        starts
+    }
+
+    /// Gives the agent marks and the agent start times to the tree.
     fn apply_marks(&mut self) {
         let marks = self.marks();
+        let starts = self.start_times();
         if let Some(tree) = &mut self.tree {
             tree.set_marks(&marks);
+            tree.set_start_times(&starts);
         }
     }
 
@@ -1675,7 +1692,8 @@ impl App {
         match result {
             Ok(beads) => {
                 let first = self.tree.is_none();
-                let tree = BeadTree::build(beads, &self.filter, &self.marks());
+                let mut tree = BeadTree::build(beads, &self.filter, &self.marks());
+                tree.set_start_times(&self.start_times());
                 if first {
                     for bead in tree.beads() {
                         let open = bead.status != BeadStatus::Closed;
@@ -1850,15 +1868,20 @@ impl App {
         self.flash(Level::Warn, format!("{text} The keys go to bdd again."));
     }
 
+    /// Scrolls the tree so that the row at `index` is on the screen. The
+    /// offset counts lines: a row and the empty line above it are two lines.
     fn scroll_tree_to(&mut self, index: usize) {
         let height = self.tree_height().max(1);
-        if index < self.tree_offset {
-            self.tree_offset = index;
-        } else if index >= self.tree_offset + height {
-            self.tree_offset = index + 1 - height;
+        let rows = self.rows();
+        let gaps = |n: usize| rows.iter().take(n).filter(|r| r.gap_above).count();
+        let line = index + gaps(index + 1);
+        if line < self.tree_offset {
+            self.tree_offset = line;
+        } else if line >= self.tree_offset + height {
+            self.tree_offset = line + 1 - height;
         }
-        let rows = self.rows().len();
-        self.tree_offset = self.tree_offset.min(rows.saturating_sub(height));
+        let lines = rows.len() + gaps(rows.len());
+        self.tree_offset = self.tree_offset.min(lines.saturating_sub(height));
     }
 
     fn sync_detail(&mut self, cmds: &mut Vec<Cmd>) {

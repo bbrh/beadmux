@@ -380,9 +380,18 @@ does not have this command, so the file watch stays as the fallback.
    `blocked`.
 3. Apply the filter. When a bead matches, its ancestors are also visible, in a
    dim style. Closed beads are hidden unless the user presses `a`.
-4. Sort the children of each node: first by status (in progress, open,
-   blocked, deferred, closed), then by priority, then by id in natural order
-   (`x.2` before `x.10`).
+4. Sort the roots and the children of each node in three groups:
+   - The beads in progress, by the start time of the newest agent run on the
+     bead, the newest first. A bead without an agent comes after them, by
+     priority.
+   - The other beads that are not closed, by priority, then by status (open,
+     blocked, deferred).
+   - The closed beads, by `updated_at`, the oldest first.
+
+   The id in natural order (`x.2` before `x.10`) decides the rest. An empty
+   line separates the groups of the roots. The groups of the children have
+   no empty line. `BeadTree::set_start_times` gives the agent start times
+   and sorts again, so a new agent run changes the order without a reload.
 5. Calculate the agent roll-up for each node: the count of agent sessions in
    the subtree, and the most urgent status. The order of urgency is
    `Waiting`, `Running`, `Starting`, `Idle`, `Exited`.

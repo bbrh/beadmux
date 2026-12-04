@@ -438,3 +438,43 @@ fn agent_view_with_a_wider_tree_panel() {
     );
     assert_snapshot!(draw(&app));
 }
+
+/// The text of the tree panel on line `y`, without the trailing spaces.
+fn tree_line(buf: &ratatui::buffer::Buffer, y: u16) -> String {
+    let line: String = (1..44).map(|x| buf[(x, y)].symbol()).collect();
+    line.trim_end().to_owned()
+}
+
+#[test]
+fn an_empty_line_separates_the_groups_of_the_tree() {
+    let mut app = App::new(testutil::init(110, 20));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    press(&mut app, 'a');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    // The bead rows start below the project section, on line 4.
+    let lines: Vec<String> = (4..13).map(|y| tree_line(buf, y)).collect();
+    let ids: Vec<&str> = lines
+        .iter()
+        .map(|l| l.split_whitespace().nth(2).unwrap_or(""))
+        .collect();
+    assert_eq!(
+        ids,
+        ["x-a", "x-b", "", "x-c", "x-d", "x-e", "x-f", "", "x-g"]
+    );
+
+    let mut app = App::new(testutil::init(110, 10));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    press(&mut app, 'a');
+    press(&mut app, 'G');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let last = 4 + u16::try_from(app.tree_height()).unwrap() - 1;
+    assert!(
+        tree_line(buf, last).contains("x-g"),
+        "{}",
+        tree_line(buf, last)
+    );
+    assert_eq!(tree_line(buf, last - 1), "");
+    assert!(tree_line(buf, last - 2).contains("x-f"));
+}

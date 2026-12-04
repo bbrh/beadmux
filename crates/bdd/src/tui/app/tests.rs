@@ -2525,3 +2525,52 @@ fn tree_width_starts_from_the_setting_and_keeps_the_narrow_layout() {
         "The tree panel width changes only on a screen of 100 columns or more."
     );
 }
+
+#[test]
+fn beads_in_progress_sort_by_the_newest_agent_start() {
+    let mut app = App::new(testutil::init(120, 30));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    press(&mut app, 'a');
+    assert_eq!(ids(&app), ["x-a", "x-b", "x-c", "x-d", "x-e", "x-f", "x-g"]);
+    let gaps: Vec<String> = app
+        .rows()
+        .iter()
+        .filter(|r| r.gap_above)
+        .map(|r| r.id.to_string())
+        .collect();
+    assert_eq!(gaps, ["x-c", "x-g"]);
+
+    let mut a = session("x-a", AgentStatus::Running);
+    let mut b = session("x-b", AgentStatus::Idle);
+    b.session.created_at += TimeDelta::minutes(2);
+    update(
+        &mut app,
+        Msg::Sessions(Arc::new(vec![a.clone(), b.clone()])),
+    );
+    assert_eq!(ids(&app)[..2], ["x-b", "x-a"]);
+
+    a.session.resumed_at = Some(b.session.created_at + TimeDelta::minutes(1));
+    update(&mut app, Msg::Sessions(Arc::new(vec![a, b])));
+    assert_eq!(ids(&app)[..2], ["x-a", "x-b"], "a resume is a new start");
+
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    assert_eq!(ids(&app)[..2], ["x-a", "x-b"], "a reload keeps the order");
+}
+
+#[test]
+fn tree_scroll_counts_the_empty_lines() {
+    let mut app = App::new(testutil::init(120, 12));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    press(&mut app, 'a');
+    // 7 rows and 2 empty lines.
+    let height = app.tree_height();
+    assert!((2..9).contains(&height), "{height}");
+    press(&mut app, 'G');
+    assert_eq!(selected(&app), "x-g");
+    assert_eq!(app.tree_offset, 9 - height);
+    for _ in 0..4 {
+        press(&mut app, 'k');
+    }
+    assert_eq!(selected(&app), "x-c");
+    assert_eq!(app.tree_offset, (9 - height).min(3), "x-c is on line 3");
+}

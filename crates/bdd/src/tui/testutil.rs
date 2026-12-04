@@ -79,6 +79,19 @@ pub fn beads() -> Vec<Bead> {
     beads
 }
 
+/// The three groups of the tree: `x-a` and `x-b` in progress, `x-c` to
+/// `x-f` open, and `x-g` closed.
+pub fn grouped_beads() -> Vec<Bead> {
+    let mut beads: Vec<Bead> = ["x-a", "x-b", "x-c", "x-d", "x-e", "x-f", "x-g"]
+        .into_iter()
+        .map(|id| bead(id, id))
+        .collect();
+    beads[0].status = BeadStatus::InProgress;
+    beads[1].status = BeadStatus::InProgress;
+    beads[6].status = BeadStatus::Closed;
+    beads
+}
+
 pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
     let created_at = Utc
         .with_ymd_and_hms(2026, 12, 4, 10, 0, 0)

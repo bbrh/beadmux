@@ -55,6 +55,9 @@ collapsed parent shows the number of agents in its subtree.
 - A tree of beads from the beads parent-child hierarchy. Each row shows the
   status, the priority, the id and the title. A bead with an open blocker shows
   as blocked.
+- The tree shows the beads in three groups, with an empty line between them:
+  the beads in progress, the newest agent first; the other open beads, by
+  priority; and the closed beads, the oldest change first.
 - An agent marker on each bead that has an agent. A collapsed parent shows a
   count of the agents below it.
 - A right panel with two views:

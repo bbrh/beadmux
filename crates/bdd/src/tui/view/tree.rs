@@ -76,13 +76,21 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(|row| RowParts::new(tree, row, id_width, selected == Some(&row.id)))
         .collect();
     let column = update_column(&parts, &updates, width);
-    let visible = rows
+    // An empty line (`None`) separates the groups of the roots.
+    let lines = rows
         .iter()
         .zip(parts)
         .zip(&updates)
+        .flat_map(|item| {
+            let gap = item.0.0.gap_above.then_some(None);
+            gap.into_iter().chain([Some(item)])
+        })
         .skip(app.tree_offset)
         .take(usize::from(height));
-    for (y, ((row, parts), update)) in (area.y..).zip(visible) {
+    for (y, item) in (area.y..).zip(lines) {
+        let Some(((row, parts), update)) = item else {
+            continue;
+        };
         let line = parts.map_or_else(Line::default, |parts| {
             parts.line(update.as_ref(), column, width)
         });
