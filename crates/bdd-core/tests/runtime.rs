@@ -680,19 +680,28 @@ async fn hook_records_of_the_current_run_set_the_status() {
         .await
         .expect("start");
 
+    let last_activity = || {
+        runtime
+            .find_session("bdd-t_1")
+            .map(|view| view.last_activity)
+    };
     // A record of an old run is ignored.
     env.write_hook("bdd-t_1", HookStatus::Waiting, before);
     runtime.refresh().await.expect("refresh");
     assert_eq!(status_of(&runtime, "bdd-t_1"), Some(AgentStatus::Starting));
+    let started = runtime.find_session("bdd-t_1").expect("session");
+    assert_eq!(started.last_activity, started.session.created_at);
 
     for (hook, status) in [
         (HookStatus::Waiting, AgentStatus::Waiting),
         (HookStatus::Running, AgentStatus::Running),
         (HookStatus::Idle, AgentStatus::Idle),
     ] {
-        env.write_hook("bdd-t_1", hook, Utc::now());
+        let at = Utc::now();
+        env.write_hook("bdd-t_1", hook, at);
         runtime.refresh().await.expect("refresh");
         assert_eq!(status_of(&runtime, "bdd-t_1"), Some(status), "{hook:?}");
+        assert_eq!(last_activity(), Some(at), "{hook:?}");
     }
 }
 

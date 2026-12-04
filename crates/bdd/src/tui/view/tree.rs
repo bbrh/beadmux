@@ -9,6 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, Overlay, PROJECT_ID};
+use crate::tui::last_update::LastUpdate;
 use crate::tui::mark::AgentMark;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
@@ -19,6 +20,9 @@ const PROJECT_TITLE: &str = "Project root";
 const START_TEXT: &str = "Start an agent in the project root";
 /// The text while a project session starts.
 const STARTING_TEXT: &str = "Starting an agent…";
+/// The shortest title that the update column leaves. With less room for a
+/// title, the tree hides the column.
+const MIN_TITLE: usize = 12;
 
 /// Draws the project section and the tree. Returns the cursor position
 /// when the filter input is open.
@@ -65,11 +69,24 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .max()
         .unwrap_or(0);
     let selected = app.selected_id();
-    let visible = rows.iter().skip(app.tree_offset).take(usize::from(height));
-    for (y, row) in (area.y..).zip(visible) {
-        let is_selected = selected == Some(&row.id);
-        let line = row_line(tree, row, id_width, usize::from(area.width), is_selected);
-        if is_selected {
+    let width = usize::from(area.width);
+    let updates = app.last_updates(&rows);
+    let parts: Vec<Option<RowParts>> = rows
+        .iter()
+        .map(|row| RowParts::new(tree, row, id_width, selected == Some(&row.id)))
+        .collect();
+    let column = update_column(&parts, &updates, width);
+    let visible = rows
+        .iter()
+        .zip(parts)
+        .zip(&updates)
+        .skip(app.tree_offset)
+        .take(usize::from(height));
+    for (y, ((row, parts), update)) in (area.y..).zip(visible) {
+        let line = parts.map_or_else(Line::default, |parts| {
+            parts.line(update.as_ref(), column, width)
+        });
+        if selected == Some(&row.id) {
             select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
@@ -194,56 +211,126 @@ fn session_line(view: &SessionView, width: usize, selected: bool) -> Line<'stati
     Line::from(spans)
 }
 
-fn row_line(
-    tree: &BeadTree<AgentMark>,
-    row: &TreeRow<AgentMark>,
-    id_width: usize,
+/// The parts of a bead row before the layout.
+struct RowParts {
+    /// The indent, the expand arrow, the status, the priority and the id.
+    left: Vec<Span<'static>>,
+    title: String,
+    title_style: Style,
+    /// The agent marks, see [`marks`].
+    marks: Vec<Span<'static>>,
+    dimmed: bool,
+}
+
+impl RowParts {
+    fn new(
+        tree: &BeadTree<AgentMark>,
+        row: &TreeRow<AgentMark>,
+        id_width: usize,
+        selected: bool,
+    ) -> Option<Self> {
+        let bead = tree.bead(&row.id)?;
+        let dimmed = row.dimmed;
+        let tone = |style: Style| if dimmed { theme::faint() } else { style };
+        let expand = match (row.has_children, row.expanded) {
+            (true, true) => "▾ ",
+            (true, false) => "▸ ",
+            (false, _) => "  ",
+        };
+        let (glyph, status_style) = theme::bead_status(bead.status, row.blocked);
+        let (id_style, title_style) = if selected {
+            (
+                Style::new()
+                    .fg(theme::ACCENT_BRIGHT)
+                    .add_modifier(Modifier::BOLD),
+                Style::new().add_modifier(Modifier::BOLD),
+            )
+        } else {
+            (theme::dim(), Style::new())
+        };
+        let left = vec![
+            Span::raw("  ".repeat(row.depth)),
+            Span::styled(expand, theme::dim()),
+            Span::styled(format!("{glyph} "), tone(status_style)),
+            Span::styled(
+                format!("P{} ", bead.priority),
+                tone(theme::priority(bead.priority)),
+            ),
+            Span::styled(text::pad(row.id.as_str(), id_width + 2), tone(id_style)),
+        ];
+        Some(Self {
+            left,
+            title: bead.title.clone(),
+            title_style: tone(title_style),
+            marks: marks(&row.marks, &row.descendants),
+            dimmed,
+        })
+    }
+
+    /// The width of the left part and of the marks with the gap before them.
+    fn fixed_width(&self) -> usize {
+        let marks = spans_width(&self.marks);
+        spans_width(&self.left) + if marks > 0 { marks + 1 } else { 0 }
+    }
+
+    /// Lays out the row: the left part and the title, then on the right the
+    /// marks and the update column. A column of 0 hides the update.
+    fn line(self, update: Option<&LastUpdate>, column: usize, width: usize) -> Line<'static> {
+        let mut right = self.marks;
+        if let Some(update) = update.filter(|_| column > 0) {
+            if !right.is_empty() {
+                right.push(Span::raw(" "));
+            }
+            right.extend(update_spans(update, column, self.dimmed));
+        }
+        let right_width = spans_width(&right);
+        let sep = usize::from(right_width > 0);
+        let room = width.saturating_sub(spans_width(&self.left) + right_width + sep);
+        let title = text::truncate(&self.title, room);
+        let gap = room.saturating_sub(text::width(&title)) + sep;
+        let mut spans = self.left;
+        spans.push(Span::styled(title, self.title_style));
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.extend(right);
+        Line::from(spans)
+    }
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(Span::width).sum()
+}
+
+/// The width of the update column: the widest label. It is 0, and the tree
+/// hides the column, when a title would get less than [`MIN_TITLE`] columns,
+/// or less than its full width when it is shorter.
+fn update_column(
+    parts: &[Option<RowParts>],
+    updates: &[Option<LastUpdate>],
     width: usize,
-    selected: bool,
-) -> Line<'static> {
-    let Some(bead) = tree.bead(&row.id) else {
-        return Line::default();
-    };
-    let dimmed = row.dimmed;
-    let tone = |style: Style| if dimmed { theme::faint() } else { style };
-    let expand = match (row.has_children, row.expanded) {
-        (true, true) => "▾ ",
-        (true, false) => "▸ ",
-        (false, _) => "  ",
-    };
-    let (glyph, status_style) = theme::bead_status(bead.status, row.blocked);
-    let id_style = if selected {
-        Style::new()
-            .fg(theme::ACCENT_BRIGHT)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        theme::dim()
-    };
-    let mut left = vec![
-        Span::raw("  ".repeat(row.depth)),
-        Span::styled(expand, theme::dim()),
-        Span::styled(format!("{glyph} "), tone(status_style)),
-        Span::styled(
-            format!("P{} ", bead.priority),
-            tone(theme::priority(bead.priority)),
-        ),
-        Span::styled(text::pad(row.id.as_str(), id_width + 2), tone(id_style)),
-    ];
-    let marks = marks(&row.marks, &row.descendants);
-    let used: usize = left.iter().map(Span::width).sum();
-    let marks_width: usize = marks.iter().map(Span::width).sum();
-    let room = width.saturating_sub(used + marks_width + usize::from(marks_width > 0));
-    let title_style = if selected {
-        Style::new().add_modifier(Modifier::BOLD)
-    } else {
-        Style::new()
-    };
-    let title = text::truncate(&bead.title, room);
-    let gap = room.saturating_sub(text::width(&title)) + usize::from(marks_width > 0);
-    left.push(Span::styled(title, tone(title_style)));
-    left.push(Span::raw(" ".repeat(gap)));
-    left.extend(marks);
-    Line::from(left)
+) -> usize {
+    let column = updates
+        .iter()
+        .flatten()
+        .map(LastUpdate::width)
+        .max()
+        .unwrap_or(0);
+    let fits = parts.iter().flatten().all(|parts| {
+        let title = text::width(&parts.title).min(MIN_TITLE);
+        parts.fixed_width() + title + 1 + column <= width
+    });
+    if fits { column } else { 0 }
+}
+
+/// The update label, right-aligned in a column of `column` columns, for
+/// example `   bd 5m` or `agent 2h`.
+fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'static>> {
+    let age_style = if dimmed { theme::faint() } else { theme::dim() };
+    vec![
+        Span::raw(" ".repeat(column.saturating_sub(update.width()))),
+        Span::styled(update.source.as_str(), theme::faint()),
+        Span::raw(" "),
+        Span::styled(update.age.clone(), age_style),
+    ]
 }
 
 /// The agent glyph of the bead and the roll-up counts of its subtree, for

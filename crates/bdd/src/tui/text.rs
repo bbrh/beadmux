@@ -78,6 +78,18 @@ pub fn age(delta: chrono::TimeDelta) -> String {
     }
 }
 
+/// Formats a duration in whole minutes, hours or days: `<1m`, `4m`, `2h`,
+/// `3d`.
+pub fn coarse_age(delta: chrono::TimeDelta) -> String {
+    let secs = delta.num_seconds().max(0);
+    match secs {
+        0..60 => "<1m".to_owned(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
+    }
+}
+
 /// One logical line of a document. When the line wraps, each continuation
 /// line starts with `indent` spaces.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -239,6 +251,18 @@ mod tests {
         assert_eq!(age_of(45), "45s");
         assert_eq!(age_of(240), "4m");
         assert_eq!(age_of(7500), "2h5m");
+        assert_eq!(age_of(3 * 86400 + 5), "3d");
+    }
+
+    #[test]
+    fn formats_coarse_ages() {
+        let age_of = |s| coarse_age(chrono::TimeDelta::seconds(s));
+        assert_eq!(age_of(-5), "<1m");
+        assert_eq!(age_of(59), "<1m");
+        assert_eq!(age_of(60), "1m");
+        assert_eq!(age_of(3599), "59m");
+        assert_eq!(age_of(7500), "2h");
+        assert_eq!(age_of(86399), "23h");
         assert_eq!(age_of(3 * 86400 + 5), "3d");
     }
 

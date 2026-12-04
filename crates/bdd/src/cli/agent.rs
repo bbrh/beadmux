@@ -351,6 +351,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     fn view(name: &str, status: AgentStatus, minute: u32) -> SessionView {
+        let created_at = Utc.with_ymd_and_hms(2026, 12, 4, 10, minute, 0).unwrap();
         SessionView {
             session: AgentSession {
                 name: name.to_owned(),
@@ -358,7 +359,7 @@ mod tests {
                 agent: "claude".to_owned(),
                 workdir: "/repo".into(),
                 agent_session_id: None,
-                created_at: Utc.with_ymd_and_hms(2026, 12, 4, 10, minute, 0).unwrap(),
+                created_at,
                 resumed_at: None,
                 ended_at: None,
                 exit_code: None,
@@ -366,6 +367,7 @@ mod tests {
             },
             status,
             attached: false,
+            last_activity: created_at,
         }
     }
 

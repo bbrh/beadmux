@@ -15,7 +15,7 @@ expression: "format!(\"{first}\\n{second}\")"
 
 "╭ beads · demo · 7 open ────────────────────┬ bdtest-hkd · Epic: auth ────────────────────── Agent │ Details ╮"
 "│ ⌂ Project root                            │ bdtest-hkd · epic · ○ open · P1 · unassigned                   │"
-"│   + Start an agent in the project root    │ created 1970-01-01 00:00  updated 1970-01-01 00:00             │"
+"│   + Start an agent in the project root    │ created 1970-01-01 00:00  updated 2026-12-02 10:04             │"
 "│ ───────────────────────────────────────── │                                                                │"
 "│ ▾ ○ P1 bdtest-hkd    Epic: auth           │ Loading the dependencies and comments…                         │"
 "│     ◐ P2 bdtest-hkd.2  Session store      │                                                                │"

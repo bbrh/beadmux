@@ -20,6 +20,7 @@ use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
 use super::input::{self, AgentInput, ExitKey};
+use super::last_update::{self, LastUpdate};
 use super::layout::{self, Areas, Panel};
 use super::mark::AgentMark;
 use super::text;
@@ -634,6 +635,14 @@ impl App {
     pub fn age_label(&self) -> Option<String> {
         let session = self.selected_session()?;
         Some(text::age(self.clock - session.session.run_started_at()))
+    }
+
+    /// The last change of the bead of each row, as shown in the tree.
+    pub fn last_updates(&self, rows: &[TreeRow<AgentMark>]) -> Vec<Option<LastUpdate>> {
+        match &self.tree {
+            Some(tree) => last_update::last_updates(tree, rows, &self.sessions, self.clock),
+            None => Vec::new(),
+        }
     }
 
     fn marks(&self) -> Marks<AgentMark> {
@@ -1794,10 +1803,11 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::Paste(text) => app.on_paste(text, &mut cmds),
         Msg::Resize(w, h) => app.screen = Rect::new(0, 0, w, h),
         Msg::Tick(now) => {
-            let age = app.age_label();
+            let rows = app.rows();
+            let ages = (app.age_label(), app.last_updates(&rows));
             app.clock = now;
             let expired = app.expire_flash();
-            changed = expired || app.age_label() != age;
+            changed = expired || (app.age_label(), app.last_updates(&rows)) != ages;
         }
         Msg::BeadsLoaded(result) => app.on_beads(result),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),

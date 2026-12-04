@@ -180,6 +180,7 @@ mod tests {
             },
             status,
             attached: false,
+            last_activity: now() - age,
         }
     }
 

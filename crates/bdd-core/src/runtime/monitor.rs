@@ -81,11 +81,12 @@ impl Runtime {
                 .iter()
                 .find(|pane| pane.session_name == item.session.name)
                 .is_some_and(|pane| pane.attached && item.tmux != TmuxState::Missing);
-            let status = self.observe(state, &item, capture, now).await;
+            let (status, last_activity) = self.observe(state, &item, capture, now).await;
             views.push(SessionView {
                 session: item.session,
                 status,
                 attached,
+                last_activity,
             });
         }
         state
@@ -96,14 +97,15 @@ impl Runtime {
         Ok(())
     }
 
-    /// Calculates the status of one session with its tracker.
+    /// Calculates the status of one session with its tracker, and the time
+    /// of its last activity.
     async fn observe(
         &self,
         state: &mut State,
         item: &ReconciledSession,
         capture: bool,
         now: DateTime<Utc>,
-    ) -> AgentStatus {
+    ) -> (AgentStatus, DateTime<Utc>) {
         let session = &item.session;
         let run_started_at = session.run_started_at();
         let tracker = state
@@ -128,13 +130,14 @@ impl Runtime {
             pane,
             now,
         });
-        match tracker.status() {
+        let status = match tracker.status() {
             Some(AgentStatus::Exited { code: None }) => AgentStatus::Exited {
                 code: session.exit_code,
             },
             Some(status) => status,
             None => AgentStatus::Unknown,
-        }
+        };
+        (status, last_activity(session, hook.as_ref()))
     }
 
     fn hook_record(&self, name: &str) -> Option<HookRecord> {
@@ -246,6 +249,17 @@ impl Runtime {
     }
 }
 
+/// The time of the last activity of a session: the newest of the run start,
+/// the end, and the hook record. A record of an old run is older than the run
+/// start, so it does not count.
+fn last_activity(session: &AgentSession, hook: Option<&HookRecord>) -> DateTime<Utc> {
+    let run_started_at = session.run_started_at();
+    [session.ended_at, hook.map(|h| h.at)]
+        .into_iter()
+        .flatten()
+        .fold(run_started_at, DateTime::max)
+}
+
 /// The rows without the sessions whose record was in `loaded` but is not in
 /// `fresh`: a forget removed the record after the load, so the row must not
 /// bring the session back as an adopted session.
@@ -320,6 +334,7 @@ fn watch_hooks(dir: PathBuf, events: mpsc::Sender<()>) -> Option<RecommendedWatc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::hook::HookStatus;
 
     fn row() -> LiveRow {
         LiveRow {
@@ -365,6 +380,26 @@ mod tests {
             .map(|row| row.name)
             .collect();
         assert_eq!(names, vec!["bdd-kept", "bdd-new"]);
+    }
+
+    #[test]
+    fn last_activity_is_the_newest_time_of_the_current_run() {
+        let at = |minute| Utc.with_ymd_and_hms(2026, 12, 4, 10, minute, 0).unwrap();
+        let hook = |minute| HookRecord {
+            status: HookStatus::Running,
+            event: "PreToolUse".to_owned(),
+            at: at(minute),
+            agent_session_id: None,
+        };
+        let mut session = record("bdd-x");
+        session.created_at = at(0);
+        assert_eq!(last_activity(&session, None), at(0));
+        assert_eq!(last_activity(&session, Some(&hook(7))), at(7));
+        // The record of the old run is older than the resume.
+        session.resumed_at = Some(at(10));
+        assert_eq!(last_activity(&session, Some(&hook(7))), at(10));
+        session.ended_at = Some(at(12));
+        assert_eq!(last_activity(&session, None), at(12));
     }
 
     #[test]

@@ -625,7 +625,12 @@ record changes. Thus a hook status reaches the TUI in about 50 ms. The
 its worst case is 1 second plus the time of the tick. An outside kill shows
 `Exited` at the next tick.
 
-`AgentMonitor` sends a message only when a status changes. A change to
+Each `SessionView` also has the time of the last agent activity
+(`last_activity`): the newest of the run start, the end of the session and
+the hook record of the current run. The tree shows this time (9.8).
+
+`AgentMonitor` sends a message only when a status or a `last_activity`
+time changes. Thus each hook event sends a message. A change to
 `Waiting` rings the terminal bell. The bell is a setting.
 
 ### 8.7 Output in the right panel
@@ -1020,6 +1025,21 @@ layout does not change.
   maps. The selected session of `PROJECT_ID` is the selected row. Messages
   name the section `the project root`.
 
+### 9.8 The last change of a bead
+
+- Each bead row shows the time of the last change of the bead at its right
+  side, after the agent markers: `bd 5m` or `agent 2h`.
+- `bd` shows the age of `updated_at` of the bead. `agent` shows the age of
+  the newest `last_activity` of the agent sessions on the bead (8.6). The
+  newer time wins. At the same time, `bd` wins.
+- The age is in whole minutes, hours or days: `<1m`, `5m`, `2h`, `3d`.
+- The labels are right-aligned in one column. The column has the width of
+  the widest label.
+- When a title would get less than 12 columns, or less than its full width
+  when it is shorter, the tree hides the column on all rows. The check uses
+  all rows, so the column does not come and go when the tree scrolls.
+- A tick draws the screen again only when a label changed.
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -1184,6 +1204,7 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 - "Start an agent on the next ready bead", from `bd ready --json` (9.5).
 - Project sessions: an agent in the project root, without a bead (8.12,
   9.7).
+- The time of the last change of each bead in the tree (9.8).
 - Also: the `bdd` tmux server configuration (risk 10), a help overlay that
   scrolls, the removal of old input queues, and the forget race (risk 11).
 

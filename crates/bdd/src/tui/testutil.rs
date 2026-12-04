@@ -26,7 +26,13 @@ fn child(id: &str, title: &str, parent: &str) -> Bead {
     b
 }
 
-/// The graph of the README mockup, with two more beads.
+/// The time `minutes` before [`clock`].
+fn ago(minutes: i64) -> DateTime<Utc> {
+    clock() - chrono::TimeDelta::minutes(minutes)
+}
+
+/// The graph of the README mockup, with two more beads. The `updated_at`
+/// times give each age unit in the tree.
 pub fn beads() -> Vec<Bead> {
     let mut epic = bead("bdtest-hkd", "Epic: auth");
     epic.priority = 1;
@@ -60,7 +66,17 @@ pub fn beads() -> Vec<Bead> {
     let mut dark = bead("bdtest-q7d", "Dark mode");
     dark.priority = 3;
     dark.status = BeadStatus::Deferred;
-    vec![epic, store, login, logout, billing, invoice, typo, dark]
+    let mut beads = vec![epic, store, login, logout, billing, invoice, typo, dark];
+    // The agent on bdtest-hkd.2 started 4 minutes ago: the bead record is newer.
+    // The agent on bdtest-hkd.1 is newer than its bead record.
+    for (bead, minutes) in
+        beads
+            .iter_mut()
+            .zip([2 * 1440, 0, 180, 300, 12 * 1440, 45, 1440, 30 * 1440])
+    {
+        bead.updated_at = ago(minutes);
+    }
+    beads
 }
 
 pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
@@ -83,6 +99,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
         },
         status,
         attached: false,
+        last_activity: created_at,
     }
 }
 
@@ -92,6 +109,7 @@ pub fn extra_session(bead_id: &str, status: AgentStatus, n: u32) -> SessionView 
     let mut view = session(bead_id, status);
     view.session.name = format!("{}-{n}", view.session.name);
     view.session.created_at += chrono::TimeDelta::minutes(i64::from(n));
+    view.last_activity = view.session.created_at;
     view.session.worktree = Some(Worktree {
         path: PathBuf::from(format!("/work/demo/.bdd/worktrees/{}", view.session.name)),
         branch: format!("bead/{bead_id}-{n}"),

@@ -8,6 +8,7 @@ mod exec;
 mod help;
 mod input;
 mod keymap;
+mod last_update;
 mod layout;
 mod mark;
 mod markdown;

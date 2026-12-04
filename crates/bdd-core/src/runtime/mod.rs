@@ -32,7 +32,7 @@ pub use bdd_tmux::PaneCursor;
 use bdd_tmux::{
     CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
@@ -133,6 +133,9 @@ pub struct SessionView {
     pub status: AgentStatus,
     /// A tmux client is attached to the session.
     pub attached: bool,
+    /// The time of the last agent activity: the last hook event of the
+    /// current run, else the end or the start of the run.
+    pub last_activity: DateTime<Utc>,
 }
 
 impl SessionView {
