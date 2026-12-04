@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use bdd_beads::{BdCli, BdCliConfig, BeadId, BeadsClient, BeadsError, DepKind};
+use bdd_beads::{BdCli, BdCliConfig, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind};
 use tempfile::TempDir;
 
 /// The time limit of tests that do not measure the timeout. It is large,
@@ -392,4 +392,237 @@ async fn discover_sets_beads_dir_from_where() {
     client.version().await.unwrap();
     let last = bd.calls().pop().unwrap();
     assert_eq!(last, "/home/test/project/.beads|version --json");
+}
+
+/// Answers the writes and `ready`. Each run also writes its argv elements,
+/// each one in brackets, as one line of `argv.log`.
+fn write_script() -> String {
+    format!(
+        r#"{WARNING}
+for a in "$@"; do printf '[%s]' "$a"; done >> "$D/argv.log"
+echo >> "$D/argv.log"
+case "$1" in
+  ready) cat "$F/ready.json" ;;
+  update) echo "Updated issue" ;;
+  close) echo "Closed" ;;
+  reopen) echo "Reopened" ;;
+  *) echo "unknown command" >&2; exit 2 ;;
+esac"#
+    )
+}
+
+fn argv_log(bd: &FakeBd) -> Vec<String> {
+    std::fs::read_to_string(bd.path("argv.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn ready_parses_the_real_output() {
+    let bd = FakeBd::new(&write_script());
+    let ready = bd.client().ready().await.unwrap();
+    let ids: Vec<&str> = ready.iter().map(|b| b.id.as_str()).collect();
+    assert_eq!(ids, ["t-6s1", "t-bfg", "t-xvx", "t-bfg.1"]);
+    assert_eq!(argv_log(&bd), ["[ready][--limit][0][--json]"]);
+}
+
+#[tokio::test]
+async fn writes_pass_the_id_after_a_double_dash() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let id = BeadId::from("t-1");
+    client.claim(&id).await.unwrap();
+    client.set_status(&id, BeadStatus::Open).await.unwrap();
+    client
+        .set_status(&id, BeadStatus::InProgress)
+        .await
+        .unwrap();
+    client.set_status(&id, BeadStatus::Blocked).await.unwrap();
+    client.set_status(&id, BeadStatus::Deferred).await.unwrap();
+    client.close(&id, "  Done, see PR #4 ").await.unwrap();
+    client.close(&id, "-x --y").await.unwrap();
+    client.reopen(&id).await.unwrap();
+    assert_eq!(
+        argv_log(&bd),
+        [
+            "[update][--claim][--][t-1]",
+            "[update][--status][open][--][t-1]",
+            "[update][--status][in_progress][--][t-1]",
+            "[update][--status][blocked][--][t-1]",
+            "[update][--status][deferred][--][t-1]",
+            "[close][--reason=Done, see PR #4][--][t-1]",
+            "[close][--reason=-x --y][--][t-1]",
+            "[reopen][--][t-1]",
+        ]
+    );
+    let beads_dir = bd.path(".beads").display().to_string();
+    assert!(bd.calls().iter().all(|c| c.starts_with(&beads_dir)));
+}
+
+#[tokio::test]
+async fn close_with_a_blank_reason_gives_no_reason_flag() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let id = BeadId::from("t-1");
+    client.close(&id, "").await.unwrap();
+    client.close(&id, " \t ").await.unwrap();
+    assert_eq!(argv_log(&bd), ["[close][--][t-1]", "[close][--][t-1]"]);
+}
+
+#[tokio::test]
+async fn set_status_refuses_closed_and_other_without_bd() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let id = BeadId::from("t-1");
+    for status in [BeadStatus::Closed, BeadStatus::Other] {
+        assert_eq!(
+            client.set_status(&id, status).await,
+            Err(BeadsError::StatusNotAllowed(status))
+        );
+    }
+    assert!(bd.calls().is_empty(), "no bd process");
+}
+
+#[tokio::test]
+async fn writes_of_an_unknown_bead_are_not_found() {
+    let bd = FakeBd::new(
+        r#"case "$1" in
+  update) cat "$F/update_missing.stderr" >&2 ;;
+  close) cat "$F/close_missing.stderr" >&2 ;;
+  reopen) cat "$F/reopen_missing.stderr" >&2 ;;
+esac
+exit 1"#,
+    );
+    let client = bd.client();
+    let id = BeadId::from("t-nope");
+    let not_found = Err(BeadsError::NotFound(id.clone()));
+    assert_eq!(client.claim(&id).await, not_found);
+    assert_eq!(client.set_status(&id, BeadStatus::Blocked).await, not_found);
+    assert_eq!(client.close(&id, "x").await, not_found);
+    assert_eq!(client.reopen(&id).await, not_found);
+    assert_eq!(bd.calls().len(), 4, "no retry and no check");
+}
+
+#[tokio::test]
+async fn refused_claim_is_a_failure() {
+    let bd = FakeBd::new("cat \"$F/claim_closed.stderr\" >&2\nexit 1");
+    let err = bd.client().claim(&BeadId::from("t-6s1")).await.unwrap_err();
+    let BeadsError::Failed { message, .. } = &err else {
+        panic!("unexpected {err:?}");
+    };
+    assert_eq!(
+        message,
+        "Error claiming t-6s1: issue not claimable: status closed"
+    );
+}
+
+#[tokio::test]
+async fn write_lock_error_is_retried() {
+    let bd = FakeBd::new(
+        r#"n=$(cat "$D/count" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo $n > "$D/count"
+if [ "$n" -le 2 ]; then echo 'Error: database is locked' >&2; exit 1; fi
+echo "Closed""#,
+    );
+    bd.client().close(&BeadId::from("t-1"), "x").await.unwrap();
+    assert_eq!(bd.calls_of("close"), 3);
+}
+
+/// The time limit of the write check tests. `show` must finish in this time
+/// also when the machine is busy.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A write hangs until the timeout. `show` prints `show.json`, or fails when
+/// the file does not exist.
+const HANGING_WRITE: &str = r#"case "$1" in
+  version) cat "$F/version.json" ;;
+  show) cat "$D/show.json" ;;
+  *) exec sleep 30 ;;
+esac"#;
+
+fn show_json(status: &str, assignee: Option<&str>) -> String {
+    let assignee = assignee
+        .map(|a| format!(r#""assignee": "{a}", "#))
+        .unwrap_or_default();
+    format!(
+        r#"[{{"id": "t-1", "title": "T", "status": "{status}", {assignee}"priority": 2,
+            "issue_type": "task", "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"}}]"#
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Write {
+    Claim,
+    SetStatus(BeadStatus),
+    Close,
+    Reopen,
+}
+
+async fn run_write(client: &BdCli, write: Write) -> Result<(), BeadsError> {
+    let id = BeadId::from("t-1");
+    match write {
+        Write::Claim => client.claim(&id).await,
+        Write::SetStatus(status) => client.set_status(&id, status).await,
+        Write::Close => client.close(&id, "x").await,
+        Write::Reopen => client.reopen(&id).await,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timed_out_write_is_checked_with_show() {
+    let deferred = Write::SetStatus(BeadStatus::Deferred);
+    let in_progress = Some(show_json("in_progress", None));
+    // (write, show output, true when the write check succeeds)
+    let cases = [
+        (
+            Write::Claim,
+            Some(show_json("in_progress", Some("Test User"))),
+            true,
+        ),
+        (Write::Claim, in_progress.clone(), false),
+        (Write::Claim, Some(show_json("open", None)), false),
+        (deferred, Some(show_json("deferred", None)), true),
+        (deferred, Some(show_json("open", None)), false),
+        (Write::Close, Some(show_json("closed", None)), true),
+        (Write::Close, Some(show_json("open", None)), false),
+        (Write::Close, None, false),
+        (Write::Reopen, in_progress, true),
+        (Write::Reopen, Some(show_json("closed", None)), false),
+    ];
+    // The first start of the program can be slow. It must not count in the
+    // short timeout below.
+    FakeBd::new(HANGING_WRITE).client().version().await.unwrap();
+
+    let mut runs = Vec::new();
+    for (write, show, ok) in cases {
+        let bd = FakeBd::new(HANGING_WRITE);
+        if let Some(show) = &show {
+            std::fs::write(bd.path("show.json"), show).unwrap();
+        }
+        let client = BdCli::new(BdCliConfig {
+            timeout: CHECK_TIMEOUT,
+            ..bd.config()
+        });
+        let handle = tokio::spawn(async move { run_write(&client, write).await });
+        runs.push((bd, write, show, ok, handle));
+    }
+    for (bd, write, show, ok, handle) in runs {
+        let result = handle.await.unwrap();
+        let case = format!("{write:?} with {show:?}: {result:?}");
+        if ok {
+            assert_eq!(result, Ok(()), "{case}");
+        } else {
+            assert!(matches!(result, Err(BeadsError::Timeout { .. })), "{case}");
+        }
+        let calls = bd.calls();
+        assert_eq!(calls.len(), 2, "{case}: {calls:?}");
+        assert!(
+            calls[1].ends_with("|show --json -- t-1"),
+            "{case}: {calls:?}"
+        );
+    }
 }

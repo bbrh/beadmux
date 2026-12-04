@@ -118,14 +118,16 @@ fn row_line(
 }
 
 /// The agent glyph of the bead and the roll-up counts of its subtree, for
-/// example `● ●1 ◆1`.
+/// example `● ●1 ◆1`. The glyph shows the most urgent session. With more
+/// than one session, the number of sessions follows: `◆×2`.
 fn marks(row: &TreeRow<AgentMark>) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if let Some(mark) = row.marks.first() {
-        spans.push(Span::styled(
-            mark.0.glyph().to_string(),
-            theme::agent(mark.0),
-        ));
+        let glyph = match row.marks.len() {
+            1 => mark.0.glyph().to_string(),
+            n => format!("{}×{n}", mark.0.glyph()),
+        };
+        spans.push(Span::styled(glyph, theme::agent(mark.0)));
     }
     let mut groups: Vec<(char, usize, Style)> = Vec::new();
     for &(mark, count) in row.descendants.counts() {

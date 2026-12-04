@@ -27,6 +27,16 @@ pub enum FakeOp {
     Show,
     /// [`BeadsClient::comments`].
     Comments,
+    /// [`BeadsClient::ready`].
+    Ready,
+    /// [`BeadsClient::claim`].
+    Claim,
+    /// [`BeadsClient::set_status`].
+    SetStatus,
+    /// [`BeadsClient::close`].
+    Close,
+    /// [`BeadsClient::reopen`].
+    Reopen,
 }
 
 #[derive(Debug)]
@@ -45,6 +55,15 @@ struct State {
 /// `show` returns the detail from [`FakeBeadsClient::set_detail`], or else a
 /// detail made from the bead in the list. `comments` returns the comments from
 /// [`FakeBeadsClient::set_comments`], or else no comments.
+///
+/// The writes change the bead in the list and the stored detail, like `bd`
+/// 1.0.5 does: `claim` sets the assignee [`FAKE_USER`], `close` with a blank
+/// reason sets the reason `Closed`, and `reopen` of an open bead changes
+/// nothing. A write of an id that is not in the list and has no stored detail
+/// gives [`BeadsError::NotFound`]. Unlike `bd`, the fake does not refuse a
+/// claim of a closed bead or of a bead with a different assignee.
+/// `ready` returns the open beads that have no `blocks` dependency on a bead
+/// that is not closed, sorted by priority and id.
 #[derive(Debug)]
 pub struct FakeBeadsClient {
     state: Mutex<State>,
@@ -137,6 +156,30 @@ impl FakeBeadsClient {
             None => Ok(state),
         }
     }
+
+    /// Applies `change` to the bead in the list and to the detail from
+    /// [`FakeBeadsClient::set_detail`], so `list_all` and `show` agree.
+    fn write(
+        &self,
+        op: FakeOp,
+        id: &BeadId,
+        change: impl Fn(Fields<'_>),
+    ) -> Result<(), BeadsError> {
+        let mut guard = self.begin(op)?;
+        let state = &mut *guard;
+        let bead = state.beads.iter_mut().find(|b| &b.id == id);
+        let detail = state.details.get_mut(id);
+        if bead.is_none() && detail.is_none() {
+            return Err(BeadsError::NotFound(id.clone()));
+        }
+        if let Some(bead) = bead {
+            change(Fields::of_bead(bead));
+        }
+        if let Some(detail) = detail {
+            change(Fields::of_detail(detail));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -175,6 +218,108 @@ impl BeadsClient for FakeBeadsClient {
             Ok(Vec::new())
         } else {
             Err(BeadsError::NotFound(id.clone()))
+        }
+    }
+
+    async fn ready(&self) -> Result<Vec<Bead>, BeadsError> {
+        let state = self.begin(FakeOp::Ready)?;
+        let closed = |id: &BeadId| {
+            state
+                .beads
+                .iter()
+                .any(|b| &b.id == id && b.status == BeadStatus::Closed)
+        };
+        let mut ready: Vec<Bead> = state
+            .beads
+            .iter()
+            .filter(|b| b.status == BeadStatus::Open)
+            .filter(|b| {
+                b.deps()
+                    .iter()
+                    .filter(|d| d.kind == DepKind::Blocks)
+                    .all(|d| closed(&d.depends_on_id))
+            })
+            .cloned()
+            .collect();
+        ready.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
+        Ok(ready)
+    }
+
+    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError> {
+        self.write(FakeOp::Claim, id, |f| {
+            *f.status = BeadStatus::InProgress;
+            *f.assignee = Some(FAKE_USER.to_owned());
+        })
+    }
+
+    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
+        if matches!(status, BeadStatus::Closed | BeadStatus::Other) {
+            drop(self.begin(FakeOp::SetStatus)?);
+            return Err(BeadsError::StatusNotAllowed(status));
+        }
+        self.write(FakeOp::SetStatus, id, |f| {
+            if *f.status == BeadStatus::Closed {
+                *f.closed_at = None;
+                *f.close_reason = None;
+            }
+            *f.status = status;
+        })
+    }
+
+    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError> {
+        let reason = match reason.trim() {
+            "" => DEFAULT_CLOSE_REASON,
+            reason => reason,
+        };
+        let now = Utc::now();
+        self.write(FakeOp::Close, id, |f| {
+            *f.status = BeadStatus::Closed;
+            *f.closed_at = Some(now);
+            *f.close_reason = Some(reason.to_owned());
+        })
+    }
+
+    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError> {
+        self.write(FakeOp::Reopen, id, |f| {
+            if *f.status != BeadStatus::Open {
+                *f.status = BeadStatus::Open;
+                *f.closed_at = None;
+                *f.close_reason = None;
+            }
+        })
+    }
+}
+
+/// The assignee that [`FakeBeadsClient`] sets on a claim.
+pub const FAKE_USER: &str = "fake-user";
+
+/// The reason that `bd` 1.0.5 sets when a close has no reason.
+const DEFAULT_CLOSE_REASON: &str = "Closed";
+
+/// The fields that a write changes, in a [`Bead`] or in a [`BeadDetail`].
+struct Fields<'a> {
+    status: &'a mut BeadStatus,
+    assignee: &'a mut Option<String>,
+    closed_at: &'a mut Option<DateTime<Utc>>,
+    close_reason: &'a mut Option<String>,
+}
+
+impl<'a> Fields<'a> {
+    fn of_bead(b: &'a mut Bead) -> Self {
+        Self {
+            status: &mut b.status,
+            assignee: &mut b.assignee,
+            closed_at: &mut b.closed_at,
+            close_reason: &mut b.close_reason,
+        }
+    }
+
+    fn of_detail(d: &'a mut BeadDetail) -> Self {
+        Self {
+            status: &mut d.status,
+            assignee: &mut d.assignee,
+            closed_at: &mut d.closed_at,
+            close_reason: &mut d.close_reason,
         }
     }
 }
@@ -303,5 +448,146 @@ mod tests {
             Some("fake")
         );
         assert_eq!(client.version().await.unwrap().version, "1.0.5");
+    }
+
+    #[tokio::test]
+    async fn writes_change_the_list_and_the_stored_detail() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "A"), bead("x-2", "B")]);
+        let id = BeadId::from("x-1");
+        let mut stored = detail_from_bead(&bead("x-1", "A"), &[]);
+        stored.description = Some("Stored".to_owned());
+        client.set_detail(stored);
+
+        client.claim(&id).await.unwrap();
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.status, BeadStatus::InProgress);
+        assert_eq!(shown.assignee.as_deref(), Some(FAKE_USER));
+        assert_eq!(shown.description.as_deref(), Some("Stored"));
+        let listed = client.list_all().await.unwrap();
+        assert_eq!(listed[0].status, BeadStatus::InProgress);
+        assert_eq!(listed[0].assignee.as_deref(), Some(FAKE_USER));
+
+        client.set_status(&id, BeadStatus::Blocked).await.unwrap();
+        assert_eq!(client.show(&id).await.unwrap().status, BeadStatus::Blocked);
+        assert_eq!(
+            client.list_all().await.unwrap()[0].status,
+            BeadStatus::Blocked
+        );
+
+        client.close(&id, "  Done ").await.unwrap();
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.status, BeadStatus::Closed);
+        assert_eq!(shown.close_reason.as_deref(), Some("Done"));
+        assert!(shown.closed_at.is_some());
+        let listed = client.list_all().await.unwrap();
+        assert_eq!(listed[0].close_reason.as_deref(), Some("Done"));
+        assert_eq!(listed[0].closed_at, shown.closed_at);
+
+        client.reopen(&id).await.unwrap();
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.status, BeadStatus::Open);
+        assert_eq!((shown.closed_at, shown.close_reason), (None, None));
+        assert_eq!(shown.assignee.as_deref(), Some(FAKE_USER));
+
+        let other = BeadId::from("x-2");
+        client.close(&other, " ").await.unwrap();
+        let shown = client.show(&other).await.unwrap();
+        assert_eq!(shown.close_reason.as_deref(), Some("Closed"));
+        client.set_status(&other, BeadStatus::Open).await.unwrap();
+        let shown = client.show(&other).await.unwrap();
+        assert_eq!(shown.status, BeadStatus::Open);
+        assert_eq!((shown.closed_at, shown.close_reason), (None, None));
+
+        assert_eq!(client.calls(FakeOp::Claim), 1);
+        assert_eq!(client.calls(FakeOp::SetStatus), 2);
+        assert_eq!(client.calls(FakeOp::Close), 2);
+        assert_eq!(client.calls(FakeOp::Reopen), 1);
+    }
+
+    #[tokio::test]
+    async fn writes_report_errors_and_then_change_nothing() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "A")]);
+        let id = BeadId::from("x-1");
+        let missing = BeadId::from("nope");
+        let not_found = Err(BeadsError::NotFound(missing.clone()));
+        assert_eq!(client.claim(&missing).await, not_found);
+        assert_eq!(
+            client.set_status(&missing, BeadStatus::Blocked).await,
+            not_found
+        );
+        assert_eq!(client.close(&missing, "x").await, not_found);
+        assert_eq!(client.reopen(&missing).await, not_found);
+
+        for status in [BeadStatus::Closed, BeadStatus::Other] {
+            assert_eq!(
+                client.set_status(&id, status).await,
+                Err(BeadsError::StatusNotAllowed(status))
+            );
+        }
+
+        for op in [
+            FakeOp::Ready,
+            FakeOp::Claim,
+            FakeOp::SetStatus,
+            FakeOp::Close,
+            FakeOp::Reopen,
+        ] {
+            client.fail_next(op, BeadsError::Closed);
+        }
+        assert_eq!(client.ready().await, Err(BeadsError::Closed));
+        assert_eq!(client.claim(&id).await, Err(BeadsError::Closed));
+        assert_eq!(
+            client.set_status(&id, BeadStatus::Deferred).await,
+            Err(BeadsError::Closed)
+        );
+        assert_eq!(client.close(&id, "x").await, Err(BeadsError::Closed));
+        assert_eq!(client.reopen(&id).await, Err(BeadsError::Closed));
+        assert_eq!(client.list_all().await.unwrap(), vec![bead("x-1", "A")]);
+
+        assert_eq!(client.calls(FakeOp::Ready), 1);
+        assert_eq!(client.calls(FakeOp::Claim), 2);
+        assert_eq!(client.calls(FakeOp::SetStatus), 4);
+        assert_eq!(client.calls(FakeOp::Close), 2);
+        assert_eq!(client.calls(FakeOp::Reopen), 2);
+    }
+
+    #[tokio::test]
+    async fn writes_change_a_stored_detail_without_a_list_bead() {
+        let client = FakeBeadsClient::new();
+        client.set_detail(detail_from_bead(&bead("d-1", "D"), &[]));
+        let id = BeadId::from("d-1");
+        client.claim(&id).await.unwrap();
+        assert_eq!(
+            client.show(&id).await.unwrap().status,
+            BeadStatus::InProgress
+        );
+        assert!(client.list_all().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ready_returns_open_beads_without_open_blockers() {
+        let mut urgent = bead("x-2", "Urgent");
+        urgent.priority = 0;
+        let mut blocked = bead("x-3", "Blocked");
+        blocked.dependencies = Some(vec![dependency("x-3", "x-4", DepKind::Blocks)]);
+        let mut busy = bead("x-5", "Busy");
+        busy.status = BeadStatus::InProgress;
+        let mut later = bead("x-6", "Later");
+        later.status = BeadStatus::Deferred;
+        let client = FakeBeadsClient::with_beads(vec![
+            bead("x-1", "A"),
+            urgent,
+            blocked,
+            bead("x-4", "Blocker"),
+            busy,
+            later,
+        ]);
+        let ids = |beads: Vec<Bead>| beads.into_iter().map(|b| b.id).collect::<Vec<_>>();
+        let expected: Vec<BeadId> = ["x-2", "x-1", "x-4"].map(BeadId::from).into();
+        assert_eq!(ids(client.ready().await.unwrap()), expected);
+
+        client.close(&BeadId::from("x-4"), "").await.unwrap();
+        let expected: Vec<BeadId> = ["x-2", "x-1", "x-3"].map(BeadId::from).into();
+        assert_eq!(ids(client.ready().await.unwrap()), expected);
     }
 }

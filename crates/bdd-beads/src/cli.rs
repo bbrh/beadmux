@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::client::BeadsClient;
 use crate::error::BeadsError;
-use crate::model::{Bead, BeadDetail, BeadId, Comment, VersionInfo, WhereInfo};
+use crate::model::{Bead, BeadDetail, BeadId, BeadStatus, Comment, VersionInfo, WhereInfo};
 
 const LIST_ARGS: [&str; 5] = ["list", "--all", "--limit", "0", "--json"];
 const EXCERPT_CHARS: usize = 200;
@@ -64,6 +64,9 @@ enum Job {
 /// `list_all` that waits in the queue, so a burst of reloads runs `bd list`
 /// once. A lock error causes a retry after each delay of
 /// [`BdCliConfig::lock_retry_delays`]. Clones share the same queue.
+///
+/// When a write times out, the client reads the bead to find out if the
+/// change is in place. The methods of [`BeadsClient`] tell the check.
 ///
 /// The background task starts at the first call, so the first call must run
 /// inside a tokio runtime. The task stops when all clones are dropped.
@@ -127,6 +130,26 @@ impl BdCli {
         rx.await.map_err(|_| BeadsError::Closed)?
     }
 
+    /// Runs a `bd` write. After a timeout, it reads the bead and returns
+    /// `Ok(())` when `done` is true for the bead.
+    async fn write(&self, id: &BeadId, args: Vec<String>, done: Done) -> Result<(), BeadsError> {
+        match self.run(args).await {
+            Ok(_) => Ok(()),
+            Err(timeout @ BeadsError::Timeout { .. }) => match self.show(id).await {
+                Ok(detail) if done.matches(&detail) => {
+                    tracing::warn!(%id, %timeout, "bd write timed out, but the change is in place");
+                    Ok(())
+                }
+                Ok(_) => Err(timeout),
+                Err(error) => {
+                    tracing::warn!(%id, %error, "cannot check a bd write after a timeout");
+                    Err(timeout)
+                }
+            },
+            Err(error) => Err(not_found(error, id)),
+        }
+    }
+
     async fn run_list(&self) -> Output {
         let (reply, rx) = oneshot::channel();
         let first = {
@@ -186,6 +209,64 @@ impl BeadsClient for BdCli {
         let command = args.join(" ");
         let out = self.run(args).await.map_err(|e| not_found(e, id))?;
         parse(&command, &out)
+    }
+
+    async fn ready(&self) -> Result<Vec<Bead>, BeadsError> {
+        let args = argv(&["ready", "--limit", "0", "--json"]);
+        let command = args.join(" ");
+        parse(&command, &self.run(args).await?)
+    }
+
+    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError> {
+        let args = argv(&["update", "--claim", "--", id.as_str()]);
+        self.write(id, args, Done::Claimed).await
+    }
+
+    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
+        if matches!(status, BeadStatus::Closed | BeadStatus::Other) {
+            return Err(BeadsError::StatusNotAllowed(status));
+        }
+        let args = argv(&["update", "--status", status.as_str(), "--", id.as_str()]);
+        self.write(id, args, Done::Status(status)).await
+    }
+
+    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError> {
+        let reason = reason.trim();
+        let mut args = argv(&["close"]);
+        if !reason.is_empty() {
+            // One element, so a reason that starts with `-` stays a value.
+            args.push(format!("--reason={reason}"));
+        }
+        args.extend(argv(&["--", id.as_str()]));
+        self.write(id, args, Done::Closed).await
+    }
+
+    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError> {
+        let args = argv(&["reopen", "--", id.as_str()]);
+        self.write(id, args, Done::Reopened).await
+    }
+}
+
+/// The state of a bead after a write, for the check after a timeout.
+#[derive(Debug, Clone, Copy)]
+enum Done {
+    Claimed,
+    Status(BeadStatus),
+    Closed,
+    Reopened,
+}
+
+impl Done {
+    fn matches(self, detail: &BeadDetail) -> bool {
+        match self {
+            Self::Claimed => {
+                detail.status == BeadStatus::InProgress
+                    && detail.assignee.as_deref().is_some_and(|a| !a.is_empty())
+            }
+            Self::Status(status) => detail.status == status,
+            Self::Closed => detail.status == BeadStatus::Closed,
+            Self::Reopened => detail.status != BeadStatus::Closed,
+        }
     }
 }
 

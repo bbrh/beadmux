@@ -3,10 +3,14 @@
 use async_trait::async_trait;
 
 use crate::error::BeadsError;
-use crate::model::{Bead, BeadDetail, BeadId, Comment, VersionInfo, WhereInfo};
+use crate::model::{Bead, BeadDetail, BeadId, BeadStatus, Comment, VersionInfo, WhereInfo};
 
-/// Reads beads data. [`crate::BdCli`] runs the `bd` CLI. Tests can use the fake
-/// client of the `fake` feature.
+/// Reads and changes beads data. [`crate::BdCli`] runs the `bd` CLI. Tests
+/// can use the fake client of the `fake` feature.
+///
+/// An unknown id gives [`BeadsError::NotFound`]. `BdCli` retries reads and
+/// writes after a lock error, as [`crate::BdCliConfig::lock_retry_delays`]
+/// tells.
 #[async_trait]
 pub trait BeadsClient: Send + Sync {
     /// Runs `bd where --json`: the workspace path and the id prefix.
@@ -23,4 +27,56 @@ pub trait BeadsClient: Send + Sync {
 
     /// Runs `bd comments <id> --json`.
     async fn comments(&self, id: &BeadId) -> Result<Vec<Comment>, BeadsError>;
+
+    /// Runs `bd ready --limit 0 --json`: the open beads with no open
+    /// blocker, epics included. A bead with an assignee is included when its
+    /// status is `open`. `bd` sorts the beads by priority first.
+    async fn ready(&self) -> Result<Vec<Bead>, BeadsError>;
+
+    /// Runs `bd update --claim -- <id>`: the status becomes `in_progress`,
+    /// and the assignee becomes the `bd` actor (`BEADS_ACTOR`, else the git
+    /// `user.name`, else `USER`).
+    ///
+    /// `bd` refuses a closed bead, and a bead that has a different assignee.
+    /// A claim of a bead that the actor already claimed succeeds.
+    ///
+    /// The write check: after a [`BeadsError::Timeout`], the change can be in
+    /// place, because `bd` can write before the process stops. The client
+    /// then reads the bead with [`BeadsClient::show`]. When the status is
+    /// `in_progress` and the bead has an assignee, the result is `Ok(())`.
+    /// Else the result is the timeout error. The check cannot tell this
+    /// change from an earlier change with the same result, for example a
+    /// claim by a different user.
+    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError>;
+
+    /// Runs `bd update --status <status> -- <id>`. The status must be `open`,
+    /// `in_progress`, `blocked` or `deferred`. Else the result is
+    /// [`BeadsError::StatusNotAllowed`], and no `bd` process runs. Use
+    /// [`BeadsClient::close`] to close a bead. `bd update --status closed`
+    /// does not set a close reason.
+    ///
+    /// `open` on a closed bead also removes the close time and the close
+    /// reason. The assignee does not change.
+    ///
+    /// The write check (see [`BeadsClient::claim`]): the stored status is
+    /// `status`.
+    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError>;
+
+    /// Runs `bd close --reason=<reason> -- <id>`. The client removes the
+    /// spaces at the start and at the end of `reason`. When the result is
+    /// empty, the client does not give `--reason`, and `bd` sets the reason
+    /// `Closed`. A close of a closed bead succeeds, and `bd` sets the new
+    /// reason and a new close time.
+    ///
+    /// The write check (see [`BeadsClient::claim`]): the status is `closed`.
+    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError>;
+
+    /// Runs `bd reopen -- <id>`. The status becomes `open` from all other
+    /// statuses, and `bd` removes the close time and the close reason. The
+    /// assignee does not change. On an open bead, `bd` changes nothing and
+    /// the result is `Ok(())`.
+    ///
+    /// The write check (see [`BeadsClient::claim`]): the status is not
+    /// `closed`.
+    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError>;
 }

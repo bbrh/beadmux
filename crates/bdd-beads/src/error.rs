@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::model::BeadId;
+use crate::model::{BeadId, BeadStatus};
 
 /// An error from a [`crate::BeadsClient`].
 ///
@@ -75,6 +75,10 @@ pub enum BeadsError {
     /// The client stopped and accepts no more requests.
     #[error("the beads client stopped")]
     Closed,
+    /// [`crate::BeadsClient::set_status`] does not set this status. No `bd`
+    /// process ran.
+    #[error("bdd cannot set the status `{}` with `bd update`", .0.as_str())]
+    StatusNotAllowed(BeadStatus),
 }
 
 impl BeadsError {

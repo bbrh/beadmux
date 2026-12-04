@@ -330,6 +330,8 @@ mod tests {
             ("running_with_question_text.txt", Some(Running)),
             ("permission_prompt.txt", Some(Waiting)),
             ("ask_user_question.txt", Some(Waiting)),
+            ("trust_folder.txt", Some(Waiting)),
+            ("trust_folder_old.txt", Some(Waiting)),
             ("exited.txt", None),
         ];
         for (name, expected) in cases {

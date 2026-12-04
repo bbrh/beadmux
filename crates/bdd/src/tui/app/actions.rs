@@ -1,0 +1,166 @@
+//! The bead actions (`c`, `m`, `C`, `o`) and the keys of the help and the
+//! status menu.
+
+use bdd_beads::{BeadId, BeadStatus};
+use crossterm::event::KeyCode;
+use tui_input::Input;
+
+use super::{App, BeadAction, Cmd, Level, Overlay, STATUS_CHOICES, help};
+
+impl App {
+    /// The selected bead and its status, or `None` without a selection.
+    fn selected_status(&self) -> Option<(BeadId, BeadStatus)> {
+        self.selected_bead().map(|b| (b.id.clone(), b.status))
+    }
+
+    /// Shows a message for a closed bead and returns true.
+    fn refuse_closed(&mut self, id: &BeadId, status: BeadStatus) -> bool {
+        let closed = status == BeadStatus::Closed;
+        if closed {
+            self.flash(
+                Level::Info,
+                format!("{id} is closed. Press o to reopen it."),
+            );
+        }
+        closed
+    }
+
+    /// `c`: claims the selected bead.
+    pub(super) fn claim(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some((id, status)) = self.selected_status() else {
+            return;
+        };
+        if !self.refuse_closed(&id, status) {
+            self.bead_action(BeadAction::Claim(id), cmds);
+        }
+    }
+
+    /// `m`: opens the status menu on the current status of the bead.
+    pub(super) fn open_status_menu(&mut self) {
+        let Some((id, status)) = self.selected_status() else {
+            return;
+        };
+        if self.refuse_closed(&id, status) {
+            return;
+        }
+        let index = STATUS_CHOICES
+            .iter()
+            .position(|(s, _)| *s == status)
+            .unwrap_or(0);
+        self.overlay = Some(Overlay::StatusMenu { bead: id, index });
+    }
+
+    /// `C`: opens the input of the close reason.
+    pub(super) fn open_close_reason(&mut self) {
+        let Some((id, status)) = self.selected_status() else {
+            return;
+        };
+        if status == BeadStatus::Closed {
+            self.flash(Level::Info, format!("{id} is closed already."));
+            return;
+        }
+        self.overlay = Some(Overlay::CloseReason {
+            bead: id,
+            input: Input::default(),
+        });
+    }
+
+    /// `o`: reopens the selected bead when it is closed.
+    pub(super) fn reopen(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some((id, status)) = self.selected_status() else {
+            return;
+        };
+        if status == BeadStatus::Closed {
+            self.bead_action(BeadAction::Reopen(id), cmds);
+        } else {
+            self.flash(
+                Level::Info,
+                format!("{id} is not closed. Only a closed bead can reopen."),
+            );
+        }
+    }
+
+    pub(super) fn bead_action(&mut self, action: BeadAction, cmds: &mut Vec<Cmd>) {
+        self.flash(Level::Info, action.progress_text());
+        cmds.push(Cmd::Bead(action));
+    }
+
+    /// Reloads the beads after a success. Shows the error after a failure.
+    pub(super) fn on_bead_action(
+        &mut self,
+        action: &BeadAction,
+        result: Result<(), String>,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        match result {
+            Ok(()) => {
+                if let Some(entry) = self.details.get_mut(action.bead()) {
+                    entry.key = None;
+                }
+                self.flash(Level::Info, action.done_text());
+                cmds.push(Cmd::ReloadBeads);
+            }
+            Err(error) => self.report_error(action.failed_title(), error),
+        }
+    }
+
+    pub(super) fn on_status_key(
+        &mut self,
+        bead: BeadId,
+        index: usize,
+        code: KeyCode,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let last = STATUS_CHOICES.len() - 1;
+        let chosen = match code {
+            KeyCode::Esc | KeyCode::Char('q') => return None,
+            KeyCode::Char('j') | KeyCode::Down => {
+                let index = (index + 1).min(last);
+                return Some(Overlay::StatusMenu { bead, index });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let index = index.saturating_sub(1);
+                return Some(Overlay::StatusMenu { bead, index });
+            }
+            KeyCode::Enter => STATUS_CHOICES.get(index).map(|(s, _)| *s),
+            KeyCode::Char(c) => STATUS_CHOICES
+                .iter()
+                .find(|(_, key)| *key == c)
+                .map(|(s, _)| *s),
+            _ => None,
+        };
+        let Some(status) = chosen else {
+            return Some(Overlay::StatusMenu { bead, index });
+        };
+        let current = self
+            .tree
+            .as_ref()
+            .and_then(|t| t.bead(&bead))
+            .map(|b| b.status);
+        if current == Some(status) {
+            let label = super::status_label(status);
+            self.flash(Level::Info, format!("{bead} is {label} already."));
+        } else {
+            self.bead_action(BeadAction::SetStatus(bead, status), cmds);
+        }
+        None
+    }
+
+    pub(super) fn on_help_key(&mut self, scroll: usize, code: KeyCode) -> Option<Overlay> {
+        let max = help::max_scroll(self);
+        let page = help::visible_rows(self.screen).saturating_sub(1).max(1);
+        let scroll = match code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => return None,
+            KeyCode::Char('j') | KeyCode::Down => scroll + 1,
+            KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
+            KeyCode::PageDown | KeyCode::Char(' ') => scroll + page,
+            KeyCode::PageUp => scroll.saturating_sub(page),
+            KeyCode::Char('g') | KeyCode::Home => 0,
+            KeyCode::Char('G') | KeyCode::End => max,
+            _ => scroll,
+        };
+        Some(Overlay::Help {
+            scroll: scroll.min(max),
+        })
+    }
+}

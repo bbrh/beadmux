@@ -14,7 +14,7 @@ Use these terms with these meanings in the code, the docs and the UI.
 path, for example `<repo>/.beads`.
 
 **Project root**: The directory that contains the workspace. Agents start in
-this directory.
+this directory, or in a worktree.
 
 **Parent**: The bead that a child bead belongs to, through a `parent-child`
 dependency. The tree shows only this relation.
@@ -28,7 +28,12 @@ dependency. The tree does not show blockers as rows. It marks the blocked bead.
 install its hooks and how to read its status. It is a TOML file.
 
 **Agent session**: One run of an agent on one bead, inside one tmux session.
-It has a record in the session store.
+It has a record in the session store. A bead can have more than one agent
+session.
+
+**Worktree**: A linked git worktree that `bdd` makes for one agent session,
+with its own branch `bead/<id>`. The agent works in it, so its changes do not
+mix with the project root or with other agents.
 
 **Agent status**: The observed state of an agent session: `Starting`,
 `Running`, `Waiting`, `Idle`, `Exited` or `Unknown`.
@@ -137,7 +142,10 @@ bdd/
 │   │       │   ├── model.rs    # AgentSession, AgentStatus
 │   │       │   ├── store.rs    # sessions.json, with a file lock
 │   │       │   └── reconcile.rs
-│   │       ├── runtime.rs      # start, stop, resume, monitor (wave 2)
+│   │       ├── runtime/        # start, stop, resume, monitor
+│   │       ├── worktree.rs     # git worktree and branch of a session
+│   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdd tmux server
+│   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── bdd/                    # the binary
@@ -146,10 +154,14 @@ bdd/
 │           ├── cli/            # clap: start, ls, attach, stop, hook, doctor
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
+│               ├── app/        # actions.rs (bead actions and starts), tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
+│               ├── input.rs    # keys to tmux key names for the live focus
+│               ├── details.rs  # the Details view, with markdown.rs
+│               ├── help.rs     # the key help
 │               ├── keymap.rs
 │               ├── theme.rs
-│               └── view/       # tree.rs, detail.rs, agent.rs, status_bar.rs, help.rs
+│               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs
 ```
 
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
@@ -223,12 +235,16 @@ pub struct AgentSession {
     pub name: String,                    // tmux session name, for example "bdd-bdtest-hkd_2"
     pub bead_id: BeadId,
     pub agent: String,                   // agent definition id, "claude"
-    pub workdir: PathBuf,
+    pub workdir: PathBuf,                // the project root, or a directory in the worktree
     pub agent_session_id: Uuid,          // passed to `claude --session-id`
     pub created_at: DateTime<Utc>,
+    pub resumed_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
     pub exit_code: Option<i32>,
+    pub worktree: Option<Worktree>,      // phase 2
 }
+
+pub struct Worktree { pub path: PathBuf, pub branch: String }
 
 pub enum AgentStatus { Starting, Running, Waiting, Idle, Exited { code: Option<i32> }, Unknown }
 ```
@@ -250,7 +266,7 @@ Rules for the model:
 
 ### 7.1 Commands
 
-`bdd` uses only these `bd` commands. All of them return JSON.
+`bdd` uses only these `bd` commands. The read commands return JSON.
 
 | Command | Use | Phase |
 | --- | --- | --- |
@@ -259,14 +275,17 @@ Rules for the model:
 | `bd list --all --limit 0 --json` | Load the snapshot. | 0 |
 | `bd show <id> --json` | Load the Details view. | 0 |
 | `bd comments <id> --json` | Load the comments in the Details view. | 0 |
-| `bd update <id> --claim` | Claim a bead from the UI. | 2 |
-| `bd update <id> --status <s>`, `bd close <id>` | Bead actions from the UI. | 2 |
-| `bd ready --json` | Find the next bead for an agent. | 2 |
+| `bd ready --limit 0 --json` | Find the next bead for an agent (`S`, `bdd start --next`). | 2 |
+| `bd update --claim -- <id>` | Claim a bead from the UI (`c`). | 2 |
+| `bd update --status <s> -- <id>` | Change the status from the UI (`m`). | 2 |
+| `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
 | `bd events tail --follow --since <seq>` | Incremental updates, when the `bd` version has it. | 3 |
 
 `bdd` runs `bd` with argv elements, never through a shell. It sets
 `BEADS_DIR` to the workspace path, so that `bd` opens the same workspace when
-the current directory changes.
+the current directory changes. The write commands put `--` before the id and
+give the close reason as one argv element (`--reason=<r>`), so bead text
+cannot become a flag.
 
 ### 7.2 One command at a time
 
@@ -287,6 +306,14 @@ and no time limit. A measured wait was 70 seconds. Thirty parallel writes all
 succeeded, and the slowest took 14 seconds. Thus the 15 second timeout is the
 lock signal in the embedded mode. The lock texts that `BdCli` retries come
 from the server mode and from newer `bd` versions.
+
+**Writes** (phase 2): a lock error causes the same retries. When a write
+times out, `BdCli` kills the process, but the change can be in place. Then
+`BdCli` runs `bd show` and checks the bead: `in_progress` with an assignee for
+a claim, the new status for a status change, `closed` for a close, and not
+`closed` for a reopen. When the change is in place, the write succeeds. Else
+`BdCli` reports the timeout. The check cannot tell this change from an earlier
+change with the same result.
 
 Teams with many parallel agents can use `bd init --server`. `bdd` does not
 need a change for the server mode.
@@ -335,6 +362,28 @@ does not have this command, so the file watch stays as the fallback.
 
 The tree keeps the expanded state and the selection by bead id, so a reload
 does not move the cursor.
+
+### 7.5 Facts about `bd` 1.0.5 writes
+
+The contract tests confirm these facts:
+
+- `bd ready --json` gives the same bead shape as `bd list`, and `[]` when no
+  bead is ready. It sorts by priority first. It includes epics, and open beads
+  that have an assignee.
+- `bd update --claim` sets the status `in_progress` and the assignee. The
+  assignee is the `bd` actor: `BEADS_ACTOR`, else the git `user.name`, else
+  `USER`. The claim fails on a closed bead and on a bead with a different
+  assignee. A second claim by the same actor succeeds.
+- `bd close` without `--reason` sets the reason `Closed`. A close of a closed
+  bead sets a new reason and a new close time.
+- `bd reopen` and `bd update --status open` remove the close time and the
+  close reason. The assignee stays. `bd reopen` on an open bead changes
+  nothing and exits with 0.
+- `bd update --status closed` closes the bead without a reason. Thus
+  `set_status` refuses `closed` (`BeadsError::StatusNotAllowed`), and the UI
+  uses `bd close`.
+- An unknown id gives exit code 1 and `no issue found matching "<id>"`.
+  `BdCli` maps it to `BeadsError::NotFound`.
 
 ## 8. Agent integration
 
@@ -391,12 +440,28 @@ fixtures.
   mix with the sessions of the user. The socket name is a setting.
 - **Session name**: `bdd-` and the bead id. tmux does not allow `.` and `:` in
   session names, so `bdd` changes them to `_`. Example: `bdtest-hkd.2` gives
-  `bdd-bdtest-hkd_2`.
+  `bdd-bdtest-hkd_2`. More agent sessions on the same bead get
+  `bdd-bdtest-hkd_2-2`, `-3` and so on: the first name that has no live tmux
+  session and no record of a different bead. The name never tells the bead:
+  `@bdd_bead` does.
 - **User options** on each session hold the real data, so `bdd` can find its
   sessions without the session store:
   - `@bdd_bead`: the bead id.
   - `@bdd_project`: the canonical path of the workspace.
   - `@bdd_agent`: the agent definition id.
+  - `@bdd_workdir`, `@bdd_worktree`, `@bdd_branch` (phase 2): the directory of
+    the agent, and the worktree and its branch. A session without a record gets
+    its worktree back from these options.
+- **Server configuration** (phase 2, risk 10): by default, `bdd` starts its
+  tmux server with `-f <data>/tmux.conf`, a file that `bdd` writes. The file
+  has only these settings: `extended-keys on` and
+  `terminal-features 'xterm*:extkeys'` (keys with modifiers, for example
+  Shift-Enter, can go to the agent), `escape-time 10` and
+  `history-limit 10000`. Thus the tmux configuration of the user cannot change
+  the agent panes, and tmux plug-ins do not slow down the first start. With
+  `tmux.user_config = true`, tmux reads `~/.tmux.conf`. tmux reads the file
+  only when the server starts. A server that runs keeps its settings until
+  `tmux -L bdd kill-server`. `bdd doctor` shows the tmux configuration.
 - **Session options**: `remain-on-exit on`, so the last output stays visible
   after the agent exits. `window-size manual`, so `bdd` controls the pane size
   when no client is attached.
@@ -555,6 +620,8 @@ parser.
 
 ### 8.8 Live focus, attach, prompt, stop and resume
 
+These actions use the selected agent session of the selected bead (9.5).
+
 - **Live focus** (`Enter`): the keys of the user go to the agent pane, and
   the TUI stays on the screen (9.4). `bdd` uses these tmux calls:
   - Text: `tmux send-keys -t =<name>: -l -- <text>`. No `Enter` follows.
@@ -588,6 +655,71 @@ parser.
 - **Resume** (`r`): `bdd` starts a new tmux session with the same name and
   `claude --resume <uuid>` instead of `--session-id` and the prompt.
 
+### 8.9 Worktrees
+
+An agent session gets its own git worktree when `StartOptions::worktree` is
+`Some(true)` (the `w` key, `bdd start --worktree`), or when it is `None` and
+the setting `agent.worktree` is `true`. `bdd` does these steps:
+
+1. Find the git top level of the project root
+   (`git rev-parse --show-toplevel`). Outside git, the start fails with
+   `CoreError::NotGitRepository`.
+2. Make `<top level>/.bdd/` and the file `.bdd/.gitignore` with the content
+   `*`, so git ignores the directory. `bdd` does not change `.gitignore`,
+   `.git/info/exclude` or any other file of the user.
+3. Select the branch: `bead/<id>`, else `bead/<id>-<n>`, the first name that
+   no worktree has checked out. An existing branch is used again. A new
+   branch starts at `HEAD` of the project root.
+4. Run `git worktree add` for `<top level>/.bdd/worktrees/<session name>`,
+   with argv elements. A worktree that exists in that directory is used
+   again.
+5. Start the agent in the worktree. When the project root is below the git
+   top level, the agent starts in the same relative directory of the
+   worktree.
+
+The agent gets `BEADS_DIR=<workspace>`, as before. `bd` 1.0.5 also finds the
+main `.beads` from a linked worktree without `BEADS_DIR`. A write from the
+worktree changes the main database, and the worktree stays clean.
+
+`bdd` never removes a worktree or a branch. Stop and forget keep them, because
+they hold the work of the agent. Remove them with `git worktree remove` and
+`git branch -d`. A resume uses the directory of the record. When that
+directory is gone, the resume fails with `CoreError::WorkdirMissing`.
+
+`git worktree add` runs the git hooks of the repository. A `post-checkout`
+hook can make the start slow: the hook of `bd` added about 10 seconds in a
+test. The git timeout is 300 seconds. The monitor continues while git works.
+
+Claude Code can show a folder trust dialog in a new directory. A pane rule
+gives `Waiting` for this dialog, and the user answers it in the live focus.
+
+### 8.10 More than one agent session on a bead
+
+`StartOptions::allow_more` allows a new agent session on a bead that has a
+live session. Without it, the start fails with `CoreError::SessionLive`, as in
+phase 1. A new session can replace an exited session of the same bead that
+has the selected name. A second agent in the project root can change the same
+files as the first agent: use `w` to give it a worktree.
+
+`Runtime::find_session` gives `None` when a bead has more than one live
+session. The CLI commands `attach`, `stop` and `resume` accept a session name.
+With a bead id that has more than one live session, they fail and list the
+session names.
+
+### 8.11 Desktop notifications
+
+With `ui.desktop_notify = true`, a change of an agent to `Waiting` also shows
+a desktop notification. The title is `bdd · <workspace>`. The body is
+`<id> waits for input: <title>`.
+
+- macOS: `osascript -e 'on run argv' -e 'display notification …' -e 'end run'
+  -- <title> <body>`. The title and the body are argv items, never script
+  text.
+- Linux: `notify-send -- <title> <body>`, when `notify-send` is on the `PATH`.
+- Else `CoreError::Notify`. The TUI writes the error to the log.
+
+`bdd` does not wait for the process. Tests check only the argv.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -595,29 +727,37 @@ parser.
 The TUI uses one state value and a pure update function.
 
 ```rust
-enum Msg {
+enum Msg {                               // extract
     Key(KeyEvent),
     Paste(String),
     Resize(u16, u16),
-    BeadsLoaded(Result<Snapshot, BeadsError>),
-    DetailLoaded(BeadId, Result<BeadDetail, BeadsError>),
-    AgentStatus(String, AgentStatus),
-    AgentStarted(String),
-    AgentFailed(BeadId, String),
-    PaneFrame(String, ratatui::text::Text<'static>, Option<PaneCursor>),
-    InputFailed(String, String),
+    Tick(DateTime<Utc>),
+    BeadsLoaded(Result<Vec<Bead>, BeadsError>),
+    DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
+    Sessions(Arc<Vec<SessionView>>),
+    AgentStarted(SessionView),
+    AgentFailed { bead: BeadId, error: String },
+    ReadyLoaded(Result<Vec<Bead>, BeadsError>),
+    BeadActionDone(BeadAction, Result<(), String>),
+    PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor> },
+    InputFailed { name: String, error: String },
 }
 
-enum Cmd {
+enum Cmd {                               // extract
     ReloadBeads,
     LoadDetail(BeadId),
-    StartAgent(BeadId),
+    StartAgent { bead: BeadId, title: String, options: StartOptions },
+    ResumeAgent { name: String, size: (u16, u16) },
     StopAgent(String),
-    ResumeAgent(String),
-    SendPrompt(String, String),
+    SendPrompt { name: String, text: String },
     Attach(String),
-    SendInput(String, AgentInput),
+    SendInput { name: String, input: AgentInput },
     StreamPane(Option<StreamTarget>),
+    DropInputQueue(String),
+    Bead(BeadAction),                    // Claim, SetStatus, Close, Reopen
+    LoadReady,
+    Notify { title: String, body: String },
+    Bell,
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -651,7 +791,9 @@ Tests call `update` directly with messages. They do not need a terminal,
   the assignee. The body has the description, design, acceptance criteria and
   notes as markdown, then the dependencies and the comments.
 - **Agent**: a status line (`● Running · claude · 4m · bdd-bdtest-hkd_2`),
-  then the last pane frame.
+  then the last pane frame. When the bead has more than one session, the line
+  starts with the position, for example `2/2`. When the session has a
+  worktree, the branch comes before the session name.
 
 When the selected bead has an agent session, the right panel shows the mode
 that the user selected last. When the bead has no agent session, the panel
@@ -694,6 +836,42 @@ layout does not change.
   `r`. `Enter` does not resume the agent, because a resume starts a new
   process.
 - `f` attaches the terminal to the agent session full screen (8.8).
+- The TUI pushes the crossterm keyboard enhancement flag
+  `DISAMBIGUATE_ESCAPE_CODES` only while the focus is on, and only when the
+  terminal supports it (the kitty keyboard protocol). Then the terminal
+  reports Shift-Enter, and the agent gets `S-Enter`. The TUI pops the flag
+  when the focus ends, before an attach, at exit and at a panic.
+
+### 9.5 Agent sessions of a bead
+
+- Each bead has a list of agent sessions and one selected session. By
+  default, the selected session is the most urgent live session, else the
+  newest session. `[` and `]` select the previous or next session. A choice by
+  `[`, `]`, `Enter`, a start, `n` or `N` stays until that session goes away.
+- `Enter`, `f`, `p`, `x`, `r` and the pane stream use the selected session.
+- The tree marker shows the most urgent status of the bead and the number of
+  sessions when there is more than one, for example `◆×2`.
+- `n` and `N` go through each waiting session, also through two waiting
+  sessions on one bead.
+- `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
+  and then starts with `allow_more`. `w` starts with `worktree: Some(true)`.
+- `S` runs `bd ready` and starts an agent on the first ready bead that is not
+  an epic, has no assignee and has no live or starting session. `bd ready`
+  includes epics and beads with an assignee (7.5), and the claim of the agent
+  fails on a bead with a different assignee. The TUI selects the bead and
+  expands its parents.
+
+### 9.6 Bead actions
+
+- `c` claims the bead. `m` opens a menu with the statuses `open`,
+  `in progress`, `blocked` and `deferred` (`j` `k` and `Enter`, or `o`, `i`,
+  `b`, `d`). `C` asks for a close reason. The reason is optional: an empty
+  reason gives `Closed`. `o` reopens a closed bead.
+- Each action is a `Cmd::Bead`. The executor runs it through the
+  `BeadsClient`. After a success, the TUI reloads the snapshot and shows a
+  message. After a failure, it shows the error of `bd`.
+- The help overlay scrolls when the terminal is too small (`j` `k`, the
+  arrows, `PgUp` `PgDn`, `g` `G`).
 
 ## 10. Persistence and start-up
 
@@ -708,6 +886,8 @@ layout does not change.
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session. | `bdd`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdd hook`. |
 | `<data>/logs/bdd.log` | Logs. The TUI never writes logs to the terminal. | `bdd`. |
+| `<data>/tmux.conf` | The configuration of the `bdd` tmux server (8.2). | `bdd`. |
+| `<project root>/.bdd/worktrees/<name>` | The worktree of one agent session (8.9). `.bdd/.gitignore` has `*`. | `bdd`, then the agent. |
 
 `<config>` and `<data>` come from the `directories` crate. On Linux they are
 `~/.config/bdd` and `~/.local/share/bdd`. On macOS both are
@@ -732,7 +912,7 @@ lock, reads the file, changes it, writes a temporary file and renames it.
    | --- | --- | --- |
    | Yes | Yes | Live session. |
    | Yes | No | Status `Exited`. The user can resume or remove it. |
-   | No | Yes | Make a record from the user options. |
+   | No | Yes | Make a record from the user options, the worktree included. |
 
 7. Load the snapshot and build the tree.
 8. Start the background tasks and draw the first frame.
@@ -749,11 +929,13 @@ show_closed = false
 reload_interval_secs = 10
 command_timeout_secs = 15
 
-[tmux]
+[tmux]                         # only the global file can set [tmux]
 socket = "bdd"
+user_config = false            # true: the bdd tmux server reads ~/.tmux.conf
 
 [agent]
 default = "claude"
+worktree = false               # true: each new agent session gets its own git worktree
 
 [agents.claude]
 command = "claude"
@@ -772,6 +954,7 @@ capture_interval_ms = 100
 bell_on_waiting = true
 focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
 focus_capture_interval_ms = 33 # the capture interval while the agent has the focus
+desktop_notify = false         # a desktop notification when an agent changes to Waiting
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
@@ -779,7 +962,9 @@ can come from anybody. `bdd` ignores the keys `bd_path`, `agents.*.command`,
 `agents.*.args` and `agents.*.permission_mode` in `.bdd.toml`, and shows a
 warning. The first three start programs. The last one can turn off the
 permission prompts of the agent. Thus only the global file can set them.
-beads has the same rule for `.beads/.env`.
+beads has the same rule for `.beads/.env`. `bdd` also ignores the `[tmux]`
+section in `.bdd.toml`, with a warning, because all projects share one tmux
+server.
 
 ## 12. Errors and logs
 
@@ -802,10 +987,11 @@ beads has the same rule for `.beads/.env`.
 | Unit | Hook event mapping. | JSON fixtures of Claude Code hook input. |
 | Snapshot | Tree row, Details view, status bar. | ratatui `TestBackend` and `insta`. |
 | Integration | `BdCli`. | A fake `bd` script on `PATH` that returns fixtures, errors and delays. |
-| Integration | tmux wrapper, start, stop, monitor. | Real tmux on a private socket (`bdd-test-<pid>`), with a fake agent script instead of `claude`. |
+| Integration | tmux wrapper, start, stop, monitor, worktrees. | Real tmux on a private socket (`bdd-test-<pid>-<n>`), with a fake agent script instead of `claude`, and a temporary git repository. |
 | Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDD_CONTRACT_TESTS=1`. |
 
-The tests never start the real `claude`.
+The tests never start the real `claude`, and never show a real desktop
+notification.
 
 ## 14. Phases
 
@@ -836,12 +1022,25 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 
 ### Phase 2: isolation and flow
 
-- A git worktree and a branch `bead/<id>` for each agent session. This is a
-  setting.
-- Bead actions in the UI: claim, change status, close.
-- More than one agent session on one bead.
-- Desktop notifications for `Waiting`.
-- "Start an agent on the next ready bead", from `bd ready --json`.
+- A git worktree and a branch `bead/<id>` for an agent session (8.9): the `w`
+  key, or the setting `agent.worktree`.
+- Bead actions in the UI: claim, change status, close, reopen (9.6).
+- More than one agent session on one bead (8.10, 9.5).
+- Desktop notifications for `Waiting` (8.11).
+- "Start an agent on the next ready bead", from `bd ready --json` (9.5).
+- Also: the `bdd` tmux server configuration (risk 10), a help overlay that
+  scrolls, the removal of old input queues, and the forget race (risk 11).
+
+**Exit check**:
+
+1. Press `w` on a bead. The agent runs in `.bdd/worktrees/<name>` on the
+   branch `bead/<id>`, and `git status` in the project root is clean.
+2. Press `s` on the same bead and confirm. The tree marker shows `×2`, and
+   `[` `]` change the session in the Agent view.
+3. Press `c`, `m`, `C` and `o` on a bead. `bd show` gives each new state, and
+   the tree shows it in 2 seconds or less.
+4. Press `S`. An agent starts on the first ready bead that is not an epic and
+   has no assignee.
 
 ### Phase 3: scale
 
@@ -858,18 +1057,18 @@ CLI commands `start`, `ls`, `attach` and `stop`.
    often, and many agents write. With many agents, a reload can wait longer
    than the 15 second timeout. Measure the effect with five real agents. If
    the contention is high, increase the reload interval or recommend the
-   server mode. In phase 2, do not kill a `bd` write at the timeout without a
-   check of its result.
+   server mode. Phase 2 checks the result of a write after a timeout (7.2).
 2. **Changes in the `bd` JSON output**: beads changes quickly. The local `bd`
    1.0.5 does not have `bd events`, but the upstream source has it. Keep the
    model tolerant and keep the contract test.
 3. **Changes in the Claude Code screen**: pane patterns break when Claude Code
    changes its UI. The hooks are the main source for this reason. Keep the
    pane fixtures up to date.
-4. **Agents in one working tree**: in version 1, all agents work in the
-   project root, and their changes can conflict. Phase 2 adds worktrees. Before
-   that work, confirm how `bd` finds the workspace from a linked git worktree
-   (`bd where` in the worktree).
+4. **Agents in one working tree**: without a worktree, all agents work in the
+   project root, and their changes can conflict. Phase 2 adds worktrees
+   (8.9). `bd` 1.0.5 finds the main workspace from a linked worktree, with
+   and without `BEADS_DIR`. The setting `agent.worktree` is `false` by
+   default, so a second agent from `s` works in the project root.
 5. **Nested tmux**: when `bdd` runs inside tmux, the attach makes a nested
    client. An alternative is to use the default tmux server of the user and
    `switch-client`. Decide this in phase 1.
@@ -877,20 +1076,37 @@ CLI commands `start`, `ls`, `attach` and `stop`.
    A separate dependency view (`bd dep tree`) can come later if users need it.
 7. **Pane patterns not confirmed**: the Claude Code pane fixtures are written
    by hand. No test has run the real `claude`. Capture real panes (idle,
-   running, permission prompt, question) and replace the fixtures.
+   running, permission prompt, question) and replace the fixtures. The trust
+   dialog fixtures of phase 2 come from strings in the Claude Code 2.1
+   binary, not from a real pane.
 8. **Watcher on Linux**: the workspace watcher was tested on macOS (FSEvents)
    only. Test it on Linux (inotify).
 9. **External dependencies**: `bd show` in 1.0.5 does not return `external:`
    dependencies. The Details view must take them from the `bd list` edges.
-10. **User tmux configuration**: when `bdd` starts the `bdd` tmux server, the
-    server reads `~/.tmux.conf`. This keeps the key bindings of the user for
-    an attach, but a user option can change the behavior of the agent panes.
-    Decide whether to start the server with `-f /dev/null` or with a `bdd`
-    configuration file.
-11. **Small known defects**: a `forget` in one process at the same time as a
-    monitor tick in a second process can bring the record back as `Exited`.
-    The session store and hook records use synchronous file I/O inside async
-    tasks. The files are small, so the delay is short.
+10. **User tmux configuration**: resolved in phase 2. The `bdd` tmux server
+    reads `<data>/tmux.conf` (8.2). An attach therefore uses the tmux default
+    key bindings, not the key bindings of the user. A server that started
+    before phase 2 keeps the user configuration until it stops.
+11. **Small known defects**: the session store and hook records use
+    synchronous file I/O inside async tasks. The files are small, so the
+    delay is short. Phase 2 fixed the forget race between two processes.
+12. **Shift-Enter not confirmed**: the TUI gets Shift-Enter only from a
+    terminal with the kitty keyboard protocol, and not when `bdd` runs inside
+    an outer tmux. tmux sends the extended key only to a program that asks
+    for it. No test has run this with the real `claude`. If `claude` does not
+    ask, change the setting to `extended-keys always`. At start, the
+    terminal query for the protocol can wait up to 2 seconds when the terminal
+    does not answer.
+13. **Slow worktree starts**: `git worktree add` runs the git hooks of the
+    repository (8.9).
+14. **Worktree starts from two processes**: one `bdd` process does the git
+    work for one start at a time. Two `bdd` processes that start a worktree
+    session on the same bead at the same time can select the same branch.
+    Then the second `git worktree add` fails.
+15. **A second checkout inside the project**: the worktrees are in
+    `.bdd/worktrees/` below the project root. Tools that do not read
+    `.gitignore` (for example some file watchers and search tools) see each
+    worktree as more source files.
 
 ## 16. References
 

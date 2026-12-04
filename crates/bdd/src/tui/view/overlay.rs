@@ -1,8 +1,7 @@
-//! Dialogs over the main screen: help, prompt input, stop confirmation and
-//! errors.
+//! Dialogs over the main screen: help, prompt and close reason inputs, the
+//! status menu, confirmations and errors.
 
-use bdd_beads::BeadStatus;
-use bdd_core::AgentStatus;
+use bdd_beads::BeadId;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
@@ -10,8 +9,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
-use crate::tui::app::{App, Overlay};
-use crate::tui::keymap;
+use crate::tui::app::{App, Overlay, STATUS_CHOICES, status_label};
+use crate::tui::help;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
@@ -19,11 +18,45 @@ use crate::tui::theme;
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     match app.overlay.as_ref()? {
         Overlay::Filter(_) => None,
-        Overlay::Help => {
-            help(app, area, buf);
+        Overlay::Help { scroll } => {
+            help(app, *scroll, area, buf);
             None
         }
-        Overlay::Prompt { bead, input, .. } => Some(prompt(area, buf, bead.as_str(), input)),
+        Overlay::Prompt { bead, input, .. } => {
+            let title = format!(" Prompt for {bead} ");
+            Some(input_dialog(area, buf, &title, input, ""))
+        }
+        Overlay::CloseReason { bead, input } => {
+            let title = format!(" Close {bead} ");
+            Some(input_dialog(area, buf, &title, input, "Reason (optional)"))
+        }
+        Overlay::StatusMenu { bead, index } => {
+            status_menu(app, bead, *index, area, buf);
+            None
+        }
+        Overlay::ConfirmStart { bead, worktree, .. } => {
+            let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
+            let question = if live == 1 {
+                "Start a second agent on "
+            } else {
+                "Start one more agent on "
+            };
+            let noun = if live == 1 { "agent" } else { "agents" };
+            let mut detail = format!("The bead has {live} live {noun}.");
+            if *worktree == Some(true) {
+                detail.push_str(" The new agent gets a new git worktree.");
+            }
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw(question),
+                    Span::styled(bead.to_string(), theme::accent()),
+                    Span::raw("? y/n"),
+                ]),
+                Line::styled(detail, theme::dim()),
+            ];
+            dialog(area, buf, " Start agent ", theme::ACCENT_BRIGHT, 64, &lines);
+            None
+        }
         Overlay::ConfirmStop { bead, name } => {
             let lines = vec![
                 Line::from(vec![
@@ -94,74 +127,83 @@ fn dialog(
     inner
 }
 
-fn help(app: &App, area: Rect, buf: &mut Buffer) {
-    let exit_key = app.exit_key.label();
-    let rows: Vec<(&str, &str)> = keymap::HELP
-        .iter()
-        .map(|&(key, action)| {
-            let key = if key == keymap::EXIT_KEY {
-                exit_key.as_str()
-            } else {
-                key
-            };
-            (key, action)
-        })
-        .collect();
-    let key_width = rows.iter().map(|(k, _)| text::width(k)).max().unwrap_or(0) + 2;
-    let mut lines: Vec<Line<'static>> = rows
-        .iter()
-        .map(|(key, action)| {
-            Line::from(vec![
-                Span::styled(text::pad(key, key_width), theme::accent()),
-                Span::raw((*action).to_owned()),
-            ])
-        })
-        .collect();
-    let agent = |status: AgentStatus, label: &'static str| {
-        [
-            Span::styled(status.glyph().to_string(), theme::agent(status)),
-            Span::styled(format!(" {label}  "), theme::dim()),
-        ]
+fn help(app: &App, scroll: usize, area: Rect, buf: &mut Buffer) {
+    let lines = help::lines(app);
+    let visible = help::visible_rows(area);
+    let scroll = scroll.min(lines.len().saturating_sub(visible));
+    let shown: Vec<Line<'static>> = lines.iter().skip(scroll).take(visible).cloned().collect();
+    let inner = dialog(
+        area,
+        buf,
+        " Keys ",
+        theme::ACCENT_BRIGHT,
+        help::width(area),
+        &shown,
+    );
+    let hidden = lines.len().saturating_sub(scroll + visible);
+    let more = match (scroll > 0, hidden > 0) {
+        (_, true) => format!(" ↓ {hidden} more "),
+        (true, false) => format!(" ↑ {scroll} more "),
+        (false, false) => return,
     };
-    let mut agents = vec![Span::styled(text::pad("Agents", key_width), theme::dim())];
-    agents.extend(agent(AgentStatus::Running, "running"));
-    agents.extend(agent(AgentStatus::Waiting, "waits"));
-    agents.extend(agent(AgentStatus::Idle, "idle"));
-    agents.extend(agent(AgentStatus::Starting, "starting"));
-    agents.extend(agent(AgentStatus::Exited { code: None }, "exited"));
-    let bead = |status: BeadStatus, blocked: bool| {
-        let (glyph, style) = theme::bead_status(status, blocked);
-        [
-            Span::styled(glyph.to_string(), style),
-            Span::styled(
-                format!(" {}  ", theme::bead_status_label(status, blocked)),
-                theme::dim(),
-            ),
-        ]
-    };
-    let mut beads = vec![Span::styled(text::pad("Beads", key_width), theme::dim())];
-    beads.extend(bead(BeadStatus::Open, false));
-    beads.extend(bead(BeadStatus::InProgress, false));
-    beads.extend(bead(BeadStatus::Open, true));
-    beads.extend(bead(BeadStatus::Deferred, false));
-    beads.extend(bead(BeadStatus::Closed, false));
-    lines.push(Line::default());
-    lines.push(Line::from(agents));
-    lines.push(Line::from(beads));
-    dialog(area, buf, " Keys ", theme::ACCENT_BRIGHT, 72, &lines);
+    let more = Line::styled(more, theme::faint());
+    let width = u16::try_from(more.width()).unwrap_or(0);
+    let x = inner.right().saturating_sub(width);
+    buf.set_line(x, inner.bottom(), &more, width);
 }
 
-fn prompt(area: Rect, buf: &mut Buffer, bead: &str, input: &Input) -> Position {
+/// The status menu: one row for each choice, the current status marked.
+fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buffer) {
+    let current = app
+        .tree
+        .as_ref()
+        .and_then(|t| t.bead(bead))
+        .map(|b| b.status);
+    let lines: Vec<Line<'static>> = STATUS_CHOICES
+        .iter()
+        .enumerate()
+        .map(|(i, &(status, key))| {
+            let (glyph, style) = theme::bead_status(status, false);
+            let selected = i == index;
+            let pointer = if selected { "› " } else { "  " };
+            let label_style = if selected {
+                theme::accent_bold()
+            } else {
+                Style::new()
+            };
+            let mut spans = vec![
+                Span::styled(pointer, theme::accent_bold()),
+                Span::styled(format!("{key}  "), theme::accent()),
+                Span::styled(format!("{glyph} "), style),
+                Span::styled(status_label(status), label_style),
+            ];
+            if current == Some(status) {
+                spans.push(Span::styled("  (current)", theme::dim()));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    let title = format!(" Status of {bead} ");
+    dialog(area, buf, &title, theme::ACCENT_BRIGHT, 44, &lines);
+}
+
+/// A one-line input in a dialog. An empty input shows the `hint`. Returns
+/// the cursor position.
+fn input_dialog(area: Rect, buf: &mut Buffer, title: &str, input: &Input, hint: &str) -> Position {
     let width = area.width.saturating_sub(8).min(90);
     let field = usize::from(width.saturating_sub(6));
     let scroll = input.visual_scroll(field);
     let shown: String = input.value().chars().skip(scroll).collect();
+    let value = if input.value().is_empty() {
+        Span::styled(text::truncate(hint, field), theme::faint())
+    } else {
+        Span::raw(text::truncate(&shown, field))
+    };
     let lines = vec![Line::from(vec![
         Span::styled("› ", theme::accent_bold()),
-        Span::raw(text::truncate(&shown, field)),
+        value,
     ])];
-    let title = format!(" Prompt for {bead} ");
-    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, width, &lines);
+    let inner = dialog(area, buf, title, theme::ACCENT_BRIGHT, width, &lines);
     let cursor = u16::try_from(input.visual_cursor().saturating_sub(scroll)).unwrap_or(0);
     Position::new(inner.x + 2 + cursor, inner.y)
 }

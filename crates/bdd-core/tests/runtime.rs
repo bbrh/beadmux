@@ -9,7 +9,10 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use bdd_core::runtime::{CaptureRequest, OPTION_AGENT_SESSION, Runtime, RuntimeOptions};
+use bdd_core::runtime::{
+    CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime,
+    RuntimeOptions, StartOptions,
+};
 use bdd_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, Config, CoreError, HookRecord,
     HookStatus, Paths, SessionStore,
@@ -107,6 +110,46 @@ impl TestEnv {
         self.open_with_interval(Duration::from_secs(1)).await
     }
 
+    /// Opens the runtime like `bdd` does, with the tmux configuration file of
+    /// `bdd`.
+    async fn open_like_bdd(&self) -> Runtime {
+        let agents = AgentRegistry::builtin().expect("agents");
+        Runtime::open(
+            self.paths.clone(),
+            self.config(),
+            agents,
+            self.options(Duration::from_secs(1)),
+        )
+        .await
+        .expect("open runtime")
+    }
+
+    /// Makes the project root a git repository with one commit.
+    fn git_init(&self) {
+        self.git_init_at(&self.root);
+    }
+
+    /// Makes `top` a git repository with one commit that has the README of
+    /// the project root.
+    fn git_init_at(&self, top: &Path) {
+        std::fs::write(self.root.join("README.md"), "test\n").expect("write readme");
+        git(top, &["init", "-q"]);
+        git(&self.root, &["add", "README.md"]);
+        git(
+            top,
+            &[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=test",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+    }
+
     async fn open_with_interval(&self, interval: Duration) -> Runtime {
         let agents = AgentRegistry::builtin().expect("agents");
         Runtime::open_with_tmux(
@@ -202,6 +245,24 @@ impl Drop for TestEnv {
     }
 }
 
+/// Runs git in `dir` and returns its stdout. The test fails when git fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8")
+}
+
 /// tmux keeps its socket file after `kill-server`.
 fn socket_path(socket: &str) -> Option<PathBuf> {
     let output = std::process::Command::new("id").arg("-u").output().ok()?;
@@ -221,6 +282,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         resumed_at: None,
         ended_at: None,
         exit_code: None,
+        worktree: None,
     }
 }
 
@@ -754,4 +816,319 @@ async fn a_second_process_sees_sessions_that_the_first_starts_and_stops() {
     let seen = second.find_session("bdd-t_1").expect("session");
     assert!(!seen.is_live());
     assert!(seen.session.ended_at.is_some());
+}
+
+fn options(worktree: Option<bool>, allow_more: bool) -> StartOptions {
+    StartOptions {
+        size: (80, 24),
+        worktree,
+        allow_more,
+    }
+}
+
+#[tokio::test]
+async fn more_sessions_on_one_bead_get_numbered_names() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let first = runtime
+        .start_agent_with("t.1", "One", options(None, false))
+        .await
+        .expect("first start");
+    assert_eq!(first.session.name, "bdd-t_1");
+    let err = runtime
+        .start_agent_with("t.1", "One", options(None, false))
+        .await
+        .expect_err("a start without allow_more");
+    assert!(matches!(err, CoreError::SessionLive { .. }), "{err:?}");
+    for expected in ["bdd-t_1-2", "bdd-t_1-3"] {
+        let view = runtime
+            .start_agent_with("t.1", "One", options(None, true))
+            .await
+            .expect("start with allow_more");
+        assert_eq!(view.session.name, expected);
+        assert_eq!(view.session.bead_id, "t.1");
+        assert_eq!(view.session.worktree, None);
+    }
+
+    // A bead id with the same session name gets the next free name.
+    let other = runtime
+        .start_agent_with("t_1", "Other", options(None, false))
+        .await
+        .expect("start of t_1");
+    assert_eq!(other.session.name, "bdd-t_1-4");
+    let panes = env.tmux.list_panes().await.expect("list panes");
+    let bead_of = |name: &str| {
+        panes
+            .iter()
+            .find(|pane| pane.session_name == name)
+            .and_then(|pane| pane.bead.clone())
+    };
+    assert_eq!(bead_of("bdd-t_1-4").as_deref(), Some("t_1"));
+    assert_eq!(bead_of("bdd-t_1-2").as_deref(), Some("t.1"));
+
+    // A bead id finds its session only when the bead has one live session.
+    assert_eq!(runtime.bead_sessions("t.1").len(), 3);
+    match runtime.resolve_session("t.1") {
+        Err(CoreError::AmbiguousSession { bead_id, mut names }) => {
+            names.sort();
+            assert_eq!(bead_id, "t.1");
+            assert_eq!(names, vec!["bdd-t_1", "bdd-t_1-2", "bdd-t_1-3"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(runtime.find_session("t.1").is_none());
+    assert_eq!(
+        runtime.find_session("t_1").map(|view| view.session.name),
+        Some("bdd-t_1-4".to_owned())
+    );
+    assert_eq!(
+        runtime
+            .find_session("bdd-t_1-2")
+            .map(|view| view.session.name),
+        Some("bdd-t_1-2".to_owned())
+    );
+    assert!(matches!(
+        runtime.resolve_session("nothing"),
+        Err(CoreError::UnknownSession(_))
+    ));
+
+    // An exited session of the same bead gives its name to a new session.
+    runtime.stop_agent("bdd-t_1-2").await.expect("stop");
+    runtime.stop_agent("bdd-t_1-3").await.expect("stop");
+    assert_eq!(
+        runtime.find_session("t.1").map(|view| view.session.name),
+        Some("bdd-t_1".to_owned())
+    );
+    let again = runtime
+        .start_agent_with("t.1", "One", options(None, true))
+        .await
+        .expect("start again");
+    assert_eq!(again.session.name, "bdd-t_1-2");
+    let names: Vec<String> = env
+        .store()
+        .load()
+        .expect("load")
+        .into_iter()
+        .map(|record| record.name)
+        .collect();
+    assert_eq!(names.iter().filter(|n| *n == "bdd-t_1-2").count(), 1);
+}
+
+#[tokio::test]
+async fn a_session_of_another_workspace_keeps_its_name() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    env.raw_session("bdd-t_1", "t.1", "/other/.beads", &[])
+        .await;
+    let view = runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    assert_eq!(view.session.name, "bdd-t_1-2");
+}
+
+#[tokio::test]
+async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    let view = runtime
+        .start_agent_with("t.1", "One", options(Some(true), false))
+        .await
+        .expect("start");
+    let tree = env.root.join(".bdd/worktrees/bdd-t_1");
+    assert_eq!(view.session.workdir, tree);
+    let worktree = view.session.worktree.clone().expect("worktree");
+    assert_eq!(worktree.path, tree);
+    assert_eq!(worktree.branch, "bead/t.1");
+    assert!(tree.join("README.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(env.root.join(".bdd/.gitignore")).expect("gitignore"),
+        "*\n"
+    );
+    assert_eq!(git(&env.root, &["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "bead/t.1"
+    );
+
+    env.wait_argv("bdd-t_1").await;
+    let data = env.paths.data_dir().join("argv");
+    let cwd = std::fs::read_to_string(data.join("bdd-t_1.cwd")).expect("cwd file");
+    assert_eq!(Path::new(cwd.trim()), tree);
+    let vars = std::fs::read_to_string(data.join("bdd-t_1.env")).expect("env file");
+    assert!(
+        vars.contains(&format!("BEADS_DIR={}\n", env.workspace.display())),
+        "{vars}"
+    );
+    let format = format!("#{{{OPTION_WORKTREE}}}|#{{{OPTION_BRANCH}}}|#{{{OPTION_WORKDIR}}}");
+    let options_text = env.tmux.display("bdd-t_1", &format).await.expect("display");
+    assert_eq!(
+        options_text,
+        format!("{}|bead/t.1|{}", tree.display(), tree.display())
+    );
+    let stored = env.store().load().expect("load");
+    assert_eq!(stored[0].worktree.as_ref(), Some(&worktree));
+
+    // A second session gets its own worktree and branch.
+    let second = runtime
+        .start_agent_with("t.1", "One", options(Some(true), true))
+        .await
+        .expect("second start");
+    assert_eq!(second.session.name, "bdd-t_1-2");
+    let second_tree = second.session.worktree.clone().expect("worktree");
+    assert_eq!(second_tree.path, env.root.join(".bdd/worktrees/bdd-t_1-2"));
+    assert_eq!(second_tree.branch, "bead/t.1-2");
+
+    // Stop keeps the worktree. A new start on the name uses it again.
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    runtime.stop_agent("bdd-t_1-2").await.expect("stop");
+    assert!(tree.is_dir());
+    let again = runtime
+        .start_agent_with("t.1", "One", options(Some(true), false))
+        .await
+        .expect("start again");
+    assert_eq!(again.session.name, "bdd-t_1");
+    assert_eq!(again.session.worktree.as_ref(), Some(&worktree));
+
+    // A resume needs the old directory.
+    let moved = env.root.join("moved-tree");
+    std::fs::rename(&second_tree.path, &moved).expect("move the worktree");
+    let err = runtime
+        .resume_agent("bdd-t_1-2", (80, 24))
+        .await
+        .expect_err("resume without the directory");
+    assert!(
+        matches!(&err, CoreError::WorkdirMissing { name, .. } if name == "bdd-t_1-2"),
+        "{err:?}"
+    );
+    std::fs::rename(&moved, &second_tree.path).expect("move back");
+    runtime
+        .resume_agent("bdd-t_1-2", (80, 24))
+        .await
+        .expect("resume in the worktree");
+    let branches = git(&env.root, &["branch", "--list", "bead/*"]);
+    assert!(branches.contains("bead/t.1-2"), "{branches}");
+
+    // A session without a record gets its worktree from the tmux options.
+    env.store()
+        .update(|records| records.clear())
+        .expect("clear");
+    runtime.refresh().await.expect("refresh");
+    let adopted = runtime.find_session("bdd-t_1").expect("adopted session");
+    assert_eq!(adopted.session.worktree.as_ref(), Some(&worktree));
+    assert_eq!(adopted.session.workdir, tree);
+}
+
+#[tokio::test]
+async fn a_worktree_needs_a_git_repository() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let err = runtime
+        .start_agent_with("t.1", "One", options(Some(true), false))
+        .await
+        .expect_err("start without git");
+    assert!(matches!(err, CoreError::NotGitRepository { .. }), "{err:?}");
+    assert!(runtime.sessions().borrow().is_empty());
+    assert!(!env.root.join(".bdd").exists());
+    // The failed start released its name.
+    let view = runtime
+        .start_agent_with("t.1", "One", options(Some(false), false))
+        .await
+        .expect("start without a worktree");
+    assert_eq!(view.session.name, "bdd-t_1");
+    assert_eq!(view.session.workdir, env.root);
+}
+
+#[tokio::test]
+async fn the_tmux_server_reads_the_config_file_of_bdd() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open_like_bdd().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let conf = env.paths.data_dir().join("tmux.conf");
+    assert!(conf.is_file());
+    let show = |args: &[&str]| {
+        let output = std::process::Command::new("tmux")
+            .args(["-L", &env.socket, "show-options"])
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .expect("tmux show-options");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+    assert_eq!(show(&["-s", "extended-keys"]).trim(), "extended-keys on");
+    assert_eq!(show(&["-s", "escape-time"]).trim(), "escape-time 10");
+    assert_eq!(show(&["-g", "history-limit"]).trim(), "history-limit 10000");
+    assert!(
+        show(&["-s", "terminal-features"]).contains("xterm*:extkeys"),
+        "{}",
+        show(&["-s", "terminal-features"])
+    );
+}
+
+#[tokio::test]
+async fn a_project_root_below_the_git_top_level_runs_in_the_same_place() {
+    let env = TestEnv::new(AGENT);
+    let top = env.root.parent().expect("parent").to_path_buf();
+    env.git_init_at(&top);
+    let runtime = env.open().await;
+    let view = runtime
+        .start_agent_with("t.1", "One", options(Some(true), false))
+        .await
+        .expect("start");
+    let tree = env.root.join(".bdd/worktrees/bdd-t_1");
+    assert_eq!(
+        view.session.worktree.map(|tree| tree.path),
+        Some(tree.clone())
+    );
+    assert_eq!(view.session.workdir, tree.join("project"));
+    assert!(tree.join("project/README.md").is_file());
+    env.wait_argv("bdd-t_1").await;
+    let cwd =
+        std::fs::read_to_string(env.paths.data_dir().join("argv/bdd-t_1.cwd")).expect("cwd file");
+    assert_eq!(Path::new(cwd.trim()), tree.join("project"));
+}
+
+#[tokio::test]
+async fn parallel_worktree_starts_get_their_own_names_and_branches() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    let (a, b) = tokio::join!(
+        runtime.start_agent_with("t.1", "One", options(Some(true), false)),
+        runtime.start_agent_with("t.1", "One", options(Some(true), false)),
+    );
+    let (ok, err) = match (a, b) {
+        (Ok(view), Err(err)) | (Err(err), Ok(view)) => (view, err),
+        other => panic!("one start must fail: {other:?}"),
+    };
+    assert_eq!(ok.session.name, "bdd-t_1");
+    assert!(
+        matches!(&err, CoreError::SessionLive { name, .. } if name == "bdd-t_1"),
+        "{err:?}"
+    );
+
+    let (a, b) = tokio::join!(
+        runtime.start_agent_with("t.2", "Two", options(Some(true), true)),
+        runtime.start_agent_with("t.2", "Two", options(Some(true), true)),
+    );
+    let mut pairs: Vec<(String, String)> = [a, b]
+        .into_iter()
+        .map(|view| {
+            let view = view.expect("start");
+            let tree = view.session.worktree.expect("worktree");
+            (view.session.name, tree.branch)
+        })
+        .collect();
+    pairs.sort();
+    assert_eq!(
+        pairs,
+        vec![
+            ("bdd-t_2".to_owned(), "bead/t.2".to_owned()),
+            ("bdd-t_2-2".to_owned(), "bead/t.2-2".to_owned()),
+        ]
+    );
 }

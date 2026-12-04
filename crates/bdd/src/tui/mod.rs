@@ -5,6 +5,7 @@
 mod app;
 mod details;
 mod exec;
+mod help;
 mod input;
 mod keymap;
 mod layout;
@@ -122,6 +123,7 @@ async fn main_loop(
         if terminal::panicked() {
             return Ok(());
         }
+        term.set_key_enhancement(app.focus.is_some())?;
         if app.take_dirty() {
             term.draw(app)?;
         }

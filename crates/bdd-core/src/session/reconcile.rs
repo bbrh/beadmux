@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::session::model::{AgentSession, TmuxState};
+use crate::session::model::{AgentSession, TmuxState, Worktree};
 
 /// One row of the tmux pane list of the `bdd` socket, with the user options
 /// that `bdd` sets on each session.
@@ -35,6 +35,10 @@ pub struct LiveRow {
     pub agent_session_id: Option<Uuid>,
     /// `#{session_created}`, when known.
     pub created: Option<DateTime<Utc>>,
+    /// `@bdd_workdir`: the directory where the agent runs, when known.
+    pub workdir: Option<PathBuf>,
+    /// `@bdd_worktree` and `@bdd_branch`, when the session has a worktree.
+    pub worktree: Option<Worktree>,
 }
 
 impl LiveRow {
@@ -91,8 +95,8 @@ impl Reconciled {
 /// Reconciles the store records of one workspace with the tmux rows.
 ///
 /// Rows of other workspaces are ignored. `workspace` and the `project` of each
-/// row must both be canonical paths. An adopted session gets `project_root` as
-/// its working directory. `now` is the time for `ended_at` and for an unknown
+/// row must both be canonical paths. An adopted session gets the `workdir` of
+/// its row, else `project_root`, as its working directory. `now` is the time for `ended_at` and for an unknown
 /// start time.
 pub fn reconcile(
     records: &[AgentSession],
@@ -145,12 +149,16 @@ pub fn reconcile(
             name: row.name.clone(),
             bead_id: row.bead_id.clone(),
             agent: row.agent.clone(),
-            workdir: project_root.to_path_buf(),
+            workdir: row
+                .workdir
+                .clone()
+                .unwrap_or_else(|| project_root.to_path_buf()),
             agent_session_id: row.agent_session_id,
             created_at: row.created.unwrap_or(now),
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            worktree: row.worktree.clone(),
         };
         if let TmuxState::Dead { code } = tmux {
             mark_ended(&mut session, code, now);
@@ -197,6 +205,7 @@ mod tests {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            worktree: None,
         }
     }
 
@@ -210,6 +219,8 @@ mod tests {
             dead_status: None,
             agent_session_id: None,
             created: None,
+            workdir: None,
+            worktree: None,
         }
     }
 
@@ -281,6 +292,21 @@ mod tests {
 
     fn live_created() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 4, 9, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn adopted_row_keeps_its_workdir_and_worktree() {
+        let mut live = row("bdd-y_2-2", WS);
+        let tree = PathBuf::from("/repo/.bdd/worktrees/bdd-y_2-2");
+        live.workdir = Some(tree.clone());
+        live.worktree = Some(Worktree {
+            path: tree.clone(),
+            branch: "bead/y.2-2".to_string(),
+        });
+        let out = run(&[], &[live.clone()]);
+        let adopted = &out.sessions[0].session;
+        assert_eq!(adopted.workdir, tree);
+        assert_eq!(adopted.worktree, live.worktree);
     }
 
     #[test]

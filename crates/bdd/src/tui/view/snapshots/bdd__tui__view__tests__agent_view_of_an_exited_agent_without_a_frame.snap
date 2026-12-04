@@ -12,5 +12,5 @@ expression: draw(&app)
 "│   ◌ P3 bdtest-q7d    Dark mode          ✕ │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ s start  ⏎ focus  p prompt  x stop  tab view  / filter  ? help  q quit                        bd ✓  tmux ✓ │"
+"│ r resume  s start  tab view  c claim  C close  q quit  ? help                                 bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

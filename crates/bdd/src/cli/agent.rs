@@ -6,9 +6,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use bdd_beads::BeadId;
-use bdd_core::runtime::{CaptureRequest, Runtime, SessionView};
-use bdd_core::session_name_for_bead;
+use bdd_beads::{Bead, BeadId};
+use bdd_core::runtime::{CaptureRequest, Runtime, SessionView, StartOptions};
+use bdd_core::{CoreError, session_name_for_bead};
 
 use crate::context::{AppContext, ToolState};
 
@@ -60,27 +60,58 @@ impl fmt::Display for PaneSize {
     }
 }
 
-/// `bdd start <bead>`: starts an agent with the title from `bd show`.
-pub async fn start(
-    ctx: &AppContext,
-    bead: &str,
-    size: Option<PaneSize>,
-) -> anyhow::Result<ExitCode> {
+/// The arguments of `bdd start`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartArgs {
+    /// The bead id. `None` starts on the next ready bead.
+    pub bead: Option<String>,
+    /// `Some(true)`: a new git worktree. `None`: the setting decides.
+    pub worktree: Option<bool>,
+    /// Start also when the bead has a live session.
+    pub another: bool,
+    pub size: Option<PaneSize>,
+}
+
+/// `bdd start <bead>` starts an agent with the title from `bd show`.
+/// `bdd start --next` starts an agent on the first bead of `bd ready` that
+/// [`next_ready`] accepts.
+pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     match &ctx.tools.claude {
         ToolState::Ok(_) => {}
         ToolState::Missing(hint) => bail!("the agent CLI is not installed: {hint}"),
         ToolState::Error(err) => bail!("the agent CLI does not work: {err}"),
     }
-    let detail = ctx
-        .beads
-        .show(&BeadId::new(bead))
-        .await
-        .with_context(|| format!("cannot read bead {bead}"))?;
-    let size = size.unwrap_or_else(PaneSize::of_terminal);
-    let view = runtime
-        .start_agent(detail.id.as_str(), &detail.title, (size.cols, size.rows))
-        .await?;
+    let (id, title) = match &args.bead {
+        Some(bead) => {
+            let detail = ctx
+                .beads
+                .show(&BeadId::new(bead))
+                .await
+                .with_context(|| format!("cannot read bead {bead}"))?;
+            (detail.id.as_str().to_owned(), detail.title)
+        }
+        None => {
+            let ready = ctx
+                .beads
+                .ready()
+                .await
+                .context("cannot read the ready beads")?;
+            let bead = next_ready(&ready, |id| has_live_session(runtime, id)).context(
+                "no ready bead to start: each ready bead is an epic, has an assignee \
+                     or has a live agent session",
+            )?;
+            println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
+            (bead.id.as_str().to_owned(), bead.title.clone())
+        }
+    };
+    let size = args.size.unwrap_or_else(PaneSize::of_terminal);
+    let options = StartOptions {
+        size: (size.cols, size.rows),
+        worktree: args.worktree,
+        allow_more: args.another,
+    };
+    let view = runtime.start_agent_with(&id, &title, options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }
@@ -88,20 +119,42 @@ pub async fn start(
         "Started agent session {} on bead {} ({size}).",
         view.session.name, view.session.bead_id
     );
-    println!("Attach with: bdd attach {}", view.session.bead_id);
+    if let Some(tree) = &view.session.worktree {
+        println!("Worktree: {} (branch {})", tree.path.display(), tree.branch);
+    }
+    println!("Attach with: bdd attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The first ready bead, in the order of `bd ready`, that is not an epic,
+/// has no assignee and has no live session. `bd ready` also gives epics and
+/// beads with an assignee, but the agent cannot claim a bead that has a
+/// different assignee.
+fn next_ready(ready: &[Bead], has_live: impl Fn(&str) -> bool) -> Option<&Bead> {
+    ready.iter().find(|bead| {
+        bead.issue_type != "epic"
+            && bead.assignee.as_deref().is_none_or(str::is_empty)
+            && !has_live(bead.id.as_str())
+    })
+}
+
+fn has_live_session(runtime: &Runtime, bead_id: &str) -> bool {
+    runtime
+        .bead_sessions(bead_id)
+        .iter()
+        .any(SessionView::is_live)
 }
 
 /// `bdd attach <bead|session>`: runs `tmux attach` with the terminal of the
 /// user and returns its exit status.
 pub async fn attach(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    let view = resolve(runtime, target)?;
+    let view = resolve(runtime, target, Want::Live)?;
     if !view.is_live() {
         bail!(
             "the agent session {} exited. Run `bdd resume {}` to start it again",
             view.session.name,
-            view.session.bead_id
+            view.session.name
         );
     }
     let mut command = tokio::process::Command::from(runtime.attach_command(&view.session.name));
@@ -112,7 +165,7 @@ pub async fn attach(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> 
 /// `bdd stop <bead|session>`.
 pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    let view = resolve(runtime, target)?;
+    let view = resolve(runtime, target, Want::Live)?;
     let was_live = view.is_live();
     runtime.stop_agent(&view.session.name).await?;
     if was_live {
@@ -133,7 +186,7 @@ pub async fn resume(
     size: Option<PaneSize>,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    let view = resolve(runtime, target)?;
+    let view = resolve(runtime, target, Want::Exited)?;
     let size = size.unwrap_or_else(PaneSize::of_terminal);
     let view = runtime
         .resume_agent(&view.session.name, (size.cols, size.rows))
@@ -148,12 +201,55 @@ pub async fn resume(
     Ok(ExitCode::SUCCESS)
 }
 
+/// The kind of session that a command needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// `attach` and `stop`.
+    Live,
+    /// `resume`.
+    Exited,
+}
+
 /// Finds a session by session name or bead id.
-fn resolve(runtime: &Runtime, target: &str) -> anyhow::Result<SessionView> {
-    runtime
+fn resolve(runtime: &Runtime, target: &str, want: Want) -> anyhow::Result<SessionView> {
+    let found = runtime
         .find_session(target)
-        .or_else(|| runtime.find_session(&session_name_for_bead(target)))
-        .with_context(|| format!("no agent session for {target}. Run `bdd ls` to see the sessions"))
+        .filter(|view| view.session.name == target);
+    if let Some(view) = found {
+        return Ok(view);
+    }
+    let sessions = runtime.bead_sessions(target);
+    if sessions.is_empty() {
+        return runtime
+            .find_session(&session_name_for_bead(target))
+            .with_context(|| {
+                format!("no agent session for {target}. Run `bdd ls` to see the sessions")
+            });
+    }
+    Ok(pick(target, sessions, want)?)
+}
+
+/// Picks the session of a bead that a command needs. More than one match
+/// is an error that names the sessions. Without a match, the newest session
+/// comes back, so the command can tell why it cannot run.
+fn pick(
+    bead_id: &str,
+    mut sessions: Vec<SessionView>,
+    want: Want,
+) -> Result<SessionView, CoreError> {
+    let wanted: Vec<&SessionView> = sessions
+        .iter()
+        .filter(|view| view.is_live() == (want == Want::Live))
+        .collect();
+    match wanted.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] if !sessions.is_empty() => Ok(sessions.swap_remove(0)),
+        [] => Err(CoreError::UnknownSession(bead_id.to_owned())),
+        many => Err(CoreError::AmbiguousSession {
+            bead_id: bead_id.to_owned(),
+            names: many.iter().map(|view| view.session.name.clone()).collect(),
+        }),
+    }
 }
 
 /// Waits a short time and reports an agent that exited at once, with its
@@ -205,6 +301,112 @@ fn exit_code(code: Option<i32>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bdd_core::{AgentSession, AgentStatus};
+    use chrono::{TimeZone, Utc};
+
+    fn view(name: &str, status: AgentStatus, minute: u32) -> SessionView {
+        SessionView {
+            session: AgentSession {
+                name: name.to_owned(),
+                bead_id: "x.1".to_owned(),
+                agent: "claude".to_owned(),
+                workdir: "/repo".into(),
+                agent_session_id: None,
+                created_at: Utc.with_ymd_and_hms(2026, 12, 4, 10, minute, 0).unwrap(),
+                resumed_at: None,
+                ended_at: None,
+                exit_code: None,
+                worktree: None,
+            },
+            status,
+            attached: false,
+        }
+    }
+
+    fn names(result: Result<SessionView, CoreError>) -> Result<String, Vec<String>> {
+        match result {
+            Ok(view) => Ok(view.session.name),
+            Err(CoreError::AmbiguousSession { names, .. }) => Err(names),
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    const EXITED: AgentStatus = AgentStatus::Exited { code: Some(0) };
+
+    #[test]
+    fn a_bead_with_many_live_sessions_needs_a_session_name() {
+        let sessions = vec![
+            view("bdd-x_1", AgentStatus::Running, 1),
+            view("bdd-x_1-2", AgentStatus::Idle, 2),
+            view("bdd-x_1-3", EXITED, 3),
+        ];
+        assert_eq!(
+            names(pick("x.1", sessions.clone(), Want::Live)),
+            Err(vec!["bdd-x_1".to_owned(), "bdd-x_1-2".to_owned()])
+        );
+        assert_eq!(
+            names(pick("x.1", sessions, Want::Exited)),
+            Ok("bdd-x_1-3".to_owned())
+        );
+        let err = CoreError::AmbiguousSession {
+            bead_id: "x.1".to_owned(),
+            names: vec!["bdd-x_1".to_owned(), "bdd-x_1-2".to_owned()],
+        };
+        assert!(err.to_string().contains("(bdd-x_1, bdd-x_1-2)"), "{err}");
+    }
+
+    #[test]
+    fn without_a_match_the_first_session_comes_back() {
+        let live = vec![view("bdd-x_1", AgentStatus::Running, 1)];
+        assert_eq!(
+            names(pick("x.1", live.clone(), Want::Live)),
+            Ok("bdd-x_1".to_owned())
+        );
+        assert_eq!(
+            names(pick("x.1", live, Want::Exited)),
+            Ok("bdd-x_1".to_owned())
+        );
+        let exited = vec![view("bdd-x_1-2", EXITED, 2), view("bdd-x_1", EXITED, 1)];
+        assert_eq!(
+            names(pick("x.1", exited.clone(), Want::Live)),
+            Ok("bdd-x_1-2".to_owned())
+        );
+        assert_eq!(
+            names(pick("x.1", exited, Want::Exited)),
+            Err(vec!["bdd-x_1-2".to_owned(), "bdd-x_1".to_owned()])
+        );
+        assert!(matches!(
+            pick("x.1", Vec::new(), Want::Live),
+            Err(CoreError::UnknownSession(_))
+        ));
+    }
+
+    #[test]
+    fn next_ready_skips_live_sessions_epics_and_assigned_beads() {
+        let bead = |id: &str, kind: &str, assignee: Option<&str>| -> Bead {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": format!("title {id}"), "status": "open",
+                "priority": 2, "issue_type": kind, "assignee": assignee,
+                "created_at": "2026-12-04T10:00:00Z", "updated_at": "2026-12-04T10:00:00Z"
+            }))
+            .unwrap()
+        };
+        let ready = vec![
+            bead("a.1", "task", None),
+            bead("a", "epic", None),
+            bead("a.2", "bug", Some("alice")),
+            bead("a.3", "task", Some("")),
+            bead("a.4", "feature", None),
+        ];
+        let next = |live: &[&str]| {
+            next_ready(&ready, |id| live.contains(&id)).map(|bead| bead.id.as_str().to_owned())
+        };
+        assert_eq!(next(&[]).as_deref(), Some("a.1"));
+        assert_eq!(next(&["a.1"]).as_deref(), Some("a.3"));
+        assert_eq!(next(&["a.1", "a.3"]).as_deref(), Some("a.4"));
+        assert_eq!(next(&["a.1", "a.3", "a.4"]), None);
+        assert!(next_ready(&[], |_| false).is_none());
+    }
 
     #[test]
     fn sizes_parse_and_print() {

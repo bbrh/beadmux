@@ -88,6 +88,11 @@ impl Paths {
         self.logs_dir().join("bdd.log")
     }
 
+    /// `<data>/tmux.conf`, the configuration file of the tmux server of `bdd`.
+    pub fn tmux_conf_file(&self) -> PathBuf {
+        self.data_dir.join("tmux.conf")
+    }
+
     /// `<data>/hooks`, the directory of hook records.
     pub fn hooks_dir(&self) -> PathBuf {
         self.data_dir.join("hooks")
@@ -203,6 +208,7 @@ mod tests {
         assert_eq!(paths.config_file(), Path::new("/c/config.toml"));
         assert_eq!(paths.agents_dir(), Path::new("/c/agents"));
         assert_eq!(paths.log_file(), Path::new("/d/logs/bdd.log"));
+        assert_eq!(paths.tmux_conf_file(), Path::new("/d/tmux.conf"));
         assert_eq!(
             paths.hook_record_file("bdd-x_1"),
             Path::new("/d/hooks/bdd-x_1.json")

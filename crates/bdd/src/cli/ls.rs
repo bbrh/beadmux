@@ -1,4 +1,5 @@
-//! `bdd ls`: the agent sessions of the workspace, as a table or as JSON.
+//! `bdd ls`: the agent sessions of the workspace, as a table or as JSON. The
+//! table has a BRANCH column when a session has a git worktree.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -38,6 +39,10 @@ struct JsonRow<'a> {
     age_secs: i64,
     agent_session_id: Option<Uuid>,
     workdir: &'a Path,
+    /// The git worktree of the session, if any.
+    worktree: Option<&'a Path>,
+    /// The branch of the git worktree, if any.
+    branch: Option<&'a str>,
     created_at: DateTime<Utc>,
     resumed_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
@@ -61,6 +66,8 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
                 age_secs: (now - session.run_started_at()).num_seconds().max(0),
                 agent_session_id: session.agent_session_id,
                 workdir: &session.workdir,
+                worktree: session.worktree.as_ref().map(|tree| tree.path.as_path()),
+                branch: session.worktree.as_ref().map(|tree| tree.branch.as_str()),
                 created_at: session.created_at,
                 resumed_at: session.resumed_at,
                 ended_at: session.ended_at,
@@ -74,23 +81,37 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
     if sessions.is_empty() {
         return "No agent sessions.\n".to_owned();
     }
-    let header = ["BEAD", "SESSION", "STATUS", "AGE"].map(str::to_owned);
-    let rows: Vec<[String; 4]> = sessions
+    let branches = sessions.iter().any(|view| view.session.worktree.is_some());
+    let mut header = vec!["BEAD", "SESSION"];
+    if branches {
+        header.push("BRANCH");
+    }
+    header.extend(["STATUS", "AGE"]);
+    let header: Vec<String> = header.into_iter().map(str::to_owned).collect();
+    let rows: Vec<Vec<String>> = sessions
         .iter()
         .map(|view| {
             let mut status = view.status.to_string();
             if view.attached {
                 status.push_str(", attached");
             }
-            [
-                view.session.bead_id.clone(),
-                view.session.name.clone(),
-                status,
-                format_age((now - view.session.run_started_at()).num_seconds()),
-            ]
+            let mut row = vec![view.session.bead_id.clone(), view.session.name.clone()];
+            if branches {
+                let branch = view
+                    .session
+                    .worktree
+                    .as_ref()
+                    .map(|tree| tree.branch.as_str());
+                row.push(branch.unwrap_or("-").to_owned());
+            }
+            row.push(status);
+            row.push(format_age(
+                (now - view.session.run_started_at()).num_seconds(),
+            ));
+            row
         })
         .collect();
-    let mut widths = header.clone().map(|cell| cell.chars().count());
+    let mut widths: Vec<usize> = header.iter().map(|cell| cell.chars().count()).collect();
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
@@ -99,7 +120,7 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
     let mut out = String::new();
     for row in std::iter::once(&header).chain(&rows) {
         let mut line = String::new();
-        for (index, (cell, width)) in row.iter().zip(widths).enumerate() {
+        for (index, (cell, width)) in row.iter().zip(&widths).enumerate() {
             if index + 1 == row.len() {
                 line.push_str(cell);
             } else {
@@ -126,7 +147,7 @@ fn format_age(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bdd_core::AgentSession;
+    use bdd_core::{AgentSession, Worktree};
     use chrono::{TimeDelta, TimeZone};
     use std::path::PathBuf;
 
@@ -146,6 +167,7 @@ mod tests {
                 resumed_at: None,
                 ended_at: None,
                 exit_code: None,
+                worktree: None,
             },
             status,
             attached: false,
@@ -181,6 +203,52 @@ x.1         bdd-x_1         Exited (3)         2h
 ";
         assert_eq!(render_table(&sessions, now()), expected);
         assert_eq!(render_table(&[], now()), "No agent sessions.\n");
+    }
+
+    fn with_worktree(mut view: SessionView, branch: &str) -> SessionView {
+        view.session.worktree = Some(Worktree {
+            path: PathBuf::from(format!("/repo/.bdd/worktrees/{}", view.session.name)),
+            branch: branch.to_owned(),
+        });
+        view
+    }
+
+    #[test]
+    fn table_shows_the_branch_when_a_session_has_a_worktree() {
+        let mut second = view("x.1", AgentStatus::Idle, TimeDelta::minutes(1));
+        second.session.name = "bdd-x_1-2".to_owned();
+        let sessions = [
+            with_worktree(
+                view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
+                "bead/x.1",
+            ),
+            with_worktree(second, "bead/x.1-2"),
+            view("y.2", AgentStatus::Waiting, TimeDelta::seconds(5)),
+        ];
+        let expected = "\
+BEAD  SESSION    BRANCH      STATUS   AGE
+x.1   bdd-x_1    bead/x.1    Running  4m
+x.1   bdd-x_1-2  bead/x.1-2  Idle     1m
+y.2   bdd-y_2    -           Waiting  5s
+";
+        assert_eq!(render_table(&sessions, now()), expected);
+    }
+
+    #[test]
+    fn json_has_the_worktree_and_the_branch() {
+        let sessions = [
+            with_worktree(
+                view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
+                "bead/x.1",
+            ),
+            view("y.2", AgentStatus::Idle, TimeDelta::minutes(4)),
+        ];
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json(&sessions, now()).unwrap()).unwrap();
+        assert_eq!(value[0]["branch"], "bead/x.1");
+        assert_eq!(value[0]["worktree"], "/repo/.bdd/worktrees/bdd-x_1");
+        assert_eq!(value[1]["branch"], serde_json::Value::Null);
+        assert_eq!(value[1]["worktree"], serde_json::Value::Null);
     }
 
     #[test]

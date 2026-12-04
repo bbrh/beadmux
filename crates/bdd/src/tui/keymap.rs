@@ -19,28 +19,65 @@ pub const HELP: &[(&str, &str)] = &[
     ("PgUp PgDn", "Scroll the right panel"),
     ("^u ^d", "Scroll the right panel a half page"),
     ("s", "Start an agent on the bead"),
+    ("w", "Start an agent in a new git worktree"),
+    ("S", "Start an agent on the next ready bead"),
+    ("[ ]", "Previous or next agent of the bead"),
     ("⏎", "Focus the agent: keys go to the agent"),
     (EXIT_KEY, "End the focus: keys go to bdd again"),
     ("f", "Attach full screen (detach: ^b d)"),
     ("p", "Send a prompt to the agent"),
     ("x", "Stop the agent"),
     ("r", "Resume the exited agent"),
+    ("c", "Claim the bead"),
+    ("m", "Change the status of the bead"),
+    ("C", "Close the bead with a reason"),
+    ("o", "Reopen a closed bead"),
     ("R", "Reload the beads"),
     ("?", "Show this help"),
     ("q  ^c", "Quit. The agents continue to run"),
 ];
 
-/// The hints of the status bar in the normal mode.
-pub const HINTS: &[(&str, &str)] = &[
+/// The help hint. The status bar keeps a place for it at the end.
+pub const HELP_HINT: (&str, &str) = ("?", "help");
+
+/// The hints for a bead without an agent session.
+pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("s", "start"),
+    ("w", "worktree"),
+    ("S", "next ready"),
+    ("c", "claim"),
+    ("m", "status"),
+    ("C", "close"),
+    ("/", "filter"),
+    ("q", "quit"),
+];
+
+/// The hints for a bead with a live agent session.
+pub const LIVE_HINTS: &[(&str, &str)] = &[
     ("⏎", "focus"),
     ("p", "prompt"),
     ("x", "stop"),
+    ("f", "full screen"),
     ("tab", "view"),
-    ("/", "filter"),
-    ("?", "help"),
+    ("s", "start more"),
     ("q", "quit"),
 ];
+
+/// The hint for a bead with more than one agent session.
+pub const SESSIONS_HINT: (&str, &str) = ("[ ]", "agent");
+
+/// The hints for a bead with an exited agent session.
+pub const EXITED_HINTS: &[(&str, &str)] = &[
+    ("r", "resume"),
+    ("s", "start"),
+    ("tab", "view"),
+    ("c", "claim"),
+    ("C", "close"),
+    ("q", "quit"),
+];
+
+/// The hints for a closed bead.
+pub const CLOSED_HINTS: &[(&str, &str)] = &[("o", "reopen"), ("/", "filter"), ("q", "quit")];
 
 /// The hints while the filter input is open.
 pub const FILTER_HINTS: &[(&str, &str)] = &[("⏎", "keep"), ("esc", "clear"), ("↑↓", "move")];
@@ -48,8 +85,25 @@ pub const FILTER_HINTS: &[(&str, &str)] = &[("⏎", "keep"), ("esc", "clear"), (
 /// The hints while the prompt input is open.
 pub const PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "cancel")];
 
-/// The hints while a confirmation is open.
-pub const CONFIRM_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n", "cancel")];
+/// The hints while the input for the close reason is open.
+pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];
 
-/// The hints while the help or an error dialog is open.
-pub const CLOSE_HINTS: &[(&str, &str)] = &[("esc", "close")];
+/// The hints while the status menu is open.
+pub const STATUS_HINTS: &[(&str, &str)] = &[
+    ("j k", "move"),
+    ("⏎", "set"),
+    ("o i b d", "set at once"),
+    ("esc", "cancel"),
+];
+
+/// The hints while the stop confirmation is open.
+pub const CONFIRM_STOP_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n", "cancel")];
+
+/// The hints while the start confirmation is open.
+pub const CONFIRM_START_HINTS: &[(&str, &str)] = &[("y", "start the agent"), ("n", "cancel")];
+
+/// The hints while the help is open.
+pub const HELP_HINTS: &[(&str, &str)] = &[("j k", "scroll"), ("esc", "close")];
+
+/// The hints while an error dialog is open.
+pub const DISMISS_HINTS: &[(&str, &str)] = &[("esc", "close")];

@@ -1,15 +1,19 @@
-//! The terminal: raw mode, the alternate screen, the panic hook, and the
-//! suspend and resume around an attach.
+//! The terminal: raw mode, the alternate screen, the keyboard enhancement,
+//! the panic hook, and the suspend and resume around an attach.
 
 use std::io::{self, Stdout, Write, stdout};
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
-    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+    enable_raw_mode, supports_keyboard_enhancement,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -20,6 +24,8 @@ use super::view;
 
 static PANICKED: AtomicBool = AtomicBool::new(false);
 static HOOK: Once = Once::new();
+/// True while bdd has pushed keyboard enhancement flags.
+static ENHANCED: AtomicBool = AtomicBool::new(false);
 
 /// True after a panic in any thread. The main loop then stops.
 pub fn panicked() -> bool {
@@ -41,8 +47,17 @@ fn install_panic_hook() {
 
 fn restore() -> io::Result<()> {
     let raw = disable_raw_mode();
+    // The alternate screen has its own stack of flags: pop before it ends.
+    let popped = pop_enhancement();
     execute!(stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show)?;
-    raw
+    popped.and(raw)
+}
+
+fn pop_enhancement() -> io::Result<()> {
+    if ENHANCED.swap(false, Ordering::SeqCst) {
+        execute!(stdout(), PopKeyboardEnhancementFlags)?;
+    }
+    Ok(())
 }
 
 fn setup() -> io::Result<()> {
@@ -54,6 +69,9 @@ fn setup() -> io::Result<()> {
 pub struct Term {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     active: bool,
+    /// The terminal supports the keyboard enhancement of the kitty
+    /// protocol. The query must run before the event stream starts.
+    can_enhance: bool,
 }
 
 impl Term {
@@ -64,6 +82,7 @@ impl Term {
             Ok(terminal) => Ok(Self {
                 terminal,
                 active: true,
+                can_enhance: supports_keyboard_enhancement().unwrap_or(false),
             }),
             Err(e) => {
                 let _ = restore();
@@ -79,6 +98,23 @@ impl Term {
     pub fn draw(&mut self, app: &App) -> io::Result<()> {
         self.terminal.draw(|frame| view::render(app, frame))?;
         Ok(())
+    }
+
+    /// Turns the keyboard enhancement on or off. bdd turns it on only for
+    /// the live focus: then the terminal reports Shift-Enter, and the agent
+    /// gets `S-Enter`. A terminal without the kitty protocol keeps its keys.
+    pub fn set_key_enhancement(&mut self, on: bool) -> io::Result<()> {
+        if !self.can_enhance || !self.active || ENHANCED.load(Ordering::SeqCst) == on {
+            return Ok(());
+        }
+        if on {
+            let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+            execute!(stdout(), PushKeyboardEnhancementFlags(flags))?;
+            ENHANCED.store(true, Ordering::SeqCst);
+            Ok(())
+        } else {
+            pop_enhancement()
+        }
     }
 
     pub fn bell(&mut self) -> io::Result<()> {

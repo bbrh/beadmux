@@ -40,7 +40,7 @@ agent.
 │                                             │   ⎿ Updated src/session/store.rs with 42 additions │
 │                                             │                                                    │
 ├─────────────────────────────────────────────┴────────────────────────────────────────────────────┤
-│ s start  ⏎ focus  p prompt  x stop  tab view  / search  ? help                     bd ✓  tmux ✓ │
+│ s start  ⏎ focus  p prompt  x stop  c claim  C close  tab view  ? help              bd ✓  tmux ✓ │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -72,6 +72,23 @@ collapsed parent shows the number of agents in its subtree.
   start.
 - The tree updates when an agent or a person changes beads.
 
+## Features in phase 2
+
+- Bead actions in the UI: claim, change the status, close with a reason, and
+  reopen.
+- A git worktree for an agent session, with its own branch `bead/<id>`. The
+  `w` key starts an agent in a new worktree. The setting `agent.worktree`
+  gives a worktree to each new agent. The worktrees are in
+  `.bdd/worktrees/` of the project, and git ignores this directory. `bdd`
+  never removes a worktree or a branch.
+- More than one agent session on a bead. `[` and `]` select the session.
+- Start an agent on the next ready bead (`S`, or `bdd start --next`). `bdd`
+  skips epics, beads with an assignee and beads with a live agent.
+- A desktop notification when an agent waits for input (setting
+  `ui.desktop_notify`, macOS and Linux).
+- A separate configuration for the tmux server of `bdd`, so your
+  `~/.tmux.conf` cannot change the agent panes (setting `tmux.user_config`).
+
 ## Not in version 1
 
 - A web dashboard, a daemon or remote access.
@@ -89,15 +106,38 @@ collapsed parent shows the number of agents in its subtree.
 - Claude Code (`claude`) on the `PATH`.
 - A stable Rust toolchain to build `bdd`.
 
-## Usage (planned)
+## Usage
 
 ```bash
-bdd                      # Open the TUI for the beads workspace of the current directory
-bdd start <bead-id>      # Start a Claude Code agent on a bead, without the TUI
-bdd ls                   # List the agent sessions and their status
-bdd attach <bead-id>     # Attach to the tmux session of the agent on a bead
-bdd stop <bead-id>       # Stop the agent on a bead
-bdd doctor               # Check the versions of bd, tmux and claude
+bdd                             # Open the TUI for the beads workspace of the current directory
+bdd start <bead-id>             # Start a Claude Code agent on a bead, without the TUI
+bdd start <bead-id> --worktree  # Start the agent in a new git worktree (--no-worktree: in the project root)
+bdd start <bead-id> --another   # Start one more agent on a bead that has a live agent
+bdd start --next                # Start an agent on the next ready bead
+bdd ls                          # List the agent sessions, their branches and their status
+bdd attach <bead-id|session>    # Attach to the tmux session of an agent
+bdd stop <bead-id|session>      # Stop an agent
+bdd resume <bead-id|session>    # Resume an agent that exited
+bdd doctor                      # Check the versions of bd, tmux and claude
+```
+
+When a bead has more than one live agent, give the session name. `bdd ls`
+shows the session names.
+
+Settings are in `config.toml` in the `bdd` config directory
+(`~/.config/bdd` on Linux, `~/Library/Application Support/bdd` on macOS).
+[ARCHITECTURE.md](ARCHITECTURE.md) section 11 lists all settings. The
+phase 2 settings:
+
+```toml
+[tmux]
+user_config = false     # true: the bdd tmux server reads ~/.tmux.conf
+
+[agent]
+worktree = false        # true: each new agent session gets its own git worktree
+
+[ui]
+desktop_notify = false  # true: a desktop notification when an agent waits for input
 ```
 
 | Key | Action |
@@ -108,13 +148,20 @@ bdd doctor               # Check the versions of bd, tmux and claude
 | `a` | Show or hide closed beads |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent |
-| `s` | Start an agent on the selected bead |
-| `Enter` | Focus the agent of the selected bead: all keys go to the agent in the right panel |
+| `s` | Start an agent on the selected bead. On a bead with a live agent, `bdd` asks before it starts a second agent |
+| `w` | Start an agent on the selected bead in a new git worktree |
+| `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
+| `[` `]` | Select the previous or next agent session of the bead |
+| `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdd again (setting `ui.focus_exit_key`) |
-| `f` | Attach full screen to the agent of the selected bead (detach: `Ctrl-b d`) |
-| `p` | Send a prompt to the agent of the selected bead |
-| `x` | Stop the agent of the selected bead |
-| `r` | Resume the exited agent of the selected bead |
+| `f` | Attach full screen to the selected agent (detach: `Ctrl-b d`) |
+| `p` | Send a prompt to the selected agent |
+| `x` | Stop the selected agent |
+| `r` | Resume the selected agent after it exited |
+| `c` | Claim the bead (`bd update --claim`) |
+| `m` | Change the status of the bead: open, in progress, blocked or deferred |
+| `C` | Close the bead. The reason is optional: an empty reason gives `Closed` |
+| `o` | Reopen a closed bead |
 | `?` | Show all key bindings |
 | `q` | Quit. The agents continue to run |
 
@@ -131,7 +178,7 @@ terminal UI. `bdd` does not try to match the aoe feature set.
 | A project registry holds many projects. | `bdd` opens the beads workspace of the current directory. |
 | Status detection uses agent hooks and pane parsing. | The same two levels, for Claude Code only in version 1. |
 | A daemon serves the TUI, the CLI and a web dashboard. | One TUI process. tmux keeps the agents alive. |
-| Worktrees and sandboxes isolate sessions. | Worktrees come in phase 2. No sandboxes. |
+| Worktrees and sandboxes isolate sessions. | An agent session can have its own git worktree. No sandboxes. |
 
 ## Roadmap
 
@@ -139,13 +186,14 @@ terminal UI. `bdd` does not try to match the aoe feature set.
    No agents.
 2. **Phase 1, version 1**: Claude Code agents in tmux, live output, status
    detection, attach, prompt, persistence.
-3. **Phase 2, isolation and flow**: a git worktree per bead, bead actions
-   (claim, close), notifications, start an agent on the next ready bead.
+3. **Phase 2, isolation and flow**: a git worktree per agent session, bead
+   actions (claim, status, close, reopen), more agents per bead,
+   notifications, start an agent on the next ready bead.
 4. **Phase 3, scale**: tmux control mode, more agents, the `bd serve` HTTP
    backend, incremental updates from the beads events journal.
 
-[ARCHITECTURE.md](ARCHITECTURE.md) gives the design and the exit criteria of
-each phase.
+Phases 0, 1 and 2 are implemented. [ARCHITECTURE.md](ARCHITECTURE.md) gives
+the design and the exit criteria of each phase.
 
 ## Credits
 

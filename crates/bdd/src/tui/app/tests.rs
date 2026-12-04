@@ -1,5 +1,5 @@
 use bdd_beads::fake::FakeBeadsClient;
-use bdd_beads::{BeadId, BeadsError};
+use bdd_beads::{BeadId, BeadsClient, BeadsError};
 use bdd_core::AgentStatus;
 use bdd_core::config::PanelView;
 use chrono::TimeDelta;
@@ -167,7 +167,11 @@ fn start_produces_a_command_with_the_pane_size() {
     assert!(cmds.contains(&Cmd::StartAgent {
         bead: BeadId::from("bdtest-k2m.1"),
         title: "Invoice export with a long title that does not fit".to_owned(),
-        size: (w, h - 1),
+        options: StartOptions {
+            size: (w, h - 1),
+            worktree: None,
+            allow_more: false,
+        },
     }));
     assert_eq!(app.view, PanelView::Agent);
     assert!(press(&mut app, 's').is_empty(), "a second start waits");
@@ -186,7 +190,9 @@ fn start_on_a_live_agent_and_a_failed_start() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
     assert!(press(&mut app, 's').is_empty());
-    assert!(flash_text(&app).starts_with("An agent already runs"));
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmStart { .. })));
+    assert!(press(&mut app, 'n').is_empty());
+    assert!(app.overlay.is_none());
 
     select(&mut app, "bdtest-hkd.3");
     press(&mut app, 's');
@@ -853,7 +859,7 @@ fn quit_keys_and_help() {
     assert_eq!(press(&mut app, 'q'), [Cmd::Quit]);
     assert_eq!(update(&mut app, ctrl('c')), [Cmd::Quit]);
     press(&mut app, '?');
-    assert!(matches!(app.overlay, Some(Overlay::Help)));
+    assert!(matches!(app.overlay, Some(Overlay::Help { scroll: 0 })));
     assert!(press(&mut app, 'q').is_empty(), "q closes the help first");
     assert!(app.overlay.is_none());
     press(&mut app, '/');
@@ -883,4 +889,594 @@ fn messages_expire_and_warnings_queue() {
     assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Error));
     update(&mut app, Msg::ActionDone("Stopped x.".to_owned()));
     assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Info));
+}
+
+fn bead_cmds(cmds: &[Cmd]) -> Vec<BeadAction> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::Bead(action) => Some(action.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn id(s: &str) -> BeadId {
+    BeadId::from(s)
+}
+
+#[test]
+fn claim_reloads_after_a_success_and_shows_a_failure() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    let cmds = press(&mut app, 'c');
+    assert_eq!(bead_cmds(&cmds), [BeadAction::Claim(id("bdtest-hkd.1"))]);
+    assert_eq!(flash_text(&app), "Claiming bdtest-hkd.1…");
+
+    let done = Msg::BeadActionDone(BeadAction::Claim(id("bdtest-hkd.1")), Ok(()));
+    let cmds = update(&mut app, done);
+    assert!(cmds.contains(&Cmd::ReloadBeads));
+    assert_eq!(flash_text(&app), "You claimed bdtest-hkd.1.");
+
+    let failed = Msg::BeadActionDone(
+        BeadAction::Claim(id("bdtest-hkd.1")),
+        Err("bd: database is locked".to_owned()),
+    );
+    let cmds = update(&mut app, failed);
+    assert!(!cmds.contains(&Cmd::ReloadBeads));
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, body })
+            if title == "Cannot claim bdtest-hkd.1" && body == "bd: database is locked"
+    ));
+}
+
+#[test]
+fn status_menu_sets_a_status() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    assert!(press(&mut app, 'm').is_empty());
+    assert!(matches!(
+        app.overlay,
+        Some(Overlay::StatusMenu { index: 0, .. })
+    ));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(
+        bead_cmds(&cmds).is_empty(),
+        "the current status changes nothing"
+    );
+    assert_eq!(flash_text(&app), "bdtest-hkd.1 is open already.");
+    assert!(app.overlay.is_none());
+
+    press(&mut app, 'm');
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Down));
+    press(&mut app, 'k');
+    assert!(matches!(
+        app.overlay,
+        Some(Overlay::StatusMenu { index: 1, .. })
+    ));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::SetStatus(
+            id("bdtest-hkd.1"),
+            BeadStatus::InProgress
+        )]
+    );
+    assert_eq!(
+        flash_text(&app),
+        "Changing the status of bdtest-hkd.1 to in progress…"
+    );
+
+    press(&mut app, 'm');
+    let cmds = press(&mut app, 'd');
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::SetStatus(
+            id("bdtest-hkd.1"),
+            BeadStatus::Deferred
+        )]
+    );
+    let done = BeadAction::SetStatus(id("bdtest-hkd.1"), BeadStatus::Deferred);
+    update(&mut app, Msg::BeadActionDone(done, Ok(())));
+    assert_eq!(
+        flash_text(&app),
+        "The status of bdtest-hkd.1 is now deferred."
+    );
+
+    press(&mut app, 'm');
+    assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
+    assert!(app.overlay.is_some());
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'm');
+    assert!(
+        matches!(app.overlay, Some(Overlay::StatusMenu { index: 1, .. })),
+        "the menu starts on the current status"
+    );
+}
+
+#[test]
+fn close_asks_for_an_optional_reason() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.3");
+    assert!(press(&mut app, 'C').is_empty());
+    assert!(matches!(app.overlay, Some(Overlay::CloseReason { .. })));
+    type_text(&mut app, "  ");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::Close {
+            bead: id("bdtest-hkd.3"),
+            reason: String::new(),
+        }],
+        "an empty reason closes the bead"
+    );
+    assert!(app.overlay.is_none());
+
+    press(&mut app, 'C');
+    type_text(&mut app, "Done in");
+    update(&mut app, Msg::Paste(" main\n".to_owned()));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::Close {
+            bead: id("bdtest-hkd.3"),
+            reason: "Done in main".to_owned(),
+        }]
+    );
+    assert!(app.overlay.is_none());
+    assert_eq!(flash_text(&app), "Closing bdtest-hkd.3…");
+
+    press(&mut app, 'C');
+    type_text(&mut app, "q");
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none(), "esc cancels the close");
+}
+
+#[test]
+fn reopen_only_a_closed_bead() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    assert!(press(&mut app, 'o').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "bdtest-hkd.1 is not closed. Only a closed bead can reopen."
+    );
+
+    press(&mut app, 'a');
+    select(&mut app, "bdtest-a91");
+    for c in ['c', 'm'] {
+        assert!(press(&mut app, c).is_empty(), "key {c}");
+        assert_eq!(
+            flash_text(&app),
+            "bdtest-a91 is closed. Press o to reopen it."
+        );
+    }
+    assert!(press(&mut app, 'C').is_empty());
+    assert_eq!(flash_text(&app), "bdtest-a91 is closed already.");
+    assert!(app.overlay.is_none());
+    let cmds = press(&mut app, 'o');
+    assert_eq!(bead_cmds(&cmds), [BeadAction::Reopen(id("bdtest-a91"))]);
+    let done = Msg::BeadActionDone(BeadAction::Reopen(id("bdtest-a91")), Ok(()));
+    assert!(update(&mut app, done).contains(&Cmd::ReloadBeads));
+    assert_eq!(flash_text(&app), "Reopened bdtest-a91.");
+}
+
+#[test]
+fn bead_action_failure_with_the_focus_shows_a_message() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    let failed = Msg::BeadActionDone(
+        BeadAction::Reopen(id("bdtest-a91")),
+        Err("no such bead".to_owned()),
+    );
+    update(&mut app, failed);
+    assert!(app.overlay.is_none());
+    assert_eq!(flash_text(&app), "Cannot reopen bdtest-a91: no such bead");
+}
+
+/// Two sessions on `bdtest-hkd.2`: the running first session and a second
+/// session in a worktree.
+fn two_sessions(second: AgentStatus) -> Arc<Vec<SessionView>> {
+    Arc::new(vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        testutil::extra_session("bdtest-hkd.2", second, 2),
+        session("bdtest-hkd.1", AgentStatus::Waiting),
+    ])
+}
+
+fn selected_name(app: &App) -> String {
+    app.selected_session()
+        .map(|s| s.session.name.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_most_urgent_live_session_is_the_default() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Waiting)));
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2-2");
+    assert_eq!(app.session_position(), Some((2, 2)));
+
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Idle)));
+    assert_eq!(
+        selected_name(&app),
+        "bdd-bdtest-hkd_2",
+        "running is more urgent"
+    );
+
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Running)));
+    assert_eq!(
+        selected_name(&app),
+        "bdd-bdtest-hkd_2-2",
+        "the newest of equals"
+    );
+
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Exited { code: Some(0) }, 2),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(
+        selected_name(&app),
+        "bdd-bdtest-hkd_2",
+        "a live session first"
+    );
+
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Exited { code: Some(0) }),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Exited { code: Some(1) }, 2),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2-2", "else the newest");
+
+    let row = app
+        .rows()
+        .into_iter()
+        .find(|r| r.id.as_str() == "bdtest-hkd.2")
+        .map(|r| r.marks.len());
+    assert_eq!(row, Some(2), "the tree has one mark for each session");
+}
+
+#[test]
+fn brackets_change_the_selected_session() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Waiting)));
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.right_view(), PanelView::Details);
+    app.agent_scroll = 3;
+    let cmds = press(&mut app, ']');
+    assert_eq!(app.right_view(), PanelView::Agent, "] shows the agent");
+    assert_eq!(app.agent_scroll, 0);
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2", "] wraps");
+    let target = stream_target(&cmds).flatten();
+    assert_eq!(target.map(|t| t.name), Some("bdd-bdtest-hkd_2".to_owned()));
+    assert_eq!(app.session_position(), Some((1, 2)));
+    press(&mut app, ']');
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2-2");
+    press(&mut app, '[');
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2");
+
+    // The choice stays when the statuses change.
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Waiting)));
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2");
+
+    // The agent keys act on the selected session.
+    press(&mut app, 'x');
+    assert_eq!(
+        press(&mut app, 'y'),
+        [Cmd::StopAgent("bdd-bdtest-hkd_2".to_owned())]
+    );
+    press(&mut app, ']');
+    press(&mut app, 'p');
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Prompt { name, .. }) if name == "bdd-bdtest-hkd_2-2"
+    ));
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(
+        press(&mut app, 'f'),
+        [Cmd::Attach("bdd-bdtest-hkd_2-2".to_owned())]
+    );
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.focus.as_ref().map(|f| f.name.as_str()),
+        Some("bdd-bdtest-hkd_2-2")
+    );
+    update(&mut app, ctrl('q'));
+
+    // A session that goes away gives the default selection back.
+    let list = vec![session("bdtest-hkd.2", AgentStatus::Running)];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2");
+    assert!(press(&mut app, ']').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "bdtest-hkd.2 has one agent. Press s to start one more."
+    );
+    select(&mut app, "bdtest-k2m");
+    press(&mut app, '[');
+    assert_eq!(
+        flash_text(&app),
+        "No agent on bdtest-k2m. Press s to start one."
+    );
+}
+
+#[test]
+fn resume_acts_on_the_selected_exited_session() {
+    let mut app = loaded(120, 30);
+    update(
+        &mut app,
+        Msg::Sessions(two_sessions(AgentStatus::Exited { code: Some(1) })),
+    );
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2");
+    press(&mut app, 'r');
+    assert!(flash_text(&app).starts_with("The agent on bdtest-hkd.2 runs"));
+    press(&mut app, ']');
+    let cmds = press(&mut app, 'r');
+    assert!(cmds.contains(&Cmd::ResumeAgent {
+        name: "bdd-bdtest-hkd_2-2".to_owned(),
+        size: app.pane_size(),
+    }));
+}
+
+#[test]
+fn n_visits_each_waiting_session() {
+    let mut app = loaded(120, 30);
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Waiting),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Running, 2),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Waiting, 3),
+        session("bdtest-hkd.1", AgentStatus::Waiting),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-q7d");
+    let visit = |app: &mut App, c: char| {
+        press(app, c);
+        (selected(app).to_owned(), selected_name(app))
+    };
+    let at = |bead: &str, name: &str| (bead.to_owned(), name.to_owned());
+    assert_eq!(visit(&mut app, 'n'), at("bdtest-hkd.2", "bdd-bdtest-hkd_2"));
+    assert_eq!(
+        visit(&mut app, 'n'),
+        at("bdtest-hkd.2", "bdd-bdtest-hkd_2-3")
+    );
+    assert_eq!(visit(&mut app, 'n'), at("bdtest-hkd.1", "bdd-bdtest-hkd_1"));
+    assert_eq!(
+        visit(&mut app, 'N'),
+        at("bdtest-hkd.2", "bdd-bdtest-hkd_2-3")
+    );
+    assert_eq!(visit(&mut app, 'N'), at("bdtest-hkd.2", "bdd-bdtest-hkd_2"));
+    assert_eq!(visit(&mut app, 'N'), at("bdtest-hkd.1", "bdd-bdtest-hkd_1"));
+}
+
+fn start_options(cmds: &[Cmd]) -> Option<(String, StartOptions)> {
+    cmds.iter().find_map(|c| match c {
+        Cmd::StartAgent { bead, options, .. } => Some((bead.to_string(), *options)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_second_agent_needs_a_confirmation() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'w').is_empty());
+    assert!(matches!(
+        app.overlay,
+        Some(Overlay::ConfirmStart {
+            worktree: Some(true),
+            ..
+        })
+    ));
+    assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
+    let cmds = press(&mut app, 'y');
+    let expected = StartOptions {
+        size: app.pane_size(),
+        worktree: Some(true),
+        allow_more: true,
+    };
+    assert_eq!(
+        start_options(&cmds),
+        Some(("bdtest-hkd.2".to_owned(), expected))
+    );
+    assert_eq!(
+        flash_text(&app),
+        "Starting an agent on bdtest-hkd.2 in a new git worktree…"
+    );
+    assert!(press(&mut app, 's').is_empty());
+    assert_eq!(flash_text(&app), "The agent on bdtest-hkd.2 is starting.");
+
+    // The new session becomes the selected session.
+    let started = testutil::extra_session("bdtest-hkd.2", AgentStatus::Starting, 2);
+    update(&mut app, Msg::AgentStarted(started));
+    assert!(app.starting.is_empty());
+    assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2-2");
+    assert_eq!(app.session_position(), Some((2, 2)));
+
+    press(&mut app, 's');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let options = start_options(&cmds).map(|(_, o)| o);
+    assert_eq!(
+        options.map(|o| (o.worktree, o.allow_more)),
+        Some((None, true))
+    );
+}
+
+#[test]
+fn w_starts_an_agent_in_a_worktree() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    let cmds = press(&mut app, 'w');
+    let options = start_options(&cmds).map(|(_, o)| o);
+    assert_eq!(
+        options.map(|o| (o.worktree, o.allow_more)),
+        Some((Some(true), false))
+    );
+    assert!(app.overlay.is_none());
+}
+
+#[tokio::test]
+async fn start_next_ready_bead() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m");
+    press(&mut app, 'h');
+    select(&mut app, "bdtest-hkd.2");
+    let cmds = press(&mut app, 'S');
+    assert!(cmds.contains(&Cmd::LoadReady));
+    assert_eq!(flash_text(&app), "Looking for the next ready bead…");
+
+    // The ready beads: two epics, a bead with a live agent, a bead with an
+    // assignee, then the bead for the agent.
+    let mut all = beads();
+    let mut taken = bdd_beads::fake::bead("bdtest-b0b", "Taken by bob");
+    taken.assignee = Some("bob".to_owned());
+    all.push(taken);
+    let client = FakeBeadsClient::with_beads(all.clone());
+    update(&mut app, Msg::BeadsLoaded(Ok(all)));
+    let ready = client.ready().await.unwrap_or_default();
+    let ids: Vec<&str> = ready.iter().map(|b| b.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "bdtest-hkd",
+            "bdtest-b0b",
+            "bdtest-hkd.1",
+            "bdtest-k2m",
+            "bdtest-k2m.1"
+        ]
+    );
+    let cmds = update(&mut app, Msg::ReadyLoaded(Ok(ready.clone())));
+    let (bead, options) = start_options(&cmds).unwrap_or_default();
+    assert_eq!(bead, "bdtest-k2m.1");
+    assert_eq!((options.worktree, options.allow_more), (None, false));
+    assert_eq!(selected(&app), "bdtest-k2m.1", "the collapsed parent opens");
+    assert_eq!(app.view, PanelView::Agent);
+
+    // A starting bead is skipped too.
+    let cmds = update(&mut app, Msg::ReadyLoaded(Ok(ready)));
+    assert!(start_options(&cmds).is_none());
+    assert_eq!(flash_text(&app), "No ready bead without an agent.");
+
+    let error = BeadsError::Closed;
+    update(&mut app, Msg::ReadyLoaded(Err(error)));
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, .. }) if title == "Cannot get the ready beads"
+    ));
+}
+
+#[test]
+fn desktop_notification_when_an_agent_waits() {
+    let mut init = testutil::init(120, 30);
+    init.ui.desktop_notify = true;
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    let notify = |cmds: &[Cmd]| cmds.iter().any(|c| matches!(c, Cmd::Notify { .. }));
+    assert!(!notify(&update(&mut app, Msg::Sessions(sessions()))));
+    update(&mut app, Msg::Sessions(sessions_without_waiting()));
+    let cmds = update(&mut app, Msg::Sessions(sessions()));
+    assert!(cmds.contains(&Cmd::Notify {
+        title: "bdd · demo".to_owned(),
+        body: "bdtest-hkd.1 waits for input: Login form".to_owned(),
+    }));
+    assert!(cmds.contains(&Cmd::Bell));
+
+    update(&mut app, Msg::Sessions(sessions_without_waiting()));
+    let mut list = sessions().as_ref().clone();
+    list.push(session("bdtest-k2m.1", AgentStatus::Waiting));
+    list.push(testutil::extra_session(
+        "bdtest-k2m.1",
+        AgentStatus::Waiting,
+        2,
+    ));
+    let cmds = update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert!(cmds.contains(&Cmd::Notify {
+        title: "bdd · demo".to_owned(),
+        body: "bdtest-hkd.1, bdtest-k2m.1 wait for input.".to_owned(),
+    }));
+
+    let mut quiet = loaded(120, 30);
+    update(&mut quiet, Msg::Sessions(sessions_without_waiting()));
+    let cmds = update(&mut quiet, Msg::Sessions(sessions()));
+    assert!(cmds.contains(&Cmd::Bell));
+    assert!(!notify(&cmds), "desktop_notify is false by default");
+}
+
+#[test]
+fn input_queues_go_when_their_session_ends() {
+    let mut app = loaded(120, 30);
+    let drops = |cmds: &[Cmd]| -> Vec<String> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Cmd::DropInputQueue(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(drops(&update(&mut app, Msg::Sessions(sessions()))).is_empty());
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        session("bdtest-hkd.1", AgentStatus::Exited { code: Some(0) }),
+    ];
+    let cmds = update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(drops(&cmds), ["bdd-bdtest-hkd_1"]);
+    let cmds = update(&mut app, Msg::Sessions(Arc::new(Vec::new())));
+    assert_eq!(drops(&cmds), ["bdd-bdtest-hkd_2"]);
+}
+
+#[test]
+fn help_scrolls_when_it_does_not_fit() {
+    let mut app = loaded(110, 20);
+    press(&mut app, '?');
+    let scroll = |app: &App| match app.overlay {
+        Some(Overlay::Help { scroll }) => scroll,
+        _ => usize::MAX,
+    };
+    let max = help::max_scroll(&app);
+    let page = help::visible_rows(app.screen) - 1;
+    assert!(max > page);
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(scroll(&app), 2);
+    press(&mut app, 'k');
+    assert_eq!(scroll(&app), 1);
+    update(&mut app, key(KeyCode::End));
+    assert_eq!(scroll(&app), max);
+    press(&mut app, 'j');
+    assert_eq!(scroll(&app), max, "the scroll stops at the end");
+    update(&mut app, key(KeyCode::PageUp));
+    assert_eq!(scroll(&app), max - page);
+    press(&mut app, 'g');
+    assert_eq!(scroll(&app), 0);
+    update(&mut app, key(KeyCode::PageDown));
+    assert_eq!(scroll(&app), page);
+    press(&mut app, '?');
+    assert!(app.overlay.is_none());
+
+    let mut tall = loaded(110, 60);
+    press(&mut tall, '?');
+    assert_eq!(help::max_scroll(&tall), 0);
+    press(&mut tall, 'j');
+    assert_eq!(scroll(&tall), 0);
+}
+
+#[test]
+fn shift_enter_in_the_focus_goes_as_s_enter() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    let shift_enter = Msg::Key(crossterm::event::KeyEvent::new(
+        KeyCode::Enter,
+        crossterm::event::KeyModifiers::SHIFT,
+    ));
+    let cmds = update(&mut app, shift_enter);
+    assert_eq!(inputs(&cmds), [key_input("S-Enter")]);
 }

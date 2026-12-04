@@ -5,14 +5,20 @@
 //! an agreement with the TUI owner.
 //!
 //! One async mutex serializes the monitor ticks and the operations that
-//! change sessions, so a tick never sees a half-done start or stop. The
-//! session store is read again at each tick, so sessions that a second `bdd`
-//! process starts or stops become visible.
+//! change sessions, so a tick never sees a half-done start or stop. A start
+//! with a git worktree releases the mutex while git works, and reserves the
+//! session name for this time. The session store is read again at each tick,
+//! so sessions that a second `bdd` process starts or stops become visible.
+//!
+//! A bead can have more than one agent session. The sessions are
+//! `bdd-<id>`, then `bdd-<id>-2`, `bdd-<id>-3`: a new session gets the first
+//! name that has no live tmux session and no record of a different bead. The
+//! user option `@bdd_bead` gives the bead of a session, never the name.
 
 mod monitor;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,12 +37,18 @@ use crate::error::{CoreError, io_err};
 use crate::paths::canonical_path;
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, SessionStore, StatusTracker,
-    is_valid_session_name, session_name_for_bead,
+    is_valid_session_name, session_name_for_bead, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdd` process
 /// reads it when it adopts a session without a record.
 pub const OPTION_AGENT_SESSION: &str = "@bdd_agent_session";
+/// The user option that holds the directory where the agent runs.
+pub const OPTION_WORKDIR: &str = "@bdd_workdir";
+/// The user option that holds the git worktree directory of the session.
+pub const OPTION_WORKTREE: &str = "@bdd_worktree";
+/// The user option that holds the branch of the git worktree.
+pub const OPTION_BRANCH: &str = "@bdd_branch";
 
 /// The default time between two monitor ticks.
 pub const DEFAULT_MONITOR_INTERVAL: Duration = Duration::from_secs(1);
@@ -54,6 +66,18 @@ pub struct RuntimeOptions {
     pub workspace: PathBuf,
     /// The time between two monitor ticks. The default is 1 second.
     pub monitor_interval: Duration,
+}
+
+/// The options of [`Runtime::start_agent_with`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    /// The pane size (columns, rows).
+    pub size: (u16, u16),
+    /// `Some(true)` starts the agent in a new git worktree, `Some(false)` in
+    /// the project root. `None` uses the setting `agent.worktree`.
+    pub worktree: Option<bool>,
+    /// Start the agent also when the bead has a live session already.
+    pub allow_more: bool,
 }
 
 /// One agent session with its current status.
@@ -100,6 +124,33 @@ struct Inner {
     store: SessionStore,
     sessions: watch::Sender<Arc<Vec<SessionView>>>,
     state: Mutex<State>,
+    /// The session names of starts that wait for git, with their bead ids.
+    /// A plain mutex, so that [`Reservation`] can release a name on drop.
+    reserved: std::sync::Mutex<HashMap<String, String>>,
+    /// Serializes the git work of starts, so that two starts do not choose
+    /// the same branch.
+    git: Mutex<()>,
+}
+
+/// A session name that a start holds while git works. Drop releases it,
+/// also when the caller drops the start future.
+struct Reservation<'a> {
+    inner: &'a Inner,
+    name: String,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.inner.reserved_names().remove(&self.name);
+    }
+}
+
+impl Inner {
+    fn reserved_names(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.reserved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 #[derive(Default)]
@@ -112,13 +163,15 @@ struct State {
 impl Runtime {
     /// Opens the runtime: loads the session store, reads tmux, reconciles
     /// them (ARCHITECTURE 10.2 step 6) and publishes the first session list.
+    /// The tmux client reads `<data>/tmux.conf` unless `tmux.user_config`
+    /// is true (see [`crate::tmux_conf`]).
     pub async fn open(
         paths: Paths,
         config: Config,
         agents: AgentRegistry,
         options: RuntimeOptions,
     ) -> Result<Runtime> {
-        let tmux = Tmux::new(options.tmux_socket.clone());
+        let tmux = tmux_conf::configure(&paths, &config, Tmux::new(options.tmux_socket.clone()))?;
         Self::open_with_tmux(paths, config, agents, options, tmux).await
     }
 
@@ -156,6 +209,8 @@ impl Runtime {
                 store,
                 sessions,
                 state: Mutex::new(State::default()),
+                reserved: std::sync::Mutex::new(HashMap::new()),
+                git: Mutex::new(()),
             }),
         };
         runtime.refresh().await?;
@@ -182,27 +237,71 @@ impl Runtime {
     }
 
     /// Starts an agent on a bead. `size` is the pane size (columns, rows).
-    /// Refuses when a live session for the bead exists.
+    /// Refuses when a live session for the bead exists. The setting
+    /// `agent.worktree` decides about a git worktree.
     pub async fn start_agent(
         &self,
         bead_id: &str,
         bead_title: &str,
         size: (u16, u16),
     ) -> Result<SessionView> {
-        let mut state = self.inner.state.lock().await;
+        let options = StartOptions {
+            size,
+            ..StartOptions::default()
+        };
+        self.start_agent_with(bead_id, bead_title, options).await
+    }
+
+    /// Starts an agent on a bead with [`StartOptions`].
+    ///
+    /// Without `allow_more`, a live session of the bead gives
+    /// [`CoreError::SessionLive`]. With a worktree, the agent runs in
+    /// `<project root>/.bdd/worktrees/<session name>` (see
+    /// [`crate::worktree`]), and the record has the worktree and its branch.
+    pub async fn start_agent_with(
+        &self,
+        bead_id: &str,
+        bead_title: &str,
+        options: StartOptions,
+    ) -> Result<SessionView> {
+        let inner = &self.inner;
+        let use_worktree = options.worktree.unwrap_or(inner.config.agent.worktree);
+        let mut state = inner.state.lock().await;
         self.tick(&mut state, false).await?;
-        let name = session_name_for_bead(bead_id);
-        if let Some(live) = self.current().iter().find(|view| {
-            view.is_live() && (view.session.bead_id == bead_id || view.session.name == name)
-        }) {
-            return Err(CoreError::SessionLive {
-                name: live.session.name.clone(),
-                bead_id: live.session.bead_id.clone(),
-            });
+        if !options.allow_more {
+            self.refuse_live_bead(bead_id)?;
         }
+        let name = self.free_session_name(&state, bead_id);
+        let (workdir, worktree) = if use_worktree {
+            // git can take seconds, so the monitor runs while git works.
+            inner
+                .reserved_names()
+                .insert(name.clone(), bead_id.to_owned());
+            let reservation = Reservation {
+                inner,
+                name: name.clone(),
+            };
+            drop(state);
+            let git = inner.git.lock().await;
+            let prepared = worktree::prepare(&inner.options.project_root, &name, bead_id).await;
+            drop(git);
+            state = inner.state.lock().await;
+            drop(reservation);
+            let prepared = prepared?;
+            // A second process can have used the name in the meantime.
+            self.tick(&mut state, false).await?;
+            if !options.allow_more {
+                self.refuse_live_bead(bead_id)?;
+            }
+            if !self.name_is_free(&state, &name, bead_id) {
+                return Err(bdd_tmux::TmuxError::DuplicateSession(name).into());
+            }
+            (prepared.workdir, Some(prepared.worktree))
+        } else {
+            (inner.options.project_root.clone(), None)
+        };
         self.clear_dead_session(&state, &name).await?;
 
-        let inner = &self.inner;
         let agent = inner.config.agent.default.clone();
         let def = inner.agents.require(&agent)?;
         let agent_config = inner.config.agent_config(&agent);
@@ -215,7 +314,7 @@ impl Runtime {
             bead_title,
             session_name: &name,
             agent_session_id,
-            project_root: &inner.options.project_root,
+            project_root: &workdir,
             workspace: &inner.options.workspace,
             bdd_exe: &inner.options.bdd_exe,
             mode: LaunchMode::Start,
@@ -233,8 +332,9 @@ impl Runtime {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            worktree,
         };
-        self.new_session(&record, plan, size).await?;
+        self.new_session(&record, plan, options.size).await?;
         inner.store.update(|records| {
             records.retain(|r| r.name != record.name);
             records.push(record.clone());
@@ -262,6 +362,12 @@ impl Runtime {
             .session
             .agent_session_id
             .ok_or_else(|| CoreError::NoAgentSessionId(name.to_owned()))?;
+        if !view.session.workdir.is_dir() {
+            return Err(CoreError::WorkdirMissing {
+                name: name.to_owned(),
+                path: view.session.workdir,
+            });
+        }
         self.clear_dead_session(&state, name).await?;
 
         let inner = &self.inner;
@@ -432,19 +538,47 @@ impl Runtime {
     }
 
     /// Finds a session by its session name, else by its bead id. For a bead
-    /// id, a live session comes first, then the last record.
+    /// id, the live session comes first, then the last record. Returns
+    /// `None` when nothing matches, or when the bead has more than one live
+    /// session: [`Runtime::resolve_session`] tells the two cases apart.
     pub fn find_session(&self, key: &str) -> Option<SessionView> {
-        let sessions = self.current();
+        self.resolve_session(key).ok()
+    }
+
+    /// Finds a session by its session name, else by its bead id, like
+    /// [`Runtime::find_session`]. Gives [`CoreError::AmbiguousSession`] when
+    /// the bead has more than one live session, and
+    /// [`CoreError::UnknownSession`] when nothing matches.
+    pub fn resolve_session(&self, key: &str) -> Result<SessionView> {
+        if let Some(view) = self.view(key) {
+            return Ok(view);
+        }
+        let sessions = self.bead_sessions(key);
+        let live: Vec<&SessionView> = sessions.iter().filter(|view| view.is_live()).collect();
+        if live.len() > 1 {
+            return Err(CoreError::AmbiguousSession {
+                bead_id: key.to_owned(),
+                names: live.iter().map(|view| view.session.name.clone()).collect(),
+            });
+        }
         sessions
+            .into_iter()
+            .next()
+            .ok_or_else(|| CoreError::UnknownSession(key.to_owned()))
+    }
+
+    /// The sessions of a bead: the live sessions first, then the newest run
+    /// first.
+    pub fn bead_sessions(&self, bead_id: &str) -> Vec<SessionView> {
+        let mut sessions: Vec<SessionView> = self
+            .current()
             .iter()
-            .find(|view| view.session.name == key)
-            .or_else(|| {
-                sessions
-                    .iter()
-                    .filter(|view| view.session.bead_id == key)
-                    .max_by_key(|view| (view.is_live(), view.session.run_started_at()))
-            })
+            .filter(|view| view.session.bead_id == bead_id)
             .cloned()
+            .collect();
+        sessions
+            .sort_by_key(|view| std::cmp::Reverse((view.is_live(), view.session.run_started_at())));
+        sessions
     }
 
     /// The options of the runtime, with canonical paths.
@@ -486,6 +620,55 @@ impl Runtime {
         } else {
             Err(CoreError::SessionNotLive(name.to_owned()))
         }
+    }
+
+    /// Refuses a start when the bead has a live session, or a start that
+    /// waits for git.
+    fn refuse_live_bead(&self, bead_id: &str) -> Result<()> {
+        let live = self
+            .current()
+            .iter()
+            .find(|view| view.is_live() && view.session.bead_id == bead_id)
+            .map(|view| view.session.name.clone());
+        let reserved = || {
+            self.inner
+                .reserved_names()
+                .iter()
+                .find(|(_, bead)| bead.as_str() == bead_id)
+                .map(|(name, _)| name.clone())
+        };
+        match live.or_else(reserved) {
+            Some(name) => Err(CoreError::SessionLive {
+                name,
+                bead_id: bead_id.to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The name for a new session of the bead: `bdd-<id>`, then
+    /// `bdd-<id>-2`, `bdd-<id>-3`, the first name that is free.
+    fn free_session_name(&self, state: &State, bead_id: &str) -> String {
+        let base = session_name_for_bead(bead_id);
+        std::iter::once(base.clone())
+            .chain((2u32..).map(|n| format!("{base}-{n}")))
+            .find(|name| self.name_is_free(state, name, bead_id))
+            .unwrap_or(base)
+    }
+
+    /// A name is free when no start reserves it, no tmux session of another
+    /// workspace and no live tmux session has it, and no record of a
+    /// different bead has it.
+    fn name_is_free(&self, state: &State, name: &str, bead_id: &str) -> bool {
+        let reserved = self.inner.reserved_names().contains_key(name);
+        let tmux_taken = state.panes.iter().any(|pane| {
+            pane.session_name == name
+                && (pane.project.as_deref() != Some(&self.inner.project_key) || !pane.pane_dead)
+        });
+        let record_taken = self.current().iter().any(|view| {
+            view.session.name == name && (view.session.bead_id != bead_id || view.is_live())
+        });
+        !reserved && !tmux_taken && !record_taken
     }
 
     /// The pane of the session `name` in this workspace, from the last tick.
@@ -533,6 +716,11 @@ impl Runtime {
         if let Some(id) = record.agent_session_id {
             user_options.push((OPTION_AGENT_SESSION.to_owned(), id.to_string()));
         }
+        user_options.push((OPTION_WORKDIR.to_owned(), path_text(&record.workdir)?));
+        if let Some(tree) = &record.worktree {
+            user_options.push((OPTION_WORKTREE.to_owned(), path_text(&tree.path)?));
+            user_options.push((OPTION_BRANCH.to_owned(), tree.branch.clone()));
+        }
         let spec = NewSession {
             name: record.name.clone(),
             cwd: plan.workdir,
@@ -545,4 +733,10 @@ impl Runtime {
         self.inner.tmux.new_session(&spec).await?;
         Ok(())
     }
+}
+
+fn path_text(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| CoreError::NonUtf8Path(path.to_path_buf()))
 }

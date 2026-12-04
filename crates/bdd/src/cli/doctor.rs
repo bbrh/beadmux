@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bdd_beads::{BdCli, BdCliConfig};
-use bdd_core::{AgentRegistry, Config, Paths};
+use bdd_core::{AgentRegistry, Config, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
 
@@ -44,6 +44,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         tools: ToolReport::check(&bd, &config, &agents).await,
         agent: config.agent.default.clone(),
         workspace,
+        tmux_conf: tmux_conf::config_file(&paths, &config),
         paths,
         socket: config.tmux.socket.clone(),
         warnings,
@@ -64,6 +65,9 @@ struct Report {
     workspace: Result<(PathBuf, PathBuf), String>,
     paths: Paths,
     socket: String,
+    /// The configuration file of the tmux server, or `None` for the
+    /// configuration of the user.
+    tmux_conf: Option<PathBuf>,
     warnings: Vec<String>,
 }
 
@@ -100,6 +104,7 @@ impl Report {
             ("data dir".to_owned(), path(self.paths.data_dir())),
             ("log file".to_owned(), path(&self.paths.log_file())),
             ("tmux socket".to_owned(), self.socket.clone()),
+            ("tmux config".to_owned(), self.tmux_conf_text()),
         ]);
         let width = lines
             .iter()
@@ -114,6 +119,16 @@ impl Report {
             out.push_str(&format!("warning: {warning}\n"));
         }
         out
+    }
+}
+
+impl Report {
+    fn tmux_conf_text(&self) -> String {
+        let file = self
+            .tmux_conf
+            .as_deref()
+            .map_or_else(|| "~/.tmux.conf (tmux.user_config)".to_owned(), path);
+        format!("{file}, read only when the tmux server starts")
     }
 }
 
@@ -144,6 +159,7 @@ mod tests {
             workspace,
             paths: Paths::new("/nonexistent/c", "/nonexistent/d"),
             socket: "bdd".into(),
+            tmux_conf: Some(PathBuf::from("/nonexistent/d/tmux.conf")),
             warnings: vec!["a warning".into()],
         }
     }
@@ -165,9 +181,24 @@ config file   /nonexistent/c/config.toml (not found)
 data dir      /nonexistent/d
 log file      /nonexistent/d/logs/bdd.log
 tmux socket   bdd
+tmux config   /nonexistent/d/tmux.conf, read only when the tmux server starts
 warning: a warning
 ";
         assert_eq!(report.render(), expected);
+    }
+
+    #[test]
+    fn user_config_shows_the_tmux_config_of_the_user() {
+        let mut report = report(
+            ToolState::Ok("2.1.0".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        report.tmux_conf = None;
+        assert!(has_line(
+            &report.render(),
+            "tmux config",
+            "~/.tmux.conf (tmux.user_config), read only when the tmux server starts"
+        ));
     }
 
     #[test]

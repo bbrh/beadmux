@@ -214,3 +214,61 @@ fn small_terminal() {
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     assert_snapshot!(draw(&app));
 }
+
+#[test]
+fn status_menu_and_close_reason_dialogs() {
+    let mut app = loaded(110, 14);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'm');
+    press(&mut app, 'j');
+    let menu = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'C');
+    let empty = draw(&app);
+    type_text(&mut app, "Done in main");
+    let reason = draw(&app);
+    assert_snapshot!(format!("{menu}\n{empty}\n{reason}"));
+}
+
+#[test]
+fn start_confirmation_dialog() {
+    let mut app = loaded(110, 12);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'w');
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn agent_view_with_two_sessions() {
+    let mut app = loaded(110, 12);
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Waiting, 2),
+        session("bdtest-hkd.1", AgentStatus::Idle),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    let waiting = draw(&app);
+    press(&mut app, ']');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+        },
+    );
+    let running = draw(&app);
+    assert_snapshot!(format!("{waiting}\n{running}"));
+}
+
+#[test]
+fn help_overlay_scrolls_on_a_small_terminal() {
+    let mut app = loaded(110, 20);
+    press(&mut app, '?');
+    let top = draw(&app);
+    press(&mut app, 'G');
+    let bottom = draw(&app);
+    assert_snapshot!(format!("{top}\n{bottom}"));
+}

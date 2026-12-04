@@ -14,7 +14,7 @@ use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::app::{Cmd, LoadedDetail, Msg, StreamTarget};
+use super::app::{BeadAction, Cmd, LoadedDetail, Msg, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 
 /// The wait after the last selection change before the details load.
@@ -24,6 +24,7 @@ pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
 /// Runs commands and owns the background tasks. Dropping it stops them.
 pub struct Executor {
+    beads: Arc<dyn BeadsClient>,
     runtime: Option<Runtime>,
     tx: MsgSender,
     reload: mpsc::Sender<()>,
@@ -67,7 +68,7 @@ impl Executor {
                 reload_rx,
                 tx.clone(),
             )),
-            tokio::spawn(detail_loader(beads, detail_rx, tx.clone())),
+            tokio::spawn(detail_loader(Arc::clone(&beads), detail_rx, tx.clone())),
         ];
         let capture_now = Arc::new(Notify::new());
         if let Some(runtime) = &runtime {
@@ -88,6 +89,7 @@ impl Executor {
             )));
         }
         Self {
+            beads,
             runtime,
             tx,
             reload,
@@ -115,9 +117,24 @@ impl Executor {
                 self.stream.send_replace(target);
             }
             Cmd::SendInput { name, input } => self.send_input(name, input),
-            Cmd::StartAgent { bead, title, size } => {
+            Cmd::DropInputQueue(name) => {
+                // The task ends when it has sent the waiting inputs.
+                self.inputs.remove(&name);
+            }
+            Cmd::StartAgent {
+                bead,
+                title,
+                options,
+            } => {
+                if self.runtime.is_none() {
+                    let _ = self.tx.send(Msg::AgentFailed {
+                        bead,
+                        error: "tmux is not available.".to_owned(),
+                    });
+                    return;
+                }
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let msg = match rt.start_agent(bead.as_str(), &title, size).await {
+                    let msg = match rt.start_agent_with(bead.as_str(), &title, options).await {
                         Ok(view) => Msg::AgentStarted(view),
                         Err(e) => Msg::AgentFailed {
                             bead,
@@ -125,6 +142,25 @@ impl Executor {
                         },
                     };
                     let _ = tx.send(msg);
+                });
+            }
+            Cmd::Bead(action) => {
+                let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
+                tokio::spawn(async move {
+                    let _ = tx.send(bead_action(beads.as_ref(), action).await);
+                });
+            }
+            Cmd::LoadReady => {
+                let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
+                tokio::spawn(async move {
+                    let _ = tx.send(Msg::ReadyLoaded(beads.ready().await));
+                });
+            }
+            Cmd::Notify { title, body } => {
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = bdd_core::notify::desktop(&title, &body) {
+                        tracing::warn!(error = %e, "cannot show a desktop notification");
+                    }
                 });
             }
             Cmd::ResumeAgent { name, size } => {
@@ -217,6 +253,17 @@ impl Drop for Executor {
             queue.task.abort();
         }
     }
+}
+
+/// Runs one bead action and returns the message with its result.
+async fn bead_action(beads: &dyn BeadsClient, action: BeadAction) -> Msg {
+    let result = match &action {
+        BeadAction::Claim(id) => beads.claim(id).await,
+        BeadAction::SetStatus(id, status) => beads.set_status(id, *status).await,
+        BeadAction::Close { bead, reason } => beads.close(bead, reason).await,
+        BeadAction::Reopen(id) => beads.reopen(id).await,
+    };
+    Msg::BeadActionDone(action, result.map_err(|e| e.to_string()))
 }
 
 /// Sends the input batches of a queue to one session.
@@ -468,6 +515,7 @@ pub fn to_text(raw: &str) -> Text<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bdd_beads::BeadStatus;
     use bdd_beads::fake::{FakeBeadsClient, FakeOp, bead};
 
     #[test]
@@ -630,6 +678,42 @@ mod tests {
             [Batch::Text("bad".into()), Batch::Text("ok".into())]
         );
         task.abort();
+    }
+
+    async fn first_status(client: &FakeBeadsClient) -> Option<BeadStatus> {
+        let beads = client.list_all().await.ok()?;
+        beads.first().map(|b| b.status)
+    }
+
+    #[tokio::test]
+    async fn bead_actions_change_the_beads_through_the_client() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "One")]);
+        let id = BeadId::from("x-1");
+        let msg = bead_action(&client, BeadAction::Claim(id.clone())).await;
+        assert!(matches!(
+            msg,
+            Msg::BeadActionDone(BeadAction::Claim(_), Ok(()))
+        ));
+        assert_eq!(client.calls(FakeOp::Claim), 1);
+        assert_eq!(first_status(&client).await, Some(BeadStatus::InProgress));
+
+        let blocked = BeadAction::SetStatus(id.clone(), BeadStatus::Blocked);
+        bead_action(&client, blocked).await;
+        assert_eq!(first_status(&client).await, Some(BeadStatus::Blocked));
+        let close = BeadAction::Close {
+            bead: id.clone(),
+            reason: "Done".to_owned(),
+        };
+        bead_action(&client, close).await;
+        assert_eq!(first_status(&client).await, Some(BeadStatus::Closed));
+        bead_action(&client, BeadAction::Reopen(id.clone())).await;
+        assert_eq!(first_status(&client).await, Some(BeadStatus::Open));
+
+        client.fail_next(FakeOp::Claim, bdd_beads::BeadsError::Closed);
+        match bead_action(&client, BeadAction::Claim(id)).await {
+            Msg::BeadActionDone(BeadAction::Claim(_), Err(error)) => assert!(!error.is_empty()),
+            other => panic!("unexpected message: {other:?}"),
+        }
     }
 
     #[tokio::test]

@@ -34,5 +34,5 @@ expression: draw(&app)
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ s start  ⏎ focus  p prompt  x stop  tab view  / filter  ? help  q quit                        bd ✓  tmux ✓ │"
+"│ ⏎ focus  p prompt  x stop  f full screen  tab view  s start more  q quit  ? help              bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

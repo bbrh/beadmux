@@ -10,6 +10,10 @@
 //! `beads.bd_path`, `agents.*.command`, `agents.*.args` and
 //! `agents.*.permission_mode`.
 //!
+//! The loader also ignores the `[tmux]` keys in a project file. All projects
+//! share one tmux server, and tmux reads its configuration file only when the
+//! server starts.
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error.
 
@@ -90,18 +94,23 @@ impl Default for BeadsConfig {
     }
 }
 
-/// The `[tmux]` section.
+/// The `[tmux]` section. Only the global file can set it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TmuxConfig {
     /// The tmux socket name (`tmux -L <socket>`).
     pub socket: String,
+    /// `true`: the tmux server of `bdd` reads the tmux configuration of the
+    /// user (`~/.tmux.conf`). `false`: it reads `<data>/tmux.conf`, a file
+    /// that `bdd` writes. tmux reads the file only when the server starts.
+    pub user_config: bool,
 }
 
 impl Default for TmuxConfig {
     fn default() -> Self {
         Self {
             socket: "bdd".to_string(),
+            user_config: false,
         }
     }
 }
@@ -112,12 +121,16 @@ impl Default for TmuxConfig {
 pub struct AgentSection {
     /// The agent definition id for new agent sessions.
     pub default: String,
+    /// New agent sessions run in their own git worktree,
+    /// `<project root>/.bdd/worktrees/<session name>`.
+    pub worktree: bool,
 }
 
 impl Default for AgentSection {
     fn default() -> Self {
         Self {
             default: "claude".to_string(),
+            worktree: false,
         }
     }
 }
@@ -186,6 +199,8 @@ pub struct UiConfig {
     pub focus_exit_key: String,
     /// The pane capture interval while an agent has the live focus.
     pub focus_capture_interval_ms: u64,
+    /// Show a desktop notification when an agent changes to `Waiting`.
+    pub desktop_notify: bool,
 }
 
 impl Default for UiConfig {
@@ -196,6 +211,7 @@ impl Default for UiConfig {
             bell_on_waiting: true,
             focus_exit_key: "ctrl-q".to_owned(),
             focus_capture_interval_ms: 33,
+            desktop_notify: false,
         }
     }
 }
@@ -288,14 +304,15 @@ const BEADS_KEYS: &[&str] = &[
     "reload_interval_secs",
     "command_timeout_secs",
 ];
-const TMUX_KEYS: &[&str] = &["socket"];
-const AGENT_KEYS: &[&str] = &["default"];
+const TMUX_KEYS: &[&str] = &["socket", "user_config"];
+const AGENT_KEYS: &[&str] = &["default", "worktree"];
 const UI_KEYS: &[&str] = &[
     "default_view",
     "capture_interval_ms",
     "bell_on_waiting",
     "focus_exit_key",
     "focus_capture_interval_ms",
+    "desktop_notify",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -306,6 +323,9 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "actor",
 ];
 const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path"];
+/// All projects share one tmux server, and tmux reads its configuration
+/// file only when the server starts. So only the global file sets `[tmux]`.
+const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
 
 impl Config {
@@ -385,10 +405,15 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
             kind: ConfigWarningKind::IgnoredInProject,
         });
     };
-    if let Some(toml::Value::Table(beads)) = table.get_mut("beads") {
-        for key in PROJECT_FORBIDDEN_BEADS {
-            if beads.remove(*key).is_some() {
-                warn(format!("beads.{key}"));
+    for (section, keys) in [
+        ("beads", PROJECT_FORBIDDEN_BEADS),
+        ("tmux", PROJECT_FORBIDDEN_TMUX),
+    ] {
+        if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
+            for key in keys {
+                if inner.remove(*key).is_some() {
+                    warn(format!("{section}.{key}"));
+                }
             }
         }
     }
@@ -500,6 +525,9 @@ mod tests {
         assert!(config.ui.bell_on_waiting);
         assert_eq!(config.ui.focus_exit_key, "ctrl-q");
         assert_eq!(config.ui.focus_capture_interval_ms, 33);
+        assert!(!config.tmux.user_config);
+        assert!(!config.agent.worktree);
+        assert!(!config.ui.desktop_notify);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, DEFAULT_PROMPT);
         assert!(claude.args.is_empty());
@@ -598,6 +626,34 @@ mod tests {
             ]
         );
         assert!(warnings[0].to_string().contains("only the global"));
+    }
+
+    #[test]
+    fn only_the_global_file_sets_tmux_keys() {
+        let global = "[tmux]\nsocket = \"g\"\nuser_config = true\n";
+        let project = r#"
+            [tmux]
+            socket = "p"
+            user_config = false
+            [agent]
+            worktree = true
+            [ui]
+            desktop_notify = true
+        "#;
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.tmux.socket, "g");
+        assert!(config.tmux.user_config);
+        assert!(config.agent.worktree);
+        assert!(config.ui.desktop_notify);
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::IgnoredInProject);
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["tmux.socket", "tmux.user_config"]);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
-use agent::PaneSize;
+use agent::{PaneSize, StartArgs};
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
 #[derive(Debug, Parser)]
@@ -40,8 +40,22 @@ struct Cli {
 enum Command {
     /// Start an agent on a bead, without the TUI.
     Start {
-        /// The bead id.
-        bead: String,
+        /// The bead id. Leave it out with `--next`.
+        #[arg(required_unless_present = "next")]
+        bead: Option<String>,
+        /// Start an agent on the next ready bead (`bd ready`) that is not an
+        /// epic, has no assignee and has no live agent session.
+        #[arg(long, conflicts_with_all = ["bead", "another"])]
+        next: bool,
+        /// Run the agent in a new git worktree. Overrides `agent.worktree`.
+        #[arg(long, overrides_with = "no_worktree")]
+        worktree: bool,
+        /// Run the agent in the project root. Overrides `agent.worktree`.
+        #[arg(long, overrides_with = "worktree")]
+        no_worktree: bool,
+        /// Start one more agent also when the bead has a live agent session.
+        #[arg(long)]
+        another: bool,
         /// The pane size, COLUMNSxROWS. The default is the terminal size.
         #[arg(long, value_name = "COLSxROWS")]
         size: Option<PaneSize>,
@@ -54,17 +68,17 @@ enum Command {
     },
     /// Attach the terminal to the agent session of a bead.
     Attach {
-        /// A bead id or a session name.
+        /// A session name, or a bead id with one live agent session.
         target: String,
     },
     /// Stop the agent of a bead. The record stays, so a resume is possible.
     Stop {
-        /// A bead id or a session name.
+        /// A session name, or a bead id with one live agent session.
         target: String,
     },
     /// Start an exited agent session again, with its conversation.
     Resume {
-        /// A bead id or a session name.
+        /// A session name, or a bead id with one exited agent session.
         target: String,
         /// The pane size, COLUMNSxROWS. The default is the terminal size.
         #[arg(long, value_name = "COLSxROWS")]
@@ -127,9 +141,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     };
     match command {
         Command::Doctor => doctor::run(&options).await,
-        Command::Start { bead, size } => {
+        Command::Start {
+            bead,
+            next,
+            worktree,
+            no_worktree,
+            another,
+            size,
+        } => {
             let ctx = AppContext::load(&options).await?;
-            agent::start(&ctx, &bead, size).await
+            let args = StartArgs {
+                bead: if next { None } else { bead },
+                worktree: worktree_choice(worktree, no_worktree),
+                another,
+                size,
+            };
+            agent::start(&ctx, &args).await
         }
         Command::Ls { json } => {
             let ctx = AppContext::load(&options).await?;
@@ -148,6 +175,17 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             agent::resume(&ctx, &target, size).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
+    }
+}
+
+/// `--worktree` gives `Some(true)`, `--no-worktree` gives `Some(false)`, no
+/// flag gives `None` (the setting `agent.worktree` decides). The last flag
+/// wins.
+fn worktree_choice(worktree: bool, no_worktree: bool) -> Option<bool> {
+    match (worktree, no_worktree) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
     }
 }
 
@@ -173,8 +211,15 @@ mod tests {
     fn start_takes_a_size() {
         let cli = Cli::parse_from(["bdd", "start", "x-1.2", "--size", "120x40"]);
         match cli.command {
-            Some(Command::Start { bead, size }) => {
-                assert_eq!(bead, "x-1.2");
+            Some(Command::Start {
+                bead,
+                size,
+                next,
+                another,
+                worktree,
+                no_worktree,
+            }) => {
+                assert_eq!(bead.as_deref(), Some("x-1.2"));
                 assert_eq!(
                     size,
                     Some(PaneSize {
@@ -182,10 +227,61 @@ mod tests {
                         rows: 40
                     })
                 );
+                assert!(!next && !another);
+                assert_eq!(worktree_choice(worktree, no_worktree), None);
             }
             other => panic!("{other:?}"),
         }
         assert!(Cli::try_parse_from(["bdd", "start", "x", "--size", "0x3"]).is_err());
+    }
+
+    /// Parses a `bdd start` command line into (bead, next, worktree, another).
+    fn start(args: &[&str]) -> Result<(Option<String>, bool, Option<bool>, bool), clap::Error> {
+        let cli = Cli::try_parse_from(args)?;
+        match cli.command {
+            Some(Command::Start {
+                bead,
+                next,
+                worktree,
+                no_worktree,
+                another,
+                ..
+            }) => Ok((bead, next, worktree_choice(worktree, no_worktree), another)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn start_takes_worktree_flags_and_another() {
+        let x = Some("x".to_owned());
+        assert_eq!(
+            start(&["bdd", "start", "x", "--worktree"]).unwrap(),
+            (x.clone(), false, Some(true), false)
+        );
+        assert_eq!(
+            start(&["bdd", "start", "x", "--no-worktree", "--another"]).unwrap(),
+            (x.clone(), false, Some(false), true)
+        );
+        // The last flag wins.
+        assert_eq!(
+            start(&["bdd", "start", "x", "--worktree", "--no-worktree"]).unwrap(),
+            (x.clone(), false, Some(false), false)
+        );
+        assert_eq!(
+            start(&["bdd", "start", "x", "--no-worktree", "--worktree"]).unwrap(),
+            (x, false, Some(true), false)
+        );
+    }
+
+    #[test]
+    fn start_next_takes_no_bead() {
+        assert_eq!(
+            start(&["bdd", "start", "--next", "--worktree"]).unwrap(),
+            (None, true, Some(true), false)
+        );
+        assert!(start(&["bdd", "start"]).is_err());
+        assert!(start(&["bdd", "start", "x", "--next"]).is_err());
+        assert!(start(&["bdd", "start", "--next", "--another"]).is_err());
     }
 
     #[test]

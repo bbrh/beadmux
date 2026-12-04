@@ -73,6 +73,11 @@ impl Tmux {
         &self.socket
     }
 
+    /// Returns the configuration file that a new server reads, if any.
+    pub fn config_file(&self) -> Option<&std::path::Path> {
+        self.config_file.as_deref()
+    }
+
     /// Returns the version from `tmux -V`.
     pub async fn version(&self) -> Result<TmuxVersion, TmuxError> {
         let args = vec!["-V".to_owned()];

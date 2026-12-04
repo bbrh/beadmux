@@ -7,7 +7,7 @@ use bdd_beads::fake::{FakeBeadsClient, bead, dependency};
 use bdd_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
 use bdd_core::config::{PanelView, UiConfig};
 use bdd_core::runtime::SessionView;
-use bdd_core::{AgentSession, AgentStatus, session_name_for_bead};
+use bdd_core::{AgentSession, AgentStatus, Worktree, session_name_for_bead};
 use chrono::{DateTime, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -79,10 +79,24 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            worktree: None,
         },
         status,
         attached: false,
     }
+}
+
+/// Session number `n` (2 or more) of a bead: `n` minutes newer than
+/// [`session`], in the worktree `bead/<id>-<n>`.
+pub fn extra_session(bead_id: &str, status: AgentStatus, n: u32) -> SessionView {
+    let mut view = session(bead_id, status);
+    view.session.name = format!("{}-{n}", view.session.name);
+    view.session.created_at += chrono::TimeDelta::minutes(i64::from(n));
+    view.session.worktree = Some(Worktree {
+        path: PathBuf::from(format!("/work/demo/.bdd/worktrees/{}", view.session.name)),
+        branch: format!("bead/{bead_id}-{n}"),
+    });
+    view
 }
 
 /// A running agent on `bdtest-hkd.2` and a waiting one on `bdtest-hkd.1`.

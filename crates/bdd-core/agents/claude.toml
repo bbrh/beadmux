@@ -79,6 +79,12 @@ contains_any = [
   "do you want to allow",
   "would you like to proceed?",
   "enter to select",
+  # The folder trust dialog, for example in a new git worktree. Claude Code
+  # 2.1 shows "Quick safety check" and "Yes, I trust this folder". Older
+  # versions show "Do you trust the files in this folder?".
+  "quick safety check: is this a project",
+  "yes, i trust this folder",
+  "do you trust the files in this folder",
 ]
 
 [[pane_rules]]

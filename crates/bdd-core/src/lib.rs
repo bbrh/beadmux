@@ -7,9 +7,12 @@ pub mod agent;
 pub mod config;
 pub mod error;
 mod fsutil;
+pub mod notify;
 pub mod paths;
 pub mod runtime;
 pub mod session;
+pub mod tmux_conf;
+pub mod worktree;
 
 pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};
 pub use agent::hook::{
@@ -23,7 +26,7 @@ pub use config::{AgentConfig, Config, ConfigOverrides, ConfigWarning, ConfigWarn
 pub use error::{CoreError, Result};
 pub use paths::Paths;
 pub use session::model::{
-    AgentSession, AgentStatus, TmuxState, is_valid_session_name, session_name_for_bead,
+    AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name, session_name_for_bead,
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;

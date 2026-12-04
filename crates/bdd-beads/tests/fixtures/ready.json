@@ -1,0 +1,75 @@
+[
+  {
+    "id": "t-6s1",
+    "title": "Gamma",
+    "status": "open",
+    "priority": 0,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T14:16:32Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T14:32:12Z",
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "t-bfg",
+    "title": "Epic",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "epic",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T14:32:59Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T14:32:59Z",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "t-xvx",
+    "title": "Alpha",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "task",
+    "assignee": "Test User",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T14:16:07Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T14:23:06Z",
+    "started_at": "2026-12-04T14:17:38Z",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "t-bfg.1",
+    "title": "Child",
+    "description": "Some *markdown*",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T14:33:19Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T14:33:19Z",
+    "labels": [
+      "urgent"
+    ],
+    "dependencies": [
+      {
+        "issue_id": "t-bfg.1",
+        "depends_on_id": "t-bfg",
+        "type": "parent-child",
+        "created_at": "2026-12-04T15:33:20Z",
+        "created_by": "Test User",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "t-bfg"
+  }
+]

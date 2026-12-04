@@ -16,7 +16,17 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let session = &view.session;
     let sep = || Span::styled(" · ", theme::faint());
     let style = theme::agent(view.status);
-    let mut spans = vec![
+    let mut spans = Vec::new();
+    // With more than one session, the position comes first: `[` and `]`
+    // change it.
+    if let Some((position, count)) = app.session_position().filter(|&(_, n)| n > 1) {
+        spans.push(Span::styled(
+            format!("{position}/{count}"),
+            theme::accent_bold(),
+        ));
+        spans.push(sep());
+    }
+    spans.extend([
         Span::styled(format!("{} {}", view.status.glyph(), view.status), style),
         sep(),
         Span::raw(session.agent.clone()),
@@ -26,8 +36,13 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             theme::dim(),
         ),
         sep(),
-        Span::styled(session.name.clone(), theme::dim()),
-    ];
+    ]);
+    // The session name comes last: a narrow panel cuts it first.
+    if let Some(worktree) = &session.worktree {
+        spans.push(Span::styled(worktree.branch.clone(), theme::accent()));
+        spans.push(sep());
+    }
+    spans.push(Span::styled(session.name.clone(), theme::dim()));
     if view.attached {
         spans.push(sep());
         spans.push(Span::styled("attached", theme::accent()));

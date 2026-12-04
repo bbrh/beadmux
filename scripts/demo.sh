@@ -41,6 +41,13 @@ bd defer "$I" >/dev/null 2>&1
 bd comments add "$A" "Use the existing redis cluster." >/dev/null 2>&1
 unset BEADS_DIR
 
+# A git repository with one commit, so that `w` can make worktrees.
+echo "# Demo project" > README.md
+git init -q .
+echo ".beads/" >> .git/info/exclude
+git add -A
+git -c user.name=bdd-demo -c user.email=bdd-demo@localhost commit -qm "Initial commit"
+
 if [ "$REAL" -eq 0 ]; then
   # The fake agent prints its arguments, shows an idle prompt, and echoes
   # each line that it receives.

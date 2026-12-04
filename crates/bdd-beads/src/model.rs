@@ -537,6 +537,21 @@ mod tests {
     }
 
     #[test]
+    fn parses_real_ready_output() {
+        let beads: Vec<Bead> = serde_json::from_str(&fixture("ready.json")).unwrap();
+        let ids: Vec<&str> = beads.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["t-6s1", "t-bfg", "t-xvx", "t-bfg.1"]);
+        assert!(beads.iter().all(|b| b.status == BeadStatus::Open));
+        assert_eq!(beads[1].issue_type, "epic");
+        assert_eq!(beads[2].assignee.as_deref(), Some("Test User"));
+        let child = &beads[3];
+        assert_eq!(child.parent, Some(id("t-bfg")));
+        assert_eq!(child.labels, vec!["urgent".to_owned()]);
+        assert_eq!(child.deps()[0].kind, DepKind::ParentChild);
+        assert!(beads[0].deps().is_empty());
+    }
+
+    #[test]
     fn parses_real_comments_where_and_version() {
         let comments: Vec<Comment> = serde_json::from_str(&fixture("comments.json")).unwrap();
         assert_eq!(comments.len(), 2);

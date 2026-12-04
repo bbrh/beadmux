@@ -1,6 +1,7 @@
 //! The status bar: key hints or a message on the left, tool health on the
 //! right.
 
+use bdd_beads::BeadStatus;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -33,7 +34,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             let text = text::truncate(&format!("{prefix}{}", flash.text), left_width);
             Line::styled(text, style)
         }
-        None => hints(hint_set(app), left_width),
+        None => hints(&hint_set(app), left_width),
     };
     buf.set_line(area.x, area.y, &left, area.width);
     let x = area.right().saturating_sub(health_width);
@@ -62,34 +63,88 @@ fn focus_line(app: &App, name: &str, width: usize) -> Line<'static> {
     super::fit(Line::from(spans), u16::try_from(width).unwrap_or(u16::MAX))
 }
 
-fn hint_set(app: &App) -> &'static [(&'static str, &'static str)] {
-    match app.overlay {
+/// The hints of the status bar.
+struct Hints {
+    set: Vec<(&'static str, &'static str)>,
+    /// A hint that stays at the end, also when the others do not fit.
+    last: Option<(&'static str, &'static str)>,
+}
+
+impl Hints {
+    fn of(set: &[(&'static str, &'static str)]) -> Self {
+        Self {
+            set: set.to_vec(),
+            last: None,
+        }
+    }
+}
+
+/// The hints for the open dialog, else for the selected bead and its agent.
+fn hint_set(app: &App) -> Hints {
+    let set = match app.overlay {
         Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
         Some(Overlay::Prompt { .. }) => keymap::PROMPT_HINTS,
-        Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_HINTS,
-        Some(Overlay::Help | Overlay::Error { .. }) => keymap::CLOSE_HINTS,
-        None => keymap::HINTS,
+        Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
+        Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
+        Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
+        Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
+        Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
+        Some(Overlay::Error { .. }) => keymap::DISMISS_HINTS,
+        None => return bead_hints(app),
+    };
+    Hints::of(set)
+}
+
+fn bead_hints(app: &App) -> Hints {
+    let closed = app
+        .selected_bead()
+        .is_some_and(|b| b.status == BeadStatus::Closed);
+    let session = app.selected_session();
+    let mut set = match session {
+        Some(view) if view.is_live() => keymap::LIVE_HINTS.to_vec(),
+        Some(_) => keymap::EXITED_HINTS.to_vec(),
+        None if closed => keymap::CLOSED_HINTS.to_vec(),
+        None => keymap::BEAD_HINTS.to_vec(),
+    };
+    if app.session_position().is_some_and(|(_, count)| count > 1) {
+        let at = set.len().min(3);
+        set.insert(at, keymap::SESSIONS_HINT);
+    }
+    Hints {
+        set,
+        last: Some(keymap::HELP_HINT),
     }
 }
 
 /// The hints that fit in `width` columns, as `key label` pairs.
-fn hints(set: &[(&str, &str)], width: usize) -> Line<'static> {
+fn hints(hints: &Hints, width: usize) -> Line<'static> {
+    let hint_width = |(key, label): &(&str, &str)| text::width(key) + 1 + text::width(label);
+    let reserved = hints.last.as_ref().map_or(0, |h| hint_width(h) + 2);
     let mut spans = Vec::new();
     let mut used = 0;
-    for (i, (key, label)) in set.iter().enumerate() {
-        let gap = if i == 0 { 0 } else { 2 };
-        let w = gap + text::width(key) + 1 + text::width(label);
-        if used + w > width {
+    for hint in &hints.set {
+        let gap = if spans.is_empty() { 0 } else { 2 };
+        let w = gap + hint_width(hint);
+        if used + w + reserved > width {
             break;
         }
         used += w;
-        if gap > 0 {
-            spans.push(Span::raw("  "));
-        }
-        spans.push(Span::styled((*key).to_owned(), theme::accent()));
-        spans.push(Span::styled(format!(" {label}"), theme::dim()));
+        push_hint(&mut spans, *hint);
+    }
+    if let Some(last) = hints.last
+        && used + reserved <= width
+    {
+        push_hint(&mut spans, last);
     }
     Line::from(spans)
+}
+
+fn push_hint(spans: &mut Vec<Span<'static>>, (key, label): (&str, &str)) {
+    if !spans.is_empty() {
+        spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled(key.to_owned(), theme::accent()));
+    spans.push(Span::styled(format!(" {label}"), theme::dim()));
 }
 
 fn health(app: &App) -> Line<'static> {

@@ -10,7 +10,7 @@ use bdd_beads::{
 };
 use bdd_core::AgentStatus;
 use bdd_core::config::{PanelView, UiConfig};
-use bdd_core::runtime::{PaneCursor, SessionView};
+use bdd_core::runtime::{PaneCursor, SessionView, StartOptions};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -18,11 +18,11 @@ use ratatui::text::Text;
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
-use super::details;
 use super::input::{self, AgentInput, ExitKey};
 use super::layout::{self, Areas, Panel};
 use super::mark::AgentMark;
 use super::text;
+use super::{details, help, theme};
 use crate::context::ToolReport;
 
 /// The largest scroll back in the Agent view, in lines.
@@ -45,6 +45,10 @@ pub enum Msg {
         bead: BeadId,
         error: String,
     },
+    /// The result of `bd ready`, for `S`.
+    ReadyLoaded(Result<Vec<Bead>, BeadsError>),
+    /// A bead action is complete. `Err` holds the error text.
+    BeadActionDone(BeadAction, Result<(), String>),
     /// An agent action (stop, resume, prompt, attach) is complete.
     ActionDone(String),
     ActionFailed(String),
@@ -78,7 +82,7 @@ pub enum Cmd {
     StartAgent {
         bead: BeadId,
         title: String,
-        size: (u16, u16),
+        options: StartOptions,
     },
     ResumeAgent {
         name: String,
@@ -99,6 +103,89 @@ pub enum Cmd {
     /// Captures the pane of a session for the Agent view, or stops the
     /// capture with `None`.
     StreamPane(Option<StreamTarget>),
+    /// Removes the input queue of a session that is not live.
+    DropInputQueue(String),
+    /// Changes a bead through the beads client.
+    Bead(BeadAction),
+    /// Gets the ready beads (`bd ready`), for `S`.
+    LoadReady,
+    /// Shows a desktop notification.
+    Notify {
+        title: String,
+        body: String,
+    },
+}
+
+/// A change of a bead through `bd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeadAction {
+    Claim(BeadId),
+    /// A status other than `closed`.
+    SetStatus(BeadId, BeadStatus),
+    Close {
+        bead: BeadId,
+        reason: String,
+    },
+    Reopen(BeadId),
+}
+
+impl BeadAction {
+    pub fn bead(&self) -> &BeadId {
+        match self {
+            Self::Claim(id) | Self::SetStatus(id, _) | Self::Reopen(id) => id,
+            Self::Close { bead, .. } => bead,
+        }
+    }
+
+    /// The status bar message while the action runs.
+    fn progress_text(&self) -> String {
+        let id = self.bead();
+        match self {
+            Self::Claim(_) => format!("Claiming {id}…"),
+            Self::SetStatus(_, status) => {
+                format!("Changing the status of {id} to {}…", status_label(*status))
+            }
+            Self::Close { .. } => format!("Closing {id}…"),
+            Self::Reopen(_) => format!("Reopening {id}…"),
+        }
+    }
+
+    /// The status bar message after a success.
+    fn done_text(&self) -> String {
+        let id = self.bead();
+        match self {
+            Self::Claim(_) => format!("You claimed {id}."),
+            Self::SetStatus(_, status) => {
+                format!("The status of {id} is now {}.", status_label(*status))
+            }
+            Self::Close { .. } => format!("Closed {id}."),
+            Self::Reopen(_) => format!("Reopened {id}."),
+        }
+    }
+
+    /// The title of the error after a failure.
+    fn failed_title(&self) -> String {
+        let id = self.bead();
+        match self {
+            Self::Claim(_) => format!("Cannot claim {id}"),
+            Self::SetStatus(..) => format!("Cannot change the status of {id}"),
+            Self::Close { .. } => format!("Cannot close {id}"),
+            Self::Reopen(_) => format!("Cannot reopen {id}"),
+        }
+    }
+}
+
+/// The choices of the status menu (`m`) and their keys.
+pub const STATUS_CHOICES: [(BeadStatus, char); 4] = [
+    (BeadStatus::Open, 'o'),
+    (BeadStatus::InProgress, 'i'),
+    (BeadStatus::Blocked, 'b'),
+    (BeadStatus::Deferred, 'd'),
+];
+
+/// The display name of a bead status, for example `in progress`.
+pub fn status_label(status: BeadStatus) -> &'static str {
+    theme::bead_status_label(status, false)
 }
 
 /// The session that the Agent view shows.
@@ -169,7 +256,10 @@ pub struct Flash {
 /// A dialog or an input over the main screen.
 #[derive(Debug, Clone)]
 pub enum Overlay {
-    Help,
+    /// The help. `scroll` is the first visible help line.
+    Help {
+        scroll: usize,
+    },
     Filter(Input),
     Prompt {
         bead: BeadId,
@@ -179,6 +269,23 @@ pub enum Overlay {
     ConfirmStop {
         bead: BeadId,
         name: String,
+    },
+    /// Asks before one more agent starts on a bead with a live agent.
+    ConfirmStart {
+        bead: BeadId,
+        title: String,
+        worktree: Option<bool>,
+    },
+    /// The status menu (`m`). `index` is the selected choice of
+    /// [`STATUS_CHOICES`].
+    StatusMenu {
+        bead: BeadId,
+        index: usize,
+    },
+    /// The input of the close reason (`C`). The reason is optional.
+    CloseReason {
+        bead: BeadId,
+        input: Input,
     },
     Error {
         title: String,
@@ -220,6 +327,8 @@ pub struct App {
     pub beads_error: Option<String>,
     pub sessions: Arc<Vec<SessionView>>,
     sessions_seen: bool,
+    /// The agent session that the user selected for a bead, by name.
+    chosen: HashMap<BeadId, String>,
     pub details: HashMap<BeadId, DetailEntry>,
     /// The right panel view that the user selected last.
     pub view: PanelView,
@@ -262,6 +371,7 @@ impl App {
             beads_error: None,
             sessions: Arc::new(Vec::new()),
             sessions_seen: false,
+            chosen: HashMap::new(),
             details: HashMap::new(),
             overlay: None,
             flash: None,
@@ -316,30 +426,56 @@ impl App {
         self.tree.as_ref()?.bead(self.selected_id()?)
     }
 
-    /// The session of a bead: the live one, else the newest one.
-    pub fn session_for(&self, id: &BeadId) -> Option<&SessionView> {
-        let mut found: Option<&SessionView> = None;
-        for view in self
+    /// The agent sessions of a bead, the oldest first.
+    pub fn sessions_of(&self, id: &BeadId) -> Vec<&SessionView> {
+        let mut list: Vec<&SessionView> = self
             .sessions
             .iter()
             .filter(|s| s.session.bead_id == id.as_str())
-        {
-            found = match found {
-                Some(prev) if prev.is_live() && !view.is_live() => Some(prev),
-                Some(prev)
-                    if prev.is_live() == view.is_live()
-                        && prev.session.created_at > view.session.created_at =>
-                {
-                    Some(prev)
-                }
-                _ => Some(view),
-            };
+            .collect();
+        list.sort_by(|a, b| {
+            (a.session.created_at, &a.session.name).cmp(&(b.session.created_at, &b.session.name))
+        });
+        list
+    }
+
+    /// The selected session of a bead: the session that the user selected,
+    /// else the most urgent live session, else the newest session.
+    pub fn session_for(&self, id: &BeadId) -> Option<&SessionView> {
+        let list = self.sessions_of(id);
+        let chosen = self
+            .chosen
+            .get(id)
+            .and_then(|name| list.iter().find(|s| &s.session.name == name));
+        if let Some(view) = chosen {
+            return Some(view);
         }
-        found
+        // `max_by_key` gives the last of equal items: the newest.
+        let live = list
+            .iter()
+            .filter(|s| s.is_live())
+            .max_by_key(|s| AgentMark(s.status));
+        live.or(list.last()).copied()
     }
 
     pub fn selected_session(&self) -> Option<&SessionView> {
         self.session_for(self.selected_id()?)
+    }
+
+    /// The position of the selected session in the sessions of its bead,
+    /// counted from 1, and the number of sessions.
+    pub fn session_position(&self) -> Option<(usize, usize)> {
+        let id = self.selected_id()?;
+        let name = &self.session_for(id)?.session.name;
+        let list = self.sessions_of(id);
+        let index = list.iter().position(|s| &s.session.name == name)?;
+        Some((index + 1, list.len()))
+    }
+
+    fn has_live_session(&self, id: &BeadId) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.session.bead_id == id.as_str() && s.is_live())
     }
 
     /// The view of the right panel: the selected view when the bead has an
@@ -556,7 +692,9 @@ impl App {
                 self.filter.query = input.value().to_owned();
                 self.apply_filter();
             }
-            Some(Overlay::Prompt { input, .. }) => insert(input),
+            Some(Overlay::Prompt { input, .. } | Overlay::CloseReason { input, .. }) => {
+                insert(input);
+            }
             _ => {}
         }
     }
@@ -568,9 +706,45 @@ impl App {
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
         match overlay {
-            Overlay::Help | Overlay::Error { .. } => match key.code {
+            Overlay::Help { scroll } => self.on_help_key(scroll, key.code),
+            Overlay::Error { .. } => match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => None,
                 _ => Some(overlay),
+            },
+            Overlay::ConfirmStart {
+                bead,
+                title,
+                worktree,
+            } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    let options = StartOptions {
+                        size: self.pane_size(),
+                        worktree,
+                        allow_more: true,
+                    };
+                    self.push_start(bead, title, options, cmds);
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmStart {
+                    bead,
+                    title,
+                    worktree,
+                }),
+            },
+            Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
+            Overlay::CloseReason { bead, mut input } => match key.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    // `bd` sets the reason `Closed` for an empty reason.
+                    let reason = input.value().trim().to_owned();
+                    self.bead_action(BeadAction::Close { bead, reason }, cmds);
+                    None
+                }
+                _ => {
+                    input.handle_event(&Event::Key(key));
+                    Some(Overlay::CloseReason { bead, input })
+                }
             },
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
@@ -670,7 +844,15 @@ impl App {
             KeyCode::Char('n') => self.jump_waiting(true),
             KeyCode::Char('N') => self.jump_waiting(false),
             KeyCode::Tab | KeyCode::BackTab => self.tab(),
-            KeyCode::Char('s') => self.start_agent(cmds),
+            KeyCode::Char('s') => self.start_agent(None, cmds),
+            KeyCode::Char('w') => self.start_agent(Some(true), cmds),
+            KeyCode::Char('S') => self.start_next_ready(cmds),
+            KeyCode::Char('[') => self.cycle_session(false),
+            KeyCode::Char(']') => self.cycle_session(true),
+            KeyCode::Char('c') => self.claim(cmds),
+            KeyCode::Char('m') => self.open_status_menu(),
+            KeyCode::Char('C') => self.open_close_reason(),
+            KeyCode::Char('o') => self.reopen(cmds),
             KeyCode::Enter => self.enter(),
             KeyCode::Char('f') => self.attach(cmds),
             KeyCode::Char('p') => self.open_prompt(),
@@ -683,7 +865,7 @@ impl App {
                 self.flash(Level::Info, "Reloading the beads…");
                 cmds.push(Cmd::ReloadBeads);
             }
-            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help { scroll: 0 }),
             _ => {}
         }
     }
@@ -699,7 +881,42 @@ impl App {
         }
     }
 
+    /// `n` and `N`: selects the next or the previous waiting agent session.
+    /// The sessions of the selected bead come before the next bead.
     fn jump_waiting(&mut self, forward: bool) {
+        let waiting_of = |app: &Self, id: &BeadId| -> Vec<String> {
+            app.sessions_of(id)
+                .iter()
+                .filter(|s| s.status == AgentStatus::Waiting)
+                .map(|s| s.session.name.clone())
+                .collect()
+        };
+        if let Some(id) = self.selected_id().cloned() {
+            let names: Vec<String> = self
+                .sessions_of(&id)
+                .iter()
+                .map(|s| s.session.name.clone())
+                .collect();
+            let current = self.session_for(&id).map(|s| s.session.name.clone());
+            let index = names.iter().position(|n| Some(n) == current.as_ref());
+            let waiting = waiting_of(self, &id);
+            let position = |name: &String| names.iter().position(|n| n == name);
+            let next = index.and_then(|i| {
+                if forward {
+                    waiting.iter().find(|n| position(n).is_some_and(|p| p > i))
+                } else {
+                    waiting
+                        .iter()
+                        .rev()
+                        .find(|n| position(n).is_some_and(|p| p < i))
+                }
+            });
+            if let Some(name) = next {
+                self.chosen.insert(id, name.clone());
+                self.agent_scroll = 0;
+                return;
+            }
+        }
         let waiting = |m: &AgentMark| m.status() == AgentStatus::Waiting;
         let mut found = false;
         self.with_tree(|state, tree| {
@@ -711,6 +928,18 @@ impl App {
         });
         if !found {
             self.flash(Level::Info, "No agent waits for input.");
+            return;
+        }
+        if let Some(id) = self.selected_id().cloned() {
+            let waiting = waiting_of(self, &id);
+            let name = if forward {
+                waiting.first()
+            } else {
+                waiting.last()
+            };
+            if let Some(name) = name {
+                self.chosen.insert(id, name.clone());
+            }
         }
     }
 
@@ -751,7 +980,9 @@ impl App {
         }
     }
 
-    fn start_agent(&mut self, cmds: &mut Vec<Cmd>) {
+    /// `s` and `w`: starts an agent on the selected bead. On a bead with a
+    /// live agent, asks first. `worktree` goes to [`StartOptions`].
+    fn start_agent(&mut self, worktree: Option<bool>, cmds: &mut Vec<Cmd>) {
         if !self.require_tmux() {
             return;
         }
@@ -759,24 +990,135 @@ impl App {
             return;
         };
         let (id, title) = (bead.id.clone(), bead.title.clone());
-        if self.session_for(&id).is_some_and(SessionView::is_live) {
-            self.flash(
-                Level::Info,
-                format!("An agent already runs on {id}. Press ⏎ to focus it."),
-            );
-            return;
-        }
-        if !self.starting.insert(id.clone()) {
+        if self.starting.contains(&id) {
             self.flash(Level::Info, format!("The agent on {id} is starting."));
             return;
         }
+        if self.has_live_session(&id) {
+            self.overlay = Some(Overlay::ConfirmStart {
+                bead: id,
+                title,
+                worktree,
+            });
+            return;
+        }
+        let options = StartOptions {
+            size: self.pane_size(),
+            worktree,
+            allow_more: false,
+        };
+        self.push_start(id, title, options, cmds);
+    }
+
+    fn push_start(
+        &mut self,
+        id: BeadId,
+        title: String,
+        options: StartOptions,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        self.starting.insert(id.clone());
         self.show_agent();
-        self.flash(Level::Info, format!("Starting an agent on {id}…"));
+        let text = if options.worktree == Some(true) {
+            format!("Starting an agent on {id} in a new git worktree…")
+        } else {
+            format!("Starting an agent on {id}…")
+        };
+        self.flash(Level::Info, text);
         cmds.push(Cmd::StartAgent {
             bead: id,
             title,
-            size: self.pane_size(),
+            options,
         });
+    }
+
+    /// `S`: asks for the ready beads. [`App::on_ready`] starts the agent.
+    fn start_next_ready(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.require_tmux() {
+            self.flash(Level::Info, "Looking for the next ready bead…");
+            cmds.push(Cmd::LoadReady);
+        }
+    }
+
+    /// Starts an agent on the first ready bead without a live agent, and
+    /// selects the bead. `bd ready` also gives epics and beads with an
+    /// assignee: `S` skips them, because the claim of the agent fails on a
+    /// bead with a different assignee.
+    fn on_ready(&mut self, result: Result<Vec<Bead>, BeadsError>, cmds: &mut Vec<Cmd>) {
+        let beads = match result {
+            Ok(beads) => beads,
+            Err(e) => {
+                self.report_error("Cannot get the ready beads".to_owned(), e.to_string());
+                return;
+            }
+        };
+        let next = beads.into_iter().find(|b| {
+            let assigned = b.assignee.as_deref().is_some_and(|a| !a.trim().is_empty());
+            b.issue_type != "epic"
+                && !assigned
+                && !self.has_live_session(&b.id)
+                && !self.starting.contains(&b.id)
+        });
+        let Some(bead) = next else {
+            self.flash(Level::Info, "No ready bead without an agent.");
+            return;
+        };
+        // A new selection would end the live focus.
+        if self.focus.is_none()
+            && let Some(tree) = &self.tree
+        {
+            self.tree_state.reveal(tree, &bead.id);
+        }
+        let options = StartOptions {
+            size: self.pane_size(),
+            ..StartOptions::default()
+        };
+        self.push_start(bead.id, bead.title, options, cmds);
+    }
+
+    /// `[` and `]`: selects the previous or the next agent session of the
+    /// selected bead.
+    fn cycle_session(&mut self, forward: bool) {
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let current = self.session_for(&id).map(|s| s.session.name.clone());
+        let names: Vec<String> = self
+            .sessions_of(&id)
+            .iter()
+            .map(|s| s.session.name.clone())
+            .collect();
+        if names.len() < 2 {
+            let text = if names.is_empty() {
+                format!("No agent on {id}. Press s to start one.")
+            } else {
+                format!("{id} has one agent. Press s to start one more.")
+            };
+            self.flash(Level::Info, text);
+            return;
+        }
+        let index = names
+            .iter()
+            .position(|n| Some(n) == current.as_ref())
+            .unwrap_or(0);
+        let next = if forward {
+            (index + 1) % names.len()
+        } else {
+            (index + names.len() - 1) % names.len()
+        };
+        self.chosen.insert(id, names[next].clone());
+        self.agent_scroll = 0;
+        self.show_agent();
+    }
+
+    /// Shows an error in a dialog. With the live focus or another dialog
+    /// open, the status bar shows the error.
+    fn report_error(&mut self, title: String, body: String) {
+        if self.focus.is_some() || self.overlay.is_some() {
+            self.flash(Level::Error, format!("{title}: {body}"));
+        } else {
+            self.overlay = Some(Overlay::Error { title, body });
+        }
     }
 
     /// Enter: gives the live focus to the agent of the selected bead. For a
@@ -793,6 +1135,8 @@ impl App {
             if self.require_tmux() {
                 self.agent_scroll = 0;
                 self.show_agent();
+                // The Agent view must keep this session during the focus.
+                self.chosen.insert(id.clone(), name.clone());
                 self.focus = Some(Focus { bead: id, name });
             }
             return;
@@ -940,19 +1284,22 @@ impl App {
     }
 
     fn on_sessions(&mut self, list: Arc<Vec<SessionView>>, cmds: &mut Vec<Cmd>) {
-        let newly_waiting: Vec<String> =
-            list.iter()
-                .filter(|s| s.status == AgentStatus::Waiting)
-                .filter(|s| {
-                    !self.sessions.iter().any(|o| {
-                        o.session.name == s.session.name && o.status == AgentStatus::Waiting
-                    })
-                })
-                .map(|s| s.session.bead_id.clone())
-                .collect();
+        let mut newly_waiting: Vec<String> = Vec::new();
+        for view in list.iter().filter(|s| s.status == AgentStatus::Waiting) {
+            let was_waiting = self
+                .sessions
+                .iter()
+                .any(|o| o.session.name == view.session.name && o.status == AgentStatus::Waiting);
+            if !was_waiting && !newly_waiting.contains(&view.session.bead_id) {
+                newly_waiting.push(view.session.bead_id.clone());
+            }
+        }
         if self.sessions_seen && !newly_waiting.is_empty() {
             if self.ui.bell_on_waiting {
                 cmds.push(Cmd::Bell);
+            }
+            if self.ui.desktop_notify {
+                cmds.push(self.waiting_notification(&newly_waiting));
             }
             let text = format!(
                 "{} waits for input. Press n to go there.",
@@ -960,19 +1307,47 @@ impl App {
             );
             self.flash(Level::Warn, text);
         }
-        for view in list.iter().filter(|s| s.is_live()) {
-            self.starting
-                .remove(&BeadId::new(view.session.bead_id.clone()));
+        for old in self.sessions.iter().filter(|s| s.is_live()) {
+            let live = list
+                .iter()
+                .any(|s| s.session.name == old.session.name && s.is_live());
+            if !live {
+                cmds.push(Cmd::DropInputQueue(old.session.name.clone()));
+            }
         }
+        self.chosen
+            .retain(|_, name| list.iter().any(|s| &s.session.name == name));
         self.sessions = list;
         self.sessions_seen = true;
         self.apply_marks();
+    }
+
+    /// The desktop notification for agents that changed to `Waiting`.
+    fn waiting_notification(&self, beads: &[String]) -> Cmd {
+        let title = if self.workspace.is_empty() {
+            "bdd".to_owned()
+        } else {
+            format!("bdd · {}", self.workspace)
+        };
+        let body = match beads {
+            [one] => {
+                let id = BeadId::new(one.clone());
+                match self.tree.as_ref().and_then(|t| t.bead(&id)) {
+                    Some(bead) => format!("{one} waits for input: {}", bead.title),
+                    None => format!("{one} waits for input."),
+                }
+            }
+            more => format!("{} wait for input.", more.join(", ")),
+        };
+        Cmd::Notify { title, body }
     }
 
     fn on_started(&mut self, view: SessionView) {
         let bead = BeadId::new(view.session.bead_id.clone());
         self.starting.remove(&bead);
         let name = view.session.name.clone();
+        // The Agent view shows the new session.
+        self.chosen.insert(bead.clone(), name.clone());
         let mut list: Vec<SessionView> = self.sessions.as_ref().clone();
         list.retain(|s| s.session.name != name);
         list.push(view);
@@ -1126,6 +1501,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
                 app.overlay = Some(Overlay::Error { title, body: error });
             }
         }
+        Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
+        Msg::BeadActionDone(action, result) => app.on_bead_action(&action, result, &mut cmds),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
         Msg::PaneFrame {
@@ -1158,6 +1535,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     app.dirty |= changed;
     cmds
 }
+
+mod actions;
 
 #[cfg(test)]
 mod tests;

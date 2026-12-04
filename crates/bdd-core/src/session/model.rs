@@ -36,6 +36,18 @@ pub struct AgentSession {
     /// The exit code of the agent, when tmux gave one.
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// The git worktree of the session, when the session has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
+}
+
+/// A git worktree that `bdd` made for one agent session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    /// The directory of the worktree.
+    pub path: PathBuf,
+    /// The branch that the worktree has checked out, for example `bead/bdtest-hkd.2`.
+    pub branch: String,
 }
 
 impl AgentSession {

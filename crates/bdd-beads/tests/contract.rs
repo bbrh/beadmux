@@ -65,6 +65,8 @@ impl Workspace {
         BdCliConfig {
             beads_dir: Some(self.beads_dir()),
             working_dir: Some(self.dir.path().to_path_buf()),
+            // One `bd` run can take more than 15 seconds on a busy machine.
+            timeout: Duration::from_secs(120),
             ..BdCliConfig::default()
         }
     }
@@ -203,4 +205,80 @@ async fn real_bd_reads_do_not_trigger_the_watcher() {
         extra_signals += 1;
         assert!(extra_signals <= 2, "each reload causes a reload signal");
     }
+}
+
+#[tokio::test]
+async fn real_bd_writes_change_the_beads() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let alpha = ws.create(&["Alpha", "-p", "1"]);
+    let beta = ws.create(&["Beta", "-p", "2"]);
+    let gamma = ws.create(&["Gamma", "-p", "0"]);
+    ws.bd(&["dep", "add", beta.as_str(), gamma.as_str()]);
+    let client = BdCli::new(ws.config());
+
+    let ready: Vec<BeadId> = client
+        .ready()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(ready, [gamma.clone(), alpha.clone()], "beta has a blocker");
+
+    client.claim(&alpha).await.unwrap();
+    client.claim(&alpha).await.unwrap();
+    client
+        .set_status(&beta, BeadStatus::Deferred)
+        .await
+        .unwrap();
+    assert_eq!(
+        client.set_status(&beta, BeadStatus::Closed).await,
+        Err(BeadsError::StatusNotAllowed(BeadStatus::Closed))
+    );
+    client.close(&gamma, "  -Done, see #4 ").await.unwrap();
+
+    let beads = client.list_all().await.unwrap();
+    let find = |id: &BeadId| beads.iter().find(|b| &b.id == id).unwrap();
+    assert_eq!(find(&alpha).status, BeadStatus::InProgress);
+    assert!(find(&alpha).assignee.is_some());
+    assert_eq!(find(&beta).status, BeadStatus::Deferred);
+    assert_eq!(find(&gamma).status, BeadStatus::Closed);
+    assert_eq!(find(&gamma).close_reason.as_deref(), Some("-Done, see #4"));
+
+    client.reopen(&gamma).await.unwrap();
+    client.reopen(&gamma).await.unwrap();
+    let detail = client.show(&gamma).await.unwrap();
+    assert_eq!(detail.status, BeadStatus::Open);
+    assert_eq!((detail.closed_at, detail.close_reason), (None, None));
+
+    client.close(&alpha, " ").await.unwrap();
+    let detail = client.show(&alpha).await.unwrap();
+    assert_eq!(detail.status, BeadStatus::Closed);
+    assert_eq!(detail.close_reason.as_deref(), Some("Closed"));
+    let err = client.claim(&alpha).await.unwrap_err();
+    assert!(
+        matches!(&err, BeadsError::Failed { message, .. } if message.contains("not claimable")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn real_bd_writes_of_an_unknown_bead_are_not_found() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let missing = BeadId::from("zz-missing");
+    let not_found = Err(BeadsError::NotFound(missing.clone()));
+    assert_eq!(client.claim(&missing).await, not_found);
+    assert_eq!(
+        client.set_status(&missing, BeadStatus::Blocked).await,
+        not_found
+    );
+    assert_eq!(client.close(&missing, "x").await, not_found);
+    assert_eq!(client.reopen(&missing).await, not_found);
 }

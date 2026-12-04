@@ -83,6 +83,62 @@ pub enum CoreError {
     /// The record has no agent session id, so a resume is not possible.
     #[error("the agent session {0} has no agent session id, so it cannot resume")]
     NoAgentSessionId(String),
+    /// A bead id matches more than one live session, so the caller must
+    /// give a session name.
+    #[error(
+        "bead {bead_id} has more than one agent session ({}). Give a session name",
+        names.join(", ")
+    )]
+    AmbiguousSession {
+        /// The bead id.
+        bead_id: String,
+        /// The names of the sessions that match.
+        names: Vec<String>,
+    },
+    /// The working directory of a session does not exist, for example
+    /// because the user removed its git worktree.
+    #[error(
+        "the directory {} of the agent session {name} does not exist. \
+         The agent can resume only in its old directory",
+        path.display()
+    )]
+    WorkdirMissing {
+        /// The session name.
+        name: String,
+        /// The missing directory.
+        path: PathBuf,
+    },
+    /// The project is not in a git repository, so `bdd` cannot make a
+    /// worktree.
+    #[error(
+        "{} is not in a git repository, so bdd cannot make a worktree. \
+         Start the agent without a worktree or set agent.worktree = false",
+        dir.display()
+    )]
+    NotGitRepository {
+        /// The project root.
+        dir: PathBuf,
+    },
+    /// A git command failed.
+    #[error("git {}: {message}", args.join(" "))]
+    Git {
+        /// The git arguments.
+        args: Vec<String>,
+        /// The error output of git, or the cause.
+        message: String,
+    },
+    /// The worktree directory of a new session exists, but `bdd` cannot use
+    /// it.
+    #[error("cannot use the worktree directory {}: {reason}", path.display())]
+    WorktreeConflict {
+        /// The worktree directory.
+        path: PathBuf,
+        /// Why `bdd` cannot use it.
+        reason: String,
+    },
+    /// A desktop notification is not possible.
+    #[error("cannot show a desktop notification: {0}")]
+    Notify(String),
 }
 
 /// A result with [`CoreError`] as the default error.

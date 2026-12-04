@@ -17,10 +17,15 @@ use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
-use super::{OPTION_AGENT_SESSION, Runtime, SessionView, State};
+use super::{
+    OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime, SessionView,
+    State,
+};
 use crate::agent::hook::{read_hook_record, session_of_record_path};
 use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
-use crate::session::model::{AgentSession, AgentStatus, TmuxState, is_valid_session_name};
+use crate::session::model::{
+    AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name,
+};
 use crate::session::reconcile::{LiveRow, ReconciledSession, reconcile};
 use crate::{HookRecord, Result};
 
@@ -35,12 +40,23 @@ impl Runtime {
     /// status rules need. The caller holds the state lock.
     pub(super) async fn tick(&self, state: &mut State, capture: bool) -> Result<()> {
         let inner = &self.inner;
-        let panes = inner.tmux.list_panes().await?;
+        let mut panes = inner.tmux.list_panes().await?;
         let now = Utc::now();
-        let mut rows: Vec<LiveRow> = panes.iter().filter_map(|p| self.live_row(p)).collect();
         let records = inner.store.load()?;
+        let has_record = |name: &str| records.iter().any(|record| record.name == name);
+        if panes
+            .iter()
+            .filter_map(|p| self.live_row(p))
+            .any(|row| !has_record(&row.name))
+        {
+            // A forget in a second process kills the tmux session, then
+            // removes the record. A list after the load cannot show a session
+            // whose record the load did not see because of a forget (risk 11).
+            panes = inner.tmux.list_panes().await?;
+        }
+        let mut rows: Vec<LiveRow> = panes.iter().filter_map(|p| self.live_row(p)).collect();
         for row in &mut rows {
-            if !records.iter().any(|record| record.name == row.name) {
+            if !has_record(&row.name) {
                 self.read_adoption_data(row).await;
             }
         }
@@ -51,10 +67,11 @@ impl Runtime {
         if reconciled.changed {
             // Reconcile again under the store lock: a second process can
             // have changed the records since the load.
-            reconciled = inner.store.update(|records| {
-                let fresh = reconcile(records, &rows, ws, root, now);
-                *records = fresh.records();
-                fresh
+            reconciled = inner.store.update(|fresh| {
+                let rows = rows_without_forgotten(&rows, &records, fresh);
+                let out = reconcile(fresh, &rows, ws, root, now);
+                *fresh = out.records();
+                out
             })?;
         }
 
@@ -170,23 +187,22 @@ impl Runtime {
             dead_status: pane.dead_status,
             agent_session_id: None,
             created: None,
+            workdir: None,
+            worktree: None,
         })
     }
 
-    /// Reads the agent session id and the start time of a session without a
-    /// record. This costs one tmux call, so it runs only for such sessions.
+    /// Reads the agent session id, the start time, the working directory and
+    /// the worktree of a session without a record. This costs one tmux call,
+    /// so it runs only for such sessions.
     async fn read_adoption_data(&self, row: &mut LiveRow) {
-        let format = format!("#{{{OPTION_AGENT_SESSION}}}\t#{{session_created}}");
+        // The paths come last: the last field keeps a tab in a path.
+        let format = format!(
+            "#{{{OPTION_AGENT_SESSION}}}\t#{{session_created}}\t#{{{OPTION_BRANCH}}}\t\
+             #{{{OPTION_WORKTREE}}}\t#{{{OPTION_WORKDIR}}}"
+        );
         match self.inner.tmux.display(&row.name, &format).await {
-            Ok(value) => {
-                let (id, created) = value.split_once('\t').unwrap_or((value.as_str(), ""));
-                row.agent_session_id = Uuid::parse_str(id.trim()).ok();
-                row.created = created
-                    .trim()
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
-            }
+            Ok(value) => apply_adoption_data(row, &value),
             Err(err) => tracing::debug!(session = %row.name, %err, "cannot read session data"),
         }
     }
@@ -230,6 +246,40 @@ impl Runtime {
     }
 }
 
+/// The rows without the sessions whose record was in `loaded` but is not in
+/// `fresh`: a forget removed the record after the load, so the row must not
+/// bring the session back as an adopted session.
+fn rows_without_forgotten(
+    rows: &[LiveRow],
+    loaded: &[AgentSession],
+    fresh: &[AgentSession],
+) -> Vec<LiveRow> {
+    let had = |name: &str| loaded.iter().any(|record| record.name == name);
+    let has = |name: &str| fresh.iter().any(|record| record.name == name);
+    rows.iter()
+        .filter(|row| !had(&row.name) || has(&row.name))
+        .cloned()
+        .collect()
+}
+
+/// Fills a row from the expanded adoption format of `read_adoption_data`.
+fn apply_adoption_data(row: &mut LiveRow, value: &str) {
+    let mut fields = value.splitn(5, '\t');
+    let mut next = || fields.next().unwrap_or_default().trim_end_matches('\n');
+    let (id, created, branch, worktree, workdir) = (next(), next(), next(), next(), next());
+    row.agent_session_id = Uuid::parse_str(id.trim()).ok();
+    row.created = created
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
+    row.workdir = (!workdir.is_empty()).then(|| PathBuf::from(workdir));
+    row.worktree = (!worktree.is_empty() && !branch.is_empty()).then(|| Worktree {
+        path: PathBuf::from(worktree),
+        branch: branch.to_owned(),
+    });
+}
+
 /// Watches the hooks directory and sends a signal when a hook record
 /// changes. Returns `None` when the watcher cannot start: then the timer
 /// alone drives the monitor.
@@ -265,4 +315,80 @@ fn watch_hooks(dir: PathBuf, events: mpsc::Sender<()>) -> Option<RecommendedWatc
         return None;
     }
     Some(watcher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> LiveRow {
+        LiveRow {
+            name: "bdd-x".to_owned(),
+            bead_id: "x".to_owned(),
+            project: PathBuf::from("/repo/.beads"),
+            agent: "claude".to_owned(),
+            pane_dead: false,
+            dead_status: None,
+            agent_session_id: None,
+            created: None,
+            workdir: None,
+            worktree: None,
+        }
+    }
+
+    fn record(name: &str) -> AgentSession {
+        AgentSession {
+            name: name.to_owned(),
+            bead_id: "x".to_owned(),
+            agent: "claude".to_owned(),
+            workdir: PathBuf::from("/repo"),
+            agent_session_id: None,
+            created_at: Utc::now(),
+            resumed_at: None,
+            ended_at: None,
+            exit_code: None,
+            worktree: None,
+        }
+    }
+
+    #[test]
+    fn a_record_that_a_forget_removed_does_not_come_back() {
+        let named = |name: &str| LiveRow {
+            name: name.to_owned(),
+            ..row()
+        };
+        let rows = [named("bdd-kept"), named("bdd-forgotten"), named("bdd-new")];
+        let loaded = [record("bdd-kept"), record("bdd-forgotten")];
+        let fresh = [record("bdd-kept")];
+        let names: Vec<String> = rows_without_forgotten(&rows, &loaded, &fresh)
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(names, vec!["bdd-kept", "bdd-new"]);
+    }
+
+    #[test]
+    fn adoption_data_fills_the_row() {
+        let id = Uuid::new_v4();
+        let mut full = row();
+        let value = format!("{id}\t1764849600\tbead/x-2\t/r/.bdd/worktrees/bdd-x-2\t/r/a\tb\n");
+        apply_adoption_data(&mut full, &value);
+        assert_eq!(full.agent_session_id, Some(id));
+        assert_eq!(full.created.map(|t| t.timestamp()), Some(1_764_849_600));
+        assert_eq!(full.workdir, Some(PathBuf::from("/r/a\tb")));
+        assert_eq!(
+            full.worktree,
+            Some(Worktree {
+                path: PathBuf::from("/r/.bdd/worktrees/bdd-x-2"),
+                branch: "bead/x-2".to_owned(),
+            })
+        );
+
+        let mut empty = row();
+        apply_adoption_data(&mut empty, "\t\t\t\t\n");
+        assert_eq!(empty, row());
+        let mut short = row();
+        apply_adoption_data(&mut short, "x");
+        assert_eq!(short, row());
+    }
 }

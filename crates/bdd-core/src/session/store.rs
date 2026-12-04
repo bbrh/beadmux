@@ -139,6 +139,7 @@ mod tests {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            worktree: None,
         }
     }
 
