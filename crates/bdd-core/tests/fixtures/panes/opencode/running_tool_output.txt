@@ -1,0 +1,40 @@
+                                                                                                                     █
+  ┃                                                                                                                  █
+  ┃  List the files in this directory and stop.                                                                      █
+  ┃                                                                                                                  █
+                                                                                                                     █
+  ┃                                                                                                                  █
+  ┃  $ ls -la                                                                                                        █
+  ┃                                                                                                                  █
+  ┃  total 16                                                                                                        █
+  ┃  drwxr-xr-x@  5 dev   wheel   160 Dec  4 23:28 .                                                                 █
+  ┃  drwx------@ 54 dev   wheel  1728 Dec  4 23:29 ..                                                                █
+  ┃  drwxr-xr-x@ 13 dev   wheel   416 Dec  4 23:28 .git                                                              █
+  ┃  -rw-r--r--@  1 dev   wheel     6 Dec  4 23:28 a.txt                                                             █
+  ┃  -rw-r--r--@  1 dev   wheel     6 Dec  4 23:28 b.txt                                                             █
+  ┃                                                                                                                  █
+                                                                                                                     █
+     ▣  Build · Big Pickle                                                                                           █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝  esc interrupt                                                                 17.6K (9%)  ctrl+p commands
+

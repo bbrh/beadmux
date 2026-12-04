@@ -1,0 +1,57 @@
+# Built-in agent definition of the OpenAI Codex CLI, checked with
+# codex-cli 0.170.0 (ARCHITECTURE 8.1).
+# The format is documented on `AgentDef` in crates/bdd-core/src/agent/def.rs.
+# A file <config>/agents/codex.toml replaces this file.
+
+id = "codex"
+name = "Codex"
+command = "codex"
+install_hint = "npm install -g @openai/codex, or brew install --cask codex"
+
+[launch]
+# Codex has no flag that sets the session id before the start, so there are
+# no `session_id_args`. A resume continues the newest interactive Codex
+# session of the working directory of the agent session.
+resume_args = ["resume", "--last"]
+# Codex reads a `-c` value as TOML. {text_toml} gives the system prompt as a
+# TOML string, so the text cannot become a different value.
+system_prompt_args = ["-c", "developer_instructions={text_toml}"]
+# The permission mode is the Codex sandbox mode: read-only, workspace-write
+# or danger-full-access. A project session always gets workspace-write.
+permission_mode_args = ["--sandbox", "{mode}"]
+project_permission_mode = "workspace-write"
+# `--` keeps a prompt that starts with `-` a prompt.
+prompt_args = ["--", "{prompt}"]
+send_enter_delay_ms = 300
+
+# No [[hooks]]: Codex 0.170 has hooks, but each new or changed hook needs a
+# review in the Codex screen, and the trust goes into ~/.codex/config.toml.
+# The pane rules give the status.
+
+[pane]
+last_lines = 15
+
+# Codex shows "esc to interrupt" only while a turn runs. The approval
+# dialogs hide it, so this rule comes first.
+[[pane_rules]]
+status = "running"
+contains_any = ["esc to interrupt"]
+
+[[pane_rules]]
+status = "waiting"
+contains_any = [
+  "would you like to run the following command?",
+  "would you like to make the following edits?",
+  "would you like to grant these permissions?",
+  "would you like to send input to the existing terminal?",
+  "press enter to confirm or esc to cancel",
+  "answer the questions to continue",
+  # The start dialogs: folder trust, hook review and update.
+  "trust this folder?",
+  "hooks need review",
+  "skip until next version",
+]
+
+[[pane_rules]]
+status = "idle"
+contains_any = ["? for shortcuts", "ask codex to do anything"]

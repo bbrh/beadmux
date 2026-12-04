@@ -1,5 +1,5 @@
 use bdd_beads::fake::FakeBeadsClient;
-use bdd_beads::{BeadEdit, BeadId, BeadsClient, BeadsError};
+use bdd_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
 use bdd_core::AgentStatus;
 use bdd_core::config::PanelView;
 use bdd_core::runtime::StartWarning;
@@ -253,6 +253,7 @@ fn start_produces_a_command_with_the_pane_size() {
             size: (w, h - 1),
             worktree: None,
             allow_more: false,
+            agent: None,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -655,6 +656,33 @@ fn failed_reload_keeps_the_last_good_snapshot() {
     update(&mut first, Msg::BeadsLoaded(Err(error)));
     assert!(first.tree.is_none());
     assert!(first.beads_error.is_some());
+}
+
+#[test]
+fn changed_beads_replace_only_their_rows() {
+    let changes = || {
+        let mut login = beads()
+            .into_iter()
+            .find(|b| b.id.as_str() == "bdtest-hkd.1")
+            .expect("the test bead exists");
+        login.title = "Login page".to_owned();
+        BeadChanges {
+            ids: vec![BeadId::from("bdtest-hkd.1"), BeadId::from("bdtest-k2m.1")],
+            beads: vec![login],
+        }
+    };
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, Msg::BeadsChanged(changes()));
+    assert_eq!(ids(&app).len(), 6, "an id without a bead is deleted");
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    let tree = app.tree.as_ref().expect("the tree is loaded");
+    assert!(tree.beads().any(|b| b.title == "Login page"));
+    assert_eq!(tree.beads().count(), 7);
+
+    let mut first = App::new(testutil::init(120, 30));
+    update(&mut first, Msg::BeadsChanged(changes()));
+    assert!(first.tree.is_none(), "a change needs a full snapshot first");
 }
 
 #[tokio::test]
@@ -1650,7 +1678,7 @@ fn n_visits_each_waiting_session() {
 
 fn start_options(cmds: &[Cmd]) -> Option<(String, StartOptions)> {
     cmds.iter().find_map(|c| match c {
-        Cmd::StartAgent { bead, options, .. } => Some((bead.to_string(), *options)),
+        Cmd::StartAgent { bead, options, .. } => Some((bead.to_string(), options.clone())),
         _ => None,
     })
 }
@@ -1670,6 +1698,7 @@ fn a_second_agent_needs_a_confirmation() {
         size: app.pane_size(),
         worktree: None,
         allow_more: true,
+        agent: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -2345,7 +2374,11 @@ fn with_project(status: AgentStatus) -> Arc<Vec<SessionView>> {
 
 fn project_start(cmds: &[Cmd]) -> Option<((u16, u16), bool)> {
     cmds.iter().find_map(|c| match c {
-        Cmd::StartProject { size, allow_more } => Some((*size, *allow_more)),
+        Cmd::StartProject {
+            size,
+            allow_more,
+            agent: None,
+        } => Some((*size, *allow_more)),
         _ => None,
     })
 }
@@ -2770,4 +2803,120 @@ fn tree_scroll_counts_the_empty_lines() {
     }
     assert_eq!(selected(&app), "x-c");
     assert_eq!(app.tree_offset, (9 - height).min(3), "x-c is on line 3");
+}
+
+fn agent_menu_index(app: &App) -> Option<usize> {
+    match &app.overlay {
+        Some(Overlay::AgentMenu { index, .. }) => Some(*index),
+        _ => None,
+    }
+}
+
+#[test]
+fn t_opens_the_agent_menu_and_starts_the_selected_agent() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    assert!(press(&mut app, 't').is_empty());
+    let ids: Vec<&str> = app.agents.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["claude", "codex", "opencode"]);
+    assert_eq!(agent_menu_index(&app), Some(0), "the default agent");
+    press(&mut app, 'k');
+    assert_eq!(agent_menu_index(&app), Some(0));
+    press(&mut app, 'j');
+    assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
+    assert_eq!(agent_menu_index(&app), Some(1));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+    let expected = StartOptions {
+        size: app.pane_size(),
+        worktree: None,
+        allow_more: false,
+        agent: Some("codex".to_owned()),
+    };
+    assert_eq!(
+        start_options(&cmds),
+        Some(("bdtest-k2m.1".to_owned(), expected))
+    );
+    assert_eq!(flash_text(&app), "Starting Codex on bdtest-k2m.1…");
+
+    // `w` starts the agent in the project root. Esc starts nothing.
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 't');
+    assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
+    assert!(app.overlay.is_none());
+    press(&mut app, 't');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(agent_menu_index(&app), Some(2), "the last agent");
+    let cmds = press(&mut app, 'w');
+    let (bead, options) = start_options(&cmds).expect("start");
+    assert_eq!(bead, "bdtest-q7d");
+    assert_eq!(options.worktree, Some(false));
+    assert_eq!(options.agent.as_deref(), Some("opencode"));
+    assert_eq!(
+        flash_text(&app),
+        "Starting OpenCode on bdtest-q7d in the project root…"
+    );
+}
+
+#[test]
+fn the_agent_menu_selects_the_default_agent_first() {
+    let mut init = testutil::init(120, 30);
+    init.default_agent = "opencode".to_owned();
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    assert_eq!(agent_menu_index(&app), Some(2));
+}
+
+#[test]
+fn the_agent_menu_asks_before_a_second_agent_and_keeps_the_choice() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 't');
+    press(&mut app, 'j');
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmStart { agent: Some(agent), .. }) if agent == "codex"
+    ));
+    let cmds = press(&mut app, 'y');
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert!(options.allow_more);
+}
+
+#[test]
+fn the_agent_menu_on_the_project_section_starts_a_project_session() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'g');
+    assert!(app.project_selected());
+    press(&mut app, 't');
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::AgentMenu { bead, .. }) if *bead == PROJECT_ID
+    ));
+    press(&mut app, 'j');
+    // A project session always runs in the project root, so `w` is `⏎`.
+    let cmds = press(&mut app, 'w');
+    assert!(cmds.contains(&Cmd::StartProject {
+        size: app.pane_size(),
+        allow_more: false,
+        agent: Some("codex".to_owned()),
+    }));
+    assert_eq!(flash_text(&app), "Starting Codex on the project root…");
+}
+
+#[test]
+fn the_agent_menu_needs_tmux() {
+    let mut init = testutil::init(120, 30);
+    init.tmux = Err("tmux is not installed.".to_owned());
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    select(&mut app, "bdtest-k2m.1");
+    assert!(press(&mut app, 't').is_empty());
+    assert!(app.overlay.is_none());
+    assert_eq!(flash_text(&app), "tmux is not installed.");
 }

@@ -9,9 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bdd_beads::{BdCli, BdCliConfig, BeadsClient, BeadsError, WhereInfo};
+use bdd_beads::{
+    BdCli, BdCliConfig, BeadsClient, BeadsError, HttpClient, HttpConfig, WhereInfo, bd_actor,
+};
 use bdd_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
-use bdd_core::{AgentRegistry, Config, ConfigOverrides, Paths};
+use bdd_core::{AgentRegistry, BeadsBackend, Config, ConfigOverrides, Paths};
 use bdd_tmux::{Tmux, TmuxError};
 
 /// The oldest tmux version that `bdd` supports.
@@ -86,6 +88,8 @@ pub struct LoadOptions {
     pub socket: Option<String>,
     /// Overrides `beads.bd_path`.
     pub bd: Option<String>,
+    /// Overrides `agent.default`, for `bdd start --agent`.
+    pub agent: Option<String>,
 }
 
 impl LoadOptions {
@@ -94,6 +98,7 @@ impl LoadOptions {
         ConfigOverrides {
             bd_path: self.bd.clone(),
             tmux_socket: self.socket.clone(),
+            default_agent: self.agent.clone(),
             ..ConfigOverrides::default()
         }
     }
@@ -119,6 +124,20 @@ impl AppContext {
             .chain(agent_warnings.iter().map(ToString::to_string))
             .collect();
         let tools = ToolReport::check(&bd, &config, &agents).await;
+        let beads: Arc<dyn BeadsClient> = match config.beads.backend {
+            BeadsBackend::Cli => Arc::new(bd),
+            BeadsBackend::Http => match http_client(&config, &workspace, &project_root).await {
+                Ok(client) => {
+                    tracing::info!(addr = %client.config().addr, "the beads backend is bd serve");
+                    Arc::new(client)
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "cannot use bd serve");
+                    warnings.push(format!("cannot use bd serve, bdd runs bd instead: {err}"));
+                    Arc::new(bd)
+                }
+            },
+        };
         let runtime = if tools.tmux.is_ok() {
             let options = RuntimeOptions {
                 tmux_socket: config.tmux.socket.clone(),
@@ -149,7 +168,7 @@ impl AppContext {
             warnings,
             workspace,
             project_root,
-            beads: Arc::new(bd),
+            beads,
             runtime,
             tools,
         })
@@ -190,6 +209,42 @@ pub async fn discover(config: &Config, dir: &Path) -> anyhow::Result<(BdCli, Whe
     BdCli::discover(bd_config(config, &dir))
         .await
         .with_context(|| format!("cannot find a beads workspace from {}", dir.display()))
+}
+
+/// Makes the client of `bd serve` for `beads.backend = "http"`, and checks
+/// that the server serves `workspace` (ARCHITECTURE 7.6).
+async fn http_client(
+    config: &Config,
+    workspace: &WhereInfo,
+    project_root: &Path,
+) -> anyhow::Result<HttpClient> {
+    let addr = config.beads.http_addr.ok_or_else(|| {
+        anyhow::anyhow!("the global configuration file does not set `beads.http_addr`")
+    })?;
+    let token = match &config.beads.http_token_file {
+        Some(path) => Some(read_token(path).await?),
+        None => None,
+    };
+    let client = HttpClient::new(HttpConfig {
+        addr,
+        token,
+        actor: bd_actor(project_root).await,
+        timeout: Duration::from_secs(config.beads.command_timeout_secs.max(1)),
+    });
+    client.check(&workspace.path).await?;
+    Ok(client)
+}
+
+/// Reads the first line of the token file of `bd serve`.
+async fn read_token(path: &Path) -> anyhow::Result<String> {
+    let text = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("the token file {} is empty", path.display()))
 }
 
 /// The directory that contains the workspace.
@@ -315,15 +370,17 @@ mod tests {
     }
 
     #[test]
-    fn overrides_carry_socket_and_bd() {
+    fn overrides_carry_socket_bd_and_agent() {
         let options = LoadOptions {
             dir: PathBuf::from("."),
             socket: Some("s".into()),
             bd: Some("/x/bd".into()),
+            agent: Some("codex".into()),
         };
         let overrides = options.overrides();
         assert_eq!(overrides.tmux_socket.as_deref(), Some("s"));
         assert_eq!(overrides.bd_path.as_deref(), Some("/x/bd"));
+        assert_eq!(overrides.default_agent.as_deref(), Some("codex"));
     }
 
     #[tokio::test]

@@ -3,14 +3,17 @@
 
 #![cfg(test)]
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use bdd_beads::{
     BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsClient, BeadsError, DepKind,
-    Marks, NewBead, ReloadReason, TreeFilter, WatchConfig, WorkspaceWatcher,
+    HttpClient, HttpConfig, Journal, JournalEvent, JournalRecord, JournalStop, Marks, NewBead,
+    ReloadReason, TreeFilter, WatchConfig, WorkspaceWatcher,
 };
+use serde_json::Value;
 use tempfile::TempDir;
 
 fn enabled() -> bool {
@@ -23,14 +26,34 @@ fn enabled() -> bool {
 
 struct Workspace {
     dir: TempDir,
+    /// True for a workspace in the server mode. A drop stops its Dolt server.
+    server: bool,
 }
 
 impl Workspace {
     fn new() -> Self {
         let ws = Self {
             dir: tempfile::tempdir().unwrap(),
+            server: false,
         };
         ws.bd(&["init", "--quiet", "--stealth", "--skip-agents"]);
+        ws
+    }
+
+    /// A workspace in the server mode, in a git repository: `bd serve` needs
+    /// both. `bd` starts a Dolt server for it.
+    fn with_server() -> Self {
+        let ws = Self {
+            dir: tempfile::tempdir().unwrap(),
+            server: true,
+        };
+        let git = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(ws.dir.path())
+            .status()
+            .unwrap();
+        assert!(git.success());
+        ws.bd(&["init", "--quiet", "--server", "--stealth", "--skip-agents"]);
         ws
     }
 
@@ -72,8 +95,80 @@ impl Workspace {
     }
 }
 
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if self.server {
+            let _ = Command::new("bd")
+                .args(["dolt", "stop"])
+                .env("BEADS_DIR", self.beads_dir())
+                .current_dir(self.dir.path())
+                .output();
+        }
+    }
+}
+
+/// A `bd serve` process. A drop stops it.
+struct Serve {
+    child: Child,
+    addr: SocketAddr,
+}
+
+impl Serve {
+    fn start(ws: &Workspace) -> Self {
+        let log = ws.dir.path().join("serve.log");
+        let out = std::fs::File::create(&log).unwrap();
+        let child = Command::new("bd")
+            .args(["serve", "--addr", "127.0.0.1:0"])
+            .env("BEADS_DIR", ws.beads_dir())
+            .current_dir(ws.dir.path())
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap();
+        let mut serve = Self {
+            child,
+            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            if let Some(addr) = text
+                .split("listening on http://")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|addr| addr.parse().ok())
+            {
+                serve.addr = addr;
+                return serve;
+            }
+            assert!(
+                serve.child.try_wait().unwrap().is_none(),
+                "bd serve stopped: {text}"
+            );
+            assert!(Instant::now() < deadline, "bd serve did not start: {text}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap()
+}
+
+/// Waits for the next journal record. Fails on another message.
+async fn next_record(journal: &mut Journal) -> JournalRecord {
+    match tokio::time::timeout(Duration::from_secs(60), journal.recv()).await {
+        Ok(Some(JournalEvent::Record(record))) => record,
+        other => panic!("expected a journal record, not {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -446,4 +541,303 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
     };
     let err = client.edit(&child, &odd).await.unwrap_err();
     assert!(matches!(err, BeadsError::Failed { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn real_bd_journal_names_each_changed_bead() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    ws.bd(&["config", "set", "events-journal", "true"]);
+    let epic = ws.create(&["Epic", "-t", "epic"]);
+    let child = ws.create(&["Child", "--parent", epic.as_str()]);
+    let blocker = ws.create(&["Blocker"]);
+    let gone = ws.create(&["Gone"]);
+    ws.bd(&["dep", "add", child.as_str(), blocker.as_str()]);
+    ws.bd(&["comments", "add", child.as_str(), "A comment"]);
+    ws.bd(&["update", blocker.as_str(), "--title", "Blocker 2"]);
+    ws.bd(&["close", blocker.as_str()]);
+    ws.bd(&["delete", gone.as_str(), "--force"]);
+
+    // The JSON of `bd events tail` (ARCHITECTURE 7.3).
+    let text = ws.bd(&["events", "tail", "--since", "0", "--json"]);
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let mut seen = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(line["seq"].as_u64(), Some(i as u64 + 1), "{line}");
+        assert!(line["ts"].is_string(), "{line}");
+        let op = line["op"].as_str().unwrap();
+        let id = BeadId::from(line["issue_id"].as_str().unwrap());
+        match op {
+            "delete" => assert!(line["issue"].is_null(), "{line}"),
+            "dep_add" | "dep_remove" => assert!(line["dep"]["target"].is_string(), "{line}"),
+            "comment" => assert!(line["comment"].is_object(), "{line}"),
+            _ => assert_eq!(line["issue"]["id"].as_str(), Some(id.as_str()), "{line}"),
+        }
+        seen.push((op.to_owned(), id));
+    }
+    let expected = [
+        ("create", &epic),
+        ("create", &child),
+        ("create", &blocker),
+        ("create", &gone),
+        ("dep_add", &child),
+        ("comment", &child),
+        ("update", &blocker),
+        ("close", &blocker),
+        ("delete", &gone),
+    ];
+    let mut rest = seen.iter();
+    for (op, id) in expected {
+        assert!(
+            rest.any(|(o, i)| o == op && i == id),
+            "no {op} of {id} in order: {seen:?}"
+        );
+    }
+
+    // The follow gives the kept records, then each new record.
+    let client = BdCli::new(ws.config());
+    let mut journal = client.follow_journal();
+    let last = lines.len() as u64;
+    let mut record = next_record(&mut journal).await;
+    while record.seq < last {
+        record = next_record(&mut journal).await;
+    }
+    assert_eq!(record.seq, last);
+
+    // The follow does not change the files of the workspace, so the watcher
+    // stays quiet.
+    let config = WatchConfig {
+        fallback: None,
+        ..WatchConfig::default()
+    };
+    let (_watcher, mut signals) = WorkspaceWatcher::start(ws.beads_dir(), config).unwrap();
+    let signal = tokio::time::timeout(Duration::from_secs(3), signals.recv()).await;
+    assert!(
+        signal.is_err(),
+        "the follow caused a reload signal: {signal:?}"
+    );
+
+    let write = Instant::now();
+    ws.bd(&["update", child.as_str(), "--title", "Changed"]);
+    let written = write.elapsed();
+    let record = next_record(&mut journal).await;
+    let recorded = write.elapsed();
+    assert_eq!((record.op.as_str(), &record.issue_id), ("update", &child));
+    assert_eq!(record.seq, last + 1);
+    let signal = tokio::time::timeout(Duration::from_secs(30), signals.recv()).await;
+    let signalled = write.elapsed();
+    assert_eq!(signal, Ok(Some(ReloadReason::FilesChanged)));
+    eprintln!(
+        "bd update: {written:?}; journal record after {recorded:?}; watcher signal after {signalled:?}"
+    );
+
+    let some = client.list_some(&[child.clone(), gone]).await.unwrap();
+    assert_eq!(some.len(), 1, "a deleted bead is not in the list");
+    assert_eq!((&some[0].id, some[0].title.as_str()), (&child, "Changed"));
+    assert_eq!(some[0].parent.as_ref(), Some(&epic));
+    assert!(some[0].deps().iter().any(|d| d.depends_on_id == blocker));
+}
+
+#[tokio::test]
+async fn real_bd_journal_off_stops_the_follow() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    ws.bd(&["config", "set", "events-journal", "false"]);
+    let mut journal = BdCli::new(ws.config()).follow_journal();
+    let event = tokio::time::timeout(Duration::from_secs(120), journal.recv()).await;
+    assert_eq!(
+        event,
+        Ok(Some(JournalEvent::Stopped(JournalStop::Disabled)))
+    );
+}
+
+#[tokio::test]
+async fn real_bd_serve_matches_the_http_client() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::with_server();
+    ws.bd(&["config", "set", "events-journal", "true"]);
+    let epic = ws.create(&["Epic", "-t", "epic", "-p", "1"]);
+    let child = ws.create(&["Child", "--parent", epic.as_str()]);
+    let blocker = ws.create(&["Blocker", "-p", "0"]);
+    ws.bd(&["dep", "add", child.as_str(), blocker.as_str()]);
+    ws.bd(&["comments", "add", child.as_str(), "A *comment*"]);
+    let serve = Serve::start(&ws);
+    let client = HttpClient::new(HttpConfig {
+        addr: serve.addr,
+        token: None,
+        actor: "contract".to_owned(),
+        timeout: Duration::from_secs(120),
+    });
+    let cli = BdCli::new(ws.config());
+
+    client.check(&ws.beads_dir()).await.unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let err = client.check(other.path()).await.unwrap_err();
+    assert!(matches!(err, BeadsError::Server { .. }), "{err:?}");
+    let version = client.version().await.unwrap();
+    assert!(
+        version.semver().is_some_and(|v| v >= (1, 3, 0)),
+        "{version:?}"
+    );
+
+    // The API gives the beads of the CLI.
+    let by_id = |mut beads: Vec<bdd_beads::Bead>| {
+        beads.sort_by(|a, b| a.id.cmp(&b.id));
+        beads
+    };
+    let listed = by_id(client.list_all().await.unwrap());
+    assert_eq!(listed, by_id(cli.list_all().await.unwrap()));
+    let find = |id: &BeadId| listed.iter().find(|b| &b.id == id).unwrap();
+    assert_eq!(find(&child).parent.as_ref(), Some(&epic));
+    assert!(
+        find(&child)
+            .deps()
+            .iter()
+            .any(|d| d.kind == DepKind::Blocks && d.depends_on_id == blocker)
+    );
+    let some = client
+        .list_some(&[child.clone(), BeadId::from("zz-missing")])
+        .await
+        .unwrap();
+    assert_eq!(some.len(), 1);
+    let ready: Vec<BeadId> = client
+        .ready()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(
+        ready,
+        [blocker.clone(), epic.clone()],
+        "child has a blocker"
+    );
+    let detail = client.show(&child).await.unwrap();
+    assert_eq!(detail, cli.show(&child).await.unwrap());
+    assert!(
+        detail
+            .dependencies
+            .iter()
+            .any(|d| d.id == blocker && d.kind == DepKind::Blocks)
+    );
+    let comments = client.comments(&child).await.unwrap();
+    assert_eq!(comments, cli.comments(&child).await.unwrap());
+    assert_eq!(comments[0].text, "A *comment*");
+
+    // The first read of the journal gives the head. Later writes give records.
+    let mut journal = client.follow_journal();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let write = Instant::now();
+    client.claim(&blocker).await.unwrap();
+    let record = next_record(&mut journal).await;
+    eprintln!("bd serve: journal record after {:?}", write.elapsed());
+    assert_eq!(record.issue_id, blocker);
+    client.claim(&blocker).await.unwrap();
+    let detail = client.show(&blocker).await.unwrap();
+    assert_eq!(detail.status, BeadStatus::InProgress);
+    assert_eq!(detail.assignee.as_deref(), Some("contract"));
+
+    client
+        .set_status(&child, BeadStatus::Deferred)
+        .await
+        .unwrap();
+    assert_eq!(
+        client.show(&child).await.unwrap().status,
+        BeadStatus::Deferred
+    );
+    let err = client.close(&epic, "x").await.unwrap_err();
+    assert!(
+        matches!(&err, BeadsError::Http { status: 409, .. }),
+        "an open child: {err:?}"
+    );
+    client.close(&blocker, "  -Done, see #4 ").await.unwrap();
+    let detail = client.show(&blocker).await.unwrap();
+    assert_eq!(detail.status, BeadStatus::Closed);
+    assert_eq!(detail.close_reason.as_deref(), Some("-Done, see #4"));
+    let err = client.claim(&blocker).await.unwrap_err();
+    assert!(
+        matches!(&err, BeadsError::Http { status: 409, .. }),
+        "{err:?}"
+    );
+    client.reopen(&blocker).await.unwrap();
+    client.reopen(&blocker).await.unwrap();
+    assert_eq!(
+        client.show(&blocker).await.unwrap().status,
+        BeadStatus::Open
+    );
+
+    let new = NewBead {
+        title: "-x --y".to_owned(),
+        issue_type: "bug".to_owned(),
+        priority: 0,
+        parent: Some(epic.clone()),
+        description: "-d *text*".to_owned(),
+    };
+    let made = client.create(&new).await.unwrap();
+    let detail = cli.show(&made).await.unwrap();
+    assert_eq!((detail.title.as_str(), detail.priority), ("-x --y", 0));
+    assert_eq!(detail.parent.as_ref(), Some(&epic));
+    assert_eq!(detail.description.as_deref(), Some("-d *text*"));
+    let edit = BeadEdit {
+        title: Some("Renamed".to_owned()),
+        parent: Some(None),
+        description: Some(String::new()),
+        ..BeadEdit::default()
+    };
+    client.edit(&made, &edit).await.unwrap();
+    let detail = cli.show(&made).await.unwrap();
+    assert_eq!(detail.title, "Renamed");
+    assert_eq!((detail.parent, detail.description), (None, None));
+
+    // `bd serve` answers a PATCH with the parent of another prefix with 200
+    // and removes the parent. The client checks the parent first.
+    let foreign = BeadId::from("zz-missing");
+    let edit = BeadEdit {
+        parent: Some(Some(epic.clone())),
+        ..BeadEdit::default()
+    };
+    client.edit(&made, &edit).await.unwrap();
+    let orphan = BeadEdit {
+        parent: Some(Some(foreign.clone())),
+        ..BeadEdit::default()
+    };
+    assert_eq!(
+        client.edit(&made, &orphan).await,
+        Err(BeadsError::NotFound(foreign))
+    );
+    assert_eq!(cli.show(&made).await.unwrap().parent.as_ref(), Some(&epic));
+
+    let prefix = epic.as_str().rsplit_once('-').unwrap().0;
+    let missing = BeadId::from(format!("{prefix}-missing").as_str());
+    let not_found = Err(BeadsError::NotFound(missing.clone()));
+    assert_eq!(client.show(&missing).await.map(drop), not_found);
+    assert_eq!(client.claim(&missing).await, not_found);
+    assert_eq!(client.close(&missing, "x").await, not_found);
+    assert_eq!(client.reopen(&missing).await, not_found);
+    let orphan = NewBead {
+        parent: Some(missing.clone()),
+        ..NewBead::task("Orphan")
+    };
+    assert_eq!(client.create(&orphan).await.map(drop), not_found);
+    let orphan = BeadEdit {
+        parent: Some(Some(missing.clone())),
+        ..BeadEdit::default()
+    };
+    assert_eq!(client.edit(&made, &orphan).await, not_found);
+    let title = BeadEdit {
+        title: Some("T".to_owned()),
+        ..BeadEdit::default()
+    };
+    assert_eq!(client.edit(&missing, &title).await, not_found);
+    drop(journal);
+    drop(serve);
 }

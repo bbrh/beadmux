@@ -8,7 +8,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::context::ToolState;
-use crate::tui::app::{App, BeadForm, FormField, Level, Overlay};
+use crate::tui::app::{App, BeadForm, FormField, Level, Overlay, PROJECT_ID};
 use crate::tui::keymap;
 use crate::tui::text;
 use crate::tui::theme;
@@ -86,6 +86,10 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::Prompt { .. }) => keymap::PROMPT_HINTS,
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
+        Some(Overlay::AgentMenu { ref bead, .. }) if *bead == PROJECT_ID => {
+            keymap::AGENT_MENU_PROJECT_HINTS
+        }
+        Some(Overlay::AgentMenu { .. }) => keymap::AGENT_MENU_HINTS,
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
         Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,

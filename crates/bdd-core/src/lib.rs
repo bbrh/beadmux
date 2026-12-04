@@ -24,7 +24,9 @@ pub use agent::prompt::{BeadBrief, BeadContent};
 pub use agent::status::{
     Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
 };
-pub use config::{AgentConfig, Config, ConfigOverrides, ConfigWarning, ConfigWarningKind};
+pub use config::{
+    AgentConfig, BeadsBackend, Config, ConfigOverrides, ConfigWarning, ConfigWarningKind,
+};
 pub use error::{CoreError, Result};
 pub use paths::Paths;
 pub use session::model::{

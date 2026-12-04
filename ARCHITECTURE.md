@@ -23,6 +23,7 @@ dependency. The tree shows only this relation.
 dependency. The tree does not show blockers as rows. It marks the blocked bead.
 
 **Agent**: A supported AI coding CLI. Version 1 has one agent: Claude Code.
+Phase 3 adds Codex and OpenCode (8.1).
 
 **Agent definition**: The data that tells `bdd` how to start an agent, how to
 install its hooks and how to read its status. It is a TOML file.
@@ -82,15 +83,17 @@ that `bdd` builds from it.
                  ┌─────────────┐              ┌──────────────────────┐                 │
                  │  bd CLI     │              │ tmux server "bdd"    │                 │
                  │  ▼          │              │  session bdd-<bead>  │                 │
-                 │  Dolt db    │◀── bd … ─────│   └ claude           │                 │
+                 │  Dolt db    │◀── bd … ─────│   └ agent CLI        │                 │
                  │  (.beads/)  │   (agent)    │      │ hook events   │                 │
                  └─────────────┘              └──────┼───────────────┘                 │
                                                      ▼                                 │
                                               bdd hook <event> ──▶ <data>/hooks/*.json ┘
 ```
 
-The external programs are `bd`, `tmux` and `claude`. `bdd` calls each one as a
-child process. The agent calls `bd` itself, to read and close its bead.
+The external programs are `bd`, `tmux` and the agent CLI: `claude`, `codex`
+or `opencode`. `bdd` calls each one as a child process. The agent calls `bd`
+itself, to read and close its bead. Only Claude Code runs `bdd hook` (8.5).
+For Codex and OpenCode, pane parsing gives the status (8.6).
 
 ## 4. Process model
 
@@ -100,15 +103,17 @@ application state. Background tasks send messages to the main task through one
 
 | Task | Job | Trigger |
 | --- | --- | --- |
-| `BeadsSync` | Runs `bd list` and sends a new snapshot. | File change in the workspace, a timer, or a reload command. |
+| `BeadsSync` | Runs `bd list` and sends a new snapshot. After records of the events journal, it loads only the changed beads and sends them (7.3). | A journal record, a file change in the workspace, a timer, or a reload command. |
 | `DetailLoader` | Runs `bd show` and `bd comments` for the selected bead. | A change of selection, with a debounce. |
 | `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees (8.9). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, and a session with a worktree that starts or changes to `Idle` or `Exited`. |
-| `PaneStream` | Captures the pane of the agent in the right panel and sends frames. | A 100 ms timer, only while the Agent view is visible. |
+| `PaneStream` | Follows the pane of the agent in the right panel through a tmux control mode client and a `vt100` parser, and sends frames (8.7). It uses `capture-pane` for an exited session, the history view and the fallback. | The output of the pane, with one frame in 100 ms or less (33 ms with the live focus), only while the Agent view is visible. The fallback: a 100 ms timer. |
 
-Three more processes are part of the system:
+Four more processes are part of the system:
 
 - **The tmux server** on the socket `bdd`. It owns the agent processes.
 - **The agent** (`claude`) in a tmux pane.
+- **A tmux control mode client** (`tmux -C`), a child process of `bdd`,
+  for the session in the Agent view (8.7).
 - **`bdd hook`**, a short-lived process that Claude Code starts for each hook
   event. It writes one hook record and exits.
 
@@ -128,12 +133,16 @@ bdd/
 │   │       ├── model.rs        # Bead, Dependency, BeadStatus (serde)
 │   │       ├── client.rs       # trait BeadsClient
 │   │       ├── cli.rs          # BdCli: runs `bd`, one command at a time
+│   │       ├── http.rs         # HttpClient: the `bd serve` HTTP backend
+│   │       ├── journal.rs      # the follow of `bd events tail --follow`
 │   │       ├── tree.rs         # BeadTree: build, sort, filter, roll-up
 │   │       └── watch.rs        # change detection for the workspace
-│   ├── bdd-tmux/               # async wrapper over the tmux CLI
+│   ├── bdd-tmux/               # async wrapper over the tmux CLI, and a control mode client (control.rs)
 │   ├── bdd-core/               # agents, sessions, config, runtime
 │   │   ├── agents/
-│   │   │   └── claude.toml     # built-in agent definition, embedded with include_str!
+│   │   │   ├── claude.toml     # built-in agent definitions, embedded with include_str!
+│   │   │   ├── codex.toml
+│   │   │   └── opencode.toml
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── agent/
@@ -145,7 +154,7 @@ bdd/
 │   │       │   ├── model.rs    # AgentSession, AgentStatus
 │   │       │   ├── store.rs    # sessions.json, with a file lock
 │   │       │   └── reconcile.rs
-│   │       ├── runtime/        # start, stop, resume, monitor
+│   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs)
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdd tmux server
 │   │       ├── notify.rs       # desktop notifications
@@ -159,6 +168,7 @@ bdd/
 │               ├── app.rs      # App state, Msg, Cmd, update()
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
+│               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── help.rs     # the key help
@@ -168,19 +178,21 @@ bdd/
 ```
 
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
-JSON output in `bdd-beads`, Claude Code pane captures and hook input in
-`bdd-core`.
+JSON output and journal records in `bdd-beads`, and in `bdd-core` the pane
+captures of Claude Code, Codex and OpenCode and the Claude Code hook input.
 
 ### Main dependencies
 
 | Crate | Use |
 | --- | --- |
 | `ratatui` 0.30, `crossterm` 0.29 (`event-stream`) | TUI. aoe uses the same versions. |
-| `tokio` | Runtime, child processes, timers, channels. |
+| `tokio` | Runtime, child processes, timers, channels, TCP for `bd serve`. |
+| `hyper` 1 (`client`, `http1`), `hyper-util`, `http-body-util` | The HTTP client of the `bd serve` backend (7.6). |
 | `serde`, `serde_json`, `toml` | `bd` output, records, configuration. |
 | `clap` 4 (`derive`) | CLI. |
 | `notify` 8 with `notify-debouncer-full` | File change events for the workspace and hook records. |
 | `ansi-to-tui` | Converts captured pane text with ANSI codes to ratatui text. |
+| `vt100` | Keeps a copy of the screen of the pane in the Agent view, from the tmux control mode output (8.7). |
 | `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
 | `nucleo-matcher` | Fuzzy filter of the tree. |
 | `tui-input` | One-line input for prompts and the filter. |
@@ -304,7 +316,12 @@ Rules for the model:
 | `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
 | `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] --json` | Create a bead from the UI (`+`). | 2 |
 | `bd update [--title=<t>] [--type=<type>] [--priority=<p>] [--parent=<id>] [--description=<d>] -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
-| `bd events tail --follow --since <seq>` | Incremental updates, when the `bd` version has it. | 3 |
+| `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
+| `bd list --all --limit 0 --id=<id>,<id> --json` | Load only the beads of new journal records (7.3). | 3 |
+
+With `beads.backend = "http"`, `HttpClient` sends HTTP requests to
+`bd serve` instead of these commands (7.6). `bdd` still runs
+`bd where --json` and `bd version --json` at the start.
 
 `bdd` runs `bd` with argv elements, never through a shell. It sets
 `BEADS_DIR` to the workspace path, so that `bd` opens the same workspace when
@@ -346,9 +363,15 @@ change with the same result.
 A create has no write check, because `bdd` does not know the id before `bd`
 answers. After a timeout, the bead can exist. The next reload shows it.
 
+The `http` backend (7.6) keeps the write check. A request to `bd serve` can
+also time out after the server made the change. `HttpClient` stops the
+request, reads the bead with `GET /v0/beads/issues/{id}`, and uses the same
+rules. `HttpClient` has no queue and no lock retry: `bd serve` needs the
+server mode, and the server mode accepts parallel requests.
+
 Teams with many parallel agents can use `bd init --server`. `bdd` does not
-need a change for the server mode, but the reload comes from the timer only
-(7.3).
+need a change for the server mode. Without the events journal, the reload
+comes from the timer only (7.3).
 
 **Measured contention** (`bd` 1.3.4, macOS, a workspace of 100 beads). A
 writer is a script that runs `bd update` and `bd show` on its own bead in a
@@ -415,11 +438,95 @@ fingerprint changes. It ignores lock files, temporary files and
 `last-touched`. A contract test proves that reads give no signal, that a
 write gives a signal, and that the reload after it gives no new signal.
 
-In phase 3, `bdd` uses `bd events tail --follow` when `bd` supports it. A new
-journal record causes a reload of one bead instead of all beads. `bd` 1.0.5
-does not have this command. `bd` 1.3.4 has it, but the journal records
-events only when the setting `events-journal` is on (`bd config set
-events-journal true`). Thus the file watch stays as the fallback.
+**The events journal** (phase 3). `bd` 1.3.4 writes one journal record for
+each change of a bead, in the same transaction as the change. It does this
+only when the workspace setting `events-journal` is on
+(`bd config set events-journal true`). `bd` 1.0.5 has no journal. The
+setting `beads.journal` (default `true`) turns the journal follow of `bdd` on
+or off. One line of `bd events tail --json` is one record:
+
+```json
+{"seq":6,"ts":"2026-12-04T22:18:54Z","op":"update","issue_id":"ev-sgs.1","actor":"Test User","issue":{"id":"ev-sgs.1","title":"...","status":"open"}}
+```
+
+The contract tests confirm these facts with `bd` 1.3.4:
+
+- `op` is `create`, `update`, `close`, `delete`, `dep_add`, `dep_remove` or
+  `comment`. `issue` is the bead after the change, without dependencies,
+  labels and parent. A `delete` has `"issue": null`. A dependency record has
+  `dep` (`kind`, `target`), and a comment record has `comment`. Some records
+  have no `actor`. `bdd` reads only `seq`, `op` and `issue_id`.
+- `seq` increases by 1. `--since <seq>` gives the records after `<seq>`. No
+  command gives the newest `seq` without the records.
+- `bd` removes records that are older than 7 days, or above 100 000
+  records. A `--since` below the kept records gives exit code 1 and a JSON
+  error with the code `events_journal_truncated` and the `head`.
+- When the setting is off, `bd events tail --follow` writes the note
+  `the events journal is disabled` on stderr. Then it waits without an end.
+- The journal holds only the changes of this clone. A Dolt pull gives no
+  record.
+
+The follow of `BdCli` runs `bd events tail --follow --since <seq> --json`.
+The first run starts at 0, because `bd` has no command for the head. Thus
+the first run gives all kept records. `BeadsSync` loads their beads again, or
+all beads when the records name more than 50 beads. A run that ends starts again after its last `seq`. A cut journal gives
+a gap and a new run from the head. After five failed runs in a sequence
+(waits of 1, 2, 4, 8 and 16 seconds), the follow stops. A run with a record,
+or a run of 60 seconds, sets the count to 0. The note of a journal that is
+off, and `unknown command` from an old `bd`, stop the follow at once. The
+follow of `HttpClient` is in 7.6.
+
+`BeadsSync` uses the journal in this way:
+
+- It collects the records for 100 ms. Then it loads the beads of their ids
+  with `BeadsClient::list_some` (`bd list --all --limit 0 --id=<ids>
+  --json`). The result replaces these beads in the snapshot, and an id
+  without a bead in the result is a deleted bead. The TUI gets
+  `Msg::BeadsChanged` and builds the tree again. The log line
+  `journal records: loading only the changed beads` names the ids. `bdd`
+  does not use `bd show`, because it omits external dependencies, and an
+  external blocker makes a bead blocked (risk 9).
+- More than 50 ids, a gap, or no good snapshot causes a full reload. A
+  failed `list_some` is a failed reload: `bdd` keeps the last good snapshot,
+  and the next record causes a full reload.
+- The file watcher stays. A file change without a record is the signal of a
+  change from outside this clone, for example a Dolt pull or a sync. After
+  a file change, `BeadsSync` waits 2 seconds. It does a full reload when no
+  record came from 2 seconds before the file change to the end of the wait.
+  Else the record explains the file change. A contract test makes a real
+  `bd dolt pull` between two clones with a `file://` remote. The pull
+  changes four files under `.beads/embeddeddolt/<db>/.dolt/noms/` and gives
+  no record, and `BeadsSync` loads all beads.
+- The fallback timer and `R` cause a full reload, as before.
+- When the follow stops, `BeadsSync` writes the reason to the log and works
+  as before: each file change causes a full reload. A follow that failed also
+  shows a notice.
+
+Measurements (`bd` 1.3.4, macOS, the embedded mode):
+
+- The record comes 0.03 to 0.6 seconds after the end of the write. In the
+  contract test, `bd update` took 0.41 seconds, and the record and the
+  watcher signal came 1.02 seconds after the start of the update.
+- The follow does not make the writes slower. It changes no file in
+  `.beads`, so the watcher sends no signal for it (contract test).
+- In the server mode, `bd events tail --follow` reads the journal every
+  second.
+- In the server mode, the first run of a journal with 2032 records gave
+  2.3 MB in 0.11 seconds.
+- `bd list --id=<id>` took 0.46 seconds, as long as a full `bd list` of a
+  small workspace. The start of the `bd` process uses most of the time. The
+  load of one bead gives less data and less tree work, and its cost does not
+  increase with the size of the workspace.
+
+Limits:
+
+- When a Dolt pull comes less than 2 seconds after a local write, the record
+  of the write explains the file change. The fallback timer or the next file
+  change without a record loads the pull.
+- In the server mode, the watcher sends no signal (see item 2). Then the
+  fallback timer is the only signal of a pull.
+- After a stop because the setting `events-journal` is off, the follow does
+  not start again. Restart `bdd` after `bd config set events-journal true`.
 
 ### 7.4 Tree build
 
@@ -517,14 +624,154 @@ fact that is different in the two versions names the version.
   The new workspace does not get the key. Thus the tests make their
   workspaces in the system temporary folder, never in the repository.
 
+### 7.6 The `bd serve` backend
+
+`bdd` has two backends. Both implement the trait `BeadsClient`, so the TUI
+and the CLI commands do not know which backend runs.
+
+| Backend | Setting | Interface |
+| --- | --- | --- |
+| `BdCli` (the default) | `beads.backend = "cli"` | One `bd` process for each command (7.1, 7.2). |
+| `HttpClient` | `beads.backend = "http"` | HTTP requests to `bd serve` at `beads.http_addr`. |
+
+`bd serve` (`bd` 1.3.4) is a local HTTP server for one workspace. It needs
+the server mode (`bd init --server`) and a git repository. In the embedded
+mode it stops with `operation "serve" not supported by the embedded-dolt
+backend`.
+
+**Who starts `bd serve`.** The user starts it, or a supervisor (launchd,
+systemd, a tmux window) does. `bdd` does not start it, for these reasons:
+
+- `bd serve` needs the server mode. A start by `bdd` cannot change a
+  workspace in the embedded mode.
+- The help of `bd serve` recommends a fixed port under a supervisor. With
+  port 0, the address changes at each start.
+- `bdd` is one process without a daemon (section 2). A server that `bdd`
+  starts stops with the TUI, or stays without an owner.
+- The CLI commands (`bdd start`, `bdd ls` and the others) are short
+  processes. Each one would start a server.
+
+**Start check.** `bdd` reads `GET /v0/beads/context`. The `beads_dir` of the
+answer must be the workspace of `bd where`, after `canonicalize`.
+`capabilities` must contain the operations that `bdd` uses: `issues.list`,
+`issues.get`, `issues.create`, `issues.update`, `issues.claim`,
+`issues.close`, `issues.reopen` and `ready.list`. When the connection or the
+check fails, `bdd` shows a warning and uses `BdCli`. Thus one global
+`http_addr` serves only the project of its workspace. The other projects use
+`BdCli`.
+
+**Security.** A `.bdd.toml` comes from the repository (section 11). It must
+not make `bdd` send data to a remote host or start a program:
+
+- `beads.http_addr` must be a loopback IP address (`127.0.0.1` or `::1`) in
+  all files. Another address stops `bdd` with a configuration error.
+- Only the global file sets `beads.http_addr` and `beads.http_token_file`.
+  `bdd` ignores them in `.bdd.toml`, with a warning. Thus a repository
+  cannot select the server that gets the bead data and the token. It also
+  cannot make `bdd` read a file and send its first line as a token.
+- `.bdd.toml` can set `beads.backend` and `beads.journal`. They select one of
+  two local interfaces and start no program. The `http` backend without a
+  global `http_addr` gives a warning and `BdCli`.
+- The `http` backend starts no process, and `bdd` never starts `bd serve`.
+- On a loopback address, `bd serve` has no authentication. With
+  `bd serve --auth-token-file <file>`, set `beads.http_token_file` to the
+  same file. `bdd` sends the first line that is not empty as a bearer token.
+  The start check also proves that the server serves the expected
+  workspace.
+
+**Actor.** Each write of the API needs an `actor`. `bdd` uses the rule of
+`bd`: `BEADS_ACTOR`, else `git config user.name` in the project root, else
+`USER`, else `bdd`.
+
+**HTTP client.** `hyper` 1 (the HTTP/1.1 client), with `hyper-util` and
+`http-body-util`. These crates build on Rust 1.90 and bring no TLS stack,
+which a loopback server does not need. Each request opens one connection and
+has the time limit `beads.command_timeout_secs`. The `Host` header is the
+address, because `bd serve` answers only to `127.0.0.1`, `::1` and
+`localhost`.
+
+| Request | Use | `BdCli` command |
+| --- | --- | --- |
+| `GET /v0/beads/context` | Start check, version, workspace path. | `bd version`, `bd where` |
+| `GET /v0/beads/issues?all=true&limit=0`, then `&cursor=<c>` while `has_more` | Snapshot, and `list_some`. | `bd list` |
+| `GET /v0/beads/issues/{id}` | Details view, prompt, write check, parent check. | `bd show` |
+| `GET /v0/beads/issues/{id}?include_comments=true` | Comments. | `bd comments` |
+| `GET /v0/beads/ready?limit=0` | Next ready bead. | `bd ready` |
+| `POST /v0/beads/issues/{id}:claim` | Claim. | `bd update --claim` |
+| `PATCH /v0/beads/issues/{id}` with `{"actor", "patch": {...}}` | Status change and edit. Only the changed fields. | `bd update` |
+| `POST /v0/beads/issues/{id}:close`, `POST /v0/beads/issues/{id}:reopen` | Close (with `reason` when it is not blank) and reopen. | `bd close`, `bd reopen` |
+| `POST /v0/beads/issues` | Create. | `bd create` |
+| `GET /v0/beads/events?since=<seq>&limit=1000` | Journal follow. | `bd events tail` |
+
+The path encodes the id: all bytes except the unreserved characters of
+RFC 3986. The JSON bodies carry the bead text, so no text can become a flag
+or a path.
+
+**Facts** (contract test with `bd` 1.3.4):
+
+- The list items have the shape of `bd list --json`. A single bead has the
+  shape of `bd show --json`. The contract test compares the snapshot, a
+  bead and its comments with the CLI output: they are equal.
+- Without `all=true`, the list has no closed beads. An unknown query
+  parameter gives 400. The list has no id filter, so `list_some` loads all
+  beads and keeps the beads that it needs.
+- An unknown id gives 404 with the code `not_found` and the detail
+  `no issue or wisp with that id`. An unknown route also gives 404
+  `not_found`, with `no such route on this server`. `HttpClient` maps only
+  the first one to `BeadsError::NotFound`. Other errors give
+  `BeadsError::Http` with the status, the code and the detail.
+- A claim of a bead with a different assignee gives 409 `already_claimed`
+  with the `assignee`. A claim of a closed bead gives 409 `not_claimable`.
+  A close of a bead with an open child or an open blocker gives 409
+  `not_closable`. A second claim by the same actor, a close of a closed bead
+  and a reopen of an open bead give 200.
+- `"parent_id": ""` removes the parent, and `"description": ""` removes the
+  description. A parent with the prefix of the workspace that names no bead
+  gives 400. A parent with a different prefix gives 200 on a PATCH, and the
+  server removes the current parent. Thus `HttpClient` reads the new parent
+  before a create or an edit with a parent. A 404 gives
+  `BeadsError::NotFound` with the parent id, and no write occurs.
+- The hooks of `bd` do not run for the writes of the API.
+- `GET /v0/beads/events` gives `{"head": <seq>, "records": [...]}`. The
+  records have the shape of 7.3. `since` is a signed 64-bit number, and
+  `since=9223372036854775807` gives the head without records. `limit` must
+  be 1 to 10000.
+- `bd serve --addr` accepts only a numeric IP address. At the start it
+  prints `bd serve: listening on http://<address>`. It refuses a `BEADS_DIR`
+  under `/private/tmp` (`unsafe location`).
+
+**Journal follow.** `HttpClient` reads `GET /v0/beads/events` every second.
+The first read gives the head, so the follow gives only new records. A head
+below the last record (a new journal) and a cut journal give a gap. A 404
+stops the follow (`Unsupported`). A 409 with the code
+`events_journal_disabled` stops it too (`Disabled`). `bd serve` reads the
+setting `events-journal` at its start. A change of the setting has an effect
+only after a restart of `bd serve`. After other errors, the next read waits longer, up to
+16 seconds. In two runs of the contract test, the record of a claim through
+the API came 0.05 and 1.02 seconds after the claim. The follow reads once
+each second, so the delay is about 1 second or less. `BeadsSync` uses these records as in 7.3. The watcher
+sends no signal in the server mode, so the fallback timer is the only signal
+of a Dolt pull.
+
+**Limits:**
+
+- One `http_addr` for all projects. The start check limits it to one
+  workspace.
+- When `bd serve` stops while `bdd` runs, each request fails, and the status
+  bar shows the error. `bdd` does not change to `BdCli`. Start `bd serve`
+  again, or start `bdd` again.
+- `list_some` loads all beads.
+
 ## 8. Agent integration
 
 ### 8.1 Agent definition
 
-An agent definition is a TOML file. The built-in file
-`crates/bdd-core/agents/claude.toml` is in the binary. A user file with the
-same id in `<config>/agents/` replaces it. The doc comment on `AgentDef` in
-`crates/bdd-core/src/agent/def.rs` is the full reference. An extract:
+An agent definition is a TOML file. The built-in files `claude.toml`,
+`codex.toml` and `opencode.toml` in `crates/bdd-core/agents/` are in the
+binary. A user file with the same id in `<config>/agents/` replaces a
+built-in file. A user file with a new id adds an agent. The doc comment on
+`AgentDef` in `crates/bdd-core/src/agent/def.rs` is the full reference. An
+extract:
 
 ```toml
 id = "claude"
@@ -567,6 +814,75 @@ The pane patterns come from hand-written fixtures. Confirm them against pane
 captures of the current Claude Code version, and keep these captures as test
 fixtures.
 
+**Supported agents** (phase 3). The setting `agent.default` selects the
+agent of a start. `bdd start --agent <id>` and the agent menu of the TUI
+(`t`, 9.5) select the agent of one start. The record and the tmux option
+`@bdd_agent` keep the agent id, so a resume uses the same agent.
+
+| | Claude Code | Codex | OpenCode |
+| --- | --- | --- | --- |
+| Id, command | `claude` | `codex` | `opencode` |
+| Checked version | 2.1.336 | codex-cli 0.170.0 | 1.18.3 |
+| Session id | `--session-id <uuid>` | None | None |
+| Resume | `--resume <uuid>` | `resume --last` | Not supported |
+| System prompt | `--append-system-prompt <text>` | `-c developer_instructions=<TOML string>` | None |
+| Permission mode | `--permission-mode <mode>` | `--sandbox <mode>` | None |
+| Project permission mode | `default` | `workspace-write` | None |
+| Prompt | `<prompt>` | `-- <prompt>` | `--prompt=<prompt>` |
+| `send_enter_delay_ms` | 150 | 300 | 150 |
+| Status | Hooks, then pane rules | Pane rules | Pane rules |
+
+These facts decide the two new definitions:
+
+- **No session id.** Codex and OpenCode make their own session id after the
+  start (`ses_…` for OpenCode), and no flag sets it. Thus `session_id_args`
+  is empty, the launch plan has no agent session id, and the record has
+  `agent_session_id: null`. `session_id_args` and `resume_args` are
+  optional. A definition that has `{uuid}` in `resume_args` must also have
+  `session_id_args`.
+- **Codex resume.** `codex resume --last` opens the newest interactive Codex
+  session of the current directory. A worktree session has its own
+  directory, so the resume opens its own conversation. Limit: sessions in
+  the same directory, for example two project sessions or two `w` starts,
+  share `--last`. Then a resume can open the conversation of the other
+  session.
+- **No OpenCode resume.** `opencode --continue` opens the newest session of
+  the project. OpenCode finds the project from the first commit of the git
+  repository, so all worktrees of a repository are one project. A resume
+  could open the session of a different worktree. Thus `opencode.toml` has
+  no `resume_args`, and a resume fails with `ResumeNotSupported` before
+  `bdd` changes the dead pane. When OpenCode exits by itself, for example
+  after `Ctrl-c`, the dead pane keeps its last output. Its last line tells
+  `opencode -s <id>`, the command that continues the session by hand. After
+  a stop (`x`), tmux has no pane, so this line is lost. A later version can
+  find the session id with
+  `opencode session list --format json` (fields `id`, `directory`,
+  `created`).
+- **No hooks for Codex and OpenCode.** Codex 0.170 has hooks, but Codex
+  shows a review dialog (`hooks need review`) for each new or changed hook,
+  and writes the trust to `~/.codex/config.toml`. The flag
+  `--dangerously-bypass-hook-trust` also runs the hooks of the repository
+  without a review, so `bdd` does not use it. OpenCode has JavaScript
+  plugins, but no hook commands. The pane rules give the status of both
+  agents (8.6). A pane rule gives `Waiting` for the hook review dialog.
+- **The Codex system prompt is TOML.** Codex reads the value of
+  `-c key=value` as TOML. The placeholder `{text_toml}` gives the system
+  prompt as one TOML basic string, with `"`, `\`, line breaks and control
+  characters escaped. Thus the text cannot become a different value or a
+  different key. `{text}` gives the raw text, as for Claude Code.
+- **The Codex prompt delay.** Codex treats fast key input as a paste. A
+  prompt (`p`) therefore waits 300 ms before the `Enter`. In a real run,
+  an `Enter` without a delay did not submit the text, and 150 ms was
+  sufficient once.
+- **The Codex folder trust.** Codex asks for the trust of a new folder, and
+  a pane rule gives `Waiting` for this dialog. Codex 0.170 uses the trust of
+  the main repository also in its git worktrees, so a worktree session gets
+  no new trust dialog.
+- **The OpenCode prompt.** `--prompt=<prompt>` fills the input and submits
+  it, also a prompt with more than one line. The `=` form keeps a prompt that
+  starts with `-` a prompt. The Codex prompt follows `--` for the same
+  reason.
+
 ### 8.2 tmux conventions
 
 - **Socket**: `bdd` uses its own tmux server, `tmux -L bdd`. The agents do not
@@ -595,7 +911,8 @@ fixtures.
   the agent panes, and tmux plug-ins do not slow down the first start. With
   `tmux.user_config = true`, tmux reads `~/.tmux.conf`. tmux reads the file
   only when the server starts. A server that runs keeps its settings until
-  `tmux -L bdd kill-server`. `bdd doctor` shows the tmux configuration.
+  `tmux -L bdd kill-server`. `bdd doctor` shows the tmux configuration,
+  and the line `agent view` shows the setting `tmux.control_mode` (8.7).
 - **Session options**: `remain-on-exit on`, so the last output stays visible
   after the agent exits. `window-size manual`, so `bdd` controls the pane size
   when no client is attached. On Linux, tmux can lose the last output of a
@@ -605,7 +922,10 @@ fixtures.
   status. Thus on Linux, an agent that fails at once can show an empty pane
   and `Exited` without a code. macOS (tmux 3.8) lost no output in 30 runs.
 - **One query for all sessions**: `AgentMonitor` runs one command per tick:
-  `tmux -L bdd list-panes -a -F '#{session_name}|~|#{pane_id}|~|...|~|#{@bdd_project}'`.
+  `tmux -L bdd list-panes -a -F 'pane|~|#{session_name}|~|#{pane_id}|~|...|~|#{@bdd_project}' ; list-clients -F 'client|~|#{client_control_mode}|~|#{session_name}'`.
+  A session is attached when it has a client that is not in control mode.
+  tmux counts the control mode client of the pane mirror (8.7) in
+  `#{session_attached}`, so `bdd` does not use that value.
 - **Field separator**: the formats put `|~|` (`FIELD_SEPARATOR` in
   `bdd-tmux`) between the fields. tmux 3.2 and 3.3 print a tab as `_`, and
   tmux 3.4 prints other control characters as octal escapes, so a printable
@@ -645,6 +965,22 @@ claude --session-id <uuid>
        [--permission-mode <mode>]
        <prompt>
 ```
+
+For Codex and OpenCode:
+
+```
+codex -c developer_instructions=<system prompt as a TOML string>
+      [--sandbox <mode>]
+      -- <prompt>
+
+opencode --prompt=<prompt>
+```
+
+Codex and OpenCode have no session id flag, so their records get no uuid
+in step 2. `bdd` writes the settings file for each agent, but only
+`settings_args` give it to the agent, and only `claude.toml` has
+`settings_args`. A resume of Codex runs `codex resume --last` with the same
+system prompt and sandbox flags, and without the prompt.
 
 tmux runs a command with many arguments directly, without `sh -c`. The bead
 title in the prompt therefore cannot change the command.
@@ -717,12 +1053,13 @@ so the beads audit trail records the agent session (`bd close` records
 `CLAUDE_SESSION_ID`).
 
 The system prompt tells the agent that it runs under `bdd`, and that the
-operator can see its output.
+operator can see its output. Codex gets it as `developer_instructions`.
+OpenCode has no flag for a system prompt, so it gets only the prompt.
 
 ### 8.5 The `bdd hook` command
 
 Claude Code starts `bdd hook` for each hook event and gives the event as JSON
-on stdin. The command:
+on stdin. Codex and OpenCode do not run `bdd hook` (8.1). The command:
 
 1. Reads `BDD_SESSION` from the environment. If it is not set, it exits with
    code 0 and does nothing.
@@ -802,6 +1139,26 @@ record changes. Thus a hook status reaches the TUI in about 50 ms. The
 its worst case is 1 second plus the time of the tick. An outside kill shows
 `Exited` at the next tick.
 
+**Codex and OpenCode** have no hook records, so rule 3 gives their status.
+Their rules come from real pane captures (`tests/fixtures/panes/codex/` and
+`tests/fixtures/panes/opencode/`):
+
+| Status | Codex 0.170.0 | OpenCode 1.18.3 |
+| --- | --- | --- |
+| `Running` | `esc to interrupt` | `esc interrupt` |
+| `Waiting` | `would you like to run the following command?` and the other approval questions, `press enter to confirm or esc to cancel`, `answer the questions to continue`, and the start dialogs `trust this folder?`, `hooks need review` and `skip until next version` | `permission required`, `allow once`, and the update dialog |
+| `Idle` | `? for shortcuts`, `ask codex to do anything` | `ctrl+p commands` |
+
+The `Running` rule comes first. Its text shows only while a turn runs, and
+a dialog hides it. The text of an answered dialog can stay in the last
+lines while the turn continues. OpenCode shows its update dialog in the
+middle of the screen, above the last 15 lines. Its rule therefore reads 200
+lines (`last_lines = 200` on the rule) and needs three texts of the dialog:
+`update available`, `a new release` and `skip  confirm`. Both agents use the
+alternate screen. Without hooks, a change of status shows at the next
+monitor tick, so it can take up to 1 second. The Claude Code fixtures, for
+example the exit screen, do not match the Codex rules.
+
 Each `SessionView` also has the time of the last agent activity
 (`last_activity`): the newest of the run start, the end of the session and
 the hook record of the current run. The tree shows this time (9.8).
@@ -812,25 +1169,74 @@ time changes. Thus each hook event sends a message. A change to
 
 ### 8.7 Output in the right panel
 
-`PaneStream` runs only while the Agent view shows a session.
+`PaneStream` runs only while the Agent view shows a session. It follows a
+live session through tmux control mode (phase 3), and uses `capture-pane`
+for the other cases.
 
-- Every 100 ms it runs `tmux capture-pane -p -e -N -t <name>`. With a scroll
-  offset, it adds `-S -<offset>`. The same tmux call runs
-  `display-message -p` for the cursor and for `#{alternate_on}`: true when
-  the program in the pane uses the alternate screen.
-- It converts the text with `ansi-to-tui` and sends `Msg::PaneFrame`.
-- It sends a frame only when the text changed since the last frame.
-- When the right panel changes size, and no client is attached
-  (`session_attached` is `0`), it runs `tmux resize-window -t <name> -x W -y H`.
-  Claude Code then draws for the size of the panel. It resizes a pane not
-  more often than one time in each capture interval, because a key repeat of
-  `<` or `>` changes the size many times.
+**The pane mirror** (`PaneMirror` in `bdd-core`): for a live session,
+`PaneStream` starts one control mode client,
+`tmux -N -L bdd -C attach-session -t =<name> -f ignore-size`. tmux sends
+the bytes that the agent writes as `%output` notifications on the stdout of
+this client. `-N` prevents a new server, and `ignore-size` keeps the window
+size. The client is not read-only: while a read-only client is attached,
+tmux refuses the `send-keys` of the live focus with `client is read-only`.
+The mirror gives the bytes to a `vt100` parser, which keeps a copy of the
+screen: the cells with their colors and attributes, the cursor and the
+alternate screen flag.
+
+- **The first screen** comes from a capture through the same client:
+  `capture-pane -p -e -N` and `display-message -p` with the pane id, the
+  size, the cursor, the alternate screen flag, the scroll region and the
+  origin mode, in one command line. tmux sends the reply after the output
+  that it read before the command, so the output after the reply applies
+  to the captured screen. The parser gets the rows, then the state.
+- **A resync** (a new capture through the client) follows a `%layout-change`
+  notification (a resize) and an exit from the alternate screen. tmux
+  changes the screen itself in these cases, and the parser does not know
+  the normal screen behind the alternate screen.
+- **A check** compares the copy with a capture after each burst of output:
+  250 ms after the last output, and at least every 3 seconds while the
+  output continues. When the two differ, the capture replaces the copy, and
+  the log gets the line `the pane mirror differed from tmux`. Thus a
+  difference between `vt100` and tmux cannot stay on the screen: `vt100`
+  does not know the modes DECAWM and IRM, and its character widths come
+  from the `unicode-width` crate, not from tmux. A mirror without output
+  makes no capture.
+- **A frame** follows each change of the copy, but not more often than
+  once in each interval: `ui.capture_interval_ms` (100 ms), and
+  `ui.focus_capture_interval_ms` (33 ms) with the live focus. The binary
+  converts the cells to ratatui text (`tui/screen.rs`). A frame that is
+  the same as the last frame does not go to the TUI.
+- **The fallback**: when the control client does not start, ends, or a
+  capture fails, `PaneStream` logs the reason and uses `capture-pane` for
+  this session. After 10 seconds, or when the Agent view shows another
+  session, it tries control mode again. With `tmux.control_mode = false`,
+  all sessions use `capture-pane`.
+
+**`capture-pane`** (the fallback, an exited session and the history
+view): `PaneStream` runs `tmux capture-pane -p -e -N -t <name>`, with
+`-S -<offset>` for a scroll offset. The same tmux call runs
+`display-message -p` for the cursor and for `#{alternate_on}`: true when
+the program in the pane uses the alternate screen. `ansi-to-tui` converts
+the text. A live session without a mirror gets a capture every interval,
+and at once after each round of the input queue (9.4). An exited session
+gets one capture. The history view of a mirrored session gets a capture
+after each change of the copy, so it also makes no capture while the agent
+writes nothing.
+
+**The size**: when the right panel changes size, and no client is
+attached, `PaneStream` runs `tmux resize-window -t <name> -x W -y H`.
+Claude Code then draws for the size of the panel. A control mode client
+does not count as an attached client (8.2). `PaneStream` resizes a pane
+not more often than one time in each interval, because a key repeat of `<`
+or `>` changes the size many times.
 
 The scroll keys of the Agent view (9.3) have two modes:
 
 - **History**: the program in the pane draws on the normal screen. tmux
   keeps the lines that leave the screen (`history-limit 10000`). `bdd`
-  keeps the scroll offset and captures with `-S -<offset>`.
+  keeps the scroll offset and captures with `-S -<offset>`. The mirror has
+  no history.
 - **Alternate screen**: the program in the pane uses the alternate screen,
   for example Claude Code with the setting `"tui": "fullscreen"`. tmux
   keeps no history for this screen, and the program keeps its own scroll
@@ -841,10 +1247,22 @@ The scroll keys of the Agent view (9.3) have two modes:
   `bdd` scroll key scrolled. The status line shows `scrolled · esc live` for
   this pane. A frame in the alternate screen sets the scroll offset to 0.
 
-This method starts 10 `tmux` processes per second for one visible session. The
-cost is low on a local machine. Phase 3 replaces it with tmux control mode
-(`tmux -C`), which sends `%output` events on one connection, and a `vt100`
-parser.
+**Measured cost**: one release build of `bdd` showed the Agent view of a
+fake agent for 64 s, with the live focus for 60 s. The busy agent wrote its
+status line again every 100 ms. The idle agent wrote nothing.
+`/usr/bin/time -p` measured `bdd` and its child processes. `ps` measured
+the private tmux server. The load average of the machine was about 6.
+
+| Agent | Agent view | `bdd` (user + sys) | tmux server |
+| --- | --- | --- | --- |
+| Busy | Pane mirror | 3.34 s | 0.12 s |
+| Busy | `capture-pane` every 33 ms | 11.92 s | 0.47 s |
+| Idle | Pane mirror | 3.11 s | 0.11 s |
+| Idle | `capture-pane` every 33 ms | 11.32 s | 0.44 s |
+
+The pane mirror cuts the CPU time of `bdd` to about 28 % and the CPU time of
+the tmux server to about 25 %. In the busy run, the mirror processed 580
+output records, made 2 resyncs and 20 checks, and found 0 mismatches.
 
 ### 8.8 Live focus, attach, prompt, stop and resume
 
@@ -1090,7 +1508,9 @@ a desktop notification. The title is `bdd · <workspace>`. The body is
 A project session is an agent session without a bead, for work that the
 operator does with the agent directly. `P` and the start row of the
 project section in the TUI (9.7), and `bdd start --project`, start one with
-`Runtime::start_project_session`:
+`Runtime::start_project_session`. The agent menu (`t`) on the project
+section and `bdd start --project --agent <id>` use
+`Runtime::start_project_session_with`, which also takes the agent:
 
 1. Without `allow_more` (`--another`, or `y` in the TUI), refuse when a live
    project session exists.
@@ -1111,8 +1531,11 @@ The launch plan of a project session differs from the plan of a bead:
   example with `--dangerously-skip-permissions` or `bypassPermissions`.
 - The plan gives `launch.project_permission_mode` of the agent definition.
   For Claude Code it is `default`: `--permission-mode default` also overrides
-  a `defaultMode` in the Claude Code settings of the user. Without this key,
-  the plan gives no permission flag.
+  a `defaultMode` in the Claude Code settings of the user. For Codex it is
+  `workspace-write`: with `--sandbox workspace-write`, Codex changes files
+  only in the project root. Without this key, the plan gives no permission
+  flag. OpenCode has no key, so a project session of OpenCode uses the
+  permission settings of OpenCode.
 - A resume follows the same rules.
 
 The record has an empty bead id, and the tmux session has no `@bdd_bead`
@@ -1256,10 +1679,12 @@ layout does not change.
   consecutive text into one `send-keys -l` call and consecutive keys into
   one `send-keys` call. The executor never starts one task for each key,
   because tasks can change the order of the keys.
-- While the focus is on, the pane stream captures every
-  `ui.focus_capture_interval_ms` (default 33 ms). It also captures at once
-  after each round of the input queue. Input moves the Agent view to the
-  live end.
+- While the focus is on, the pane stream sends a frame not more often than
+  every `ui.focus_capture_interval_ms` (default 33 ms). With the pane
+  mirror (8.7), the echo of a key comes as output of the pane, so it
+  shows at once. Without the mirror, the stream captures every 33 ms, and
+  at once after each round of the input queue. Input moves the Agent view
+  to the live end.
 - When the agent shows its cursor, the TUI shows the terminal cursor at the
   same position in the right panel.
 - The user cannot change the selection while the focus is on. When the agent
@@ -1309,6 +1734,15 @@ layout does not change.
   includes epics and beads with an assignee (7.5), and the claim before the
   start fails on a bead with a different assignee (8.4). The TUI selects the bead and
   expands its parents.
+- `t` opens the agent menu of the selected bead, or of the project section.
+  The menu shows each agent definition with its name and id, and marks the
+  default agent (`agent.default`). The default agent is selected first.
+  `j` `k` select an agent. `Enter` and `s` start it as `s` does, with
+  `StartOptions.agent`. `w` starts it in the project root, as `w` does. On
+  the project section, all three keys start a project session
+  (`Cmd::StartProject` with the agent). On a row with a live agent, the
+  start confirmation follows and keeps the agent. `Esc` and `q` close the
+  menu.
 
 ### 9.6 Bead actions
 
@@ -1468,11 +1902,16 @@ and a relative one with a `.` or `..` part are errors too.
 bd_path = "bd"
 show_closed = false
 reload_interval_secs = 10
-command_timeout_secs = 15
+command_timeout_secs = 15      # also the time limit of one request to bd serve
+backend = "cli"                # cli: run bd; http: send requests to bd serve (7.6)
+# http_addr = "127.0.0.1:8411" # the address of bd serve: a loopback IP address and a port; only the global file sets it
+# http_token_file = "/path/to/token" # the token file of bd serve --auth-token-file; only the global file sets it
+journal = true                 # follow the events journal of bd and load only the changed beads (7.3)
 
 [tmux]                         # only the global file can set [tmux]
 socket = "bdd"
 user_config = false            # true: the bdd tmux server reads ~/.tmux.conf
+control_mode = true            # false: the Agent view captures the pane at each interval, not through tmux control mode (8.7)
 
 [agent]
 default = "claude"
@@ -1480,10 +1919,10 @@ worktree = true                # each new bead agent session gets its own git wo
 worktree_dir = ".bdd/worktrees" # the directory of the worktrees: relative to the git top level, or absolute; only the global file sets it
 # base_branch = "main"         # the base of the commit count of a worktree; default: the branch of the main worktree
 
-[agents.claude]
+[agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
 args = []
-permission_mode = "default"
+permission_mode = "default"    # Codex: the sandbox mode; OpenCode: no effect
 prompt = """
 You work on bead {id}: "{title}".
 {claim}
@@ -1495,10 +1934,10 @@ When the work is complete, run `bd close {id}` with a short reason.
 
 [ui]
 default_view = "agent"         # agent or details
-capture_interval_ms = 100
+capture_interval_ms = 100      # the shortest time between two frames of the Agent view, and the capture interval without control mode
 bell_on_waiting = true
 focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
-focus_capture_interval_ms = 33 # the capture interval while the agent has the focus
+focus_capture_interval_ms = 33 # the same while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
 tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > wins until this value changes
 ```
@@ -1509,8 +1948,16 @@ can come from anybody. `bdd` ignores the keys `bd_path`, `agents.*.command`,
 `.bdd.toml`, and shows a warning. The first three start programs. The
 fourth one can turn off the permission prompts of the agent. The last one
 selects where `git worktree add` writes the files of the repository. Thus
-only the global file can set them. A project session does not use `agents.*.args` and `agents.*.permission_mode`
+only the global file can set them. For the same reason, `bdd` ignores
+`beads.http_addr` and `beads.http_token_file` in `.bdd.toml`: they select
+the server that gets the bead data and the file that `bdd` sends as a token
+(7.6). `beads.http_addr` must be a loopback IP address in all files. A project session does not use `agents.*.args` and `agents.*.permission_mode`
 at all (8.12).
+The rule is the same for each agent. A project file can set
+`agent.default`. This key selects only an agent that has a definition, and
+the program of each agent comes only from its definition and the global
+file. The system prompt goes to Codex as one TOML string (8.1), so a
+project file cannot set other Codex keys with it.
 beads has the same rule for `.beads/.env`. `bdd` also ignores the `[tmux]`
 section in `.bdd.toml`, with a warning, because all projects share one tmux
 server.
@@ -1536,8 +1983,14 @@ server.
 | Unit | Hook event mapping. | JSON fixtures of Claude Code hook input. |
 | Snapshot | Tree row, Details view, status bar. | ratatui `TestBackend` and `insta`. |
 | Integration | `BdCli`. | A fake `bd` script on `PATH` that returns fixtures, errors and delays. |
-| Integration | tmux wrapper, start, stop, monitor, worktrees. | Real tmux on a private socket (`bdd-test-<pid>-<n>`), with a fake agent script instead of `claude`, and a temporary git repository. |
+| Integration | tmux wrapper, control mode client, pane mirror, start, stop, monitor, worktrees. | Real tmux on a private socket (`bdd-test-<pid>-<n>`), with a fake agent script instead of `claude`, and a temporary git repository. |
+| Integration | A frame of the pane mirror against a `capture-pane` frame of the same pane: colors, attributes, wide characters and the cursor. | The test draws both frames into ratatui buffers and compares each cell. |
+| Integration | The journal follow of `BdCli`. | The fake `bd` script gives the records of a real journal, a cut journal, a journal that is off, an old `bd` and failed runs. |
+| Integration | `HttpClient`. | A fake `bd serve` on a loopback port with fixed answers: pages, headers, request bodies, errors, the write check, the start check and the journal follow. |
+| Unit | `BeadsSync` with a journal. | A fake client and a journal channel, with the tokio clock paused. |
+| Contract | `BeadsSync` with the real `bd`. | A `bd update` loads only its bead, and a `bd dolt pull` from a second clone loads all beads. It runs only when `BDD_CONTRACT_TESTS=1`. |
 | Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDD_CONTRACT_TESTS=1`. |
+| Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDD_CONTRACT_TESTS=1`. |
 
 The tests never start the real `claude`, and never show a real desktop
 notification.
@@ -1611,11 +2064,31 @@ seconds after `tmux kill-session`.
 
 ### Phase 3: scale
 
-- tmux control mode and a `vt100` parser for the Agent view.
-- More agents (Codex, OpenCode) with new agent definitions.
-- A `BeadsClient` for the `bd serve` HTTP backend.
-- Incremental updates from `bd events tail --follow`.
-- A daemon and a web client on top of `bdd-core`.
+- tmux control mode and a `vt100` parser for the Agent view (8.7).
+- More agents: Codex and OpenCode, with agent definitions in TOML (8.1).
+- Incremental updates from `bd events tail --follow` (7.3).
+- A `BeadsClient` for the `bd serve` HTTP backend (7.6).
+- Not planned: a daemon and a web client (16).
+
+**Exit check**:
+
+1. Give the live focus to an agent. The Agent view shows the same screen as
+   `tmux attach`, and `bdd` uses less CPU than with
+   `tmux.control_mode = false`.
+2. Run `bdd start <id> --agent codex` and `bdd start <id> --agent opencode`.
+   The agents get the bead prompt, and `bdd ls` shows `Waiting` for their
+   dialogs and `Idle` after a turn.
+3. Run `bd config set events-journal true`, then `bd update` in a second
+   terminal. The log shows that `bdd` loaded only that bead.
+4. Set `beads.backend = "http"` with `bd serve` on a loopback port. `bdd`
+   reads and writes the beads through `bd serve`.
+
+**Result**: step 1 with the real Claude Code 2.1.337 and tmux 3.8: the
+mirror found 0 mismatches, and 8.7 gives the CPU measurement. Step 2 with
+codex-cli 0.170.0 and OpenCode 1.18.3: both agents did the work of a
+scratch bead, and the status was correct. Steps 3 and 4 with `bd` 1.3.4:
+the contract tests passed, and `real_bd_serve_matches_the_http_client`
+compares each `HttpClient` operation with the CLI.
 
 ## 15. Risks and open questions
 
@@ -1703,7 +2176,41 @@ seconds after `tmux kill-session`.
     worktree as more source files. Set `agent.worktree_dir` to a directory
     outside the repository to prevent this (8.9).
 
-## 16. References
+16. **The terminal emulation of the pane mirror** (phase 3): the `vt100`
+    crate is not tmux. It does not know the modes DECAWM (no automatic
+    wrap) and IRM (insert), it ignores strikethrough and blink, and its
+    character widths come from `unicode-width`, not from the width table
+    of tmux. A difference can show a wrong frame for up to 3 seconds while
+    the agent writes, and for 250 ms after the agent stops. Then the check
+    replaces the copy (8.7). The log counts the differences in the
+    `pane mirror closed` line (`mismatches`). If an agent gives many
+    differences, set `tmux.control_mode = false`.
+
+## 16. Daemon and web client (decision)
+
+Decision (bead bdd-7vp.6, 2026-12-05): `bdd` has no daemon and no web
+client. Principle 3 stays: one TUI process, and tmux keeps the agents
+alive. For remote use, connect with SSH and run `bdd` or `tmux attach`
+there.
+
+The reasons:
+
+- tmux keeps the agents alive when no TUI runs, and SSH gives remote access
+  to the TUI.
+- An API that can type into agents is a new way to run commands as the
+  user. It needs a strict security model and an audit of more code.
+- A web client is a second UI that must stay in step with the TUI. It adds
+  an HTTP server, a WebSocket protocol, JavaScript and new dependencies.
+
+The limit: while no TUI runs, `bdd` sends no desktop notifications.
+
+The design draft is in the design field of bead bdd-7vp.6: an HTTP API on
+`127.0.0.1` with a new token at each start, a WebSocket with the output of
+the pane mirror for xterm.js, and a new crate `bdd-daemon`. `bdd-core` does
+not depend on the TUI, so a later daemon can use it without changes
+(principle 4).
+
+## 17. References
 
 - aoe glossary: `CONTEXT.md` in agent-of-empires.
 - aoe Claude Code hook mapping: `assets/agents/claude.toml`.

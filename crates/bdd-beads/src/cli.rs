@@ -11,8 +11,9 @@ use serde::de::DeserializeOwned;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::client::BeadsClient;
+use crate::client::{BeadsClient, Done, check_write};
 use crate::error::BeadsError;
+use crate::journal::Journal;
 use crate::model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, CreatedBead, NewBead, VersionInfo,
     WhereInfo,
@@ -136,21 +137,12 @@ impl BdCli {
     /// Runs a `bd` write. After a timeout, it reads the bead and returns
     /// `Ok(())` when `done` is true for the bead.
     async fn write(&self, id: &BeadId, args: Vec<String>, done: Done) -> Result<(), BeadsError> {
-        match self.run(args).await {
-            Ok(_) => Ok(()),
-            Err(timeout @ BeadsError::Timeout { .. }) => match self.show(id).await {
-                Ok(detail) if done.matches(&detail) => {
-                    tracing::warn!(%id, %timeout, "bd write timed out, but the change is in place");
-                    Ok(())
-                }
-                Ok(_) => Err(timeout),
-                Err(error) => {
-                    tracing::warn!(%id, %error, "cannot check a bd write after a timeout");
-                    Err(timeout)
-                }
-            },
-            Err(error) => Err(not_found(error, id)),
-        }
+        let result = self
+            .run(args)
+            .await
+            .map(|_| ())
+            .map_err(|e| not_found(e, id));
+        check_write(self, id, result, &done).await
     }
 
     async fn run_list(&self) -> Output {
@@ -194,6 +186,23 @@ impl BeadsClient for BdCli {
     async fn list_all(&self) -> Result<Vec<Bead>, BeadsError> {
         let out = self.run_list().await?;
         parse(&LIST_ARGS.join(" "), &out)
+    }
+
+    async fn list_some(&self, ids: &[BeadId]) -> Result<Vec<Bead>, BeadsError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<&str> = ids.iter().map(BeadId::as_str).collect();
+        let mut args = argv(&LIST_ARGS[..4]);
+        // One element, so an id that starts with `-` stays a value.
+        args.push(format!("--id={}", ids.join(",")));
+        args.push("--json".to_owned());
+        let command = args.join(" ");
+        parse(&command, &self.run(args).await?)
+    }
+
+    fn follow_journal(&self) -> Journal {
+        crate::journal::follow_bd(Arc::clone(&self.inner.config))
     }
 
     async fn show(&self, id: &BeadId) -> Result<BeadDetail, BeadsError> {
@@ -306,31 +315,6 @@ impl BeadsClient for BdCli {
     }
 }
 
-/// The state of a bead after a write, for the check after a timeout.
-#[derive(Debug, Clone)]
-enum Done {
-    Claimed,
-    Status(BeadStatus),
-    Closed,
-    Reopened,
-    Edited(BeadEdit),
-}
-
-impl Done {
-    fn matches(&self, detail: &BeadDetail) -> bool {
-        match self {
-            Self::Claimed => {
-                detail.status == BeadStatus::InProgress
-                    && detail.assignee.as_deref().is_some_and(|a| !a.is_empty())
-            }
-            Self::Status(status) => detail.status == *status,
-            Self::Closed => detail.status == BeadStatus::Closed,
-            Self::Reopened => detail.status != BeadStatus::Closed,
-            Self::Edited(edit) => edit.is_in(detail),
-        }
-    }
-}
-
 fn argv(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -387,9 +371,9 @@ async fn run_with_retry(config: &BdCliConfig, args: &[String]) -> Output {
     }
 }
 
-async fn run_once(config: &BdCliConfig, args: &[String]) -> Output {
-    let command = args.join(" ");
-    let started = Instant::now();
+/// Makes a `bd` process with `args`, `BEADS_DIR` and the working directory
+/// of `config`. Its stdout and stderr are pipes, and a drop kills it.
+pub(crate) fn bd_command(config: &BdCliConfig, args: &[String]) -> Command {
     let mut cmd = Command::new(&config.program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -402,19 +386,30 @@ async fn run_once(config: &BdCliConfig, args: &[String]) -> Output {
     if let Some(dir) = &config.working_dir {
         cmd.current_dir(dir);
     }
-    let child = cmd.spawn().map_err(|e| {
-        let cwd_ok = config.working_dir.as_ref().is_none_or(|d| d.is_dir());
-        if e.kind() == ErrorKind::NotFound && cwd_ok {
-            BeadsError::NotInstalled {
-                program: config.program.display().to_string(),
-            }
-        } else {
-            BeadsError::Io {
-                command: command.clone(),
-                message: e.to_string(),
-            }
+    cmd
+}
+
+/// The error of a `bd` process that cannot start.
+pub(crate) fn spawn_error(config: &BdCliConfig, command: &str, e: &std::io::Error) -> BeadsError {
+    let cwd_ok = config.working_dir.as_ref().is_none_or(|d| d.is_dir());
+    if e.kind() == ErrorKind::NotFound && cwd_ok {
+        BeadsError::NotInstalled {
+            program: config.program.display().to_string(),
         }
-    })?;
+    } else {
+        BeadsError::Io {
+            command: command.to_owned(),
+            message: e.to_string(),
+        }
+    }
+}
+
+async fn run_once(config: &BdCliConfig, args: &[String]) -> Output {
+    let command = args.join(" ");
+    let started = Instant::now();
+    let child = bd_command(config, args)
+        .spawn()
+        .map_err(|e| spawn_error(config, &command, &e))?;
     // On timeout the child is dropped, and `kill_on_drop` stops it.
     let output = match tokio::time::timeout(config.timeout, child.wait_with_output()).await {
         Err(_) => {

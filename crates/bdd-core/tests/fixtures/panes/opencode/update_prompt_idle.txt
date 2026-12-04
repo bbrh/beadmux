@@ -1,0 +1,40 @@
+                                                                                                                     █
+  ┃                                                                                                                  █
+  ┃  Reply with the word OK.                                                                                         █
+  ┃                                                                                                                  █
+  ┃  This is the second paragraph. Do nothing else.                                                                  █
+  ┃                                                                                                                  █
+                                                                                                                     █
+     OK                                                                                                              █
+                                                                                                                     █
+     ▣  Build · Big Pickle · 5.3s                                                                                    █
+                                                                                                                     █
+                                Update Available                                     esc                             █
+                                                                                                                     █
+                                A new release v1.19.6 is available. Would you like to                                █
+                                update now?                                                                          █
+                                                                                                                     █
+                                                                                                                     █
+                                                                          Skip  Confirm                              █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /home/dev/repo                           17.5K (9%)  ctrl+p commands
+

@@ -47,6 +47,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         tmux_conf: tmux_conf::config_file(&paths, &config),
         paths,
         socket: config.tmux.socket.clone(),
+        control_mode: config.tmux.control_mode,
         warnings,
     };
     print!("{}", report.render());
@@ -68,6 +69,8 @@ struct Report {
     /// The configuration file of the tmux server, or `None` for the
     /// configuration of the user.
     tmux_conf: Option<PathBuf>,
+    /// The setting `tmux.control_mode`.
+    control_mode: bool,
     warnings: Vec<String>,
 }
 
@@ -105,6 +108,7 @@ impl Report {
             ("log file".to_owned(), path(&self.paths.log_file())),
             ("tmux socket".to_owned(), self.socket.clone()),
             ("tmux config".to_owned(), self.tmux_conf_text()),
+            ("agent view".to_owned(), self.agent_view_text().to_owned()),
         ]);
         let width = lines
             .iter()
@@ -123,6 +127,14 @@ impl Report {
 }
 
 impl Report {
+    fn agent_view_text(&self) -> &'static str {
+        if self.control_mode {
+            "tmux control mode"
+        } else {
+            "capture-pane at each interval (tmux.control_mode = false)"
+        }
+    }
+
     fn tmux_conf_text(&self) -> String {
         let file = self
             .tmux_conf
@@ -160,6 +172,7 @@ mod tests {
             paths: Paths::new("/nonexistent/c", "/nonexistent/d"),
             socket: "bdd".into(),
             tmux_conf: Some(PathBuf::from("/nonexistent/d/tmux.conf")),
+            control_mode: true,
             warnings: vec!["a warning".into()],
         }
     }
@@ -182,9 +195,24 @@ data dir      /nonexistent/d
 log file      /nonexistent/d/logs/bdd.log
 tmux socket   bdd
 tmux config   /nonexistent/d/tmux.conf, read only when the tmux server starts
+agent view    tmux control mode
 warning: a warning
 ";
         assert_eq!(report.render(), expected);
+    }
+
+    #[test]
+    fn the_agent_view_line_names_the_capture_without_control_mode() {
+        let mut report = report(
+            ToolState::Ok("2.1.0".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        report.control_mode = false;
+        assert!(has_line(
+            &report.render(),
+            "agent view",
+            "capture-pane at each interval (tmux.control_mode = false)"
+        ));
     }
 
     #[test]

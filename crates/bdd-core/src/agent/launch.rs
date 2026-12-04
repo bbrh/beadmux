@@ -5,6 +5,11 @@
 //! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_settings`] writes the
 //! settings file.
 //!
+//! The agent gets the agent session id only when its definition has
+//! `session_id_args`. A resume fails when the definition has no
+//! `resume_args`, or when its `resume_args` need an id that the record does
+//! not have.
+//!
 //! A project session (an empty bead id) gets no prompt, no system prompt and
 //! no `BEADS_ACTOR`. It does not use the configured `args` and
 //! `permission_mode`. It gets the `project_permission_mode` of the agent
@@ -21,6 +26,7 @@
 //! configuration. The session name comes from `BDD_SESSION` and the data
 //! directory from `BDD_DATA_DIR`. The plan puts both in the environment.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -66,8 +72,9 @@ pub struct LaunchRequest<'a> {
     pub bead: &'a BeadBrief,
     /// The tmux session name.
     pub session_name: &'a str,
-    /// The agent session id.
-    pub agent_session_id: Uuid,
+    /// The agent session id: a new id for a start, the id of the record for
+    /// a resume. The agent gets it only when its definition uses `{uuid}`.
+    pub agent_session_id: Option<Uuid>,
     /// The project root, where the agent runs.
     pub project_root: &'a Path,
     /// The workspace (`.beads`) path.
@@ -95,6 +102,9 @@ pub struct LaunchPlan {
     pub prompt: Option<String>,
     /// The rendered system prompt.
     pub system_prompt: String,
+    /// The agent session id that the agent got. `None` when the agent
+    /// selects its own session id.
+    pub agent_session_id: Option<Uuid>,
 }
 
 impl LaunchPlan {
@@ -104,7 +114,26 @@ impl LaunchPlan {
             return Err(CoreError::InvalidSessionName(req.session_name.to_string()));
         }
         let launch = &req.def.launch;
-        let uuid = req.agent_session_id.to_string();
+        let (session_args, needs_id) = match req.mode {
+            LaunchMode::Start => (&launch.session_id_args, launch.takes_session_id()),
+            LaunchMode::Resume if !launch.can_resume() => {
+                return Err(CoreError::ResumeNotSupported {
+                    name: req.session_name.to_string(),
+                    agent: req.def.name.clone(),
+                });
+            }
+            LaunchMode::Resume => (&launch.resume_args, launch.resume_needs_session_id()),
+        };
+        let agent_session_id = match req.mode {
+            LaunchMode::Start => req.agent_session_id.filter(|_| needs_id),
+            LaunchMode::Resume => req.agent_session_id,
+        };
+        if needs_id && agent_session_id.is_none() {
+            return Err(CoreError::NoAgentSessionId(req.session_name.to_string()));
+        }
+        let uuid = agent_session_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
         let settings_path = req.paths.session_settings_file(req.session_name);
         let settings_str = utf8(&settings_path)?;
         let project = req.bead_id.is_empty();
@@ -131,17 +160,14 @@ impl LaunchPlan {
         if !project {
             argv.extend(req.config.args.iter().cloned());
         }
-        let session_args = match req.mode {
-            LaunchMode::Start => &launch.session_id_args,
-            LaunchMode::Resume => &launch.resume_args,
-        };
         push_expanded(&mut argv, session_args, &[("uuid", &uuid)]);
         push_expanded(&mut argv, &launch.settings_args, &[("path", settings_str)]);
         if !system_prompt.is_empty() {
+            let text_toml = toml_string(&system_prompt);
             push_expanded(
                 &mut argv,
                 &launch.system_prompt_args,
-                &[("text", &system_prompt)],
+                &[("text", &system_prompt), ("text_toml", &text_toml)],
             );
         }
         let permission_mode = if project {
@@ -190,6 +216,7 @@ impl LaunchPlan {
             settings_path,
             prompt,
             system_prompt,
+            agent_session_id,
         })
     }
 
@@ -270,6 +297,28 @@ pub fn shell_quote(word: &str) -> String {
     }
 }
 
+/// The text as a TOML basic string, with quotes. Codex reads the value of
+/// `-c key=value` as TOML, so this form keeps the text one string value.
+pub fn toml_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Replaces each `{name}` of `vars` in one pass. Other text, and a value
 /// that contains a placeholder, stays as it is.
 pub fn expand_placeholders(template: &str, vars: &[(&str, &str)]) -> String {
@@ -329,7 +378,7 @@ mod tests {
             bead_id: "bdtest-hkd.2",
             bead: &BeadBrief::title_only("Session store"),
             session_name: "bdd-bdtest-hkd_2",
-            agent_session_id: Uuid::parse_str(UUID).unwrap(),
+            agent_session_id: Some(Uuid::parse_str(UUID).unwrap()),
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
@@ -434,7 +483,7 @@ mod tests {
             bead_id: "",
             bead: &BeadBrief::default(),
             session_name: "bdd-root-repo",
-            agent_session_id: Uuid::parse_str(UUID).unwrap(),
+            agent_session_id: Some(Uuid::parse_str(UUID).unwrap()),
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
@@ -528,7 +577,7 @@ mod tests {
                 "--dangerously-skip-permissions\n$(rm -rf ~) {id} '\u{1b}[2J",
             ),
             session_name: "bdd-x_1",
-            agent_session_id: Uuid::nil(),
+            agent_session_id: Some(Uuid::nil()),
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/bdd"),
@@ -552,6 +601,155 @@ mod tests {
             LaunchPlan::build(&req),
             Err(CoreError::InvalidSessionName(_))
         ));
+    }
+
+    fn request<'a>(
+        def: &'a AgentDef,
+        config: &'a AgentConfig,
+        paths: &'a Paths,
+        brief: &'a BeadBrief,
+        mode: LaunchMode,
+    ) -> LaunchRequest<'a> {
+        LaunchRequest {
+            def,
+            config,
+            paths,
+            bead_id: "bdtest-hkd.2",
+            bead: brief,
+            session_name: "bdd-bdtest-hkd_2",
+            agent_session_id: Some(Uuid::parse_str(UUID).unwrap()),
+            project_root: Path::new("/repo"),
+            workspace: Path::new("/repo/.beads"),
+            bdd_exe: Path::new("/usr/local/bin/bdd"),
+            mode,
+        }
+    }
+
+    #[test]
+    fn codex_plans_have_no_session_id_and_resume_the_last_session() {
+        let def = AgentDef::builtin("codex").unwrap().unwrap();
+        let config = AgentConfig {
+            permission_mode: Some("workspace-write".to_string()),
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let plan = LaunchPlan::build(&req).unwrap();
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        let instructions = format!("developer_instructions={}", toml_string(&system_prompt()));
+        assert_eq!(
+            plan.argv,
+            vec![
+                "codex".to_string(),
+                "-c".to_string(),
+                instructions.clone(),
+                "--sandbox".to_string(),
+                "workspace-write".to_string(),
+                "--".to_string(),
+                prompt,
+            ]
+        );
+        assert_eq!(plan.agent_session_id, None);
+        // The value after `=` is one TOML string with the exact text.
+        let value = instructions.trim_start_matches("developer_instructions=");
+        let parsed: toml::Table = toml::from_str(&format!("x = {value}")).unwrap();
+        assert_eq!(parsed["x"].as_str(), Some(system_prompt().as_str()));
+
+        // A resume of a record without an agent session id.
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
+        req.agent_session_id = None;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(
+            plan.argv,
+            vec![
+                "codex".to_string(),
+                "resume".to_string(),
+                "--last".to_string(),
+                "-c".to_string(),
+                instructions,
+                "--sandbox".to_string(),
+                "workspace-write".to_string(),
+            ]
+        );
+        assert_eq!(plan.prompt, None);
+    }
+
+    #[test]
+    fn opencode_plans_have_the_prompt_flag_and_no_resume() {
+        let def = AgentDef::builtin("opencode").unwrap().unwrap();
+        let config = AgentConfig {
+            args: vec!["--model".to_string(), "x/y".to_string()],
+            permission_mode: Some("ignored".to_string()),
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let plan = LaunchPlan::build(&req).unwrap();
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        assert_eq!(
+            plan.argv,
+            vec![
+                "opencode".to_string(),
+                "--model".to_string(),
+                "x/y".to_string(),
+                format!("--prompt={prompt}"),
+            ]
+        );
+        assert_eq!(plan.agent_session_id, None);
+        assert_eq!(plan.settings, json!({ "hooks": {} }));
+
+        let req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
+        match LaunchPlan::build(&req) {
+            Err(CoreError::ResumeNotSupported { name, agent }) => {
+                assert_eq!(
+                    (name.as_str(), agent.as_str()),
+                    ("bdd-bdtest-hkd_2", "OpenCode")
+                );
+            }
+            other => panic!("unexpected result {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_claude_resume_needs_the_agent_session_id() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
+        req.agent_session_id = None;
+        assert!(matches!(
+            LaunchPlan::build(&req),
+            Err(CoreError::NoAgentSessionId(name)) if name == "bdd-bdtest-hkd_2"
+        ));
+        req.mode = LaunchMode::Start;
+        assert!(matches!(
+            LaunchPlan::build(&req),
+            Err(CoreError::NoAgentSessionId(_))
+        ));
+        req.agent_session_id = Some(Uuid::nil());
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.agent_session_id, Some(Uuid::nil()));
+    }
+
+    #[test]
+    fn toml_strings_keep_the_text() {
+        for text in [
+            "plain",
+            "",
+            "a \"quoted\" \\ back\\slash",
+            "two\nlines\tand tab\r",
+            "bell\u{7} esc\u{1b} del\u{7f} ünïcode ❯",
+            "\"\nnotify = [\"x\"]",
+        ] {
+            let value = toml_string(text);
+            let parsed: toml::Table = toml::from_str(&format!("x = {value}")).unwrap();
+            assert_eq!(parsed.len(), 1, "{value}");
+            assert_eq!(parsed["x"].as_str(), Some(text), "{value}");
+            assert!(!value.contains('\n'));
+        }
     }
 
     #[test]
@@ -589,7 +787,7 @@ mod tests {
             bead_id: "x.1",
             bead: &BeadBrief::title_only("T"),
             session_name: "bdd-x_1",
-            agent_session_id: Uuid::nil(),
+            agent_session_id: Some(Uuid::nil()),
             project_root: dir.path(),
             workspace: dir.path(),
             bdd_exe: Path::new("/bdd"),

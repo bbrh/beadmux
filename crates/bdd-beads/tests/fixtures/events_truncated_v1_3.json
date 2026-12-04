@@ -1,0 +1,8 @@
+{
+  "code": "events_journal_truncated",
+  "error": "events journal truncated: checkpoint 0 is below the retained window [5..22]; records 1..4 were pruned",
+  "floor": 5,
+  "head": 22,
+  "schema_version": 1,
+  "since": 0
+}

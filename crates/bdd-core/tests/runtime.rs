@@ -885,7 +885,134 @@ fn options(worktree: Option<bool>, allow_more: bool) -> StartOptions {
         size: (80, 24),
         worktree,
         allow_more,
+        agent: None,
     }
+}
+
+/// The configuration of [`TestEnv::config`], with the fake agent also for
+/// Codex and OpenCode.
+fn config_with_all_agents(env: &TestEnv) -> Config {
+    let mut config = env.config();
+    for id in ["codex", "opencode"] {
+        config.agents.insert(
+            id.to_owned(),
+            AgentConfig {
+                command: Some(env.agent.display().to_string()),
+                ..AgentConfig::default()
+            },
+        );
+    }
+    config
+}
+
+#[tokio::test]
+async fn a_codex_start_has_no_session_id_and_resumes_the_last_session() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env
+        .open_with(config_with_all_agents(&env), Duration::from_secs(1))
+        .await;
+    let start = StartOptions {
+        agent: Some("codex".to_owned()),
+        ..options(Some(false), false)
+    };
+    let started = runtime
+        .start_agent_with("t.1", &brief("One"), start)
+        .await
+        .expect("start");
+    assert_eq!(started.view.session.agent, "codex");
+    assert_eq!(started.view.session.agent_session_id, None);
+    let argv = env.wait_argv("bdd-t_1").await;
+    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", &brief("One"));
+    assert_eq!(argv.last(), Some(&prompt));
+    assert_eq!(argv[argv.len() - 2], "--");
+    assert_eq!(argv[0], "-c");
+    assert!(argv[1].starts_with("developer_instructions=\"You run as an agent under bdd"));
+    assert!(!argv.iter().any(|arg| arg == "--session-id"));
+    let panes = env.tmux.list_panes().await.expect("list panes");
+    let pane = panes
+        .iter()
+        .find(|p| p.session_name == "bdd-t_1")
+        .expect("pane");
+    assert_eq!(pane.agent.as_deref(), Some("codex"));
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored[0].agent, "codex");
+    assert_eq!(stored[0].agent_session_id, None);
+
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    std::fs::remove_file(env.argv_file("bdd-t_1")).expect("remove argv");
+    runtime
+        .resume_agent("bdd-t_1", (80, 24))
+        .await
+        .expect("resume");
+    let argv = env.wait_argv("bdd-t_1").await;
+    assert_eq!(&argv[..2], ["resume", "--last"]);
+    assert!(!argv.iter().any(|arg| arg == &prompt));
+}
+
+#[tokio::test]
+async fn an_opencode_session_cannot_resume_and_keeps_its_last_output() {
+    let env = TestEnv::new(FAILING_AGENT);
+    let runtime = env
+        .open_with(config_with_all_agents(&env), Duration::from_secs(1))
+        .await;
+    let start = StartOptions {
+        agent: Some("opencode".to_owned()),
+        ..options(Some(false), false)
+    };
+    runtime
+        .start_agent_with("t.1", &brief("One"), start)
+        .await
+        .expect("start");
+    let argv = env.wait_argv("bdd-t_1").await;
+    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", &brief("One"));
+    assert_eq!(argv, vec![format!("--prompt={prompt}")]);
+    wait_status(&runtime, "bdd-t_1", |s| {
+        matches!(s, AgentStatus::Exited { .. })
+    })
+    .await;
+
+    match runtime.resume_agent("bdd-t_1", (80, 24)).await {
+        Err(CoreError::ResumeNotSupported { name, agent }) => {
+            assert_eq!((name.as_str(), agent.as_str()), ("bdd-t_1", "OpenCode"));
+        }
+        other => panic!("unexpected result {other:?}"),
+    }
+    // The dead pane stays, with the last output of the agent.
+    let pane = runtime
+        .capture(
+            "bdd-t_1",
+            CaptureRequest {
+                ansi: false,
+                scrollback: 200,
+            },
+        )
+        .await
+        .expect("capture dead pane");
+    assert!(pane.contains("fake agent failed"), "{pane}");
+}
+
+#[tokio::test]
+async fn a_start_with_an_unknown_agent_fails_before_it_takes_a_name() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let start = StartOptions {
+        agent: Some("nope".to_owned()),
+        ..options(None, false)
+    };
+    assert!(matches!(
+        runtime.start_agent_with("t.1", &brief("One"), start).await,
+        Err(CoreError::UnknownAgent(id)) if id == "nope"
+    ));
+    assert!(env.store().load().expect("load store").is_empty());
+    assert!(!env.root.join(".bdd").exists());
+    let project = StartOptions {
+        agent: Some("nope".to_owned()),
+        ..options(None, false)
+    };
+    assert!(matches!(
+        runtime.start_project_session_with(project).await,
+        Err(CoreError::UnknownAgent(_))
+    ));
 }
 
 #[tokio::test]
@@ -1787,5 +1914,123 @@ async fn parallel_worktree_starts_get_their_own_names_and_branches() {
             ("bdd-t_2".to_owned(), "bead/t.2".to_owned()),
             ("bdd-t_2-2".to_owned(), "bead/t.2-2".to_owned()),
         ]
+    );
+}
+
+/// Calls `changed` on the mirror until its screen contains `text`.
+async fn wait_mirror(mirror: &mut bdd_core::runtime::PaneMirror, text: &str) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !mirror.screen().contents().contains(text) {
+        tokio::time::timeout_at(deadline, mirror.changed())
+            .await
+            .unwrap_or_else(|_| panic!("no {text:?} in {:?}", mirror.screen().contents()))
+            .expect("a change of the mirror");
+    }
+}
+
+#[tokio::test]
+async fn pane_mirror_follows_the_output_a_resize_and_the_end_of_the_session() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let err = runtime.mirror_pane("bdd-nope").await.err();
+    assert!(matches!(err, Some(CoreError::UnknownSession(_))), "{err:?}");
+
+    let view = runtime
+        .start_project_session((40, 10), false)
+        .await
+        .expect("start");
+    let name = view.session.name.clone();
+    wait_pane(&runtime, &name, "fake agent ready").await;
+    let mut mirror = runtime.mirror_pane(&name).await.expect("mirror");
+    assert_eq!(mirror.session(), name);
+    assert!(mirror.screen().contents().contains("fake agent ready"));
+    let (rows, cols) = mirror.screen().size();
+    assert_eq!((rows.get(), cols.get()), (10, 40));
+
+    runtime.send_prompt(&name, "hello").await.expect("prompt");
+    wait_mirror(&mut mirror, "got: hello").await;
+    let cursor = mirror.cursor();
+    assert_eq!((cursor.x, cursor.y, cursor.visible), (0, 3, true));
+    assert!(mirror.stats().outputs > 0);
+
+    // A check after the output finds no difference, and gives no change.
+    let quiet = tokio::time::timeout(Duration::from_millis(800), mirror.changed()).await;
+    assert!(quiet.is_err(), "a change without output: {quiet:?}");
+    assert!(mirror.stats().checks >= 1, "{:?}", mirror.stats());
+    assert_eq!(mirror.stats().mismatches, 0);
+
+    runtime.resize(&name, 30, 8).await.expect("resize");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while mirror.screen().size().1.get() != 30 {
+        tokio::time::timeout_at(deadline, mirror.changed())
+            .await
+            .expect("a resync in time")
+            .expect("a change of the mirror");
+    }
+    assert_eq!(mirror.screen().size().0.get(), 8);
+    assert!(mirror.stats().resyncs >= 1);
+
+    runtime.stop_agent(&name).await.expect("stop");
+    let end = tokio::time::timeout(WAIT, mirror.changed())
+        .await
+        .expect("the end in time");
+    assert!(matches!(end, Err(CoreError::Mirror { .. })), "{end:?}");
+    wait_status(&runtime, &name, |s| matches!(s, AgentStatus::Exited { .. })).await;
+    let err = runtime.mirror_pane(&name).await.err();
+    assert!(matches!(err, Some(CoreError::SessionNotLive(_))), "{err:?}");
+}
+
+/// Turns off the automatic wrap and writes past the last column for each
+/// input line. tmux does not wrap the text, but the vt100 parser does.
+const NO_WRAP_AGENT: &str = r#"
+echo "fake agent ready"
+while IFS= read -r line; do
+  printf '\033[?7l%s\r\nend of %s\n' "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" "$line"
+done
+"#;
+
+#[tokio::test]
+async fn pane_mirror_check_replaces_a_wrong_screen() {
+    let env = TestEnv::new(NO_WRAP_AGENT);
+    let runtime = env.open().await;
+    let view = runtime
+        .start_project_session((40, 10), false)
+        .await
+        .expect("start");
+    let name = view.session.name.clone();
+    wait_pane(&runtime, &name, "fake agent ready").await;
+    let mut mirror = runtime.mirror_pane(&name).await.expect("mirror");
+    runtime.send_prompt(&name, "a").await.expect("prompt");
+    wait_mirror(&mut mirror, "end of a").await;
+    let captured = runtime
+        .capture(&name, CaptureRequest::default())
+        .await
+        .expect("capture");
+    let row = |rows: Vec<String>, prefix: &str| {
+        rows.iter()
+            .position(|line| line.starts_with(prefix))
+            .unwrap_or(usize::MAX)
+    };
+    let mirror_rows = |mirror: &bdd_core::runtime::PaneMirror| {
+        let cols = mirror.screen().size().1.get();
+        mirror.screen().rows(0, cols).collect::<Vec<_>>()
+    };
+    let captured: Vec<String> = captured.lines().map(str::to_owned).collect();
+    // The parser wrapped the 50 characters into a second row.
+    assert_eq!(
+        row(mirror_rows(&mirror), "end of a"),
+        row(captured.clone(), "end of a") + 1
+    );
+    // The check after the output replaces the screen with the capture.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while mirror.stats().mismatches == 0 {
+        tokio::time::timeout_at(deadline, mirror.changed())
+            .await
+            .expect("a check in time")
+            .expect("a change of the mirror");
+    }
+    assert_eq!(
+        row(mirror_rows(&mirror), "end of a"),
+        row(captured, "end of a")
     );
 }

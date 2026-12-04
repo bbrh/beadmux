@@ -32,6 +32,7 @@
 //! no `@bdd_bead` option.
 
 mod locks;
+mod mirror;
 mod monitor;
 
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ use bdd_tmux::{
 };
 pub use bdd_tmux::{PaneCursor, PaneState};
 use chrono::{DateTime, Utc};
+pub use mirror::{MirrorStats, PaneMirror};
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
@@ -89,8 +91,9 @@ pub struct RuntimeOptions {
     pub monitor_interval: Duration,
 }
 
-/// The options of [`Runtime::start_agent_with`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The options of [`Runtime::start_agent_with`] and
+/// [`Runtime::start_project_session_with`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartOptions {
     /// The pane size (columns, rows).
     pub size: (u16, u16),
@@ -99,6 +102,8 @@ pub struct StartOptions {
     pub worktree: Option<bool>,
     /// Start the agent also when the bead has a live session already.
     pub allow_more: bool,
+    /// The agent definition id. `None` uses the setting `agent.default`.
+    pub agent: Option<String>,
 }
 
 /// The result of [`Runtime::start_agent_with`].
@@ -410,9 +415,7 @@ impl Runtime {
             None => WorktreeMode::Off,
         };
         let base = session_name_for_bead(bead_id);
-        let (size, allow_more) = (options.size, options.allow_more);
-        self.start(bead_id, bead, base, mode, size, allow_more)
-            .await
+        self.start(bead_id, bead, base, mode, &options).await
     }
 
     /// Starts a project session: an agent in the project root, without a
@@ -428,16 +431,22 @@ impl Runtime {
         size: (u16, u16),
         allow_more: bool,
     ) -> Result<SessionView> {
+        let options = StartOptions {
+            size,
+            allow_more,
+            ..StartOptions::default()
+        };
+        self.start_project_session_with(options).await
+    }
+
+    /// Starts a project session like [`Runtime::start_project_session`],
+    /// with [`StartOptions`]. A project session never has a worktree, so
+    /// `options.worktree` has no effect.
+    pub async fn start_project_session_with(&self, options: StartOptions) -> Result<SessionView> {
         let base = session_name_for_project(&self.inner.options.project_root);
+        let brief = BeadBrief::default();
         let started = self
-            .start(
-                "",
-                &BeadBrief::default(),
-                base,
-                WorktreeMode::Off,
-                size,
-                allow_more,
-            )
+            .start("", &brief, base, WorktreeMode::Off, &options)
             .await?;
         Ok(started.view)
     }
@@ -450,10 +459,16 @@ impl Runtime {
         bead: &BeadBrief,
         base: String,
         mode: WorktreeMode,
-        size: (u16, u16),
-        allow_more: bool,
+        options: &StartOptions,
     ) -> Result<Started> {
         let inner = &self.inner;
+        let agent = options
+            .agent
+            .clone()
+            .unwrap_or_else(|| inner.config.agent.default.clone());
+        // An unknown agent fails before the start takes a name or a worktree.
+        let def = inner.agents.require(&agent)?;
+        let (size, allow_more) = (options.size, options.allow_more);
         let mut state = inner.state.lock().await;
         let dir = self.starts_dir();
         let selection = blocking(move || locks::lock_selection(&dir)).await?;
@@ -499,10 +514,7 @@ impl Runtime {
         };
         self.clear_dead_session(&state, &name).await?;
 
-        let agent = inner.config.agent.default.clone();
-        let def = inner.agents.require(&agent)?;
         let agent_config = inner.config.agent_config(&agent);
-        let agent_session_id = Uuid::new_v4();
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -510,7 +522,7 @@ impl Runtime {
             bead_id,
             bead,
             session_name: &name,
-            agent_session_id,
+            agent_session_id: Some(Uuid::new_v4()),
             project_root: &workdir,
             workspace: &inner.options.workspace,
             bdd_exe: &inner.options.bdd_exe,
@@ -523,7 +535,7 @@ impl Runtime {
             bead_id: bead_id.to_owned(),
             agent: agent.clone(),
             workdir: plan.workdir.clone(),
-            agent_session_id: Some(agent_session_id),
+            agent_session_id: plan.agent_session_id,
             created_at: Utc::now(),
             resumed_at: None,
             ended_at: None,
@@ -550,7 +562,9 @@ impl Runtime {
         Ok(Started { view, warning })
     }
 
-    /// Starts an exited session again with `--resume`.
+    /// Starts an exited session again with the `resume_args` of its agent,
+    /// for example `claude --resume <uuid>`. An agent without `resume_args`
+    /// gives [`CoreError::ResumeNotSupported`].
     pub async fn resume_agent(&self, name: &str, size: (u16, u16)) -> Result<SessionView> {
         if !is_valid_session_name(name) {
             return Err(CoreError::InvalidSessionName(name.to_owned()));
@@ -565,10 +579,6 @@ impl Runtime {
         // process on the session that ended before it is visible.
         self.tick(&mut state, false).await?;
         let view = self.exited_view(name)?;
-        let agent_session_id = view
-            .session
-            .agent_session_id
-            .ok_or_else(|| CoreError::NoAgentSessionId(name.to_owned()))?;
         let is_dir = tokio::fs::metadata(&view.session.workdir)
             .await
             .is_ok_and(|meta| meta.is_dir());
@@ -578,13 +588,13 @@ impl Runtime {
                 path: view.session.workdir,
             });
         }
-        self.clear_dead_session(&state, name).await?;
-
         let inner = &self.inner;
         let mut record = view.session;
         let def = inner.agents.require(&record.agent)?;
         let agent_config = inner.config.agent_config(&record.agent);
         // The agent finds its old session only in the old working directory.
+        // The plan comes before the kill of the dead pane, so a session that
+        // cannot resume keeps its last output.
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -592,12 +602,13 @@ impl Runtime {
             bead_id: &record.bead_id,
             bead: &BeadBrief::default(),
             session_name: name,
-            agent_session_id,
+            agent_session_id: record.agent_session_id,
             project_root: &record.workdir,
             workspace: &inner.options.workspace,
             bdd_exe: &inner.options.bdd_exe,
             mode: LaunchMode::Resume,
         })?;
+        self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;
 
         record.resumed_at = Some(Utc::now());
@@ -760,6 +771,15 @@ impl Runtime {
         Ok(self.inner.tmux.capture_with_state(name, &opts).await?)
     }
 
+    /// Follows the screen of a live session through tmux control mode
+    /// (ARCHITECTURE 8.7). The first screen comes from a capture.
+    pub async fn mirror_pane(&self, name: &str) -> Result<PaneMirror> {
+        self.live_view(name)?;
+        let timeout = bdd_tmux::Tmux::DEFAULT_TIMEOUT;
+        let client = self.inner.tmux.control(name).await?;
+        PaneMirror::open(client, timeout).await
+    }
+
     /// Sets the pane size. Does nothing when a client is attached.
     pub async fn resize(&self, name: &str, width: u16, height: u16) -> Result<()> {
         let view = self
@@ -823,6 +843,11 @@ impl Runtime {
         sessions
             .sort_by_key(|view| std::cmp::Reverse((view.is_live(), view.session.run_started_at())));
         sessions
+    }
+
+    /// The agent definitions of this runtime.
+    pub fn agents(&self) -> &AgentRegistry {
+        &self.inner.agents
     }
 
     /// The options of the runtime, with canonical paths.

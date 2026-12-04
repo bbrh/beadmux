@@ -12,6 +12,9 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 notify = { workspace = true }
 notify-debouncer-full = { workspace = true }
 nucleo-matcher = { workspace = true }

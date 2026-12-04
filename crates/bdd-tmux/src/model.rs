@@ -81,7 +81,8 @@ pub struct PaneInfo {
     /// tmux 3.8 gives the name, for example `int`. Other versions can give a
     /// number or an upper-case name.
     pub dead_signal: Option<String>,
-    /// True when one or more clients are attached to the session.
+    /// True when one or more clients are attached to the session. A
+    /// control mode client does not count.
     pub attached: bool,
     pub pane_pid: Option<u32>,
     pub width: u16,
@@ -96,19 +97,36 @@ pub const FIELD_SEPARATOR: &str = "|~|";
 
 /// The `list-panes` format, with [`FIELD_SEPARATOR`] between the fields. The
 /// user options come last: [`OPTION_PROJECT`] takes the remainder of the
-/// line, so a path with the separator does not break the parser.
+/// line, so a path with the separator does not break the parser. The first
+/// field marks a pane line, because the same tmux call lists the clients
+/// ([`LIST_CLIENTS_FORMAT`]).
 pub(crate) const LIST_PANES_FORMAT: &str = concat!(
-    "#{session_name}|~|#{pane_id}|~|#{pane_dead}|~|#{pane_dead_status}|~|",
+    "pane|~|#{session_name}|~|#{pane_id}|~|#{pane_dead}|~|#{pane_dead_status}|~|",
     "#{pane_dead_signal}|~|#{session_attached}|~|#{pane_pid}|~|",
     "#{pane_width}|~|#{pane_height}|~|#{@bdd_bead}|~|#{@bdd_agent}|~|#{@bdd_project}",
 );
 
-const LIST_PANES_FIELDS: usize = 12;
+const LIST_PANES_FIELDS: usize = 13;
+
+/// The `list-clients` format: a marker, the control mode flag and the
+/// session of the client.
+pub(crate) const LIST_CLIENTS_FORMAT: &str = "client|~|#{client_control_mode}|~|#{session_name}";
+
+/// Parses one line of `list-clients` output in [`LIST_CLIENTS_FORMAT`].
+/// Returns the session of a client that is not a control mode client.
+pub(crate) fn parse_client_line(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("client")?.strip_prefix(FIELD_SEPARATOR)?;
+    let (control, session) = rest.split_once(FIELD_SEPARATOR)?;
+    (control == "0" && !session.is_empty()).then_some(session)
+}
 
 /// Parses one line of `list-panes` output in [`LIST_PANES_FORMAT`].
+/// [`PaneInfo::attached`] counts all clients, the control mode clients
+/// included.
 pub(crate) fn parse_pane_line(line: &str) -> Option<PaneInfo> {
     let fields: Vec<&str> = line.splitn(LIST_PANES_FIELDS, FIELD_SEPARATOR).collect();
     let [
+        "pane",
         session_name,
         pane_id,
         dead,
@@ -194,6 +212,72 @@ pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
     fields.next().is_none().then_some(PaneState {
         cursor: PaneCursor { x, y, visible },
         alternate,
+    })
+}
+
+/// The terminal state of a pane, for a copy of its screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenState {
+    /// The unique pane id, for example `%3`.
+    pub pane_id: String,
+    pub width: u16,
+    pub height: u16,
+    pub cursor: PaneCursor,
+    /// The program in the pane uses the alternate screen.
+    pub alternate: bool,
+    /// The first and the last row of the scroll region, from 0.
+    pub scroll_region: (u16, u16),
+    /// The origin mode (DECOM).
+    pub origin: bool,
+    /// The program in the pane has exited.
+    pub dead: bool,
+}
+
+/// The `display-message` format for [`ScreenState`]. The session name comes
+/// first: `display-message` expands an empty format for a missing target.
+pub(crate) const SCREEN_FORMAT: &str = concat!(
+    "#{session_name}|~|#{pane_id}|~|#{pane_width}|~|#{pane_height}|~|",
+    "#{cursor_x}|~|#{cursor_y}|~|#{cursor_flag}|~|#{alternate_on}|~|",
+    "#{scroll_region_upper}|~|#{scroll_region_lower}|~|#{origin_flag}|~|#{pane_dead}",
+);
+
+/// Parses the expanded [`SCREEN_FORMAT`] of the session `name`.
+pub(crate) fn parse_screen_state(line: &str, name: &str) -> Option<ScreenState> {
+    let fields: Vec<&str> = line.trim_end().split(FIELD_SEPARATOR).collect();
+    let [
+        session,
+        pane_id,
+        width,
+        height,
+        x,
+        y,
+        visible,
+        alternate,
+        upper,
+        lower,
+        origin,
+        dead,
+    ] = fields.as_slice()
+    else {
+        return None;
+    };
+    if *session != name || !pane_id.starts_with('%') {
+        return None;
+    }
+    let flag = |value: &str| value == "1";
+    Some(ScreenState {
+        pane_id: (*pane_id).to_owned(),
+        width: width.parse().ok().filter(|w| *w > 0)?,
+        height: height.parse().ok().filter(|h| *h > 0)?,
+        cursor: PaneCursor {
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+            visible: flag(visible),
+        },
+        alternate: flag(alternate),
+        scroll_region: (upper.parse().ok()?, lower.parse().ok()?),
+        origin: flag(origin),
+        dead: flag(dead),
     })
 }
 
@@ -337,12 +421,12 @@ mod tests {
         let count = LIST_PANES_FORMAT.matches(FIELD_SEPARATOR).count();
         assert_eq!(count, LIST_PANES_FIELDS - 1);
         assert!(!LIST_PANES_FORMAT.contains('\t'));
+        assert_eq!(SCREEN_FORMAT.matches(FIELD_SEPARATOR).count(), 11);
     }
 
     #[test]
     fn parse_full_pane_line() {
-        let line =
-            "bdd-a_1|~|%3|~|1|~|3|~||~|2|~|4242|~|100|~|30|~|a.1|~|claude|~|/work/my|~|project";
+        let line = "pane|~|bdd-a_1|~|%3|~|1|~|3|~||~|2|~|4242|~|100|~|30|~|a.1|~|claude|~|/work/my|~|project";
         let pane = parse_pane_line(line).expect("pane");
         assert_eq!(
             pane,
@@ -365,8 +449,8 @@ mod tests {
 
     #[test]
     fn parse_pane_line_without_user_options() {
-        let pane =
-            parse_pane_line("other|~|%0|~|0|~||~||~|0|~|99|~|80|~|24|~||~||~|").expect("pane");
+        let pane = parse_pane_line("pane|~|other|~|%0|~|0|~||~||~|0|~|99|~|80|~|24|~||~||~|")
+            .expect("pane");
         assert_eq!(pane.session_name, "other");
         assert_eq!((pane.bead, pane.project, pane.agent), (None, None, None));
         assert!(!pane.pane_dead);
@@ -377,7 +461,8 @@ mod tests {
 
     #[test]
     fn parse_pane_line_with_signal_and_bad_numbers() {
-        let pane = parse_pane_line("s|~|%1|~|1|~||~|int|~|x|~||~|w|~|h|~|b|~||~|").expect("pane");
+        let pane =
+            parse_pane_line("pane|~|s|~|%1|~|1|~||~|int|~|x|~||~|w|~|h|~|b|~||~|").expect("pane");
         assert_eq!(pane.dead_signal.as_deref(), Some("int"));
         assert!(!pane.attached);
         assert_eq!(pane.pane_pid, None);
@@ -387,7 +472,49 @@ mod tests {
     #[test]
     fn parse_pane_line_rejects_short_lines() {
         assert!(parse_pane_line("").is_none());
-        assert!(parse_pane_line("s|~|%1|~|1").is_none());
-        assert!(parse_pane_line("|~|%0|~|0|~||~||~|0|~|99|~|80|~|24|~||~||~|").is_none());
+        assert!(parse_pane_line("pane|~|s|~|%1|~|1").is_none());
+        assert!(parse_pane_line("pane|~||~|%0|~|0|~||~||~|0|~|99|~|80|~|24|~||~||~|").is_none());
+        let client = "client|~|0|~|s|~|%1|~|1|~||~||~|0|~|99|~|80|~|24|~||~||~|";
+        assert!(parse_pane_line(client).is_none());
+    }
+
+    #[test]
+    fn parse_client_lines() {
+        assert_eq!(parse_client_line("client|~|0|~|bdd-a_1"), Some("bdd-a_1"));
+        assert_eq!(parse_client_line("client|~|0|~|a|~|b"), Some("a|~|b"));
+        assert_eq!(parse_client_line("client|~|1|~|bdd-a_1"), None);
+        assert_eq!(parse_client_line("client|~|0|~|"), None);
+        assert_eq!(parse_client_line("pane|~|0|~|x"), None);
+    }
+
+    #[test]
+    fn parse_screen_states() {
+        let line = "bdd-x|~|%4|~|80|~|24|~|3|~|7|~|1|~|0|~|0|~|23|~|0|~|0\n";
+        let state = parse_screen_state(line, "bdd-x").expect("state");
+        assert_eq!(
+            state,
+            ScreenState {
+                pane_id: "%4".into(),
+                width: 80,
+                height: 24,
+                cursor: PaneCursor {
+                    x: 3,
+                    y: 7,
+                    visible: true
+                },
+                alternate: false,
+                scroll_region: (0, 23),
+                origin: false,
+                dead: false,
+            }
+        );
+        assert!(
+            parse_screen_state(line, "bdd-y").is_none(),
+            "another session"
+        );
+        let empty = "|~||~||~||~||~||~||~||~||~||~||~|";
+        assert!(parse_screen_state(empty, "").is_none());
+        let zero = "s|~|%1|~|0|~|24|~|0|~|0|~|1|~|0|~|0|~|23|~|0|~|0";
+        assert!(parse_screen_state(zero, "s").is_none(), "a zero width");
     }
 }

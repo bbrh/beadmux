@@ -341,6 +341,47 @@ mod tests {
     }
 
     #[test]
+    fn pane_fixtures_of_codex_and_opencode() {
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let cases = [
+            ("codex/idle.txt", Some(Idle)),
+            ("codex/idle.ans", Some(Idle)),
+            ("codex/running.txt", Some(Running)),
+            ("codex/approval.txt", Some(Waiting)),
+            ("codex/trust_folder.txt", Some(Waiting)),
+            ("codex/hooks_review.txt", Some(Waiting)),
+            ("codex/update_prompt.txt", Some(Waiting)),
+            // Claude Code panes do not match the Codex rules.
+            ("exited.txt", None),
+            ("permission_prompt.txt", None),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(detect_pane_status(&codex, &pane(name)), expected, "{name}");
+        }
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        let cases = [
+            ("opencode/start_screen.txt", Some(Idle)),
+            ("opencode/idle.txt", Some(Idle)),
+            ("opencode/idle.ans", Some(Idle)),
+            ("opencode/idle_after_error.txt", Some(Idle)),
+            ("opencode/running.txt", Some(Running)),
+            ("opencode/running_tool_output.txt", Some(Running)),
+            ("opencode/update_prompt_running.txt", Some(Running)),
+            ("opencode/permission.txt", Some(Waiting)),
+            ("opencode/update_prompt.txt", Some(Waiting)),
+            ("opencode/update_prompt_idle.txt", Some(Waiting)),
+            ("opencode/exited.txt", None),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(
+                detect_pane_status(&opencode, &pane(name)),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn rules_look_only_at_the_last_lines() {
         let def = claude();
         let mut text = String::from("Do you want to proceed?\n");

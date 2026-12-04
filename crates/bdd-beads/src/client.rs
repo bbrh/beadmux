@@ -3,12 +3,14 @@
 use async_trait::async_trait;
 
 use crate::error::BeadsError;
+use crate::journal::{Journal, JournalStop};
 use crate::model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, NewBead, VersionInfo, WhereInfo,
 };
 
-/// Reads and changes beads data. [`crate::BdCli`] runs the `bd` CLI. Tests
-/// can use the fake client of the `fake` feature.
+/// Reads and changes beads data. [`crate::BdCli`] runs the `bd` CLI, and
+/// [`crate::HttpClient`] sends requests to `bd serve`. Tests can use the fake
+/// client of the `fake` feature.
 ///
 /// An unknown id gives [`BeadsError::NotFound`]. `BdCli` retries reads and
 /// writes after a lock error, as [`crate::BdCliConfig::lock_retry_delays`]
@@ -23,6 +25,22 @@ pub trait BeadsClient: Send + Sync {
 
     /// Runs `bd list --all --limit 0 --json`: all beads, closed beads included.
     async fn list_all(&self) -> Result<Vec<Bead>, BeadsError>;
+
+    /// Runs `bd list --all --limit 0 --id=<ids> --json`: the beads with these
+    /// ids, in the shape of [`BeadsClient::list_all`]. An id that `bd` does not
+    /// know has no bead in the result, for example the id of a deleted bead.
+    /// An empty `ids` gives an empty list, and no `bd` process runs.
+    async fn list_some(&self, ids: &[BeadId]) -> Result<Vec<Bead>, BeadsError>;
+
+    /// Follows the events journal of the workspace (ARCHITECTURE 7.3). The
+    /// follow runs in a background task until the [`Journal`] is dropped, so
+    /// the call must be made inside a tokio runtime.
+    ///
+    /// The default implementation has no journal: it reports
+    /// [`JournalStop::Unsupported`] at once.
+    fn follow_journal(&self) -> Journal {
+        Journal::stopped(JournalStop::Unsupported)
+    }
 
     /// Runs `bd show <id> --json`: one bead with its embedded dependencies.
     async fn show(&self, id: &BeadId) -> Result<BeadDetail, BeadsError>;
@@ -114,4 +132,55 @@ pub trait BeadsClient: Send + Sync {
     /// The write check (see [`BeadsClient::claim`]): the bead has all the
     /// values of the edit.
     async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> Result<(), BeadsError>;
+}
+
+/// The state of a bead after a write, for the write check after a timeout
+/// (ARCHITECTURE 7.2).
+#[derive(Debug, Clone)]
+pub(crate) enum Done {
+    Claimed,
+    Status(BeadStatus),
+    Closed,
+    Reopened,
+    Edited(BeadEdit),
+}
+
+impl Done {
+    fn matches(&self, detail: &BeadDetail) -> bool {
+        match self {
+            Self::Claimed => {
+                detail.status == BeadStatus::InProgress
+                    && detail.assignee.as_deref().is_some_and(|a| !a.is_empty())
+            }
+            Self::Status(status) => detail.status == *status,
+            Self::Closed => detail.status == BeadStatus::Closed,
+            Self::Reopened => detail.status != BeadStatus::Closed,
+            Self::Edited(edit) => edit.is_in(detail),
+        }
+    }
+}
+
+/// The write check: after a [`BeadsError::Timeout`], reads the bead with
+/// `client` and returns `Ok(())` when the change of `done` is in place. Other
+/// results do not change.
+pub(crate) async fn check_write<C: BeadsClient + ?Sized>(
+    client: &C,
+    id: &BeadId,
+    result: Result<(), BeadsError>,
+    done: &Done,
+) -> Result<(), BeadsError> {
+    let Err(timeout @ BeadsError::Timeout { .. }) = result else {
+        return result;
+    };
+    match client.show(id).await {
+        Ok(detail) if done.matches(&detail) => {
+            tracing::warn!(%id, %timeout, "write timed out, but the change is in place");
+            Ok(())
+        }
+        Ok(_) => Err(timeout),
+        Err(error) => {
+            tracing::warn!(%id, %error, "cannot check a write after a timeout");
+            Err(timeout)
+        }
+    }
 }

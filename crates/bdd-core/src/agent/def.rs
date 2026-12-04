@@ -1,6 +1,7 @@
 //! Agent definitions, loaded from TOML.
 //!
-//! The built-in file `agents/claude.toml` is in the binary. A user file
+//! The built-in files `agents/claude.toml`, `agents/codex.toml` and
+//! `agents/opencode.toml` are in the binary. A user file
 //! `<config>/agents/<id>.toml` replaces the built-in definition with the same id.
 
 use std::collections::BTreeMap;
@@ -14,7 +15,11 @@ use crate::agent::status::PaneStatus;
 use crate::error::{CoreError, Result, io_err};
 use crate::paths::Paths;
 
-const BUILTIN: &[(&str, &str)] = &[("claude", include_str!("../../agents/claude.toml"))];
+const BUILTIN: &[(&str, &str)] = &[
+    ("claude", include_str!("../../agents/claude.toml")),
+    ("codex", include_str!("../../agents/codex.toml")),
+    ("opencode", include_str!("../../agents/opencode.toml")),
+];
 
 /// An agent definition: how to start an agent, how to install its hooks and
 /// how to read its status.
@@ -28,8 +33,8 @@ const BUILTIN: &[(&str, &str)] = &[("claude", include_str!("../../agents/claude.
 /// install_hint = "npm install -g @anthropic-ai/claude-code"   # optional
 ///
 /// [launch]                          # each value is a list of argv elements
-/// session_id_args = ["--session-id", "{uuid}"]               # start
-/// resume_args = ["--resume", "{uuid}"]                       # resume
+/// session_id_args = ["--session-id", "{uuid}"]               # optional
+/// resume_args = ["--resume", "{uuid}"]                       # optional
 /// settings_args = ["--settings", "{path}"]                   # optional
 /// system_prompt_args = ["--append-system-prompt", "{text}"]  # optional
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
@@ -55,6 +60,14 @@ const BUILTIN: &[(&str, &str)] = &[("claude", include_str!("../../agents/claude.
 ///
 /// A placeholder in a launch element is replaced in one pass, so a value that
 /// contains a placeholder name is not expanded again.
+///
+/// Without `session_id_args`, the agent selects its own session id, and the
+/// record of the session has no agent session id. `resume_args` without
+/// `{uuid}` tell the agent to find the session itself, for example the last
+/// session of the working directory (`codex resume --last`). Without
+/// `resume_args`, the agent cannot resume. `system_prompt_args` can use
+/// `{text_toml}` instead of `{text}`: the text as a TOML string, for an
+/// agent that reads the value of a flag as TOML.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDef {
@@ -84,16 +97,20 @@ pub struct AgentDef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchDef {
-    /// Arguments for a new session, with `{uuid}`.
+    /// Arguments that give a new session its id, with `{uuid}`. Empty
+    /// means that the agent selects its own session id.
+    #[serde(default)]
     pub session_id_args: Vec<String>,
-    /// Arguments for a resume, with `{uuid}`.
+    /// Arguments for a resume, with or without `{uuid}`. Empty means that
+    /// the agent cannot resume.
+    #[serde(default)]
     pub resume_args: Vec<String>,
     /// Arguments that give the settings file, with `{path}`. Empty means
     /// that the agent gets no settings file, so it can have no hooks.
     #[serde(default)]
     pub settings_args: Vec<String>,
-    /// Arguments that give the system prompt, with `{text}`. Empty means no
-    /// system prompt.
+    /// Arguments that give the system prompt, with `{text}` or
+    /// `{text_toml}`. Empty means no system prompt.
     #[serde(default)]
     pub system_prompt_args: Vec<String>,
     /// Arguments that give the permission mode, with `{mode}`. Empty means
@@ -112,6 +129,23 @@ pub struct LaunchDef {
     /// The delay between the prompt text and the Enter key.
     #[serde(default = "default_send_enter_delay_ms")]
     pub send_enter_delay_ms: u64,
+}
+
+impl LaunchDef {
+    /// True when the agent gets its session id from `bdd`.
+    pub fn takes_session_id(&self) -> bool {
+        !self.session_id_args.is_empty()
+    }
+
+    /// True when the agent can resume a session.
+    pub fn can_resume(&self) -> bool {
+        !self.resume_args.is_empty()
+    }
+
+    /// True when a resume needs the agent session id of the record.
+    pub fn resume_needs_session_id(&self) -> bool {
+        self.resume_args.iter().any(|a| a.contains("{uuid}"))
+    }
 }
 
 fn default_prompt_args() -> Vec<String> {
@@ -256,28 +290,35 @@ impl AgentDef {
             return fail("the command is empty".to_string());
         }
         let launch = &self.launch;
-        let checks: [(&str, &[String], &str, bool); 6] = [
-            ("session_id_args", &launch.session_id_args, "{uuid}", true),
-            ("resume_args", &launch.resume_args, "{uuid}", true),
-            ("settings_args", &launch.settings_args, "{path}", false),
+        let checks: [(&str, &[String], &[&str]); 5] = [
+            ("session_id_args", &launch.session_id_args, &["{uuid}"]),
+            ("settings_args", &launch.settings_args, &["{path}"]),
             (
                 "system_prompt_args",
                 &launch.system_prompt_args,
-                "{text}",
-                false,
+                &["{text}", "{text_toml}"],
             ),
             (
                 "permission_mode_args",
                 &launch.permission_mode_args,
-                "{mode}",
-                false,
+                &["{mode}"],
             ),
-            ("prompt_args", &launch.prompt_args, "{prompt}", false),
+            ("prompt_args", &launch.prompt_args, &["{prompt}"]),
         ];
-        for (name, args, placeholder, required) in checks {
-            if (required || !args.is_empty()) && !args.iter().any(|a| a.contains(placeholder)) {
-                return fail(format!("launch.{name} must contain {placeholder}"));
+        for (name, args, placeholders) in checks {
+            let found = args
+                .iter()
+                .any(|a| placeholders.iter().any(|p| a.contains(p)));
+            if !args.is_empty() && !found {
+                let placeholders = placeholders.join(" or ");
+                return fail(format!("launch.{name} must contain {placeholders}"));
             }
+        }
+        if launch.resume_needs_session_id() && !launch.takes_session_id() {
+            return fail(
+                "launch.resume_args contain {uuid}, but no launch.session_id_args give it"
+                    .to_string(),
+            );
         }
         match &launch.project_permission_mode {
             Some(mode) if mode.trim().is_empty() => {
@@ -425,6 +466,11 @@ impl AgentRegistry {
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.defs.keys().map(String::as_str)
     }
+
+    /// All definitions, in the order of their ids.
+    pub fn defs(&self) -> impl Iterator<Item = &AgentDef> {
+        self.defs.values()
+    }
 }
 
 #[cfg(test)]
@@ -470,6 +516,52 @@ mod tests {
             ]
         );
         assert!(AgentDef::builtin("nope").unwrap().is_none());
+        assert!(def.launch.takes_session_id());
+        assert!(def.launch.can_resume());
+        assert!(def.launch.resume_needs_session_id());
+    }
+
+    #[test]
+    fn builtin_codex_and_opencode_parse() {
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        assert_eq!((codex.id.as_str(), codex.name.as_str()), ("codex", "Codex"));
+        assert_eq!(codex.command, "codex");
+        assert!(!codex.launch.takes_session_id());
+        assert!(codex.launch.can_resume());
+        assert!(!codex.launch.resume_needs_session_id());
+        assert_eq!(codex.launch.resume_args, vec!["resume", "--last"]);
+        assert_eq!(
+            codex.launch.project_permission_mode.as_deref(),
+            Some("workspace-write")
+        );
+        assert!(codex.hooks.is_empty());
+        assert_eq!(codex.pane_rules.len(), 3);
+        assert_eq!(
+            AgentDef::builtin("opencode")
+                .unwrap()
+                .unwrap()
+                .pane_rules
+                .len(),
+            4
+        );
+
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        assert_eq!(opencode.name, "OpenCode");
+        assert!(!opencode.launch.takes_session_id());
+        assert!(!opencode.launch.can_resume());
+        assert!(opencode.launch.system_prompt_args.is_empty());
+        assert!(opencode.launch.permission_mode_args.is_empty());
+        assert_eq!(opencode.launch.project_permission_mode, None);
+        assert_eq!(opencode.launch.prompt_args, vec!["--prompt={prompt}"]);
+        assert!(opencode.hooks.is_empty());
+
+        let registry = AgentRegistry::builtin().unwrap();
+        assert_eq!(
+            registry.ids().collect::<Vec<_>>(),
+            vec!["claude", "codex", "opencode"]
+        );
+        let names: Vec<_> = registry.defs().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["Claude Code", "Codex", "OpenCode"]);
     }
 
     #[test]
@@ -514,7 +606,13 @@ mod tests {
         let cases = [
             base.replace("id = \"claude\"", "id = \"Claude!\""),
             base.replace("command = \"claude\"", "command = \" \""),
-            base.replace("[\"--resume\", \"{uuid}\"]", "[\"--resume\"]"),
+            base.replace("[\"--session-id\", \"{uuid}\"]", "[\"--session-id\"]"),
+            // The resume needs an id that the start does not give.
+            base.replace("session_id_args = [\"--session-id\", \"{uuid}\"]\n", ""),
+            base.replace(
+                "[\"--append-system-prompt\", \"{text}\"]",
+                "[\"--append-system-prompt\", \"{txt}\"]",
+            ),
             base.replace("prompt_args = [\"{prompt}\"]", "prompt_args = [\"x\"]"),
             base.replace("event = \"Stop\"", "event = \"St op\""),
             base.replace("last_lines = 15", "last_lines = 0"),
@@ -570,6 +668,22 @@ mod tests {
         assert_eq!(def.launch.project_permission_mode, None);
         assert!(def.hooks.is_empty());
         assert_eq!(def.pane.last_lines, 15);
+
+        // An agent without a session id, without a resume and with a TOML
+        // system prompt.
+        let def = AgentDef::from_toml(
+            r#"
+            id = "bare"
+            name = "Bare"
+            command = "bare"
+            [launch]
+            system_prompt_args = ["-c", "instructions={text_toml}"]
+            "#,
+        )
+        .unwrap();
+        assert!(!def.launch.takes_session_id());
+        assert!(!def.launch.can_resume());
+        assert!(!def.launch.resume_needs_session_id());
     }
 
     #[test]
@@ -584,7 +698,10 @@ mod tests {
 
         let (registry, warnings) = AgentRegistry::load_dir(dir.path()).unwrap();
         assert_eq!(registry.require("claude").unwrap().command, "my-claude");
-        assert_eq!(registry.ids().collect::<Vec<_>>(), vec!["claude"]);
+        assert_eq!(
+            registry.ids().collect::<Vec<_>>(),
+            vec!["claude", "codex", "opencode"]
+        );
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[0].path.ends_with("broken.toml"));
         assert!(
@@ -593,7 +710,7 @@ mod tests {
                 .contains("not equal to the file name")
         );
         assert!(matches!(
-            registry.require("codex"),
+            registry.require("nope"),
             Err(CoreError::UnknownAgent(_))
         ));
     }

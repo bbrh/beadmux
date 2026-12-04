@@ -1,0 +1,40 @@
+                                                                                                                     █
+  ┃                                                                                                                  █
+  ┃  List the files in this directory and stop.                                                                      █
+  ┃                                                                                                                  █
+                                                                                                                     █
+  ┃                                                                                                                  █
+  ┃  Token refresh failed: 401                                                                                       █
+  ┃                                                                                                                  █
+                                                                                                                     █
+     ▣  Build · GPT-5.5                                                                                              █
+                                                                                                                     █
+                                Update Available                                     esc                             █
+                                                                                                                     █
+                                A new release v1.19.6 is available. Would you like to                                █
+                                update now?                                                                          █
+                                                                                                                     █
+                                                                                                                     █
+                                                                          Skip  Confirm                              █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · GPT-5.5 OpenAI
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /home/dev/repo                           tab agents  ctrl+p commands
+

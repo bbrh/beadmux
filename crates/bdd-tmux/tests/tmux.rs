@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bdd_tmux::{
-    CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux, TmuxError,
+    CaptureOpts, ControlClient, ControlEvent, NewSession, OPTION_AGENT, OPTION_BEAD,
+    OPTION_PROJECT, PaneInfo, ScreenCapture, Tmux, TmuxError,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -916,4 +917,157 @@ async fn missing_binary_gives_not_installed() {
         tmux.list_panes().await,
         Err(TmuxError::NotInstalled)
     ));
+}
+
+/// Waits for the next control event that `pick` accepts. Output events go
+/// into `output`.
+async fn wait_event<T>(
+    client: &mut ControlClient,
+    output: &mut Vec<u8>,
+    mut pick: impl FnMut(&ControlEvent, &[u8]) -> Option<T>,
+) -> T {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let event = tokio::time::timeout_at(deadline, client.next_event())
+            .await
+            .unwrap_or_else(|_| panic!("timeout, output: {:?}", String::from_utf8_lossy(output)));
+        if let ControlEvent::Output { data, .. } = &event {
+            output.extend_from_slice(data);
+        }
+        if let Some(value) = pick(&event, output) {
+            return value;
+        }
+    }
+}
+
+async fn wait_screen(client: &mut ControlClient, output: &mut Vec<u8>) -> ScreenCapture {
+    client.request_screen().await.expect("request a screen");
+    wait_event(client, output, |event, _| match event {
+        ControlEvent::Screen(result) => Some(result.clone().expect("a screen")),
+        ControlEvent::Exit(reason) => panic!("the client ended: {reason:?}"),
+        _ => None,
+    })
+    .await
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+#[tokio::test]
+async fn control_client_streams_output_screens_and_layout_changes() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    let script = write_script(
+        dir.path(),
+        "colors.sh",
+        r#"printf 'ready\n'
+while IFS= read -r line; do printf '\033[32m%s\033[0m \346\274\242\345\255\227 \\\n' "$line"; done"#,
+    );
+    let script = script.to_str().expect("utf-8 path");
+    tmux.new_session(&spec("c", dir.path(), &[script]))
+        .await
+        .expect("new session");
+    wait_for_capture(tmux, "c", CaptureOpts::default(), |text| {
+        text.contains("ready")
+    })
+    .await;
+
+    let mut client = tmux.control("c").await.expect("control client");
+    assert_eq!(client.session(), "c");
+    let mut output = Vec::new();
+    let screen = wait_screen(&mut client, &mut output).await;
+    assert!(screen.text.starts_with("ready"), "{:?}", screen.text);
+    assert_eq!(screen.text.lines().count(), 24);
+    assert_eq!((screen.state.width, screen.state.height), (80, 24));
+    assert!(screen.state.pane_id.starts_with('%'));
+    assert_eq!((screen.state.cursor.x, screen.state.cursor.y), (0, 1));
+    assert!(!screen.state.alternate && !screen.state.dead);
+    assert_eq!(screen.state.scroll_region, (0, 23));
+
+    // The control client does not make the session attached.
+    let panes = tmux.list_panes().await.expect("list panes");
+    assert!(!pane(&panes, "c").attached);
+
+    // A control client does not stop the input of other tmux processes.
+    tmux.send_text("c", "hello", Duration::ZERO)
+        .await
+        .expect("send text");
+    let expected = "\x1b[32mhello\x1b[0m 漢字 \\".as_bytes();
+    wait_event(&mut client, &mut output, |_, output| {
+        contains(output, expected).then_some(())
+    })
+    .await;
+    let screen = wait_screen(&mut client, &mut output).await;
+    assert!(screen.text.contains("漢字 \\"), "{:?}", screen.text);
+    assert!(screen.text.contains("\x1b[32mhello"), "{:?}", screen.text);
+
+    tmux.resize_window("c", 60, 20).await.expect("resize");
+    wait_event(&mut client, &mut output, |event, _| {
+        (*event == ControlEvent::LayoutChange).then_some(())
+    })
+    .await;
+    let screen = wait_screen(&mut client, &mut output).await;
+    assert_eq!((screen.state.width, screen.state.height), (60, 20));
+
+    tmux.kill_session("c").await.expect("kill session");
+    wait_event(&mut client, &mut output, |event, _| {
+        matches!(event, ControlEvent::Exit(_)).then_some(())
+    })
+    .await;
+    assert!(matches!(
+        client.next_event().await,
+        ControlEvent::Exit(None)
+    ));
+}
+
+#[tokio::test]
+async fn control_client_never_starts_a_server() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let err = tmux.control("nope").await.expect_err("no server");
+    assert!(matches!(err, TmuxError::NoServer), "{err:?}");
+    assert!(tmux.list_panes().await.expect("list panes").is_empty());
+    assert!(
+        socket_path(&server.socket).is_none_or(|path| !path.exists()),
+        "the control client started a server"
+    );
+
+    let dir = temp_dir();
+    tmux.new_session(&spec("other", dir.path(), &["sleep", "30"]))
+        .await
+        .expect("new session");
+    let err = tmux.control("nope").await.expect_err("no session");
+    assert!(
+        matches!(err, TmuxError::NoSession(ref name) if name == "nope"),
+        "{err:?}"
+    );
+    // A prefix of a session name does not attach.
+    let err = tmux.control("oth").await.expect_err("a prefix");
+    assert!(matches!(err, TmuxError::NoSession(_)), "{err:?}");
+    let err = tmux.control("a:b").await.expect_err("bad name");
+    assert!(matches!(err, TmuxError::InvalidArgument(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn attached_counts_only_clients_that_are_not_in_control_mode() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    tmux.new_session(&spec("a", dir.path(), &["sleep", "30"]))
+        .await
+        .expect("new session");
+    let _first = tmux.control("a").await.expect("control client");
+    let _second = tmux.control("a").await.expect("second control client");
+    let panes = tmux.list_panes().await.expect("list panes");
+    assert!(!pane(&panes, "a").attached);
+    // tmux itself counts the control clients.
+    let count = tmux
+        .display("a", "#{session_attached}")
+        .await
+        .expect("display");
+    assert_eq!(count, "2");
 }

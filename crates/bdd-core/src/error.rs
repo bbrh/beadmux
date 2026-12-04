@@ -90,9 +90,26 @@ pub enum CoreError {
     /// The operation needs a running session, but the session exited.
     #[error("the agent session {0} does not run")]
     SessionNotLive(String),
-    /// The record has no agent session id, so a resume is not possible.
-    #[error("the agent session {0} has no agent session id, so it cannot resume")]
+    /// The control mode copy of a pane stopped or did not start.
+    #[error("cannot follow the pane of {name} in tmux control mode: {reason}")]
+    Mirror {
+        /// The session name.
+        name: String,
+        /// The reason from tmux, or the step that failed.
+        reason: String,
+    },
+    /// The agent needs an agent session id, but the record has none.
+    #[error("the agent session {0} has no agent session id, so it cannot start or resume")]
     NoAgentSessionId(String),
+    /// The agent definition has no `resume_args`, so the agent cannot
+    /// resume.
+    #[error("{agent} cannot resume a session in bdd, so {name} cannot resume. Start a new agent")]
+    ResumeNotSupported {
+        /// The session name.
+        name: String,
+        /// The display name of the agent.
+        agent: String,
+    },
     /// A bead id matches more than one live session, so the caller must
     /// give a session name.
     #[error(

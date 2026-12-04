@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bdd_beads::{
-    BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind, NewBead,
+    BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind, Journal,
+    JournalEvent, JournalStop, NewBead,
 };
 use tempfile::TempDir;
 
@@ -834,4 +835,102 @@ async fn timed_out_write_is_checked_with_show() {
             "{case}: {calls:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn list_some_passes_the_ids_as_one_element() {
+    let bd = FakeBd::new(&success_script());
+    let client = bd.client();
+    assert!(client.list_some(&[]).await.unwrap().is_empty());
+    assert!(bd.calls().is_empty(), "no ids, no bd process");
+
+    let ids = [BeadId::from("ws1-ofc.2"), BeadId::from("-x")];
+    assert_eq!(client.list_some(&ids).await.unwrap().len(), 15);
+    let calls = bd.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].ends_with("|list --all --limit 0 --id=ws1-ofc.2,-x --json"),
+        "{calls:?}"
+    );
+}
+
+/// The body of a fake `bd` that counts its runs of `bd events` in the file
+/// `n`, and runs `first` for the first run and `later` for the next runs.
+fn events_script(first: &str, later: &str) -> String {
+    format!(
+        r#"case "$1" in
+  events)
+    n=$(cat "$D/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$D/n"
+    if [ "$n" = 1 ]; then {first}; else {later}; fi ;;
+  *) echo "unknown command" >&2; exit 2 ;;
+esac"#
+    )
+}
+
+/// The text of `bd` 1.3.4 when the journal is off. `bd` then waits without
+/// an end.
+const JOURNAL_OFF: &str = "echo 'note: the events journal is disabled for this workspace (enable: bd config set events-journal true)' >&2; exec sleep 30";
+
+async fn next_event(journal: &mut Journal) -> JournalEvent {
+    tokio::time::timeout(GENEROUS_TIMEOUT, journal.recv())
+        .await
+        .expect("a journal message in time")
+        .expect("the journal is open")
+}
+
+#[tokio::test]
+async fn journal_follow_gives_the_records_and_continues_after_the_last() {
+    let bd = FakeBd::new(&events_script(
+        r#"cat "$F/events_tail_v1_3.jsonl"; exit 0"#,
+        JOURNAL_OFF,
+    ));
+    let mut journal = bd.client().follow_journal();
+    let mut seqs = Vec::new();
+    loop {
+        match next_event(&mut journal).await {
+            JournalEvent::Record(record) => seqs.push(record.seq),
+            JournalEvent::Stopped(reason) => {
+                assert_eq!(reason, JournalStop::Disabled);
+                break;
+            }
+            JournalEvent::Gap => panic!("no gap expected"),
+        }
+    }
+    assert_eq!(seqs, (1..=9).collect::<Vec<u64>>());
+    let calls = bd.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].ends_with("|events tail --follow --since 0 --json"));
+    assert!(calls[1].ends_with("|events tail --follow --since 9 --json"));
+}
+
+#[tokio::test]
+async fn journal_follow_continues_at_the_head_after_a_cut() {
+    let bd = FakeBd::new(&events_script(
+        r#"cat "$F/events_truncated_v1_3.json"; exit 1"#,
+        r#"echo 'Error: unknown command "events" for "bd"' >&2; exit 1"#,
+    ));
+    let mut journal = bd.client().follow_journal();
+    assert_eq!(next_event(&mut journal).await, JournalEvent::Gap);
+    assert_eq!(
+        next_event(&mut journal).await,
+        JournalEvent::Stopped(JournalStop::Unsupported)
+    );
+    let calls = bd.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].ends_with("|events tail --follow --since 22 --json"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn journal_follow_stops_after_five_failed_restarts() {
+    let bd = FakeBd::new(&events_script(
+        "echo 'Error: boom' >&2; exit 1",
+        "echo 'Error: boom' >&2; exit 1",
+    ));
+    let mut journal = bd.client().follow_journal();
+    // Paused time: the restart delays pass at once.
+    let Some(JournalEvent::Stopped(JournalStop::Failed(message))) = journal.recv().await else {
+        panic!("expected a failed follow");
+    };
+    assert!(message.contains("Error: boom"), "{message}");
+    assert_eq!(bd.calls_of("events"), 6);
 }

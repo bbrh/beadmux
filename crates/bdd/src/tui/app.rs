@@ -6,12 +6,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bdd_beads::{
-    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment, Marks, NewBead,
-    StartTimes, TreeFilter, TreeRow, TreeState,
+    Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
+    Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeState,
 };
 use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
 use bdd_core::runtime::{BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions};
-use bdd_core::{AgentStatus, UiState, Worktree, WorktreeState};
+use bdd_core::{AgentRegistry, AgentStatus, UiState, Worktree, WorktreeState};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -91,6 +91,8 @@ pub enum Msg {
     /// The clock. It expires messages and updates the agent ages.
     Tick(DateTime<Utc>),
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
+    /// Some beads loaded again after a journal record (ARCHITECTURE 7.3).
+    BeadsChanged(BeadChanges),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
     /// A start or a resume is complete. `warnings` are the problems that did
@@ -156,6 +158,8 @@ pub enum Cmd {
     StartProject {
         size: (u16, u16),
         allow_more: bool,
+        /// The agent id. `None`: the setting `agent.default`.
+        agent: Option<String>,
     },
     ResumeAgent {
         name: String,
@@ -379,6 +383,15 @@ pub enum Overlay {
         bead: BeadId,
         title: String,
         worktree: Option<bool>,
+        agent: Option<String>,
+    },
+    /// The agent menu (`t`): selects the agent of a new start on a bead or
+    /// on the project root. `index` is the selected entry of
+    /// [`App::agents`].
+    AgentMenu {
+        bead: BeadId,
+        title: String,
+        index: usize,
     },
     /// The status menu (`m`). `index` is the selected choice of
     /// [`STATUS_CHOICES`].
@@ -414,6 +427,32 @@ pub struct AppInit {
     pub warnings: Vec<String>,
     pub clock: DateTime<Utc>,
     pub screen: (u16, u16),
+    /// The agent definitions, for the agent menu.
+    pub agents: Vec<AgentChoice>,
+    /// The id of the default agent (`agent.default`).
+    pub default_agent: String,
+}
+
+/// An agent definition in the agent menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChoice {
+    /// The id of the agent definition, for example `codex`.
+    pub id: String,
+    /// The display name, for example `Codex`.
+    pub name: String,
+}
+
+impl AgentChoice {
+    /// The definitions of `agents`, in the order of their ids.
+    pub fn all(agents: &AgentRegistry) -> Vec<AgentChoice> {
+        agents
+            .defs()
+            .map(|def| AgentChoice {
+                id: def.id.clone(),
+                name: def.name.clone(),
+            })
+            .collect()
+    }
 }
 
 /// The complete TUI state.
@@ -465,6 +504,10 @@ pub struct App {
     /// A row of the project section is selected. The tree keeps its own
     /// selection.
     project_selected: bool,
+    /// The agent definitions, for the agent menu.
+    pub agents: Vec<AgentChoice>,
+    /// The id of the default agent.
+    pub default_agent: String,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
     /// The last change of a bead that failed, for the next form of the bead.
@@ -517,6 +560,8 @@ impl App {
             focus: None,
             exit_key: exit_key.as_ref().copied().unwrap_or_default(),
             project_selected: false,
+            agents: init.agents,
+            default_agent: init.default_agent,
             draft: None,
             edit_draft: None,
             created: None,
@@ -1080,12 +1125,14 @@ impl App {
                 bead,
                 title,
                 worktree,
+                agent,
             } => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                     let options = StartOptions {
                         size: self.pane_size(),
                         worktree,
                         allow_more: true,
+                        agent,
                     };
                     self.push_start(bead, title, options, cmds);
                     None
@@ -1095,8 +1142,12 @@ impl App {
                     bead,
                     title,
                     worktree,
+                    agent,
                 }),
             },
+            Overlay::AgentMenu { bead, title, index } => {
+                self.on_agent_menu_key(bead, title, index, key.code, cmds)
+            }
             Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
             Overlay::BeadForm(form) => self.on_form_key(form, key, cmds),
             Overlay::CloseReason { bead, mut input } => match key.code {
@@ -1259,6 +1310,7 @@ impl App {
             KeyCode::Char('s') => self.start_agent(None, cmds),
             KeyCode::Char('w') => self.start_agent(Some(false), cmds),
             KeyCode::Char('P') => self.start_project(cmds),
+            KeyCode::Char('t') => self.open_agent_menu(),
             KeyCode::Char('S') => self.start_next_ready(cmds),
             KeyCode::Char('[') => self.cycle_session(false),
             KeyCode::Char(']') => self.cycle_session(true),
@@ -1489,7 +1541,7 @@ impl App {
             return;
         };
         let (id, title) = (bead.id.clone(), bead.title.clone());
-        self.start_or_ask(id, title, worktree, cmds);
+        self.start_or_ask(id, title, worktree, None, cmds);
     }
 
     /// `P`, and `s`, `w` and Enter on the project section: starts a project
@@ -1498,16 +1550,84 @@ impl App {
     fn start_project(&mut self, cmds: &mut Vec<Cmd>) {
         if self.require_tmux() {
             self.project_selected = true;
-            self.start_or_ask(PROJECT_ID.clone(), String::new(), None, cmds);
+            self.start_or_ask(PROJECT_ID.clone(), String::new(), None, None, cmds);
         }
     }
 
+    /// `t`: opens the agent menu for the selected row, a bead or the project
+    /// section. The default agent is selected first.
+    fn open_agent_menu(&mut self) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let title = self
+            .selected_bead()
+            .map(|b| b.title.clone())
+            .unwrap_or_default();
+        let index = self
+            .agents
+            .iter()
+            .position(|a| a.id == self.default_agent)
+            .unwrap_or(0);
+        self.overlay = Some(Overlay::AgentMenu {
+            bead: id,
+            title,
+            index,
+        });
+    }
+
+    /// The keys of the agent menu. `⏎` and `s` start the selected agent as
+    /// `s` does, `w` starts it in the project root.
+    fn on_agent_menu_key(
+        &mut self,
+        bead: BeadId,
+        title: String,
+        index: usize,
+        code: KeyCode,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let last = self.agents.len().saturating_sub(1);
+        let worktree = match code {
+            KeyCode::Esc | KeyCode::Char('q') => return None,
+            KeyCode::Char('j') | KeyCode::Down => {
+                let index = (index + 1).min(last);
+                return Some(Overlay::AgentMenu { bead, title, index });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let index = index.saturating_sub(1);
+                return Some(Overlay::AgentMenu { bead, title, index });
+            }
+            KeyCode::Enter | KeyCode::Char('s') => None,
+            // A project session always runs in the project root.
+            KeyCode::Char('w') if bead != PROJECT_ID => Some(false),
+            KeyCode::Char('w') => None,
+            _ => return Some(Overlay::AgentMenu { bead, title, index }),
+        };
+        let agent = self.agents.get(index)?.id.clone();
+        self.start_or_ask(bead, title, worktree, Some(agent), cmds);
+        // A row with a live agent gets the start confirmation.
+        self.overlay.take()
+    }
+
+    /// The display name of an agent id, or the id when no definition has it.
+    pub fn agent_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.agents
+            .iter()
+            .find(|a| a.id == id)
+            .map_or(id, |a| a.name.as_str())
+    }
+
     /// Starts an agent on a row. With a live agent on the row, asks first.
+    /// `agent` is the agent id, `None` for the setting `agent.default`.
     fn start_or_ask(
         &mut self,
         id: BeadId,
         title: String,
         worktree: Option<bool>,
+        agent: Option<String>,
         cmds: &mut Vec<Cmd>,
     ) {
         if self.starting.contains(&id) {
@@ -1520,6 +1640,7 @@ impl App {
                 bead: id,
                 title,
                 worktree,
+                agent,
             });
             return;
         }
@@ -1527,6 +1648,7 @@ impl App {
             size: self.pane_size(),
             worktree,
             allow_more: false,
+            agent,
         };
         self.push_start(id, title, options, cmds);
     }
@@ -1541,16 +1663,21 @@ impl App {
         self.starting.insert(id.clone());
         self.show_agent();
         let name = label(&id);
+        let who = options
+            .agent
+            .as_deref()
+            .map_or("an agent", |agent| self.agent_name(agent));
         let text = if options.worktree == Some(false) {
-            format!("Starting an agent on {name} in the project root…")
+            format!("Starting {who} on {name} in the project root…")
         } else {
-            format!("Starting an agent on {name}…")
+            format!("Starting {who} on {name}…")
         };
         self.flash(Level::Info, text);
         if id == PROJECT_ID {
             cmds.push(Cmd::StartProject {
                 size: options.size,
                 allow_more: options.allow_more,
+                agent: options.agent,
             });
         } else {
             cmds.push(Cmd::StartAgent {
@@ -1867,6 +1994,14 @@ impl App {
         }
     }
 
+    /// Replaces the changed beads in the snapshot and builds the tree again.
+    /// Without a snapshot, the next full load gives the beads.
+    fn on_bead_changes(&mut self, changes: BeadChanges) {
+        let Some(tree) = &self.tree else { return };
+        let beads = changes.apply(tree.beads().cloned().collect());
+        self.on_beads(Ok(beads));
+    }
+
     fn on_detail(&mut self, id: BeadId, result: Result<Box<LoadedDetail>, BeadsError>) {
         let key = self
             .tree
@@ -2097,6 +2232,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             changed = expired || (app.age_label(), app.last_updates(&rows)) != ages;
         }
         Msg::BeadsLoaded(result) => app.on_beads(result),
+        Msg::BeadsChanged(changes) => app.on_bead_changes(changes),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),
         Msg::Sessions(list) => app.on_sessions(list, &mut cmds),
         Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),

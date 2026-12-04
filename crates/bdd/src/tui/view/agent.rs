@@ -180,8 +180,7 @@ fn project_start(app: &App, area: Rect, buf: &mut Buffer) {
                 Span::styled("s", theme::accent()),
                 Span::styled(
                     " to start one. The agent has no bead and no worktree. \
-                     It uses the permission mode default: Claude Code asks \
-                     before it edits a file or runs a command.",
+                     It keeps the permission checks of the agent.",
                     theme::dim(),
                 ),
             ]),

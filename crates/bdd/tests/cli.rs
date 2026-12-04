@@ -57,14 +57,12 @@ impl Fixture {
         write_script(&base.join("bd"), &bd);
         write_script(&base.join("agent.sh"), FAKE_AGENT);
         std::fs::create_dir_all(base.join("config")).expect("config dir");
-        std::fs::write(
-            base.join("config/config.toml"),
-            format!(
-                "[agents.claude]\ncommand = \"{}\"\n",
-                base.join("agent.sh").display()
-            ),
-        )
-        .expect("config file");
+        let agent = base.join("agent.sh");
+        let config: String = ["claude", "codex", "opencode"]
+            .iter()
+            .map(|id| format!("[agents.{id}]\ncommand = \"{}\"\n", agent.display()))
+            .collect();
+        std::fs::write(base.join("config/config.toml"), config).expect("config file");
         let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
         let socket = format!("bdd-test-{}-cli-{n}", std::process::id());
         // A server without the configuration of the user. The binary then
@@ -256,7 +254,7 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
 
     let started = fx.bdd_ok(&["start", "t-1.2", "--size", "100x30"]);
     assert!(
-        started.contains("Started agent session bdd-t-1_2 on bead t-1.2 (100x30)."),
+        started.contains("Started agent session bdd-t-1_2 on bead t-1.2 with claude (100x30)."),
         "{started}"
     );
     let argv = fx.argv("bdd-t-1_2");
@@ -319,7 +317,7 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     // A project session: the project root, no bead, no prompt.
     let started = fx.bdd_ok(&["start", "--project", "--size", "100x30"]);
     let expected = format!(
-        "Started project session bdd-root-project in {} (100x30).",
+        "Started project session bdd-root-project with claude in {} (100x30).",
         fx.project.display()
     );
     assert!(started.contains(&expected), "{started}");
@@ -338,6 +336,64 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     assert!(
         stopped.contains("Stopped agent session bdd-root-project in the project root."),
         "{stopped}"
+    );
+}
+
+#[test]
+fn start_takes_the_agent_from_the_command_line() {
+    let fx = Fixture::new();
+
+    let started = fx.bdd_ok(&["start", "t-1.3", "--agent", "codex", "--size", "100x30"]);
+    assert!(
+        started.contains("Started agent session bdd-t-1_3 on bead t-1.3 with codex (100x30)."),
+        "{started}"
+    );
+    let argv = fx.argv("bdd-t-1_3");
+    assert_eq!(argv[0], "-c");
+    assert!(argv[1].starts_with("developer_instructions=\""), "{argv:?}");
+    assert_eq!(argv[argv.len() - 2], "--");
+    assert!(argv[argv.len() - 1].contains("Fake title of t-1.3"));
+    let sessions = fx.ls_json();
+    assert_eq!(sessions[0]["agent"], "codex");
+    assert_eq!(sessions[0]["agent_session_id"], serde_json::Value::Null);
+    fx.bdd_ok(&["stop", "t-1.3"]);
+    std::fs::remove_file(fx.base.join("data/argv/bdd-t-1_3")).expect("remove argv");
+    fx.bdd_ok(&["resume", "t-1.3", "--size", "100x30"]);
+    assert_eq!(fx.argv("bdd-t-1_3")[..2], ["resume", "--last"]);
+    fx.bdd_ok(&["stop", "t-1.3"]);
+
+    let started = fx.bdd_ok(&[
+        "start",
+        "--project",
+        "--agent",
+        "opencode",
+        "--size",
+        "100x30",
+    ]);
+    let expected = format!(
+        "Started project session bdd-root-project with opencode in {} (100x30).",
+        fx.project.display()
+    );
+    assert!(started.contains(&expected), "{started}");
+    // A project session has no prompt, and OpenCode has no permission flag.
+    assert!(fx.argv("bdd-root-project").is_empty());
+    fx.bdd_ok(&["stop", "bdd-root-project"]);
+    let refused = fx.bdd(&["resume", "bdd-root-project"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).starts_with(
+            "bdd: OpenCode cannot resume a session in bdd, so bdd-root-project cannot resume"
+        ),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    let unknown = fx.bdd(&["start", "t-1.4", "--agent", "nope"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("unknown agent \"nope\""),
+        "{}",
+        String::from_utf8_lossy(&unknown.stderr)
     );
 }
 

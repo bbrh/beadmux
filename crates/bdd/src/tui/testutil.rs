@@ -7,11 +7,11 @@ use bdd_beads::fake::{FakeBeadsClient, bead, dependency};
 use bdd_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
 use bdd_core::config::{PanelView, UiConfig};
 use bdd_core::runtime::SessionView;
-use bdd_core::{AgentSession, AgentStatus, Worktree, session_name_for_bead};
+use bdd_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_for_bead};
 use chrono::{DateTime, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::app::{App, AppInit, Cmd, LoadedDetail, Msg, update};
+use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, update};
 use crate::context::{ToolReport, ToolState};
 
 pub fn clock() -> DateTime<Utc> {
@@ -159,6 +159,8 @@ pub fn init(width: u16, height: u16) -> AppInit {
         warnings: Vec::new(),
         clock: clock(),
         screen: (width, height),
+        agents: AgentChoice::all(&AgentRegistry::builtin().expect("built-in agents")),
+        default_agent: "claude".to_owned(),
     }
 }
 

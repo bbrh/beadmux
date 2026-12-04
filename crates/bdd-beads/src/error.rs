@@ -86,6 +86,26 @@ pub enum BeadsError {
     /// [`crate::BeadsClient::edit`] refuses the changes. No `bd` process ran.
     #[error("bdd cannot change the bead: {0}")]
     InvalidEdit(String),
+    /// `bd serve` refused a request of [`crate::HttpClient`].
+    #[error("bd serve answered `{request}` with HTTP {status}: {message}")]
+    Http {
+        /// The method and the path, for example `POST /v0/beads/issues`.
+        request: String,
+        /// The HTTP status.
+        status: u16,
+        /// The error code of `bd serve`, for example `already_claimed`.
+        code: String,
+        /// The message of `bd serve`.
+        message: String,
+    },
+    /// The `bd serve` at this address cannot be the backend of `bdd`.
+    #[error("bd serve at {addr}: {message}")]
+    Server {
+        /// The address of `bd serve`.
+        addr: String,
+        /// The problem.
+        message: String,
+    },
 }
 
 impl BeadsError {

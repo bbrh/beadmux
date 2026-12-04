@@ -8,7 +8,9 @@
 //! the keys that start programs, remove the permission checks of the agent or
 //! select where `bdd` writes files in a project file, and returns a warning
 //! for each one: `beads.bd_path`, `agents.*.command`, `agents.*.args`,
-//! `agents.*.permission_mode` and `agent.worktree_dir`.
+//! `agents.*.permission_mode` and `agent.worktree_dir`. It also ignores
+//! `beads.http_addr` and `beads.http_token_file`, so a repository cannot
+//! select the server that gets the bead data and the token.
 //!
 //! The loader also ignores the `[tmux]` keys in a project file. All projects
 //! share one tmux server, and tmux reads its configuration file only when the
@@ -20,6 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -85,8 +88,19 @@ pub struct BeadsConfig {
     pub show_closed: bool,
     /// The fallback reload timer.
     pub reload_interval_secs: u64,
-    /// The timeout of one `bd` command.
+    /// The timeout of one `bd` command or one request to `bd serve`.
     pub command_timeout_secs: u64,
+    /// The interface to the beads data.
+    pub backend: BeadsBackend,
+    /// The address of `bd serve` for the `http` backend: a loopback IP
+    /// address and a port. Only the global file can set it.
+    pub http_addr: Option<SocketAddr>,
+    /// A file with the bearer token of `bd serve` (`--auth-token-file`).
+    /// `bdd` sends the first line. Only the global file can set it.
+    pub http_token_file: Option<PathBuf>,
+    /// Follow the events journal of `bd` and load only the changed beads
+    /// (ARCHITECTURE 7.3).
+    pub journal: bool,
 }
 
 impl Default for BeadsConfig {
@@ -96,8 +110,38 @@ impl Default for BeadsConfig {
             show_closed: false,
             reload_interval_secs: 10,
             command_timeout_secs: 15,
+            backend: BeadsBackend::Cli,
+            http_addr: None,
+            http_token_file: None,
+            journal: true,
         }
     }
+}
+
+impl BeadsConfig {
+    /// Returns the key and the problem of the first value that is not valid.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        if let Some(addr) = self.http_addr
+            && !addr.ip().is_loopback()
+        {
+            let reason = format!(
+                "{addr} is not a loopback address: bdd sends bead data only to bd serve on this computer"
+            );
+            return Err(("beads.http_addr", reason));
+        }
+        Ok(())
+    }
+}
+
+/// The value of `beads.backend`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BeadsBackend {
+    /// Run the `bd` CLI for each command.
+    #[default]
+    Cli,
+    /// Send requests to `bd serve` at `beads.http_addr`.
+    Http,
 }
 
 /// The `[tmux]` section. Only the global file can set it.
@@ -110,6 +154,9 @@ pub struct TmuxConfig {
     /// user (`~/.tmux.conf`). `false`: it reads `<data>/tmux.conf`, a file
     /// that `bdd` writes. tmux reads the file only when the server starts.
     pub user_config: bool,
+    /// `true`: the Agent view follows a live pane through tmux control mode.
+    /// `false`: it captures the pane at each `ui.capture_interval_ms`.
+    pub control_mode: bool,
 }
 
 impl Default for TmuxConfig {
@@ -117,6 +164,7 @@ impl Default for TmuxConfig {
         Self {
             socket: "bdd".to_string(),
             user_config: false,
+            control_mode: true,
         }
     }
 }
@@ -379,8 +427,12 @@ const BEADS_KEYS: &[&str] = &[
     "show_closed",
     "reload_interval_secs",
     "command_timeout_secs",
+    "backend",
+    "http_addr",
+    "http_token_file",
+    "journal",
 ];
-const TMUX_KEYS: &[&str] = &["socket", "user_config"];
+const TMUX_KEYS: &[&str] = &["socket", "user_config", "control_mode"];
 const AGENT_KEYS: &[&str] = &["default", "worktree", "worktree_dir", "base_branch"];
 const UI_KEYS: &[&str] = &[
     "default_view",
@@ -399,7 +451,9 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "system_prompt",
     "actor",
 ];
-const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path"];
+/// `bd_path` starts a program. bdd sends the bead data to `http_addr`, and
+/// the first line of `http_token_file` to that server.
+const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_file"];
 /// All projects share one tmux server, and tmux reads its configuration
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
@@ -466,8 +520,9 @@ impl Config {
                 .try_into()
                 .map_err(|e: toml::de::Error| toml_err(e.to_string()))?;
             config
-                .agent
+                .beads
                 .check()
+                .and_then(|()| config.agent.check())
                 .and_then(|()| config.ui.check())
                 .map_err(|(key, reason)| CoreError::InvalidConfig {
                     path: source.path.to_path_buf(),
@@ -608,6 +663,10 @@ mod tests {
         assert!(!config.beads.show_closed);
         assert_eq!(config.beads.reload_interval_secs, 10);
         assert_eq!(config.beads.command_timeout_secs, 15);
+        assert_eq!(config.beads.backend, BeadsBackend::Cli);
+        assert_eq!(config.beads.http_addr, None);
+        assert_eq!(config.beads.http_token_file, None);
+        assert!(config.beads.journal);
         assert_eq!(config.tmux.socket, "bdd");
         assert_eq!(config.agent.default, "claude");
         assert_eq!(config.ui.default_view, PanelView::Agent);
@@ -616,6 +675,7 @@ mod tests {
         assert_eq!(config.ui.focus_exit_key, "ctrl-q");
         assert_eq!(config.ui.focus_capture_interval_ms, 33);
         assert!(!config.tmux.user_config);
+        assert!(config.tmux.control_mode);
         assert!(config.agent.worktree);
         assert_eq!(config.agent.worktree_dir, Path::new(".bdd/worktrees"));
         assert!(!config.ui.desktop_notify);
@@ -722,11 +782,12 @@ mod tests {
 
     #[test]
     fn only_the_global_file_sets_tmux_keys() {
-        let global = "[tmux]\nsocket = \"g\"\nuser_config = true\n";
+        let global = "[tmux]\nsocket = \"g\"\nuser_config = true\ncontrol_mode = false\n";
         let project = r#"
             [tmux]
             socket = "p"
             user_config = false
+            control_mode = true
             [agent]
             worktree = false
             [ui]
@@ -735,6 +796,7 @@ mod tests {
         let (config, warnings) = load(global, project);
         assert_eq!(config.tmux.socket, "g");
         assert!(config.tmux.user_config);
+        assert!(!config.tmux.control_mode);
         assert!(!config.agent.worktree);
         assert!(config.ui.desktop_notify);
         let mut keys: Vec<_> = warnings
@@ -745,7 +807,10 @@ mod tests {
             })
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, vec!["tmux.socket", "tmux.user_config"]);
+        assert_eq!(
+            keys,
+            vec!["tmux.control_mode", "tmux.socket", "tmux.user_config"]
+        );
     }
 
     #[test]
@@ -787,6 +852,94 @@ mod tests {
             keys,
             vec!["agents.claude.promt", "beads.bd_pth", "colour", "ui.theme"]
         );
+    }
+
+    #[test]
+    fn the_http_backend_settings_come_from_the_global_file() {
+        let global = r#"
+            [beads]
+            backend = "http"
+            http_addr = "127.0.0.1:8411"
+            http_token_file = "/c/token"
+            journal = false
+        "#;
+        let project = r#"
+            [beads]
+            backend = "cli"
+            http_addr = "127.0.0.2:9000"
+            http_token_file = "/home/x/.ssh/id_ed25519"
+            journal = true
+        "#;
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.beads.backend, BeadsBackend::Http);
+        assert_eq!(
+            config.beads.http_addr,
+            Some("127.0.0.1:8411".parse().unwrap())
+        );
+        assert_eq!(
+            config.beads.http_token_file,
+            Some(PathBuf::from("/c/token"))
+        );
+        assert!(!config.beads.journal);
+
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.beads.backend, BeadsBackend::Cli);
+        assert!(config.beads.journal);
+        assert_eq!(
+            config.beads.http_addr,
+            Some("127.0.0.1:8411".parse().unwrap())
+        );
+        assert_eq!(
+            config.beads.http_token_file,
+            Some(PathBuf::from("/c/token"))
+        );
+        let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["beads.http_addr", "beads.http_token_file"]);
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.kind == ConfigWarningKind::IgnoredInProject)
+        );
+    }
+
+    #[test]
+    fn the_http_address_must_be_a_loopback_address() {
+        for addr in ["[::1]:8411", "127.0.0.1:1"] {
+            let text = format!("[beads]\nhttp_addr = \"{addr}\"\n");
+            let (config, _) = load(&text, "");
+            assert!(config.beads.http_addr.is_some(), "{addr}");
+        }
+        for addr in ["10.0.0.5:8411", "0.0.0.0:8411", "[::]:8411"] {
+            let text = format!("[beads]\nhttp_addr = \"{addr}\"\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match err {
+                CoreError::InvalidConfig { key, reason, .. } => {
+                    assert_eq!(key, "beads.http_addr");
+                    assert!(reason.contains("loopback"), "{reason}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+        let names = "[beads]\nhttp_addr = \"localhost:8411\"\n";
+        let err = Config::from_sources(
+            src("/c/config.toml", names),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(err, Err(CoreError::Toml { .. })), "{err:?}");
+        let backend = "[beads]\nbackend = \"grpc\"\n";
+        let err = Config::from_sources(
+            src("/c/config.toml", backend),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(err, Err(CoreError::Toml { .. })), "{err:?}");
     }
 
     #[test]

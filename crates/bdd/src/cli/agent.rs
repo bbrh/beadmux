@@ -84,6 +84,8 @@ pub struct StartArgs {
     /// Start also when the bead, or the project root, has a live session.
     pub another: bool,
     pub size: Option<PaneSize>,
+    /// The agent id. `None`: the setting `agent.default`.
+    pub agent: Option<String>,
 }
 
 /// `bdd start <bead>` starts an agent on a bead. `bdd start --next` starts
@@ -127,6 +129,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         size: (size.cols, size.rows),
         worktree: args.worktree,
         allow_more: args.another,
+        agent: args.agent.clone(),
     };
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
@@ -139,8 +142,8 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         return Ok(code);
     }
     println!(
-        "Started agent session {} on bead {} ({size}).",
-        view.session.name, view.session.bead_id
+        "Started agent session {} on bead {} with {} ({size}).",
+        view.session.name, view.session.bead_id, view.session.agent
     );
     if let Some(tree) = &view.session.worktree {
         println!("Worktree: {} (branch {})", tree.path.display(), tree.branch);
@@ -152,15 +155,20 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
 /// `bdd start --project`: an agent in the project root, without a bead.
 async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
-    let view = runtime
-        .start_project_session((size.cols, size.rows), args.another)
-        .await?;
+    let options = StartOptions {
+        size: (size.cols, size.rows),
+        worktree: None,
+        allow_more: args.another,
+        agent: args.agent.clone(),
+    };
+    let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }
     println!(
-        "Started project session {} in {} ({size}).",
+        "Started project session {} with {} in {} ({size}).",
         view.session.name,
+        view.session.agent,
         view.session.workdir.display()
     );
     println!("Attach with: bdd attach {}", view.session.name);

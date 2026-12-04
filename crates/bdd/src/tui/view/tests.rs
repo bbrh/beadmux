@@ -328,6 +328,20 @@ fn new_bead_form_with_a_long_description() {
 }
 
 #[test]
+fn agent_menu_of_a_bead_and_of_the_project_section() {
+    let mut app = loaded(110, 12);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    press(&mut app, 'j');
+    let bead = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    let project = draw(&app);
+    assert_snapshot!(format!("{bead}\n{project}"));
+}
+
+#[test]
 fn start_confirmation_dialog() {
     let mut app = loaded(110, 12);
     select(&mut app, "bdtest-hkd.2");

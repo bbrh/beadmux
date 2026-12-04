@@ -12,6 +12,7 @@ mod last_update;
 mod layout;
 mod mark;
 mod markdown;
+mod screen;
 mod terminal;
 #[cfg(test)]
 mod testutil;
@@ -32,7 +33,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
-use self::app::{App, AppInit, Cmd, Msg, Overlay, update};
+use self::app::{AgentChoice, App, AppInit, Cmd, Msg, Overlay, update};
 use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
@@ -71,6 +72,11 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         warnings,
         clock: Utc::now(),
         screen: (0, 0),
+        agents: runtime
+            .as_ref()
+            .map(|rt| AgentChoice::all(rt.agents()))
+            .unwrap_or_default(),
+        default_agent: config.agent.default.clone(),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);

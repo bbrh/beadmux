@@ -6,9 +6,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use tokio::sync::mpsc;
 
 use crate::client::BeadsClient;
 use crate::error::BeadsError;
+use crate::journal::{Journal, JournalEvent};
 use crate::model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead,
     NewBead, VersionInfo, WhereInfo,
@@ -23,6 +25,8 @@ pub enum FakeOp {
     Version,
     /// [`BeadsClient::list_all`].
     ListAll,
+    /// [`BeadsClient::list_some`].
+    ListSome,
     /// [`BeadsClient::show`].
     Show,
     /// [`BeadsClient::comments`].
@@ -52,6 +56,9 @@ struct State {
     comments: HashMap<BeadId, Vec<Comment>>,
     failures: HashMap<FakeOp, VecDeque<BeadsError>>,
     calls: HashMap<FakeOp, usize>,
+    /// The ids of each `list_some` call.
+    some_calls: Vec<Vec<BeadId>>,
+    journal: Option<mpsc::UnboundedReceiver<JournalEvent>>,
 }
 
 /// An in-memory [`BeadsClient`].
@@ -116,6 +123,8 @@ impl FakeBeadsClient {
                 comments: HashMap::new(),
                 failures: HashMap::new(),
                 calls: HashMap::new(),
+                some_calls: Vec::new(),
+                journal: None,
             }),
         }
     }
@@ -160,6 +169,20 @@ impl FakeBeadsClient {
     /// Returns the number of calls of `op`.
     pub fn calls(&self, op: FakeOp) -> usize {
         self.lock().calls.get(&op).copied().unwrap_or(0)
+    }
+
+    /// Returns the ids of each `list_some` call, the oldest call first.
+    pub fn list_some_calls(&self) -> Vec<Vec<BeadId>> {
+        self.lock().some_calls.clone()
+    }
+
+    /// Gives the journal to the next `follow_journal` call, and returns the
+    /// sender of its messages. Without this call, `follow_journal` reports
+    /// [`crate::JournalStop::Unsupported`].
+    pub fn journal(&self) -> mpsc::UnboundedSender<JournalEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.lock().journal = Some(rx);
+        tx
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -224,6 +247,24 @@ impl BeadsClient for FakeBeadsClient {
 
     async fn list_all(&self) -> Result<Vec<Bead>, BeadsError> {
         Ok(self.begin(FakeOp::ListAll)?.beads.clone())
+    }
+
+    async fn list_some(&self, ids: &[BeadId]) -> Result<Vec<Bead>, BeadsError> {
+        let mut state = self.begin(FakeOp::ListSome)?;
+        state.some_calls.push(ids.to_vec());
+        Ok(state
+            .beads
+            .iter()
+            .filter(|b| ids.contains(&b.id))
+            .cloned()
+            .collect())
+    }
+
+    fn follow_journal(&self) -> Journal {
+        match self.lock().journal.take() {
+            Some(rx) => Journal::from_channel(rx),
+            None => Journal::stopped(crate::journal::JournalStop::Unsupported),
+        }
     }
 
     async fn show(&self, id: &BeadId) -> Result<BeadDetail, BeadsError> {

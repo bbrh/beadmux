@@ -69,6 +69,10 @@ enum Command {
         /// The pane size, COLUMNSxROWS. The default is the terminal size.
         #[arg(long, value_name = "COLSxROWS")]
         size: Option<PaneSize>,
+        /// The agent: the id of an agent definition, for example claude,
+        /// codex or opencode. Overrides `agent.default`.
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
     },
     /// List the agent sessions of the workspace.
     Ls {
@@ -159,6 +163,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         },
         socket: cli.socket,
         bd: cli.bd,
+        agent: None,
     };
     let Some(command) = cli.command else {
         let ctx = AppContext::load(&options).await?;
@@ -175,14 +180,21 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             no_worktree,
             another,
             size,
+            agent,
         } => {
             let target = start_target(bead, next, project)?;
+            // The tool check and the runtime then use this agent.
+            let options = LoadOptions {
+                agent: agent.clone(),
+                ..options
+            };
             let ctx = AppContext::load(&options).await?;
             let args = StartArgs {
                 target,
                 worktree: worktree_choice(worktree, no_worktree),
                 another,
                 size,
+                agent,
             };
             agent::start(&ctx, &args).await
         }
@@ -265,8 +277,10 @@ mod tests {
                 another,
                 worktree,
                 no_worktree,
+                agent,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
+                assert_eq!(agent, None);
                 assert!(!project);
                 assert_eq!(
                     size,
@@ -374,6 +388,22 @@ mod tests {
         assert!(start(&["bdd", "start"]).is_err());
         assert!(start(&["bdd", "start", "x", "--next"]).is_err());
         assert!(start(&["bdd", "start", "--next", "--another"]).is_err());
+    }
+
+    #[test]
+    fn start_takes_an_agent_id() {
+        for args in [
+            &["bdd", "start", "x", "--agent", "codex"][..],
+            &["bdd", "start", "--next", "--agent", "codex"],
+            &["bdd", "start", "--project", "--agent", "codex"],
+        ] {
+            match Cli::parse_from(args).command {
+                Some(Command::Start { agent, .. }) => {
+                    assert_eq!(agent.as_deref(), Some("codex"), "{args:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,40 @@
+                                                                                                                     █
+  ┃                                                                                                                  █
+  ┃  List the files in this directory and stop.                                                                      █
+  ┃                                                                                                                  █
+                                                                                                                     █
+     ▣  Build · Big Pickle                                                                                           █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                Update Available                                     esc                             █
+                                                                                                                     █
+                                A new release v1.19.6 is available. Would you like to                                █
+                                update now?                                                                          █
+                                                                                                                     █
+                                                                                                                     █
+                                                                          Skip  Confirm                              █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+                                                                                                                     █
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ■■■■■■⬝⬝  esc interrupt                                                                 tab agents  ctrl+p commands
+

@@ -28,6 +28,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("w", "Start an agent on the bead in the project root"),
     ("S", "Start an agent on the next ready bead"),
     ("P", "Start an agent in the project root, without a bead"),
+    ("t", "Select the agent, then start it on the bead"),
     ("[ ]", "Previous or next agent of the bead"),
     ("⏎", "Focus the agent: keys go to the agent"),
     (EXIT_KEY, "End the focus: keys go to bdd again"),
@@ -156,6 +157,18 @@ pub const STATUS_HINTS: &[(&str, &str)] = &[
     ("o i b d", "set at once"),
     ("esc", "cancel"),
 ];
+
+/// The hints while the agent menu of a bead is open.
+pub const AGENT_MENU_HINTS: &[(&str, &str)] = &[
+    ("j k", "move"),
+    ("⏎", "start"),
+    ("w", "no worktree"),
+    ("esc", "cancel"),
+];
+
+/// The hints while the agent menu of the project section is open.
+pub const AGENT_MENU_PROJECT_HINTS: &[(&str, &str)] =
+    &[("j k", "move"), ("⏎", "start"), ("esc", "cancel")];
 
 /// The hints while the stop confirmation is open.
 pub const CONFIRM_STOP_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n", "cancel")];

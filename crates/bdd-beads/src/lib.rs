@@ -1,7 +1,9 @@
 //! The beads integration of `bdd`: the bead model, the `bd` CLI client, the
-//! bead tree and the change detection for the workspace.
+//! `bd serve` HTTP client, the bead tree and the change detection for the
+//! workspace.
 //!
-//! `bdd` reads beads data only through the `bd` CLI (`bd ... --json`).
+//! `bdd` reads beads data only through `bd`: the CLI (`bd ... --json`) or the
+//! HTTP API of `bd serve`.
 
 #![warn(missing_docs)]
 
@@ -10,6 +12,8 @@ mod client;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+mod http;
+mod journal;
 mod model;
 mod tree;
 mod watch;
@@ -17,6 +21,8 @@ mod watch;
 pub use cli::{BdCli, BdCliConfig};
 pub use client::BeadsClient;
 pub use error::BeadsError;
+pub use http::{HttpClient, HttpConfig, bd_actor};
+pub use journal::{BeadChanges, Journal, JournalEvent, JournalRecord, JournalStop};
 pub use model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead,
     NewBead, VersionInfo, WhereInfo, natural_cmp,

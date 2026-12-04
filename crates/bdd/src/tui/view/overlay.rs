@@ -1,5 +1,5 @@
 //! Dialogs over the main screen: help, prompt and close reason inputs, the
-//! status menu, the bead form, confirmations and errors.
+//! status menu, the agent menu, the bead form, confirmations and errors.
 
 use bdd_beads::{BeadId, NewBead};
 use ratatui::buffer::Buffer;
@@ -35,6 +35,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
         Overlay::StatusMenu { bead, index } => {
             status_menu(app, bead, *index, area, buf);
+            None
+        }
+        Overlay::AgentMenu { bead, index, .. } => {
+            agent_menu(app, bead, *index, area, buf);
             None
         }
         Overlay::BeadForm(form) => bead_form(form, area, buf),
@@ -260,6 +264,47 @@ fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buf
         .collect();
     let title = format!(" Status of {bead} ");
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 44, &lines);
+}
+
+/// The agent menu: one row for each agent definition. The default agent has
+/// a mark.
+fn agent_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buffer) {
+    let name_width = app
+        .agents
+        .iter()
+        .map(|a| text::width(&a.name))
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let lines: Vec<Line<'static>> = app
+        .agents
+        .iter()
+        .enumerate()
+        .map(|(i, agent)| {
+            let selected = i == index;
+            let pointer = if selected { "› " } else { "  " };
+            let name_style = if selected {
+                theme::accent_bold()
+            } else {
+                Style::new()
+            };
+            let mut spans = vec![
+                Span::styled(pointer, theme::accent_bold()),
+                Span::styled(text::pad(&agent.name, name_width), name_style),
+                Span::styled(agent.id.clone(), theme::dim()),
+            ];
+            if agent.id == app.default_agent {
+                spans.push(Span::styled("  (default)", theme::dim()));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    let title = if *bead == PROJECT_ID {
+        " Start an agent in the project root ".to_owned()
+    } else {
+        format!(" Start an agent on {bead} ")
+    };
+    dialog(area, buf, &title, theme::ACCENT_BRIGHT, 48, &lines);
 }
 
 /// The most rows that the description in the bead form shows.

@@ -1,14 +1,19 @@
 //! The executor: it runs the commands of `update` and owns the background
 //! tasks (ARCHITECTURE 4). Each task sends messages through one channel.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ansi_to_tui::IntoText;
-use bdd_beads::{BeadId, BeadsClient, NewBead, WatchConfig, WorkspaceWatcher};
-use bdd_core::runtime::{CaptureRequest, PaneCursor, Runtime, SessionView};
+use bdd_beads::{
+    BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalStop, NewBead, ReloadReason,
+    WatchConfig, WorkspaceWatcher,
+};
+use bdd_core::runtime::{
+    CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
+};
 use bdd_core::{Config, UiStateFile};
 use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
@@ -16,10 +21,23 @@ use tokio::task::JoinHandle;
 
 use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
+use super::screen;
 use crate::brief;
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
+/// The wait after a journal record for more records of the same change.
+const JOURNAL_BATCH: Duration = Duration::from_millis(100);
+/// The time for the journal record of a file change to come. A file change
+/// without a record in this time comes from outside the journal, for
+/// example from a Dolt pull, and causes a full reload.
+const JOURNAL_GRACE: Duration = Duration::from_secs(2);
+/// A journal batch with more beads than this causes a full reload.
+const MAX_BEAD_RELOAD: usize = 50;
+
+/// The time after a failure of the pane mirror of a session before the pane
+/// stream tries tmux control mode again for that session.
+const MIRROR_RETRY: Duration = Duration::from_secs(10);
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
@@ -58,16 +76,19 @@ impl Executor {
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
         let (stream, stream_rx) = watch::channel(None);
-        let watch_config = WatchConfig {
-            fallback: (config.beads.reload_interval_secs > 0)
-                .then(|| Duration::from_secs(config.beads.reload_interval_secs)),
-            ..WatchConfig::default()
+        let sync_config = SyncConfig {
+            watch: WatchConfig {
+                fallback: (config.beads.reload_interval_secs > 0)
+                    .then(|| Duration::from_secs(config.beads.reload_interval_secs)),
+                ..WatchConfig::default()
+            },
+            journal: config.beads.journal,
         };
         let mut tasks = vec![
             tokio::spawn(beads_sync(
                 Arc::clone(&beads),
                 workspace,
-                watch_config,
+                sync_config,
                 reload_rx,
                 tx.clone(),
             )),
@@ -79,13 +100,14 @@ impl Executor {
                 runtime.sessions(),
                 tx.clone(),
             )));
-            let intervals = Intervals {
+            let stream = StreamConfig {
                 normal: Duration::from_millis(config.ui.capture_interval_ms.max(20)),
                 focused: Duration::from_millis(config.ui.focus_capture_interval_ms.max(10)),
+                control: config.tmux.control_mode,
             };
             tasks.push(tokio::spawn(pane_stream(
                 runtime.clone(),
-                intervals,
+                stream,
                 stream_rx,
                 Arc::clone(&capture_now),
                 tx.clone(),
@@ -159,7 +181,11 @@ impl Executor {
                     let _ = tx.send(msg);
                 });
             }
-            Cmd::StartProject { size, allow_more } => {
+            Cmd::StartProject {
+                size,
+                allow_more,
+                agent,
+            } => {
                 if self.runtime.is_none() {
                     let _ = self.tx.send(Msg::AgentFailed {
                         bead: PROJECT_ID.clone(),
@@ -167,8 +193,14 @@ impl Executor {
                     });
                     return;
                 }
+                let options = StartOptions {
+                    size,
+                    worktree: None,
+                    allow_more,
+                    agent,
+                };
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let msg = match rt.start_project_session(size, allow_more).await {
+                    let msg = match rt.start_project_session_with(options).await {
                         Ok(view) => Msg::AgentStarted {
                             view,
                             warnings: Vec::new(),
@@ -390,33 +422,205 @@ async fn input_queue<S: InputSink>(
     }
 }
 
+/// The settings of the BeadsSync task.
+#[derive(Debug, Clone)]
+struct SyncConfig {
+    watch: WatchConfig,
+    /// Follow the events journal (`beads.journal`).
+    journal: bool,
+}
+
 /// Loads the snapshot at start, on a workspace change, on the fallback timer
-/// and on a reload request. A failed load keeps the last good snapshot in the
+/// and on a reload request. A journal record loads only its bead
+/// (ARCHITECTURE 7.3). A failed load keeps the last good snapshot in the
 /// state, because `update` keeps the old tree on an error.
 async fn beads_sync(
     beads: Arc<dyn BeadsClient>,
     workspace: PathBuf,
-    config: WatchConfig,
-    mut reload: mpsc::Receiver<()>,
+    config: SyncConfig,
+    reload: mpsc::Receiver<()>,
     tx: MsgSender,
 ) {
-    let (_watcher, mut signals) = match WorkspaceWatcher::start(&workspace, config.clone()) {
+    let (_watcher, signals) = match WorkspaceWatcher::start(&workspace, config.watch.clone()) {
         Ok(pair) => pair,
         Err(e) => {
             let _ = tx.send(Msg::Notice(format!(
                 "{e}. The beads reload on a timer only."
             )));
-            WorkspaceWatcher::fallback_only(config)
+            WorkspaceWatcher::fallback_only(config.watch)
         }
     };
-    loop {
-        let result = beads.list_all().await;
-        if tx.send(Msg::BeadsLoaded(result)).is_err() {
-            return;
+    let journal = config.journal.then(|| beads.follow_journal());
+    sync_loop(beads, signals, journal, reload, tx).await;
+}
+
+/// The work of BeadsSync that waits.
+#[derive(Debug, Default)]
+struct SyncState {
+    /// A full load is due.
+    full: bool,
+    /// The beads of journal records that wait for a load.
+    pending: BTreeSet<BeadId>,
+    /// The time of the load of `pending`.
+    load_at: Option<tokio::time::Instant>,
+    /// The time of the last journal record.
+    last_record: Option<tokio::time::Instant>,
+    /// The first and the last file change signal that wait for the check.
+    changed: Option<(tokio::time::Instant, tokio::time::Instant)>,
+}
+
+impl SyncState {
+    fn on_journal(&mut self, event: Option<JournalEvent>, journal: &mut Option<Journal>) {
+        let now = tokio::time::Instant::now();
+        match event {
+            Some(JournalEvent::Record(record)) => {
+                tracing::debug!(seq = record.seq, op = %record.op, id = %record.issue_id, "journal record");
+                self.pending.insert(record.issue_id);
+                self.last_record = Some(now);
+                self.load_at.get_or_insert(now + JOURNAL_BATCH);
+            }
+            Some(JournalEvent::Gap) => {
+                tracing::info!("the journal follow lost records: loading all beads");
+                self.full = true;
+            }
+            Some(JournalEvent::Stopped(_)) | None => {
+                *journal = None;
+                // No record can explain a waiting file change now.
+                if self.changed.take().is_some() {
+                    self.full = true;
+                }
+            }
         }
+    }
+
+    /// The check after [`JOURNAL_GRACE`]: a file change that no journal
+    /// record explains causes a full reload.
+    fn check_changes(&mut self) {
+        let Some((_, last)) = self.changed.take() else {
+            return;
+        };
+        let explained = self.last_record.is_some_and(|t| t + JOURNAL_GRACE >= last);
+        if !explained {
+            tracing::info!(
+                "the workspace changed without a journal record, for example after a Dolt pull: loading all beads"
+            );
+            self.full = true;
+        }
+    }
+}
+
+/// The loop of BeadsSync. With a journal, a file change signal waits for its
+/// journal record, and a record loads only its bead.
+async fn sync_loop(
+    beads: Arc<dyn BeadsClient>,
+    mut signals: mpsc::Receiver<ReloadReason>,
+    mut journal: Option<Journal>,
+    mut reload: mpsc::Receiver<()>,
+    tx: MsgSender,
+) {
+    let mut state = SyncState {
+        full: true,
+        ..SyncState::default()
+    };
+    let mut have_snapshot = false;
+    loop {
+        if state.full {
+            state.full = false;
+            state.pending.clear();
+            state.load_at = None;
+            // The full load also covers the file changes that wait.
+            state.changed = None;
+            let result = beads.list_all().await;
+            have_snapshot = result.is_ok();
+            if tx.send(Msg::BeadsLoaded(result)).is_err() {
+                return;
+            }
+            continue;
+        }
+        if state
+            .load_at
+            .is_some_and(|t| t <= tokio::time::Instant::now())
+        {
+            // Take the records that wait, so that one load serves them all.
+            while let Some(event) = journal.as_mut().and_then(Journal::try_recv) {
+                state.on_journal(Some(event), &mut journal);
+            }
+            state.load_at = None;
+            let ids: Vec<BeadId> = std::mem::take(&mut state.pending).into_iter().collect();
+            if state.full || !have_snapshot || ids.len() > MAX_BEAD_RELOAD {
+                state.full = true;
+                continue;
+            }
+            tracing::info!(
+                count = ids.len(),
+                ?ids,
+                "journal records: loading only the changed beads"
+            );
+            let msg = match beads.list_some(&ids).await {
+                Ok(list) => Msg::BeadsChanged(BeadChanges { ids, beads: list }),
+                Err(error) => {
+                    have_snapshot = false;
+                    Msg::BeadsLoaded(Err(error))
+                }
+            };
+            if tx.send(msg).is_err() {
+                return;
+            }
+            continue;
+        }
+        let check_at = state.changed.map(|(first, _)| first + JOURNAL_GRACE);
+        let load_at = state.load_at;
         tokio::select! {
-            signal = signals.recv() => if signal.is_none() { return },
-            request = reload.recv() => if request.is_none() { return },
+            signal = signals.recv() => match signal {
+                None => return,
+                Some(ReloadReason::FilesChanged) if journal.is_some() => {
+                    let now = tokio::time::Instant::now();
+                    state.changed = Some(state.changed.map_or((now, now), |(first, _)| (first, now)));
+                }
+                Some(_) => state.full = true,
+            },
+            request = reload.recv() => match request {
+                None => return,
+                Some(()) => state.full = true,
+            },
+            event = next_journal_event(&mut journal) => {
+                if let Some(JournalEvent::Stopped(reason)) = &event {
+                    report_journal_stop(reason, &tx);
+                }
+                state.on_journal(event, &mut journal);
+            }
+            () = sleep_until_some(check_at) => state.check_changes(),
+            () = sleep_until_some(load_at) => {}
+        }
+    }
+}
+
+async fn next_journal_event(journal: &mut Option<Journal>) -> Option<JournalEvent> {
+    match journal {
+        Some(journal) => journal.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Logs the end of the journal follow. A failure also goes to the status
+/// bar, because the reloads then cost more.
+fn report_journal_stop(reason: &JournalStop, tx: &MsgSender) {
+    match reason {
+        JournalStop::Unsupported | JournalStop::Disabled => {
+            tracing::info!(%reason, "no events journal: the beads reload after each file change");
+        }
+        JournalStop::Failed(_) => {
+            tracing::warn!(%reason, "the journal follow stopped");
+            let _ = tx.send(Msg::Notice(format!(
+                "{reason}. The beads reload after each file change."
+            )));
         }
     }
 }
@@ -459,16 +663,20 @@ async fn forward_sessions(mut sessions: watch::Receiver<Arc<Vec<SessionView>>>, 
     }
 }
 
-/// The capture intervals of the pane stream.
+/// The settings of the pane stream.
 #[derive(Debug, Clone, Copy)]
-struct Intervals {
+struct StreamConfig {
+    /// The capture interval, and the shortest time between two frames of a
+    /// pane mirror.
     normal: Duration,
-    /// The interval while the target has the live focus.
+    /// The same while the target has the live focus.
     focused: Duration,
+    /// Follow a live pane through tmux control mode (`tmux.control_mode`).
+    control: bool,
 }
 
-impl Intervals {
-    fn of(&self, target: &StreamTarget) -> Duration {
+impl StreamConfig {
+    fn interval(&self, target: &StreamTarget) -> Duration {
         if target.focused {
             self.focused
         } else {
@@ -495,25 +703,82 @@ fn resize_wait(
     }
 }
 
-/// The last frame that the pane stream sent: the session, the scroll back,
-/// the raw text, the cursor and the alternate screen flag.
-type FrameKey = (String, u32, String, Option<PaneCursor>, bool);
+/// The text of a frame.
+#[derive(Debug, Clone, PartialEq)]
+enum FrameBody {
+    /// The raw text of a capture, with ANSI codes.
+    Capture(String),
+    /// The text of the screen of a pane mirror.
+    Screen(Text<'static>),
+}
 
-/// Captures the pane of the target session at each interval, and at once
-/// on `capture_now`. Sends a frame when the text or the cursor changed.
-/// Resizes the pane when the panel size changes, but not more often than
-/// once in each capture interval.
+/// The last frame that the pane stream sent.
+#[derive(Debug, Clone, PartialEq)]
+struct FrameKey {
+    name: String,
+    scrollback: u32,
+    body: FrameBody,
+    cursor: Option<PaneCursor>,
+    alternate: bool,
+}
+
+impl FrameKey {
+    fn message(&self) -> Msg {
+        let text = match &self.body {
+            FrameBody::Capture(raw) => to_text(raw),
+            FrameBody::Screen(text) => text.clone(),
+        };
+        Msg::PaneFrame {
+            name: self.name.clone(),
+            scrollback: self.scrollback,
+            text,
+            cursor: self.cursor,
+            alternate: self.alternate,
+        }
+    }
+}
+
+/// Why the wait of the pane stream ended.
+enum Wake {
+    /// The interval passed, or a capture was asked for.
+    Timer,
+    /// The screen of the mirror changed.
+    Mirror,
+    /// The mirror stopped. The stream uses capture-pane.
+    MirrorFailed(bdd_core::CoreError),
+    /// The target changed. An error means that the sender is gone.
+    Target(Result<(), watch::error::RecvError>),
+}
+
+/// Sends the frames of the target session (ARCHITECTURE 8.7).
+///
+/// A live session gets a pane mirror (tmux control mode): a frame follows
+/// each change of the screen, not more often than once in each interval,
+/// and nothing runs while the screen does not change. The scroll view of a
+/// mirrored session captures the history after each change of the screen.
+/// An exited session, a session whose mirror failed in the last
+/// [`MIRROR_RETRY`], and all sessions when `tmux.control_mode` is off use
+/// `capture-pane` at each interval, and at once on `capture_now`.
+///
+/// The stream resizes the pane when the panel size changes, but not more
+/// often than once in each interval.
 async fn pane_stream(
     runtime: Runtime,
-    intervals: Intervals,
+    config: StreamConfig,
     mut targets: watch::Receiver<Option<StreamTarget>>,
     capture_now: Arc<Notify>,
     tx: MsgSender,
 ) {
-    let mut last_text: Option<FrameKey> = None;
+    let mut last: Option<FrameKey> = None;
     let mut last_error: Option<String> = None;
+    let mut sent_at: Option<Instant> = None;
     let mut sized: Option<(String, (u16, u16))> = None;
     let mut resized: Option<(String, Instant)> = None;
+    let mut mirror: Option<PaneMirror> = None;
+    // The session whose mirror failed, and the time of the failure. It uses
+    // capture-pane for MIRROR_RETRY, or until the target changes to another
+    // session or the session exits.
+    let mut failed: Option<(String, Instant)> = None;
     // A notification also asks for a resize, for example after an attach.
     let mut notified = false;
     loop {
@@ -522,17 +787,23 @@ async fn pane_stream(
         }
         let target = targets.borrow_and_update().clone();
         let Some(target) = target else {
-            last_text = None;
-            last_error = None;
+            (mirror, failed, last, last_error) = (None, None, None, None);
             if targets.changed().await.is_err() {
                 return;
             }
             notified = true;
             continue;
         };
+        if !target.live
+            || failed
+                .as_ref()
+                .is_some_and(|(name, at)| *name != target.name || at.elapsed() >= MIRROR_RETRY)
+        {
+            failed = None;
+        }
+        let interval = config.interval(&target);
         let resize = target.live && !target.attached;
         if resize && sized.as_ref() != Some(&(target.name.clone(), target.size)) {
-            let interval = intervals.of(&target);
             let wait = resize_wait(resized.as_ref(), &target.name, interval, Instant::now());
             if !wait.is_zero() {
                 // A new target during the wait replaces this one.
@@ -554,40 +825,37 @@ async fn pane_stream(
             sized = Some((target.name.clone(), target.size));
             resized = Some((target.name.clone(), Instant::now()));
         }
-        let request = CaptureRequest {
-            ansi: true,
-            scrollback: target.scrollback,
-        };
-        match runtime.capture_with_state(&target.name, request).await {
-            Ok((raw, state)) => {
-                last_error = None;
-                // The cursor shows only with the live focus. Without the
-                // focus, a cursor move does not send a new frame.
-                let cursor = target.focused.then_some(state.cursor);
-                let key = (
-                    target.name.clone(),
-                    target.scrollback,
-                    raw,
-                    cursor,
-                    state.alternate,
-                );
-                if last_text.as_ref() != Some(&key) {
-                    let text = to_text(&key.2);
-                    let msg = Msg::PaneFrame {
-                        name: target.name.clone(),
-                        scrollback: target.scrollback,
-                        text,
-                        cursor,
-                        alternate: state.alternate,
-                    };
-                    if tx.send(msg).is_err() {
-                        return;
-                    }
-                    last_text = Some(key);
+
+        let follow = config.control && target.live && failed.is_none();
+        if !follow || mirror.as_ref().is_some_and(|m| m.session() != target.name) {
+            mirror = None;
+        }
+        if follow && mirror.is_none() {
+            match runtime.mirror_pane(&target.name).await {
+                Ok(new) => mirror = Some(new),
+                Err(e) => {
+                    tracing::info!(session = %target.name, error = %e, "pane stream: capture-pane replaces the control mode");
+                    failed = Some((target.name.clone(), Instant::now()));
                 }
             }
-            Err(e) => {
-                let error = e.to_string();
+        }
+
+        let frame = match &mirror {
+            Some(mirror) if target.scrollback == 0 => Ok(mirror_frame(mirror, &target)),
+            _ => capture_frame(&runtime, &target).await,
+        };
+        match frame {
+            Ok(key) => {
+                last_error = None;
+                if last.as_ref() != Some(&key) {
+                    if tx.send(key.message()).is_err() {
+                        return;
+                    }
+                    sent_at = Some(Instant::now());
+                    last = Some(key);
+                }
+            }
+            Err(error) => {
                 if last_error.as_ref() != Some(&error) {
                     let msg = Msg::PaneError {
                         name: target.name.clone(),
@@ -598,24 +866,99 @@ async fn pane_stream(
                     }
                     last_error = Some(error);
                 }
-                last_text = None;
+                last = None;
             }
         }
-        let changed = if target.live {
-            tokio::select! {
-                () = tokio::time::sleep(intervals.of(&target)) => None,
-                () = capture_now.notified() => None,
-                changed = targets.changed() => Some(changed),
-            }
-        } else {
-            Some(targets.changed().await)
+
+        let wake = match &mut mirror {
+            Some(mirror) => wait_mirror(mirror, &mut targets, interval, sent_at).await,
+            None if target.live => tokio::select! {
+                () = tokio::time::sleep(interval) => Wake::Timer,
+                () = capture_now.notified() => Wake::Timer,
+                changed = targets.changed() => Wake::Target(changed),
+            },
+            None => Wake::Target(targets.changed().await),
         };
-        match changed {
-            Some(Err(_)) => return,
-            Some(Ok(())) => notified = true,
-            None => {}
+        match wake {
+            Wake::Timer | Wake::Mirror => {}
+            Wake::MirrorFailed(e) => {
+                tracing::info!(session = %target.name, error = %e, "pane stream: capture-pane replaces the control mode");
+                mirror = None;
+                failed = Some((target.name.clone(), Instant::now()));
+            }
+            Wake::Target(Err(_)) => return,
+            Wake::Target(Ok(())) => notified = true,
         }
     }
+}
+
+/// Waits for a change of the screen of the mirror or of the target. After
+/// a change of the screen, it waits until `interval` after the last frame,
+/// and applies more changes of the screen in this time.
+async fn wait_mirror(
+    mirror: &mut PaneMirror,
+    targets: &mut watch::Receiver<Option<StreamTarget>>,
+    interval: Duration,
+    sent_at: Option<Instant>,
+) -> Wake {
+    tokio::select! {
+        result = mirror.changed() => {
+            if let Err(e) = result {
+                return Wake::MirrorFailed(e);
+            }
+        }
+        changed = targets.changed() => return Wake::Target(changed),
+    }
+    let Some(deadline) = sent_at.map(|at| at + interval) else {
+        return Wake::Mirror;
+    };
+    let deadline = tokio::time::Instant::from_std(deadline);
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(deadline) => return Wake::Mirror,
+            result = mirror.changed() => {
+                if let Err(e) = result {
+                    return Wake::MirrorFailed(e);
+                }
+            }
+            changed = targets.changed() => return Wake::Target(changed),
+        }
+    }
+}
+
+/// The frame of the screen of a mirror. The cursor shows only with the live
+/// focus.
+fn mirror_frame(mirror: &PaneMirror, target: &StreamTarget) -> FrameKey {
+    let screen = mirror.screen();
+    FrameKey {
+        name: target.name.clone(),
+        scrollback: 0,
+        body: FrameBody::Screen(screen::screen_text(screen)),
+        cursor: target.focused.then(|| mirror.cursor()),
+        alternate: screen.alternate_screen(),
+    }
+}
+
+/// The frame of a capture of the pane of the target, with its history when
+/// the target has a scroll offset.
+async fn capture_frame(runtime: &Runtime, target: &StreamTarget) -> Result<FrameKey, String> {
+    let request = CaptureRequest {
+        ansi: true,
+        scrollback: target.scrollback,
+    };
+    let (raw, state) = runtime
+        .capture_with_state(&target.name, request)
+        .await
+        .map_err(|e| e.to_string())?;
+    // The cursor shows only with the live focus. Without the focus, a cursor
+    // move does not send a new frame.
+    Ok(FrameKey {
+        name: target.name.clone(),
+        scrollback: target.scrollback,
+        body: FrameBody::Capture(raw),
+        cursor: target.focused.then_some(state.cursor),
+        alternate: state.alternate,
+    })
 }
 
 /// Converts captured pane text with ANSI codes to styled text.
@@ -674,9 +1017,12 @@ mod tests {
         let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
         let (reload_tx, reload_rx) = mpsc::channel(1);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let config = WatchConfig {
-            fallback: None,
-            ..WatchConfig::default()
+        let config = SyncConfig {
+            watch: WatchConfig {
+                fallback: None,
+                ..WatchConfig::default()
+            },
+            journal: true,
         };
         let task = tokio::spawn(beads_sync(
             client.clone(),
@@ -701,6 +1047,349 @@ mod tests {
         let task = tokio::spawn(beads_sync(client, missing, config, reload_rx, tx));
         assert!(matches!(next(&mut rx).await, Msg::Notice(text) if text.contains("timer")));
         assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        task.abort();
+    }
+
+    fn record(seq: u64, id: &str) -> JournalEvent {
+        JournalEvent::Record(bdd_beads::JournalRecord {
+            seq,
+            op: "update".to_owned(),
+            issue_id: BeadId::from(id),
+        })
+    }
+
+    /// A `sync_loop` with a journal, and the ends of its channels.
+    struct JournalSync {
+        client: Arc<FakeBeadsClient>,
+        journal: mpsc::UnboundedSender<JournalEvent>,
+        signals: mpsc::Sender<ReloadReason>,
+        rx: mpsc::UnboundedReceiver<Msg>,
+        task: JoinHandle<()>,
+        _reload: mpsc::Sender<()>,
+    }
+
+    fn journal_sync(beads: Vec<bdd_beads::Bead>) -> JournalSync {
+        let client = Arc::new(FakeBeadsClient::with_beads(beads));
+        let journal = client.journal();
+        let (signals, signal_rx) = mpsc::channel(4);
+        let (reload, reload_rx) = mpsc::channel(1);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let follow = Some(client.follow_journal());
+        let task = tokio::spawn(sync_loop(client.clone(), signal_rx, follow, reload_rx, tx));
+        JournalSync {
+            client,
+            journal,
+            signals,
+            rx,
+            task,
+            _reload: reload,
+        }
+    }
+
+    async fn no_message(rx: &mut mpsc::UnboundedReceiver<Msg>, wait: Duration) {
+        let more = tokio::time::timeout(wait, rx.recv()).await;
+        assert!(more.is_err(), "unexpected message {more:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_journal_record_loads_only_its_bead() {
+        let JournalSync {
+            client,
+            journal,
+            signals,
+            mut rx,
+            task,
+            _reload,
+        } = journal_sync(vec![bead("x-1", "One"), bead("x-2", "Two")]);
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(b)) if b.len() == 2));
+
+        client.set_beads(vec![bead("x-1", "One"), bead("x-2", "Two again")]);
+        journal.send(record(7, "x-2")).unwrap();
+        journal.send(record(8, "x-2")).unwrap();
+        let Msg::BeadsChanged(changes) = next(&mut rx).await else {
+            panic!("expected the changed beads");
+        };
+        assert_eq!(changes.ids, vec![BeadId::from("x-2")]);
+        assert_eq!(changes.beads, vec![bead("x-2", "Two again")]);
+        assert_eq!(client.list_some_calls(), vec![vec![BeadId::from("x-2")]]);
+
+        // The file change of the same write: the record explains it.
+        signals.send(ReloadReason::FilesChanged).await.unwrap();
+        no_message(&mut rx, JOURNAL_GRACE * 2).await;
+        assert_eq!(client.calls(FakeOp::ListAll), 1);
+
+        // A deleted bead is not in the result of `list_some`.
+        client.set_beads(vec![bead("x-1", "One")]);
+        journal.send(record(9, "x-2")).unwrap();
+        let Msg::BeadsChanged(changes) = next(&mut rx).await else {
+            panic!("expected the changed beads");
+        };
+        assert_eq!(changes.ids, vec![BeadId::from("x-2")]);
+        assert!(changes.beads.is_empty());
+        assert_eq!(client.calls(FakeOp::ListAll), 1);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_change_without_a_record_loads_all_beads() {
+        let JournalSync {
+            client,
+            journal,
+            signals,
+            mut rx,
+            task,
+            _reload,
+        } = journal_sync(vec![bead("x-1", "One")]);
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+
+        // A Dolt pull changes the files, but gives no journal record.
+        let start = tokio::time::Instant::now();
+        signals.send(ReloadReason::FilesChanged).await.unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert!(start.elapsed() >= JOURNAL_GRACE);
+        assert_eq!(client.calls(FakeOp::ListAll), 2);
+
+        // An old record does not explain a new change.
+        journal.send(record(1, "x-1")).unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsChanged(_)));
+        tokio::time::sleep(JOURNAL_GRACE * 2).await;
+        signals.send(ReloadReason::FilesChanged).await.unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+
+        // The fallback timer and a reload request load all beads at once.
+        signals.send(ReloadReason::Fallback).await.unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert_eq!(client.calls(FakeOp::ListAll), 4);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gap_many_records_or_a_failed_load_load_all_beads() {
+        let beads: Vec<_> = (0..60).map(|i| bead(&format!("x-{i}"), "B")).collect();
+        let JournalSync {
+            client,
+            journal,
+            signals,
+            mut rx,
+            task,
+            _reload,
+        } = journal_sync(beads);
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+
+        journal.send(JournalEvent::Gap).unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+
+        // A full load also covers a file change that waits for its check.
+        signals.send(ReloadReason::FilesChanged).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        journal.send(JournalEvent::Gap).unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        no_message(&mut rx, JOURNAL_GRACE * 2).await;
+
+        for i in 0..=MAX_BEAD_RELOAD {
+            journal.send(record(i as u64, &format!("x-{i}"))).unwrap();
+        }
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert!(client.list_some_calls().is_empty());
+
+        client.fail_next(FakeOp::ListSome, bdd_beads::BeadsError::Closed);
+        journal.send(record(100, "x-1")).unwrap();
+        assert!(matches!(
+            next(&mut rx).await,
+            Msg::BeadsLoaded(Err(bdd_beads::BeadsError::Closed))
+        ));
+        // Without a good snapshot, the next record loads all beads.
+        journal.send(record(101, "x-1")).unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert_eq!(client.calls(FakeOp::ListAll), 5);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_the_journal_stops_a_file_change_loads_all_beads() {
+        let JournalSync {
+            client,
+            journal,
+            signals,
+            mut rx,
+            task,
+            _reload,
+        } = journal_sync(vec![bead("x-1", "One")]);
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        journal
+            .send(JournalEvent::Stopped(JournalStop::Failed(
+                "boom".to_owned(),
+            )))
+            .unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::Notice(text) if text.contains("boom")));
+        let start = tokio::time::Instant::now();
+        signals.send(ReloadReason::FilesChanged).await.unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert!(start.elapsed() < JOURNAL_GRACE, "no wait for a record");
+        assert_eq!(client.calls(FakeOp::ListAll), 2);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_without_a_journal_reloads_as_before() {
+        let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
+        let (signal_tx, signal_rx) = mpsc::channel(4);
+        let (_reload_tx, reload_rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        // The fake has no journal: it reports `Unsupported`, with no notice.
+        let journal = Some(client.follow_journal());
+        let task = tokio::spawn(sync_loop(client.clone(), signal_rx, journal, reload_rx, tx));
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        tokio::task::yield_now().await;
+        let start = tokio::time::Instant::now();
+        signal_tx.send(ReloadReason::FilesChanged).await.unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert!(start.elapsed() < JOURNAL_GRACE);
+        task.abort();
+    }
+
+    /// The contract tests with the real `bd` run only when
+    /// `BDD_CONTRACT_TESTS=1`.
+    fn contract_tests() -> bool {
+        std::env::var("BDD_CONTRACT_TESTS").as_deref() == Ok("1")
+    }
+
+    /// Runs the real `bd` in `dir`, with the workspace `dir/.beads`.
+    fn run_bd(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("bd")
+            .args(args)
+            .env("BEADS_DIR", dir.join(".beads"))
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "bd {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn bd_create(dir: &std::path::Path, title: &str) -> BeadId {
+        let made: serde_json::Value =
+            serde_json::from_str(&run_bd(dir, &["create", title, "--json"])).unwrap();
+        BeadId::from(made["id"].as_str().unwrap())
+    }
+
+    /// Starts `beads_sync` with the real `bd` on the workspace in `dir`, with
+    /// the journal follow and without the fallback timer. Waits for the first
+    /// snapshot of `count` beads and for the beads of the kept records.
+    async fn real_sync(
+        dir: &std::path::Path,
+        count: usize,
+    ) -> (
+        mpsc::UnboundedReceiver<Msg>,
+        JoinHandle<()>,
+        mpsc::Sender<()>,
+    ) {
+        let beads_dir = dir.join(".beads");
+        let client = Arc::new(bdd_beads::BdCli::new(bdd_beads::BdCliConfig {
+            beads_dir: Some(beads_dir.clone()),
+            working_dir: Some(dir.to_path_buf()),
+            timeout: Duration::from_secs(120),
+            ..bdd_beads::BdCliConfig::default()
+        }));
+        let (reload_tx, reload_rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let config = SyncConfig {
+            watch: WatchConfig {
+                fallback: None,
+                ..WatchConfig::default()
+            },
+            journal: true,
+        };
+        let task = tokio::spawn(beads_sync(client, beads_dir, config, reload_rx, tx));
+        let first = tokio::time::timeout(Duration::from_secs(120), rx.recv()).await;
+        assert!(
+            matches!(&first, Ok(Some(Msg::BeadsLoaded(Ok(b)))) if b.len() == count),
+            "{first:?}"
+        );
+        while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            assert!(matches!(msg, Msg::BeadsChanged(_)), "{msg:?}");
+        }
+        (rx, task, reload_tx)
+    }
+
+    #[tokio::test]
+    async fn real_bd_update_loads_only_its_bead() {
+        if !contract_tests() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        run_bd(dir, &["init", "--quiet", "--stealth", "--skip-agents"]);
+        run_bd(dir, &["config", "set", "events-journal", "true"]);
+        let one = bd_create(dir, "One");
+        bd_create(dir, "Two");
+        let (mut rx, task, _reload) = real_sync(dir, 2).await;
+
+        run_bd(dir, &["update", one.as_str(), "--title", "Changed"]);
+        let msg = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
+        let Ok(Some(Msg::BeadsChanged(changes))) = msg else {
+            panic!("expected the changed bead, not {msg:?}");
+        };
+        assert_eq!(changes.ids, [one]);
+        assert_eq!(changes.beads.len(), 1);
+        assert_eq!(changes.beads[0].title, "Changed");
+        // The record explains the file change, so no full reload follows.
+        let more = tokio::time::timeout(JOURNAL_GRACE * 3, rx.recv()).await;
+        assert!(more.is_err(), "unexpected message {more:?}");
+        task.abort();
+    }
+
+    /// A Dolt pull changes the files of the workspace, but gives no journal
+    /// record. Thus `BeadsSync` loads all beads.
+    #[tokio::test]
+    async fn real_bd_pull_loads_all_beads() {
+        if !contract_tests() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let [a, b, remote] = ["a", "b", "remote"].map(|name| root.path().join(name));
+        for dir in [&a, &b, &remote] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let url = format!("file://{}", remote.display());
+        run_bd(&a, &["init", "--quiet", "--stealth", "--skip-agents"]);
+        let id = bd_create(&a, "Pulled");
+        run_bd(&a, &["dolt", "remote", "add", "origin", &url]);
+        run_bd(&a, &["dolt", "push"]);
+        run_bd(
+            &b,
+            &[
+                "init",
+                "--quiet",
+                "--stealth",
+                "--skip-agents",
+                "--remote",
+                &url,
+            ],
+        );
+        run_bd(&b, &["config", "set", "events-journal", "true"]);
+        let (mut rx, task, _reload) = real_sync(&b, 1).await;
+
+        run_bd(&a, &["update", id.as_str(), "--title", "Changed in a"]);
+        run_bd(&a, &["dolt", "push"]);
+        let pull = std::time::Instant::now();
+        run_bd(&b, &["dolt", "pull"]);
+        let msg = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
+        let Ok(Some(Msg::BeadsLoaded(Ok(beads)))) = msg else {
+            panic!("expected a full load, not {msg:?}");
+        };
+        assert!(
+            pull.elapsed() >= JOURNAL_GRACE,
+            "the load waits for a record"
+        );
+        assert_eq!(beads.len(), 1);
+        assert_eq!(
+            (&beads[0].id, beads[0].title.as_str()),
+            (&id, "Changed in a")
+        );
         task.abort();
     }
 
