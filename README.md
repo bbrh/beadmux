@@ -174,6 +174,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | Key | Action |
 | --- | --- |
 | `j` `k` or `↓` `↑` | Move the selection |
+| `J` `K` or `Shift-↓` `Shift-↑` | Move the selection 13 rows down or up |
 | `h` `l` or `←` `→` | Collapse or expand a bead |
 | `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
 | `/` | Filter the tree by id and title |

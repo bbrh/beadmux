@@ -30,6 +30,9 @@ use crate::context::ToolReport;
 /// The largest scroll back in the Agent view, in lines.
 pub const MAX_SCROLLBACK: u32 = 10_000;
 
+/// The number of rows that `J` `K` and `Shift-↓` `Shift-↑` move.
+const JUMP_ROWS: isize = 13;
+
 /// The id of the project section: the section of the project sessions
 /// above the beads. A project session has this empty bead id.
 pub static PROJECT_ID: BeadId = BeadId(String::new());
@@ -782,6 +785,28 @@ impl App {
         }
     }
 
+    /// Moves the selection by `delta` rows, as `delta` presses of `↓`, or of
+    /// `↑` for a negative value.
+    fn select_by(&mut self, delta: isize) {
+        for _ in 0..delta.unsigned_abs() {
+            if delta < 0 {
+                self.select_up();
+            } else {
+                self.select_down();
+            }
+        }
+    }
+
+    /// `j` `k`, `J` `K` and the arrows: move the selection by `delta` rows.
+    /// In the right panel of a narrow screen, they scroll the panel.
+    fn move_rows(&mut self, delta: isize) {
+        if self.is_narrow() && self.panel == Panel::Right {
+            self.scroll(delta);
+        } else {
+            self.select_by(delta);
+        }
+    }
+
     /// Selects the first row of the project section.
     fn select_top(&mut self) {
         self.project_selected = true;
@@ -981,12 +1006,13 @@ impl App {
                     None
                 }
                 KeyCode::Enter => None,
-                KeyCode::Up => {
-                    self.select_up();
-                    Some(Overlay::Filter(input))
-                }
-                KeyCode::Down => {
-                    self.select_down();
+                KeyCode::Up | KeyCode::Down => {
+                    let rows = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        JUMP_ROWS
+                    } else {
+                        1
+                    };
+                    self.select_by(if key.code == KeyCode::Up { -rows } else { rows });
                     Some(Overlay::Filter(input))
                 }
                 _ => {
@@ -1032,15 +1058,16 @@ impl App {
     }
 
     fn on_normal_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
-        let right_focus = self.is_narrow() && self.panel == Panel::Right;
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Char('q') => cmds.push(Cmd::Quit),
             KeyCode::Esc => self.escape(),
-            KeyCode::Char('j') | KeyCode::Down if right_focus => self.scroll(1),
-            KeyCode::Char('k') | KeyCode::Up if right_focus => self.scroll(-1),
-            KeyCode::Char('j') | KeyCode::Down => self.select_down(),
-            KeyCode::Char('k') | KeyCode::Up => self.select_up(),
+            KeyCode::Char('J') => self.move_rows(JUMP_ROWS),
+            KeyCode::Char('K') => self.move_rows(-JUMP_ROWS),
+            KeyCode::Down if shift => self.move_rows(JUMP_ROWS),
+            KeyCode::Up if shift => self.move_rows(-JUMP_ROWS),
+            KeyCode::Char('j') | KeyCode::Down => self.move_rows(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_rows(-1),
             KeyCode::Char('H') => self.collapse_all(),
             KeyCode::Char('L') => self.expand_all(),
             KeyCode::Left if shift => self.collapse_all(),

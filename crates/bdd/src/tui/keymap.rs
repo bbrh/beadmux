@@ -7,6 +7,7 @@ pub const EXIT_KEY: &str = "{exit}";
 /// The rows of the help overlay: keys and action.
 pub const HELP: &[(&str, &str)] = &[
     ("j k  ↓ ↑", "Move the selection"),
+    ("J K  ⇧↓ ⇧↑", "Move the selection 13 rows"),
     ("h l  ← →", "Collapse or expand a bead"),
     ("space", "Collapse or expand a bead"),
     ("H L  ⇧← ⇧→", "Collapse or expand all beads"),

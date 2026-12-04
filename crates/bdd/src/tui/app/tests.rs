@@ -135,6 +135,56 @@ fn shift_arrows_collapse_and_expand_all_beads() {
 }
 
 #[test]
+fn shift_up_and_down_move_13_rows() {
+    use crossterm::event::KeyModifiers;
+
+    let mut app = App::new(testutil::init(120, 30));
+    let many = (1..=20)
+        .map(|i| bdd_beads::fake::bead(&format!("bdtest-r{i:02}"), "Row"))
+        .collect();
+    update(&mut app, Msg::BeadsLoaded(Ok(many)));
+    let rows = ids(&app);
+    assert_eq!(rows.len(), 20);
+    assert_eq!(selected(&app), rows[0]);
+
+    update(&mut app, key_with(KeyCode::Down, KeyModifiers::SHIFT));
+    assert_eq!(selected(&app), rows[13]);
+    update(&mut app, key_with(KeyCode::Down, KeyModifiers::SHIFT));
+    assert_eq!(selected(&app), rows[19], "the selection stops at the end");
+    update(&mut app, key_with(KeyCode::Up, KeyModifiers::SHIFT));
+    assert_eq!(selected(&app), rows[6]);
+    update(&mut app, key_with(KeyCode::Up, KeyModifiers::SHIFT));
+    assert!(app.project_selected(), "the project section is above");
+
+    press(&mut app, 'J');
+    assert_eq!(selected(&app), rows[12], "the project row is one row");
+    press(&mut app, 'K');
+    assert!(app.project_selected());
+
+    press(&mut app, 'G');
+    press(&mut app, '/');
+    update(&mut app, key_with(KeyCode::Up, KeyModifiers::SHIFT));
+    assert_eq!(selected(&app), rows[6], "the filter input keeps the keys");
+}
+
+#[test]
+fn capital_j_and_k_scroll_the_right_panel_on_a_narrow_screen() {
+    let mut app = loaded(80, 10);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.panel, Panel::Right);
+    assert_eq!(app.right_view(), PanelView::Details);
+    let max = app.detail_max_scroll();
+    assert!(max > 1);
+    press(&mut app, 'J');
+    assert_eq!(app.detail_scroll, max.min(13));
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    press(&mut app, 'K');
+    assert_eq!(app.detail_scroll, 0);
+}
+
+#[test]
 fn filter_narrows_the_tree_and_escape_clears_it() {
     let mut app = loaded(120, 30);
     press(&mut app, '/');
