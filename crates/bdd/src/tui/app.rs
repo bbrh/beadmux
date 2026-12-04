@@ -10,7 +10,7 @@ use bdd_beads::{
     TreeFilter, TreeRow, TreeState,
 };
 use bdd_core::AgentStatus;
-use bdd_core::config::{PanelView, UiConfig};
+use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
 use bdd_core::runtime::{PaneCursor, SessionView, StartOptions};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -371,6 +371,9 @@ pub struct App {
     pub screen: Rect,
     /// The visible panel of the narrow layout.
     pub panel: Panel,
+    /// The width of the tree panel in the wide layout, in percent of the
+    /// screen width. `ui.tree_width` gives the start value.
+    pub tree_percent: u16,
     narrow_toggled: bool,
     pub tree: Option<BeadTree<AgentMark>>,
     pub tree_state: TreeState,
@@ -415,6 +418,7 @@ impl App {
             tools: init.tools,
             tmux: init.tmux,
             view: init.ui.default_view,
+            tree_percent: init.ui.tree_width,
             ui: init.ui,
             clock: init.clock,
             screen: Rect::new(0, 0, init.screen.0, init.screen.1),
@@ -468,7 +472,7 @@ impl App {
     }
 
     pub fn areas(&self) -> Areas {
-        layout::compute(self.screen, self.panel)
+        layout::compute(self.screen, self.panel, self.tree_percent)
     }
 
     pub fn is_narrow(&self) -> bool {
@@ -1031,6 +1035,8 @@ impl App {
             }
             KeyCode::Char('n') => self.jump_waiting(true),
             KeyCode::Char('N') => self.jump_waiting(false),
+            KeyCode::Char('<') => self.change_tree_width(false),
+            KeyCode::Char('>') => self.change_tree_width(true),
             KeyCode::Tab | KeyCode::BackTab => self.tab(),
             KeyCode::Char('s') if self.project_selected => self.start_project(cmds),
             KeyCode::Enter if self.project_selected && self.selected_session().is_none() => {
@@ -1172,6 +1178,46 @@ impl App {
         } else if let Some(id) = self.selected_id() {
             let text = format!("No agent on {id}. Press s to start one.");
             self.flash(Level::Info, text);
+        }
+    }
+
+    /// `<` and `>`: makes the tree panel narrower or wider. The percent
+    /// moves in steps until the panel width changes, because the minimum
+    /// widths of the panels can hide a step. The percent stays in the range
+    /// of `ui.tree_width`.
+    fn change_tree_width(&mut self, wider: bool) {
+        if self.is_narrow() {
+            let text = format!(
+                "The tree panel width changes only on a screen of {} columns or more.",
+                layout::NARROW_WIDTH
+            );
+            self.flash(Level::Info, text);
+            return;
+        }
+        let width = |percent| layout::tree_width(self.screen.width, percent);
+        let start = width(self.tree_percent);
+        let mut percent = self.tree_percent;
+        loop {
+            let next = if wider {
+                percent.saturating_add(layout::TREE_WIDTH_STEP)
+            } else {
+                percent.saturating_sub(layout::TREE_WIDTH_STEP)
+            };
+            let next = next.clamp(*TREE_WIDTH_RANGE.start(), *TREE_WIDTH_RANGE.end());
+            if next == percent {
+                let text = if wider {
+                    "The tree panel has its maximum width."
+                } else {
+                    "The tree panel has its minimum width."
+                };
+                self.flash(Level::Info, text);
+                return;
+            }
+            percent = next;
+            if width(percent) != start {
+                self.tree_percent = percent;
+                return;
+            }
         }
     }
 

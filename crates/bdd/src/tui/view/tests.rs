@@ -340,3 +340,22 @@ fn project_section_with_its_sessions_and_the_confirmation() {
     let more = draw(&app);
     assert_snapshot!(format!("{bead}\n{project}\n{confirm}\n{more}"));
 }
+
+#[test]
+fn agent_view_with_a_wider_tree_panel() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, '>');
+    press(&mut app, '>');
+    assert_eq!(app.tree_percent, 50);
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+        },
+    );
+    assert_snapshot!(draw(&app));
+}

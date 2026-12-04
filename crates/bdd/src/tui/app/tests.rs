@@ -1937,3 +1937,60 @@ fn p_without_tmux_shows_the_reason() {
     assert_eq!(flash_text(&app), "tmux is not installed.");
     assert!(!app.project_selected());
 }
+
+#[test]
+fn tree_width_keys_change_the_layout_and_the_pane_size() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    assert_eq!(app.areas().separator, Some(48));
+    let before = app.pane_size();
+    let cmds = press(&mut app, '>');
+    assert_eq!(app.tree_percent, 45);
+    assert_eq!(app.areas().separator, Some(54));
+    let target = stream_target(&cmds).flatten().expect("a new stream target");
+    assert_eq!(target.size, app.pane_size());
+    assert_eq!(target.size, (before.0 - 6, before.1));
+    press(&mut app, '<');
+    press(&mut app, '<');
+    assert_eq!(app.tree_percent, 35);
+    assert_eq!(app.areas().separator, Some(42));
+
+    for _ in 0..20 {
+        press(&mut app, '<');
+    }
+    assert_eq!(app.areas().separator, Some(layout::MIN_TREE_WIDTH));
+    assert_eq!(flash_text(&app), "The tree panel has its minimum width.");
+    assert_eq!(
+        app.tree_percent, 25,
+        "the percent stops at the minimum width"
+    );
+    press(&mut app, '>');
+    assert_eq!(app.areas().separator, Some(36), "one key gives a change");
+
+    for _ in 0..20 {
+        press(&mut app, '>');
+    }
+    assert_eq!(app.areas().separator, Some(120 - layout::MIN_RIGHT_WIDTH));
+    assert_eq!(flash_text(&app), "The tree panel has its maximum width.");
+    assert_eq!(app.tree_percent, 70);
+    press(&mut app, '<');
+    assert_eq!(app.areas().separator, Some(78));
+}
+
+#[test]
+fn tree_width_starts_from_the_setting_and_keeps_the_narrow_layout() {
+    let mut init = testutil::init(120, 30);
+    init.ui.tree_width = 60;
+    let mut app = App::new(init);
+    assert_eq!(app.areas().separator, Some(72));
+    update(&mut app, Msg::Resize(80, 24));
+    let narrow = app.areas();
+    press(&mut app, '>');
+    assert_eq!(app.tree_percent, 60);
+    assert_eq!(app.areas(), narrow);
+    assert_eq!(
+        flash_text(&app),
+        "The tree panel width changes only on a screen of 100 columns or more."
+    );
+}

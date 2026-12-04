@@ -15,10 +15,12 @@
 //! server starts.
 //!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
-//! an error.
+//! an error. A value out of its range, for example `ui.tree_width`, is also an
+//! error.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -186,6 +188,9 @@ pub enum PanelView {
     Details,
 }
 
+/// The permitted values of `ui.tree_width`, in percent of the screen width.
+pub const TREE_WIDTH_RANGE: RangeInclusive<u16> = 10..=90;
+
 /// The `[ui]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -203,6 +208,9 @@ pub struct UiConfig {
     pub focus_capture_interval_ms: u64,
     /// Show a desktop notification when an agent changes to `Waiting`.
     pub desktop_notify: bool,
+    /// The start width of the tree panel, in percent of the screen width.
+    /// The values are in [`TREE_WIDTH_RANGE`].
+    pub tree_width: u16,
 }
 
 impl Default for UiConfig {
@@ -214,7 +222,21 @@ impl Default for UiConfig {
             focus_exit_key: "ctrl-q".to_owned(),
             focus_capture_interval_ms: 33,
             desktop_notify: false,
+            tree_width: 40,
         }
+    }
+}
+
+impl UiConfig {
+    /// Returns the key and the problem of the first value that is out of
+    /// its range.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        if !TREE_WIDTH_RANGE.contains(&self.tree_width) {
+            let (min, max) = TREE_WIDTH_RANGE.into_inner();
+            let reason = format!("{} is not from {min} to {max}", self.tree_width);
+            return Err(("ui.tree_width", reason));
+        }
+        Ok(())
     }
 }
 
@@ -315,6 +337,7 @@ const UI_KEYS: &[&str] = &[
     "focus_exit_key",
     "focus_capture_interval_ms",
     "desktop_notify",
+    "tree_width",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -387,6 +410,14 @@ impl Config {
                 .clone()
                 .try_into()
                 .map_err(|e: toml::de::Error| toml_err(e.to_string()))?;
+            config
+                .ui
+                .check()
+                .map_err(|(key, reason)| CoreError::InvalidConfig {
+                    path: source.path.to_path_buf(),
+                    key: key.to_owned(),
+                    reason,
+                })?;
         }
         overrides.apply(&mut config);
         Ok((config, warnings))
@@ -530,6 +561,7 @@ mod tests {
         assert!(!config.tmux.user_config);
         assert!(!config.agent.worktree);
         assert!(!config.ui.desktop_notify);
+        assert_eq!(config.ui.tree_width, 40);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, DEFAULT_PROMPT);
         assert!(claude.args.is_empty());
@@ -717,6 +749,38 @@ mod tests {
             &ConfigOverrides::default(),
         );
         assert!(matches!(syntax, Err(CoreError::Toml { .. })));
+    }
+
+    #[test]
+    fn tree_width_out_of_range_is_an_error_that_names_the_file() {
+        let (config, _) = load("[ui]\ntree_width = 10\n", "[ui]\ntree_width = 90\n");
+        assert_eq!(config.ui.tree_width, 90);
+        for (global, project, file, value) in [
+            ("[ui]\ntree_width = 9\n", "", "/c/config.toml", "9"),
+            ("", "[ui]\ntree_width = 91\n", "/p/.bdd.toml", "91"),
+        ] {
+            let err = Config::from_sources(
+                src("/c/config.toml", global),
+                src("/p/.bdd.toml", project),
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig { path, key, reason } => {
+                    assert_eq!(path, Path::new(file));
+                    assert_eq!(key, "ui.tree_width");
+                    assert!(reason.contains(value), "{reason}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+            assert!(err.to_string().contains("from 10 to 90"), "{err}");
+        }
+        let negative = Config::from_sources(
+            src("/c/config.toml", "[ui]\ntree_width = -5\n"),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(negative, Err(CoreError::Toml { .. })));
     }
 
     #[test]

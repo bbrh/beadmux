@@ -638,7 +638,9 @@ its worst case is 1 second plus the time of the tick. An outside kill shows
 - It sends a frame only when the text changed since the last frame.
 - When the right panel changes size, and no client is attached
   (`session_attached` is `0`), it runs `tmux resize-window -t <name> -x W -y H`.
-  Claude Code then draws for the size of the panel.
+  Claude Code then draws for the size of the panel. It resizes a pane not
+  more often than one time in each capture interval, because a key repeat of
+  `<` or `>` changes the size many times.
 
 This method starts 10 `tmux` processes per second for one visible session. The
 cost is low on a local machine. Phase 3 replaces it with tmux control mode
@@ -842,10 +844,16 @@ Tests call `update` directly with messages. They do not need a terminal,
 
 ### 9.2 Layout
 
-- The left panel uses 40% of the width, with a minimum of 32 columns. The
-  right panel uses the rest.
+- The left panel (the tree panel) uses `ui.tree_width` percent of the
+  width, 40% by default, with a minimum of 32 columns. The right panel uses
+  the rest, with a minimum of 40 columns.
+- `<` and `>` make the tree panel narrower or wider, in steps of 5% of the
+  width. When a minimum width hides a step, the key goes to the next step
+  that changes the width. The value stays from 10% to 90%. `update` and the
+  view use the same `layout::compute` with this value, so the agent pane
+  gets the size of the drawn panel (8.7).
 - Below 100 columns, the TUI shows one panel at a time. `Tab` changes the
-  panel.
+  panel. `<` and `>` do not change this layout.
 - The bottom line shows the key hints on the left, and the health of `bd`
   and `tmux` on the right.
 - The panels share one border. The style follows the aoe rules: rounded
@@ -1030,7 +1038,10 @@ lock, reads the file, changes it, writes a temporary file and renames it.
 ## 11. Configuration
 
 Built-in defaults come first. The global file overrides them. The project
-file overrides the global file. Command-line flags override all files.
+file overrides the global file. Command-line flags override all files. An
+unknown key gives a warning. A value of the wrong type, or a value out of its
+range (for example `ui.tree_width = 95`), stops `bdd` with an error that
+names the file.
 
 ```toml
 [beads]
@@ -1065,6 +1076,7 @@ bell_on_waiting = true
 focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
 focus_capture_interval_ms = 33 # the capture interval while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
+tree_width = 40                # the start width of the tree panel, in percent (10 to 90)
 ```
 
 **Security rule**: a project file comes from the repository, and a repository

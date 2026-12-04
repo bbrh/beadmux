@@ -16,6 +16,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("A", "Show only beads with an agent"),
     ("n N", "Next or previous agent that waits"),
     ("tab", "Change the panel view"),
+    ("< >", "Make the tree panel narrower or wider"),
     ("PgUp PgDn", "Scroll the right panel"),
     ("^u ^d", "Scroll the right panel a half page"),
     ("s", "Start an agent on the bead"),

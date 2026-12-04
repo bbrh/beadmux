@@ -155,6 +155,7 @@ worktree = false        # true: each new agent session gets its own git worktree
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
+tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90)
 ```
 
 | Key | Action |
@@ -165,6 +166,7 @@ desktop_notify = false  # true: a desktop notification when an agent waits for i
 | `a` | Show or hide closed beads |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent |
+| `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width (start width: setting `ui.tree_width`). Only on a screen of 100 columns or more |
 | `s` | Start an agent on the selected bead. On a bead with a live agent, `bdd` asks before it starts a second agent |
 | `w` | Start an agent on the selected bead in a new git worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |

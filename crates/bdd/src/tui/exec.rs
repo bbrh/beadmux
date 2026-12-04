@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ansi_to_tui::IntoText;
 use bdd_beads::{BeadId, BeadsClient, NewBead, WatchConfig, WorkspaceWatcher};
@@ -425,13 +425,42 @@ struct Intervals {
     focused: Duration,
 }
 
+impl Intervals {
+    fn of(&self, target: &StreamTarget) -> Duration {
+        if target.focused {
+            self.focused
+        } else {
+            self.normal
+        }
+    }
+}
+
+/// The wait before the next resize of the pane of `name`. `last` is the
+/// session and the time of the last resize. A pane gets one resize in each
+/// capture interval or less, so key repeats of `<` and `>` do not resize it
+/// at each key.
+fn resize_wait(
+    last: Option<&(String, Instant)>,
+    name: &str,
+    interval: Duration,
+    now: Instant,
+) -> Duration {
+    match last {
+        Some((last_name, at)) if last_name == name => {
+            interval.saturating_sub(now.saturating_duration_since(*at))
+        }
+        _ => Duration::ZERO,
+    }
+}
+
 /// The last frame that the pane stream sent: the session, the scroll back,
 /// the raw text and the cursor.
 type FrameKey = (String, u32, String, Option<PaneCursor>);
 
 /// Captures the pane of the target session at each interval, and at once
 /// on `capture_now`. Sends a frame when the text or the cursor changed.
-/// Resizes the pane when the panel size changes.
+/// Resizes the pane when the panel size changes, but not more often than
+/// once in each capture interval.
 async fn pane_stream(
     runtime: Runtime,
     intervals: Intervals,
@@ -442,6 +471,7 @@ async fn pane_stream(
     let mut last_text: Option<FrameKey> = None;
     let mut last_error: Option<String> = None;
     let mut sized: Option<(String, (u16, u16))> = None;
+    let mut resized: Option<(String, Instant)> = None;
     // A notification also asks for a resize, for example after an attach.
     let mut notified = false;
     loop {
@@ -460,11 +490,27 @@ async fn pane_stream(
         };
         let resize = target.live && !target.attached;
         if resize && sized.as_ref() != Some(&(target.name.clone(), target.size)) {
+            let interval = intervals.of(&target);
+            let wait = resize_wait(resized.as_ref(), &target.name, interval, Instant::now());
+            if !wait.is_zero() {
+                // A new target during the wait replaces this one.
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    changed = targets.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        notified = true;
+                    }
+                }
+                continue;
+            }
             let (w, h) = target.size;
             if let Err(e) = runtime.resize(&target.name, w, h).await {
                 tracing::debug!(session = %target.name, error = %e, "pane resize failed");
             }
             sized = Some((target.name.clone(), target.size));
+            resized = Some((target.name.clone(), Instant::now()));
         }
         let request = CaptureRequest {
             ansi: true,
@@ -516,13 +562,8 @@ async fn pane_stream(
             }
         }
         let changed = if target.live {
-            let interval = if target.focused {
-                intervals.focused
-            } else {
-                intervals.normal
-            };
             tokio::select! {
-                () = tokio::time::sleep(interval) => None,
+                () = tokio::time::sleep(intervals.of(&target)) => None,
                 () = capture_now.notified() => None,
                 changed = targets.changed() => Some(changed),
             }
@@ -548,6 +589,30 @@ mod tests {
     use super::*;
     use bdd_beads::BeadStatus;
     use bdd_beads::fake::{FakeBeadsClient, FakeOp, bead};
+
+    #[test]
+    fn resize_waits_for_the_capture_interval_of_the_same_session() {
+        let interval = Duration::from_millis(100);
+        let now = Instant::now();
+        let last = ("bdd-x".to_owned(), now);
+        assert_eq!(resize_wait(None, "bdd-x", interval, now), Duration::ZERO);
+        assert_eq!(resize_wait(Some(&last), "bdd-x", interval, now), interval);
+        let later = now + Duration::from_millis(30);
+        assert_eq!(
+            resize_wait(Some(&last), "bdd-x", interval, later),
+            Duration::from_millis(70)
+        );
+        let after = now + Duration::from_millis(150);
+        assert_eq!(
+            resize_wait(Some(&last), "bdd-x", interval, after),
+            Duration::ZERO
+        );
+        assert_eq!(
+            resize_wait(Some(&last), "bdd-y", interval, now),
+            Duration::ZERO,
+            "another session does not wait"
+        );
+    }
 
     #[test]
     fn converts_ansi_text() {

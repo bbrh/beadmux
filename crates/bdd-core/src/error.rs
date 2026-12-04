@@ -24,6 +24,16 @@ pub enum CoreError {
         /// The parser message.
         message: String,
     },
+    /// A configuration value is out of its range.
+    #[error("invalid `{key}` in {}: {reason}", path.display())]
+    InvalidConfig {
+        /// The file.
+        path: PathBuf,
+        /// The dotted key, for example `ui.tree_width`.
+        key: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// A JSON file has a syntax error or a value of the wrong type.
     #[error("invalid JSON in {}: {source}", path.display())]
     Json {

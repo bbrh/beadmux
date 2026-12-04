@@ -32,7 +32,7 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
         }
         return;
     }
-    let areas = layout::compute(area, app.panel);
+    let areas = layout::compute(area, app.panel, app.tree_percent);
     let buf = frame.buffer_mut();
     chrome(app, &areas, buf);
     let mut cursor = None;
