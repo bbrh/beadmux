@@ -1,0 +1,5 @@
+warning: beads.role not configured (GH#2950).
+  Fix: git config beads.role maintainer
+  Or:  git config beads.role contributor
+Issue ws1-nope not found
+Hint: this ID may have never existed, or may reference a deleted/purged record with no trace left in the live database — try 'bd history ws1-nope'

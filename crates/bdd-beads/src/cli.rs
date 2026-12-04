@@ -267,7 +267,7 @@ impl BeadsClient for BdCli {
         args.push("--json".to_owned());
         let command = args.join(" ");
         let out = self.run(args).await.map_err(|e| match &bead.parent {
-            Some(parent) => parent_not_found(e, parent),
+            Some(parent) => not_found(e, parent),
             None => e,
         })?;
         let created: CreatedBead = parse(&command, &out)?;
@@ -496,30 +496,23 @@ fn summarize_stderr(stderr: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
+/// Maps the error of `bd` for an id that `bd` does not know to
+/// [`BeadsError::NotFound`]. `bd` 1.0.5, and the writes and `bd comments` of
+/// `bd` 1.3.4, print `no issue found matching "<id>"`. `bd show` of `bd` 1.3.4
+/// prints `Issue <id> not found`, and `bd create` prints
+/// `parent issue <id> not found`.
 fn not_found(error: BeadsError, id: &BeadId) -> BeadsError {
     match &error {
         BeadsError::Failed { message, .. } => {
             let lower = message.to_lowercase();
-            if lower.contains("no issue found") || lower.contains("no issues found") {
+            let issue_not_found = format!("issue {} not found", id.as_str().to_lowercase());
+            if lower.contains("no issue found")
+                || lower.contains("no issues found")
+                || lower.contains(&issue_not_found)
+            {
                 BeadsError::NotFound(id.clone())
             } else {
                 error
-            }
-        }
-        _ => error,
-    }
-}
-
-/// Maps the error of `bd create` for a parent that `bd` does not know to
-/// [`BeadsError::NotFound`]. `bd` 1.3 prints `parent issue <id> not found`.
-fn parent_not_found(error: BeadsError, parent: &BeadId) -> BeadsError {
-    match &error {
-        BeadsError::Failed { message, .. } => {
-            let lower = message.to_lowercase();
-            if lower.contains("parent") && lower.contains("not found") {
-                BeadsError::NotFound(parent.clone())
-            } else {
-                not_found(error, parent)
             }
         }
         _ => error,
@@ -564,6 +557,37 @@ mod tests {
             not_found(err, &BeadId::from("ws1-nope")),
             BeadsError::NotFound(BeadId::from("ws1-nope"))
         );
+    }
+
+    #[test]
+    fn missing_bead_error_of_bd_1_3_is_not_found() {
+        let stdout = include_bytes!("../tests/fixtures/show_missing_v1_3.json");
+        let stderr = include_bytes!("../tests/fixtures/show_missing_v1_3.stderr");
+        let err = classify_failure("show".into(), Some(1), stdout, stderr);
+        let BeadsError::Failed { message, .. } = &err else {
+            panic!("unexpected {err:?}");
+        };
+        assert!(
+            message.starts_with("Issue ws1-nope not found Hint:"),
+            "{message}"
+        );
+        let id = BeadId::from("ws1-nope");
+        assert_eq!(
+            not_found(err.clone(), &id),
+            BeadsError::NotFound(id.clone())
+        );
+        assert_eq!(
+            not_found(err.clone(), &BeadId::from("nope")),
+            err,
+            "the text names a different id"
+        );
+        let parent = classify_failure(
+            "create".into(),
+            Some(1),
+            b"",
+            b"Error: parent issue WS1-NOPE not found\n",
+        );
+        assert_eq!(not_found(parent, &id), BeadsError::NotFound(id));
     }
 
     #[test]

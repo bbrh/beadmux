@@ -399,7 +399,9 @@ The contract tests confirm these facts:
   `set_status` refuses `closed` (`BeadsError::StatusNotAllowed`), and the UI
   uses `bd close`.
 - An unknown id gives exit code 1 and `no issue found matching "<id>"`.
-  `BdCli` maps it to `BeadsError::NotFound`.
+  `bd show` of `bd` 1.3.4 prints `Issue <id> not found` instead. `BdCli`
+  maps both texts to `BeadsError::NotFound`. The second text must name the
+  id.
 - `bd create --json` gives one object, not an array, with the new bead. The
   status is `open`. The id of a child is `<parent>.<n>`. An unknown parent
   gives exit code 1 and `parent issue <id> not found` (`bd` 1.3.4). `BdCli`

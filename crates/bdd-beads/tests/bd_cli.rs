@@ -168,14 +168,22 @@ async fn success_parses_output_and_passes_argv_and_beads_dir() {
 
 #[tokio::test]
 async fn show_returns_not_found_for_a_missing_bead() {
-    let bd =
-        FakeBd::new("cat \"$F/show_missing.json\"\ncat \"$F/show_missing.stderr\" >&2\nexit 1");
-    let err = bd
-        .client()
-        .show(&BeadId::from("ws1-nope"))
-        .await
-        .unwrap_err();
-    assert_eq!(err, BeadsError::NotFound(BeadId::from("ws1-nope")));
+    // The output of bd 1.0.5 and of bd 1.3.4.
+    for fixture in ["show_missing", "show_missing_v1_3"] {
+        let bd = FakeBd::new(&format!(
+            "cat \"$F/{fixture}.json\"\ncat \"$F/{fixture}.stderr\" >&2\nexit 1"
+        ));
+        let err = bd
+            .client()
+            .show(&BeadId::from("ws1-nope"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            BeadsError::NotFound(BeadId::from("ws1-nope")),
+            "{fixture}"
+        );
+    }
 }
 
 #[tokio::test]
