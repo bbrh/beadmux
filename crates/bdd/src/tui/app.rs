@@ -347,6 +347,8 @@ pub enum Overlay {
         bead: BeadId,
         name: String,
     },
+    /// Asks before `q` quits bdd.
+    ConfirmQuit,
     /// Asks before one more agent starts on a bead with a live agent.
     ConfirmStart {
         bead: BeadId,
@@ -1113,13 +1115,21 @@ impl App {
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
                 _ => Some(Overlay::ConfirmStop { bead, name }),
             },
+            Overlay::ConfirmQuit => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    cmds.push(Cmd::Quit);
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmQuit),
+            },
         }
     }
 
     fn on_normal_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
-            KeyCode::Char('q') => cmds.push(Cmd::Quit),
+            KeyCode::Char('q') => self.overlay = Some(Overlay::ConfirmQuit),
             KeyCode::Esc => self.escape(cmds),
             KeyCode::Char('J') => self.move_rows(JUMP_ROWS, cmds),
             KeyCode::Char('K') => self.move_rows(-JUMP_ROWS, cmds),

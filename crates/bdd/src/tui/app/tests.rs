@@ -1084,8 +1084,28 @@ fn narrow_layout_shows_one_panel() {
 #[test]
 fn quit_keys_and_help() {
     let mut app = loaded(120, 30);
-    assert_eq!(press(&mut app, 'q'), [Cmd::Quit]);
-    assert_eq!(update(&mut app, ctrl('c')), [Cmd::Quit]);
+    assert!(press(&mut app, 'q').is_empty(), "q asks first");
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmQuit)));
+    assert!(press(&mut app, 'j').is_empty(), "other keys do nothing");
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmQuit)));
+    for cancel in [
+        key(KeyCode::Char('n')),
+        key(KeyCode::Esc),
+        key(KeyCode::Char('q')),
+    ] {
+        assert!(update(&mut app, cancel).is_empty());
+        assert!(app.overlay.is_none());
+        press(&mut app, 'q');
+    }
+    assert_eq!(press(&mut app, 'y'), [Cmd::Quit]);
+    assert!(app.overlay.is_none());
+    press(&mut app, 'q');
+    assert_eq!(update(&mut app, key(KeyCode::Enter)), [Cmd::Quit]);
+    assert_eq!(
+        update(&mut app, ctrl('c')),
+        [Cmd::Quit],
+        "ctrl-c does not ask"
+    );
     press(&mut app, '?');
     assert!(matches!(app.overlay, Some(Overlay::Help { scroll: 0 })));
     assert!(press(&mut app, 'q').is_empty(), "q closes the help first");

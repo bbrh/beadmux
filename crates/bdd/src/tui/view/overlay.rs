@@ -80,6 +80,19 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             dialog(area, buf, " Stop agent ", theme::ACCENT_BRIGHT, 64, &lines);
             None
         }
+        Overlay::ConfirmQuit => {
+            let detail = match app.live_agents() {
+                0 => "No agent is live.".to_owned(),
+                1 => "The live agent continues to run in tmux.".to_owned(),
+                n => format!("The {n} live agents continue to run in tmux."),
+            };
+            let lines = vec![
+                Line::raw("Quit bdd? y/n"),
+                Line::styled(detail, theme::dim()),
+            ];
+            dialog(area, buf, " Quit ", theme::ACCENT_BRIGHT, 48, &lines);
+            None
+        }
         Overlay::Error { title, body } => {
             let width = area.width.saturating_sub(8).min(90);
             let inner = usize::from(width.saturating_sub(4));

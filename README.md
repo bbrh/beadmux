@@ -202,7 +202,8 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In the description, `Ctrl-j` or `Shift-Enter` starts a new line |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
 | `?` | Show all key bindings |
-| `q` | Quit. The agents continue to run |
+| `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
+| `Ctrl-c` | Quit at once, without a confirmation |
 
 ## What bdd takes from agent-of-empires, and what it changes
 

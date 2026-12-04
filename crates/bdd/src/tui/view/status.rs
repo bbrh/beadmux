@@ -89,6 +89,7 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
         Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
+        Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
         Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
         Some(Overlay::Error { .. }) => keymap::DISMISS_HINTS,
         None => return bead_hints(app),

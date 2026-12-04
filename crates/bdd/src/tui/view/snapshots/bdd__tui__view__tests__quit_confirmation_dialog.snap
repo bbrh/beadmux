@@ -1,0 +1,16 @@
+---
+source: crates/bdd/src/tui/view/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd · Epic: auth ────────────────────── Agent │ Details ╮"
+"│ ⌂ Project root                            │ bdtest-hkd · epic · ○ open · P1 · unassigned                   │"
+"│   + Start an agent in the project root    │ created 1970-01-01 00:00  updated 2026-12-02 10:04             │"
+"│ ───────────────────────────────────────── │                                                                │"
+"│ ▾ ○ P1 bdtest-hkd    Epic: au╭ Quit ────────────────────────────────────────╮ents…                         │"
+"│     ◐ P2 bdtest-hkd.2  Sessio│ Quit bdd? y/n                                │                              │"
+"│     ○ P2 bdtest-hkd.1  Login │ The 2 live agents continue to run in tmux.   │                              │"
+"│     ⊘ P3 bdtest-hkd.3  Logout╰──────────────────────────────────────────────╯                              │"
+"│ ▾ ○ P2 bdtest-k2m    Epic: billing        │                                                                │"
+"├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
+"│ y quit  n cancel                                                                              bd ✓  tmux ✓ │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

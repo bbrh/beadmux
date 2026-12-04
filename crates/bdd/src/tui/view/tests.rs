@@ -336,6 +336,13 @@ fn start_confirmation_dialog() {
 }
 
 #[test]
+fn quit_confirmation_dialog() {
+    let mut app = loaded(110, 12);
+    press(&mut app, 'q');
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
 fn agent_view_with_two_sessions() {
     let mut app = loaded(110, 12);
     let list = vec![

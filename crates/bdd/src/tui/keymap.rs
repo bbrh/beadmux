@@ -43,7 +43,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("e", "Edit the bead: title, type, priority, parent, text"),
     ("R", "Reload the beads"),
     ("?", "Show this help"),
-    ("q  ^c", "Quit. The agents continue to run"),
+    ("q", "Quit after a confirmation. The agents continue to run"),
+    ("^c", "Quit at once"),
 ];
 
 /// The help hint. The status bar keeps a place for it at the end.
@@ -154,6 +155,9 @@ pub const CONFIRM_STOP_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n",
 
 /// The hints while the start confirmation is open.
 pub const CONFIRM_START_HINTS: &[(&str, &str)] = &[("y", "start the agent"), ("n", "cancel")];
+
+/// The hints while the quit confirmation is open.
+pub const CONFIRM_QUIT_HINTS: &[(&str, &str)] = &[("y", "quit"), ("n", "cancel")];
 
 /// The hints while the help is open.
 pub const HELP_HINTS: &[(&str, &str)] = &[("j k", "scroll"), ("esc", "close")];
