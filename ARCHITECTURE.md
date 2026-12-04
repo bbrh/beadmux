@@ -686,13 +686,26 @@ These actions use the selected agent session of the selected bead (9.5).
 
 ### 8.9 Worktrees
 
-An agent session gets its own git worktree when `StartOptions::worktree` is
-`Some(true)` (the `w` key, `bdd start --worktree`), or when it is `None` and
-the setting `agent.worktree` is `true`. `bdd` does these steps:
+Each new bead agent session gets its own git worktree by default, so two
+agents do not change the same files. `StartOptions::worktree` decides:
+
+| Value | Source | Result |
+| --- | --- | --- |
+| `None` | `s`, `S`, `bdd start <id>` | The setting `agent.worktree` decides. The default is `true`. |
+| `Some(true)` | `bdd start --worktree` | A worktree, also with `agent.worktree = false`. |
+| `Some(false)` | `w`, `bdd start --no-worktree` | The project root. |
+
+A project session never has a worktree (8.12). For a worktree, `bdd` does
+these steps:
 
 1. Find the git top level of the project root
-   (`git rev-parse --show-toplevel`). Outside git, the start fails with
-   `CoreError::NotGitRepository`.
+   (`git rev-parse --show-toplevel`). Outside git, the result depends on the
+   source of the request. With `Some(true)`, the start fails with
+   `CoreError::NotGitRepository`. With `None`, the agent runs in the project
+   root, and `Runtime::start_agent_with` returns
+   `StartWarning::NotGitRepository` in `Started::warning`. The TUI shows the
+   warning in the status bar, and `bdd start` writes it to stderr. Set
+   `agent.worktree = false` to stop the warning.
 2. Make `<top level>/.bdd/` and the file `.bdd/.gitignore` with the content
    `*`, so git ignores the directory. `bdd` does not change `.gitignore`,
    `.git/info/exclude` or any other file of the user.
@@ -727,8 +740,10 @@ gives `Waiting` for this dialog, and the user answers it in the live focus.
 `StartOptions::allow_more` allows a new agent session on a bead that has a
 live session. Without it, the start fails with `CoreError::SessionLive`, as in
 phase 1. A new session can replace an exited session of the same bead that
-has the selected name. A second agent in the project root can change the same
-files as the first agent: use `w` to give it a worktree.
+has the selected name. By default, each session gets its own worktree (8.9),
+so two agents on one bead do not change the same files. Two agents that start
+with `w`, `--no-worktree` or `agent.worktree = false` work in the project root
+and can change the same files.
 
 `Runtime::find_session` gives `None` when a bead has more than one live
 session. The CLI commands `attach`, `stop` and `resume` accept a session name.
@@ -801,7 +816,7 @@ enum Msg {                               // extract
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
-    AgentStarted(SessionView),
+    AgentStarted { view: SessionView, warning: Option<StartWarning> },
     AgentFailed { bead: BeadId, error: String },
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
     BeadActionDone(BeadAction, Result<(), String>),
@@ -931,7 +946,9 @@ layout does not change.
 - `n` and `N` go through each waiting session, also through two waiting
   sessions on one bead.
 - `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
-  and then starts with `allow_more`. `w` starts with `worktree: Some(true)`.
+  and then starts with `allow_more`. `s` starts with `worktree: None`, so the
+  setting `agent.worktree` decides (8.9). `w` starts with
+  `worktree: Some(false)`: the agent runs in the project root.
 - `S` runs `bd ready` and starts an agent on the first ready bead that is not
   an epic, has no assignee and has no live or starting session. `bd ready`
   includes epics and beads with an assignee (7.5), and the claim of the agent
@@ -995,8 +1012,10 @@ layout does not change.
 - `Enter`, `f`, `p`, `x`, `r`, `[` and `]` work on the selected project
   session as on the sessions of a bead. `n` and `N` go through the section
   before the first bead.
-- The section has only the Agent view. The bead keys (`h`, `l`, space, `w`,
-  `c`, `m`, `C`, `o`) do nothing on it. `w` and `Tab` show a message.
+- The section has only the Agent view. The bead keys (`h`, `l`, space, `c`,
+  `m`, `C`, `o`) do nothing on it. `Tab` shows a message. `w` starts a
+  project session as `s` does, because a project session never has a
+  worktree.
 - The TUI uses the empty bead id (`PROJECT_ID`) for the section in its
   maps. The selected session of `PROJECT_ID` is the selected row. Messages
   name the section `the project root`.
@@ -1066,7 +1085,7 @@ user_config = false            # true: the bdd tmux server reads ~/.tmux.conf
 
 [agent]
 default = "claude"
-worktree = false               # true: each new agent session gets its own git worktree
+worktree = true                # each new bead agent session gets its own git worktree (8.9)
 
 [agents.claude]
 command = "claude"
@@ -1156,8 +1175,9 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 
 ### Phase 2: isolation and flow
 
-- A git worktree and a branch `bead/<id>` for an agent session (8.9): the `w`
-  key, or the setting `agent.worktree`.
+- A git worktree and a branch `bead/<id>` for each new bead agent session, by
+  default (8.9). `w`, `--no-worktree` and `agent.worktree = false` start the
+  agent in the project root.
 - Bead actions in the UI: claim, change status, close, reopen (9.6).
 - More than one agent session on one bead (8.10, 9.5).
 - Desktop notifications for `Waiting` (8.11).
@@ -1169,8 +1189,9 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 
 **Exit check**:
 
-1. Press `w` on a bead. The agent runs in `.bdd/worktrees/<name>` on the
-   branch `bead/<id>`, and `git status` in the project root is clean.
+1. Press `s` on a bead. The agent runs in `.bdd/worktrees/<name>` on the
+   branch `bead/<id>`, and `git status` in the project root is clean. Press
+   `w` on a bead. The agent runs in the project root.
 2. Press `s` on the same bead and confirm. The tree marker shows `×2`, and
    `[` `]` change the session in the Agent view.
 3. Press `c`, `m`, `C` and `o` on a bead. `bd show` gives each new state, and
@@ -1203,8 +1224,9 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 4. **Agents in one working tree**: without a worktree, all agents work in the
    project root, and their changes can conflict. Phase 2 adds worktrees
    (8.9). `bd` 1.0.5 finds the main workspace from a linked worktree, with
-   and without `BEADS_DIR`. The setting `agent.worktree` is `false` by
-   default, so a second agent from `s` works in the project root.
+   and without `BEADS_DIR`. The setting `agent.worktree` is `true` by
+   default, so each agent from `s` gets its own worktree. Agents from `w`,
+   and all agents outside git, work in the project root.
 5. **Nested tmux**: when `bdd` runs inside tmux, the attach makes a nested
    client. An alternative is to use the default tmux server of the user and
    `switch-client`. Decide this in phase 1.

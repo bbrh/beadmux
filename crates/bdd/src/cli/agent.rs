@@ -75,7 +75,8 @@ pub enum StartTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartArgs {
     pub target: StartTarget,
-    /// `Some(true)`: a new git worktree. `None`: the setting decides.
+    /// `Some(true)`: a new git worktree. `Some(false)`: the project root.
+    /// `None`: the setting `agent.worktree` decides.
     pub worktree: Option<bool>,
     /// Start also when the bead, or the project root, has a live session.
     pub another: bool,
@@ -122,7 +123,11 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         worktree: args.worktree,
         allow_more: args.another,
     };
-    let view = runtime.start_agent_with(&id, &title, options).await?;
+    let started = runtime.start_agent_with(&id, &title, options).await?;
+    let view = started.view;
+    if let Some(warning) = started.warning {
+        eprintln!("warning: {warning}");
+    }
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }

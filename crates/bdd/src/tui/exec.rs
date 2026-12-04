@@ -135,7 +135,10 @@ impl Executor {
                 }
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.start_agent_with(bead.as_str(), &title, options).await {
-                        Ok(view) => Msg::AgentStarted(view),
+                        Ok(started) => Msg::AgentStarted {
+                            view: started.view,
+                            warning: started.warning,
+                        },
                         Err(e) => Msg::AgentFailed {
                             bead,
                             error: e.to_string(),
@@ -154,7 +157,10 @@ impl Executor {
                 }
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.start_project_session(size, allow_more).await {
-                        Ok(view) => Msg::AgentStarted(view),
+                        Ok(view) => Msg::AgentStarted {
+                            view,
+                            warning: None,
+                        },
                         Err(e) => Msg::AgentFailed {
                             bead: PROJECT_ID.clone(),
                             error: e.to_string(),
@@ -191,7 +197,10 @@ impl Executor {
             Cmd::ResumeAgent { name, size } => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.resume_agent(&name, size).await {
-                        Ok(view) => Msg::AgentStarted(view),
+                        Ok(view) => Msg::AgentStarted {
+                            view,
+                            warning: None,
+                        },
                         Err(e) => Msg::ActionFailed(format!("Cannot resume {name}: {e}")),
                     };
                     let _ = tx.send(msg);

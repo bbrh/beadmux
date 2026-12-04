@@ -91,9 +91,12 @@ collapsed parent shows the number of agents in its subtree.
   Without a project session, the section shows the row
   `+ Start an agent in the project root`: `Enter` or `s` on this row starts
   one.
-- A git worktree for an agent session, with its own branch `bead/<id>`. The
-  `w` key starts an agent in a new worktree. The setting `agent.worktree`
-  gives a worktree to each new agent. The worktrees are in
+- A git worktree for each new bead agent session, with its own branch
+  `bead/<id>`. Thus two agents do not change the same files. The `w` key and
+  `bdd start --no-worktree` start an agent in the project root. The setting
+  `agent.worktree = false` stops the worktrees. When the project is not in a
+  git repository, the agent runs in the project root and `bdd` shows a
+  warning. A project session never has a worktree. The worktrees are in
   `.bdd/worktrees/` of the project, and git ignores this directory. `bdd`
   never removes a worktree or a branch.
 - More than one agent session on a bead. `[` and `]` select the session.
@@ -125,8 +128,8 @@ collapsed parent shows the number of agents in its subtree.
 
 ```bash
 bdd                             # Open the TUI for the beads workspace of the current directory
-bdd start <bead-id>             # Start a Claude Code agent on a bead, without the TUI
-bdd start <bead-id> --worktree  # Start the agent in a new git worktree (--no-worktree: in the project root)
+bdd start <bead-id>             # Start a Claude Code agent on a bead in a new git worktree, without the TUI
+bdd start <bead-id> --no-worktree  # Start the agent in the project root (--worktree: always a worktree)
 bdd start <bead-id> --another   # Start one more agent on a bead that has a live agent
 bdd start --next                # Start an agent on the next ready bead
 bdd start --project             # Start a project session: the project root, no bead
@@ -151,7 +154,7 @@ phase 2 settings:
 user_config = false     # true: the bdd tmux server reads ~/.tmux.conf
 
 [agent]
-worktree = false        # true: each new agent session gets its own git worktree
+worktree = true         # false: new bead agent sessions run in the project root
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
@@ -167,8 +170,8 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width (start width: setting `ui.tree_width`). Only on a screen of 100 columns or more |
-| `s` | Start an agent on the selected bead. On a bead with a live agent, `bdd` asks before it starts a second agent |
-| `w` | Start an agent on the selected bead in a new git worktree |
+| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdd` asks before it starts a second agent |
+| `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `[` `]` | Select the previous or next agent session of the bead |
@@ -199,7 +202,7 @@ terminal UI. `bdd` does not try to match the aoe feature set.
 | A project registry holds many projects. | `bdd` opens the beads workspace of the current directory. |
 | Status detection uses agent hooks and pane parsing. | The same two levels, for Claude Code only in version 1. |
 | A daemon serves the TUI, the CLI and a web dashboard. | One TUI process. tmux keeps the agents alive. |
-| Worktrees and sandboxes isolate sessions. | An agent session can have its own git worktree. No sandboxes. |
+| Worktrees and sandboxes isolate sessions. | Each bead agent session has its own git worktree by default. No sandboxes. |
 
 ## Roadmap
 

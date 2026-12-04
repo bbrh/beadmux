@@ -52,8 +52,8 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                 "The bead"
             };
             let mut detail = format!("{owner} has {live} live {noun}.");
-            if *worktree == Some(true) {
-                detail.push_str(" The new agent gets a new git worktree.");
+            if *worktree == Some(false) {
+                detail.push_str(" The new agent runs in the project root.");
             }
             let lines = vec![
                 Line::from(vec![

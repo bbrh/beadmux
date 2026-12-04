@@ -56,6 +56,7 @@ enum Command {
         )]
         project: bool,
         /// Run the agent in a new git worktree. Overrides `agent.worktree`.
+        /// Outside git, the start fails.
         #[arg(long, overrides_with = "no_worktree")]
         worktree: bool,
         /// Run the agent in the project root. Overrides `agent.worktree`.

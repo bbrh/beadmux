@@ -180,11 +180,44 @@ fn start_produces_a_command_with_the_pane_size() {
     assert_eq!(flash_text(&app), "The agent on bdtest-k2m.1 is starting.");
 
     let started = session("bdtest-k2m.1", AgentStatus::Starting);
-    let cmds = update(&mut app, Msg::AgentStarted(started));
+    let cmds = update(
+        &mut app,
+        Msg::AgentStarted {
+            view: started,
+            warning: None,
+        },
+    );
     assert!(app.starting.is_empty());
     assert_eq!(app.right_view(), PanelView::Agent);
+    assert_eq!(
+        flash_text(&app),
+        "The agent on bdtest-k2m.1 started in bdd-bdtest-k2m_1."
+    );
     let target = stream_target(&cmds).flatten();
     assert_eq!(target.map(|t| t.name), Some("bdd-bdtest-k2m_1".to_owned()));
+}
+
+#[test]
+fn a_start_outside_git_shows_the_warning() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 's');
+    update(
+        &mut app,
+        Msg::AgentStarted {
+            view: session("bdtest-k2m.1", AgentStatus::Starting),
+            warning: Some(StartWarning::NotGitRepository),
+        },
+    );
+    assert!(app.starting.is_empty());
+    assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Warn));
+    assert_eq!(
+        flash_text(&app),
+        format!(
+            "The agent on bdtest-k2m.1 started in bdd-bdtest-k2m_1: {}.",
+            StartWarning::NotGitRepository
+        )
+    );
 }
 
 #[test]
@@ -1270,57 +1303,72 @@ fn start_options(cmds: &[Cmd]) -> Option<(String, StartOptions)> {
 fn a_second_agent_needs_a_confirmation() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
-    assert!(press(&mut app, 'w').is_empty());
+    assert!(press(&mut app, 's').is_empty());
     assert!(matches!(
         app.overlay,
-        Some(Overlay::ConfirmStart {
-            worktree: Some(true),
-            ..
-        })
+        Some(Overlay::ConfirmStart { worktree: None, .. })
     ));
     assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
     let cmds = press(&mut app, 'y');
     let expected = StartOptions {
         size: app.pane_size(),
-        worktree: Some(true),
+        worktree: None,
         allow_more: true,
     };
     assert_eq!(
         start_options(&cmds),
         Some(("bdtest-hkd.2".to_owned(), expected))
     );
-    assert_eq!(
-        flash_text(&app),
-        "Starting an agent on bdtest-hkd.2 in a new git worktree…"
-    );
+    assert_eq!(flash_text(&app), "Starting an agent on bdtest-hkd.2…");
     assert!(press(&mut app, 's').is_empty());
     assert_eq!(flash_text(&app), "The agent on bdtest-hkd.2 is starting.");
 
     // The new session becomes the selected session.
     let started = testutil::extra_session("bdtest-hkd.2", AgentStatus::Starting, 2);
-    update(&mut app, Msg::AgentStarted(started));
+    update(
+        &mut app,
+        Msg::AgentStarted {
+            view: started,
+            warning: None,
+        },
+    );
     assert!(app.starting.is_empty());
     assert_eq!(selected_name(&app), "bdd-bdtest-hkd_2-2");
     assert_eq!(app.session_position(), Some((2, 2)));
+    assert_eq!(
+        flash_text(&app),
+        "The agent on bdtest-hkd.2 started in bdd-bdtest-hkd_2-2 on the branch bead/bdtest-hkd.2-2."
+    );
 
-    press(&mut app, 's');
+    press(&mut app, 'w');
+    assert!(matches!(
+        app.overlay,
+        Some(Overlay::ConfirmStart {
+            worktree: Some(false),
+            ..
+        })
+    ));
     let cmds = update(&mut app, key(KeyCode::Enter));
     let options = start_options(&cmds).map(|(_, o)| o);
     assert_eq!(
         options.map(|o| (o.worktree, o.allow_more)),
-        Some((None, true))
+        Some((Some(false), true))
+    );
+    assert_eq!(
+        flash_text(&app),
+        "Starting an agent on bdtest-hkd.2 in the project root…"
     );
 }
 
 #[test]
-fn w_starts_an_agent_in_a_worktree() {
+fn w_starts_an_agent_in_the_project_root() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     let cmds = press(&mut app, 'w');
     let options = start_options(&cmds).map(|(_, o)| o);
     assert_eq!(
         options.map(|o| (o.worktree, o.allow_more)),
-        Some((Some(true), false))
+        Some((Some(false), false))
     );
     assert!(app.overlay.is_none());
 }
@@ -1771,7 +1819,10 @@ fn p_starts_a_project_session_and_selects_the_project_section() {
 
     update(
         &mut app,
-        Msg::AgentStarted(project_session(AgentStatus::Starting, 0)),
+        Msg::AgentStarted {
+            view: project_session(AgentStatus::Starting, 0),
+            warning: None,
+        },
     );
     assert!(!app.starting.contains(&PROJECT_ID));
     assert_eq!(selected_name(&app), "bdd-root-demo");
@@ -1806,11 +1857,11 @@ fn p_starts_a_project_session_and_selects_the_project_section() {
     assert!(press(&mut app, 's').is_empty());
     assert!(matches!(&app.overlay, Some(Overlay::ConfirmStart { .. })));
     update(&mut app, key(KeyCode::Esc));
+    // A project session has no worktree, so `w` starts one as `s` does.
     assert!(press(&mut app, 'w').is_empty());
-    assert_eq!(
-        flash_text(&app),
-        "A project session runs in the project root. It has no worktree."
-    );
+    assert!(matches!(&app.overlay, Some(Overlay::ConfirmStart { .. })));
+    let cmds = press(&mut app, 'y');
+    assert_eq!(project_start(&cmds), Some((app.pane_size(), true)));
 }
 
 #[test]

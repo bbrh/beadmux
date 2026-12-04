@@ -123,8 +123,10 @@ impl Default for TmuxConfig {
 pub struct AgentSection {
     /// The agent definition id for new agent sessions.
     pub default: String,
-    /// New agent sessions run in their own git worktree,
-    /// `<project root>/.bdd/worktrees/<session name>`.
+    /// New bead agent sessions run in their own git worktree,
+    /// `<project root>/.bdd/worktrees/<session name>`. Outside git, they run
+    /// in the project root and the start gives a warning. A project session
+    /// never has a worktree.
     pub worktree: bool,
 }
 
@@ -132,7 +134,7 @@ impl Default for AgentSection {
     fn default() -> Self {
         Self {
             default: "claude".to_string(),
-            worktree: false,
+            worktree: true,
         }
     }
 }
@@ -559,7 +561,7 @@ mod tests {
         assert_eq!(config.ui.focus_exit_key, "ctrl-q");
         assert_eq!(config.ui.focus_capture_interval_ms, 33);
         assert!(!config.tmux.user_config);
-        assert!(!config.agent.worktree);
+        assert!(config.agent.worktree);
         assert!(!config.ui.desktop_notify);
         assert_eq!(config.ui.tree_width, 40);
         let claude = config.agent_config("claude");
@@ -670,14 +672,14 @@ mod tests {
             socket = "p"
             user_config = false
             [agent]
-            worktree = true
+            worktree = false
             [ui]
             desktop_notify = true
         "#;
         let (config, warnings) = load(global, project);
         assert_eq!(config.tmux.socket, "g");
         assert!(config.tmux.user_config);
-        assert!(config.agent.worktree);
+        assert!(!config.agent.worktree);
         assert!(config.ui.desktop_notify);
         let mut keys: Vec<_> = warnings
             .iter()

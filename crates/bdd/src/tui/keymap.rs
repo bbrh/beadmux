@@ -19,8 +19,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("< >", "Make the tree panel narrower or wider"),
     ("PgUp PgDn", "Scroll the right panel"),
     ("^u ^d", "Scroll the right panel a half page"),
-    ("s", "Start an agent on the bead"),
-    ("w", "Start an agent in a new git worktree"),
+    ("s", "Start an agent on the bead, by default in a worktree"),
+    ("w", "Start an agent on the bead in the project root"),
     ("S", "Start an agent on the next ready bead"),
     ("P", "Start an agent in the project root, without a bead"),
     ("[ ]", "Previous or next agent of the bead"),
@@ -46,7 +46,7 @@ pub const HELP_HINT: (&str, &str) = ("?", "help");
 /// The hints for a bead without an agent session.
 pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("s", "start"),
-    ("w", "worktree"),
+    ("w", "no worktree"),
     ("S", "next ready"),
     ("c", "claim"),
     ("m", "status"),

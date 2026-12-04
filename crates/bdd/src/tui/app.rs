@@ -11,7 +11,7 @@ use bdd_beads::{
 };
 use bdd_core::AgentStatus;
 use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
-use bdd_core::runtime::{PaneCursor, SessionView, StartOptions};
+use bdd_core::runtime::{PaneCursor, SessionView, StartOptions, StartWarning};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -80,7 +80,12 @@ pub enum Msg {
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
-    AgentStarted(SessionView),
+    /// A start or a resume is complete. `warning` is a problem that did not
+    /// stop the start.
+    AgentStarted {
+        view: SessionView,
+        warning: Option<StartWarning>,
+    },
     AgentFailed {
         bead: BeadId,
         error: String,
@@ -1038,16 +1043,14 @@ impl App {
             KeyCode::Char('<') => self.change_tree_width(false),
             KeyCode::Char('>') => self.change_tree_width(true),
             KeyCode::Tab | KeyCode::BackTab => self.tab(),
-            KeyCode::Char('s') if self.project_selected => self.start_project(cmds),
+            // A project session always runs in the project root, so `w`
+            // starts one as `s` does.
+            KeyCode::Char('s' | 'w') if self.project_selected => self.start_project(cmds),
             KeyCode::Enter if self.project_selected && self.selected_session().is_none() => {
                 self.start_project(cmds);
             }
             KeyCode::Char('s') => self.start_agent(None, cmds),
-            KeyCode::Char('w') if self.project_selected => self.flash(
-                Level::Info,
-                "A project session runs in the project root. It has no worktree.",
-            ),
-            KeyCode::Char('w') => self.start_agent(Some(true), cmds),
+            KeyCode::Char('w') => self.start_agent(Some(false), cmds),
             KeyCode::Char('P') => self.start_project(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
             KeyCode::Char('[') => self.cycle_session(false),
@@ -1237,7 +1240,8 @@ impl App {
     }
 
     /// `s` and `w`: starts an agent on the selected bead. On a bead with a
-    /// live agent, asks first. `worktree` goes to [`StartOptions`].
+    /// live agent, asks first. `worktree` goes to [`StartOptions`]: `s` gives
+    /// `None` (the setting `agent.worktree`), `w` gives `Some(false)`.
     fn start_agent(&mut self, worktree: Option<bool>, cmds: &mut Vec<Cmd>) {
         if !self.require_tmux() {
             return;
@@ -1249,7 +1253,7 @@ impl App {
         self.start_or_ask(id, title, worktree, cmds);
     }
 
-    /// `P`, and `s` and Enter on the project section: starts a project
+    /// `P`, and `s`, `w` and Enter on the project section: starts a project
     /// session, an agent in the project root without a bead, and selects
     /// the project section.
     fn start_project(&mut self, cmds: &mut Vec<Cmd>) {
@@ -1298,8 +1302,8 @@ impl App {
         self.starting.insert(id.clone());
         self.show_agent();
         let name = label(&id);
-        let text = if options.worktree == Some(true) {
-            format!("Starting an agent on {name} in a new git worktree…")
+        let text = if options.worktree == Some(false) {
+            format!("Starting an agent on {name} in the project root…")
         } else {
             format!("Starting an agent on {name}…")
         };
@@ -1628,10 +1632,14 @@ impl App {
         Cmd::Notify { title, body }
     }
 
-    fn on_started(&mut self, view: SessionView) {
+    fn on_started(&mut self, view: SessionView, warning: Option<StartWarning>) {
         let bead = BeadId::new(view.session.bead_id.clone());
         self.starting.remove(&bead);
         let name = view.session.name.clone();
+        let mut text = format!("The agent on {} started in {name}", label(&bead));
+        if let Some(tree) = &view.session.worktree {
+            text.push_str(&format!(" on the branch {}", tree.branch));
+        }
         // The Agent view shows the new session.
         self.chosen.insert(bead.clone(), name.clone());
         let mut list: Vec<SessionView> = self.sessions.as_ref().clone();
@@ -1639,10 +1647,10 @@ impl App {
         list.push(view);
         self.sessions = Arc::new(list);
         self.apply_marks();
-        self.flash(
-            Level::Info,
-            format!("The agent on {} started in {name}.", label(&bead)),
-        );
+        match warning {
+            Some(warning) => self.flash(Level::Warn, format!("{text}: {warning}.")),
+            None => self.flash(Level::Info, format!("{text}.")),
+        }
     }
 
     /// Makes the derived state agree with the state: the selection, the
@@ -1776,7 +1784,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadsLoaded(result) => app.on_beads(result),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),
         Msg::Sessions(list) => app.on_sessions(list, &mut cmds),
-        Msg::AgentStarted(view) => app.on_started(view),
+        Msg::AgentStarted { view, warning } => app.on_started(view, warning),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);
             let title = format!("Cannot start an agent on {}", label(&bead));

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use bdd_core::runtime::{
     CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime,
-    RuntimeOptions, StartOptions,
+    RuntimeOptions, StartOptions, StartWarning,
 };
 use bdd_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, Config, CoreError, HookRecord,
@@ -151,10 +151,14 @@ impl TestEnv {
     }
 
     async fn open_with_interval(&self, interval: Duration) -> Runtime {
+        self.open_with(self.config(), interval).await
+    }
+
+    async fn open_with(&self, config: Config, interval: Duration) -> Runtime {
         let agents = AgentRegistry::builtin().expect("agents");
         Runtime::open_with_tmux(
             self.paths.clone(),
-            self.config(),
+            config,
             agents,
             self.options(interval),
             self.tmux.clone(),
@@ -833,7 +837,8 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
     let first = runtime
         .start_agent_with("t.1", "One", options(None, false))
         .await
-        .expect("first start");
+        .expect("first start")
+        .view;
     assert_eq!(first.session.name, "bdd-t_1");
     let err = runtime
         .start_agent_with("t.1", "One", options(None, false))
@@ -844,7 +849,8 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
         let view = runtime
             .start_agent_with("t.1", "One", options(None, true))
             .await
-            .expect("start with allow_more");
+            .expect("start with allow_more")
+            .view;
         assert_eq!(view.session.name, expected);
         assert_eq!(view.session.bead_id, "t.1");
         assert_eq!(view.session.worktree, None);
@@ -854,7 +860,8 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
     let other = runtime
         .start_agent_with("t_1", "Other", options(None, false))
         .await
-        .expect("start of t_1");
+        .expect("start of t_1")
+        .view;
     assert_eq!(other.session.name, "bdd-t_1-4");
     let panes = env.tmux.list_panes().await.expect("list panes");
     let bead_of = |name: &str| {
@@ -902,7 +909,8 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
     let again = runtime
         .start_agent_with("t.1", "One", options(None, true))
         .await
-        .expect("start again");
+        .expect("start again")
+        .view;
     assert_eq!(again.session.name, "bdd-t_1-2");
     let names: Vec<String> = env
         .store()
@@ -917,8 +925,9 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
 #[tokio::test]
 async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     let env = TestEnv::new(AGENT);
+    // The default `agent.worktree = true` and git do not give a worktree.
+    env.git_init();
     let mut config = env.config();
-    config.agent.worktree = true;
     if let Some(claude) = config.agents.get_mut("claude") {
         claude.args = vec!["--dangerously-skip-permissions".to_owned()];
         claude.permission_mode = Some("bypassPermissions".to_owned());
@@ -943,6 +952,7 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     assert!(view.session.is_project());
     assert_eq!(view.session.worktree, None);
     assert_eq!(view.session.workdir, env.root);
+    assert!(!env.root.join(".bdd").exists());
 
     let argv = env.wait_argv(name).await;
     let uuid = view.session.agent_session_id.expect("uuid").to_string();
@@ -1031,7 +1041,8 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let view = runtime
         .start_agent_with("t.1", "One", options(Some(true), false))
         .await
-        .expect("start");
+        .expect("start")
+        .view;
     let tree = env.root.join(".bdd/worktrees/bdd-t_1");
     assert_eq!(view.session.workdir, tree);
     let worktree = view.session.worktree.clone().expect("worktree");
@@ -1070,7 +1081,8 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let second = runtime
         .start_agent_with("t.1", "One", options(Some(true), true))
         .await
-        .expect("second start");
+        .expect("second start")
+        .view;
     assert_eq!(second.session.name, "bdd-t_1-2");
     let second_tree = second.session.worktree.clone().expect("worktree");
     assert_eq!(second_tree.path, env.root.join(".bdd/worktrees/bdd-t_1-2"));
@@ -1083,7 +1095,8 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let again = runtime
         .start_agent_with("t.1", "One", options(Some(true), false))
         .await
-        .expect("start again");
+        .expect("start again")
+        .view;
     assert_eq!(again.session.name, "bdd-t_1");
     assert_eq!(again.session.worktree.as_ref(), Some(&worktree));
 
@@ -1128,12 +1141,106 @@ async fn a_worktree_needs_a_git_repository() {
     assert!(runtime.sessions().borrow().is_empty());
     assert!(!env.root.join(".bdd").exists());
     // The failed start released its name.
-    let view = runtime
+    let started = runtime
         .start_agent_with("t.1", "One", options(Some(false), false))
         .await
         .expect("start without a worktree");
-    assert_eq!(view.session.name, "bdd-t_1");
-    assert_eq!(view.session.workdir, env.root);
+    assert_eq!(started.warning, None);
+    assert_eq!(started.view.session.name, "bdd-t_1");
+    assert_eq!(started.view.session.workdir, env.root);
+}
+
+#[tokio::test]
+async fn the_default_setting_outside_git_starts_in_the_project_root_with_a_warning() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let started = runtime
+        .start_agent_with("t.1", "One", options(None, false))
+        .await
+        .expect("start without git");
+    assert_eq!(started.warning, Some(StartWarning::NotGitRepository));
+    assert!(
+        started
+            .warning
+            .expect("warning")
+            .to_string()
+            .contains("agent.worktree = false"),
+    );
+    assert_eq!(started.view.session.name, "bdd-t_1");
+    assert_eq!(started.view.session.workdir, env.root);
+    assert_eq!(started.view.session.worktree, None);
+    assert!(!env.root.join(".bdd").exists());
+    env.wait_argv("bdd-t_1").await;
+    let cwd =
+        std::fs::read_to_string(env.paths.data_dir().join("argv/bdd-t_1.cwd")).expect("cwd file");
+    assert_eq!(Path::new(cwd.trim()), env.root);
+    // A resume stays in the directory of the record.
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    let resumed = runtime
+        .resume_agent("bdd-t_1", (80, 24))
+        .await
+        .expect("resume");
+    assert_eq!(resumed.session.workdir, env.root);
+    assert_eq!(resumed.session.worktree, None);
+}
+
+#[tokio::test]
+async fn the_default_setting_gives_each_bead_session_a_worktree() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    assert!(Config::default().agent.worktree);
+    let runtime = env.open().await;
+    let started = runtime
+        .start_agent_with("t.1", "One", options(None, false))
+        .await
+        .expect("start with the default setting");
+    assert_eq!(started.warning, None);
+    let tree = env.root.join(".bdd/worktrees/bdd-t_1");
+    assert_eq!(started.view.session.workdir, tree);
+    let worktree = started.view.session.worktree.expect("worktree");
+    assert_eq!(
+        (worktree.path, worktree.branch.as_str()),
+        (tree, "bead/t.1")
+    );
+    let view = runtime
+        .start_agent("t.2", "Two", (80, 24))
+        .await
+        .expect("start_agent with the default setting");
+    assert_eq!(
+        view.session.worktree.map(|tree| tree.branch).as_deref(),
+        Some("bead/t.2")
+    );
+    // `--no-worktree` and `w` give the project root.
+    let started = runtime
+        .start_agent_with("t.3", "Three", options(Some(false), false))
+        .await
+        .expect("start in the project root");
+    assert_eq!(started.view.session.workdir, env.root);
+    assert_eq!(started.view.session.worktree, None);
+
+    // `agent.worktree = false` gives the project root, `--worktree` a worktree.
+    let mut config = env.config();
+    config.agent.worktree = false;
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let started = runtime
+        .start_agent_with("t.4", "Four", options(None, false))
+        .await
+        .expect("start with agent.worktree = false");
+    assert_eq!(started.view.session.workdir, env.root);
+    assert_eq!(started.view.session.worktree, None);
+    let started = runtime
+        .start_agent_with("t.5", "Five", options(Some(true), false))
+        .await
+        .expect("start with --worktree");
+    assert_eq!(
+        started
+            .view
+            .session
+            .worktree
+            .map(|tree| tree.branch)
+            .as_deref(),
+        Some("bead/t.5")
+    );
 }
 
 #[tokio::test]
@@ -1174,7 +1281,8 @@ async fn a_project_root_below_the_git_top_level_runs_in_the_same_place() {
     let view = runtime
         .start_agent_with("t.1", "One", options(Some(true), false))
         .await
-        .expect("start");
+        .expect("start")
+        .view;
     let tree = env.root.join(".bdd/worktrees/bdd-t_1");
     assert_eq!(
         view.session.worktree.map(|tree| tree.path),
@@ -1198,7 +1306,7 @@ async fn parallel_worktree_starts_get_their_own_names_and_branches() {
         runtime.start_agent_with("t.1", "One", options(Some(true), false)),
     );
     let (ok, err) = match (a, b) {
-        (Ok(view), Err(err)) | (Err(err), Ok(view)) => (view, err),
+        (Ok(started), Err(err)) | (Err(err), Ok(started)) => (started.view, err),
         other => panic!("one start must fail: {other:?}"),
     };
     assert_eq!(ok.session.name, "bdd-t_1");
@@ -1214,7 +1322,7 @@ async fn parallel_worktree_starts_get_their_own_names_and_branches() {
     let mut pairs: Vec<(String, String)> = [a, b]
         .into_iter()
         .map(|view| {
-            let view = view.expect("start");
+            let view = view.expect("start").view;
             let tree = view.session.worktree.expect("worktree");
             (view.session.name, tree.branch)
         })

@@ -120,10 +120,11 @@ pub enum CoreError {
         path: PathBuf,
     },
     /// The project is not in a git repository, so `bdd` cannot make a
-    /// worktree.
+    /// worktree. Only an explicit worktree request gives this error: with
+    /// the setting `agent.worktree`, the agent runs in the project root.
     #[error(
         "{} is not in a git repository, so bdd cannot make a worktree. \
-         Start the agent without a worktree or set agent.worktree = false",
+         Start the agent without --worktree",
         dir.display()
     )]
     NotGitRepository {

@@ -22,6 +22,7 @@
 mod monitor;
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -82,6 +83,47 @@ pub struct StartOptions {
     pub worktree: Option<bool>,
     /// Start the agent also when the bead has a live session already.
     pub allow_more: bool,
+}
+
+/// The result of [`Runtime::start_agent_with`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Started {
+    /// The new session.
+    pub view: SessionView,
+    /// A problem that did not stop the start.
+    pub warning: Option<StartWarning>,
+}
+
+/// A problem that does not stop a start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartWarning {
+    /// The setting `agent.worktree` asks for a worktree, but the project root
+    /// is not in a git repository. The agent runs in the project root.
+    NotGitRepository,
+}
+
+impl fmt::Display for StartWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotGitRepository => f.write_str(
+                "the project root is not in a git repository, so the agent runs there \
+                 without a worktree. Set agent.worktree = false to stop this warning",
+            ),
+        }
+    }
+}
+
+/// Where a new session runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorktreeMode {
+    /// In the project root.
+    Off,
+    /// In a new git worktree. Outside git, in the project root with
+    /// [`StartWarning::NotGitRepository`].
+    Preferred,
+    /// In a new git worktree. Outside git, the start fails with
+    /// [`CoreError::NotGitRepository`].
+    Required,
 }
 
 /// One agent session with its current status.
@@ -242,7 +284,8 @@ impl Runtime {
 
     /// Starts an agent on a bead. `size` is the pane size (columns, rows).
     /// Refuses when a live session for the bead exists. The setting
-    /// `agent.worktree` decides about a git worktree.
+    /// `agent.worktree` decides about a git worktree. A [`StartWarning`]
+    /// goes only to the log.
     pub async fn start_agent(
         &self,
         bead_id: &str,
@@ -253,7 +296,8 @@ impl Runtime {
             size,
             ..StartOptions::default()
         };
-        self.start_agent_with(bead_id, bead_title, options).await
+        let started = self.start_agent_with(bead_id, bead_title, options).await?;
+        Ok(started.view)
     }
 
     /// Starts an agent on a bead with [`StartOptions`].
@@ -262,20 +306,28 @@ impl Runtime {
     /// [`CoreError::SessionLive`]. With a worktree, the agent runs in
     /// `<project root>/.bdd/worktrees/<session name>` (see
     /// [`crate::worktree`]), and the record has the worktree and its branch.
+    /// When only the setting `agent.worktree` asks for a worktree and the
+    /// project root is not in a git repository, the agent runs in the project
+    /// root and the result has [`StartWarning::NotGitRepository`].
     /// An empty bead id gives [`CoreError::EmptyBeadId`].
     pub async fn start_agent_with(
         &self,
         bead_id: &str,
         bead_title: &str,
         options: StartOptions,
-    ) -> Result<SessionView> {
+    ) -> Result<Started> {
         if bead_id.is_empty() {
             return Err(CoreError::EmptyBeadId);
         }
-        let use_worktree = options.worktree.unwrap_or(self.inner.config.agent.worktree);
+        let mode = match options.worktree {
+            Some(true) => WorktreeMode::Required,
+            Some(false) => WorktreeMode::Off,
+            None if self.inner.config.agent.worktree => WorktreeMode::Preferred,
+            None => WorktreeMode::Off,
+        };
         let base = session_name_for_bead(bead_id);
         let (size, allow_more) = (options.size, options.allow_more);
-        self.start(bead_id, bead_title, base, use_worktree, size, allow_more)
+        self.start(bead_id, bead_title, base, mode, size, allow_more)
             .await
     }
 
@@ -293,7 +345,10 @@ impl Runtime {
         allow_more: bool,
     ) -> Result<SessionView> {
         let base = session_name_for_project(&self.inner.options.project_root);
-        self.start("", "", base, false, size, allow_more).await
+        let started = self
+            .start("", "", base, WorktreeMode::Off, size, allow_more)
+            .await?;
+        Ok(started.view)
     }
 
     /// Starts an agent session. An empty `bead_id` gives a project session.
@@ -303,10 +358,10 @@ impl Runtime {
         bead_id: &str,
         bead_title: &str,
         base: String,
-        use_worktree: bool,
+        mode: WorktreeMode,
         size: (u16, u16),
         allow_more: bool,
-    ) -> Result<SessionView> {
+    ) -> Result<Started> {
         let inner = &self.inner;
         let mut state = inner.state.lock().await;
         self.tick(&mut state, false).await?;
@@ -314,7 +369,10 @@ impl Runtime {
             self.refuse_live_bead(bead_id)?;
         }
         let name = self.free_session_name(&state, &base, bead_id);
-        let (workdir, worktree) = if use_worktree {
+        let mut warning = None;
+        let (workdir, worktree) = if mode == WorktreeMode::Off {
+            (inner.options.project_root.clone(), None)
+        } else {
             // git can take seconds, so the monitor runs while git works.
             inner
                 .reserved_names()
@@ -329,7 +387,15 @@ impl Runtime {
             drop(git);
             state = inner.state.lock().await;
             drop(reservation);
-            let prepared = prepared?;
+            let prepared = match prepared {
+                Ok(prepared) => Some(prepared),
+                Err(CoreError::NotGitRepository { dir }) if mode == WorktreeMode::Preferred => {
+                    tracing::warn!(dir = %dir.display(), "not in a git repository: no worktree");
+                    warning = Some(StartWarning::NotGitRepository);
+                    None
+                }
+                Err(err) => return Err(err),
+            };
             // A second process can have used the name in the meantime.
             self.tick(&mut state, false).await?;
             if !allow_more {
@@ -338,9 +404,10 @@ impl Runtime {
             if !self.name_is_free(&state, &name, bead_id) {
                 return Err(bdd_tmux::TmuxError::DuplicateSession(name).into());
             }
-            (prepared.workdir, Some(prepared.worktree))
-        } else {
-            (inner.options.project_root.clone(), None)
+            match prepared {
+                Some(prepared) => (prepared.workdir, Some(prepared.worktree)),
+                None => (inner.options.project_root.clone(), None),
+            }
         };
         self.clear_dead_session(&state, &name).await?;
 
@@ -384,8 +451,10 @@ impl Runtime {
         let project = record.is_project();
         tracing::info!(session = %name, bead = bead_id, project, "agent started");
         self.tick(&mut state, false).await?;
-        self.view(&name)
-            .ok_or_else(|| CoreError::UnknownSession(name.clone()))
+        let view = self
+            .view(&name)
+            .ok_or_else(|| CoreError::UnknownSession(name.clone()))?;
+        Ok(Started { view, warning })
     }
 
     /// Starts an exited session again with `--resume`.
