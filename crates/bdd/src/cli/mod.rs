@@ -172,7 +172,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Ls { json } => {
             let ctx = AppContext::load(&options).await?;
-            ls::run(&ctx, json)
+            ls::run(&ctx, json).await
         }
         Command::Attach { target } => {
             let ctx = AppContext::load(&options).await?;

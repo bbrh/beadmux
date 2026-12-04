@@ -478,3 +478,60 @@ fn an_empty_line_separates_the_groups_of_the_tree() {
     assert_eq!(tree_line(buf, last - 1), "");
     assert!(tree_line(buf, last - 2).contains("x-f"));
 }
+
+/// A session on `bead_id` in the worktree `bead/<id>` with a git state.
+fn worktree_session(
+    bead_id: &str,
+    status: AgentStatus,
+    state: bdd_core::WorktreeState,
+) -> bdd_core::runtime::SessionView {
+    let mut view = session(bead_id, status);
+    view.session.worktree = Some(bdd_core::Worktree {
+        path: format!("/work/demo/.bdd/worktrees/{}", view.session.name).into(),
+        branch: format!("bead/{bead_id}"),
+    });
+    view.worktree_state = Some(state);
+    view
+}
+
+fn counts(changed: u32, untracked: u32, unmerged: u32) -> bdd_core::WorktreeState {
+    bdd_core::WorktreeState::Known(bdd_core::WorktreeCounts {
+        changed_files: changed,
+        untracked_files: untracked,
+        unmerged_commits: unmerged,
+        base: "main".to_owned(),
+    })
+}
+
+#[test]
+fn agent_view_and_tree_show_the_git_state_of_the_worktrees() {
+    let mut app = loaded(110, 12);
+    let list = vec![
+        // Work that is not committed and commits that are not merged.
+        worktree_session("bdtest-hkd.2", AgentStatus::Running, counts(3, 1, 2)),
+        // An exited agent with a commit that is not merged.
+        worktree_session(
+            "bdtest-hkd.1",
+            AgentStatus::Exited { code: Some(0) },
+            counts(0, 0, 1),
+        ),
+        // A clean and merged worktree has no marker.
+        worktree_session("bdtest-hkd.3", AgentStatus::Idle, counts(0, 0, 0)),
+        worktree_session(
+            "bdtest-a91",
+            AgentStatus::Idle,
+            bdd_core::WorktreeState::Unknown,
+        ),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    let running = draw(&app);
+    select(&mut app, "bdtest-hkd.1");
+    let exited = draw(&app);
+    select(&mut app, "bdtest-hkd.3");
+    let clean = draw(&app);
+    press(&mut app, 'a');
+    select(&mut app, "bdtest-a91");
+    let unknown = draw(&app);
+    assert_snapshot!(format!("{running}\n{exited}\n{clean}\n{unknown}"));
+}

@@ -82,9 +82,15 @@ pub fn lines(app: &App) -> Vec<Line<'static>> {
     beads.extend(bead(BeadStatus::Open, true));
     beads.extend(bead(BeadStatus::Deferred, false));
     beads.extend(bead(BeadStatus::Closed, false));
+    let worktree = vec![
+        Span::styled(text::pad("Worktree", key_width), theme::dim()),
+        Span::styled(theme::WORK_GLYPH.to_string(), theme::work()),
+        Span::styled(" changes or commits that are not merged", theme::dim()),
+    ];
     docs.push(DocLine::blank());
     docs.push(DocLine::new(agents));
     docs.push(DocLine::new(beads));
+    docs.push(DocLine::new(worktree));
     let inner = width(app.screen).saturating_sub(4);
     text::wrap(&docs, usize::from(inner))
 }

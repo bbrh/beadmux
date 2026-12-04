@@ -131,6 +131,11 @@ pub struct AgentSection {
     /// in the project root and the start gives a warning. A project session
     /// never has a worktree.
     pub worktree: bool,
+    /// The base branch for the count of the commits of a worktree that are
+    /// not merged, for example `main` or `origin/main`. `None` uses the
+    /// branch that the main worktree has checked out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
 }
 
 impl Default for AgentSection {
@@ -138,6 +143,20 @@ impl Default for AgentSection {
         Self {
             default: "claude".to_string(),
             worktree: true,
+            base_branch: None,
+        }
+    }
+}
+
+impl AgentSection {
+    /// Returns the key and the problem of the first value that is not valid.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        match self.base_branch.as_deref() {
+            Some("") => Err(("agent.base_branch", "the value is empty".to_owned())),
+            Some(base) if base.starts_with('-') => {
+                Err(("agent.base_branch", format!("{base:?} starts with -")))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -335,7 +354,7 @@ const BEADS_KEYS: &[&str] = &[
     "command_timeout_secs",
 ];
 const TMUX_KEYS: &[&str] = &["socket", "user_config"];
-const AGENT_KEYS: &[&str] = &["default", "worktree"];
+const AGENT_KEYS: &[&str] = &["default", "worktree", "base_branch"];
 const UI_KEYS: &[&str] = &[
     "default_view",
     "capture_interval_ms",
@@ -417,8 +436,9 @@ impl Config {
                 .try_into()
                 .map_err(|e: toml::de::Error| toml_err(e.to_string()))?;
             config
-                .ui
+                .agent
                 .check()
+                .and_then(|()| config.ui.check())
                 .map_err(|(key, reason)| CoreError::InvalidConfig {
                     path: source.path.to_path_buf(),
                     key: key.to_owned(),
@@ -787,6 +807,32 @@ mod tests {
             &ConfigOverrides::default(),
         );
         assert!(matches!(negative, Err(CoreError::Toml { .. })));
+    }
+
+    #[test]
+    fn a_project_file_can_set_the_base_branch() {
+        let (config, warnings) = load("", "[agent]\nbase_branch = \"origin/main\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.agent.base_branch.as_deref(), Some("origin/main"));
+        assert_eq!(Config::default().agent.base_branch, None);
+        for (value, reason) in [("", "empty"), ("--all", "starts with -")] {
+            let text = format!("[agent]\nbase_branch = {value:?}\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig {
+                    key, reason: got, ..
+                } => {
+                    assert_eq!(key, "agent.base_branch");
+                    assert!(got.contains(reason), "{got}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
     }
 
     #[test]

@@ -1,11 +1,12 @@
-//! `bdd ls`: the agent sessions of the workspace, as a table or as JSON. The
-//! table has a BRANCH column when a session has a git worktree.
+//! `bdd ls`: the agent sessions of the workspace, as a table or as JSON. When
+//! a session has a git worktree, the table has the columns BRANCH, CHANGED
+//! and UNMERGED (ARCHITECTURE 8.9).
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use bdd_core::AgentStatus;
 use bdd_core::runtime::SessionView;
+use bdd_core::{AgentStatus, WorktreeCounts, WorktreeState};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
@@ -13,8 +14,9 @@ use uuid::Uuid;
 use crate::context::AppContext;
 
 /// Runs the command.
-pub fn run(ctx: &AppContext, json: bool) -> anyhow::Result<ExitCode> {
+pub async fn run(ctx: &AppContext, json: bool) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
+    runtime.refresh_worktrees().await;
     let sessions = runtime.sessions().borrow().clone();
     let now = Utc::now();
     if json {
@@ -27,6 +29,10 @@ pub fn run(ctx: &AppContext, json: bool) -> anyhow::Result<ExitCode> {
 
 /// The BEAD cell of a project session in the table.
 const PROJECT_CELL: &str = "(project)";
+/// A cell without a value: the session has no worktree.
+const NONE_CELL: &str = "-";
+/// A cell with an unknown value: the git state of the worktree is unknown.
+const UNKNOWN_CELL: &str = "?";
 
 /// One session in the JSON output.
 #[derive(Debug, Serialize)]
@@ -47,6 +53,15 @@ struct JsonRow<'a> {
     worktree: Option<&'a Path>,
     /// The branch of the git worktree, if any.
     branch: Option<&'a str>,
+    /// The tracked files with changes that are not committed. `null` without
+    /// a worktree, or when its git state is unknown.
+    changed_files: Option<u32>,
+    /// The files that git does not track and does not ignore.
+    untracked_files: Option<u32>,
+    /// The commits of the branch that are not in `base`.
+    unmerged_commits: Option<u32>,
+    /// The base branch of `unmerged_commits`.
+    base: Option<&'a str>,
     created_at: DateTime<Utc>,
     resumed_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
@@ -57,6 +72,7 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
         .iter()
         .map(|view| {
             let session = &view.session;
+            let counts = counts(view);
             JsonRow {
                 bead_id: (!session.is_project()).then_some(session.bead_id.as_str()),
                 session: &session.name,
@@ -72,6 +88,10 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
                 workdir: &session.workdir,
                 worktree: session.worktree.as_ref().map(|tree| tree.path.as_path()),
                 branch: session.worktree.as_ref().map(|tree| tree.branch.as_str()),
+                changed_files: counts.map(|c| c.changed_files),
+                untracked_files: counts.map(|c| c.untracked_files),
+                unmerged_commits: counts.map(|c| c.unmerged_commits),
+                base: counts.map(|c| c.base.as_str()),
                 created_at: session.created_at,
                 resumed_at: session.resumed_at,
                 ended_at: session.ended_at,
@@ -81,6 +101,25 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
     serde_json::to_string_pretty(&rows)
 }
 
+/// The result of the last worktree check, when it is known.
+fn counts(view: &SessionView) -> Option<&WorktreeCounts> {
+    match view.worktree_state.as_ref()? {
+        WorktreeState::Known(counts) => Some(counts),
+        WorktreeState::Unknown => None,
+    }
+}
+
+/// The CHANGED and UNMERGED cells. CHANGED counts the untracked files too.
+fn git_cells(view: &SessionView) -> [String; 2] {
+    if view.session.worktree.is_none() {
+        return [NONE_CELL, NONE_CELL].map(str::to_owned);
+    }
+    match counts(view) {
+        Some(counts) => [counts.uncommitted(), counts.unmerged_commits].map(|n| n.to_string()),
+        None => [UNKNOWN_CELL, UNKNOWN_CELL].map(str::to_owned),
+    }
+}
+
 fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
     if sessions.is_empty() {
         return "No agent sessions.\n".to_owned();
@@ -88,7 +127,7 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
     let branches = sessions.iter().any(|view| view.session.worktree.is_some());
     let mut header = vec!["BEAD", "SESSION"];
     if branches {
-        header.push("BRANCH");
+        header.extend(["BRANCH", "CHANGED", "UNMERGED"]);
     }
     header.extend(["STATUS", "AGE"]);
     let header: Vec<String> = header.into_iter().map(str::to_owned).collect();
@@ -111,7 +150,8 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
                     .worktree
                     .as_ref()
                     .map(|tree| tree.branch.as_str());
-                row.push(branch.unwrap_or("-").to_owned());
+                row.push(branch.unwrap_or(NONE_CELL).to_owned());
+                row.extend(git_cells(view));
             }
             row.push(status);
             row.push(format_age(
@@ -181,6 +221,7 @@ mod tests {
             status,
             attached: false,
             last_activity: now() - age,
+            worktree_state: None,
         }
     }
 
@@ -223,23 +264,46 @@ x.1         bdd-x_1         Exited (3)         2h
         view
     }
 
+    fn known(changed: u32, untracked: u32, unmerged: u32) -> Option<WorktreeState> {
+        Some(WorktreeState::Known(WorktreeCounts {
+            changed_files: changed,
+            untracked_files: untracked,
+            unmerged_commits: unmerged,
+            base: "main".to_owned(),
+        }))
+    }
+
     #[test]
-    fn table_shows_the_branch_when_a_session_has_a_worktree() {
+    fn table_shows_the_branch_and_the_git_state_when_a_session_has_a_worktree() {
+        let mut first = with_worktree(
+            view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
+            "bead/x.1",
+        );
+        first.worktree_state = known(3, 1, 2);
         let mut second = view("x.1", AgentStatus::Idle, TimeDelta::minutes(1));
         second.session.name = "bdd-x_1-2".to_owned();
+        let mut second = with_worktree(second, "bead/x.1-2");
+        second.worktree_state = Some(WorktreeState::Unknown);
+        let mut third = view(
+            "x.1",
+            AgentStatus::Exited { code: None },
+            TimeDelta::hours(3),
+        );
+        third.session.name = "bdd-x_1-3".to_owned();
+        let mut third = with_worktree(third, "bead/x.1-3");
+        third.worktree_state = known(0, 0, 0);
         let sessions = [
-            with_worktree(
-                view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
-                "bead/x.1",
-            ),
-            with_worktree(second, "bead/x.1-2"),
+            first,
+            second,
+            third,
             view("y.2", AgentStatus::Waiting, TimeDelta::seconds(5)),
         ];
         let expected = "\
-BEAD  SESSION    BRANCH      STATUS   AGE
-x.1   bdd-x_1    bead/x.1    Running  4m
-x.1   bdd-x_1-2  bead/x.1-2  Idle     1m
-y.2   bdd-y_2    -           Waiting  5s
+BEAD  SESSION    BRANCH      CHANGED  UNMERGED  STATUS   AGE
+x.1   bdd-x_1    bead/x.1    4        2         Running  4m
+x.1   bdd-x_1-2  bead/x.1-2  ?        ?         Idle     1m
+x.1   bdd-x_1-3  bead/x.1-3  0        0         Exited   3h
+y.2   bdd-y_2    -           -        -         Waiting  5s
 ";
         assert_eq!(render_table(&sessions, now()), expected);
     }
@@ -266,20 +330,43 @@ x.1        bdd-x_1        Running  4m
     }
 
     #[test]
-    fn json_has_the_worktree_and_the_branch() {
+    fn json_has_the_worktree_the_branch_and_the_git_state() {
+        let mut known_state = with_worktree(
+            view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
+            "bead/x.1",
+        );
+        known_state.worktree_state = known(3, 1, 2);
+        let mut unknown = with_worktree(
+            view("x.2", AgentStatus::Idle, TimeDelta::minutes(4)),
+            "bead/x.2",
+        );
+        unknown.worktree_state = Some(WorktreeState::Unknown);
         let sessions = [
-            with_worktree(
-                view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
-                "bead/x.1",
-            ),
+            known_state,
+            unknown,
             view("y.2", AgentStatus::Idle, TimeDelta::minutes(4)),
         ];
         let value: serde_json::Value =
             serde_json::from_str(&render_json(&sessions, now()).unwrap()).unwrap();
         assert_eq!(value[0]["branch"], "bead/x.1");
         assert_eq!(value[0]["worktree"], "/repo/.bdd/worktrees/bdd-x_1");
-        assert_eq!(value[1]["branch"], serde_json::Value::Null);
-        assert_eq!(value[1]["worktree"], serde_json::Value::Null);
+        assert_eq!(value[0]["changed_files"], 3);
+        assert_eq!(value[0]["untracked_files"], 1);
+        assert_eq!(value[0]["unmerged_commits"], 2);
+        assert_eq!(value[0]["base"], "main");
+        assert_eq!(value[1]["branch"], "bead/x.2");
+        let null = serde_json::Value::Null;
+        for key in [
+            "changed_files",
+            "untracked_files",
+            "unmerged_commits",
+            "base",
+        ] {
+            assert_eq!(value[1][key], null, "{key}");
+            assert_eq!(value[2][key], null, "{key}");
+        }
+        assert_eq!(value[2]["branch"], null);
+        assert_eq!(value[2]["worktree"], null);
     }
 
     #[test]

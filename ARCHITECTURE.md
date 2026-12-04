@@ -102,7 +102,7 @@ application state. Background tasks send messages to the main task through one
 | --- | --- | --- |
 | `BeadsSync` | Runs `bd list` and sends a new snapshot. | File change in the workspace, a timer, or a reload command. |
 | `DetailLoader` | Runs `bd show` and `bd comments` for the selected bead. | A change of selection, with a debounce. |
-| `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). |
+| `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees (8.9). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, and a session with a worktree that starts or changes to `Idle` or `Exited`. |
 | `PaneStream` | Captures the pane of the agent in the right panel and sends frames. | A 100 ms timer, only while the Agent view is visible. |
 
 Three more processes are part of the system:
@@ -146,7 +146,7 @@ bdd/
 │   │       │   ├── store.rs    # sessions.json, with a file lock
 │   │       │   └── reconcile.rs
 │   │       ├── runtime/        # start, stop, resume, monitor
-│   │       ├── worktree.rs     # git worktree and branch of a session
+│   │       ├── worktree.rs     # git worktree, branch and git state of a session
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdd tmux server
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
@@ -821,6 +821,59 @@ directory is gone, the resume fails with `CoreError::WorkdirMissing`.
 hook can make the start slow: the hook of `bd` added about 10 seconds in a
 test. The git timeout is 300 seconds. The monitor continues while git works.
 
+**The git state of a worktree.** A worktree keeps the work of its agent after
+the agent stops, so `bdd` shows the work that is not merged. For each session
+with a worktree, live or exited, `Runtime::refresh_worktrees` reads:
+
+- The changed files: `git --no-optional-locks status --porcelain=v2 -z
+  --untracked-files=all` in the worktree. `changed_files` counts the tracked
+  files with a change, staged or not staged. `untracked_files` counts the
+  files that git does not track and does not ignore.
+- The commits that are not merged: `git --no-optional-locks rev-list --count
+  --end-of-options <base>..<branch> --`, where `<branch>` is the branch of
+  the record.
+
+The base branch is the setting `agent.base_branch`, else the branch that the
+main worktree has checked out (the first entry of `git worktree list
+--porcelain`). The setting accepts each revision that git knows, for example
+`origin/main`. A project file can set it.
+
+`rev-list` counts the commits that are not in the history of the base
+branch. A squash merge and a rebase merge make new commits, so the count
+stays above 0 after such a merge, for example after a merge on GitHub. `git
+cherry` sees a rebase merge, but not a squash merge, so `bdd` does not use
+it. Set `agent.base_branch = "origin/main"` and run `git fetch` to see a
+fast-forward merge or a merge commit on the remote.
+
+The rules of the check:
+
+- `--no-optional-locks` stops the optional lock of `git status`, so the
+  check never takes `index.lock` while the agent runs git.
+- The agent can write each file in its worktree, also the `.git` file and
+  the `.git` files of submodules. Such a file can point to a repository
+  whose configuration runs a command, for example `core.fsmonitor`. Thus
+  the check never lets git read these files. Each call gets `--git-dir` with
+  the administrative directory of the worktree, and `--work-tree`. `bdd`
+  finds the administrative directory in `<common git dir>/worktrees/*/gitdir`
+  of the main repository. `git status` gets `--ignore-submodules=dirty`, so
+  it starts no `git status` in a submodule. Thus the changes in the work tree
+  of a submodule do not count. A new commit of a submodule counts.
+- Each git call has a time limit of 10 seconds, not the 300 seconds of
+  `git worktree add`.
+- The check runs in its own loop, next to the monitor loop in the task of
+  `Runtime::spawn_monitor`. It runs every 5 seconds, and at once when a tick
+  sees a session with a worktree that is new, or that changed to `Idle` or
+  `Exited`. It runs git without the state lock, so a monitor tick never waits
+  for git. The results go to a separate map with a plain mutex. A tick copies
+  them into its views.
+- A missing worktree directory, a directory without its `.git` file, a
+  directory that is not a worktree of the repository, a main worktree
+  without a branch, and a git error give `WorktreeState::Unknown`.
+  The log gets one warning when the state becomes unknown. The TUI
+  continues.
+- `SessionView::worktree_state` is `None` for a session without a worktree,
+  and before the first check.
+
 Claude Code can show a folder trust dialog in a new directory. A pane rule
 gives `Waiting` for this dialog, and the user answers it in the live focus.
 
@@ -889,6 +942,15 @@ record becomes a project session at the reconciliation. `bdd attach`,
 `bdd stop` and `bdd resume` find a project session by its session name.
 `bdd ls` shows `(project)` in the BEAD column, and `null` as `bead_id` in the
 JSON output.
+
+When a session has a worktree, the `bdd ls` table has the columns BRANCH,
+CHANGED and UNMERGED. CHANGED counts the changed files and the untracked
+files, and UNMERGED counts the commits that are not in the base branch (8.9).
+`-` marks a session without a worktree, and `?` an unknown git state. The
+JSON output has the fields `changed_files`, `untracked_files`,
+`unmerged_commits` and `base`. They are `null` for a session without a
+worktree and for an unknown state. `bdd ls` runs the worktree check before
+it prints.
 
 ## 9. TUI
 
@@ -972,7 +1034,11 @@ Tests call `update` directly with messages. They do not need a terminal,
 - **Agent**: a status line (`● Running · claude · 4m · bdd-bdtest-hkd_2`),
   then the last pane frame. When the bead has more than one session, the line
   starts with the position, for example `2/2`. When the session has a
-  worktree, the branch comes before the session name.
+  worktree, the branch and the git state of the worktree (8.9) come before
+  the session name: `bead/x.1 · 3 changed · 2 not in main · bdd-x_1`.
+  `changed` counts the changed files and the untracked files. A clean and
+  merged worktree shows no count. An unknown state shows
+  `git state unknown`. Exited sessions show the state too.
 
 When the selected bead has an agent session, the right panel shows the mode
 that the user selected last. When the bead has no agent session, the panel
@@ -1034,6 +1100,10 @@ layout does not change.
 - `Enter`, `f`, `p`, `x`, `r` and the pane stream use the selected session.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
+- The marker `±` follows the agent marker when a worktree of the bead has
+  changes that are not committed or commits that are not in the base branch
+  (8.9), for example `✕±`. An exited session counts too: its work stays in
+  the worktree until the user removes it.
 - `n` and `N` go through each waiting session, also through two waiting
   sessions on one bead.
 - `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
@@ -1190,7 +1260,8 @@ Built-in defaults come first. The global file overrides them. The project
 file overrides the global file. Command-line flags override all files. An
 unknown key gives a warning. A value of the wrong type, or a value out of its
 range (for example `ui.tree_width = 95`), stops `bdd` with an error that
-names the file.
+names the file. An empty `agent.base_branch`, or one that starts with `-`,
+is also an error.
 
 ```toml
 [beads]
@@ -1206,6 +1277,7 @@ user_config = false            # true: the bdd tmux server reads ~/.tmux.conf
 [agent]
 default = "claude"
 worktree = true                # each new bead agent session gets its own git worktree (8.9)
+# base_branch = "main"         # the base of the commit count of a worktree; default: the branch of the main worktree
 
 [agents.claude]
 command = "claude"
@@ -1308,6 +1380,8 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 - Project sessions: an agent in the project root, without a bead (8.12,
   9.7).
 - The time of the last change of each bead in the tree (9.8).
+- The git state of each worktree: the changed files and the commits that are
+  not merged, in the Agent view, the tree and `bdd ls` (8.9, 9.3, 9.5).
 - Also: the `bdd` tmux server configuration (risk 10), a help overlay that
   scrolls, the removal of old input queues, and the forget race (risk 11).
 

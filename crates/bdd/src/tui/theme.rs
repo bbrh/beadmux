@@ -58,6 +58,15 @@ pub fn code() -> Style {
     Style::new().fg(TEAL)
 }
 
+/// The marker and the counts of a worktree with work that is not merged.
+pub fn work() -> Style {
+    Style::new().fg(AMBER)
+}
+
+/// The tree marker of a bead with a worktree that has changes that are not
+/// committed, or commits that are not in the base branch.
+pub const WORK_GLYPH: char = '±';
+
 /// The style of an agent status glyph or label.
 pub fn agent(status: AgentStatus) -> Style {
     let color = match status {

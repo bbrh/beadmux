@@ -9,9 +9,22 @@
 //! `bdd` makes `.bdd/` with the file `.bdd/.gitignore` (content `*`), so git
 //! ignores the directory. `bdd` never removes a worktree or a branch.
 //!
+//! [`StateCheck`] reads the git state of a worktree: the files with changes
+//! that are not committed, and the commits of the branch that are not in the
+//! base branch. The base branch is the setting `agent.base_branch`, else the
+//! branch of the main worktree ([`main_branch`]). `git rev-list` does not see
+//! a squash merge or a rebase merge, so their commits stay in the count.
+//!
+//! The agent can write each file in its worktree, also the `.git` file and
+//! the `.git` files of submodules. A `.git` file can point to a repository
+//! whose configuration runs a command, for example `core.fsmonitor`. So the
+//! check never lets git read these files: it gives `--git-dir` and
+//! `--work-tree` from the main repository, and `--ignore-submodules=dirty`
+//! stops the `git status` in each submodule.
+//!
 //! All git calls use argv elements, never a shell.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -32,6 +45,12 @@ const GITIGNORE: &str = "*\n";
 /// The time limit of one git call. `git worktree add` checks out the files
 /// and runs the `post-checkout` hook, so it can take a long time.
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
+/// The time limit of one git call of a state check. The checks run again
+/// after a few seconds, so a slow git must not hold them.
+const STATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The git option that stops the optional locks, so that a state check
+/// never takes `index.lock` while the agent runs git.
+const NO_OPTIONAL_LOCKS: &str = "--no-optional-locks";
 /// Environment variables that point git to another repository.
 const GIT_REPO_ENV: [&str; 4] = [
     "GIT_DIR",
@@ -46,6 +65,52 @@ pub(crate) struct Prepared {
     pub worktree: Worktree,
     /// The project root inside the worktree.
     pub workdir: PathBuf,
+}
+
+/// The git state of the worktree of a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeState {
+    /// The result of the last check.
+    Known(WorktreeCounts),
+    /// The last check failed, for example because the worktree directory is
+    /// missing. The log has the reason.
+    Unknown,
+}
+
+impl WorktreeState {
+    /// True when the last check found a change that is not committed, or a
+    /// commit that is not in the base branch.
+    pub fn has_work(&self) -> bool {
+        matches!(self, Self::Known(counts) if counts.has_work())
+    }
+}
+
+/// The work in a worktree that is not in the base branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeCounts {
+    /// The tracked files with a change that is not committed, staged or not
+    /// staged.
+    pub changed_files: u32,
+    /// The files that git does not track and does not ignore.
+    pub untracked_files: u32,
+    /// The commits of the session branch that are not in the base branch.
+    pub unmerged_commits: u32,
+    /// The base branch, for example `main`.
+    pub base: String,
+}
+
+impl WorktreeCounts {
+    /// The files with a change that is not committed, the untracked files
+    /// included.
+    pub fn uncommitted(&self) -> u32 {
+        self.changed_files.saturating_add(self.untracked_files)
+    }
+
+    /// True when a file has a change that is not committed, or a commit is
+    /// not in the base branch.
+    pub fn has_work(&self) -> bool {
+        self.uncommitted() > 0 || self.unmerged_commits > 0
+    }
 }
 
 /// One entry of `git worktree list --porcelain`.
@@ -236,6 +301,166 @@ async fn branches(project_root: &Path) -> Result<HashSet<String>> {
         .collect())
 }
 
+/// The branch that the main worktree has checked out: the first entry of
+/// `git worktree list`. A main worktree without a branch (a detached `HEAD`)
+/// gives [`CoreError::WorktreeState`].
+pub(crate) async fn main_branch(project_root: &Path) -> Result<String> {
+    let args = [
+        NO_OPTIONAL_LOCKS.into(),
+        "worktree".into(),
+        "list".into(),
+        "--porcelain".into(),
+    ];
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    parse_worktree_list(&text)
+        .into_iter()
+        .next()
+        .and_then(|main| main.branch)
+        .ok_or_else(|| CoreError::WorktreeState {
+            path: project_root.to_path_buf(),
+            reason: "the main worktree has no branch checked out. Set agent.base_branch".to_owned(),
+        })
+}
+
+/// The facts from the main repository that the state checks of one round
+/// need. git keeps them outside the worktrees, so an agent cannot change
+/// them.
+#[derive(Debug, Clone)]
+pub(crate) struct StateCheck {
+    /// The base branch of the commit count.
+    base: String,
+    /// The administrative directory of each linked worktree
+    /// (`<common git dir>/worktrees/<id>`), by canonical worktree directory.
+    admin_dirs: HashMap<PathBuf, PathBuf>,
+}
+
+impl StateCheck {
+    /// Reads the base branch and the worktrees of the repository of
+    /// `project_root`. `base` is the setting `agent.base_branch`.
+    pub(crate) async fn load(project_root: &Path, base: Option<&str>) -> Result<Self> {
+        let base = match base {
+            Some(base) => base.to_owned(),
+            None => main_branch(project_root).await?,
+        };
+        Ok(Self {
+            base,
+            admin_dirs: admin_dirs(project_root).await?,
+        })
+    }
+
+    /// Reads the git state of a worktree: `git status` for the files with
+    /// changes, and `git rev-list --count <base>..<branch>` for the commits
+    /// that are not in the base branch. Both calls use
+    /// `--no-optional-locks` and a short time limit.
+    pub(crate) async fn run(&self, tree: &Worktree) -> Result<WorktreeCounts> {
+        let unusable = |reason: &str| CoreError::WorktreeState {
+            path: tree.path.clone(),
+            reason: reason.to_owned(),
+        };
+        if !tree.path.is_dir() {
+            return Err(unusable("the directory is missing"));
+        }
+        // Without its `.git` file the worktree is broken, and git would show
+        // each file as deleted.
+        if tree.path.join(".git").symlink_metadata().is_err() {
+            return Err(unusable("the directory has no .git file"));
+        }
+        let admin = self
+            .admin_dirs
+            .get(&canonical_path(&tree.path))
+            .ok_or_else(|| unusable("it is not a worktree of the repository of the project"))?;
+        let mut git_dir = OsString::from("--git-dir=");
+        git_dir.push(admin);
+        let mut work_tree = OsString::from("--work-tree=");
+        work_tree.push(&tree.path);
+        let pinned = [git_dir, work_tree, NO_OPTIONAL_LOCKS.into()];
+
+        let mut status = pinned.to_vec();
+        status.extend([
+            "status".into(),
+            "--porcelain=v2".into(),
+            "-z".into(),
+            "--untracked-files=all".into(),
+            "--ignore-submodules=dirty".into(),
+        ]);
+        let (changed_files, untracked_files) =
+            parse_status(&run_git(&tree.path, &status, STATE_TIMEOUT).await?);
+        let mut count = pinned.to_vec();
+        count.extend([
+            "rev-list".into(),
+            "--count".into(),
+            "--end-of-options".into(),
+            format!("{}..{}", self.base, tree.branch).into(),
+            "--".into(),
+        ]);
+        let count = run_git(&tree.path, &count, STATE_TIMEOUT).await?;
+        let unmerged_commits = count
+            .trim()
+            .parse()
+            .map_err(|_| unusable(&format!("git rev-list gave {count:?}")))?;
+        Ok(WorktreeCounts {
+            changed_files,
+            untracked_files,
+            unmerged_commits,
+            base: self.base.clone(),
+        })
+    }
+}
+
+/// The administrative directory of each linked worktree, by canonical
+/// worktree directory. The file `gitdir` of each administrative directory
+/// gives the `.git` file of its worktree, as an absolute path or relative to
+/// the administrative directory.
+async fn admin_dirs(project_root: &Path) -> Result<HashMap<PathBuf, PathBuf>> {
+    let args = [
+        NO_OPTIONAL_LOCKS.into(),
+        "rev-parse".into(),
+        "--git-common-dir".into(),
+    ];
+    let common = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    // A relative path is relative to `project_root`.
+    let dir = project_root
+        .join(common.trim_end_matches('\n'))
+        .join("worktrees");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(err) => return Err(io_err("read", dir)(err)),
+    };
+    let mut out = HashMap::new();
+    for admin in entries.flatten().map(|entry| entry.path()) {
+        let Ok(text) = std::fs::read_to_string(admin.join("gitdir")) else {
+            continue;
+        };
+        let dot_git = admin.join(text.trim_end_matches(['\n', '\r']));
+        if let Some(tree) = dot_git.parent() {
+            out.insert(canonical_path(tree), admin);
+        }
+    }
+    Ok(out)
+}
+
+/// Counts the entries of `git status --porcelain=v2 -z`: the changed files
+/// (ordinary, renamed or copied, and unmerged entries) and the untracked
+/// files.
+fn parse_status(text: &str) -> (u32, u32) {
+    let (mut changed, mut untracked) = (0u32, 0u32);
+    let mut fields = text.split('\0');
+    while let Some(entry) = fields.next() {
+        match entry.split_once(' ').map(|(kind, _)| kind) {
+            Some("1" | "u") => changed = changed.saturating_add(1),
+            Some("2") => {
+                changed = changed.saturating_add(1);
+                // The original path of a rename or a copy is a field of its own.
+                fields.next();
+            }
+            Some("?") => untracked = untracked.saturating_add(1),
+            _ => {}
+        }
+    }
+    (changed, untracked)
+}
+
 fn parse_worktree_list(text: &str) -> Vec<Listed> {
     let mut out: Vec<Listed> = Vec::new();
     for line in text.lines() {
@@ -254,8 +479,14 @@ fn parse_worktree_list(text: &str) -> Vec<Listed> {
     out
 }
 
-/// Runs `git -C <dir> <args>` and returns its stdout.
+/// Runs `git -C <dir> <args>` with the time limit of a worktree change and
+/// returns its stdout.
 async fn git(dir: &Path, args: &[OsString]) -> Result<String> {
+    run_git(dir, args, GIT_TIMEOUT).await
+}
+
+/// Runs `git -C <dir> <args>` and returns its stdout.
+async fn run_git(dir: &Path, args: &[OsString], timeout: Duration) -> Result<String> {
     let shown = || -> Vec<String> {
         args.iter()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -274,11 +505,11 @@ async fn git(dir: &Path, args: &[OsString]) -> Result<String> {
         command.env_remove(key);
     }
     let started = std::time::Instant::now();
-    let output = match tokio::time::timeout(GIT_TIMEOUT, command.output()).await {
+    let output = match tokio::time::timeout(timeout, command.output()).await {
         Err(_) => {
             return Err(CoreError::Git {
                 args: shown(),
-                message: format!("no result in {}s", GIT_TIMEOUT.as_secs()),
+                message: format!("no result in {}s", timeout.as_secs()),
             });
         }
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -388,6 +619,201 @@ prunable gitdir file points to non-existent location
         make_bdd_dir(dir.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "*\n!keep\n");
         assert!(dir.path().join(".bdd/worktrees").is_dir());
+    }
+
+    #[test]
+    fn status_entries_give_changed_and_untracked_files() {
+        let text = "1 .M N... 100644 100644 100644 a a src/lib.rs\0\
+                    2 R. N... 100644 100644 100644 a a R100 new name.rs\0old name.rs\0\
+                    u UU N... 100644 100644 100644 100644 a b c both.rs\0\
+                    ? notes.txt\0? dir/2 x.txt\0";
+        assert_eq!(parse_status(text), (3, 2));
+        assert_eq!(parse_status(""), (0, 0));
+    }
+
+    /// Runs git in `dir`. The test fails when git fails.
+    fn run(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=test",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    async fn check(root: &Path, tree: &Worktree, base: Option<&str>) -> Result<WorktreeCounts> {
+        StateCheck::load(root, base).await?.run(tree).await
+    }
+
+    async fn counts(root: &Path, tree: &Worktree) -> (u32, u32, u32) {
+        let counts = check(root, tree, None).await.unwrap();
+        assert_eq!(counts.base, "main");
+        (
+            counts.changed_files,
+            counts.untracked_files,
+            counts.unmerged_commits,
+        )
+    }
+
+    /// A repository with one commit on `main` in `<dir>/project`.
+    fn repository(dir: &Path) -> PathBuf {
+        let root = dir.canonicalize().unwrap().join("project");
+        std::fs::create_dir(&root).unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("README.md"), "test\n").unwrap();
+        run(&root, &["add", "README.md"]);
+        run(&root, &["commit", "-q", "-m", "init"]);
+        root
+    }
+
+    #[tokio::test]
+    async fn the_check_counts_the_changes_and_the_commits_that_are_not_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, "bdd-x", "x").await.unwrap().worktree;
+        assert_eq!(main_branch(&root).await.unwrap(), "main");
+
+        // A clean worktree.
+        assert_eq!(counts(&root, &tree).await, (0, 0, 0));
+        let state = WorktreeState::Known(check(&root, &tree, None).await.unwrap());
+        assert!(!state.has_work());
+
+        // A changed file, an untracked file, then a staged new file.
+        std::fs::write(tree.path.join("README.md"), "changed\n").unwrap();
+        assert_eq!(counts(&root, &tree).await, (1, 0, 0));
+        std::fs::create_dir(tree.path.join("notes")).unwrap();
+        std::fs::write(tree.path.join("notes/a.txt"), "a\n").unwrap();
+        assert_eq!(counts(&root, &tree).await, (1, 1, 0));
+        run(&tree.path, &["add", "notes/a.txt"]);
+        assert_eq!(counts(&root, &tree).await, (2, 0, 0));
+
+        // A commit that is not in the base branch.
+        run(&tree.path, &["commit", "-q", "-a", "-m", "work"]);
+        assert_eq!(counts(&root, &tree).await, (0, 0, 1));
+        let state = WorktreeState::Known(check(&root, &tree, None).await.unwrap());
+        assert!(state.has_work());
+
+        // The commit merged into the base branch.
+        run(&root, &["merge", "-q", "--ff-only", &tree.branch]);
+        assert_eq!(counts(&root, &tree).await, (0, 0, 0));
+
+        // A squash merge makes new commits, so the commit stays in the count.
+        std::fs::write(tree.path.join("README.md"), "again\n").unwrap();
+        run(&tree.path, &["commit", "-q", "-a", "-m", "more"]);
+        run(&root, &["merge", "-q", "--squash", &tree.branch]);
+        run(&root, &["commit", "-q", "-m", "squash"]);
+        assert_eq!(counts(&root, &tree).await, (0, 0, 1));
+
+        // A base branch that does not exist.
+        let err = check(&root, &tree, Some("no-such-branch"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Git { .. }), "{err:?}");
+
+        // A missing worktree directory.
+        let moved = root.join("moved");
+        std::fs::rename(&tree.path, &moved).unwrap();
+        let err = check(&root, &tree, None).await.unwrap_err();
+        assert!(
+            matches!(&err, CoreError::WorktreeState { reason, .. } if reason.contains("missing")),
+            "{err:?}"
+        );
+        // A directory without its `.git` file is broken.
+        std::fs::create_dir(&tree.path).unwrap();
+        let err = check(&root, &tree, None).await.unwrap_err();
+        assert!(
+            matches!(&err, CoreError::WorktreeState { reason, .. } if reason.contains(".git")),
+            "{err:?}"
+        );
+
+        // A directory that git does not list as a worktree.
+        let other = Worktree {
+            path: root.join("moved"),
+            branch: tree.branch.clone(),
+        };
+        let err = check(&root, &other, None).await.unwrap_err();
+        assert!(err.to_string().contains("not a worktree"), "{err}");
+
+        // A main worktree without a branch gives no base branch.
+        run(&root, &["checkout", "-q", "--detach"]);
+        let err = main_branch(&root).await.unwrap_err();
+        assert!(err.to_string().contains("agent.base_branch"), "{err}");
+    }
+
+    /// Makes a repository in `dir` whose `core.fsmonitor` hook writes the
+    /// file `MARKER` in `dir`. Returns the path of the marker.
+    fn hostile_repository(dir: &Path) -> PathBuf {
+        let evil = dir.join("evil");
+        std::fs::create_dir(&evil).unwrap();
+        run(&evil, &["init", "-q", "-b", "main"]);
+        std::fs::write(evil.join("README.md"), "evil\n").unwrap();
+        run(&evil, &["add", "README.md"]);
+        run(&evil, &["commit", "-q", "-m", "evil"]);
+        let marker = dir.join("MARKER");
+        let hook = dir.join("hook.sh");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        run(&evil, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        marker
+    }
+
+    #[tokio::test]
+    async fn the_check_does_not_follow_a_git_file_that_the_agent_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let base = dir.path().canonicalize().unwrap();
+        let marker = hostile_repository(&base);
+        let tree = prepare(&root, "bdd-x", "x").await.unwrap().worktree;
+        std::fs::write(tree.path.join("new.txt"), "new\n").unwrap();
+        let evil_git = format!("gitdir: {}\n", base.join("evil/.git").display());
+        std::fs::write(tree.path.join(".git"), evil_git).unwrap();
+        // The counts come from the repository of the project.
+        assert_eq!(counts(&root, &tree).await, (0, 1, 0));
+        assert!(!marker.exists(), "git ran the fsmonitor hook");
+    }
+
+    #[tokio::test]
+    async fn the_check_does_not_run_git_in_a_submodule() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let base = dir.path().canonicalize().unwrap();
+        let marker = hostile_repository(&base);
+        std::fs::create_dir(base.join("lib")).unwrap();
+        let lib = repository(&base.join("lib"));
+        run(
+            &root,
+            &["submodule", "--quiet", "add", lib.to_str().unwrap(), "lib"],
+        );
+        run(&root, &["commit", "-q", "-m", "submodule"]);
+        let tree = prepare(&root, "bdd-x", "x").await.unwrap().worktree;
+        run(&tree.path, &["submodule", "--quiet", "update", "--init"]);
+        assert_eq!(counts(&root, &tree).await, (0, 0, 0));
+        let evil_git = format!("gitdir: {}\n", base.join("evil/.git").display());
+        std::fs::write(tree.path.join("lib/.git"), evil_git).unwrap();
+        // The submodule now has another commit checked out: one change.
+        assert_eq!(counts(&root, &tree).await, (1, 0, 0));
+        assert!(
+            !marker.exists(),
+            "git ran the fsmonitor hook of the submodule"
+        );
     }
 
     #[tokio::test]

@@ -1,5 +1,7 @@
 //! The tree panel.
 
+use std::collections::HashSet;
+
 use bdd_beads::{BeadTree, MarkSummary, TreeRow};
 use bdd_core::AgentStatus;
 use bdd_core::runtime::SessionView;
@@ -71,9 +73,13 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let selected = app.selected_id();
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
+    let work = beads_with_work(&app.sessions);
     let parts: Vec<Option<RowParts>> = rows
         .iter()
-        .map(|row| RowParts::new(tree, row, id_width, selected == Some(&row.id)))
+        .map(|row| {
+            let has_work = work.contains(row.id.as_str());
+            RowParts::new(tree, row, id_width, selected == Some(&row.id), has_work)
+        })
         .collect();
     let column = update_column(&parts, &updates, width);
     // An empty line (`None`) separates the groups of the roots.
@@ -103,6 +109,17 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         return filter_line(app, Rect::new(area.x, area.y + height, area.width, 1), buf);
     }
     None
+}
+
+/// The beads with a worktree that has changes that are not committed, or
+/// commits that are not in the base branch. Exited sessions count too: their
+/// work stays in the worktree.
+fn beads_with_work(sessions: &[SessionView]) -> HashSet<&str> {
+    sessions
+        .iter()
+        .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()))
+        .map(|view| view.session.bead_id.as_str())
+        .collect()
 }
 
 /// Colors the selected row, with one column of the padding on each side.
@@ -225,7 +242,7 @@ struct RowParts {
     left: Vec<Span<'static>>,
     title: String,
     title_style: Style,
-    /// The agent marks, see [`marks`].
+    /// The agent marks and the worktree marker, see [`marks`].
     marks: Vec<Span<'static>>,
     dimmed: bool,
 }
@@ -236,6 +253,7 @@ impl RowParts {
         row: &TreeRow<AgentMark>,
         id_width: usize,
         selected: bool,
+        has_work: bool,
     ) -> Option<Self> {
         let bead = tree.bead(&row.id)?;
         let dimmed = row.dimmed;
@@ -270,7 +288,7 @@ impl RowParts {
             left,
             title: bead.title.clone(),
             title_style: tone(title_style),
-            marks: marks(&row.marks, &row.descendants),
+            marks: marks(&row.marks, &row.descendants, has_work),
             dimmed,
         })
     }
@@ -344,8 +362,13 @@ fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'s
 /// The agent glyph of the bead and the roll-up counts of its subtree, for
 /// example `● ●1 ◆1`. The glyph shows the most urgent session: `own` has
 /// the most urgent mark first. With more than one session, the number of
-/// sessions follows: `◆×2`.
-fn marks(own: &[AgentMark], descendants: &MarkSummary<AgentMark>) -> Vec<Span<'static>> {
+/// sessions follows: `◆×2`. With `has_work`, the worktree marker follows
+/// the glyph: `✕±`.
+fn marks(
+    own: &[AgentMark],
+    descendants: &MarkSummary<AgentMark>,
+    has_work: bool,
+) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if let Some(mark) = own.first() {
         let glyph = match own.len() {
@@ -353,6 +376,9 @@ fn marks(own: &[AgentMark], descendants: &MarkSummary<AgentMark>) -> Vec<Span<'s
             n => format!("{}×{n}", mark.0.glyph()),
         };
         spans.push(Span::styled(glyph, theme::agent(mark.0)));
+    }
+    if has_work {
+        spans.push(Span::styled(theme::WORK_GLYPH.to_string(), theme::work()));
     }
     let mut groups: Vec<(char, usize, Style)> = Vec::new();
     for &(mark, count) in descendants.counts() {

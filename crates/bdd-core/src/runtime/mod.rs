@@ -33,7 +33,7 @@ use bdd_tmux::{
 };
 pub use bdd_tmux::{PaneCursor, PaneState};
 use chrono::{DateTime, Utc};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
 use crate::agent::hook::delete_hook_record;
@@ -43,7 +43,8 @@ use crate::error::{CoreError, io_err};
 use crate::paths::canonical_path;
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, SessionStore, StatusTracker,
-    is_valid_session_name, session_name_for_bead, session_name_for_project, tmux_conf, worktree,
+    WorktreeState, is_valid_session_name, session_name_for_bead, session_name_for_project,
+    tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdd` process
@@ -137,6 +138,9 @@ pub struct SessionView {
     /// The time of the last agent activity: the last hook event of the
     /// current run, else the end or the start of the run.
     pub last_activity: DateTime<Utc>,
+    /// The git state of the worktree of the session. `None` when the session
+    /// has no worktree, or before the first check.
+    pub worktree_state: Option<WorktreeState>,
 }
 
 impl SessionView {
@@ -180,6 +184,11 @@ struct Inner {
     /// Serializes the git work of starts, so that two starts do not choose
     /// the same branch.
     git: Mutex<()>,
+    /// The result of the last worktree check of each session, by session
+    /// name. A plain mutex: no lock holder waits for git or tmux.
+    worktree_states: std::sync::Mutex<HashMap<String, monitor::CheckedWorktree>>,
+    /// Starts a worktree check of the monitor before its next interval.
+    worktree_wake: Notify,
 }
 
 /// A session name that a start holds while git works. Drop releases it,
@@ -198,6 +207,14 @@ impl Drop for Reservation<'_> {
 impl Inner {
     fn reserved_names(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
         self.reserved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn worktree_states(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, monitor::CheckedWorktree>> {
+        self.worktree_states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -261,6 +278,8 @@ impl Runtime {
                 state: Mutex::new(State::default()),
                 reserved: std::sync::Mutex::new(HashMap::new()),
                 git: Mutex::new(()),
+                worktree_states: std::sync::Mutex::new(HashMap::new()),
+                worktree_wake: Notify::new(),
             }),
         };
         runtime.refresh().await?;
@@ -273,17 +292,32 @@ impl Runtime {
         self.inner.sessions.subscribe()
     }
 
-    /// Starts the monitor loop (tmux liveness, hook records, pane parsing).
-    /// The loop publishes changes through `sessions()`. Abort the handle to
-    /// stop it.
+    /// Starts the monitor loop (tmux liveness, hook records, pane parsing)
+    /// and the worktree checks (see [`Runtime::refresh_worktrees`]). The
+    /// checks run every 5 seconds, and when a session with a worktree starts
+    /// or changes to `Idle` or `Exited`. The loops publish changes through
+    /// `sessions()`. Abort the handle to stop them.
     pub fn spawn_monitor(&self) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(self.clone().monitor_loop())
+        let runtime = self.clone();
+        // One task polls both loops, so one abort stops both. A tick does not
+        // wait for git.
+        tokio::spawn(async move {
+            tokio::join!(runtime.clone().monitor_loop(), runtime.worktree_loop());
+        })
     }
 
     /// Runs one monitor tick now and publishes the result.
     pub async fn refresh(&self) -> Result<()> {
         let mut state = self.inner.state.lock().await;
         self.tick(&mut state, true).await
+    }
+
+    /// Reads the git state of the worktree of each session now, and
+    /// publishes it in [`SessionView::worktree_state`] (ARCHITECTURE 8.9).
+    /// git runs without the lock of the monitor. A missing worktree or a git
+    /// error gives [`WorktreeState::Unknown`] and a log entry, not an error.
+    pub async fn refresh_worktrees(&self) {
+        self.check_worktrees().await;
     }
 
     /// Starts an agent on a bead. `size` is the pane size (columns, rows).

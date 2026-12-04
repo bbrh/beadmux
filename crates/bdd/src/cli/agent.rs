@@ -373,6 +373,7 @@ mod tests {
             status,
             attached: false,
             last_activity: created_at,
+            worktree_state: None,
         }
     }
 

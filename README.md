@@ -48,7 +48,9 @@ agent.
 
 Bead markers: `○` open, `◐` in progress, `⊘` blocked, `◌` deferred, `✓` closed.
 Agent markers: `●` running, `◆` waiting for input, `○` idle, `✕` exited. A
-collapsed parent shows the number of agents in its subtree.
+collapsed parent shows the number of agents in its subtree. `±` after an
+agent marker tells that a worktree of the bead has changes that are not
+committed, or commits that are not in the base branch.
 
 ## Features in version 1
 
@@ -107,6 +109,20 @@ collapsed parent shows the number of agents in its subtree.
   warning. A project session never has a worktree. The worktrees are in
   `.bdd/worktrees/` of the project, and git ignores this directory. `bdd`
   never removes a worktree or a branch.
+- The git state of each worktree, also after the agent exits. The Agent view
+  shows it after the branch, for example
+  `bead/x.1 · 3 changed · 2 not in main · bdd-x_1`. `changed` counts the
+  changed files and the untracked files. `not in main` counts the commits of
+  the branch that are not in the base branch. A clean and merged worktree
+  shows no count. The tree shows `±` on the bead, and `bdd ls` shows the
+  columns CHANGED and UNMERGED. The base branch is the setting
+  `agent.base_branch`, else the branch of the main worktree. `bdd` checks the
+  worktrees every 5 seconds, and when an agent becomes idle or exits. A
+  missing worktree shows `git state unknown`. The changes in the work tree
+  of a git submodule do not count. Limit: a squash merge or a
+  rebase merge, for example on GitHub, makes new commits, so the commits of
+  the branch stay in the count. Remove the worktree and the branch after
+  such a merge.
 - More than one agent session on a bead. `[` and `]` select the session.
 - Start an agent on the next ready bead (`S`, or `bdd start --next`). `bdd`
   skips epics, beads with an assignee and beads with a live agent.
@@ -147,7 +163,7 @@ bdd start <bead-id> --no-worktree  # Start the agent in the project root (--work
 bdd start <bead-id> --another   # Start one more agent on a bead that has a live agent
 bdd start --next                # Start an agent on the next ready bead
 bdd start --project             # Start a project session: the project root, no bead
-bdd ls                          # List the agent sessions, their branches and their status
+bdd ls                          # List the agent sessions, their branches, the git state of their worktrees and their status
 bdd attach <bead-id|session>    # Attach to the tmux session of an agent
 bdd stop <bead-id|session>      # Stop an agent
 bdd resume <bead-id|session>    # Resume an agent that exited
@@ -169,6 +185,7 @@ user_config = false     # true: the bdd tmux server reads ~/.tmux.conf
 
 [agent]
 worktree = true         # false: new bead agent sessions run in the project root
+# base_branch = "main"  # the base branch for the commits that are not merged (default: the branch of the main worktree)
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input

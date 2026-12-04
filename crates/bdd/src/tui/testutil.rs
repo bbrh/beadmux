@@ -113,6 +113,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
         status,
         attached: false,
         last_activity: created_at,
+        worktree_state: None,
     }
 }
 

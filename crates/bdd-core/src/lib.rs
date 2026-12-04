@@ -32,3 +32,4 @@ pub use session::model::{
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;
+pub use worktree::{WorktreeCounts, WorktreeState};

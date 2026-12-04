@@ -148,6 +148,15 @@ pub enum CoreError {
         /// Why `bdd` cannot use it.
         reason: String,
     },
+    /// The git state of a session worktree is not known (ARCHITECTURE 8.9).
+    #[error("cannot read the git state of {}: {reason}", path.display())]
+    WorktreeState {
+        /// The worktree directory, or the project root when the base
+        /// branch is not known.
+        path: PathBuf,
+        /// Why the state is not known.
+        reason: String,
+    },
     /// A desktop notification is not possible.
     #[error("cannot show a desktop notification: {0}")]
     Notify(String),

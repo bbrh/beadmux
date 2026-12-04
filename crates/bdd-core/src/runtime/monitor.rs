@@ -5,8 +5,13 @@
 //! session list when it changed. The loop runs a tick on a timer, and also
 //! when a hook record changes, so that a hook status shows in milliseconds
 //! and not only at the next timer tick.
+//!
+//! The worktree checks (ARCHITECTURE 8.9) run in a second loop, because git
+//! can be slow. A check does not take the state lock. It keeps its results
+//! in `Inner::worktree_states`, and a tick copies them into its views.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +32,7 @@ use crate::session::model::{
     AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name,
 };
 use crate::session::reconcile::{LiveRow, ReconciledSession, reconcile};
+use crate::worktree::{StateCheck, WorktreeState};
 use crate::{HookRecord, Result};
 
 /// The wait after a hook record event, so that a burst of hook events gives
@@ -34,6 +40,17 @@ use crate::{HookRecord, Result};
 const HOOK_DEBOUNCE: Duration = Duration::from_millis(20);
 /// The shortest monitor interval. `tokio::time::interval` refuses zero.
 const MIN_INTERVAL: Duration = Duration::from_millis(10);
+/// The time between two worktree checks without a wake signal.
+const WORKTREE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The result of the worktree check of one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CheckedWorktree {
+    /// The worktree directory at the check. A new session with the same name
+    /// and another worktree does not get this result.
+    path: PathBuf,
+    state: WorktreeState,
+}
 
 impl Runtime {
     /// Runs one tick. With `capture`, the tick captures the panes that the
@@ -87,6 +104,7 @@ impl Runtime {
                 status,
                 attached,
                 last_activity,
+                worktree_state: None,
             });
         }
         state
@@ -210,8 +228,22 @@ impl Runtime {
         }
     }
 
-    /// Publishes the list when it differs from the current list.
-    fn publish(&self, views: Vec<SessionView>) {
+    /// Adds the worktree states and publishes the list when it differs
+    /// from the current list. Wakes the worktree checks when a session with
+    /// a worktree is new, or changed to `Idle` or `Exited`.
+    fn publish(&self, mut views: Vec<SessionView>) {
+        // The lock orders this publish and the publish of a worktree check.
+        let states = self.inner.worktree_states();
+        for view in &mut views {
+            view.worktree_state = state_of(&states, &view.session);
+        }
+        let current = self.current();
+        let wake = views.iter().any(|view| {
+            let old = current
+                .iter()
+                .find(|old| old.session.name == view.session.name);
+            needs_check(old, view)
+        });
         self.inner.sessions.send_if_modified(|current| {
             if **current == views {
                 false
@@ -220,6 +252,90 @@ impl Runtime {
                 true
             }
         });
+        drop(states);
+        if wake {
+            self.inner.worktree_wake.notify_one();
+        }
+    }
+
+    /// Reads the git state of the worktree of each session, stores the
+    /// results and publishes them. git runs without a lock.
+    pub(super) async fn check_worktrees(&self) {
+        let targets: Vec<(String, Worktree)> = self
+            .current()
+            .iter()
+            .filter_map(|view| Some((view.session.name.clone(), view.session.worktree.clone()?)))
+            .collect();
+        let mut results = Vec::with_capacity(targets.len());
+        if !targets.is_empty() {
+            let check = StateCheck::load(
+                &self.inner.options.project_root,
+                self.inner.config.agent.base_branch.as_deref(),
+            )
+            .await
+            .map_err(|err| err.to_string());
+            for (name, tree) in targets {
+                let result = match &check {
+                    Ok(check) => check.run(&tree).await.map_err(|err| err.to_string()),
+                    Err(err) => Err(err.clone()),
+                };
+                results.push((name, tree.path, result));
+            }
+        }
+
+        let mut states = self.inner.worktree_states();
+        let fresh = results
+            .into_iter()
+            .map(|(name, path, result)| {
+                let state = match result {
+                    Ok(counts) => WorktreeState::Known(counts),
+                    Err(err) => {
+                        // One log entry when the state becomes unknown, not
+                        // one at each check.
+                        let old = states.get(&name).filter(|old| old.path == path);
+                        if old.is_none_or(|old| old.state != WorktreeState::Unknown) {
+                            tracing::warn!(session = %name, %err, "worktree state unknown");
+                        }
+                        WorktreeState::Unknown
+                    }
+                };
+                (name, CheckedWorktree { path, state })
+            })
+            .collect();
+        *states = fresh;
+        self.inner.sessions.send_if_modified(|current| {
+            let mut changed = false;
+            let views: Vec<SessionView> = current
+                .iter()
+                .map(|view| {
+                    let mut view = view.clone();
+                    let state = state_of(&states, &view.session);
+                    if view.worktree_state != state {
+                        view.worktree_state = state;
+                        changed = true;
+                    }
+                    view
+                })
+                .collect();
+            if changed {
+                *current = Arc::new(views);
+            }
+            changed
+        });
+    }
+
+    /// The worktree check loop. It runs until the task is aborted.
+    pub(super) async fn worktree_loop(self) {
+        let mut timer = tokio::time::interval(WORKTREE_INTERVAL);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = timer.tick() => {}
+                () = self.inner.worktree_wake.notified() => {}
+            }
+            self.check_worktrees().await;
+            timer.reset();
+        }
     }
 
     /// The monitor loop. It runs until the task is aborted.
@@ -247,6 +363,31 @@ impl Runtime {
             }
         }
     }
+}
+
+/// The stored worktree state of a session. A result for another worktree
+/// directory does not count.
+fn state_of(
+    states: &HashMap<String, CheckedWorktree>,
+    session: &AgentSession,
+) -> Option<WorktreeState> {
+    let path: &Path = &session.worktree.as_ref()?.path;
+    states
+        .get(&session.name)
+        .filter(|checked| checked.path == path)
+        .map(|checked| checked.state.clone())
+}
+
+/// A worktree check is due when a session with a worktree is new, has a new
+/// worktree, or changed to `Idle` or `Exited`: then the agent can have left
+/// work that is not committed.
+fn needs_check(old: Option<&SessionView>, new: &SessionView) -> bool {
+    if new.session.worktree.is_none() {
+        return false;
+    }
+    let Some(old) = old else { return true };
+    let stopped = matches!(new.status, AgentStatus::Idle | AgentStatus::Exited { .. });
+    old.session.worktree != new.session.worktree || (stopped && old.status != new.status)
 }
 
 /// The time of the last activity of a session: the newest of the run start,

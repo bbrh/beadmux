@@ -17,7 +17,7 @@ use bdd_core::runtime::{
 };
 use bdd_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
-    CoreError, HookRecord, HookStatus, Paths, SessionStore,
+    CoreError, HookRecord, HookStatus, Paths, SessionStore, WorktreeCounts, WorktreeState,
 };
 use bdd_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
 use chrono::{TimeDelta, Utc};
@@ -1179,6 +1179,160 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let adopted = runtime.find_session("bdd-t_1").expect("adopted session");
     assert_eq!(adopted.session.worktree.as_ref(), Some(&worktree));
     assert_eq!(adopted.session.workdir, tree);
+}
+
+fn worktree_state_of(runtime: &Runtime, name: &str) -> Option<WorktreeState> {
+    runtime
+        .sessions()
+        .borrow()
+        .iter()
+        .find(|view| view.session.name == name)
+        .and_then(|view| view.worktree_state.clone())
+}
+
+fn known(base: &str, changed: u32, untracked: u32, unmerged: u32) -> Option<WorktreeState> {
+    Some(WorktreeState::Known(WorktreeCounts {
+        changed_files: changed,
+        untracked_files: untracked,
+        unmerged_commits: unmerged,
+        base: base.to_owned(),
+    }))
+}
+
+#[tokio::test]
+async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let base = git(&env.root, &["branch", "--show-current"])
+        .trim()
+        .to_owned();
+    let runtime = env.open().await;
+    let tree = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view
+        .session
+        .worktree
+        .expect("worktree");
+    let root = runtime
+        .start_agent_with("t.2", &brief("Two"), options(Some(false), false))
+        .await
+        .expect("start in the project root")
+        .view;
+    // No check ran yet.
+    assert_eq!(worktree_state_of(&runtime, "bdd-t_1"), None);
+
+    runtime.refresh_worktrees().await;
+    assert_eq!(
+        worktree_state_of(&runtime, "bdd-t_1"),
+        known(&base, 0, 0, 0)
+    );
+    assert_eq!(worktree_state_of(&runtime, &root.session.name), None);
+
+    // An exited session keeps its worktree and shows its state.
+    std::fs::write(tree.path.join("README.md"), "changed\n").expect("write");
+    std::fs::write(tree.path.join("new.txt"), "new\n").expect("write");
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    runtime.refresh_worktrees().await;
+    let view = runtime.find_session("bdd-t_1").expect("session");
+    assert!(!view.is_live());
+    assert_eq!(view.worktree_state, known(&base, 1, 1, 0));
+    assert!(view.worktree_state.expect("state").has_work());
+    // A monitor tick keeps the state.
+    runtime.refresh().await.expect("refresh");
+    assert_eq!(
+        worktree_state_of(&runtime, "bdd-t_1"),
+        known(&base, 1, 1, 0)
+    );
+
+    // A missing worktree directory gives an unknown state.
+    std::fs::rename(&tree.path, env.root.join("moved")).expect("move the worktree");
+    runtime.refresh_worktrees().await;
+    assert_eq!(
+        worktree_state_of(&runtime, "bdd-t_1"),
+        Some(WorktreeState::Unknown)
+    );
+
+    // The setting agent.base_branch replaces the branch of the main worktree.
+    let mut config = env.config();
+    config.agent.base_branch = Some(tree.branch.clone());
+    std::fs::rename(env.root.join("moved"), &tree.path).expect("move back");
+    git(&tree.path, &["add", "-A"]);
+    git(
+        &tree.path,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "commit",
+            "-q",
+            "-m",
+            "work",
+        ],
+    );
+    runtime.refresh_worktrees().await;
+    assert_eq!(
+        worktree_state_of(&runtime, "bdd-t_1"),
+        known(&base, 0, 0, 1)
+    );
+    let other = env.open_with(config, Duration::from_secs(1)).await;
+    other.refresh_worktrees().await;
+    assert_eq!(
+        worktree_state_of(&other, "bdd-t_1"),
+        known(&tree.branch, 0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn the_monitor_checks_a_worktree_when_its_agent_becomes_idle() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let base = git(&env.root, &["branch", "--show-current"])
+        .trim()
+        .to_owned();
+    let runtime = env.open().await;
+    let tree = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view
+        .session
+        .worktree
+        .expect("worktree");
+    let monitor = runtime.spawn_monitor();
+    let deadline = Instant::now() + WAIT;
+    while worktree_state_of(&runtime, "bdd-t_1").is_none() {
+        assert!(Instant::now() < deadline, "no first worktree check");
+        tokio::time::sleep(POLL).await;
+    }
+    assert_eq!(
+        worktree_state_of(&runtime, "bdd-t_1"),
+        known(&base, 0, 0, 0)
+    );
+    assert_ne!(status_of(&runtime, "bdd-t_1"), Some(AgentStatus::Idle));
+
+    // Without a signal, the next check comes after the 5 second interval.
+    std::fs::write(tree.path.join("new.txt"), "new\n").expect("write");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        worktree_state_of(&runtime, "bdd-t_1"),
+        known(&base, 0, 0, 0)
+    );
+
+    let written = Instant::now();
+    env.write_hook("bdd-t_1", HookStatus::Idle, Utc::now());
+    while worktree_state_of(&runtime, "bdd-t_1") != known(&base, 0, 1, 0) {
+        assert!(
+            written.elapsed() < Duration::from_secs(3),
+            "no check after Idle: {:?}",
+            worktree_state_of(&runtime, "bdd-t_1")
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    monitor.abort();
+    assert_eq!(status_of(&runtime, "bdd-t_1"), Some(AgentStatus::Idle));
 }
 
 #[tokio::test]
