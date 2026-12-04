@@ -1,7 +1,7 @@
 //! Change detection for the workspace directory.
 //!
 //! Each `bd` command opens the database, also a read. A read with `bd` 1.0.5
-//! rewrites `noms/manifest`, `noms/journal.idx` and the journal file under
+//! and `bd` 1.3.4 rewrites `noms/manifest`, `noms/journal.idx` and the journal file under
 //! `.beads/embeddeddolt/`, with the same content. `bd show` also writes the
 //! shown id to `.beads/last-touched`. A path filter cannot tell these writes
 //! from a real change, so the watcher keeps a fingerprint (length and hash)

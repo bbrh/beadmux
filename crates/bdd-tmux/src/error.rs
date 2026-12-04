@@ -57,7 +57,10 @@ impl TmuxError {
 /// Maps the stderr text of a failed tmux call to a specific error.
 pub(crate) fn classify(stderr: &str, session: Option<&str>) -> Option<TmuxError> {
     let session = || session.unwrap_or_default().to_owned();
+    // tmux 3.3 prints "server exited unexpectedly" for a short time after
+    // kill-server.
     if stderr.contains("no server running")
+        || stderr.contains("server exited unexpectedly")
         || (stderr.contains("error connecting to")
             && (stderr.contains("No such file or directory")
                 || stderr.contains("Connection refused")))
@@ -91,6 +94,7 @@ mod tests {
             "no server running on /private/tmp/tmux-501/x",
             "error connecting to /private/tmp/tmux-501/x (No such file or directory)",
             "error connecting to /tmp/tmux-1000/x (Connection refused)",
+            "server exited unexpectedly",
         ];
         for text in no_server {
             assert!(

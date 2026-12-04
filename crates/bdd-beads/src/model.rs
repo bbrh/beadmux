@@ -1,4 +1,5 @@
-//! Bead data types. The field names follow the `bd --json` output of `bd` 1.0.5.
+//! Bead data types. The field names follow the `bd --json` output of `bd` 1.0.5 and
+//! `bd` 1.3.4.
 //!
 //! The types are tolerant: unknown fields are ignored, unknown enum values map
 //! to `Other`, and missing optional fields get their default value.
@@ -334,8 +335,8 @@ pub struct BeadDetail {
     /// The labels.
     #[serde(default, deserialize_with = "null_as_default")]
     pub labels: Vec<String>,
-    /// The beads that this bead depends on. `bd` 1.0.5 does not include
-    /// `external:` targets here.
+    /// The beads that this bead depends on. `bd` 1.0.5 and `bd` 1.3.4 do not
+    /// include `external:` targets here.
     #[serde(default, deserialize_with = "null_as_default")]
     pub dependencies: Vec<LinkedBead>,
     /// The beads that depend on this bead, when `bd` gives them.
@@ -359,7 +360,8 @@ pub struct BeadDetail {
 /// One comment from `bd comments --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
-    /// The comment id. `bd` 1.0.5 gives a UUID. A number is also accepted.
+    /// The comment id. `bd` 1.0.5 and `bd` 1.3.4 give a UUID. A number is
+    /// also accepted.
     #[serde(default, deserialize_with = "string_or_number")]
     pub id: String,
     /// The bead of the comment.
@@ -708,6 +710,38 @@ mod tests {
         let version: VersionInfo = serde_json::from_str(&fixture("version.json")).unwrap();
         assert_eq!(version.version, "1.0.5");
         assert_eq!(version.semver(), Some((1, 0, 5)));
+    }
+
+    #[test]
+    fn parses_real_bd_1_3_output() {
+        // bd 1.3.4 adds the claim lease (`lease_expires_at`, `heartbeat_at`),
+        // and `revision` and `comments_omitted` in `bd show`.
+        let beads: Vec<Bead> = serde_json::from_str(&fixture("list_v1_3.json")).unwrap();
+        assert_eq!(beads.len(), 4);
+        let claimed = beads.iter().find(|b| b.id == id("v13-dao.1")).unwrap();
+        assert_eq!(claimed.status, BeadStatus::InProgress);
+        assert_eq!(claimed.assignee.as_deref(), Some("Test User"));
+        assert_eq!(claimed.parent_id(), Some(&id("v13-dao")));
+        let child = beads.iter().find(|b| b.id == id("v13-dao.2")).unwrap();
+        assert!(child.deps().iter().any(|d| d.depends_on_id.is_external()));
+        assert!(
+            child
+                .deps()
+                .iter()
+                .any(|d| d.kind == DepKind::Blocks && d.depends_on_id == id("v13-dao.1"))
+        );
+        let closed = beads.iter().find(|b| b.id == id("v13-w58")).unwrap();
+        assert_eq!(closed.close_reason.as_deref(), Some("Finished it"));
+
+        let details: Vec<BeadDetail> = serde_json::from_str(&fixture("show_v1_3.json")).unwrap();
+        let d = &details[0];
+        assert_eq!(d.parent, Some(id("v13-dao")));
+        assert_eq!(d.labels, vec!["urgent".to_owned()]);
+        let kinds: Vec<_> = d.dependencies.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [DepKind::Blocks, DepKind::ParentChild]);
+
+        let version: VersionInfo = serde_json::from_str(&fixture("version_v1_3.json")).unwrap();
+        assert_eq!(version.semver(), Some((1, 3, 4)));
     }
 
     #[test]

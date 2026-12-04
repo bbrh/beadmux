@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bdd_tmux::{CaptureOpts, PaneInfo};
+use bdd_tmux::{CaptureOpts, FIELD_SEPARATOR, PaneInfo};
 use chrono::{DateTime, TimeZone, Utc};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
@@ -217,10 +217,11 @@ impl Runtime {
     /// the worktree of a session without a record. This costs one tmux call,
     /// so it runs only for such sessions.
     async fn read_adoption_data(&self, row: &mut LiveRow) {
-        // The paths come last: the last field keeps a tab in a path.
+        // The paths come last: the last field keeps the separator in a path.
+        let sep = FIELD_SEPARATOR;
         let format = format!(
-            "#{{{OPTION_AGENT_SESSION}}}\t#{{session_created}}\t#{{{OPTION_BRANCH}}}\t\
-             #{{{OPTION_WORKTREE}}}\t#{{{OPTION_WORKDIR}}}"
+            "#{{{OPTION_AGENT_SESSION}}}{sep}#{{session_created}}{sep}#{{{OPTION_BRANCH}}}{sep}\
+             #{{{OPTION_WORKTREE}}}{sep}#{{{OPTION_WORKDIR}}}"
         );
         match self.inner.tmux.display(&row.name, &format).await {
             Ok(value) => apply_adoption_data(row, &value),
@@ -419,7 +420,7 @@ fn rows_without_forgotten(
 
 /// Fills a row from the expanded adoption format of `read_adoption_data`.
 fn apply_adoption_data(row: &mut LiveRow, value: &str) {
-    let mut fields = value.splitn(5, '\t');
+    let mut fields = value.splitn(5, FIELD_SEPARATOR);
     let mut next = || fields.next().unwrap_or_default().trim_end_matches('\n');
     let (id, created, branch, worktree, workdir) = (next(), next(), next(), next(), next());
     row.agent_session_id = Uuid::parse_str(id.trim()).ok();
@@ -547,11 +548,12 @@ mod tests {
     fn adoption_data_fills_the_row() {
         let id = Uuid::new_v4();
         let mut full = row();
-        let value = format!("{id}\t1764849600\tbead/x-2\t/r/.bdd/worktrees/bdd-x-2\t/r/a\tb\n");
+        let value =
+            format!("{id}|~|1764849600|~|bead/x-2|~|/r/.bdd/worktrees/bdd-x-2|~|/r/a|~|b\n");
         apply_adoption_data(&mut full, &value);
         assert_eq!(full.agent_session_id, Some(id));
         assert_eq!(full.created.map(|t| t.timestamp()), Some(1_764_849_600));
-        assert_eq!(full.workdir, Some(PathBuf::from("/r/a\tb")));
+        assert_eq!(full.workdir, Some(PathBuf::from("/r/a|~|b")));
         assert_eq!(
             full.worktree,
             Some(Worktree {
@@ -561,7 +563,7 @@ mod tests {
         );
 
         let mut empty = row();
-        apply_adoption_data(&mut empty, "\t\t\t\t\n");
+        apply_adoption_data(&mut empty, "|~||~||~||~|\n");
         assert_eq!(empty, row());
         let mut short = row();
         apply_adoption_data(&mut short, "x");

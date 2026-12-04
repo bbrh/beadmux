@@ -151,7 +151,16 @@ committed, or commits that are not in the base branch.
 - macOS or Linux.
 - tmux 3.2 or later.
 - `bd` (beads) 1.0 or later, with a workspace in the project (`bd init`).
+  The contract tests ran with `bd` 1.0.5 and `bd` 1.3.4. For more than five
+  busy agents, use the server mode (`bd init --server`) and set
+  `beads.reload_interval_secs = 2` ([ARCHITECTURE.md](ARCHITECTURE.md) 7.2).
 - Claude Code (`claude`) on the `PATH`.
+- For Shift-Enter in the live focus and in the bead form: a terminal with the
+  kitty keyboard protocol (kitty, Ghostty, WezTerm, or iTerm2 with the
+  protocol on). In other terminals, Shift-Enter is `Enter`. When `bdd` runs
+  inside your own tmux, add `set -s extended-keys always` and
+  `set -s extended-keys-format csi-u` to `~/.tmux.conf`. These settings
+  change the keys of all programs in that tmux server.
 - A stable Rust toolchain to build `bdd`.
 
 ## Usage
@@ -217,7 +226,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `r` | Resume the selected agent after it exited |
 | `c` | Claim the bead (`bd update --claim`) |
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
-| `C` | Close the bead. The reason is optional: an empty reason gives `Closed` |
+| `C` | Close the bead. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
 | `o` | Reopen a closed bead |
 | `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In the description, `Ctrl-j` or `Shift-Enter` starts a new line |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |

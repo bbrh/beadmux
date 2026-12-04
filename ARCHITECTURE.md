@@ -194,7 +194,7 @@ JSON output in `bdd-beads`, Claude Code pane captures and hook input in
 ## 6. Domain model
 
 The types below are the contract between the modules. Field names follow the
-`bd` JSON output, which was checked against `bd` 1.0.5.
+`bd` JSON output, which was checked against `bd` 1.0.5 and `bd` 1.3.4.
 
 ```rust
 pub struct BeadId(pub String);
@@ -278,6 +278,10 @@ Rules for the model:
   `dependency_type` field. In `bd list --json`, it holds edge records with a
   `type` field. `bdd` uses the edge records from `bd list` for the tree and the
   blocked marker. It uses `bd show` only for the Details view.
+- `bd` 1.3.4 adds fields that `bdd` ignores: `lease_expires_at` and
+  `heartbeat_at` (the claim lease, 7.5), and `revision` and
+  `comments_omitted` in `bd show`. The fixtures `list_v1_3.json`,
+  `show_v1_3.json` and `version_v1_3.json` hold this output.
 - `AgentStatus` is not stored. `bdd` calculates it again from tmux, hook
   records and pane parsing.
 
@@ -323,12 +327,12 @@ contention low, `BdCli` is an actor with a queue:
 - When a reload fails, `bdd` keeps the last good snapshot and shows the error
   in the status bar.
 
-`bd` 1.0.5 in the embedded mode prints no lock error. A second process waits
-for the file lock `.beads/embeddeddolt/<db>/.dolt/noms/LOCK` with no message
-and no time limit. A measured wait was 70 seconds. Thirty parallel writes all
-succeeded, and the slowest took 14 seconds. Thus the 15 second timeout is the
-lock signal in the embedded mode. The lock texts that `BdCli` retries come
-from the server mode and from newer `bd` versions.
+`bd` 1.0.5 and `bd` 1.3.4 in the embedded mode print no lock error. A second
+process waits for the file lock `.beads/embeddeddolt/<db>/.dolt/noms/LOCK`
+with no message and no time limit. With `bd` 1.0.5, a measured wait was 70
+seconds. Thirty parallel writes all succeeded, and the slowest took 14
+seconds. Thus the 15 second timeout is the lock signal in the embedded mode.
+The lock texts that `BdCli` retries come from the server mode.
 
 **Writes** (phase 2): a lock error causes the same retries. When a write
 times out, `BdCli` kills the process, but the change can be in place. Then
@@ -343,7 +347,45 @@ A create has no write check, because `bdd` does not know the id before `bd`
 answers. After a timeout, the bead can exist. The next reload shows it.
 
 Teams with many parallel agents can use `bd init --server`. `bdd` does not
-need a change for the server mode.
+need a change for the server mode, but the reload comes from the timer only
+(7.3).
+
+**Measured contention** (`bd` 1.3.4, macOS, a workspace of 100 beads). A
+writer is a script that runs `bd update` and `bd show` on its own bead in a
+loop. A benchmark runs `BdCli` and `WorkspaceWatcher` with the default
+settings, as the TUI does: a reload after each watcher signal, and a status
+change (a UI write) every 3 seconds. The times are p50 / max, and p95 / max
+for the writers.
+
+| Load | Mode | Reload | UI write | Writer update | Timeouts |
+| --- | --- | --- | --- | --- | --- |
+| No writer | embedded | 0.46 s | 0.40 s | | 0 |
+| 5 writers, no pause, 60 s | embedded | 4.2 / 17.9 s | 3.8 / 25.9 s | 7.8 / 18.2 s | 1 reload, 1 UI write |
+| 5 writers, 5 s pause, 90 s | embedded | 1.2 / 5.5 s | 1.5 / 4.7 s | 8.1 / 14.3 s | 0 |
+| The same, without `bdd` | embedded | | | 1.3 / 3.5 s | 0 |
+| 5 writers, no pause, 60 s | server | 0.16 / 0.18 s | 0.23 / 0.34 s | 0.35 / 0.48 s | 0 |
+
+The results:
+
+- No `bd` command failed, and `bd` 1.3.4 printed no lock error. After the
+  UI write timeout, `BdCli` ran the write check and reported the timeout.
+- A reload follows almost each write: 57 reloads in 90 seconds at the load
+  with a pause. Each reload holds the lock. Thus the agent writes wait
+  longer: the p95 of an agent update goes from 1.3 s to 8.1 s. With a
+  minimum gap of 3 seconds between two reloads (the default is 1 second),
+  `bdd` made 29 reloads, and the p95 was 3.0 s. An isolated change still
+  shows after the debounce of 250 ms.
+- Real agents write much less often than these writers.
+- `beads.command_timeout_secs` stays 15. At the load with a pause, the
+  slowest `bdd` command took 5.5 seconds. Only the load without a pause
+  caused a timeout, and `BdCli` handles a timeout.
+- `beads.reload_interval_secs` stays 10 in the embedded mode, because the
+  watcher gives the signal. In the server mode, set it to 2 (7.3). A reload
+  then costs about 0.15 seconds and waits for no lock.
+- Recommend the server mode for more than five busy agents. Its commands
+  are three times faster and do not wait for each other. `bd init --server`
+  starts a managed `dolt sql-server`, and `bd dolt stop` stops it. In the
+  server mode, `bd where --json` has no `prefix`.
 
 ### 7.3 Change detection
 
@@ -354,6 +396,14 @@ need a change for the server mode.
    0.5 seconds after a write.
 2. The fallback timer expires. The default is 10 seconds. The timer catches
    changes that do not touch local files, for example in the server mode.
+   A write in the server mode (`bd` 1.3.4) changes the journal of the
+   `dolt sql-server`, but the watcher does not see it. On macOS, FSEvents
+   reports only `last-touched`, and the watcher ignores that file. On Linux,
+   inotify reports the journal, but the journal has a fixed size of about
+   4 MiB, and the write goes into the middle. The length and the first and
+   last 64 KiB stay the same, so the fingerprint does not change. Thus the
+   timer is the only signal in the server mode. `.beads/metadata.json` gives
+   the mode (`"dolt_mode": "server"`).
 3. The user presses `R`.
 
 Every `bd` read also rewrites files under `.beads/embeddeddolt/`, with the
@@ -367,7 +417,9 @@ write gives a signal, and that the reload after it gives no new signal.
 
 In phase 3, `bdd` uses `bd events tail --follow` when `bd` supports it. A new
 journal record causes a reload of one bead instead of all beads. `bd` 1.0.5
-does not have this command, so the file watch stays as the fallback.
+does not have this command. `bd` 1.3.4 has it, but the journal records
+events only when the setting `events-journal` is on (`bd config set
+events-journal true`). Thus the file watch stays as the fallback.
 
 ### 7.4 Tree build
 
@@ -399,22 +451,39 @@ does not have this command, so the file watch stays as the fallback.
 The tree keeps the expanded state and the selection by bead id, so a reload
 does not move the cursor.
 
-### 7.5 Facts about `bd` 1.0.5 writes
+### 7.5 Facts about `bd` writes
 
-The contract tests confirm these facts:
+The contract tests confirm these facts with `bd` 1.0.5 and `bd` 1.3.4. Each
+fact that is different in the two versions names the version.
 
 - `bd ready --json` gives the same bead shape as `bd list`, and `[]` when no
   bead is ready. It sorts by priority first. It includes epics, and open beads
   that have an assignee.
 - `bd update --claim` sets the status `in_progress` and the assignee. The
   assignee is the `bd` actor: `BEADS_ACTOR`, else the git `user.name`, else
-  `USER`. The claim fails on a closed bead and on a bead with a different
-  assignee. A second claim by the same actor succeeds.
+  `USER`. The claim fails on a closed bead (`issue not claimable`) and on a
+  bead with a different assignee (`issue already claimed by <actor>`). A
+  second claim by the same actor succeeds.
+- `bd` 1.3.4 also gives the claim a lease: `lease_expires_at` is 5 minutes
+  after the claim, and only `bd heartbeat` extends it. An expired lease
+  changes nothing: `bd ready` does not show the bead, and a claim by a
+  different actor still fails. Only `bd reclaim` sets such a bead back to
+  `open` and removes the assignee. `bdd` and its agents do not run
+  `bd heartbeat`. Thus a supervisor that runs `bd reclaim` can take back the
+  bead of a live agent. `bdd` never runs `bd reclaim`.
 - `bd close` without `--reason` sets the reason `Closed`. A close of a closed
-  bead sets a new reason and a new close time.
+  bead exits with 0. `bd` 1.0.5 sets a new reason and a new close time.
+  `bd` 1.3.4 keeps the first reason and the first close time, but its output
+  names the new reason.
+- `bd` 1.3.4 refuses to close a bead with an open child
+  (`cannot close <id>: <n> open child issue(s)`) or with a blocker that is
+  not closed (`cannot close blocked issue: <id> is blocked by [<ids>]`). The
+  exit code is 1. `BdCli` reports `BeadsError::Failed`, and the UI shows the
+  `bd` message. `bd` 1.0.5 closes these beads. `bdd` does not use `--force`.
 - `bd reopen` and `bd update --status open` remove the close time and the
   close reason. The assignee stays. `bd reopen` on an open bead changes
-  nothing and exits with 0.
+  nothing and exits with 0. `bd` 1.3.4 then prints `<id> is already open`
+  on stderr.
 - `bd update --status closed` closes the bead without a reason. Thus
   `set_status` refuses `closed` (`BeadsError::StatusNotAllowed`), and the UI
   uses `bd close`.
@@ -442,6 +511,11 @@ The contract tests confirm these facts:
   `No updates specified` and exits with 0. `BdCli` refuses an edit without a
   field, a blank title, a blank type and a priority above 4
   (`BeadsError::InvalidEdit`), and no `bd` process runs.
+- A manual check found one more fact. `bd init --stealth` of `bd` 1.3.4 in a
+  folder below a different beads workspace writes `no-git-ops: true` into the
+  `config.yaml` of the outer workspace and removes the comments of that file.
+  The new workspace does not get the key. Thus the tests make their
+  workspaces in the system temporary folder, never in the repository.
 
 ## 8. Agent integration
 
@@ -524,9 +598,21 @@ fixtures.
   `tmux -L bdd kill-server`. `bdd doctor` shows the tmux configuration.
 - **Session options**: `remain-on-exit on`, so the last output stays visible
   after the agent exits. `window-size manual`, so `bdd` controls the pane size
-  when no client is attached.
+  when no client is attached. On Linux, tmux can lose the last output of a
+  program that exits at once (about 15 % of the runs with tmux 3.2a, 3.3a
+  and 3.4). tmux then marks the pane dead at the end of its output before it
+  gets the exit status, and in about 5 % of the runs the pane keeps no exit
+  status. Thus on Linux, an agent that fails at once can show an empty pane
+  and `Exited` without a code. macOS (tmux 3.8) lost no output in 30 runs.
 - **One query for all sessions**: `AgentMonitor` runs one command per tick:
-  `tmux -L bdd list-panes -a -F '#{session_name}\t#{@bdd_bead}\t#{@bdd_project}\t#{pane_dead}\t#{pane_dead_status}\t#{session_attached}'`.
+  `tmux -L bdd list-panes -a -F '#{session_name}|~|#{pane_id}|~|...|~|#{@bdd_project}'`.
+- **Field separator**: the formats put `|~|` (`FIELD_SEPARATOR` in
+  `bdd-tmux`) between the fields. tmux 3.2 and 3.3 print a tab as `_`, and
+  tmux 3.4 prints other control characters as octal escapes, so a printable
+  separator is necessary. The paths come last, so a path with `|~|` does not
+  break the parser. tmux 3.2 and 3.3 also print a character that is not
+  ASCII as `_` when the locale is not UTF-8. Then a project path with such a
+  character does not match `@bdd_project`.
 
 ### 8.3 Start an agent
 
@@ -660,6 +746,23 @@ snapshot, the configuration or connect to tmux, and it runs before the
 argument parser and without a tokio runtime. A release build takes 11.5 ms
 (median of 20 runs).
 
+**Real hook events** (Claude Code 2.1.336, macOS). A real agent session in a
+throwaway workspace gave these events, and each one wrote the mapped status:
+
+| Event | When | Status |
+| --- | --- | --- |
+| `SessionStart` | The agent starts. | `idle` |
+| `UserPromptSubmit` | 0.7 s later, for the first prompt. | `running` |
+| `PreToolUse` | Before each tool. With `AskUserQuestion`, at the same time as the question. | `running`, `waiting` for `AskUserQuestion` |
+| `PostToolUse` | After each tool. | `running` |
+| `Notification` (`permission_prompt`, `elicitation_dialog`) | About 6 s after a permission prompt or a question shows. No event when the user answers before. | `waiting` |
+| `Stop` | The turn ends. | `idle` |
+| `Notification` (`idle_prompt`) | 60 s after `Stop`. | `idle` |
+| `SessionEnd` | The agent exits, also after an outside kill of the tmux session. | `exited` |
+
+The run gave no `StopFailure`. The folder trust dialog comes before the
+session starts, so it gives no hook event.
+
 ### 8.6 Status detection
 
 `AgentMonitor` calculates the status of each agent session with these rules,
@@ -680,6 +783,13 @@ in this order:
    gives the status. This level is the fallback when the hooks do not work.
 4. **Starting**: no hook record and no pane match during the first 30 seconds.
 5. **Unknown**: in all other cases.
+
+Because the `Notification` hook of a permission prompt comes about 6
+seconds late (8.5), the first correction gives `Waiting` in time: in the
+real run, the TUI showed `Waiting` 0.32 seconds after the prompt showed. In
+Claude Code 2.1.336, `esc to interrupt` is in the bottom line of the pane
+(`⏸ manual mode on · esc to interrupt`), not in the spinner line. The
+`Running` rule still finds it in the last 15 lines.
 
 Pane parsing captures the visible screen without ANSI codes, and checks the
 rules against the last 15 lines that are not empty. It runs at each monitor
@@ -876,6 +986,12 @@ The rules of the check:
 
 Claude Code can show a folder trust dialog in a new directory. A pane rule
 gives `Waiting` for this dialog, and the user answers it in the live focus.
+Claude Code 2.1.336 shows no dialog in `.bdd/worktrees/`, because a linked
+worktree belongs to the repository of the project: `~/.claude.json` has an
+entry only for the project root, and the agents in the worktrees started
+without a dialog. A separate git repository inside a trusted folder gets
+the dialog. The real dialog has `No, exit` as the first and selected
+option. A decline exits the agent with code 1, and the TUI shows `Exited`.
 
 ### 8.10 More than one agent session on a bead
 
@@ -1096,7 +1212,8 @@ layout does not change.
   keyboard protocol). Then the terminal reports Shift-Enter: the agent gets
   `S-Enter`, and the form starts a new line. The TUI pops the flag when the
   focus ends, when the form closes, before an attach, at exit and at a
-  panic.
+  panic. tmux 3.8 does not answer the query for the protocol, so inside an
+  outer tmux the TUI pushes no flag (risk 12).
 
 ### 9.5 Agent sessions of a bead
 
@@ -1375,6 +1492,13 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 4. Kill an agent from outside `bdd`. The bead shows `Exited` in 2 seconds or
    less.
 
+**Result with the real Claude Code** (2.1.336, macOS, tmux 3.8): step 1 is
+the daily use of `bdd` (15 live agent sessions at the time of the check).
+Step 2: after a restart, the bead showed `Exited` with the resume hint. Step
+3: `Waiting` showed 0.32 seconds after the permission prompt, and 0.33
+seconds after an `AskUserQuestion` question. Step 4: `Exited` showed 0.4
+seconds after `tmux kill-session`.
+
 ### Phase 2: isolation and flow
 
 - A git worktree and a branch `bead/<id>` for each new bead agent session, by
@@ -1416,38 +1540,51 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 
 ## 15. Risks and open questions
 
-1. **Lock contention**: the embedded Dolt mode allows one writer, and `bd`
-   1.0.5 waits for the lock without a message (section 7.2). `bdd` reads
-   often, and many agents write. With many agents, a reload can wait longer
-   than the 15 second timeout. Measure the effect with five real agents. If
-   the contention is high, increase the reload interval or recommend the
-   server mode. Phase 2 checks the result of a write after a timeout (7.2).
-2. **Changes in the `bd` JSON output**: beads changes quickly. The local `bd`
-   1.0.5 does not have `bd events`, but the upstream source has it. Keep the
+1. **Lock contention**: measured with `bd` 1.3.4 (7.2). The embedded Dolt
+   mode allows one writer, and `bd` waits for the lock without a message.
+   Five writers with no pause caused one reload timeout and one write
+   timeout in 60 seconds. A load with a pause caused no timeout, but the
+   reloads of `bdd` made the agent writes wait longer. The defaults stay.
+   The server mode removes the contention and is the recommendation for
+   many busy agents. Phase 2 checks the result of a write after a timeout.
+2. **Changes in the `bd` JSON output**: beads changes quickly. `bd` 1.3.4
+   added fields, a claim lease and new close rules (7.5), but no change
+   broke `bdd`. `bd` 1.3.4 has `bd events`, behind a setting (7.3). Keep the
    model tolerant and keep the contract test.
 3. **Changes in the Claude Code screen**: pane patterns break when Claude Code
-   changes its UI. The hooks are the main source for this reason. Keep the
-   pane fixtures up to date.
+   changes its UI. The hooks are the main source for this reason, but the
+   permission prompt needs the pane rule for a fast `Waiting` (8.6). Keep the
+   pane fixtures up to date (`tests/fixtures/panes/README.md`).
 4. **Agents in one working tree**: without a worktree, all agents work in the
    project root, and their changes can conflict. Phase 2 adds worktrees
-   (8.9). `bd` 1.0.5 finds the main workspace from a linked worktree, with
-   and without `BEADS_DIR`. The setting `agent.worktree` is `true` by
-   default, so each agent from `s` gets its own worktree. Agents from `w`,
-   and all agents outside git, work in the project root.
+   (8.9). `bd` 1.0.5 and `bd` 1.3.4 find the main workspace from a linked
+   worktree, with and without `BEADS_DIR`. The setting `agent.worktree` is
+   `true` by default, so each agent from `s` gets its own worktree. Agents
+   from `w`, and all agents outside git, work in the project root.
 5. **Nested tmux**: when `bdd` runs inside tmux, the attach makes a nested
    client. An alternative is to use the default tmux server of the user and
    `switch-client`. Decide this in phase 1.
 6. **Blockers in the tree**: the tree shows only the parent-child hierarchy.
    A separate dependency view (`bd dep tree`) can come later if users need it.
-7. **Pane patterns not confirmed**: the Claude Code pane fixtures are written
-   by hand. No test has run the real `claude`. Capture real panes (idle,
-   running, permission prompt, question) and replace the fixtures. The trust
-   dialog fixtures of phase 2 come from strings in the Claude Code 2.1
-   binary, not from a real pane.
-8. **Watcher on Linux**: the workspace watcher was tested on macOS (FSEvents)
-   only. Test it on Linux (inotify).
-9. **External dependencies**: `bd show` in 1.0.5 does not return `external:`
-   dependencies. The Details view must take them from the `bd list` edges.
+7. **Pane patterns**: confirmed with Claude Code 2.1.336. The fixtures of
+   the idle pane, a running turn, a permission prompt, a question and the
+   trust dialog are now real captures, and the pane rules match them without
+   a change. The fixture of the old trust dialog still comes from the
+   strings in the binary.
+8. **Linux**: tested in a container (Debian 12, aarch64, tmux 3.3a, `bd`
+   1.3.4, git 2.39). The test suite and the contract tests pass. The
+   watcher (inotify) gives one signal for a write and no signal for a read.
+   In the real TUI, a change made with `bd` showed after 0.55 to 0.70
+   seconds. `notify-send` (with dunst) got the app name `bdd`, the title as
+   one literal argument and the cleaned body. Without `notify-send`, `bdd`
+   reports `notify-send is not on the PATH`. The test found one defect, now
+   fixed: tmux 3.2 and 3.3 print a tab in a format as `_`, so `bdd` found no
+   session (8.2). Two tests accept a missing exit status on Linux (8.2).
+   `capture_with_state_returns_the_text_the_cursor_and_the_screen` failed
+   once in six runs of the full suite, and not in ten runs alone.
+9. **External dependencies**: `bd show` in 1.0.5 and 1.3.4 does not return
+   `external:` dependencies. The Details view must take them from the
+   `bd list` edges.
 10. **User tmux configuration**: resolved in phase 2. The `bdd` tmux server
     reads `<data>/tmux.conf` (8.2). An attach therefore uses the tmux default
     key bindings, not the key bindings of the user. A server that started
@@ -1455,13 +1592,22 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 11. **Small known defects**: the session store and hook records use
     synchronous file I/O inside async tasks. The files are small, so the
     delay is short. Phase 2 fixed the forget race between two processes.
-12. **Shift-Enter not confirmed**: the TUI gets Shift-Enter only from a
-    terminal with the kitty keyboard protocol, and not when `bdd` runs inside
-    an outer tmux. tmux sends the extended key only to a program that asks
-    for it. No test has run this with the real `claude`. If `claude` does not
-    ask, change the setting to `extended-keys always`. At start, the
-    terminal query for the protocol can wait up to 2 seconds when the terminal
-    does not answer.
+12. **Shift-Enter**: a manual check with Claude Code 2.1.336 and tmux 3.8
+    confirmed the agent half. `claude` asks tmux for mode 2 of the extended
+    keys (`pane_key_mode` is `Ext 2`). With `extended-keys on`, tmux sends
+    `S-Enter` as `ESC [27;2;13~`, and the `claude` input gets a new line
+    without a submit. With `extended-keys off`, the key is `Enter`. Thus
+    `extended-keys always` is not necessary. A second check ran `bdd` inside
+    an outer tmux with `extended-keys always` and
+    `extended-keys-format csi-u`. That tmux sends `ESC [13;2u` for
+    Shift-Enter, the same bytes as a kitty protocol terminal. In the live
+    focus, the TUI sent `S-Enter`, the agent got `ESC [27;2;13~`, and `Enter`
+    gave `\r`. Without these two settings, the outer tmux sends `Enter`, and
+    the agent submits the prompt. tmux does not answer the query for the
+    protocol, so the TUI pushes no flag. A terminal without the protocol, for
+    example Apple Terminal, takes the same path, and its keys stay as before.
+    No check used a real kitty protocol terminal or Apple Terminal. At start,
+    the query can wait up to 2 seconds when the terminal does not answer.
 13. **Slow worktree starts**: `git worktree add` runs the git hooks of the
     repository (8.9).
 14. **Worktree starts from two processes**: one `bdd` process does the git

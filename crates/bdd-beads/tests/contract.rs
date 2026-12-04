@@ -266,6 +266,43 @@ async fn real_bd_writes_change_the_beads() {
 }
 
 #[tokio::test]
+async fn real_bd_close_refuses_open_children_and_live_blockers() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let version = client.version().await.unwrap().semver();
+    if version.is_none_or(|v| v < (1, 3, 0)) {
+        eprintln!("skipped: bd {version:?} closes these beads");
+        return;
+    }
+    let epic = ws.create(&["Epic", "-t", "epic"]);
+    let child = ws.create(&["Child", "--parent", epic.as_str()]);
+    let blocked = ws.create(&["Blocked"]);
+    let blocker = ws.create(&["Blocker"]);
+    ws.bd(&["dep", "add", blocked.as_str(), blocker.as_str()]);
+
+    let err = client.close(&epic, "x").await.unwrap_err();
+    assert!(
+        matches!(&err, BeadsError::Failed { message, .. } if message.contains("open child")),
+        "{err:?}"
+    );
+    let err = client.close(&blocked, "x").await.unwrap_err();
+    assert!(
+        matches!(&err, BeadsError::Failed { message, .. } if message.contains("blocked by")),
+        "{err:?}"
+    );
+
+    // A second close keeps the first reason, and its exit code is 0.
+    client.close(&child, "first").await.unwrap();
+    client.close(&child, "second").await.unwrap();
+    let detail = client.show(&child).await.unwrap();
+    assert_eq!(detail.close_reason.as_deref(), Some("first"));
+    client.close(&epic, "x").await.unwrap();
+}
+
+#[tokio::test]
 async fn real_bd_writes_of_an_unknown_bead_are_not_found() {
     if !enabled() {
         return;

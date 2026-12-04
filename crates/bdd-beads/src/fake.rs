@@ -65,7 +65,10 @@ struct State {
 /// reason sets the reason `Closed`, and `reopen` of an open bead changes
 /// nothing. A write of an id that is not in the list and has no stored detail
 /// gives [`BeadsError::NotFound`]. Unlike `bd`, the fake does not refuse a
-/// claim of a closed bead or of a bead with a different assignee.
+/// claim of a closed bead or of a bead with a different assignee. Unlike
+/// `bd` 1.3.4, the fake does not refuse a close of a bead with open children
+/// or with a blocker that is not closed, and a close of a closed bead sets a
+/// new reason.
 /// `ready` returns the open beads that have no `blocks` dependency on a bead
 /// that is not closed, sorted by priority and id.
 ///
@@ -408,7 +411,7 @@ fn free_id(state: &State, base: &str) -> BeadId {
 /// The assignee that [`FakeBeadsClient`] sets on a claim.
 pub const FAKE_USER: &str = "fake-user";
 
-/// The reason that `bd` 1.0.5 sets when a close has no reason.
+/// The reason that `bd` sets when a close has no reason.
 const DEFAULT_CLOSE_REASON: &str = "Closed";
 
 /// The fields that a write changes, in a [`Bead`] or in a [`BeadDetail`].

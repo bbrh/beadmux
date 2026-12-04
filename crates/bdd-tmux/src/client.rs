@@ -9,8 +9,8 @@ use tokio::process::Command;
 use crate::error::{TmuxError, classify};
 use crate::escape;
 use crate::model::{
-    CaptureOpts, LIST_PANES_FORMAT, NewSession, PaneInfo, PaneState, STATE_FORMAT, TmuxVersion,
-    is_valid_session_name, parse_pane_line, parse_state,
+    CaptureOpts, FIELD_SEPARATOR, LIST_PANES_FORMAT, NewSession, PaneInfo, PaneState, STATE_FORMAT,
+    TmuxVersion, is_valid_session_name, parse_pane_line, parse_state,
 };
 
 /// Environment variables that tmux reads to find the current client.
@@ -197,10 +197,12 @@ impl Tmux {
         let mut args = strings(&["display-message", "-p", "-t", &pane_target(name)?, "--"]);
         // display-message exits with 0 and expands an empty format when the
         // target does not exist. The session name shows which pane it used.
-        args.push(escape::arg(&format!("#{{session_name}}\t{format}")));
+        args.push(escape::arg(&format!(
+            "#{{session_name}}{FIELD_SEPARATOR}{format}"
+        )));
         let stdout = self.run(args, Some(name)).await?;
         let stdout = stdout.strip_suffix('\n').unwrap_or(&stdout);
-        match stdout.split_once('\t') {
+        match stdout.split_once(FIELD_SEPARATOR) {
             Some((session, value)) if session == name => Ok(value.to_owned()),
             _ => Err(TmuxError::NoSession(name.to_owned())),
         }

@@ -88,20 +88,26 @@ pub struct PaneInfo {
     pub height: u16,
 }
 
-/// The `list-panes` format. The user options come last: [`OPTION_PROJECT`]
-/// takes the remainder of the line, so a path with a tab does not break the
-/// parser.
+/// The separator of the fields in a tmux format. tmux 3.2 and 3.3 print a
+/// tab as `_`, and tmux 3.4 prints other control characters as octal
+/// escapes. Thus the separator is printable. A git branch name cannot
+/// contain `~`.
+pub const FIELD_SEPARATOR: &str = "|~|";
+
+/// The `list-panes` format, with [`FIELD_SEPARATOR`] between the fields. The
+/// user options come last: [`OPTION_PROJECT`] takes the remainder of the
+/// line, so a path with the separator does not break the parser.
 pub(crate) const LIST_PANES_FORMAT: &str = concat!(
-    "#{session_name}\t#{pane_id}\t#{pane_dead}\t#{pane_dead_status}\t",
-    "#{pane_dead_signal}\t#{session_attached}\t#{pane_pid}\t",
-    "#{pane_width}\t#{pane_height}\t#{@bdd_bead}\t#{@bdd_agent}\t#{@bdd_project}",
+    "#{session_name}|~|#{pane_id}|~|#{pane_dead}|~|#{pane_dead_status}|~|",
+    "#{pane_dead_signal}|~|#{session_attached}|~|#{pane_pid}|~|",
+    "#{pane_width}|~|#{pane_height}|~|#{@bdd_bead}|~|#{@bdd_agent}|~|#{@bdd_project}",
 );
 
 const LIST_PANES_FIELDS: usize = 12;
 
 /// Parses one line of `list-panes` output in [`LIST_PANES_FORMAT`].
 pub(crate) fn parse_pane_line(line: &str) -> Option<PaneInfo> {
-    let fields: Vec<&str> = line.splitn(LIST_PANES_FIELDS, '\t').collect();
+    let fields: Vec<&str> = line.splitn(LIST_PANES_FIELDS, FIELD_SEPARATOR).collect();
     let [
         session_name,
         pane_id,
@@ -327,8 +333,16 @@ mod tests {
     }
 
     #[test]
+    fn list_panes_format_has_one_separator_between_the_fields() {
+        let count = LIST_PANES_FORMAT.matches(FIELD_SEPARATOR).count();
+        assert_eq!(count, LIST_PANES_FIELDS - 1);
+        assert!(!LIST_PANES_FORMAT.contains('\t'));
+    }
+
+    #[test]
     fn parse_full_pane_line() {
-        let line = "bdd-a_1\t%3\t1\t3\t\t2\t4242\t100\t30\ta.1\tclaude\t/work/my\tproject";
+        let line =
+            "bdd-a_1|~|%3|~|1|~|3|~||~|2|~|4242|~|100|~|30|~|a.1|~|claude|~|/work/my|~|project";
         let pane = parse_pane_line(line).expect("pane");
         assert_eq!(
             pane,
@@ -336,7 +350,7 @@ mod tests {
                 session_name: "bdd-a_1".into(),
                 pane_id: "%3".into(),
                 bead: Some("a.1".into()),
-                project: Some("/work/my\tproject".into()),
+                project: Some("/work/my|~|project".into()),
                 agent: Some("claude".into()),
                 pane_dead: true,
                 dead_status: Some(3),
@@ -351,7 +365,8 @@ mod tests {
 
     #[test]
     fn parse_pane_line_without_user_options() {
-        let pane = parse_pane_line("other\t%0\t0\t\t\t0\t99\t80\t24\t\t\t").expect("pane");
+        let pane =
+            parse_pane_line("other|~|%0|~|0|~||~||~|0|~|99|~|80|~|24|~||~||~|").expect("pane");
         assert_eq!(pane.session_name, "other");
         assert_eq!((pane.bead, pane.project, pane.agent), (None, None, None));
         assert!(!pane.pane_dead);
@@ -362,7 +377,7 @@ mod tests {
 
     #[test]
     fn parse_pane_line_with_signal_and_bad_numbers() {
-        let pane = parse_pane_line("s\t%1\t1\t\tint\tx\t\tw\th\tb\t\t").expect("pane");
+        let pane = parse_pane_line("s|~|%1|~|1|~||~|int|~|x|~||~|w|~|h|~|b|~||~|").expect("pane");
         assert_eq!(pane.dead_signal.as_deref(), Some("int"));
         assert!(!pane.attached);
         assert_eq!(pane.pane_pid, None);
@@ -372,7 +387,7 @@ mod tests {
     #[test]
     fn parse_pane_line_rejects_short_lines() {
         assert!(parse_pane_line("").is_none());
-        assert!(parse_pane_line("s\t%1\t1").is_none());
-        assert!(parse_pane_line("\t%0\t0\t\t\t0\t99\t80\t24\t\t\t").is_none());
+        assert!(parse_pane_line("s|~|%1|~|1").is_none());
+        assert!(parse_pane_line("|~|%0|~|0|~||~||~|0|~|99|~|80|~|24|~||~||~|").is_none());
     }
 }

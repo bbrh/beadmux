@@ -1,0 +1,53 @@
+[
+  {
+    "id": "v13-dao.2",
+    "title": "Child B",
+    "description": "Some *markdown* description",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "test@example.com",
+    "created_at": "2026-12-04T18:17:05Z",
+    "created_by": "Test User",
+    "updated_at": "2026-12-04T18:17:05Z",
+    "labels": [
+      "urgent"
+    ],
+    "dependencies": [
+      {
+        "id": "v13-dao.1",
+        "title": "Child A",
+        "status": "in_progress",
+        "priority": 2,
+        "issue_type": "task",
+        "assignee": "Test User",
+        "owner": "test@example.com",
+        "created_at": "2026-12-04T18:17:04Z",
+        "created_by": "Test User",
+        "updated_at": "2026-12-04T18:17:07Z",
+        "started_at": "2026-12-04T18:17:07Z",
+        "lease_expires_at": "2026-12-04T18:22:07Z",
+        "heartbeat_at": "2026-12-04T18:17:07Z",
+        "dependency_type": "blocks"
+      },
+      {
+        "id": "v13-dao",
+        "title": "Epic",
+        "status": "open",
+        "priority": 1,
+        "issue_type": "epic",
+        "owner": "test@example.com",
+        "created_at": "2026-12-04T18:17:03Z",
+        "created_by": "Test User",
+        "updated_at": "2026-12-04T18:17:03Z",
+        "dependency_type": "parent-child"
+      }
+    ],
+    "parent": "v13-dao",
+    "dependent_count": 0,
+    "dependency_count": 3,
+    "comment_count": 1,
+    "comments_omitted": true,
+    "revision": "-8634316420737242068"
+  }
+]

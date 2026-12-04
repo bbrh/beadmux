@@ -493,9 +493,9 @@ fn classify_failure(
 
 /// Returns true for a database lock error. `text` must be lowercase.
 ///
-/// `bd` 1.0.5 in embedded mode prints no lock error: a second process waits
-/// for the lock. These messages come from the server mode (MySQL errors) and
-/// from newer `bd` versions.
+/// `bd` 1.0.5 and `bd` 1.3.4 in embedded mode print no lock error: a second
+/// process waits for the lock. These messages come from the server mode
+/// (MySQL errors) and from other `bd` versions.
 fn is_lock_error(text: &str) -> bool {
     const PATTERNS: [&str; 6] = [
         "database is locked",

@@ -327,6 +327,7 @@ mod tests {
             ("idle.txt", Some(Idle)),
             ("idle.ans", Some(Idle)),
             ("running.txt", Some(Running)),
+            ("running.ans", Some(Running)),
             ("running_with_question_text.txt", Some(Running)),
             ("permission_prompt.txt", Some(Waiting)),
             ("ask_user_question.txt", Some(Waiting)),
