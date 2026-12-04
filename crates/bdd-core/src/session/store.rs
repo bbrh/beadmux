@@ -4,6 +4,10 @@
 //! the CLI can both write it. Each write takes an exclusive file lock on
 //! `sessions.json.lock`, reads the file, changes the records, writes a
 //! temporary file and renames it.
+//!
+//! [`SessionStore::load`] and [`SessionStore::update`] block the thread.
+//! Async code calls [`SessionStore::load_async`] and
+//! [`SessionStore::update_async`], which run them on a blocking thread.
 
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
@@ -12,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result, io_err};
-use crate::fsutil::{atomic_write, read_optional};
+use crate::fsutil::{atomic_write, blocking, read_optional};
 use crate::paths::Paths;
 use crate::session::model::AgentSession;
 
@@ -120,6 +124,23 @@ impl SessionStore {
         }
         Ok(value)
     }
+
+    /// Reads all records like [`SessionStore::load`], on a blocking thread.
+    pub async fn load_async(&self) -> Result<Vec<AgentSession>> {
+        let store = self.clone();
+        blocking(move || store.load()).await
+    }
+
+    /// Changes the records like [`SessionStore::update`], on a blocking
+    /// thread. The lock wait and `change` run on that thread.
+    pub async fn update_async<T, F>(&self, change: F) -> Result<T>
+    where
+        F: FnOnce(&mut Vec<AgentSession>) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let store = self.clone();
+        blocking(move || store.update(change)).await
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +216,22 @@ mod tests {
         // A failed read stops the update, so the file is not overwritten.
         assert!(store.update(|s| s.push(session("bdd-x"))).is_err());
         assert_eq!(fs::read_to_string(store.path()).unwrap(), "{");
+    }
+
+    #[tokio::test]
+    async fn async_calls_read_and_change_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("p/sessions.json"));
+        let count = store
+            .update_async(|sessions| {
+                sessions.push(session("bdd-a"));
+                sessions.len()
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(store.load_async().await.unwrap(), store.load().unwrap());
+        assert_eq!(store.load_async().await.unwrap()[0].name, "bdd-a");
     }
 
     #[test]

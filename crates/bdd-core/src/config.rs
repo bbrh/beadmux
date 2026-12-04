@@ -5,10 +5,10 @@
 //! then the overrides from the caller. A later source overrides an earlier one.
 //!
 //! Security rule: a project file comes from the repository. The loader ignores
-//! the keys that start programs or remove the permission checks of the agent
-//! in a project file, and returns a warning for each one:
-//! `beads.bd_path`, `agents.*.command`, `agents.*.args` and
-//! `agents.*.permission_mode`.
+//! the keys that start programs, remove the permission checks of the agent or
+//! select where `bdd` writes files in a project file, and returns a warning
+//! for each one: `beads.bd_path`, `agents.*.command`, `agents.*.args`,
+//! `agents.*.permission_mode` and `agent.worktree_dir`.
 //!
 //! The loader also ignores the `[tmux]` keys in a project file. All projects
 //! share one tmux server, and tmux reads its configuration file only when the
@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 use crate::fsutil::read_optional_string;
 use crate::paths::{Paths, project_config_file};
+use crate::worktree::DEFAULT_WORKTREE_DIR;
 
 /// The default prompt template. The placeholders are `{id}`, `{title}`,
 /// `{claim}` and `{content}` (see [`crate::agent::prompt`]).
@@ -127,10 +128,13 @@ pub struct AgentSection {
     /// The agent definition id for new agent sessions.
     pub default: String,
     /// New bead agent sessions run in their own git worktree,
-    /// `<project root>/.bdd/worktrees/<session name>`. Outside git, they run
-    /// in the project root and the start gives a warning. A project session
-    /// never has a worktree.
+    /// `<worktree_dir>/<session name>`. Outside git, they run in the project
+    /// root and the start gives a warning. A project session never has a
+    /// worktree.
     pub worktree: bool,
+    /// The directory of the worktrees. A relative path is relative to the
+    /// git top level of the project. Only the global file can set it.
+    pub worktree_dir: PathBuf,
     /// The base branch for the count of the commits of a worktree that are
     /// not merged, for example `main` or `origin/main`. `None` uses the
     /// branch that the main worktree has checked out.
@@ -143,6 +147,7 @@ impl Default for AgentSection {
         Self {
             default: "claude".to_string(),
             worktree: true,
+            worktree_dir: PathBuf::from(DEFAULT_WORKTREE_DIR),
             base_branch: None,
         }
     }
@@ -151,6 +156,7 @@ impl Default for AgentSection {
 impl AgentSection {
     /// Returns the key and the problem of the first value that is not valid.
     fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        check_worktree_dir(&self.worktree_dir).map_err(|reason| ("agent.worktree_dir", reason))?;
         match self.base_branch.as_deref() {
             Some("") => Err(("agent.base_branch", "the value is empty".to_owned())),
             Some(base) if base.starts_with('-') => {
@@ -159,6 +165,26 @@ impl AgentSection {
             _ => Ok(()),
         }
     }
+}
+
+/// An absolute path, or a relative path without `.` and `..`, so that a
+/// relative directory stays below the git top level. `bdd` does not expand
+/// `~`.
+fn check_worktree_dir(dir: &Path) -> std::result::Result<(), String> {
+    use std::path::Component;
+    let shown = dir.display();
+    if dir.as_os_str().is_empty() {
+        return Err("the value is empty".to_owned());
+    }
+    if dir.starts_with("~") {
+        return Err(format!("{shown:?} starts with ~. Write the full path"));
+    }
+    if dir.is_relative() && !dir.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!(
+            "{shown:?} has a . or .. part. Use an absolute path for a directory outside the repository"
+        ));
+    }
+    Ok(())
 }
 
 /// One `[agents.<id>]` section.
@@ -355,7 +381,7 @@ const BEADS_KEYS: &[&str] = &[
     "command_timeout_secs",
 ];
 const TMUX_KEYS: &[&str] = &["socket", "user_config"];
-const AGENT_KEYS: &[&str] = &["default", "worktree", "base_branch"];
+const AGENT_KEYS: &[&str] = &["default", "worktree", "worktree_dir", "base_branch"];
 const UI_KEYS: &[&str] = &[
     "default_view",
     "capture_interval_ms",
@@ -378,6 +404,9 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path"];
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
+/// `git worktree add` writes a checkout of the repository into this
+/// directory, so a repository must not select it.
+const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &["worktree_dir"];
 
 impl Config {
     /// Loads the configuration from the global file of `paths`, the project
@@ -468,6 +497,7 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
     for (section, keys) in [
         ("beads", PROJECT_FORBIDDEN_BEADS),
         ("tmux", PROJECT_FORBIDDEN_TMUX),
+        ("agent", PROJECT_FORBIDDEN_AGENT_SECTION),
     ] {
         if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
             for key in keys {
@@ -587,6 +617,7 @@ mod tests {
         assert_eq!(config.ui.focus_capture_interval_ms, 33);
         assert!(!config.tmux.user_config);
         assert!(config.agent.worktree);
+        assert_eq!(config.agent.worktree_dir, Path::new(".bdd/worktrees"));
         assert!(!config.ui.desktop_notify);
         assert_eq!(config.ui.tree_width, 40);
         let claude = config.agent_config("claude");
@@ -830,6 +861,49 @@ mod tests {
                 } => {
                     assert_eq!(key, "agent.base_branch");
                     assert!(got.contains(reason), "{got}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_worktree_dir() {
+        let (config, warnings) = load("[agent]\nworktree_dir = \"/srv/trees\"\n", "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.agent.worktree_dir, Path::new("/srv/trees"));
+        let (config, _) = load("[agent]\nworktree_dir = \"tmp/trees\"\n", "");
+        assert_eq!(config.agent.worktree_dir, Path::new("tmp/trees"));
+
+        let (config, warnings) = load("", "[agent]\nworktree_dir = \"/home/x/.claude\"\n");
+        assert_eq!(config.agent.worktree_dir, Path::new(".bdd/worktrees"));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "agent.worktree_dir");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInProject);
+
+        for (value, reason) in [
+            ("", "empty"),
+            ("~/trees", "starts with ~"),
+            ("../trees", ". or .."),
+            ("./trees", ". or .."),
+            ("a/../../b", ". or .."),
+        ] {
+            let text = format!("[agent]\nworktree_dir = {value:?}\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig {
+                    path,
+                    key,
+                    reason: got,
+                } => {
+                    assert_eq!(path, Path::new("/c/config.toml"));
+                    assert_eq!(key, "agent.worktree_dir");
+                    assert!(got.contains(reason), "{value}: {got}");
                 }
                 other => panic!("unexpected error {other:?}"),
             }

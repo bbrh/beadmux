@@ -10,8 +10,8 @@ use bdd_beads::{
     StartTimes, TreeFilter, TreeRow, TreeState,
 };
 use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
-use bdd_core::runtime::{PaneCursor, SessionView, StartOptions};
-use bdd_core::{AgentStatus, UiState};
+use bdd_core::runtime::{BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions};
+use bdd_core::{AgentStatus, UiState, Worktree, WorktreeState};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -112,6 +112,11 @@ pub enum Msg {
     /// An agent action (stop, resume, prompt, attach) is complete.
     ActionDone(String),
     ActionFailed(String),
+    /// A worktree removal is complete. `Err` holds the error text.
+    WorktreeRemoved {
+        name: String,
+        result: Result<RemovedWorktree, String>,
+    },
     PaneFrame {
         name: String,
         scrollback: u32,
@@ -157,6 +162,12 @@ pub enum Cmd {
         size: (u16, u16),
     },
     StopAgent(String),
+    /// Removes the worktree and the record of an exited session. With
+    /// `delete_branch`, `git branch -d` also deletes its branch.
+    RemoveWorktree {
+        name: String,
+        delete_branch: bool,
+    },
     SendPrompt {
         name: String,
         text: String,
@@ -353,6 +364,13 @@ pub enum Overlay {
     ConfirmStop {
         bead: BeadId,
         name: String,
+    },
+    /// Asks before `D` removes the worktree of an exited session. `state` is
+    /// the last git state of the worktree.
+    ConfirmRemove {
+        name: String,
+        worktree: Worktree,
+        state: Option<WorktreeState>,
     },
     /// Asks before `q` quits bdd.
     ConfirmQuit,
@@ -1149,6 +1167,27 @@ impl App {
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
                 _ => Some(Overlay::ConfirmStop { bead, name }),
             },
+            Overlay::ConfirmRemove {
+                name,
+                worktree,
+                state,
+            } => match key.code {
+                KeyCode::Char('y' | 'Y' | 'b' | 'B') | KeyCode::Enter => {
+                    let delete_branch = matches!(key.code, KeyCode::Char('b' | 'B'));
+                    self.flash(Level::Info, format!("Removing the worktree of {name}…"));
+                    cmds.push(Cmd::RemoveWorktree {
+                        name,
+                        delete_branch,
+                    });
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmRemove {
+                    name,
+                    worktree,
+                    state,
+                }),
+            },
             Overlay::ConfirmQuit => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                     self.quit(cmds);
@@ -1233,6 +1272,7 @@ impl App {
             KeyCode::Char('f') => self.attach(cmds),
             KeyCode::Char('p') => self.open_prompt(),
             KeyCode::Char('x') => self.confirm_stop(),
+            KeyCode::Char('D') => self.confirm_remove(),
             KeyCode::Char('r') => self.resume(cmds),
             KeyCode::Char('R') => {
                 for entry in self.details.values_mut() {
@@ -1702,6 +1742,70 @@ impl App {
         }
     }
 
+    /// `D`: asks before it removes the worktree of the selected session.
+    /// Only an exited session with a worktree has one to remove.
+    fn confirm_remove(&mut self) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let session = self.session_for(&id).map(|s| {
+            let tree = s.session.worktree.clone();
+            (
+                s.session.name.clone(),
+                s.is_live(),
+                tree,
+                s.worktree_state.clone(),
+            )
+        });
+        let id = label(&id);
+        let text = match session {
+            None => format!("No agent on {id}."),
+            Some((_, true, ..)) => {
+                format!("The agent on {id} runs. Stop it with x before you remove its worktree.")
+            }
+            Some((name, false, None, _)) => format!("The agent {name} on {id} has no worktree."),
+            Some((name, false, Some(worktree), state)) => {
+                self.overlay = Some(Overlay::ConfirmRemove {
+                    name,
+                    worktree,
+                    state,
+                });
+                return;
+            }
+        };
+        self.flash(Level::Info, text);
+    }
+
+    fn on_worktree_removed(&mut self, name: &str, result: Result<RemovedWorktree, String>) {
+        let removed = match result {
+            Ok(removed) => removed,
+            Err(error) => {
+                let title = format!("Cannot remove the worktree of {name}");
+                self.report_error(title, error);
+                return;
+            }
+        };
+        let branch = &removed.worktree.branch;
+        let (level, text) = match &removed.branch {
+            BranchOutcome::Kept => (
+                Level::Info,
+                format!("Removed the worktree of {name}. The branch {branch} stays."),
+            ),
+            BranchOutcome::Deleted => (
+                Level::Info,
+                format!("Removed the worktree of {name} and deleted the branch {branch}."),
+            ),
+            BranchOutcome::NotDeleted(error) => (
+                Level::Warn,
+                format!("Removed the worktree of {name}. The branch {branch} stays: {error}"),
+            ),
+        };
+        self.flash(level, text);
+    }
+
     fn resume(&mut self, cmds: &mut Vec<Cmd>) {
         if !self.require_tmux() {
             return;
@@ -2011,6 +2115,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
+        Msg::WorktreeRemoved { name, result } => app.on_worktree_removed(&name, result),
         Msg::PaneFrame {
             name,
             scrollback,

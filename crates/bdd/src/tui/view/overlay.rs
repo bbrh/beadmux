@@ -15,6 +15,7 @@ use crate::tui::app::{
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
+use crate::tui::view::agent;
 
 /// Draws the overlay. Returns the cursor position of an input.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
@@ -78,6 +79,53 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                 ),
             ];
             dialog(area, buf, " Stop agent ", theme::ACCENT_BRIGHT, 64, &lines);
+            None
+        }
+        Overlay::ConfirmRemove {
+            name,
+            worktree,
+            state,
+        } => {
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::raw("Remove the worktree of "),
+                    Span::styled(name.clone(), theme::accent()),
+                    Span::raw("? y/b/n"),
+                ]),
+                Line::styled(worktree.path.display().to_string(), theme::dim()),
+            ];
+            let mut work = Vec::new();
+            for part in agent::git_state(state.as_ref()) {
+                if !work.is_empty() {
+                    work.push(Span::styled(" · ", theme::dim()));
+                }
+                work.push(part);
+            }
+            if !work.is_empty() {
+                lines.push(Line::from(work));
+            }
+            lines.extend([
+                Line::styled(
+                    "git does not remove a worktree with changes or untracked files. \
+                     The record of the agent goes away.",
+                    theme::dim(),
+                ),
+                Line::styled(
+                    format!(
+                        "y keeps the branch {}. b also deletes it with git branch -d.",
+                        worktree.branch
+                    ),
+                    theme::dim(),
+                ),
+            ]);
+            dialog(
+                area,
+                buf,
+                " Remove worktree ",
+                theme::ACCENT_BRIGHT,
+                72,
+                &lines,
+            );
             None
         }
         Overlay::ConfirmQuit => {

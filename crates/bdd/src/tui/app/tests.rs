@@ -326,6 +326,135 @@ fn start_on_a_live_agent_and_a_failed_start() {
     assert!(app.overlay.is_none());
 }
 
+/// The sessions of [`sessions`], exited: `bdtest-hkd.2` has a worktree
+/// with work, `bdtest-hkd.1` has none.
+fn exited_sessions() -> Arc<Vec<SessionView>> {
+    let exited = AgentStatus::Exited { code: Some(0) };
+    let mut tree = session("bdtest-hkd.2", exited);
+    tree.session.worktree = Some(bdd_core::Worktree {
+        path: "/work/demo/.bdd/worktrees/bdd-bdtest-hkd_2".into(),
+        branch: "bead/bdtest-hkd.2".to_owned(),
+    });
+    tree.worktree_state = Some(bdd_core::WorktreeState::Known(bdd_core::WorktreeCounts {
+        changed_files: 2,
+        untracked_files: 1,
+        unmerged_commits: 4,
+        base: "main".to_owned(),
+    }));
+    Arc::new(vec![tree, session("bdtest-hkd.1", exited)])
+}
+
+#[test]
+fn remove_asks_for_a_confirmation_only_for_an_exited_worktree() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'D').is_empty());
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "The agent on bdtest-hkd.2 runs. Stop it with x before you remove its worktree."
+    );
+    select(&mut app, "bdtest-k2m");
+    press(&mut app, 'D');
+    assert_eq!(flash_text(&app), "No agent on bdtest-k2m.");
+
+    update(&mut app, Msg::Sessions(exited_sessions()));
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'D');
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "The agent bdd-bdtest-hkd_1 on bdtest-hkd.1 has no worktree."
+    );
+
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'D').is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmRemove { name, worktree, .. })
+            if name == "bdd-bdtest-hkd_2" && worktree.branch == "bead/bdtest-hkd.2"
+    ));
+    assert!(press(&mut app, 'x').is_empty());
+    assert!(app.overlay.is_some());
+    assert!(press(&mut app, 'n').is_empty());
+    assert!(app.overlay.is_none());
+
+    let name = "bdd-bdtest-hkd_2".to_owned();
+    for (key, delete_branch) in [('y', false), ('b', true)] {
+        press(&mut app, 'D');
+        let cmds = press(&mut app, key);
+        let expected = Cmd::RemoveWorktree {
+            name: name.clone(),
+            delete_branch,
+        };
+        assert_eq!(cmds, [expected]);
+        assert!(app.overlay.is_none());
+        assert_eq!(
+            flash_text(&app),
+            "Removing the worktree of bdd-bdtest-hkd_2…"
+        );
+    }
+}
+
+#[test]
+fn a_worktree_removal_shows_the_branch_or_the_error_of_git() {
+    let mut app = loaded(120, 30);
+    let name = "bdd-bdtest-hkd_2".to_owned();
+    let removed = |branch| {
+        Ok(RemovedWorktree {
+            worktree: bdd_core::Worktree {
+                path: "/work/demo/.bdd/worktrees/bdd-bdtest-hkd_2".into(),
+                branch: "bead/bdtest-hkd.2".to_owned(),
+            },
+            branch,
+        })
+    };
+    let cases = [
+        (
+            BranchOutcome::Kept,
+            Level::Info,
+            "Removed the worktree of bdd-bdtest-hkd_2. The branch bead/bdtest-hkd.2 stays.",
+        ),
+        (
+            BranchOutcome::Deleted,
+            Level::Info,
+            "Removed the worktree of bdd-bdtest-hkd_2 and deleted the branch bead/bdtest-hkd.2.",
+        ),
+        (
+            BranchOutcome::NotDeleted("not fully merged".to_owned()),
+            Level::Warn,
+            "Removed the worktree of bdd-bdtest-hkd_2. The branch bead/bdtest-hkd.2 stays: \
+             not fully merged",
+        ),
+    ];
+    for (branch, level, text) in cases {
+        let result = removed(branch);
+        update(
+            &mut app,
+            Msg::WorktreeRemoved {
+                name: name.clone(),
+                result,
+            },
+        );
+        let flash = app.flash.as_ref().expect("flash");
+        assert_eq!((flash.level, flash.text.as_str()), (level, text));
+    }
+
+    let error = "git worktree remove -- /x: fatal: '/x' contains modified or untracked files";
+    update(
+        &mut app,
+        Msg::WorktreeRemoved {
+            name,
+            result: Err(error.to_owned()),
+        },
+    );
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, body })
+            if title == "Cannot remove the worktree of bdd-bdtest-hkd_2" && body == error
+    ));
+}
+
 #[test]
 fn stop_asks_for_a_confirmation() {
     let mut app = loaded(120, 30);

@@ -138,7 +138,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
 /// The git state of a worktree for the status line: `3 changed` and
 /// `2 not in main`. A clean and merged worktree, and a worktree before its
 /// first check, give nothing.
-fn git_state(state: Option<&WorktreeState>) -> Vec<Span<'static>> {
+pub(super) fn git_state(state: Option<&WorktreeState>) -> Vec<Span<'static>> {
     let counts = match state {
         None => return Vec::new(),
         Some(WorktreeState::Unknown) => {

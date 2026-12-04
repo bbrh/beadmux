@@ -5,10 +5,13 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const BDD: &str = env!("CARGO_BIN_EXE_bdd");
 const WAIT: Duration = Duration::from_secs(5);
+
+static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
 
 /// Answers `where`, `version`, `show` and `update` like `bd`. `@WS@` is the
 /// workspace. `update` writes its arguments to `bd-updates.log`.
@@ -62,7 +65,8 @@ impl Fixture {
             ),
         )
         .expect("config file");
-        let socket = format!("bdd-test-{}-cli", std::process::id());
+        let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
+        let socket = format!("bdd-test-{}-cli-{n}", std::process::id());
         // A server without the configuration of the user. The binary then
         // connects to it and does not start its own server.
         let status = tmux(&socket)
@@ -335,4 +339,84 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
         stopped.contains("Stopped agent session bdd-root-project in the project root."),
         "{stopped}"
     );
+}
+
+/// Runs git in `dir`. The test fails when git fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=test"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8")
+}
+
+#[test]
+fn remove_takes_the_worktree_and_the_record_after_a_confirmation() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project.join("README.md"), "test\n").expect("readme");
+    git(&fx.project, &["init", "-q"]);
+    git(&fx.project, &["add", "README.md"]);
+    git(&fx.project, &["commit", "-q", "-m", "init"]);
+    let started = fx.bdd_ok(&["start", "t-1", "--worktree", "--size", "100x30"]);
+    let tree = fx.project.join(".bdd/worktrees/bdd-t-1");
+    assert!(
+        started.contains(&format!("Worktree: {} (branch bead/t-1)", tree.display())),
+        "{started}"
+    );
+    fx.argv("bdd-t-1");
+
+    // A live session keeps its worktree.
+    let refused = fx.bdd(&["remove", "t-1", "--yes"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Stop it with `bdd stop bdd-t-1` first"),
+        "{refused:?}"
+    );
+    fx.bdd_ok(&["stop", "t-1"]);
+
+    // Without a terminal, bdd asks for --yes.
+    let refused = fx.bdd(&["remove", "t-1"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Give --yes"),
+        "{refused:?}"
+    );
+    assert!(tree.is_dir());
+
+    // git keeps a worktree with untracked files, and bdd shows its message.
+    std::fs::write(tree.join("notes.txt"), "notes\n").expect("notes");
+    let refused = fx.bdd(&["remove", "t-1", "--yes"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.starts_with("bdd: cannot remove the worktree of bdd-t-1: git worktree remove"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("untracked"), "{stderr}");
+    assert!(tree.join("notes.txt").is_file());
+    assert_eq!(fx.ls_json()[0]["session"], "bdd-t-1");
+
+    std::fs::remove_file(tree.join("notes.txt")).expect("remove notes");
+    let removed = fx.bdd_ok(&["rm", "t-1", "--yes", "--delete-branch"]);
+    assert!(
+        removed.contains("Removed the worktree and the record of bdd-t-1."),
+        "{removed}"
+    );
+    assert!(
+        removed.contains("Deleted the branch bead/t-1."),
+        "{removed}"
+    );
+    assert!(!tree.exists());
+    assert_eq!(fx.ls_json(), serde_json::json!([]));
+    assert_eq!(git(&fx.project, &["branch", "--list", "bead/*"]), "");
 }

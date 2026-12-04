@@ -25,7 +25,7 @@ expression: "format!(\"{running}\\n{exited}\\n{clean}\\n{unknown}\")"
 "│     ⊘ P3 bdtest-hkd.3  Logout button    ○ │                                                                │"
 "│ ▾ ○ P2 bdtest-k2m    Epic: billing        │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ r resume  s start  tab view  c claim  C close  q quit  ? help                                 bd ✓  tmux ✓ │"
+"│ r resume  D remove worktree  s start  tab view  c claim  C close  q quit  ? help              bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 3 agents ─────────┬ bdtest-hkd.3 · Logout button ───────────────── Agent │ Details ╮"

@@ -35,6 +35,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("p", "Send a prompt to the agent"),
     ("x", "Stop the agent"),
     ("r", "Resume the exited agent"),
+    (
+        "D",
+        "Remove the worktree and the record of the exited agent",
+    ),
     ("c", "Claim the bead"),
     ("m", "Change the status of the bead"),
     ("C", "Close the bead with a reason"),
@@ -97,6 +101,9 @@ pub const EXITED_HINTS: &[(&str, &str)] = &[
     ("q", "quit"),
 ];
 
+/// The hint for an exited agent session with a worktree.
+pub const REMOVE_WORKTREE_HINT: (&str, &str) = ("D", "remove worktree");
+
 /// The hints for a closed bead.
 pub const CLOSED_HINTS: &[(&str, &str)] = &[
     ("o", "reopen"),
@@ -152,6 +159,13 @@ pub const STATUS_HINTS: &[(&str, &str)] = &[
 
 /// The hints while the stop confirmation is open.
 pub const CONFIRM_STOP_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n", "cancel")];
+
+/// The hints while the worktree removal confirmation is open.
+pub const CONFIRM_REMOVE_HINTS: &[(&str, &str)] = &[
+    ("y", "remove"),
+    ("b", "remove, delete the branch"),
+    ("n", "cancel"),
+];
 
 /// The hints while the start confirmation is open.
 pub const CONFIRM_START_HINTS: &[(&str, &str)] = &[("y", "start the agent"), ("n", "cancel")];

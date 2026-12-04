@@ -6,9 +6,21 @@
 //!
 //! One async mutex serializes the monitor ticks and the operations that
 //! change sessions, so a tick never sees a half-done start or stop. A start
-//! with a git worktree releases the mutex while git works, and reserves the
-//! session name for this time. The session store is read again at each tick,
-//! so sessions that a second `bdd` process starts or stops become visible.
+//! with a git worktree releases the mutex while git works. The session store
+//! is read again at each tick, so sessions that a second `bdd` process starts
+//! or stops become visible.
+//!
+//! A start holds a file lock on its session name until its record exists, so
+//! two starts, also in two processes, never select the same name. A resume,
+//! a forget and a worktree removal hold the name lock of their session too,
+//! so only one operation changes a session at a time. A worktree start holds
+//! the worktree lock of the project while it selects the branch and runs
+//! `git worktree add`, and a worktree removal holds it while git removes the
+//! worktree (see [`locks`]).
+//!
+//! All file I/O of the runtime, the session store and the hook records
+//! included, runs on blocking threads ([`crate::fsutil::blocking`]), so it
+//! never holds an async worker thread.
 //!
 //! A bead can have more than one agent session. The sessions are
 //! `bdd-<id>`, then `bdd-<id>-2`, `bdd-<id>-3`: a new session gets the first
@@ -19,6 +31,7 @@
 //! names are `bdd-root-<project directory>`, then `-2`, `-3` and so on. It has
 //! no `@bdd_bead` option.
 
+mod locks;
 mod monitor;
 
 use std::collections::HashMap;
@@ -40,11 +53,12 @@ use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
 use crate::agent::prompt::BeadBrief;
 use crate::error::{CoreError, io_err};
+use crate::fsutil::blocking;
 use crate::paths::canonical_path;
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, SessionStore, StatusTracker,
-    WorktreeState, is_valid_session_name, session_name_for_bead, session_name_for_project,
-    tmux_conf, worktree,
+    Worktree, WorktreeState, is_valid_session_name, session_name_for_bead,
+    session_name_for_project, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdd` process
@@ -115,6 +129,27 @@ impl fmt::Display for StartWarning {
     }
 }
 
+/// The result of [`Runtime::remove_worktree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedWorktree {
+    /// The worktree that git removed, with its branch.
+    pub worktree: Worktree,
+    /// What happened to the branch.
+    pub branch: BranchOutcome,
+}
+
+/// What [`Runtime::remove_worktree`] did with the branch of the worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchOutcome {
+    /// The caller did not ask for a deletion, so the branch stays.
+    Kept,
+    /// `git branch -d` deleted the branch.
+    Deleted,
+    /// `git branch -d` refused, for example because the branch has commits
+    /// that are not merged. The branch stays. The text is the error.
+    NotDeleted(String),
+}
+
 /// Where a new session runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorktreeMode {
@@ -176,13 +211,15 @@ struct Inner {
     project_key: String,
     tmux: Tmux,
     store: SessionStore,
+    /// The directory of the name lock files ([`locks`]).
+    starts_dir: PathBuf,
+    /// The worktree lock file of the project ([`locks`]).
+    worktree_lock: PathBuf,
     sessions: watch::Sender<Arc<Vec<SessionView>>>,
     state: Mutex<State>,
-    /// The session names of starts that wait for git, with their bead ids.
-    /// A plain mutex, so that [`Reservation`] can release a name on drop.
-    reserved: std::sync::Mutex<HashMap<String, String>>,
-    /// Serializes the git work of starts, so that two starts do not choose
-    /// the same branch.
+    /// Orders the git work of the starts of this process. The worktree lock
+    /// file orders the starts of all processes, but the order of its waiters
+    /// is not known.
     git: Mutex<()>,
     /// The result of the last worktree check of each session, by session
     /// name. A plain mutex: no lock holder waits for git or tmux.
@@ -191,26 +228,7 @@ struct Inner {
     worktree_wake: Notify,
 }
 
-/// A session name that a start holds while git works. Drop releases it,
-/// also when the caller drops the start future.
-struct Reservation<'a> {
-    inner: &'a Inner,
-    name: String,
-}
-
-impl Drop for Reservation<'_> {
-    fn drop(&mut self) {
-        self.inner.reserved_names().remove(&self.name);
-    }
-}
-
 impl Inner {
-    fn reserved_names(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.reserved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     fn worktree_states(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, monitor::CheckedWorktree>> {
@@ -238,7 +256,11 @@ impl Runtime {
         agents: AgentRegistry,
         options: RuntimeOptions,
     ) -> Result<Runtime> {
-        let tmux = tmux_conf::configure(&paths, &config, Tmux::new(options.tmux_socket.clone()))?;
+        let tmux = Tmux::new(options.tmux_socket.clone());
+        let tmux = {
+            let (paths, config) = (paths.clone(), config.clone());
+            blocking(move || tmux_conf::configure(&paths, &config, tmux)).await?
+        };
         Self::open_with_tmux(paths, config, agents, options, tmux).await
     }
 
@@ -252,18 +274,36 @@ impl Runtime {
         options: RuntimeOptions,
         tmux: Tmux,
     ) -> Result<Runtime> {
-        let workspace = canonical_path(&options.workspace);
+        let files = {
+            let (paths, workspace, root) = (
+                paths.clone(),
+                options.workspace.clone(),
+                options.project_root.clone(),
+            );
+            blocking(move || {
+                let workspace = canonical_path(&workspace);
+                Ok(OpenFiles {
+                    project_root: canonical_path(&root),
+                    store: SessionStore::for_workspace(&paths, &workspace),
+                    starts_dir: paths.starts_dir(&workspace),
+                    worktree_lock: paths.worktree_lock_file(&workspace),
+                    workspace,
+                })
+            })
+            .await?
+        };
+        let workspace = files.workspace;
         let project_key = workspace
             .to_str()
             .ok_or_else(|| CoreError::NonUtf8Path(workspace.clone()))?
             .to_owned();
         let options = RuntimeOptions {
             tmux_socket: tmux.socket().to_owned(),
-            project_root: canonical_path(&options.project_root),
+            project_root: files.project_root,
             workspace,
             ..options
         };
-        let store = SessionStore::for_workspace(&paths, &options.workspace);
+        let store = files.store;
         let (sessions, _) = watch::channel(Arc::new(Vec::new()));
         let runtime = Runtime {
             inner: Arc::new(Inner {
@@ -274,9 +314,10 @@ impl Runtime {
                 project_key,
                 tmux,
                 store,
+                starts_dir: files.starts_dir,
+                worktree_lock: files.worktree_lock,
                 sessions,
                 state: Mutex::new(State::default()),
-                reserved: std::sync::Mutex::new(HashMap::new()),
                 git: Mutex::new(()),
                 worktree_states: std::sync::Mutex::new(HashMap::new()),
                 worktree_wake: Notify::new(),
@@ -344,7 +385,7 @@ impl Runtime {
     ///
     /// Without `allow_more`, a live session of the bead gives
     /// [`CoreError::SessionLive`]. With a worktree, the agent runs in
-    /// `<project root>/.bdd/worktrees/<session name>` (see
+    /// `<worktree dir>/<session name>` (setting `agent.worktree_dir`, see
     /// [`crate::worktree`]), and the record has the worktree and its branch.
     /// When only the setting `agent.worktree` asks for a worktree and the
     /// project root is not in a git repository, the agent runs in the project
@@ -414,29 +455,25 @@ impl Runtime {
     ) -> Result<Started> {
         let inner = &self.inner;
         let mut state = inner.state.lock().await;
+        let dir = self.starts_dir();
+        let selection = blocking(move || locks::lock_selection(&dir)).await?;
+        // The tick comes after the selection lock: a start of another process
+        // that ended before it is visible.
         self.tick(&mut state, false).await?;
         if !allow_more {
-            self.refuse_live_bead(bead_id)?;
+            self.refuse_live_bead(bead_id, None).await?;
         }
-        let name = self.free_session_name(&state, &base, bead_id);
+        let reservation = self.reserve_name(&state, &base, bead_id).await?;
+        drop(selection);
+        let name = reservation.name().to_owned();
         let mut warning = None;
         let (workdir, worktree) = if mode == WorktreeMode::Off {
             (inner.options.project_root.clone(), None)
         } else {
             // git can take seconds, so the monitor runs while git works.
-            inner
-                .reserved_names()
-                .insert(name.clone(), bead_id.to_owned());
-            let reservation = Reservation {
-                inner,
-                name: name.clone(),
-            };
             drop(state);
-            let git = inner.git.lock().await;
-            let prepared = worktree::prepare(&inner.options.project_root, &name, bead_id).await;
-            drop(git);
+            let prepared = self.prepare_worktree(&name, bead_id).await;
             state = inner.state.lock().await;
-            drop(reservation);
             let prepared = match prepared {
                 Ok(prepared) => Some(prepared),
                 Err(CoreError::NotGitRepository { dir }) if mode == WorktreeMode::Preferred => {
@@ -446,10 +483,11 @@ impl Runtime {
                 }
                 Err(err) => return Err(err),
             };
-            // A second process can have used the name in the meantime.
+            // A tmux session from outside `bdd` can have used the name in the
+            // meantime.
             self.tick(&mut state, false).await?;
             if !allow_more {
-                self.refuse_live_bead(bead_id)?;
+                self.refuse_live_bead(bead_id, Some(&name)).await?;
             }
             if !self.name_is_free(&state, &name, bead_id) {
                 return Err(bdd_tmux::TmuxError::DuplicateSession(name).into());
@@ -478,8 +516,7 @@ impl Runtime {
             bdd_exe: &inner.options.bdd_exe,
             mode: LaunchMode::Start,
         })?;
-        plan.write_settings()?;
-        delete_hook_record(&inner.paths, &name)?;
+        let plan = self.write_launch_files(plan, &name).await?;
 
         let record = AgentSession {
             name: name.clone(),
@@ -494,10 +531,16 @@ impl Runtime {
             worktree,
         };
         self.new_session(&record, plan, size).await?;
-        inner.store.update(|records| {
-            records.retain(|r| r.name != record.name);
-            records.push(record.clone());
-        })?;
+        let stored = record.clone();
+        inner
+            .store
+            .update_async(move |records| {
+                records.retain(|r| r.name != stored.name);
+                records.push(stored);
+            })
+            .await?;
+        // The tmux session and the record hold the name now.
+        release_name(reservation).await;
         let project = record.is_project();
         tracing::info!(session = %name, bead = bead_id, project, "agent started");
         self.tick(&mut state, false).await?;
@@ -509,22 +552,27 @@ impl Runtime {
 
     /// Starts an exited session again with `--resume`.
     pub async fn resume_agent(&self, name: &str, size: (u16, u16)) -> Result<SessionView> {
-        let mut state = self.inner.state.lock().await;
-        self.tick(&mut state, false).await?;
-        let view = self
-            .view(name)
-            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
-        if view.is_live() {
-            return Err(CoreError::SessionLive {
-                name: name.to_owned(),
-                bead_id: view.session.bead_id,
-            });
+        if !is_valid_session_name(name) {
+            return Err(CoreError::InvalidSessionName(name.to_owned()));
         }
+        let mut state = self.inner.state.lock().await;
+        let bead_id = self
+            .view(name)
+            .map(|view| view.session.bead_id)
+            .unwrap_or_default();
+        let hold = self.hold_name(name, locks::Purpose::Run(bead_id)).await?;
+        // The tick comes after the name lock: an operation of another
+        // process on the session that ended before it is visible.
+        self.tick(&mut state, false).await?;
+        let view = self.exited_view(name)?;
         let agent_session_id = view
             .session
             .agent_session_id
             .ok_or_else(|| CoreError::NoAgentSessionId(name.to_owned()))?;
-        if !view.session.workdir.is_dir() {
+        let is_dir = tokio::fs::metadata(&view.session.workdir)
+            .await
+            .is_ok_and(|meta| meta.is_dir());
+        if !is_dir {
             return Err(CoreError::WorkdirMissing {
                 name: name.to_owned(),
                 path: view.session.workdir,
@@ -550,23 +598,27 @@ impl Runtime {
             bdd_exe: &inner.options.bdd_exe,
             mode: LaunchMode::Resume,
         })?;
-        plan.write_settings()?;
-        delete_hook_record(&inner.paths, name)?;
+        let plan = self.write_launch_files(plan, name).await?;
 
         record.resumed_at = Some(Utc::now());
         record.ended_at = None;
         record.exit_code = None;
         self.new_session(&record, plan, size).await?;
-        inner.store.update(
-            |records| match records.iter_mut().find(|r| r.name == record.name) {
-                Some(stored) => {
-                    stored.resumed_at = record.resumed_at;
-                    stored.ended_at = None;
-                    stored.exit_code = None;
+        let resumed = record.clone();
+        inner
+            .store
+            .update_async(move |records| {
+                match records.iter_mut().find(|r| r.name == resumed.name) {
+                    Some(stored) => {
+                        stored.resumed_at = resumed.resumed_at;
+                        stored.ended_at = None;
+                        stored.exit_code = None;
+                    }
+                    None => records.push(resumed),
                 }
-                None => records.push(record.clone()),
-            },
-        )?;
+            })
+            .await?;
+        release_name(hold).await;
         tracing::info!(session = name, "agent resumed");
         self.tick(&mut state, false).await?;
         self.view(name)
@@ -582,47 +634,76 @@ impl Runtime {
         }
         self.kill_own_session(&state, name).await?;
         let now = Utc::now();
-        self.inner.store.update(|records| {
-            if let Some(record) = records.iter_mut().find(|r| r.name == name) {
-                record.ended_at.get_or_insert(now);
-            }
-        })?;
+        let stopped = name.to_owned();
+        self.inner
+            .store
+            .update_async(move |records| {
+                if let Some(record) = records.iter_mut().find(|r| r.name == stopped) {
+                    record.ended_at.get_or_insert(now);
+                }
+            })
+            .await?;
         tracing::info!(session = name, "agent stopped");
         self.tick(&mut state, false).await
     }
 
-    /// Removes the record of an exited session.
+    /// Removes the record of an exited session. The git worktree and the
+    /// branch of the session stay.
     pub async fn forget_session(&self, name: &str) -> Result<()> {
         // The name becomes part of file paths below.
         if !is_valid_session_name(name) {
             return Err(CoreError::InvalidSessionName(name.to_owned()));
         }
         let mut state = self.inner.state.lock().await;
+        let hold = self.hold_name(name, locks::Purpose::Remove).await?;
+        self.forget_exited(&mut state, name).await?;
+        release_name(hold).await;
+        Ok(())
+    }
+
+    /// Removes the git worktree of an exited session with
+    /// `git worktree remove`, without `--force`, then removes the record of
+    /// the session like [`Runtime::forget_session`]. With `delete_branch`,
+    /// `git branch -d` (never `-D`) then deletes the branch of the worktree.
+    ///
+    /// git refuses a worktree with changes that are not committed or with
+    /// untracked files: the error has the message of git, and the worktree
+    /// and the record stay. A live session gives [`CoreError::SessionLive`],
+    /// a session without a worktree [`CoreError::NoWorktree`]. A branch that
+    /// git does not delete gives [`BranchOutcome::NotDeleted`], not an error.
+    pub async fn remove_worktree(
+        &self,
+        name: &str,
+        delete_branch: bool,
+    ) -> Result<RemovedWorktree> {
+        if !is_valid_session_name(name) {
+            return Err(CoreError::InvalidSessionName(name.to_owned()));
+        }
+        let inner = &self.inner;
+        let mut state = inner.state.lock().await;
+        let hold = self.hold_name(name, locks::Purpose::Remove).await?;
         self.tick(&mut state, false).await?;
-        let view = self
-            .view(name)
-            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
-        if view.is_live() {
-            return Err(CoreError::SessionLive {
-                name: name.to_owned(),
-                bead_id: view.session.bead_id,
-            });
-        }
-        // A dead pane that stays in tmux would come back as an adopted session.
-        self.kill_own_session(&state, name).await?;
-        self.inner
-            .store
-            .update(|records| records.retain(|r| r.name != name))?;
-        delete_hook_record(&self.inner.paths, name)?;
-        let dir = self.inner.paths.session_dir(name);
-        match std::fs::remove_dir_all(&dir) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(io_err("delete", dir)(err)),
-        }
-        state.trackers.remove(name);
-        tracing::info!(session = name, "agent session forgotten");
-        self.tick(&mut state, false).await
+        let tree = self
+            .exited_view(name)?
+            .session
+            .worktree
+            .ok_or_else(|| CoreError::NoWorktree(name.to_owned()))?;
+        // git can take seconds, so the monitor runs while git works. The name
+        // lock stops a resume of the session in the meantime.
+        drop(state);
+        let branch = self.remove_tree(&tree, delete_branch).await?;
+        let mut state = inner.state.lock().await;
+        self.forget_exited(&mut state, name).await?;
+        release_name(hold).await;
+        tracing::info!(
+            session = name,
+            ?branch,
+            "worktree of the agent session removed"
+        );
+        Ok(RemovedWorktree {
+            worktree: tree,
+            branch,
+        })
     }
 
     /// Types a prompt into the agent and presses Enter.
@@ -785,22 +866,26 @@ impl Runtime {
         }
     }
 
-    /// Refuses a start when the bead has a live session, or a start that
-    /// waits for git.
-    fn refuse_live_bead(&self, bead_id: &str) -> Result<()> {
+    /// Refuses a start when the bead has a live session, or when a start of
+    /// any process holds a name for the bead. `own` is the name of the
+    /// caller.
+    async fn refuse_live_bead(&self, bead_id: &str, own: Option<&str>) -> Result<()> {
         let live = self
             .current()
             .iter()
             .find(|view| view.is_live() && view.session.bead_id == bead_id)
             .map(|view| view.session.name.clone());
-        let reserved = || {
-            self.inner
-                .reserved_names()
-                .iter()
-                .find(|(_, bead)| bead.as_str() == bead_id)
-                .map(|(name, _)| name.clone())
+        let name = match live {
+            Some(name) => Some(name),
+            None => {
+                let dir = self.starts_dir();
+                let held = blocking(move || locks::held(&dir)).await?;
+                held.into_iter()
+                    .find(|(name, bead)| bead == bead_id && Some(name.as_str()) != own)
+                    .map(|(name, _)| name)
+            }
         };
-        match live.or_else(reserved) {
+        match name {
             Some(name) => Err(CoreError::SessionLive {
                 name,
                 bead_id: bead_id.to_owned(),
@@ -809,20 +894,138 @@ impl Runtime {
         }
     }
 
-    /// The name for a new session of the bead: `base`, then `<base>-2`,
-    /// `<base>-3`, the first name that is free.
-    fn free_session_name(&self, state: &State, base: &str, bead_id: &str) -> String {
-        std::iter::once(base.to_owned())
-            .chain((2u32..).map(|n| format!("{base}-{n}")))
-            .find(|name| self.name_is_free(state, name, bead_id))
-            .unwrap_or_else(|| base.to_owned())
+    /// Takes the name for a new session of the bead: `base`, then
+    /// `<base>-2`, `<base>-3`, the first name that is free and that no other
+    /// start holds.
+    async fn reserve_name(
+        &self,
+        state: &State,
+        base: &str,
+        bead_id: &str,
+    ) -> Result<locks::NameLock> {
+        let names = std::iter::once(base.to_owned()).chain((2u32..).map(|n| format!("{base}-{n}")));
+        for name in names {
+            if !self.name_is_free(state, &name, bead_id) {
+                continue;
+            }
+            let (dir, bead) = (self.starts_dir(), bead_id.to_owned());
+            let reserve = move || locks::try_reserve(&dir, &name, locks::Purpose::Run(bead));
+            if let Some(lock) = blocking(reserve).await? {
+                return Ok(lock);
+            }
+        }
+        Err(bdd_tmux::TmuxError::DuplicateSession(base.to_owned()).into())
     }
 
-    /// A name is free when no start reserves it, no tmux session of another
-    /// workspace and no live tmux session has it, and no record of a
-    /// different bead has it.
+    /// Takes the name lock of the session `name` for `purpose`. Another
+    /// operation on the session gives [`CoreError::SessionBusy`].
+    async fn hold_name(&self, name: &str, purpose: locks::Purpose) -> Result<locks::NameLock> {
+        let (dir, held) = (self.starts_dir(), name.to_owned());
+        let lock = blocking(move || locks::try_reserve(&dir, &held, purpose)).await?;
+        lock.ok_or_else(|| CoreError::SessionBusy(name.to_owned()))
+    }
+
+    /// The view of the session `name` from the last tick, when the session
+    /// exited.
+    fn exited_view(&self, name: &str) -> Result<SessionView> {
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        if view.is_live() {
+            return Err(CoreError::SessionLive {
+                name: name.to_owned(),
+                bead_id: view.session.bead_id,
+            });
+        }
+        Ok(view)
+    }
+
+    /// Removes the record and the files of the exited session `name`. The
+    /// caller holds the name lock of the session.
+    async fn forget_exited(&self, state: &mut State, name: &str) -> Result<()> {
+        self.tick(state, false).await?;
+        self.exited_view(name)?;
+        // A dead pane that stays in tmux would come back as an adopted session.
+        self.kill_own_session(state, name).await?;
+        let forgotten = name.to_owned();
+        self.inner
+            .store
+            .update_async(move |records| records.retain(|r| r.name != forgotten))
+            .await?;
+        let (paths, forgotten) = (self.inner.paths.clone(), name.to_owned());
+        blocking(move || {
+            delete_hook_record(&paths, &forgotten)?;
+            let dir = paths.session_dir(&forgotten);
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(io_err("delete", dir)(err)),
+            }
+        })
+        .await?;
+        state.trackers.remove(name);
+        tracing::info!(session = name, "agent session forgotten");
+        self.tick(state, false).await
+    }
+
+    /// Removes the worktree `tree`, then on request its branch. The git
+    /// mutex and the worktree lock order this git work with the starts.
+    async fn remove_tree(&self, tree: &Worktree, delete_branch: bool) -> Result<BranchOutcome> {
+        let inner = &self.inner;
+        let _git = inner.git.lock().await;
+        let path = inner.worktree_lock.clone();
+        let _lock = blocking(move || locks::lock(&path)).await?;
+        let root = &inner.options.project_root;
+        worktree::remove(root, &tree.path).await?;
+        if !delete_branch {
+            return Ok(BranchOutcome::Kept);
+        }
+        Ok(match worktree::delete_branch(root, &tree.branch).await {
+            Ok(()) => BranchOutcome::Deleted,
+            Err(err) => {
+                tracing::warn!(branch = %tree.branch, %err, "branch not deleted");
+                BranchOutcome::NotDeleted(err.to_string())
+            }
+        })
+    }
+
+    /// Makes the worktree of a new session. The worktree lock of the project
+    /// stays only during the git work, not while the agent starts.
+    async fn prepare_worktree(&self, name: &str, bead_id: &str) -> Result<worktree::Prepared> {
+        let inner = &self.inner;
+        let _git = inner.git.lock().await;
+        let path = inner.worktree_lock.clone();
+        let _lock = blocking(move || locks::lock(&path)).await?;
+        worktree::prepare(
+            &inner.options.project_root,
+            &inner.config.agent.worktree_dir,
+            name,
+            bead_id,
+        )
+        .await
+    }
+
+    /// The directory of the name lock files of the workspace.
+    fn starts_dir(&self) -> PathBuf {
+        self.inner.starts_dir.clone()
+    }
+
+    /// Writes the hook settings of a launch plan and deletes the old hook
+    /// record of the session, on a blocking thread.
+    async fn write_launch_files(&self, plan: LaunchPlan, name: &str) -> Result<LaunchPlan> {
+        let (paths, name) = (self.inner.paths.clone(), name.to_owned());
+        blocking(move || {
+            plan.write_settings()?;
+            delete_hook_record(&paths, &name)?;
+            Ok(plan)
+        })
+        .await
+    }
+
+    /// A name is free when no tmux session of another workspace and no live
+    /// tmux session has it, and no record of a different bead has it. The
+    /// name lock files are not part of this test.
     fn name_is_free(&self, state: &State, name: &str, bead_id: &str) -> bool {
-        let reserved = self.inner.reserved_names().contains_key(name);
         let tmux_taken = state.panes.iter().any(|pane| {
             pane.session_name == name
                 && (pane.project.as_deref() != Some(&self.inner.project_key) || !pane.pane_dead)
@@ -830,7 +1033,7 @@ impl Runtime {
         let record_taken = self.current().iter().any(|view| {
             view.session.name == name && (view.session.bead_id != bead_id || view.is_live())
         });
-        !reserved && !tmux_taken && !record_taken
+        !tmux_taken && !record_taken
     }
 
     /// The pane of the session `name` in this workspace, from the last tick.
@@ -897,6 +1100,24 @@ impl Runtime {
         };
         self.inner.tmux.new_session(&spec).await?;
         Ok(())
+    }
+}
+
+/// The paths that [`Runtime::open_with_tmux`] reads from the file system.
+struct OpenFiles {
+    workspace: PathBuf,
+    project_root: PathBuf,
+    store: SessionStore,
+    starts_dir: PathBuf,
+    worktree_lock: PathBuf,
+}
+
+/// Removes the name lock file and releases the name. A file that stays
+/// holds no name, so an error is only a warning.
+async fn release_name(lock: locks::NameLock) {
+    let name = lock.name().to_owned();
+    if let Err(err) = blocking(move || lock.release()).await {
+        tracing::warn!(session = %name, %err, "cannot remove the name lock file");
     }
 }
 

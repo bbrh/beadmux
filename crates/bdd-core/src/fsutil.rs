@@ -1,4 +1,5 @@
-//! Small file helpers: atomic write and optional read.
+//! Small file helpers: atomic write, optional read, and blocking work off
+//! the async threads.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -77,6 +78,18 @@ pub(crate) fn remove_optional(path: &Path) -> Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_err("delete", path)(e)),
     }
+}
+
+/// Runs blocking file work, for example a file lock wait, on the blocking
+/// threads of tokio, so that it does not hold an async worker thread.
+pub(crate) async fn blocking<T, F>(work: F) -> Result<T>
+where
+    F: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|err| CoreError::Task(err.to_string()))?
 }
 
 /// Returns true when `name` is the name of a temporary file from [`atomic_write`].

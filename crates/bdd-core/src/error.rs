@@ -164,6 +164,20 @@ pub enum CoreError {
     /// start function.
     #[error("an agent session on a bead needs a bead id")]
     EmptyBeadId,
+    /// The session has no git worktree, so there is no worktree to remove.
+    #[error("the agent session {0} has no git worktree")]
+    NoWorktree(String),
+    /// Another operation, also of another `bdd` process, changes the session
+    /// now: a start, a resume, a forget or a worktree removal.
+    #[error("another bdd operation changes the agent session {0} now. Try again after it")]
+    SessionBusy(String),
+    /// `bdd` deletes only its own branches, the branches under `bead/`.
+    #[error("the branch {0} is not a branch of bdd, so bdd does not delete it")]
+    ForeignBranch(String),
+    /// A task for blocking file work stopped before its end, for example
+    /// because the tokio runtime stops.
+    #[error("a background file task stopped: {0}")]
+    Task(String),
 }
 
 /// The owner of the sessions of `bead_id` in a message: `bead <id>`, or

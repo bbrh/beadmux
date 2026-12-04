@@ -88,6 +88,7 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
+        Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,
         Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
         Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
         Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
@@ -127,6 +128,9 @@ fn bead_hints(app: &App) -> Hints {
         None if closed => keymap::CLOSED_HINTS.to_vec(),
         None => keymap::BEAD_HINTS.to_vec(),
     };
+    if session.is_some_and(|view| !view.is_live() && view.session.worktree.is_some()) {
+        set.insert(1, keymap::REMOVE_WORKTREE_HINT);
+    }
     if app.project_selected() {
         // The project section is not a bead, and it has only the Agent
         // view. Each project session has its own row.

@@ -1,0 +1,287 @@
+//! File locks that order the starts of all `bdd` processes of one workspace
+//! (ARCHITECTURE 8.10, risk 14).
+//!
+//! A start holds an exclusive lock on `<project data>/starts/<name>.lock`
+//! from the selection of its session name until its record exists. Thus two
+//! processes never select the same name. A resume, a forget and a worktree
+//! removal also hold the name of their session, so only one operation
+//! changes a session at a time. The file tells the purpose: `run <bead id>`
+//! for a start or a resume, `remove` for a forget or a removal. A process
+//! that stops releases its locks, so a file without a lock holds no name.
+//! While a start tests its bead and selects its name, it holds
+//! `<project data>/starts/select`, so that this test and the name lock are
+//! one step for all processes.
+//!
+//! A worktree start holds `<project data>/worktree.lock` while it selects
+//! the branch and runs `git worktree add`, so two starts do not select the
+//! same branch. A worktree removal holds it while git removes the worktree
+//! and its branch.
+//!
+//! The locks are `flock` locks. They are not shared between two open files,
+//! also in one process. A child process that another thread starts has a
+//! copy of the open files for a short time, also of the files with
+//! close-on-exec. Thus a released lock can stay for some hundred
+//! microseconds (seen on macOS). A busy try tries again for
+//! [`BUSY_RETRY`] before it gives up. All functions block the thread: the
+//! runtime calls them with [`crate::fsutil::blocking`].
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::error::{Result, io_err};
+
+/// The extension of the lock file of a session name.
+const NAME_LOCK_EXT: &str = "lock";
+/// The lock file of the name selection. It has no extension, so it is not
+/// a name lock file.
+const SELECT_FILE: &str = "select";
+/// The start of the content of a name lock file of a start or a resume.
+const RUN_PREFIX: &str = "run ";
+/// The content of a name lock file of a forget or a removal.
+const REMOVE: &str = "remove";
+/// How long a busy try tries again. A real holder holds a lock for much
+/// longer.
+const BUSY_RETRY: Duration = Duration::from_millis(100);
+/// The time between two tries of a busy lock.
+const BUSY_PAUSE: Duration = Duration::from_millis(5);
+
+/// Why an operation holds a session name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// A start or a resume: a session of the bead runs after it. The bead id
+    /// is empty for a project session.
+    Run(String),
+    /// A forget or a worktree removal: the session goes away.
+    Remove,
+}
+
+/// An exclusive lock on a file. Drop releases the lock.
+#[derive(Debug)]
+pub(super) struct FileLock {
+    _file: File,
+}
+
+/// Waits for an exclusive lock on `path`. Makes the file and its directory.
+pub(super) fn lock(path: &Path) -> Result<FileLock> {
+    let file = open_lock_file(path)?;
+    loop {
+        match file.lock() {
+            Ok(()) => return Ok(FileLock { _file: file }),
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) => return Err(io_err("lock", path)(err)),
+        }
+    }
+}
+
+/// Waits for the selection lock in the directory of the name lock files.
+pub(super) fn lock_selection(dir: &Path) -> Result<FileLock> {
+    lock(&dir.join(SELECT_FILE))
+}
+
+/// A session name that a start holds. Drop releases the name and keeps the
+/// file. [`NameLock::release`] also removes the file.
+#[derive(Debug)]
+pub(super) struct NameLock {
+    name: String,
+    path: PathBuf,
+    _file: File,
+}
+
+impl NameLock {
+    /// The session name.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Removes the file, then releases the lock.
+    pub(super) fn release(self) -> Result<()> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(io_err("delete", &self.path)(err)),
+        }
+    }
+}
+
+/// Takes the session name `name` in `dir` for `purpose`. Gives `None` when
+/// another operation holds the name.
+pub(super) fn try_reserve(dir: &Path, name: &str, purpose: Purpose) -> Result<Option<NameLock>> {
+    let path = name_lock_path(dir, name);
+    let mut file = open_lock_file(&path)?;
+    if !try_lock(&file, Mode::Exclusive).map_err(io_err("lock", &path))? {
+        return Ok(None);
+    }
+    let content = match purpose {
+        Purpose::Run(bead_id) => format!("{RUN_PREFIX}{bead_id}"),
+        Purpose::Remove => REMOVE.to_owned(),
+    };
+    file.set_len(0).map_err(io_err("truncate", &path))?;
+    file.write_all(content.as_bytes())
+        .map_err(io_err("write", &path))?;
+    Ok(Some(NameLock {
+        name: name.to_owned(),
+        path,
+        _file: file,
+    }))
+}
+
+/// The session names in `dir` that starts and resumes hold now, with their
+/// bead ids. A shared lock tests each file, so two tests do not see each
+/// other as a holder.
+pub(super) fn held(dir: &Path) -> Result<Vec<(String, String)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(io_err("read", dir)(err)),
+    };
+    let mut out = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().and_then(|ext| ext.to_str()) != Some(NAME_LOCK_EXT) {
+            continue;
+        }
+        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        // A file that a release removed in the meantime holds no name.
+        let Ok(mut file) = File::open(&path) else {
+            continue;
+        };
+        if try_lock(&file, Mode::Shared).map_err(io_err("lock", &path))? {
+            continue;
+        }
+        let mut content = String::new();
+        file.read_to_string(&mut content)
+            .map_err(io_err("read", &path))?;
+        if let Some(bead_id) = content.strip_prefix(RUN_PREFIX) {
+            out.push((name.to_owned(), bead_id.to_owned()));
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Shared,
+    Exclusive,
+}
+
+/// Tries to lock `file` for [`BUSY_RETRY`]. Gives `false` when the lock
+/// stays busy.
+fn try_lock(file: &File, mode: Mode) -> std::io::Result<bool> {
+    let deadline = Instant::now() + BUSY_RETRY;
+    loop {
+        let result = match mode {
+            Mode::Shared => file.try_lock_shared(),
+            Mode::Exclusive => file.try_lock(),
+        };
+        match result {
+            Ok(()) => return Ok(true),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return Ok(false),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(BUSY_PAUSE),
+            Err(TryLockError::Error(err)) => return Err(err),
+        }
+    }
+}
+
+fn name_lock_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.{NAME_LOCK_EXT}"))
+}
+
+fn open_lock_file(path: &Path) -> Result<File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(io_err("create directory", dir))?;
+    }
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(io_err("open", path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_has_one_holder_until_its_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts = dir.path().join("starts");
+        assert!(held(&starts).unwrap().is_empty());
+
+        let first = try_reserve(&starts, "bdd-x", Purpose::Run("x".to_owned()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.name(), "bdd-x");
+        // A second open file does not get the lock, also in one process.
+        assert!(
+            try_reserve(&starts, "bdd-x", Purpose::Remove)
+                .unwrap()
+                .is_none()
+        );
+        let other = try_reserve(&starts, "bdd-y", Purpose::Run("y".to_owned()))
+            .unwrap()
+            .unwrap();
+        // The selection lock is not a name, and a removal starts no session.
+        let selection = lock_selection(&starts).unwrap();
+        let removal = try_reserve(&starts, "bdd-z", Purpose::Remove)
+            .unwrap()
+            .unwrap();
+        let mut names = held(&starts).unwrap();
+        drop(selection);
+        drop(removal);
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                ("bdd-x".to_owned(), "x".to_owned()),
+                ("bdd-y".to_owned(), "y".to_owned())
+            ]
+        );
+
+        // Drop releases the name and keeps the file.
+        drop(other);
+        assert!(starts.join("bdd-y.lock").exists());
+        assert_eq!(held(&starts).unwrap().len(), 1);
+        let again = try_reserve(&starts, "bdd-y", Purpose::Run("y.2".to_owned()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(starts.join("bdd-y.lock")).unwrap(),
+            "run y.2"
+        );
+        drop(again);
+
+        first.release().unwrap();
+        assert!(!starts.join("bdd-x.lock").exists());
+        assert!(
+            try_reserve(&starts, "bdd-x", Purpose::Run("x".to_owned()))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_file_lock_waits_for_its_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/worktree.lock");
+        let first = lock(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let second = lock(&path).unwrap();
+                tx.send(()).unwrap();
+                drop(second);
+            })
+        };
+        let wait = std::time::Duration::from_millis(100);
+        assert!(rx.recv_timeout(wait).is_err(), "the lock has two holders");
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        waiter.join().unwrap();
+    }
+}

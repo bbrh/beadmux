@@ -1,13 +1,15 @@
-//! The commands that start, attach, stop and resume agents.
+//! The commands that start, attach, stop and resume agents, and remove
+//! their worktrees.
 
 use std::fmt;
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use bdd_beads::{Bead, BeadId};
-use bdd_core::runtime::{CaptureRequest, Runtime, SessionView, StartOptions};
+use bdd_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use bdd_core::{CoreError, session_name_for_bead};
 
 use crate::brief;
@@ -252,12 +254,87 @@ pub async fn resume(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `bdd remove <bead|session>`: removes the worktree and the record of an
+/// exited session after a confirmation, and with `delete_branch` also its
+/// branch.
+pub async fn remove(
+    ctx: &AppContext,
+    target: &str,
+    delete_branch: bool,
+    yes: bool,
+) -> anyhow::Result<ExitCode> {
+    let runtime = ctx.require_runtime()?;
+    let view = resolve(runtime, target, Want::Exited)?;
+    let name = view.session.name.clone();
+    if view.is_live() {
+        bail!("the agent session {name} runs. Stop it with `bdd stop {name}` first");
+    }
+    let Some(tree) = view.session.worktree.clone() else {
+        return Err(CoreError::NoWorktree(name).into());
+    };
+    println!("Agent session: {name} {}", place(&view));
+    println!("Worktree: {}", tree.path.display());
+    if delete_branch {
+        println!("Branch: {} (git branch -d deletes it)", tree.branch);
+    } else {
+        println!("Branch: {} (stays)", tree.branch);
+    }
+    if !yes && !confirm(&format!("Remove the worktree and the record of {name}?")).await? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let removed = runtime
+        .remove_worktree(&name, delete_branch)
+        .await
+        .with_context(|| format!("cannot remove the worktree of {name}"))?;
+    println!("Removed the worktree and the record of {name}.");
+    let branch = &removed.worktree.branch;
+    match removed.branch {
+        BranchOutcome::Kept => {
+            println!("The branch {branch} stays. Delete it with `git branch -d {branch}`.");
+        }
+        BranchOutcome::Deleted => println!("Deleted the branch {branch}."),
+        BranchOutcome::NotDeleted(error) => {
+            eprintln!("bdd: the branch {branch} stays: {error}");
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Asks a yes or no question on the terminal. Without a terminal, gives an
+/// error that asks for `--yes`.
+async fn confirm(question: &str) -> anyhow::Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "stdin is not a terminal, so bdd cannot ask. Give --yes to remove without a question"
+        );
+    }
+    let question = format!("{question} [y/N] ");
+    let answer = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        let mut stdout = std::io::stdout();
+        stdout.write_all(question.as_bytes())?;
+        stdout.flush()?;
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        Ok(line)
+    })
+    .await
+    .context("the question stopped")?
+    .context("cannot read the answer")?;
+    Ok(is_yes(&answer))
+}
+
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
 /// The kind of session that a command needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Want {
     /// `attach` and `stop`.
     Live,
-    /// `resume`.
+    /// `resume` and `remove`.
     Exited,
 }
 
@@ -477,6 +554,16 @@ mod tests {
         );
         for bad in ["", "200", "x50", "0x10", "10x0", "-1x5", "70000x10", "axb"] {
             assert!(bad.parse::<PaneSize>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_y_and_yes_confirm() {
+        for answer in ["y\n", "Y", " yes \n", "YES"] {
+            assert!(is_yes(answer), "{answer:?}");
+        }
+        for answer in ["", "\n", "n", "no", "yep", "y es"] {
+            assert!(!is_yes(answer), "{answer:?}");
         }
     }
 

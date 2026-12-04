@@ -9,6 +9,9 @@
 //! The worktree checks (ARCHITECTURE 8.9) run in a second loop, because git
 //! can be slow. A check does not take the state lock. It keeps its results
 //! in `Inner::worktree_states`, and a tick copies them into its views.
+//!
+//! The file I/O of a tick (the session store and the hook records) runs on
+//! blocking threads, not on the async worker threads.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +31,7 @@ use super::{
 };
 use crate::agent::hook::{read_hook_record, session_of_record_path};
 use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
+use crate::fsutil::blocking;
 use crate::session::model::{
     AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name,
 };
@@ -59,7 +63,7 @@ impl Runtime {
         let inner = &self.inner;
         let mut panes = inner.tmux.list_panes().await?;
         let now = Utc::now();
-        let records = inner.store.load()?;
+        let records = inner.store.load_async().await?;
         let has_record = |name: &str| records.iter().any(|record| record.name == name);
         if panes
             .iter()
@@ -84,21 +88,33 @@ impl Runtime {
         if reconciled.changed {
             // Reconcile again under the store lock: a second process can
             // have changed the records since the load.
-            reconciled = inner.store.update(|fresh| {
-                let rows = rows_without_forgotten(&rows, &records, fresh);
-                let out = reconcile(fresh, &rows, ws, root, now);
-                *fresh = out.records();
-                out
-            })?;
+            let (ws, root) = (ws.clone(), root.clone());
+            reconciled = inner
+                .store
+                .update_async(move |fresh| {
+                    let rows = rows_without_forgotten(&rows, &records, fresh);
+                    let out = reconcile(fresh, &rows, &ws, &root, now);
+                    *fresh = out.records();
+                    out
+                })
+                .await?;
         }
 
+        let alive = reconciled
+            .sessions
+            .iter()
+            .filter(|item| item.tmux == TmuxState::Alive)
+            .map(|item| item.session.name.clone())
+            .collect();
+        let mut hooks = self.read_hook_records(alive).await;
         let mut views = Vec::with_capacity(reconciled.sessions.len());
         for item in reconciled.sessions {
             let attached = panes
                 .iter()
                 .find(|pane| pane.session_name == item.session.name)
                 .is_some_and(|pane| pane.attached && item.tmux != TmuxState::Missing);
-            let (status, last_activity) = self.observe(state, &item, capture, now).await;
+            let hook = hooks.remove(&item.session.name);
+            let (status, last_activity) = self.observe(state, &item, hook, capture, now).await;
             views.push(SessionView {
                 session: item.session,
                 status,
@@ -116,11 +132,12 @@ impl Runtime {
     }
 
     /// Calculates the status of one session with its tracker, and the time
-    /// of its last activity.
+    /// of its last activity. `hook` is the hook record of a live session.
     async fn observe(
         &self,
         state: &mut State,
         item: &ReconciledSession,
+        hook: Option<HookRecord>,
         capture: bool,
         now: DateTime<Utc>,
     ) -> (AgentStatus, DateTime<Utc>) {
@@ -133,10 +150,6 @@ impl Runtime {
         if tracker.run_started_at() != run_started_at {
             *tracker = StatusTracker::new(run_started_at);
         }
-        let hook = match item.tmux {
-            TmuxState::Alive => self.hook_record(&session.name),
-            TmuxState::Dead { .. } | TmuxState::Missing => None,
-        };
         let pane = if capture && tracker.needs_pane(item.tmux, hook.as_ref()) {
             self.pane_sample(session).await
         } else {
@@ -158,14 +171,30 @@ impl Runtime {
         (status, last_activity(session, hook.as_ref()))
     }
 
-    fn hook_record(&self, name: &str) -> Option<HookRecord> {
-        match read_hook_record(&self.inner.paths, name) {
-            Ok(record) => record,
-            Err(err) => {
-                tracing::debug!(session = name, %err, "ignore a bad hook record");
-                None
-            }
+    /// Reads the hook records of these sessions on a blocking thread. A
+    /// missing or bad record gives no entry.
+    async fn read_hook_records(&self, names: Vec<String>) -> HashMap<String, HookRecord> {
+        if names.is_empty() {
+            return HashMap::new();
         }
+        let paths = self.inner.paths.clone();
+        let read = blocking(move || {
+            let mut out = HashMap::new();
+            for name in names {
+                match read_hook_record(&paths, &name) {
+                    Ok(Some(record)) => {
+                        out.insert(name, record);
+                    }
+                    Ok(None) => {}
+                    Err(err) => tracing::debug!(session = %name, %err, "ignore a bad hook record"),
+                }
+            }
+            Ok(out)
+        });
+        read.await.unwrap_or_else(|err| {
+            tracing::warn!(%err, "cannot read the hook records");
+            HashMap::new()
+        })
     }
 
     /// Captures the visible screen without ANSI codes. The pane rules look at
@@ -346,7 +375,13 @@ impl Runtime {
         // The loop keeps one sender, so the channel stays open also when the
         // watcher cannot start.
         let _sender = events_tx.clone();
-        let _watcher = watch_hooks(self.inner.paths.hooks_dir(), events_tx);
+        let dir = self.inner.paths.hooks_dir();
+        let _watcher = blocking(move || Ok(watch_hooks(dir, events_tx)))
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(%err, "cannot start the hook watcher");
+                None
+            });
         let mut timer = tokio::time::interval(interval);
         timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -438,7 +473,7 @@ fn apply_adoption_data(row: &mut LiveRow, value: &str) {
 
 /// Watches the hooks directory and sends a signal when a hook record
 /// changes. Returns `None` when the watcher cannot start: then the timer
-/// alone drives the monitor.
+/// alone drives the monitor. It blocks the thread.
 fn watch_hooks(dir: PathBuf, events: mpsc::Sender<()>) -> Option<RecommendedWatcher> {
     if let Err(err) = std::fs::create_dir_all(&dir) {
         tracing::warn!(dir = %dir.display(), %err, "cannot create the hooks directory");

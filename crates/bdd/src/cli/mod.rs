@@ -94,6 +94,22 @@ enum Command {
         #[arg(long, value_name = "COLSxROWS")]
         size: Option<PaneSize>,
     },
+    /// Remove the git worktree and the record of an exited agent session,
+    /// after a confirmation. git keeps a worktree with changes or untracked
+    /// files. The branch stays, unless you give --delete-branch.
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// A session name, or a bead id with one exited agent session.
+        target: String,
+        /// Also delete the branch with `git branch -d`. git keeps a branch
+        /// that is not merged; then the exit status is 1.
+        #[arg(long)]
+        delete_branch: bool,
+        /// Remove without a confirmation. Without a terminal, bdd asks for
+        /// this option.
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Check bd, tmux and the agent CLI, and show the paths of bdd.
     Doctor,
     /// Write a hook record. The agent runs this command.
@@ -185,6 +201,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Resume { target, size } => {
             let ctx = AppContext::load(&options).await?;
             agent::resume(&ctx, &target, size).await
+        }
+        Command::Remove {
+            target,
+            delete_branch,
+            yes,
+        } => {
+            let ctx = AppContext::load(&options).await?;
+            agent::remove(&ctx, &target, delete_branch, yes).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
     }

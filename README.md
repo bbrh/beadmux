@@ -107,8 +107,14 @@ committed, or commits that are not in the base branch.
   `agent.worktree = false` stops the worktrees. When the project is not in a
   git repository, the agent runs in the project root and `bdd` shows a
   warning. A project session never has a worktree. The worktrees are in
-  `.bdd/worktrees/` of the project, and git ignores this directory. `bdd`
-  never removes a worktree or a branch.
+  `.bdd/worktrees/` below the git top level, and git ignores this directory.
+  The setting `agent.worktree_dir` selects another directory, for example a
+  directory next to the project. Stop and resume keep the worktree. The `D`
+  key and `bdd remove` remove the worktree and the record of an exited
+  agent after a confirmation, with `git worktree remove` without `--force`.
+  git keeps a worktree with changes or untracked files, and `bdd` shows the
+  message of git. The branch stays, unless you ask `bdd` to delete it with
+  `git branch -d` (never `-D`). `bdd` never removes a worktree on its own.
 - The git state of each worktree, also after the agent exits. The Agent view
   shows it after the branch, for example
   `bead/x.1 · 3 changed · 2 not in main · bdd-x_1`. `changed` counts the
@@ -176,6 +182,8 @@ bdd ls                          # List the agent sessions, their branches, the g
 bdd attach <bead-id|session>    # Attach to the tmux session of an agent
 bdd stop <bead-id|session>      # Stop an agent
 bdd resume <bead-id|session>    # Resume an agent that exited
+bdd remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
+bdd remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
 bdd doctor                      # Check the versions of bd, tmux and claude
 ```
 
@@ -194,6 +202,7 @@ user_config = false     # true: the bdd tmux server reads ~/.tmux.conf
 
 [agent]
 worktree = true         # false: new bead agent sessions run in the project root
+worktree_dir = ".bdd/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
 # base_branch = "main"  # the base branch for the commits that are not merged (default: the branch of the main worktree)
 
 [ui]
@@ -224,6 +233,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `p` | Send a prompt to the selected agent |
 | `x` | Stop the selected agent |
 | `r` | Resume the selected agent after it exited |
+| `D` | Remove the worktree and the record of the selected agent after it exited. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
 | `c` | Claim the bead (`bd update --claim`) |
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |

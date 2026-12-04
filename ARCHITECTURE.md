@@ -905,27 +905,65 @@ these steps:
    `StartWarning::NotGitRepository` in `Started::warning`. The TUI shows the
    warning in the status bar, and `bdd start` writes it to stderr. Set
    `agent.worktree = false` to stop the warning.
-2. Make `<top level>/.bdd/` and the file `.bdd/.gitignore` with the content
-   `*`, so git ignores the directory. `bdd` does not change `.gitignore`,
+2. Make the worktree directory: the setting `agent.worktree_dir`, by
+   default `.bdd/worktrees`. A relative path is relative to the git top
+   level. An absolute path can be outside the repository, for example a
+   directory next to the project. When `bdd` makes the directory and the
+   directory is inside the repository, `bdd` also writes the file
+   `.gitignore` with the content `*` in it, so git ignores the worktrees.
+   `bdd` adds no file to a directory that exists, because it can be a
+   directory of the user. `bdd` does not change `.gitignore`,
    `.git/info/exclude` or any other file of the user.
 3. Select the branch: `bead/<id>`, else `bead/<id>-<n>`, the first name that
    no worktree has checked out. An existing branch is used again. A new
    branch starts at `HEAD` of the project root.
-4. Run `git worktree add` for `<top level>/.bdd/worktrees/<session name>`,
-   with argv elements. A worktree that exists in that directory is used
-   again.
+4. Run `git worktree add` for `<worktree directory>/<session name>`, with
+   argv elements. A worktree that exists in that directory is used again.
 5. Start the agent in the worktree. When the project root is below the git
    top level, the agent starts in the same relative directory of the
    worktree.
+
+Steps 2 to 4 hold an exclusive file lock on
+`<data>/projects/<hash>/worktree.lock`, so two starts, also in two `bdd`
+processes, do not select the same branch. The lock goes before step 5, so
+it does not stay while the agent starts.
 
 The agent gets `BEADS_DIR=<workspace>`, as before. `bd` 1.0.5 also finds the
 main `.beads` from a linked worktree without `BEADS_DIR`. A write from the
 worktree changes the main database, and the worktree stays clean.
 
-`bdd` never removes a worktree or a branch. Stop and forget keep them, because
-they hold the work of the agent. Remove them with `git worktree remove` and
-`git branch -d`. A resume uses the directory of the record. When that
+Stop and forget keep the worktree and the branch, because they hold the
+work of the agent. A resume uses the directory of the record. When that
 directory is gone, the resume fails with `CoreError::WorkdirMissing`.
+
+**The removal of a worktree.** `bdd` removes a worktree only on a request of
+the user: the key `D` (9.5) or `bdd remove <bead|session>` (alias `rm`).
+Both ask for a confirmation first. `bdd remove --yes` does not ask. Without
+a terminal, `bdd remove` needs `--yes`. `Runtime::remove_worktree` does
+these steps:
+
+1. Refuse a live session with `CoreError::SessionLive`, and a session
+   without a worktree with `CoreError::NoWorktree`.
+2. Run `git worktree remove -- <path>`, never with `--force`. git refuses a
+   worktree with changes that are not committed or with untracked files, a
+   locked worktree and the main worktree. Then the error has the message of
+   git, and the worktree and the record stay. For a missing directory, git
+   removes only the administrative files. A missing directory that git does
+   not know is removed already. A directory that is not a worktree of the
+   repository gives `CoreError::WorktreeConflict`.
+3. Only on request (`b` in the dialog, `--delete-branch`), run
+   `git branch -d -- <branch>`, never `-D`. git refuses a branch with
+   commits that are not merged. The worktree is gone at this step, so the
+   refusal is not an error: the result is `BranchOutcome::NotDeleted` with
+   the message of git. `bdd remove` then exits with status 1. `bdd` deletes
+   only a branch under `bead/` (`CoreError::ForeignBranch`).
+4. Remove the record, the hook record and the session files, as
+   `Runtime::forget_session` does.
+
+Steps 2 and 3 hold the worktree lock. The removal holds the name lock of the
+session (8.10) from step 1 to the end, so a resume or a start, also in
+another process, cannot use the session or its worktree in the meantime.
+git runs without the state lock, as for a start.
 
 `git worktree add` runs the git hooks of the repository. A `post-checkout`
 hook can make the start slow: the hook of `bd` added about 10 seconds in a
@@ -992,6 +1030,13 @@ entry only for the project root, and the agents in the worktrees started
 without a dialog. A separate git repository inside a trusted folder gets
 the dialog. The real dialog has `No, exit` as the first and selected
 option. A decline exits the agent with code 1, and the TUI shows `Exited`.
+No check used a worktree directory outside the project (setting
+`agent.worktree_dir`). If Claude Code shows the dialog there, the user
+answers it once for each new worktree.
+
+Only the global file can set `agent.worktree_dir`, because `git worktree
+add` writes a checkout of the repository into it. A change of the setting
+does not move the worktrees that exist. Their records keep their paths.
 
 ### 8.10 More than one agent session on a bead
 
@@ -1003,8 +1048,26 @@ so two agents on one bead do not change the same files. Two agents that start
 with `w`, `--no-worktree` or `agent.worktree = false` work in the project root
 and can change the same files.
 
+Two starts, also in two `bdd` processes, never select the same session
+name. A start holds an exclusive file lock on
+`<data>/projects/<hash>/starts/<name>.lock` from the selection of its name
+until its record exists. The file holds `run <bead id>`, so a start without
+`allow_more` also sees a start of the same bead in another process, and
+fails with `CoreError::SessionLive`. The test of the bead and the name lock
+are one step: they hold the lock file `starts/select`. A process that stops
+releases its locks, so a file without a lock holds no name.
+
+A resume, a forget and a worktree removal (8.9) also hold the name lock of
+their session, so only one operation changes a session at a time. A resume
+writes `run <bead id>`. A forget and a removal write `remove`, because no
+session runs after them. When another operation holds the name, the
+operation fails with `CoreError::SessionBusy`. A child process that another
+thread starts has a copy of the open files for a short time, also of the
+files with close-on-exec. Thus a released lock can stay for some hundred
+microseconds (seen on macOS). A busy lock is thus tried again for 100 ms.
+
 `Runtime::find_session` gives `None` when a bead has more than one live
-session. The CLI commands `attach`, `stop` and `resume` accept a session name.
+session. The CLI commands `attach`, `stop`, `resume` and `remove` accept a session name.
 With a bead id that has more than one live session, they fail and list the
 session names.
 
@@ -1221,13 +1284,20 @@ layout does not change.
   default, the selected session is the most urgent live session, else the
   newest session. `[` and `]` select the previous or next session. A choice by
   `[`, `]`, `Enter`, a start, `n` or `N` stays until that session goes away.
-- `Enter`, `f`, `p`, `x`, `r` and the pane stream use the selected session.
+- `Enter`, `f`, `p`, `x`, `r`, `D` and the pane stream use the selected
+  session.
+- `D` on an exited session with a worktree asks `Remove the worktree of
+  <name>? y/b/n`. The dialog shows the path and the last git state of the
+  worktree. `y` removes the worktree and the record and keeps the branch.
+  `b` also deletes the branch with `git branch -d` (8.9). A git error opens
+  a dialog with the message of git. `D` on a live session, or on a session
+  without a worktree, shows a message.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
 - The marker `±` follows the agent marker when a worktree of the bead has
   changes that are not committed or commits that are not in the base branch
   (8.9), for example `✕±`. An exited session counts too: its work stays in
-  the worktree until the user removes it.
+  the worktree until the user removes it, for example with `D`.
 - `n` and `N` go through each waiting session, also through two waiting
   sessions on one bead.
 - `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
@@ -1343,13 +1413,15 @@ layout does not change.
 | `<config>/config.toml` | Global settings. | The user. |
 | `<config>/agents/*.toml` | Agent definitions from the user. | The user. |
 | `<project root>/.bdd.toml` | Project settings. | The user. |
-| `<data>/projects/<hash>/sessions.json` | Agent session records of one workspace. `<hash>` is a hash of the workspace path. | `bdd`, `bdd start`, `bdd stop`. |
+| `<data>/projects/<hash>/sessions.json` | Agent session records of one workspace. `<hash>` is a hash of the workspace path. | `bdd`, `bdd start`, `bdd stop`, `bdd resume`, `bdd remove`. |
+| `<data>/projects/<hash>/worktree.lock` | A lock file. A worktree start holds it while it selects the branch and runs `git worktree add`. A worktree removal holds it while git removes the worktree and the branch (8.9). | `bdd`, `bdd start`, `bdd remove`. |
+| `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdd`, `bdd start`, `bdd resume`, `bdd remove`. |
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdd`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session. | `bdd`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdd hook`. |
 | `<data>/logs/bdd.log` | Logs. The TUI never writes logs to the terminal. | `bdd`. |
 | `<data>/tmux.conf` | The configuration of the `bdd` tmux server (8.2). | `bdd`. |
-| `<project root>/.bdd/worktrees/<name>` | The worktree of one agent session (8.9). `.bdd/.gitignore` has `*`. | `bdd`, then the agent. |
+| `<git top level>/.bdd/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdd/worktrees/.gitignore` has `*`. | `bdd`, then the agent. |
 
 `<config>` and `<data>` come from the `directories` crate. On Linux they are
 `~/.config/bdd` and `~/.local/share/bdd`. On macOS both are
@@ -1357,6 +1429,8 @@ layout does not change.
 
 The TUI and the CLI can both write `sessions.json`. Each write takes a file
 lock, reads the file, changes it, writes a temporary file and renames it.
+The runtime does this work, and all its other file I/O, on the blocking
+threads of tokio, so a lock wait never holds an async worker thread.
 
 ### 10.2 Start-up sequence
 
@@ -1386,7 +1460,8 @@ file overrides the global file. Command-line flags override all files. An
 unknown key gives a warning. A value of the wrong type, or a value out of its
 range (for example `ui.tree_width = 95`), stops `bdd` with an error that
 names the file. An empty `agent.base_branch`, or one that starts with `-`,
-is also an error.
+is also an error. An empty `agent.worktree_dir`, one that starts with `~`,
+and a relative one with a `.` or `..` part are errors too.
 
 ```toml
 [beads]
@@ -1402,6 +1477,7 @@ user_config = false            # true: the bdd tmux server reads ~/.tmux.conf
 [agent]
 default = "claude"
 worktree = true                # each new bead agent session gets its own git worktree (8.9)
+worktree_dir = ".bdd/worktrees" # the directory of the worktrees: relative to the git top level, or absolute; only the global file sets it
 # base_branch = "main"         # the base of the commit count of a worktree; default: the branch of the main worktree
 
 [agents.claude]
@@ -1429,10 +1505,11 @@ tree_width = 40                # the start width of the tree panel, in percent (
 
 **Security rule**: a project file comes from the repository, and a repository
 can come from anybody. `bdd` ignores the keys `bd_path`, `agents.*.command`,
-`agents.*.args` and `agents.*.permission_mode` in `.bdd.toml`, and shows a
-warning. The first three start programs. The last one can turn off the
-permission prompts of the agent. Thus only the global file can set them. A
-project session does not use `agents.*.args` and `agents.*.permission_mode`
+`agents.*.args`, `agents.*.permission_mode` and `agent.worktree_dir` in
+`.bdd.toml`, and shows a warning. The first three start programs. The
+fourth one can turn off the permission prompts of the agent. The last one
+selects where `git worktree add` writes the files of the repository. Thus
+only the global file can set them. A project session does not use `agents.*.args` and `agents.*.permission_mode`
 at all (8.12).
 beads has the same rule for `.beads/.env`. `bdd` also ignores the `[tmux]`
 section in `.bdd.toml`, with a warning, because all projects share one tmux
@@ -1514,6 +1591,8 @@ seconds after `tmux kill-session`.
 - The time of the last change of each bead in the tree (9.8).
 - The git state of each worktree: the changed files and the commits that are
   not merged, in the Agent view, the tree and `bdd ls` (8.9, 9.3, 9.5).
+- The removal of the worktree of an exited session, after a confirmation
+  (8.9, 9.5).
 - Also: the `bdd` tmux server configuration (risk 10), a help overlay that
   scrolls, the removal of old input queues, and the forget race (risk 11).
 
@@ -1589,9 +1668,12 @@ seconds after `tmux kill-session`.
     reads `<data>/tmux.conf` (8.2). An attach therefore uses the tmux default
     key bindings, not the key bindings of the user. A server that started
     before phase 2 keeps the user configuration until it stops.
-11. **Small known defects**: the session store and hook records use
-    synchronous file I/O inside async tasks. The files are small, so the
-    delay is short. Phase 2 fixed the forget race between two processes.
+11. **Small known defects**: resolved. The runtime runs all its file I/O
+    on the blocking threads of tokio: the session store and its lock wait,
+    the hook records, the hook settings, the start locks and the file
+    system checks of the worktrees. The `bdd hook` command stays
+    synchronous, because it must be fast. Phase 2 fixed the forget race
+    between two processes.
 12. **Shift-Enter**: a manual check with Claude Code 2.1.336 and tmux 3.8
     confirmed the agent half. `claude` asks tmux for mode 2 of the extended
     keys (`pane_key_mode` is `Ext 2`). With `extended-keys on`, tmux sends
@@ -1610,14 +1692,16 @@ seconds after `tmux kill-session`.
     the query can wait up to 2 seconds when the terminal does not answer.
 13. **Slow worktree starts**: `git worktree add` runs the git hooks of the
     repository (8.9).
-14. **Worktree starts from two processes**: one `bdd` process does the git
-    work for one start at a time. Two `bdd` processes that start a worktree
-    session on the same bead at the same time can select the same branch.
-    Then the second `git worktree add` fails.
-15. **A second checkout inside the project**: the worktrees are in
-    `.bdd/worktrees/` below the project root. Tools that do not read
+14. **Worktree starts from two processes**: resolved. File locks order the
+    starts of all `bdd` processes of a workspace: a lock for each session
+    name (8.10), and the worktree lock around the branch selection and
+    `git worktree add` (8.9). Two parallel starts on one bead from two
+    processes give two sessions with two branches.
+15. **A second checkout inside the project**: by default, the worktrees are
+    in `.bdd/worktrees/` below the git top level. Tools that do not read
     `.gitignore` (for example some file watchers and search tools) see each
-    worktree as more source files.
+    worktree as more source files. Set `agent.worktree_dir` to a directory
+    outside the repository to prevent this (8.9).
 
 ## 16. References
 

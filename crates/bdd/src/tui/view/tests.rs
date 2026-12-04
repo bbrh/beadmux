@@ -336,6 +336,31 @@ fn start_confirmation_dialog() {
 }
 
 #[test]
+fn remove_confirmation_dialog_and_its_hints() {
+    let mut app = loaded(110, 14);
+    let exited = AgentStatus::Exited { code: Some(0) };
+    let mut view = session("bdtest-hkd.2", exited);
+    view.session.worktree = Some(bdd_core::Worktree {
+        path: "/work/demo/.bdd/worktrees/bdd-bdtest-hkd_2".into(),
+        branch: "bead/bdtest-hkd.2".to_owned(),
+    });
+    view.worktree_state = Some(bdd_core::WorktreeState::Known(bdd_core::WorktreeCounts {
+        changed_files: 2,
+        untracked_files: 1,
+        unmerged_commits: 4,
+        base: "main".to_owned(),
+    }));
+    update(&mut app, Msg::Sessions(Arc::new(vec![view])));
+    select(&mut app, "bdtest-hkd.2");
+    let hints = draw(&app);
+    press(&mut app, 'D');
+    let dialog = draw(&app);
+    // The status bar is the line above the bottom border.
+    let status = hints.lines().rev().nth(1).unwrap_or_default().to_owned();
+    assert_snapshot!(format!("{status}\n{dialog}"));
+}
+
+#[test]
 fn quit_confirmation_dialog() {
     let mut app = loaded(110, 12);
     press(&mut app, 'q');

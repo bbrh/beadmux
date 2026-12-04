@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use bdd_core::agent::prompt::render_prompt;
 use bdd_core::config::DEFAULT_PROMPT;
 use bdd_core::runtime::{
-    CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime,
-    RuntimeOptions, StartOptions, StartWarning,
+    BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
+    OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
 };
 use bdd_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
@@ -1110,7 +1110,7 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     assert_eq!(worktree.branch, "bead/t.1");
     assert!(tree.join("README.md").is_file());
     assert_eq!(
-        std::fs::read_to_string(env.root.join(".bdd/.gitignore")).expect("gitignore"),
+        std::fs::read_to_string(env.root.join(".bdd/worktrees/.gitignore")).expect("gitignore"),
         "*\n"
     );
     assert_eq!(git(&env.root, &["status", "--porcelain"]), "");
@@ -1187,6 +1187,132 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let adopted = runtime.find_session("bdd-t_1").expect("adopted session");
     assert_eq!(adopted.session.worktree.as_ref(), Some(&worktree));
     assert_eq!(adopted.session.workdir, tree);
+}
+
+#[tokio::test]
+async fn remove_worktree_removes_a_clean_worktree_and_the_record_of_an_exited_session() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    let tree = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view
+        .session
+        .worktree
+        .expect("worktree");
+    env.wait_argv("bdd-t_1").await;
+
+    // A live session keeps its worktree.
+    let err = runtime
+        .remove_worktree("bdd-t_1", false)
+        .await
+        .expect_err("remove of a live session");
+    assert!(matches!(err, CoreError::SessionLive { .. }), "{err:?}");
+    assert!(tree.path.is_dir());
+
+    // git refuses untracked files and changes. Its message comes back, and
+    // the worktree and the record stay.
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    std::fs::write(tree.path.join("notes.txt"), "notes\n").expect("write");
+    let err = runtime
+        .remove_worktree("bdd-t_1", true)
+        .await
+        .expect_err("remove of a dirty worktree");
+    assert!(
+        matches!(&err, CoreError::Git { message, .. } if message.contains("untracked")),
+        "{err:?}"
+    );
+    assert!(tree.path.join("notes.txt").is_file());
+    assert!(runtime.find_session("bdd-t_1").is_some());
+    assert_eq!(env.store().load().expect("load").len(), 1);
+
+    // A commit that is not merged: the worktree and the record go, and
+    // `git branch -d` keeps the branch.
+    std::fs::remove_file(tree.path.join("notes.txt")).expect("remove");
+    std::fs::write(tree.path.join("README.md"), "work\n").expect("write");
+    git(
+        &tree.path,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "commit",
+            "-q",
+            "-a",
+            "-m",
+            "work",
+        ],
+    );
+    let removed = runtime
+        .remove_worktree("bdd-t_1", true)
+        .await
+        .expect("remove");
+    assert_eq!(removed.worktree, tree);
+    assert!(
+        matches!(&removed.branch, BranchOutcome::NotDeleted(message) if message.contains("not fully merged")),
+        "{:?}",
+        removed.branch
+    );
+    assert!(!tree.path.exists());
+    assert!(runtime.find_session("bdd-t_1").is_none());
+    assert!(env.store().load().expect("load").is_empty());
+    assert!(!env.paths.session_dir("bdd-t_1").exists());
+    assert!(git(&env.root, &["branch", "--list", "bead/t.1"]).contains("bead/t.1"));
+    assert_eq!(
+        git(&env.root, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+
+    // A merged branch goes. A name that another operation holds is busy.
+    let merged = runtime
+        .start_agent_with("t.2", &brief("Two"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view
+        .session
+        .worktree
+        .expect("worktree");
+    runtime.stop_agent("bdd-t_2").await.expect("stop");
+    let lock_path = env.paths.starts_dir(&env.workspace).join("bdd-t_2.lock");
+    let lock = std::fs::File::create(&lock_path).expect("name lock file");
+    lock.lock().expect("name lock");
+    let err = runtime
+        .remove_worktree("bdd-t_2", true)
+        .await
+        .expect_err("remove of a busy session");
+    assert!(matches!(err, CoreError::SessionBusy(_)), "{err:?}");
+    assert!(merged.path.is_dir());
+    drop(lock);
+    let removed = runtime
+        .remove_worktree("bdd-t_2", true)
+        .await
+        .expect("remove");
+    assert_eq!(removed.branch, BranchOutcome::Deleted);
+    assert_eq!(git(&env.root, &["branch", "--list", "bead/t.2"]), "");
+    assert!(!lock_path.exists());
+
+    // A session in the project root has no worktree to remove.
+    runtime
+        .start_agent_with("t.3", &brief("Three"), options(Some(false), false))
+        .await
+        .expect("start");
+    runtime.stop_agent("bdd-t_3").await.expect("stop");
+    let err = runtime
+        .remove_worktree("bdd-t_3", false)
+        .await
+        .expect_err("remove without a worktree");
+    assert!(matches!(err, CoreError::NoWorktree(_)), "{err:?}");
+    assert!(runtime.find_session("bdd-t_3").is_some());
+    let err = runtime
+        .remove_worktree("bdd-t_9", false)
+        .await
+        .expect_err("remove of an unknown session");
+    assert!(matches!(err, CoreError::UnknownSession(_)), "{err:?}");
 }
 
 fn worktree_state_of(runtime: &Runtime, name: &str) -> Option<WorktreeState> {
@@ -1497,7 +1623,8 @@ async fn a_project_root_below_the_git_top_level_runs_in_the_same_place() {
         .await
         .expect("start")
         .view;
-    let tree = env.root.join(".bdd/worktrees/bdd-t_1");
+    // The worktree directory is relative to the git top level.
+    let tree = top.join(".bdd/worktrees/bdd-t_1");
     assert_eq!(
         view.session.worktree.map(|tree| tree.path),
         Some(tree.clone())
@@ -1508,6 +1635,117 @@ async fn a_project_root_below_the_git_top_level_runs_in_the_same_place() {
     let cwd =
         std::fs::read_to_string(env.paths.data_dir().join("argv/bdd-t_1.cwd")).expect("cwd file");
     assert_eq!(Path::new(cwd.trim()), tree.join("project"));
+}
+
+#[tokio::test]
+async fn the_worktree_dir_setting_selects_the_directory_of_new_worktrees() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let base = env.root.parent().expect("parent").to_path_buf();
+
+    // An absolute directory outside the repository gets no .gitignore.
+    let mut config = env.config();
+    config.agent.worktree_dir = base.join("trees");
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let view = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start outside the repository")
+        .view;
+    let tree = base.join("trees/bdd-t_1");
+    assert_eq!(view.session.workdir, tree);
+    assert_eq!(view.session.worktree.map(|t| t.path), Some(tree.clone()));
+    assert!(tree.join("README.md").is_file());
+    assert!(!base.join("trees/.gitignore").exists());
+    assert!(!env.root.join(".bdd").exists());
+
+    // A relative directory is below the git top level and gets a .gitignore.
+    let mut config = env.config();
+    config.agent.worktree_dir = PathBuf::from("tmp/trees");
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let view = runtime
+        .start_agent_with("t.2", &brief("Two"), options(Some(true), false))
+        .await
+        .expect("start in a relative directory")
+        .view;
+    let tree = env.root.join("tmp/trees/bdd-t_2");
+    assert_eq!(view.session.workdir, tree);
+    assert_eq!(
+        std::fs::read_to_string(env.root.join("tmp/trees/.gitignore")).expect("gitignore"),
+        "*\n"
+    );
+    assert_eq!(git(&env.root, &["status", "--porcelain"]), "");
+
+    // The record of the first session keeps its path.
+    let first = runtime.find_session("bdd-t_1").expect("first session");
+    assert_eq!(
+        first.session.worktree.map(|t| t.path),
+        Some(base.join("trees/bdd-t_1"))
+    );
+}
+
+#[tokio::test]
+async fn worktree_starts_of_two_processes_get_their_own_names_and_branches() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    // Two runtimes have their own state, like two `bdd` processes.
+    let (first, second) = (env.open().await, env.open().await);
+    let one = brief("One");
+    let (a, b) = tokio::join!(
+        first.start_agent_with("t.1", &one, options(Some(true), true)),
+        second.start_agent_with("t.1", &one, options(Some(true), true)),
+    );
+    let mut names = Vec::new();
+    let mut branches = Vec::new();
+    for started in [a, b] {
+        let view = started.expect("start").view;
+        let tree = view.session.worktree.expect("worktree");
+        assert_eq!(view.session.workdir, tree.path);
+        names.push(view.session.name);
+        branches.push(tree.branch);
+    }
+    names.sort();
+    branches.sort();
+    assert_eq!(names, ["bdd-t_1", "bdd-t_1-2"]);
+    assert_eq!(branches, ["bead/t.1", "bead/t.1-2"]);
+
+    // The worktree lock is free when the start ends.
+    let lock = std::fs::File::open(env.paths.worktree_lock_file(&env.workspace))
+        .expect("worktree lock file");
+    lock.try_lock().expect("a free worktree lock");
+    drop(lock);
+    // The name lock files go away when the records exist.
+    let starts = env.paths.starts_dir(&env.workspace);
+    let left: Vec<String> = std::fs::read_dir(&starts)
+        .expect("starts directory")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.ends_with(".lock"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // Without `allow_more`, the start of the second process is refused.
+    let two = brief("Two");
+    let (a, b) = tokio::join!(
+        first.start_agent_with("t.2", &two, options(Some(true), false)),
+        second.start_agent_with("t.2", &two, options(Some(true), false)),
+    );
+    let err = match (a, b) {
+        (Ok(started), Err(err)) | (Err(err), Ok(started)) => {
+            assert_eq!(started.view.session.name, "bdd-t_2");
+            err
+        }
+        other => panic!("one start must fail: {other:?}"),
+    };
+    assert!(
+        matches!(&err, CoreError::SessionLive { name, .. } if name == "bdd-t_2"),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]

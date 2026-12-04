@@ -235,6 +235,18 @@ impl Executor {
                     let _ = tx.send(msg);
                 });
             }
+            Cmd::RemoveWorktree {
+                name,
+                delete_branch,
+            } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let result = rt
+                        .remove_worktree(&name, delete_branch)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::WorktreeRemoved { name, result });
+                });
+            }
             Cmd::SendPrompt { name, text } => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.send_prompt(&name, &text).await {

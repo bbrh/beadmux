@@ -64,11 +64,12 @@ struct State {
 /// 1.0.5 does: `claim` sets the assignee [`FAKE_USER`], `close` with a blank
 /// reason sets the reason `Closed`, and `reopen` of an open bead changes
 /// nothing. A write of an id that is not in the list and has no stored detail
-/// gives [`BeadsError::NotFound`]. Unlike `bd`, the fake does not refuse a
-/// claim of a closed bead or of a bead with a different assignee. Unlike
-/// `bd` 1.3.4, the fake does not refuse a close of a bead with open children
-/// or with a blocker that is not closed, and a close of a closed bead sets a
-/// new reason.
+/// gives [`BeadsError::NotFound`]. Like `bd`, `claim` fails on a bead with
+/// an assignee other than [`FAKE_USER`] and on a closed bead, with the
+/// [`BeadsError::Failed`] that `BdCli` gives. A second claim by [`FAKE_USER`]
+/// succeeds. Unlike `bd` 1.3.4, the fake does not refuse a close of a bead
+/// with open children or with a blocker that is not closed, and a close of a
+/// closed bead sets a new reason.
 /// `ready` returns the open beads that have no `blocks` dependency on a bead
 /// that is not closed, sorted by priority and id.
 ///
@@ -182,19 +183,31 @@ impl FakeBeadsClient {
         id: &BeadId,
         change: impl Fn(Fields<'_>),
     ) -> Result<(), BeadsError> {
+        self.write_checked(op, id, |_| Ok(()), change)
+    }
+
+    /// Like [`FakeBeadsClient::write`], but `check` can refuse the write
+    /// first. `check` gets the list bead, else the stored detail.
+    fn write_checked(
+        &self,
+        op: FakeOp,
+        id: &BeadId,
+        check: impl Fn(&Fields<'_>) -> Result<(), BeadsError>,
+        change: impl Fn(Fields<'_>),
+    ) -> Result<(), BeadsError> {
         let mut guard = self.begin(op)?;
         let state = &mut *guard;
-        let bead = state.beads.iter_mut().find(|b| &b.id == id);
-        let detail = state.details.get_mut(id);
-        if bead.is_none() && detail.is_none() {
-            return Err(BeadsError::NotFound(id.clone()));
+        let bead = state
+            .beads
+            .iter_mut()
+            .find(|b| &b.id == id)
+            .map(Fields::of_bead);
+        let detail = state.details.get_mut(id).map(Fields::of_detail);
+        match bead.as_ref().or(detail.as_ref()) {
+            Some(fields) => check(fields)?,
+            None => return Err(BeadsError::NotFound(id.clone())),
         }
-        if let Some(bead) = bead {
-            change(Fields::of_bead(bead));
-        }
-        if let Some(detail) = detail {
-            change(Fields::of_detail(detail));
-        }
+        bead.into_iter().chain(detail).for_each(change);
         Ok(())
     }
 }
@@ -263,7 +276,8 @@ impl BeadsClient for FakeBeadsClient {
     }
 
     async fn claim(&self, id: &BeadId) -> Result<(), BeadsError> {
-        self.write(FakeOp::Claim, id, |f| {
+        let check = |f: &Fields<'_>| refuse_claim(id, f);
+        self.write_checked(FakeOp::Claim, id, check, |f| {
             *f.status = BeadStatus::InProgress;
             *f.assignee = Some(FAKE_USER.to_owned());
         })
@@ -413,6 +427,28 @@ pub const FAKE_USER: &str = "fake-user";
 
 /// The reason that `bd` sets when a close has no reason.
 const DEFAULT_CLOSE_REASON: &str = "Closed";
+
+/// Refuses a claim like `bd` does: first a bead with an assignee other than
+/// [`FAKE_USER`], then a closed bead. The error is the error of `BdCli` for
+/// the stderr of `bd` 1.0.5.
+fn refuse_claim(id: &BeadId, fields: &Fields<'_>) -> Result<(), BeadsError> {
+    let reason = match fields.assignee.as_deref() {
+        Some(other) if !other.is_empty() && other != FAKE_USER => {
+            format!("issue already claimed by {other}")
+        }
+        _ if *fields.status == BeadStatus::Closed => {
+            "issue not claimable: status closed".to_owned()
+        }
+        _ => return Ok(()),
+    };
+    let message = format!("Error claiming {id}: {reason}");
+    Err(BeadsError::Failed {
+        command: format!("update --claim -- {id}"),
+        code: Some(1),
+        stderr: format!("{message}\n"),
+        message,
+    })
+}
 
 /// The fields that a write changes, in a [`Bead`] or in a [`BeadDetail`].
 struct Fields<'a> {
@@ -685,6 +721,55 @@ mod tests {
         assert_eq!(client.calls(FakeOp::SetStatus), 4);
         assert_eq!(client.calls(FakeOp::Close), 2);
         assert_eq!(client.calls(FakeOp::Reopen), 2);
+    }
+
+    #[tokio::test]
+    async fn claims_fail_like_bd_on_a_closed_bead_and_on_a_bead_of_another_user() {
+        let mut taken = bead("x-2", "B");
+        taken.assignee = Some("bob".to_owned());
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "A"), taken.clone()]);
+        let id = BeadId::from("x-1");
+        let refused = |id: &str, reason: &str| {
+            let message = format!("Error claiming {id}: {reason}");
+            Err(BeadsError::Failed {
+                command: format!("update --claim -- {id}"),
+                code: Some(1),
+                stderr: format!("{message}\n"),
+                message,
+            })
+        };
+
+        // A second claim by the same user succeeds.
+        client.claim(&id).await.unwrap();
+        client.claim(&id).await.unwrap();
+        assert_eq!(
+            client.show(&id).await.unwrap().assignee.as_deref(),
+            Some(FAKE_USER)
+        );
+
+        let other = BeadId::from("x-2");
+        assert_eq!(
+            client.claim(&other).await,
+            refused("x-2", "issue already claimed by bob")
+        );
+        assert_eq!(client.list_all().await.unwrap()[1], taken);
+
+        client.close(&id, "").await.unwrap();
+        assert_eq!(
+            client.claim(&id).await,
+            refused("x-1", "issue not claimable: status closed")
+        );
+        assert_eq!(client.show(&id).await.unwrap().status, BeadStatus::Closed);
+
+        // A stored detail without a list bead is checked too.
+        let mut closed = detail_from_bead(&bead("d-1", "D"), &[]);
+        closed.status = BeadStatus::Closed;
+        client.set_detail(closed);
+        assert_eq!(
+            client.claim(&BeadId::from("d-1")).await,
+            refused("d-1", "issue not claimable: status closed")
+        );
+        assert_eq!(client.calls(FakeOp::Claim), 5);
     }
 
     #[tokio::test]

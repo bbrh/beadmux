@@ -129,6 +129,18 @@ impl Paths {
     pub fn ui_state_file(&self, workspace: &Path) -> PathBuf {
         self.project_dir(workspace).join("ui.json")
     }
+
+    /// `<data>/projects/<hash>/worktree.lock`. A worktree start holds a lock
+    /// on it while it selects the branch and runs `git worktree add`.
+    pub fn worktree_lock_file(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("worktree.lock")
+    }
+
+    /// `<data>/projects/<hash>/starts/`: one lock file for each session name
+    /// that a start holds.
+    pub fn starts_dir(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("starts")
+    }
 }
 
 /// `<project root>/.bdd.toml`.

@@ -1,13 +1,18 @@
 //! Git worktrees for agent sessions (ARCHITECTURE 14, phase 2).
 //!
-//! A session with a worktree runs in `<project root>/.bdd/worktrees/<session
-//! name>`. The worktree has the branch `bead/<bead id>`, or `bead/<bead
-//! id>-<n>` when a worktree has that branch checked out already. A branch
-//! that exists and that no worktree has checked out is used again. A new
-//! branch starts at `HEAD` of the project root.
+//! A session with a worktree runs in `<worktree dir>/<session name>`. The
+//! worktree directory is the setting `agent.worktree_dir`, by default
+//! `.bdd/worktrees`. A relative path is relative to the git top level. The
+//! worktree has the branch `bead/<bead id>`, or `bead/<bead id>-<n>` when a
+//! worktree has that branch checked out already. A branch that exists and
+//! that no worktree has checked out is used again. A new branch starts at
+//! `HEAD` of the project root.
 //!
-//! `bdd` makes `.bdd/` with the file `.bdd/.gitignore` (content `*`), so git
-//! ignores the directory. `bdd` never removes a worktree or a branch.
+//! When `bdd` makes the worktree directory inside the repository, it also
+//! writes the file `.gitignore` (content `*`) in it, so git ignores the
+//! worktrees. `bdd` removes a worktree only on a request of the user, with
+//! `git worktree remove` without `--force` ([`remove`]), and a branch only
+//! with `git branch -d`, never `-D` ([`delete_branch`]).
 //!
 //! [`StateCheck`] reads the git state of a worktree: the files with changes
 //! that are not committed, and the commits of the branch that are not in the
@@ -22,7 +27,8 @@
 //! `--work-tree` from the main repository, and `--ignore-submodules=dirty`
 //! stops the `git status` in each submodule.
 //!
-//! All git calls use argv elements, never a shell.
+//! All git calls use argv elements, never a shell. The file system calls
+//! run on blocking threads, not on the async worker threads.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -33,14 +39,16 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::error::{CoreError, Result, io_err};
+use crate::fsutil::blocking;
 use crate::paths::canonical_path;
 use crate::session::model::Worktree;
 
-/// The directory of `bdd` in the project root.
-pub const BDD_DIR: &str = ".bdd";
+/// The default of the setting `agent.worktree_dir`, relative to the git top
+/// level.
+pub const DEFAULT_WORKTREE_DIR: &str = ".bdd/worktrees";
 /// The prefix of the branches of `bdd`.
 pub const BRANCH_PREFIX: &str = "bead/";
-/// The content of `.bdd/.gitignore`.
+/// The content of the `.gitignore` file of the worktree directory.
 const GITIGNORE: &str = "*\n";
 /// The time limit of one git call. `git worktree add` checks out the files
 /// and runs the `post-checkout` hook, so it can take a long time.
@@ -113,6 +121,18 @@ impl WorktreeCounts {
     }
 }
 
+/// What the worktree directory of a session holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Existing {
+    /// Nothing: the directory does not exist.
+    Missing,
+    /// A worktree of the repository, with its branch. `None` for a detached
+    /// `HEAD`.
+    Worktree(Option<String>),
+    /// A directory that is not a worktree of the repository.
+    Other,
+}
+
 /// One entry of `git worktree list --porcelain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Listed {
@@ -121,51 +141,64 @@ struct Listed {
     branch: Option<String>,
 }
 
-/// Returns the worktree directory of a session.
-pub fn worktree_dir(project_root: &Path, session_name: &str) -> PathBuf {
-    project_root
-        .join(BDD_DIR)
-        .join("worktrees")
-        .join(session_name)
+/// Returns the directory of all worktrees: `setting` (the value of
+/// `agent.worktree_dir`) below the git top level, or `setting` itself when
+/// it is absolute.
+pub fn worktrees_root(toplevel: &Path, setting: &Path) -> PathBuf {
+    toplevel.join(setting)
 }
 
-/// Makes the worktree of a session, or uses the worktree that exists in its
-/// directory already.
+/// Makes the worktree of a session in the directory `setting` (the value of
+/// `agent.worktree_dir`), or uses the worktree that exists in its directory
+/// already.
 pub(crate) async fn prepare(
     project_root: &Path,
+    setting: &Path,
     session_name: &str,
     bead_id: &str,
 ) -> Result<Prepared> {
     let toplevel = toplevel(project_root).await?;
-    let path = worktree_dir(project_root, session_name);
-    let inside = canonical_path(project_root)
-        .strip_prefix(canonical_path(&toplevel))
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    let root = worktrees_root(&toplevel, setting);
+    let path = root.join(session_name);
     let listed = list(project_root).await?;
+    let found = {
+        let (path, listed) = (path.clone(), listed.clone());
+        blocking(move || Ok(existing_at(&path, &listed))).await?
+    };
+    let branch = match found {
+        Existing::Missing => add(project_root, &toplevel, &root, &path, &listed, bead_id).await?,
+        Existing::Worktree(Some(branch)) => {
+            tracing::info!(path = %path.display(), branch, "use the worktree again");
+            branch
+        }
+        Existing::Worktree(None) => {
+            return Err(conflict(&path, "the worktree has no branch checked out"));
+        }
+        Existing::Other => {
+            return Err(conflict(
+                &path,
+                "the directory exists, but it is not a worktree of this repository",
+            ));
+        }
+    };
+    let project_root = project_root.to_path_buf();
+    blocking(move || workdir_in(&project_root, &toplevel, path, branch)).await
+}
 
-    if path.symlink_metadata().is_ok() {
-        let found = listed
-            .iter()
-            .find(|entry| canonical_path(&entry.path) == canonical_path(&path));
-        let branch = match found {
-            Some(Listed {
-                branch: Some(branch),
-                ..
-            }) => branch.clone(),
-            Some(_) => return Err(conflict(&path, "the worktree has no branch checked out")),
-            None => {
-                return Err(conflict(
-                    &path,
-                    "the directory exists, but it is not a worktree of this repository",
-                ));
-            }
-        };
-        tracing::info!(path = %path.display(), branch, "use the worktree again");
-        return workdir_in(path, branch, &inside);
+/// Makes the worktree directory, selects the branch and runs `git worktree
+/// add` for `path`. Returns the branch.
+async fn add(
+    project_root: &Path,
+    toplevel: &Path,
+    root: &Path,
+    path: &Path,
+    listed: &[Listed],
+    bead_id: &str,
+) -> Result<String> {
+    {
+        let (root, toplevel) = (root.to_path_buf(), toplevel.to_path_buf());
+        blocking(move || make_worktrees_root(&root, &toplevel)).await?;
     }
-
-    make_bdd_dir(project_root)?;
     let existing = branches(project_root).await?;
     let checked_out: HashSet<&str> = listed
         .iter()
@@ -192,10 +225,36 @@ pub(crate) async fn prepare(
     };
     git(project_root, &args).await?;
     tracing::info!(path = %path.display(), branch, "worktree added");
-    workdir_in(path, branch, &inside)
+    Ok(branch)
 }
 
-fn workdir_in(path: PathBuf, branch: String, inside: &Path) -> Result<Prepared> {
+/// Tells what the directory `path` holds. It blocks the thread.
+fn existing_at(path: &Path, listed: &[Listed]) -> Existing {
+    if path.symlink_metadata().is_err() {
+        return Existing::Missing;
+    }
+    let path = canonical_path(path);
+    match listed
+        .iter()
+        .find(|entry| canonical_path(&entry.path) == path)
+    {
+        Some(entry) => Existing::Worktree(entry.branch.clone()),
+        None => Existing::Other,
+    }
+}
+
+/// Gives the directory of the project root in the worktree `path`, and makes
+/// it. It blocks the thread.
+fn workdir_in(
+    project_root: &Path,
+    toplevel: &Path,
+    path: PathBuf,
+    branch: String,
+) -> Result<Prepared> {
+    let inside = canonical_path(project_root)
+        .strip_prefix(canonical_path(toplevel))
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     // `join("")` adds a `/` at the end.
     let workdir = if inside.as_os_str().is_empty() {
         path.clone()
@@ -217,13 +276,16 @@ fn conflict(path: &Path, reason: &str) -> CoreError {
     }
 }
 
-/// Makes `.bdd/` and `.bdd/.gitignore`. It does not change a `.gitignore`
-/// that exists.
-fn make_bdd_dir(project_root: &Path) -> Result<()> {
-    let dir = project_root.join(BDD_DIR);
-    std::fs::create_dir_all(dir.join("worktrees"))
-        .map_err(io_err("create directory", dir.join("worktrees")))?;
-    let ignore = dir.join(".gitignore");
+/// Makes the worktree directory. When `bdd` makes it inside the repository,
+/// `bdd` also writes `.gitignore` in it. A directory that exists can be a
+/// directory of the user, so `bdd` adds no file to it. It blocks the thread.
+fn make_worktrees_root(root: &Path, toplevel: &Path) -> Result<()> {
+    let new = root.symlink_metadata().is_err();
+    std::fs::create_dir_all(root).map_err(io_err("create directory", root))?;
+    if !new || !canonical_path(root).starts_with(canonical_path(toplevel)) {
+        return Ok(());
+    }
+    let ignore = root.join(".gitignore");
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -264,6 +326,63 @@ fn branch_component(bead_id: &str) -> String {
         out.push('_');
     }
     out
+}
+
+/// Removes the linked worktree `path` with `git worktree remove`, without
+/// `--force`. git refuses a worktree with changes that are not committed or
+/// with untracked files, a locked worktree and the main worktree. For a
+/// missing directory, git removes only the administrative files. A missing
+/// directory that git does not know is removed already. A directory that is
+/// not a worktree of the repository gives [`CoreError::WorktreeConflict`].
+pub(crate) async fn remove(project_root: &Path, path: &Path) -> Result<()> {
+    let listed = list(project_root).await?;
+    let target = path.to_path_buf();
+    let (exists, known) = blocking(move || {
+        let wanted = place(&target);
+        let known = listed.iter().any(|entry| place(&entry.path) == wanted);
+        Ok((target.symlink_metadata().is_ok(), known))
+    })
+    .await?;
+    match (exists, known) {
+        (_, true) => {}
+        (false, false) => return Ok(()),
+        (true, false) => {
+            return Err(conflict(
+                path,
+                "it is not a git worktree of the repository, so bdd does not remove it",
+            ));
+        }
+    }
+    let args = [
+        "worktree".into(),
+        "remove".into(),
+        "--".into(),
+        path.as_os_str().to_owned(),
+    ];
+    git(project_root, &args).await?;
+    tracing::info!(path = %path.display(), "worktree removed");
+    Ok(())
+}
+
+/// The canonical parent of `path` with the last component of `path`: one
+/// form for a directory that exists and for one that does not. It blocks
+/// the thread.
+fn place(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonical_path(parent).join(name),
+        _ => canonical_path(path),
+    }
+}
+
+/// Deletes a branch of `bdd` with `git branch -d`, never `-D`. git refuses a
+/// branch that is not merged and a branch that a worktree has checked out.
+/// A branch outside `bead/` gives [`CoreError::ForeignBranch`].
+pub(crate) async fn delete_branch(project_root: &Path, branch: &str) -> Result<()> {
+    if !branch.starts_with(BRANCH_PREFIX) {
+        return Err(CoreError::ForeignBranch(branch.to_owned()));
+    }
+    let args = ["branch".into(), "-d".into(), "--".into(), branch.into()];
+    git(project_root, &args).await.map(drop)
 }
 
 /// `git rev-parse --show-toplevel`.
@@ -357,17 +476,13 @@ impl StateCheck {
             path: tree.path.clone(),
             reason: reason.to_owned(),
         };
-        if !tree.path.is_dir() {
-            return Err(unusable("the directory is missing"));
-        }
-        // Without its `.git` file the worktree is broken, and git would show
-        // each file as deleted.
-        if tree.path.join(".git").symlink_metadata().is_err() {
-            return Err(unusable("the directory has no .git file"));
-        }
+        let path = tree.path.clone();
+        let canonical = blocking(move || Ok(usable_dir(&path)))
+            .await?
+            .map_err(unusable)?;
         let admin = self
             .admin_dirs
-            .get(&canonical_path(&tree.path))
+            .get(&canonical)
             .ok_or_else(|| unusable("it is not a worktree of the repository of the project"))?;
         let mut git_dir = OsString::from("--git-dir=");
         git_dir.push(admin);
@@ -407,6 +522,20 @@ impl StateCheck {
     }
 }
 
+/// Tests the directory of a worktree and gives its canonical path, or the
+/// reason why the directory is not usable. It blocks the thread.
+fn usable_dir(path: &Path) -> std::result::Result<PathBuf, &'static str> {
+    if !path.is_dir() {
+        return Err("the directory is missing");
+    }
+    // Without its `.git` file the worktree is broken, and git would show each
+    // file as deleted.
+    if path.join(".git").symlink_metadata().is_err() {
+        return Err("the directory has no .git file");
+    }
+    Ok(canonical_path(path))
+}
+
 /// The administrative directory of each linked worktree, by canonical
 /// worktree directory. The file `gitdir` of each administrative directory
 /// gives the `.git` file of its worktree, as an absolute path or relative to
@@ -422,7 +551,13 @@ async fn admin_dirs(project_root: &Path) -> Result<HashMap<PathBuf, PathBuf>> {
     let dir = project_root
         .join(common.trim_end_matches('\n'))
         .join("worktrees");
-    let entries = match std::fs::read_dir(&dir) {
+    blocking(move || read_admin_dirs(&dir)).await
+}
+
+/// Reads the `gitdir` file of each administrative directory in `dir`. It
+/// blocks the thread.
+fn read_admin_dirs(dir: &Path) -> Result<HashMap<PathBuf, PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
         Err(err) => return Err(io_err("read", dir)(err)),
@@ -602,23 +737,41 @@ prunable gitdir file points to non-existent location
     }
 
     #[test]
-    fn worktree_dirs_are_under_the_bdd_dir() {
+    fn the_worktree_dir_is_below_the_top_level_unless_it_is_absolute() {
+        let top = Path::new("/repo");
         assert_eq!(
-            worktree_dir(Path::new("/repo"), "bdd-x_1-2"),
-            Path::new("/repo/.bdd/worktrees/bdd-x_1-2")
+            worktrees_root(top, Path::new(DEFAULT_WORKTREE_DIR)),
+            Path::new("/repo/.bdd/worktrees")
+        );
+        assert_eq!(
+            worktrees_root(top, Path::new("/srv/trees")),
+            Path::new("/srv/trees")
         );
     }
 
     #[test]
-    fn the_bdd_dir_gets_a_gitignore_once() {
+    fn only_a_new_worktree_dir_inside_the_repository_gets_a_gitignore() {
         let dir = tempfile::tempdir().unwrap();
-        make_bdd_dir(dir.path()).unwrap();
-        let ignore = dir.path().join(".bdd/.gitignore");
+        let top = dir.path().join("repo");
+        let root = top.join(DEFAULT_WORKTREE_DIR);
+        make_worktrees_root(&root, &top).unwrap();
+        let ignore = root.join(".gitignore");
         assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "*\n");
         std::fs::write(&ignore, "*\n!keep\n").unwrap();
-        make_bdd_dir(dir.path()).unwrap();
+        make_worktrees_root(&root, &top).unwrap();
         assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "*\n!keep\n");
-        assert!(dir.path().join(".bdd/worktrees").is_dir());
+
+        // A directory that exists stays as it is.
+        let src = top.join("src");
+        std::fs::create_dir(&src).unwrap();
+        make_worktrees_root(&src, &top).unwrap();
+        assert!(!src.join(".gitignore").exists());
+
+        // A directory outside the repository gets no .gitignore.
+        let outside = dir.path().join("trees");
+        make_worktrees_root(&outside, &top).unwrap();
+        assert!(outside.is_dir());
+        assert!(!outside.join(".gitignore").exists());
     }
 
     #[test]
@@ -672,6 +825,10 @@ prunable gitdir file points to non-existent location
         )
     }
 
+    fn default_dir() -> &'static Path {
+        Path::new(DEFAULT_WORKTREE_DIR)
+    }
+
     /// A repository with one commit on `main` in `<dir>/project`.
     fn repository(dir: &Path) -> PathBuf {
         let root = dir.canonicalize().unwrap().join("project");
@@ -687,7 +844,10 @@ prunable gitdir file points to non-existent location
     async fn the_check_counts_the_changes_and_the_commits_that_are_not_merged() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let tree = prepare(&root, "bdd-x", "x").await.unwrap().worktree;
+        let tree = prepare(&root, default_dir(), "bdd-x", "x")
+            .await
+            .unwrap()
+            .worktree;
         assert_eq!(main_branch(&root).await.unwrap(), "main");
 
         // A clean worktree.
@@ -781,7 +941,10 @@ prunable gitdir file points to non-existent location
         let root = repository(dir.path());
         let base = dir.path().canonicalize().unwrap();
         let marker = hostile_repository(&base);
-        let tree = prepare(&root, "bdd-x", "x").await.unwrap().worktree;
+        let tree = prepare(&root, default_dir(), "bdd-x", "x")
+            .await
+            .unwrap()
+            .worktree;
         std::fs::write(tree.path.join("new.txt"), "new\n").unwrap();
         let evil_git = format!("gitdir: {}\n", base.join("evil/.git").display());
         std::fs::write(tree.path.join(".git"), evil_git).unwrap();
@@ -803,7 +966,10 @@ prunable gitdir file points to non-existent location
             &["submodule", "--quiet", "add", lib.to_str().unwrap(), "lib"],
         );
         run(&root, &["commit", "-q", "-m", "submodule"]);
-        let tree = prepare(&root, "bdd-x", "x").await.unwrap().worktree;
+        let tree = prepare(&root, default_dir(), "bdd-x", "x")
+            .await
+            .unwrap()
+            .worktree;
         run(&tree.path, &["submodule", "--quiet", "update", "--init"]);
         assert_eq!(counts(&root, &tree).await, (0, 0, 0));
         let evil_git = format!("gitdir: {}\n", base.join("evil/.git").display());
@@ -817,10 +983,75 @@ prunable gitdir file points to non-existent location
     }
 
     #[tokio::test]
+    async fn remove_keeps_a_worktree_with_changes_and_delete_keeps_a_branch_with_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, default_dir(), "bdd-x", "x")
+            .await
+            .unwrap()
+            .worktree;
+
+        // An untracked file, then a changed file: git refuses.
+        std::fs::write(tree.path.join("notes.txt"), "notes\n").unwrap();
+        let err = remove(&root, &tree.path).await.unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Git { message, .. } if message.contains("untracked")),
+            "{err:?}"
+        );
+        std::fs::remove_file(tree.path.join("notes.txt")).unwrap();
+        std::fs::write(tree.path.join("README.md"), "changed\n").unwrap();
+        assert!(remove(&root, &tree.path).await.is_err());
+        assert!(tree.path.join("README.md").is_file());
+
+        // A commit that is not merged: the worktree goes, the branch stays.
+        run(&tree.path, &["commit", "-q", "-a", "-m", "work"]);
+        remove(&root, &tree.path).await.unwrap();
+        assert!(!tree.path.exists());
+        let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Git { message, .. } if message.contains("not fully merged")),
+            "{err:?}"
+        );
+        assert!(branches(&root).await.unwrap().contains(&tree.branch));
+
+        // A merged branch goes.
+        run(&root, &["merge", "-q", "--ff-only", &tree.branch]);
+        delete_branch(&root, &tree.branch).await.unwrap();
+        assert!(branches(&root).await.unwrap().is_empty());
+
+        // The main worktree and branches outside `bead/` stay.
+        assert!(remove(&root, &root).await.is_err());
+        assert!(matches!(
+            delete_branch(&root, "main").await,
+            Err(CoreError::ForeignBranch(_))
+        ));
+
+        // A missing directory: git removes the administrative files.
+        let gone = prepare(&root, default_dir(), "bdd-y", "y")
+            .await
+            .unwrap()
+            .worktree;
+        std::fs::remove_dir_all(&gone.path).unwrap();
+        remove(&root, &gone.path).await.unwrap();
+        delete_branch(&root, &gone.branch).await.unwrap();
+        // A missing directory that git does not know is removed already.
+        remove(&root, &gone.path).await.unwrap();
+
+        // A directory that is not a worktree stays.
+        let other = root.join(".bdd/worktrees/bdd-z");
+        std::fs::create_dir_all(&other).unwrap();
+        let err = remove(&root, &other).await.unwrap_err();
+        assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err:?}");
+        assert!(other.is_dir());
+    }
+
+    #[tokio::test]
     async fn a_directory_without_git_gives_a_typed_error() {
         let dir = tempfile::tempdir().unwrap();
-        let err = prepare(dir.path(), "bdd-x", "x").await.unwrap_err();
+        let err = prepare(dir.path(), default_dir(), "bdd-x", "x")
+            .await
+            .unwrap_err();
         assert!(matches!(err, CoreError::NotGitRepository { .. }), "{err:?}");
-        assert!(!dir.path().join(BDD_DIR).exists());
+        assert!(!dir.path().join(".bdd").exists());
     }
 }
