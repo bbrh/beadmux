@@ -9,6 +9,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("j k  ↓ ↑", "Move the selection"),
     ("h l  ← →", "Collapse or expand a bead"),
     ("space", "Collapse or expand a bead"),
+    ("H L  ⇧← ⇧→", "Collapse or expand all beads"),
     ("g G", "Go to the first or last row"),
     ("/", "Filter the tree by id and title"),
     ("esc", "Close a dialog, clear the filter"),

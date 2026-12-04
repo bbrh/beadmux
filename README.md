@@ -165,6 +165,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | --- | --- |
 | `j` `k` or `↓` `↑` | Move the selection |
 | `h` `l` or `←` `→` | Collapse or expand a bead |
+| `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
 | `/` | Filter the tree by id and title |
 | `a` | Show or hide closed beads |
 | `n` `N` | Go to the next or previous agent that waits for input |

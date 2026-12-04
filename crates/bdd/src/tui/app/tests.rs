@@ -106,6 +106,35 @@ fn navigation_keys_move_collapse_and_expand() {
 }
 
 #[test]
+fn shift_arrows_collapse_and_expand_all_beads() {
+    use crossterm::event::KeyModifiers;
+
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key_with(KeyCode::Left, KeyModifiers::SHIFT));
+    assert_eq!(ids(&app), ["bdtest-hkd", "bdtest-k2m", "bdtest-q7d"]);
+    assert_eq!(
+        selected(&app),
+        "bdtest-hkd",
+        "the selection goes to the visible parent"
+    );
+    update(&mut app, key_with(KeyCode::Right, KeyModifiers::SHIFT));
+    assert_eq!(ids(&app).len(), 7);
+    assert_eq!(selected(&app), "bdtest-hkd");
+
+    press(&mut app, 'H');
+    assert_eq!(ids(&app).len(), 3);
+    press(&mut app, 'L');
+    assert_eq!(ids(&app).len(), 7);
+
+    press(&mut app, 'g');
+    assert!(app.project_selected());
+    press(&mut app, 'H');
+    assert_eq!(ids(&app).len(), 3, "the keys work on the project section");
+    assert!(app.project_selected(), "the project section stays selected");
+}
+
+#[test]
 fn filter_narrows_the_tree_and_escape_clears_it() {
     let mut app = loaded(120, 30);
     press(&mut app, '/');

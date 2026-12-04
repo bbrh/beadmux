@@ -712,6 +712,19 @@ impl App {
         }
     }
 
+    /// `H` or `Shift-←`: collapses all beads. A selected bead that becomes
+    /// hidden gives the selection to its visible ancestor.
+    fn collapse_all(&mut self) {
+        self.tree_state.collapse_all();
+    }
+
+    /// `L` or `Shift-→`: expands all beads that have children.
+    fn expand_all(&mut self) {
+        if let Some(tree) = &self.tree {
+            self.tree_state.expand_all(tree);
+        }
+    }
+
     /// Selects the row above. The project section is above the first
     /// bead.
     fn select_up(&mut self) {
@@ -852,7 +865,7 @@ impl App {
                 KeyCode::Char('d') => self.scroll(self.page() / 2),
                 _ => {}
             },
-            None => self.on_normal_key(key.code, cmds),
+            None => self.on_normal_key(key, cmds),
         }
     }
 
@@ -998,15 +1011,20 @@ impl App {
         }
     }
 
-    fn on_normal_key(&mut self, code: KeyCode, cmds: &mut Vec<Cmd>) {
+    fn on_normal_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
         let right_focus = self.is_narrow() && self.panel == Panel::Right;
-        match code {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
             KeyCode::Char('q') => cmds.push(Cmd::Quit),
             KeyCode::Esc => self.escape(),
             KeyCode::Char('j') | KeyCode::Down if right_focus => self.scroll(1),
             KeyCode::Char('k') | KeyCode::Up if right_focus => self.scroll(-1),
             KeyCode::Char('j') | KeyCode::Down => self.select_down(),
             KeyCode::Char('k') | KeyCode::Up => self.select_up(),
+            KeyCode::Char('H') => self.collapse_all(),
+            KeyCode::Char('L') => self.expand_all(),
+            KeyCode::Left if shift => self.collapse_all(),
+            KeyCode::Right if shift => self.expand_all(),
             KeyCode::Char('h') | KeyCode::Left => self.with_tree(TreeState::collapse_or_parent),
             KeyCode::Char('l') | KeyCode::Right => self.with_tree(TreeState::expand),
             KeyCode::Char(' ') => self.with_tree(TreeState::toggle),
