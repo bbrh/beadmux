@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use bdd_beads::{
-    Bead, BeadDetail, BeadId, BeadStatus, BeadTree, BeadsError, Comment, Marks, TreeFilter,
-    TreeRow, TreeState,
+    Bead, BeadDetail, BeadId, BeadStatus, BeadTree, BeadsError, Comment, Marks, NewBead,
+    TreeFilter, TreeRow, TreeState,
 };
 use bdd_core::AgentStatus;
 use bdd_core::config::{PanelView, UiConfig};
@@ -49,6 +49,8 @@ pub enum Msg {
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
     /// A bead action is complete. `Err` holds the error text.
     BeadActionDone(BeadAction, Result<(), String>),
+    /// `bd create` is complete: the id of the new bead, or the error text.
+    BeadCreated(NewBead, Result<BeadId, String>),
     /// An agent action (stop, resume, prompt, attach) is complete.
     ActionDone(String),
     ActionFailed(String),
@@ -107,6 +109,8 @@ pub enum Cmd {
     DropInputQueue(String),
     /// Changes a bead through the beads client.
     Bead(BeadAction),
+    /// Creates a bead through the beads client.
+    CreateBead(NewBead),
     /// Gets the ready beads (`bd ready`), for `S`.
     LoadReady,
     /// Shows a desktop notification.
@@ -287,6 +291,8 @@ pub enum Overlay {
         bead: BeadId,
         input: Input,
     },
+    /// The form for a new bead (`+`).
+    NewBead(NewBeadForm),
     Error {
         title: String,
         body: String,
@@ -343,6 +349,10 @@ pub struct App {
     /// The live focus on an agent, if any.
     pub focus: Option<Focus>,
     pub exit_key: ExitKey,
+    /// The values of the last create that failed, for the next form.
+    draft: Option<NewBead>,
+    /// The new bead to select when the tree has it.
+    created: Option<BeadId>,
     selected: Option<BeadId>,
     stream: Option<StreamTarget>,
     dirty: bool,
@@ -383,6 +393,8 @@ impl App {
             starting: HashSet::new(),
             focus: None,
             exit_key: exit_key.as_ref().copied().unwrap_or_default(),
+            draft: None,
+            created: None,
             selected: None,
             stream: None,
             dirty: true,
@@ -695,6 +707,7 @@ impl App {
             Some(Overlay::Prompt { input, .. } | Overlay::CloseReason { input, .. }) => {
                 insert(input);
             }
+            Some(Overlay::NewBead(form)) => form.paste(pasted),
             _ => {}
         }
     }
@@ -733,6 +746,7 @@ impl App {
                 }),
             },
             Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
+            Overlay::NewBead(form) => self.on_new_bead_key(form, key, cmds),
             Overlay::CloseReason { bead, mut input } => match key.code {
                 KeyCode::Esc => None,
                 KeyCode::Enter => {
@@ -853,6 +867,7 @@ impl App {
             KeyCode::Char('m') => self.open_status_menu(),
             KeyCode::Char('C') => self.open_close_reason(),
             KeyCode::Char('o') => self.reopen(cmds),
+            KeyCode::Char('+') => self.open_new_bead(),
             KeyCode::Enter => self.enter(),
             KeyCode::Char('f') => self.attach(cmds),
             KeyCode::Char('p') => self.open_prompt(),
@@ -1255,6 +1270,7 @@ impl App {
                     }
                 }
                 self.tree = Some(tree);
+                self.select_created();
                 if self.beads_error.take().is_some() {
                     self.flash(Level::Info, "The beads loaded again.");
                 }
@@ -1503,6 +1519,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         }
         Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
         Msg::BeadActionDone(action, result) => app.on_bead_action(&action, result, &mut cmds),
+        Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
         Msg::PaneFrame {
@@ -1537,6 +1554,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 }
 
 mod actions;
+mod create;
+
+pub use create::{BEAD_TYPES, FormField, NewBeadForm};
 
 #[cfg(test)]
 mod tests;

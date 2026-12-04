@@ -154,7 +154,7 @@ bdd/
 │           ├── cli/            # clap: start, ls, attach, stop, hook, doctor
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
-│               ├── app/        # actions.rs (bead actions and starts), tests.rs
+│               ├── app/        # actions.rs (bead actions and starts), create.rs (new bead form), tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
@@ -231,6 +231,14 @@ pub struct Dependency {
 #[serde(rename_all = "kebab-case")]
 pub enum DepKind { Blocks, ParentChild, Related, DiscoveredFrom, Tracks, #[serde(other)] Other }
 
+pub struct NewBead {                     // the input of `bd create`
+    pub title: String,
+    pub issue_type: String,
+    pub priority: u8,                    // 0 to 4
+    pub parent: Option<BeadId>,
+    pub description: String,             // blank: no description
+}
+
 pub struct AgentSession {
     pub name: String,                    // tmux session name, for example "bdd-bdtest-hkd_2"
     pub bead_id: BeadId,
@@ -279,13 +287,15 @@ Rules for the model:
 | `bd update --claim -- <id>` | Claim a bead from the UI (`c`). | 2 |
 | `bd update --status <s> -- <id>` | Change the status from the UI (`m`). | 2 |
 | `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
+| `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] --json` | Create a bead from the UI (`+`). | 2 |
 | `bd events tail --follow --since <seq>` | Incremental updates, when the `bd` version has it. | 3 |
 
 `bdd` runs `bd` with argv elements, never through a shell. It sets
 `BEADS_DIR` to the workspace path, so that `bd` opens the same workspace when
 the current directory changes. The write commands put `--` before the id and
 give the close reason as one argv element (`--reason=<r>`), so bead text
-cannot become a flag.
+cannot become a flag. `bd create` gives each flag and its value as one argv
+element, for example `--title=<t>`, for the same reason.
 
 ### 7.2 One command at a time
 
@@ -314,6 +324,9 @@ a claim, the new status for a status change, `closed` for a close, and not
 `closed` for a reopen. When the change is in place, the write succeeds. Else
 `BdCli` reports the timeout. The check cannot tell this change from an earlier
 change with the same result.
+
+A create has no write check, because `bdd` does not know the id before `bd`
+answers. After a timeout, the bead can exist. The next reload shows it.
 
 Teams with many parallel agents can use `bd init --server`. `bdd` does not
 need a change for the server mode.
@@ -384,6 +397,13 @@ The contract tests confirm these facts:
   uses `bd close`.
 - An unknown id gives exit code 1 and `no issue found matching "<id>"`.
   `BdCli` maps it to `BeadsError::NotFound`.
+- `bd create --json` gives one object, not an array, with the new bead. The
+  status is `open`. The id of a child is `<parent>.<n>`. An unknown parent
+  gives exit code 1 and `parent issue <id> not found` (`bd` 1.3.4). `BdCli`
+  maps it to `BeadsError::NotFound` with the parent id. An unknown type gives
+  a JSON error `invalid issue type`. `BdCli` refuses a blank title, a blank
+  type and a priority above 4 (`BeadsError::InvalidNewBead`), and no `bd`
+  process runs.
 
 ## 8. Agent integration
 
@@ -739,6 +759,7 @@ enum Msg {                               // extract
     AgentFailed { bead: BeadId, error: String },
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
     BeadActionDone(BeadAction, Result<(), String>),
+    BeadCreated(NewBead, Result<BeadId, String>),
     PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor> },
     InputFailed { name: String, error: String },
 }
@@ -755,6 +776,7 @@ enum Cmd {                               // extract
     StreamPane(Option<StreamTarget>),
     DropInputQueue(String),
     Bead(BeadAction),                    // Claim, SetStatus, Close, Reopen
+    CreateBead(NewBead),
     LoadReady,
     Notify { title: String, body: String },
     Bell,
@@ -870,6 +892,18 @@ layout does not change.
 - Each action is a `Cmd::Bead`. The executor runs it through the
   `BeadsClient`. After a success, the TUI reloads the snapshot and shows a
   message. After a failure, it shows the error of `bd`.
+- `+` opens the form for a new bead. The fields are the title (required),
+  the type (`task`, `bug`, `feature`, `epic` or `chore`), the priority (`P0`
+  to `P4`, default `P2`), the parent and a one-line description. `Tab`, `↑`
+  and `↓` select a field. `←` and `→` change the type, the priority and the
+  parent. `t` `b` `f` `e` `c` set the type, and `0` to `4` set the priority.
+  The parent choices are no parent, the parent of the selected bead and the
+  selected bead. The default is the selected bead when it is an epic, else
+  the parent of the selected bead. `Enter` sends `Cmd::CreateBead`.
+- After `bd create`, the TUI reloads the snapshot and selects the new bead.
+  When the filter hides the new bead, the selection stays and a message tells
+  the user. After a failure, the TUI shows the error, and the next `+` opens
+  the form with the same values.
 - The help overlay scrolls when the terminal is too small (`j` `k`, the
   arrows, `PgUp` `PgDn`, `g` `G`).
 

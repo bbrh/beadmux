@@ -231,6 +231,27 @@ fn status_menu_and_close_reason_dialogs() {
 }
 
 #[test]
+fn new_bead_form() {
+    let mut app = loaded(110, 14);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, '+');
+    let empty = draw(&app);
+    type_text(&mut app, "Fix the login");
+    let mut terminal = terminal(&app);
+    let title = terminal.backend().to_string();
+    // The dialog is 80 columns wide: 15 at the left, then the border, the
+    // padding, the pointer and the label column of 13.
+    terminal
+        .backend_mut()
+        .assert_cursor_position(Position::new(15 + 2 + 2 + 13 + 13, 4));
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'e');
+    update(&mut app, key(KeyCode::Tab));
+    let priority = draw(&app);
+    assert_snapshot!(format!("{empty}\n{title}\n{priority}"));
+}
+
+#[test]
 fn start_confirmation_dialog() {
     let mut app = loaded(110, 12);
     select(&mut app, "bdtest-hkd.2");

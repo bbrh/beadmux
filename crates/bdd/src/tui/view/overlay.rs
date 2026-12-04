@@ -1,7 +1,7 @@
 //! Dialogs over the main screen: help, prompt and close reason inputs, the
-//! status menu, confirmations and errors.
+//! status menu, the new bead form, confirmations and errors.
 
-use bdd_beads::BeadId;
+use bdd_beads::{BeadId, NewBead};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
@@ -9,7 +9,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
-use crate::tui::app::{App, Overlay, STATUS_CHOICES, status_label};
+use crate::tui::app::{
+    App, BEAD_TYPES, FormField, NewBeadForm, Overlay, STATUS_CHOICES, status_label,
+};
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
@@ -34,6 +36,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             status_menu(app, bead, *index, area, buf);
             None
         }
+        Overlay::NewBead(form) => new_bead_form(form, area, buf),
         Overlay::ConfirmStart { bead, worktree, .. } => {
             let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
             let question = if live == 1 {
@@ -187,23 +190,111 @@ fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buf
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 44, &lines);
 }
 
+/// The form for a new bead: one row for each field. Returns the cursor
+/// position when a text field is active.
+fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    let width = area.width.saturating_sub(8).min(80);
+    let label_width = FormField::ALL
+        .iter()
+        .map(|f| text::width(f.label()))
+        .max()
+        .unwrap_or(0)
+        + 2;
+    // The pointer, the label and the inner padding of the dialog.
+    let value_x = 2 + label_width;
+    let field = usize::from(width.saturating_sub(4)).saturating_sub(value_x + 1);
+    let lines: Vec<Line<'static>> = FormField::ALL
+        .iter()
+        .map(|&row| {
+            let active = row == form.field;
+            let (pointer, label_style) = if active {
+                ("› ", theme::accent_bold())
+            } else {
+                ("  ", theme::dim())
+            };
+            let mut spans = vec![
+                Span::styled(pointer, theme::accent_bold()),
+                Span::styled(text::pad(row.label(), label_width), label_style),
+            ];
+            match row {
+                FormField::Title => spans.push(input_span(&form.title, "Required", field)),
+                FormField::Description => {
+                    spans.push(input_span(&form.description, "Optional", field));
+                }
+                FormField::Type => {
+                    let kind = form.kind;
+                    let names = BEAD_TYPES.iter().map(|(name, _)| (*name).to_owned());
+                    spans.extend(radio(names, |i| i == kind));
+                }
+                FormField::Priority => {
+                    let names = (0..=NewBead::MAX_PRIORITY).map(|p| format!("P{p}"));
+                    let priority = usize::from(form.priority);
+                    spans.extend(radio(names, |i| i == priority));
+                }
+                FormField::Parent => spans.push(match form.parent_choice() {
+                    Some(choice) => {
+                        let value = format!("{}  {}", choice.id, choice.title);
+                        Span::raw(text::truncate(value.trim_end(), field))
+                    }
+                    None => Span::styled("none", theme::dim()),
+                }),
+            }
+            Line::from(spans)
+        })
+        .collect();
+    let inner = dialog(area, buf, " New bead ", theme::ACCENT_BRIGHT, width, &lines);
+    let input = form.input(form.field)?;
+    let row = FormField::ALL.iter().position(|f| *f == form.field)?;
+    let cursor = input
+        .visual_cursor()
+        .saturating_sub(input.visual_scroll(field));
+    let x = u16::try_from(value_x + cursor).unwrap_or(0);
+    let y = u16::try_from(row).unwrap_or(0);
+    Some(Position::new(inner.x + x, inner.y + y))
+}
+
+/// The choices of a form field as radio buttons: `● ` before the selected
+/// choice, `○ ` before the others.
+fn radio(
+    names: impl Iterator<Item = String>,
+    selected: impl Fn(usize) -> bool,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (i, name) in names.enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        if selected(i) {
+            spans.push(Span::styled(format!("● {name}"), theme::accent_bold()));
+        } else {
+            spans.push(Span::styled(format!("○ {name}"), theme::dim()));
+        }
+    }
+    spans
+}
+
+/// The visible part of an input in `field` columns. An empty input shows
+/// the `hint`.
+fn input_span(input: &Input, hint: &str, field: usize) -> Span<'static> {
+    if input.value().is_empty() {
+        return Span::styled(text::truncate(hint, field), theme::faint());
+    }
+    let scroll = input.visual_scroll(field);
+    let shown: String = input.value().chars().skip(scroll).collect();
+    Span::raw(text::truncate(&shown, field))
+}
+
 /// A one-line input in a dialog. An empty input shows the `hint`. Returns
 /// the cursor position.
 fn input_dialog(area: Rect, buf: &mut Buffer, title: &str, input: &Input, hint: &str) -> Position {
     let width = area.width.saturating_sub(8).min(90);
     let field = usize::from(width.saturating_sub(6));
-    let scroll = input.visual_scroll(field);
-    let shown: String = input.value().chars().skip(scroll).collect();
-    let value = if input.value().is_empty() {
-        Span::styled(text::truncate(hint, field), theme::faint())
-    } else {
-        Span::raw(text::truncate(&shown, field))
-    };
     let lines = vec![Line::from(vec![
         Span::styled("› ", theme::accent_bold()),
-        value,
+        input_span(input, hint, field),
     ])];
     let inner = dialog(area, buf, title, theme::ACCENT_BRIGHT, width, &lines);
+    let scroll = input.visual_scroll(field);
     let cursor = u16::try_from(input.visual_cursor().saturating_sub(scroll)).unwrap_or(0);
     Position::new(inner.x + 2 + cursor, inner.y)
 }

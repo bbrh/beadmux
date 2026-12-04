@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bdd_beads::{
     BdCli, BdCliConfig, BeadId, BeadStatus, BeadTree, BeadsClient, BeadsError, DepKind, Marks,
-    ReloadReason, TreeFilter, WatchConfig, WorkspaceWatcher,
+    NewBead, ReloadReason, TreeFilter, WatchConfig, WorkspaceWatcher,
 };
 use tempfile::TempDir;
 
@@ -281,4 +281,60 @@ async fn real_bd_writes_of_an_unknown_bead_are_not_found() {
     );
     assert_eq!(client.close(&missing, "x").await, not_found);
     assert_eq!(client.reopen(&missing).await, not_found);
+}
+
+#[tokio::test]
+async fn real_bd_create_makes_root_beads_and_children() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let epic = NewBead {
+        issue_type: "epic".to_owned(),
+        priority: 1,
+        ..NewBead::task("Epic")
+    };
+    let epic = client.create(&epic).await.unwrap();
+    let child = NewBead {
+        title: "-x --y".to_owned(),
+        issue_type: "bug".to_owned(),
+        priority: 0,
+        parent: Some(epic.clone()),
+        description: "-d *text*".to_owned(),
+    };
+    let child = client.create(&child).await.unwrap();
+
+    let beads = client.list_all().await.unwrap();
+    assert_eq!(beads.len(), 2);
+    let find = |id: &BeadId| beads.iter().find(|b| &b.id == id).unwrap();
+    let made = find(&epic);
+    assert_eq!((made.issue_type.as_str(), made.priority), ("epic", 1));
+    assert_eq!(
+        (made.status, made.parent.as_ref()),
+        (BeadStatus::Open, None)
+    );
+    let made = find(&child);
+    assert_eq!(made.title, "-x --y");
+    assert_eq!((made.issue_type.as_str(), made.priority), ("bug", 0));
+    assert_eq!(made.parent.as_ref(), Some(&epic));
+    let detail = client.show(&child).await.unwrap();
+    assert_eq!(detail.description.as_deref(), Some("-d *text*"));
+
+    let missing = BeadId::from("zz-missing");
+    let orphan = NewBead {
+        parent: Some(missing.clone()),
+        ..NewBead::task("Orphan")
+    };
+    assert_eq!(
+        client.create(&orphan).await,
+        Err(BeadsError::NotFound(missing))
+    );
+    let odd = NewBead {
+        issue_type: "nope".to_owned(),
+        ..NewBead::task("Odd")
+    };
+    let err = client.create(&odd).await.unwrap_err();
+    assert!(matches!(err, BeadsError::Failed { .. }), "{err:?}");
+    assert_eq!(client.list_all().await.unwrap().len(), 2);
 }

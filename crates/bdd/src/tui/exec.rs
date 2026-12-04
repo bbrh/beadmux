@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ansi_to_tui::IntoText;
-use bdd_beads::{BeadId, BeadsClient, WatchConfig, WorkspaceWatcher};
+use bdd_beads::{BeadId, BeadsClient, NewBead, WatchConfig, WorkspaceWatcher};
 use bdd_core::Config;
 use bdd_core::runtime::{CaptureRequest, PaneCursor, Runtime, SessionView};
 use ratatui::text::Text;
@@ -150,6 +150,12 @@ impl Executor {
                     let _ = tx.send(bead_action(beads.as_ref(), action).await);
                 });
             }
+            Cmd::CreateBead(bead) => {
+                let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
+                tokio::spawn(async move {
+                    let _ = tx.send(create_bead(beads.as_ref(), bead).await);
+                });
+            }
             Cmd::LoadReady => {
                 let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
                 tokio::spawn(async move {
@@ -264,6 +270,12 @@ async fn bead_action(beads: &dyn BeadsClient, action: BeadAction) -> Msg {
         BeadAction::Reopen(id) => beads.reopen(id).await,
     };
     Msg::BeadActionDone(action, result.map_err(|e| e.to_string()))
+}
+
+/// Creates one bead and returns the message with its result.
+async fn create_bead(beads: &dyn BeadsClient, bead: NewBead) -> Msg {
+    let result = beads.create(&bead).await.map_err(|e| e.to_string());
+    Msg::BeadCreated(bead, result)
 }
 
 /// Sends the input batches of a queue to one session.
@@ -712,6 +724,27 @@ mod tests {
         client.fail_next(FakeOp::Claim, bdd_beads::BeadsError::Closed);
         match bead_action(&client, BeadAction::Claim(id)).await {
             Msg::BeadActionDone(BeadAction::Claim(_), Err(error)) => assert!(!error.is_empty()),
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_bead_adds_a_bead_through_the_client() {
+        let client = FakeBeadsClient::with_beads(vec![bead("fake-1", "One")]);
+        let mut new = NewBead::task("Two");
+        new.parent = Some(BeadId::from("fake-1"));
+        match create_bead(&client, new.clone()).await {
+            Msg::BeadCreated(sent, Ok(id)) => {
+                assert_eq!(sent, new);
+                assert_eq!(id, BeadId::from("fake-1.1"));
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+        assert_eq!(client.list_all().await.map(|b| b.len()), Ok(2));
+
+        new.parent = Some(BeadId::from("nope"));
+        match create_bead(&client, new).await {
+            Msg::BeadCreated(_, Err(error)) => assert!(error.contains("nope"), "{error}"),
             other => panic!("unexpected message: {other:?}"),
         }
     }

@@ -32,6 +32,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("m", "Change the status of the bead"),
     ("C", "Close the bead with a reason"),
     ("o", "Reopen a closed bead"),
+    ("+", "Create a new bead"),
     ("R", "Reload the beads"),
     ("?", "Show this help"),
     ("q  ^c", "Quit. The agents continue to run"),
@@ -48,6 +49,7 @@ pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("c", "claim"),
     ("m", "status"),
     ("C", "close"),
+    ("+", "new"),
     ("/", "filter"),
     ("q", "quit"),
 ];
@@ -77,7 +79,12 @@ pub const EXITED_HINTS: &[(&str, &str)] = &[
 ];
 
 /// The hints for a closed bead.
-pub const CLOSED_HINTS: &[(&str, &str)] = &[("o", "reopen"), ("/", "filter"), ("q", "quit")];
+pub const CLOSED_HINTS: &[(&str, &str)] = &[
+    ("o", "reopen"),
+    ("+", "new"),
+    ("/", "filter"),
+    ("q", "quit"),
+];
 
 /// The hints while the filter input is open.
 pub const FILTER_HINTS: &[(&str, &str)] = &[("⏎", "keep"), ("esc", "clear"), ("↑↓", "move")];
@@ -87,6 +94,39 @@ pub const PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "cancel")];
 
 /// The hints while the input for the close reason is open.
 pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];
+
+/// The hints while a text field of the new bead form is active.
+pub const FORM_TEXT_HINTS: &[(&str, &str)] = &[
+    ("tab ↑↓", "field"),
+    ("⏎", "create the bead"),
+    ("esc", "cancel"),
+];
+
+/// The hints while the type field of the new bead form is active.
+pub const FORM_TYPE_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("t b f e c", "set"),
+    ("tab ↑↓", "field"),
+    ("⏎", "create the bead"),
+    ("esc", "cancel"),
+];
+
+/// The hints while the priority field of the new bead form is active.
+pub const FORM_PRIORITY_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("0-4", "set"),
+    ("tab ↑↓", "field"),
+    ("⏎", "create the bead"),
+    ("esc", "cancel"),
+];
+
+/// The hints while the parent field of the new bead form is active.
+pub const FORM_PARENT_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("tab ↑↓", "field"),
+    ("⏎", "create the bead"),
+    ("esc", "cancel"),
+];
 
 /// The hints while the status menu is open.
 pub const STATUS_HINTS: &[(&str, &str)] = &[

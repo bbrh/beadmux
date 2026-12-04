@@ -76,6 +76,10 @@ collapsed parent shows the number of agents in its subtree.
 
 - Bead actions in the UI: claim, change the status, close with a reason, and
   reopen.
+- Create a bead in the UI (`+`). A form asks for the title, the type, the
+  priority, the parent and a one-line description. The parent is the selected
+  bead when it is an epic, else the parent of the selected bead. `bdd` selects
+  the new bead in the tree.
 - A git worktree for an agent session, with its own branch `bead/<id>`. The
   `w` key starts an agent in a new worktree. The setting `agent.worktree`
   gives a worktree to each new agent. The worktrees are in
@@ -162,6 +166,7 @@ desktop_notify = false  # true: a desktop notification when an agent waits for i
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed` |
 | `o` | Reopen a closed bead |
+| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead |
 | `?` | Show all key bindings |
 | `q` | Quit. The agents continue to run |
 

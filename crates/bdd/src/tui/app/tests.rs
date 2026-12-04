@@ -1480,3 +1480,188 @@ fn shift_enter_in_the_focus_goes_as_s_enter() {
     let cmds = update(&mut app, shift_enter);
     assert_eq!(inputs(&cmds), [key_input("S-Enter")]);
 }
+
+fn form(app: &App) -> &NewBeadForm {
+    match &app.overlay {
+        Some(Overlay::NewBead(form)) => form,
+        other => panic!("no new bead form: {other:?}"),
+    }
+}
+
+fn parent_of_form(app: &App) -> Option<&str> {
+    form(app).parent_choice().map(|c| c.id.as_str())
+}
+
+fn create_cmds(cmds: &[Cmd]) -> Vec<NewBead> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::CreateBead(bead) => Some(bead.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn new_bead_form_creates_a_bead_next_to_the_selection() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    assert!(press(&mut app, '+').is_empty());
+    assert_eq!(form(&app).field, FormField::Title);
+    assert_eq!(parent_of_form(&app), Some("bdtest-hkd"), "a sibling");
+
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(create_cmds(&cmds).is_empty(), "the title is required");
+    assert_eq!(flash_text(&app), "Type a title for the new bead.");
+
+    // Keys such as q and j are text in a text field.
+    let cmds = type_text(&mut app, "Fix the login, quickly");
+    assert!(!cmds.contains(&Cmd::Quit));
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'b');
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, '0');
+    update(&mut app, key(KeyCode::Right));
+    press(&mut app, '7');
+    assert_eq!((form(&app).issue_type(), form(&app).priority), ("bug", 1));
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(parent_of_form(&app), None);
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(parent_of_form(&app), Some("bdtest-hkd.1"));
+    update(&mut app, key(KeyCode::Right));
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(form(&app).field, FormField::Description);
+    update(&mut app, Msg::Paste(" Line one\nline two ".to_owned()));
+
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        create_cmds(&cmds),
+        [NewBead {
+            title: "Fix the login, quickly".to_owned(),
+            issue_type: "bug".to_owned(),
+            priority: 1,
+            parent: Some(id("bdtest-hkd")),
+            description: "Line one line two".to_owned(),
+        }]
+    );
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "Creating the bead \"Fix the login, quickly\"…"
+    );
+
+    press(&mut app, '+');
+    type_text(&mut app, "x");
+    update(&mut app, key(KeyCode::BackTab));
+    assert_eq!(form(&app).field, FormField::Description);
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none(), "esc cancels the form");
+    assert!(create_cmds(&cmds).is_empty());
+}
+
+#[test]
+fn new_bead_form_defaults_follow_the_selection() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m");
+    press(&mut app, '+');
+    assert_eq!(
+        parent_of_form(&app),
+        Some("bdtest-k2m"),
+        "a child of the epic"
+    );
+    assert_eq!((form(&app).issue_type(), form(&app).priority), ("task", 2));
+    update(&mut app, key(KeyCode::Esc));
+
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, '+');
+    assert_eq!(parent_of_form(&app), None, "a root bead");
+    assert_eq!(form(&app).parents.len(), 1);
+
+    let mut empty = App::new(testutil::init(120, 30));
+    update(&mut empty, Msg::BeadsLoaded(Ok(Vec::new())));
+    press(&mut empty, '+');
+    for _ in 0..3 {
+        update(&mut empty, key(KeyCode::Tab));
+    }
+    assert_eq!(form(&empty).field, FormField::Parent);
+    update(&mut empty, key(KeyCode::Right));
+    assert_eq!(parent_of_form(&empty), None, "no bead can be the parent");
+}
+
+#[test]
+fn created_bead_is_selected_after_the_reload() {
+    let mut app = loaded(120, 30);
+    let mut new = NewBead::task("Reset password");
+    new.parent = Some(id("bdtest-k2m"));
+    let created = Msg::BeadCreated(new.clone(), Ok(id("bdtest-k2m.2")));
+    let cmds = update(&mut app, created);
+    assert!(cmds.contains(&Cmd::ReloadBeads));
+    assert_eq!(flash_text(&app), "Created bdtest-k2m.2.");
+    assert_eq!(selected(&app), "bdtest-hkd");
+
+    let mut list = beads();
+    let mut child = bdd_beads::fake::bead("bdtest-k2m.2", "Reset password");
+    child.parent = Some(id("bdtest-k2m"));
+    list.push(child.clone());
+    update(&mut app, Msg::BeadsLoaded(Ok(list.clone())));
+    assert_eq!(selected(&app), "bdtest-k2m.2");
+    update(&mut app, Msg::BeadsLoaded(Ok(list.clone())));
+    select(&mut app, "bdtest-hkd");
+    update(&mut app, Msg::BeadsLoaded(Ok(list.clone())));
+    assert_eq!(
+        selected(&app),
+        "bdtest-hkd",
+        "only the first reload selects"
+    );
+
+    // A filter can hide the new bead.
+    press(&mut app, 'A');
+    update(&mut app, Msg::BeadCreated(new, Ok(id("bdtest-k2m.3"))));
+    let mut hidden = child;
+    hidden.id = id("bdtest-k2m.3");
+    list.push(hidden);
+    update(&mut app, Msg::BeadsLoaded(Ok(list)));
+    assert_eq!(selected(&app), "bdtest-hkd");
+    assert_eq!(
+        flash_text(&app),
+        "Created bdtest-k2m.3. The filter hides it."
+    );
+}
+
+#[test]
+fn failed_create_keeps_the_values_for_the_next_form() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-q7d");
+    let new = NewBead {
+        title: "Dark mode toggle".to_owned(),
+        issue_type: "feature".to_owned(),
+        priority: 3,
+        parent: Some(id("bdtest-hkd")),
+        description: "In the header".to_owned(),
+    };
+    let cmds = update(
+        &mut app,
+        Msg::BeadCreated(new.clone(), Err("bd: database is locked".to_owned())),
+    );
+    assert!(!cmds.contains(&Cmd::ReloadBeads));
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, body })
+            if title == "Cannot create the bead" && body.starts_with("bd: database is locked")
+    ));
+    update(&mut app, key(KeyCode::Esc));
+
+    press(&mut app, '+');
+    let shown = form(&app);
+    assert_eq!(shown.title.value(), "Dark mode toggle");
+    assert_eq!(shown.description.value(), "In the header");
+    assert_eq!((shown.issue_type(), shown.priority), ("feature", 3));
+    assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(create_cmds(&cmds), [new]);
+
+    press(&mut app, '+');
+    assert_eq!(form(&app).title.value(), "", "the values are used once");
+}

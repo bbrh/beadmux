@@ -1,0 +1,4 @@
+{
+  "error": "validation failed: validation failed for issue : invalid issue type: nope",
+  "schema_version": 1
+}

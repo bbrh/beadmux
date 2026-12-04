@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 
 use crate::error::BeadsError;
-use crate::model::{Bead, BeadDetail, BeadId, BeadStatus, Comment, VersionInfo, WhereInfo};
+use crate::model::{
+    Bead, BeadDetail, BeadId, BeadStatus, Comment, NewBead, VersionInfo, WhereInfo,
+};
 
 /// Reads and changes beads data. [`crate::BdCli`] runs the `bd` CLI. Tests
 /// can use the fake client of the `fake` feature.
@@ -79,4 +81,19 @@ pub trait BeadsClient: Send + Sync {
     /// The write check (see [`BeadsClient::claim`]): the status is not
     /// `closed`.
     async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError>;
+
+    /// Runs `bd create --title=<title> --type=<type> --priority=<p>
+    /// [--parent=<id>] [--description=<text>] --json` and returns the id of
+    /// the new bead. The status of the new bead is `open`.
+    ///
+    /// The client removes the spaces at the start and at the end of the
+    /// title, the type and the description. A blank title, a blank type or a
+    /// priority above [`NewBead::MAX_PRIORITY`] gives
+    /// [`BeadsError::InvalidNewBead`], and no `bd` process runs. A blank
+    /// description gives no `--description`. A parent that `bd` does not know
+    /// gives [`BeadsError::NotFound`] with the parent id.
+    ///
+    /// No write check: after a [`BeadsError::Timeout`], the bead can exist,
+    /// but the client does not know its id. The next reload shows it.
+    async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError>;
 }

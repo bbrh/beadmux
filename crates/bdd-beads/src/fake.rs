@@ -10,8 +10,8 @@ use chrono::{DateTime, Utc};
 use crate::client::BeadsClient;
 use crate::error::BeadsError;
 use crate::model::{
-    Bead, BeadDetail, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead, VersionInfo,
-    WhereInfo,
+    Bead, BeadDetail, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead, NewBead,
+    VersionInfo, WhereInfo,
 };
 
 /// One operation of [`BeadsClient`], to inject errors and count calls.
@@ -37,6 +37,8 @@ pub enum FakeOp {
     Close,
     /// [`BeadsClient::reopen`].
     Reopen,
+    /// [`BeadsClient::create`].
+    Create,
 }
 
 #[derive(Debug)]
@@ -64,6 +66,11 @@ struct State {
 /// claim of a closed bead or of a bead with a different assignee.
 /// `ready` returns the open beads that have no `blocks` dependency on a bead
 /// that is not closed, sorted by priority and id.
+///
+/// `create` adds an open bead to the list. The id of a root bead is
+/// `<prefix>-<n>`, with the prefix of `where_info`. The id of a child is
+/// `<parent>.<n>`. `n` is the lowest number from 1 that no bead has. The
+/// parent must be in the list.
 #[derive(Debug)]
 pub struct FakeBeadsClient {
     state: Mutex<State>,
@@ -287,6 +294,49 @@ impl BeadsClient for FakeBeadsClient {
                 *f.close_reason = None;
             }
         })
+    }
+
+    async fn create(&self, new: &NewBead) -> Result<BeadId, BeadsError> {
+        let mut state = self.begin(FakeOp::Create)?;
+        let new = new.checked()?;
+        let base = match &new.parent {
+            Some(parent) if state.beads.iter().any(|b| &b.id == parent) => format!("{parent}."),
+            Some(parent) => return Err(BeadsError::NotFound(parent.clone())),
+            None => {
+                let prefix = state.where_info.prefix.as_deref().unwrap_or("fake");
+                format!("{prefix}-")
+            }
+        };
+        let id = free_id(&state, &base);
+        let now = Utc::now();
+        let mut created = bead(id.as_str(), &new.title);
+        created.issue_type = new.issue_type;
+        created.priority = new.priority;
+        created.description = (!new.description.is_empty()).then_some(new.description);
+        created.created_at = now;
+        created.updated_at = now;
+        if let Some(parent) = new.parent {
+            created.dependencies = Some(vec![dependency(
+                id.as_str(),
+                parent.as_str(),
+                DepKind::ParentChild,
+            )]);
+            created.parent = Some(parent);
+        }
+        state.beads.push(created);
+        Ok(id)
+    }
+}
+
+/// The first id `<base><n>`, with `n` from 1, that no bead has.
+fn free_id(state: &State, base: &str) -> BeadId {
+    let mut n = 1_usize;
+    loop {
+        let id = BeadId::new(format!("{base}{n}"));
+        if !state.beads.iter().any(|b| b.id == id) && !state.details.contains_key(&id) {
+            return id;
+        }
+        n += 1;
     }
 }
 
@@ -562,6 +612,76 @@ mod tests {
             BeadStatus::InProgress
         );
         assert!(client.list_all().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_adds_root_beads_and_children() {
+        let client = FakeBeadsClient::with_beads(vec![bead("fake-1", "A")]);
+        let root = client.create(&NewBead::task("  Root  ")).await.unwrap();
+        assert_eq!(root, BeadId::from("fake-2"));
+        let child = NewBead {
+            title: "Child".to_owned(),
+            issue_type: "bug".to_owned(),
+            priority: 0,
+            parent: Some(root.clone()),
+            description: " Text ".to_owned(),
+        };
+        let first = client.create(&child).await.unwrap();
+        let second = client.create(&child).await.unwrap();
+        assert_eq!(first, BeadId::from("fake-2.1"));
+        assert_eq!(second, BeadId::from("fake-2.2"));
+
+        let beads = client.list_all().await.unwrap();
+        assert_eq!(beads.len(), 4);
+        let made = &beads[1];
+        assert_eq!(
+            (made.title.as_str(), made.issue_type.as_str(), made.priority),
+            ("Root", "task", 2)
+        );
+        assert_eq!(
+            (made.parent.as_ref(), made.description.as_deref()),
+            (None, None)
+        );
+        let made = &beads[2];
+        assert_eq!(made.parent.as_ref(), Some(&root));
+        assert_eq!(made.description.as_deref(), Some("Text"));
+        assert_eq!((made.issue_type.as_str(), made.priority), ("bug", 0));
+        assert_eq!(made.status, BeadStatus::Open);
+        assert_eq!(
+            made.deps(),
+            [dependency("fake-2.1", "fake-2", DepKind::ParentChild)]
+        );
+        let detail = client.show(&root).await.unwrap();
+        assert_eq!(detail.dependents.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn create_refuses_bad_fields_and_unknown_parents() {
+        let client = FakeBeadsClient::new();
+        let blank = NewBead::task(" ");
+        assert!(matches!(
+            client.create(&blank).await,
+            Err(BeadsError::InvalidNewBead(_))
+        ));
+        let mut low = NewBead::task("T");
+        low.priority = 5;
+        assert!(matches!(
+            client.create(&low).await,
+            Err(BeadsError::InvalidNewBead(_))
+        ));
+        let mut orphan = NewBead::task("T");
+        orphan.parent = Some(BeadId::from("nope"));
+        assert_eq!(
+            client.create(&orphan).await,
+            Err(BeadsError::NotFound(BeadId::from("nope")))
+        );
+        client.fail_next(FakeOp::Create, BeadsError::Closed);
+        assert_eq!(
+            client.create(&NewBead::task("T")).await,
+            Err(BeadsError::Closed)
+        );
+        assert!(client.list_all().await.unwrap().is_empty());
+        assert_eq!(client.calls(FakeOp::Create), 4);
     }
 
     #[tokio::test]

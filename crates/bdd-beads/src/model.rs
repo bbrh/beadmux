@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::error::BeadsError;
+
 /// The id of a bead, for example `bdtest-hkd.2`.
 ///
 /// The order is the natural order: `x.2` comes before `x.10`.
@@ -416,6 +418,71 @@ impl VersionInfo {
         let patch = parts.next().unwrap_or(Ok(0)).ok()?;
         Some((major, minor, patch))
     }
+}
+
+/// The fields of a new bead, for [`crate::BeadsClient::create`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBead {
+    /// The title. It must not be blank.
+    pub title: String,
+    /// The type, for example `task`, `bug`, `feature`, `epic` or `chore`.
+    /// It must not be blank. `bd` refuses a type that it does not know.
+    pub issue_type: String,
+    /// The priority from 0 (the highest) to [`NewBead::MAX_PRIORITY`].
+    pub priority: u8,
+    /// The parent of the new bead. `None` makes a root bead.
+    pub parent: Option<BeadId>,
+    /// The description. A blank description gives no description.
+    pub description: String,
+}
+
+impl NewBead {
+    /// The lowest priority that `bd` accepts.
+    pub const MAX_PRIORITY: u8 = 4;
+
+    /// Makes an open task with priority 2, no parent and no description.
+    pub fn task(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            issue_type: "task".to_owned(),
+            priority: 2,
+            parent: None,
+            description: String::new(),
+        }
+    }
+
+    /// Returns a copy without the spaces at the start and at the end of the
+    /// text fields, or the reason why `bd` cannot create the bead.
+    pub(crate) fn checked(&self) -> Result<Self, BeadsError> {
+        let title = self.title.trim();
+        let issue_type = self.issue_type.trim();
+        if title.is_empty() {
+            return Err(BeadsError::InvalidNewBead("the title is empty".to_owned()));
+        }
+        if issue_type.is_empty() {
+            return Err(BeadsError::InvalidNewBead("the type is empty".to_owned()));
+        }
+        if self.priority > Self::MAX_PRIORITY {
+            return Err(BeadsError::InvalidNewBead(format!(
+                "the priority must be 0 to {}, not {}",
+                Self::MAX_PRIORITY,
+                self.priority
+            )));
+        }
+        Ok(Self {
+            title: title.to_owned(),
+            issue_type: issue_type.to_owned(),
+            priority: self.priority,
+            parent: self.parent.clone(),
+            description: self.description.trim().to_owned(),
+        })
+    }
+}
+
+/// The output of `bd create --json`. The client reads only the id.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CreatedBead {
+    pub id: BeadId,
 }
 
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>

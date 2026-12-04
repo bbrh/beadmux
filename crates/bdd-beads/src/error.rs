@@ -79,6 +79,10 @@ pub enum BeadsError {
     /// process ran.
     #[error("bdd cannot set the status `{}` with `bd update`", .0.as_str())]
     StatusNotAllowed(BeadStatus),
+    /// [`crate::BeadsClient::create`] refuses the fields of the new bead. No
+    /// `bd` process ran.
+    #[error("bdd cannot create the bead: {0}")]
+    InvalidNewBead(String),
 }
 
 impl BeadsError {

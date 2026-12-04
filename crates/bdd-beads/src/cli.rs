@@ -13,7 +13,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::client::BeadsClient;
 use crate::error::BeadsError;
-use crate::model::{Bead, BeadDetail, BeadId, BeadStatus, Comment, VersionInfo, WhereInfo};
+use crate::model::{
+    Bead, BeadDetail, BeadId, BeadStatus, Comment, CreatedBead, NewBead, VersionInfo, WhereInfo,
+};
 
 const LIST_ARGS: [&str; 5] = ["list", "--all", "--limit", "0", "--json"];
 const EXCERPT_CHARS: usize = 200;
@@ -244,6 +246,32 @@ impl BeadsClient for BdCli {
     async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError> {
         let args = argv(&["reopen", "--", id.as_str()]);
         self.write(id, args, Done::Reopened).await
+    }
+
+    async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError> {
+        let bead = bead.checked()?;
+        // One element for each flag and its value, so a value that starts
+        // with `-` stays a value.
+        let mut args = vec![
+            "create".to_owned(),
+            format!("--title={}", bead.title),
+            format!("--type={}", bead.issue_type),
+            format!("--priority={}", bead.priority),
+        ];
+        if let Some(parent) = &bead.parent {
+            args.push(format!("--parent={parent}"));
+        }
+        if !bead.description.is_empty() {
+            args.push(format!("--description={}", bead.description));
+        }
+        args.push("--json".to_owned());
+        let command = args.join(" ");
+        let out = self.run(args).await.map_err(|e| match &bead.parent {
+            Some(parent) => parent_not_found(e, parent),
+            None => e,
+        })?;
+        let created: CreatedBead = parse(&command, &out)?;
+        Ok(created.id)
     }
 }
 
@@ -476,6 +504,22 @@ fn not_found(error: BeadsError, id: &BeadId) -> BeadsError {
                 BeadsError::NotFound(id.clone())
             } else {
                 error
+            }
+        }
+        _ => error,
+    }
+}
+
+/// Maps the error of `bd create` for a parent that `bd` does not know to
+/// [`BeadsError::NotFound`]. `bd` 1.3 prints `parent issue <id> not found`.
+fn parent_not_found(error: BeadsError, parent: &BeadId) -> BeadsError {
+    match &error {
+        BeadsError::Failed { message, .. } => {
+            let lower = message.to_lowercase();
+            if lower.contains("parent") && lower.contains("not found") {
+                BeadsError::NotFound(parent.clone())
+            } else {
+                not_found(error, parent)
             }
         }
         _ => error,

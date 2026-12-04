@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use bdd_beads::{BdCli, BdCliConfig, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind};
+use bdd_beads::{
+    BdCli, BdCliConfig, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind, NewBead,
+};
 use tempfile::TempDir;
 
 /// The time limit of tests that do not measure the timeout. It is large,
@@ -406,6 +408,7 @@ case "$1" in
   update) echo "Updated issue" ;;
   close) echo "Closed" ;;
   reopen) echo "Reopened" ;;
+  create) cat "$F/create.json" ;;
   *) echo "unknown command" >&2; exit 2 ;;
 esac"#
     )
@@ -503,6 +506,97 @@ exit 1"#,
     assert_eq!(client.close(&id, "x").await, not_found);
     assert_eq!(client.reopen(&id).await, not_found);
     assert_eq!(bd.calls().len(), 4, "no retry and no check");
+}
+
+#[tokio::test]
+async fn create_passes_each_flag_and_its_value_as_one_element() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let child = NewBead {
+        title: " -x --y ".to_owned(),
+        issue_type: "task".to_owned(),
+        priority: 3,
+        parent: Some(BeadId::from("t-g11")),
+        description: " -d line1\nline2 ".to_owned(),
+    };
+    assert_eq!(client.create(&child).await, Ok(BeadId::from("t-g11.1")));
+    let root = NewBead {
+        issue_type: "epic".to_owned(),
+        priority: 0,
+        ..NewBead::task("Root")
+    };
+    client.create(&root).await.unwrap();
+    assert_eq!(
+        argv_log(&bd),
+        [
+            "[create][--title=-x --y][--type=task][--priority=3][--parent=t-g11]\
+             [--description=-d line1",
+            "line2][--json]",
+            "[create][--title=Root][--type=epic][--priority=0][--json]",
+        ]
+    );
+    let beads_dir = bd.path(".beads").display().to_string();
+    let calls = bd.calls();
+    // The line break of the description also splits the call log.
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with(&beads_dir)).count(),
+        2,
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn create_refuses_bad_fields_without_bd() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let no_type = NewBead {
+        issue_type: " ".to_owned(),
+        ..NewBead::task("T")
+    };
+    let low = NewBead {
+        priority: 5,
+        ..NewBead::task("T")
+    };
+    for bead in [NewBead::task(" \t"), no_type, low] {
+        let result = client.create(&bead).await;
+        assert!(
+            matches!(result, Err(BeadsError::InvalidNewBead(_))),
+            "{bead:?}: {result:?}"
+        );
+    }
+    assert!(bd.calls().is_empty(), "no bd process");
+}
+
+#[tokio::test]
+async fn create_reports_an_unknown_parent_and_an_unknown_type() {
+    let bd = FakeBd::new(
+        r#"case "$*" in
+  *--parent=*) cat "$F/create_missing_parent.stderr" >&2 ;;
+  *) cat "$F/create_bad_type.json" ;;
+esac
+exit 1"#,
+    );
+    let client = bd.client();
+    let orphan = NewBead {
+        parent: Some(BeadId::from("t-nope")),
+        ..NewBead::task("T")
+    };
+    assert_eq!(
+        client.create(&orphan).await,
+        Err(BeadsError::NotFound(BeadId::from("t-nope")))
+    );
+    let odd = NewBead {
+        issue_type: "nope".to_owned(),
+        ..NewBead::task("T")
+    };
+    let err = client.create(&odd).await.unwrap_err();
+    let BeadsError::Failed { message, .. } = &err else {
+        panic!("unexpected {err:?}");
+    };
+    assert_eq!(
+        message,
+        "validation failed: validation failed for issue : invalid issue type: nope"
+    );
 }
 
 #[tokio::test]
