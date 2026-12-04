@@ -1,18 +1,34 @@
 //! The tree panel.
 
-use bdd_beads::{BeadTree, TreeRow};
+use bdd_beads::{BeadTree, MarkSummary, TreeRow};
+use bdd_core::AgentStatus;
+use bdd_core::runtime::SessionView;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::{App, Overlay};
+use crate::tui::app::{App, Overlay, PROJECT_ID};
 use crate::tui::mark::AgentMark;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
-/// Draws the tree. Returns the cursor position when the filter input is open.
+/// The title of the project section.
+const PROJECT_TITLE: &str = "Project root";
+/// The row of the project section without a project session.
+const START_TEXT: &str = "Start an agent in the project root";
+/// The text while a project session starts.
+const STARTING_TEXT: &str = "Starting an agent…";
+
+/// Draws the project section and the tree. Returns the cursor position
+/// when the filter input is open.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    let used = project_section(app, area, buf);
+    let area = Rect {
+        y: area.y + used,
+        height: area.height - used,
+        ..area
+    };
     let Some(tree) = &app.tree else {
         let message = match &app.beads_error {
             Some(error) => DocLine::new(vec![Span::styled(
@@ -54,8 +70,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         let is_selected = selected == Some(&row.id);
         let line = row_line(tree, row, id_width, usize::from(area.width), is_selected);
         if is_selected {
-            let band = Rect::new(area.x.saturating_sub(1), y, area.width + 2, 1);
-            buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
+            select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
     }
@@ -63,6 +78,120 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         return filter_line(app, Rect::new(area.x, area.y + height, area.width, 1), buf);
     }
     None
+}
+
+/// Colors the selected row, with one column of the padding on each side.
+fn select_band(x: u16, y: u16, width: u16, buf: &mut Buffer) {
+    let band = Rect::new(x.saturating_sub(1), y, width + 2, 1);
+    buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
+}
+
+/// Draws the project section above the beads: a title, a row for each
+/// project session, and a rule. Without a project session, one row starts
+/// a session. Returns the number of lines.
+fn project_section(app: &App, area: Rect, buf: &mut Buffer) -> u16 {
+    let width = usize::from(area.width);
+    let sessions = app.sessions_of(&PROJECT_ID);
+    let starting = app.starting.contains(&PROJECT_ID);
+    let mut lines = vec![(
+        section_title(width, starting && !sessions.is_empty()),
+        false,
+    )];
+    if sessions.is_empty() {
+        let selected = app.project_selected();
+        lines.push((start_line(starting, selected), selected));
+    } else {
+        let current = app.project_index();
+        let window = app.project_window();
+        for (i, view) in sessions
+            .iter()
+            .enumerate()
+            .take(window.end)
+            .skip(window.start)
+        {
+            let selected = app.project_selected() && current == Some(i);
+            lines.push((session_line(view, width, selected), selected));
+        }
+    }
+    lines.push((Line::styled("─".repeat(width), theme::border()), false));
+    let mut used = 0;
+    for ((line, selected), y) in lines.iter().zip(area.y..area.bottom()) {
+        if *selected {
+            select_band(area.x, y, area.width, buf);
+        }
+        buf.set_line(area.x, y, line, area.width);
+        used += 1;
+    }
+    used
+}
+
+fn section_title(width: usize, starting: bool) -> Line<'static> {
+    let mut spans = vec![
+        Span::styled("⌂ ", theme::accent()),
+        Span::styled(PROJECT_TITLE, theme::accent_bold()),
+    ];
+    if starting {
+        // Another project session starts. Its row comes when it runs.
+        let used = text::width(PROJECT_TITLE) + 2;
+        let note = STARTING_TEXT;
+        let gap = width.saturating_sub(used + text::width(note)).max(1);
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(note, theme::faint()));
+    }
+    Line::from(spans)
+}
+
+/// The row without a project session: `s` or Enter starts one.
+fn start_line(starting: bool, selected: bool) -> Line<'static> {
+    if starting {
+        let status = AgentStatus::Starting;
+        return Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{} ", status.glyph()), theme::agent(status)),
+            Span::styled(STARTING_TEXT, theme::faint()),
+        ]);
+    }
+    let style = if selected {
+        Style::new()
+            .fg(theme::ACCENT_BRIGHT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        theme::dim()
+    };
+    Line::from(vec![
+        Span::raw("  "),
+        Span::styled("+ ", theme::accent()),
+        Span::styled(START_TEXT, style),
+    ])
+}
+
+/// A project session: the status glyph, the session name and the status.
+/// A long name loses its start: the end tells the sessions apart.
+fn session_line(view: &SessionView, width: usize, selected: bool) -> Line<'static> {
+    let style = theme::agent(view.status);
+    let status = view.status.to_string();
+    let left = [
+        Span::raw("  "),
+        Span::styled(format!("{} ", view.status.glyph()), style),
+    ];
+    let used: usize = left.iter().map(Span::width).sum();
+    let room = width.saturating_sub(used + text::width(&status) + 1);
+    let name = text::truncate_start(&view.session.name, room);
+    let gap = room.saturating_sub(text::width(&name)) + 1;
+    let name_style = if selected {
+        Style::new()
+            .fg(theme::ACCENT_BRIGHT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    let mut spans = left.to_vec();
+    spans.extend([
+        Span::styled(name, name_style),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(status, theme::dim()),
+    ]);
+    Line::from(spans)
 }
 
 fn row_line(
@@ -100,7 +229,7 @@ fn row_line(
         ),
         Span::styled(text::pad(row.id.as_str(), id_width + 2), tone(id_style)),
     ];
-    let marks = marks(row);
+    let marks = marks(&row.marks, &row.descendants);
     let used: usize = left.iter().map(Span::width).sum();
     let marks_width: usize = marks.iter().map(Span::width).sum();
     let room = width.saturating_sub(used + marks_width + usize::from(marks_width > 0));
@@ -118,19 +247,20 @@ fn row_line(
 }
 
 /// The agent glyph of the bead and the roll-up counts of its subtree, for
-/// example `● ●1 ◆1`. The glyph shows the most urgent session. With more
-/// than one session, the number of sessions follows: `◆×2`.
-fn marks(row: &TreeRow<AgentMark>) -> Vec<Span<'static>> {
+/// example `● ●1 ◆1`. The glyph shows the most urgent session: `own` has
+/// the most urgent mark first. With more than one session, the number of
+/// sessions follows: `◆×2`.
+fn marks(own: &[AgentMark], descendants: &MarkSummary<AgentMark>) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
-    if let Some(mark) = row.marks.first() {
-        let glyph = match row.marks.len() {
+    if let Some(mark) = own.first() {
+        let glyph = match own.len() {
             1 => mark.0.glyph().to_string(),
             n => format!("{}×{n}", mark.0.glyph()),
         };
         spans.push(Span::styled(glyph, theme::agent(mark.0)));
     }
     let mut groups: Vec<(char, usize, Style)> = Vec::new();
-    for &(mark, count) in row.descendants.counts() {
+    for &(mark, count) in descendants.counts() {
         let glyph = mark.0.glyph();
         match groups.iter_mut().find(|(g, _, _)| *g == glyph) {
             Some(group) => group.1 += count,

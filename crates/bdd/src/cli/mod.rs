@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
-use agent::{PaneSize, StartArgs};
+use agent::{PaneSize, StartArgs, StartTarget};
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
 #[derive(Debug, Parser)]
@@ -40,20 +40,29 @@ struct Cli {
 enum Command {
     /// Start an agent on a bead, without the TUI.
     Start {
-        /// The bead id. Leave it out with `--next`.
-        #[arg(required_unless_present = "next")]
+        /// The bead id. Leave it out with `--next` or `--project`.
+        #[arg(required_unless_present_any = ["next", "project"])]
         bead: Option<String>,
         /// Start an agent on the next ready bead (`bd ready`) that is not an
         /// epic, has no assignee and has no live agent session.
         #[arg(long, conflicts_with_all = ["bead", "another"])]
         next: bool,
+        /// Start a project session: an agent in the project root, without a
+        /// bead and without a prompt. It never has a worktree, and it keeps
+        /// the permission checks of the agent.
+        #[arg(
+            long,
+            conflicts_with_all = ["bead", "next", "worktree", "no_worktree"]
+        )]
+        project: bool,
         /// Run the agent in a new git worktree. Overrides `agent.worktree`.
         #[arg(long, overrides_with = "no_worktree")]
         worktree: bool,
         /// Run the agent in the project root. Overrides `agent.worktree`.
         #[arg(long, overrides_with = "worktree")]
         no_worktree: bool,
-        /// Start one more agent also when the bead has a live agent session.
+        /// Start one more agent also when the bead, or the project root, has
+        /// a live agent session.
         #[arg(long)]
         another: bool,
         /// The pane size, COLUMNSxROWS. The default is the terminal size.
@@ -144,14 +153,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Start {
             bead,
             next,
+            project,
             worktree,
             no_worktree,
             another,
             size,
         } => {
+            let target = start_target(bead, next, project)?;
             let ctx = AppContext::load(&options).await?;
             let args = StartArgs {
-                bead: if next { None } else { bead },
+                target,
                 worktree: worktree_choice(worktree, no_worktree),
                 another,
                 size,
@@ -175,6 +186,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             agent::resume(&ctx, &target, size).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
+    }
+}
+
+/// The target of `bdd start`. clap makes sure that there is one.
+fn start_target(bead: Option<String>, next: bool, project: bool) -> anyhow::Result<StartTarget> {
+    match (bead, next, project) {
+        (_, _, true) => Ok(StartTarget::Project),
+        (_, true, _) => Ok(StartTarget::Next),
+        (Some(bead), _, _) => Ok(StartTarget::Bead(bead)),
+        (None, false, false) => anyhow::bail!("give a bead id, --next or --project"),
     }
 }
 
@@ -215,11 +236,13 @@ mod tests {
                 bead,
                 size,
                 next,
+                project,
                 another,
                 worktree,
                 no_worktree,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
+                assert!(!project);
                 assert_eq!(
                     size,
                     Some(PaneSize {
@@ -249,6 +272,50 @@ mod tests {
             }) => Ok((bead, next, worktree_choice(worktree, no_worktree), another)),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Parses a `bdd start` command line into its target and `--another`.
+    fn target(args: &[&str]) -> Result<(StartTarget, bool), clap::Error> {
+        let cli = Cli::try_parse_from(args)?;
+        match cli.command {
+            Some(Command::Start {
+                bead,
+                next,
+                project,
+                another,
+                ..
+            }) => Ok((start_target(bead, next, project).unwrap(), another)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn start_project_takes_no_bead_and_no_worktree() {
+        assert_eq!(
+            target(&["bdd", "start", "--project"]).unwrap(),
+            (StartTarget::Project, false)
+        );
+        assert_eq!(
+            target(&["bdd", "start", "--project", "--another"]).unwrap(),
+            (StartTarget::Project, true)
+        );
+        assert_eq!(
+            target(&["bdd", "start", "x"]).unwrap(),
+            (StartTarget::Bead("x".to_owned()), false)
+        );
+        assert_eq!(
+            target(&["bdd", "start", "--next"]).unwrap(),
+            (StartTarget::Next, false)
+        );
+        for bad in [
+            &["bdd", "start", "x", "--project"][..],
+            &["bdd", "start", "--project", "--next"],
+            &["bdd", "start", "--project", "--worktree"],
+            &["bdd", "start", "--project", "--no-worktree"],
+        ] {
+            assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
+        }
+        assert!(start_target(None, false, false).is_err());
     }
 
     #[test]

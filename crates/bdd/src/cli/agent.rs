@@ -60,21 +60,31 @@ impl fmt::Display for PaneSize {
     }
 }
 
+/// What `bdd start` starts an agent on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartTarget {
+    /// A bead id.
+    Bead(String),
+    /// The next ready bead.
+    Next,
+    /// A project session: the project root, without a bead.
+    Project,
+}
+
 /// The arguments of `bdd start`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartArgs {
-    /// The bead id. `None` starts on the next ready bead.
-    pub bead: Option<String>,
+    pub target: StartTarget,
     /// `Some(true)`: a new git worktree. `None`: the setting decides.
     pub worktree: Option<bool>,
-    /// Start also when the bead has a live session.
+    /// Start also when the bead, or the project root, has a live session.
     pub another: bool,
     pub size: Option<PaneSize>,
 }
 
 /// `bdd start <bead>` starts an agent with the title from `bd show`.
 /// `bdd start --next` starts an agent on the first bead of `bd ready` that
-/// [`next_ready`] accepts.
+/// [`next_ready`] accepts. `bdd start --project` starts a project session.
 pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     match &ctx.tools.claude {
@@ -82,8 +92,9 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         ToolState::Missing(hint) => bail!("the agent CLI is not installed: {hint}"),
         ToolState::Error(err) => bail!("the agent CLI does not work: {err}"),
     }
-    let (id, title) = match &args.bead {
-        Some(bead) => {
+    let (id, title) = match &args.target {
+        StartTarget::Project => return start_project(runtime, args).await,
+        StartTarget::Bead(bead) => {
             let detail = ctx
                 .beads
                 .show(&BeadId::new(bead))
@@ -91,7 +102,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
                 .with_context(|| format!("cannot read bead {bead}"))?;
             (detail.id.as_str().to_owned(), detail.title)
         }
-        None => {
+        StartTarget::Next => {
             let ready = ctx
                 .beads
                 .ready()
@@ -124,6 +135,34 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     }
     println!("Attach with: bdd attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// `bdd start --project`: an agent in the project root, without a bead.
+async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<ExitCode> {
+    let size = args.size.unwrap_or_else(PaneSize::of_terminal);
+    let view = runtime
+        .start_project_session((size.cols, size.rows), args.another)
+        .await?;
+    if let Some(code) = check_started(runtime, &view.session.name).await? {
+        return Ok(code);
+    }
+    println!(
+        "Started project session {} in {} ({size}).",
+        view.session.name,
+        view.session.workdir.display()
+    );
+    println!("Attach with: bdd attach {}", view.session.name);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Where a session works, for a message: `on bead <id>`, or `in the project
+/// root` for a project session.
+fn place(view: &SessionView) -> String {
+    if view.session.is_project() {
+        "in the project root".to_owned()
+    } else {
+        format!("on bead {}", view.session.bead_id)
+    }
 }
 
 /// The first ready bead, in the order of `bd ready`, that is not an epic,
@@ -170,8 +209,9 @@ pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
     runtime.stop_agent(&view.session.name).await?;
     if was_live {
         println!(
-            "Stopped agent session {} on bead {}.",
-            view.session.name, view.session.bead_id
+            "Stopped agent session {} {}.",
+            view.session.name,
+            place(&view)
         );
     } else {
         println!("The agent session {} exited before.", view.session.name);
@@ -195,8 +235,9 @@ pub async fn resume(
         return Ok(code);
     }
     println!(
-        "Resumed agent session {} on bead {} ({size}).",
-        view.session.name, view.session.bead_id
+        "Resumed agent session {} {} ({size}).",
+        view.session.name,
+        place(&view)
     );
     Ok(ExitCode::SUCCESS)
 }

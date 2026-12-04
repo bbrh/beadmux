@@ -14,6 +14,10 @@
 //! `bdd-<id>`, then `bdd-<id>-2`, `bdd-<id>-3`: a new session gets the first
 //! name that has no live tmux session and no record of a different bead. The
 //! user option `@bdd_bead` gives the bead of a session, never the name.
+//!
+//! A project session has no bead. It runs in the project root, and its
+//! names are `bdd-root-<project directory>`, then `-2`, `-3` and so on. It has
+//! no `@bdd_bead` option.
 
 mod monitor;
 
@@ -37,7 +41,7 @@ use crate::error::{CoreError, io_err};
 use crate::paths::canonical_path;
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, SessionStore, StatusTracker,
-    is_valid_session_name, session_name_for_bead, tmux_conf, worktree,
+    is_valid_session_name, session_name_for_bead, session_name_for_project, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdd` process
@@ -258,20 +262,58 @@ impl Runtime {
     /// [`CoreError::SessionLive`]. With a worktree, the agent runs in
     /// `<project root>/.bdd/worktrees/<session name>` (see
     /// [`crate::worktree`]), and the record has the worktree and its branch.
+    /// An empty bead id gives [`CoreError::EmptyBeadId`].
     pub async fn start_agent_with(
         &self,
         bead_id: &str,
         bead_title: &str,
         options: StartOptions,
     ) -> Result<SessionView> {
+        if bead_id.is_empty() {
+            return Err(CoreError::EmptyBeadId);
+        }
+        let use_worktree = options.worktree.unwrap_or(self.inner.config.agent.worktree);
+        let base = session_name_for_bead(bead_id);
+        let (size, allow_more) = (options.size, options.allow_more);
+        self.start(bead_id, bead_title, base, use_worktree, size, allow_more)
+            .await
+    }
+
+    /// Starts a project session: an agent in the project root, without a
+    /// bead. `size` is the pane size (columns, rows).
+    ///
+    /// The agent gets no prompt, so the operator types the first prompt. The
+    /// session never has a worktree. The launch ignores the configured
+    /// `args` and `permission_mode`, so the permission checks of the agent
+    /// stay on (see [`crate::agent::launch`]). Without `allow_more`, a live
+    /// project session gives [`CoreError::SessionLive`].
+    pub async fn start_project_session(
+        &self,
+        size: (u16, u16),
+        allow_more: bool,
+    ) -> Result<SessionView> {
+        let base = session_name_for_project(&self.inner.options.project_root);
+        self.start("", "", base, false, size, allow_more).await
+    }
+
+    /// Starts an agent session. An empty `bead_id` gives a project session.
+    /// `base` is the first session name to try.
+    async fn start(
+        &self,
+        bead_id: &str,
+        bead_title: &str,
+        base: String,
+        use_worktree: bool,
+        size: (u16, u16),
+        allow_more: bool,
+    ) -> Result<SessionView> {
         let inner = &self.inner;
-        let use_worktree = options.worktree.unwrap_or(inner.config.agent.worktree);
         let mut state = inner.state.lock().await;
         self.tick(&mut state, false).await?;
-        if !options.allow_more {
+        if !allow_more {
             self.refuse_live_bead(bead_id)?;
         }
-        let name = self.free_session_name(&state, bead_id);
+        let name = self.free_session_name(&state, &base, bead_id);
         let (workdir, worktree) = if use_worktree {
             // git can take seconds, so the monitor runs while git works.
             inner
@@ -290,7 +332,7 @@ impl Runtime {
             let prepared = prepared?;
             // A second process can have used the name in the meantime.
             self.tick(&mut state, false).await?;
-            if !options.allow_more {
+            if !allow_more {
                 self.refuse_live_bead(bead_id)?;
             }
             if !self.name_is_free(&state, &name, bead_id) {
@@ -334,12 +376,13 @@ impl Runtime {
             exit_code: None,
             worktree,
         };
-        self.new_session(&record, plan, options.size).await?;
+        self.new_session(&record, plan, size).await?;
         inner.store.update(|records| {
             records.retain(|r| r.name != record.name);
             records.push(record.clone());
         })?;
-        tracing::info!(session = %name, bead = bead_id, "agent started");
+        let project = record.is_project();
+        tracing::info!(session = %name, bead = bead_id, project, "agent started");
         self.tick(&mut state, false).await?;
         self.view(&name)
             .ok_or_else(|| CoreError::UnknownSession(name.clone()))
@@ -646,14 +689,13 @@ impl Runtime {
         }
     }
 
-    /// The name for a new session of the bead: `bdd-<id>`, then
-    /// `bdd-<id>-2`, `bdd-<id>-3`, the first name that is free.
-    fn free_session_name(&self, state: &State, bead_id: &str) -> String {
-        let base = session_name_for_bead(bead_id);
-        std::iter::once(base.clone())
+    /// The name for a new session of the bead: `base`, then `<base>-2`,
+    /// `<base>-3`, the first name that is free.
+    fn free_session_name(&self, state: &State, base: &str, bead_id: &str) -> String {
+        std::iter::once(base.to_owned())
             .chain((2u32..).map(|n| format!("{base}-{n}")))
             .find(|name| self.name_is_free(state, name, bead_id))
-            .unwrap_or(base)
+            .unwrap_or_else(|| base.to_owned())
     }
 
     /// A name is free when no start reserves it, no tmux session of another
@@ -708,11 +750,14 @@ impl Runtime {
         plan: LaunchPlan,
         (width, height): (u16, u16),
     ) -> Result<()> {
-        let mut user_options = vec![
-            (OPTION_BEAD.to_owned(), record.bead_id.clone()),
+        let mut user_options = Vec::new();
+        if !record.is_project() {
+            user_options.push((OPTION_BEAD.to_owned(), record.bead_id.clone()));
+        }
+        user_options.extend([
             (OPTION_PROJECT.to_owned(), self.inner.project_key.clone()),
             (OPTION_AGENT.to_owned(), record.agent.clone()),
-        ];
+        ]);
         if let Some(id) = record.agent_session_id {
             user_options.push((OPTION_AGENT_SESSION.to_owned(), id.to_string()));
         }

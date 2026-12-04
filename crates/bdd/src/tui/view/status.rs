@@ -109,10 +109,15 @@ fn bead_hints(app: &App) -> Hints {
     let mut set = match session {
         Some(view) if view.is_live() => keymap::LIVE_HINTS.to_vec(),
         Some(_) => keymap::EXITED_HINTS.to_vec(),
+        None if app.project_selected() => keymap::PROJECT_START_HINTS.to_vec(),
         None if closed => keymap::CLOSED_HINTS.to_vec(),
         None => keymap::BEAD_HINTS.to_vec(),
     };
-    if app.session_position().is_some_and(|(_, count)| count > 1) {
+    if app.project_selected() {
+        // The project section is not a bead, and it has only the Agent
+        // view. Each project session has its own row.
+        set.retain(|(key, _)| !matches!(*key, "w" | "c" | "m" | "C" | "tab"));
+    } else if app.session_position().is_some_and(|(_, count)| count > 1) {
         let at = set.len().min(3);
         set.insert(at, keymap::SESSIONS_HINT);
     }

@@ -51,16 +51,23 @@ fn tree_styles_marks_and_selection() {
     select(&mut app, "bdtest-hkd.2");
     let terminal = terminal(&app);
     let buf = terminal.backend().buffer();
+    // The project section uses the rows 1 to 3: the title, the start row
+    // and the rule.
+    assert_eq!(buf[(2, 1)].symbol(), "⌂");
+    assert_eq!(buf[(2, 1)].fg, crate::tui::theme::ACCENT);
+    assert_eq!(buf[(2, 3)].symbol(), "─");
+    assert_eq!(buf[(2, 3)].fg, crate::tui::theme::BORDER);
     let row = (0..buf.area.width)
-        .map(|x| buf[(x, 2)].symbol().to_owned())
+        .map(|x| buf[(x, 5)].symbol().to_owned())
         .collect::<String>();
     assert!(row.contains("bdtest-hkd.2"), "{row}");
-    let mark = (0..44).find(|&x| buf[(x, 2)].symbol() == "●").unwrap();
-    assert_eq!(buf[(mark, 2)].fg, crate::tui::theme::GREEN);
-    assert_eq!(buf[(5, 2)].bg, crate::tui::theme::SELECTION_BG);
-    let waiting = (0..44).find(|&x| buf[(x, 3)].symbol() == "◆").unwrap();
-    assert_eq!(buf[(waiting, 3)].fg, crate::tui::theme::AMBER);
-    assert_ne!(buf[(5, 4)].bg, crate::tui::theme::SELECTION_BG);
+    let mark = (0..44).find(|&x| buf[(x, 5)].symbol() == "●").unwrap();
+    assert_eq!(buf[(mark, 5)].fg, crate::tui::theme::GREEN);
+    assert_eq!(buf[(5, 5)].bg, crate::tui::theme::SELECTION_BG);
+    let waiting = (0..44).find(|&x| buf[(x, 6)].symbol() == "◆").unwrap();
+    assert_eq!(buf[(waiting, 6)].fg, crate::tui::theme::AMBER);
+    assert_ne!(buf[(5, 7)].bg, crate::tui::theme::SELECTION_BG);
+    assert_ne!(buf[(5, 2)].bg, crate::tui::theme::SELECTION_BG);
     assert_eq!(buf[(0, 0)].fg, crate::tui::theme::BORDER);
 }
 
@@ -292,4 +299,44 @@ fn help_overlay_scrolls_on_a_small_terminal() {
     press(&mut app, 'G');
     let bottom = draw(&app);
     assert_snapshot!(format!("{top}\n{bottom}"));
+}
+
+#[test]
+fn project_section_with_the_start_row() {
+    let mut app = loaded(110, 14);
+    press(&mut app, 'k');
+    let start = draw(&app);
+    press(&mut app, 's');
+    let starting = draw(&app);
+    assert_snapshot!(format!("{start}\n{starting}"));
+}
+
+#[test]
+fn project_section_with_its_sessions_and_the_confirmation() {
+    let mut app = loaded(110, 14);
+    let mut first = session("", AgentStatus::Idle);
+    first.session.name = "bdd-root-demo".to_owned();
+    let mut second = session("", AgentStatus::Waiting);
+    second.session.name = "bdd-root-demo-2".to_owned();
+    second.session.created_at += chrono::TimeDelta::minutes(1);
+    let mut list = testutil::sessions().as_ref().clone();
+    list.extend([first, second]);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let bead = draw(&app);
+    press(&mut app, 'g');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-root-demo".to_owned(),
+            scrollback: 0,
+            text: to_text("> \n"),
+            cursor: None,
+        },
+    );
+    let project = draw(&app);
+    press(&mut app, 'P');
+    let confirm = draw(&app);
+    press(&mut app, 'y');
+    let more = draw(&app);
+    assert_snapshot!(format!("{bead}\n{project}\n{confirm}\n{more}"));
 }

@@ -31,6 +31,9 @@ install its hooks and how to read its status. It is a TOML file.
 It has a record in the session store. A bead can have more than one agent
 session.
 
+**Project session**: An agent session without a bead. It runs in the project
+root, gets no prompt and never has a worktree. Its bead id is empty (8.12).
+
 **Worktree**: A linked git worktree that `bdd` makes for one agent session,
 with its own branch `bead/<id>`. The agent works in it, so its changes do not
 mix with the project root or with other agents.
@@ -241,7 +244,7 @@ pub struct NewBead {                     // the input of `bd create`
 
 pub struct AgentSession {
     pub name: String,                    // tmux session name, for example "bdd-bdtest-hkd_2"
-    pub bead_id: BeadId,
+    pub bead_id: BeadId,                 // empty for a project session
     pub agent: String,                   // agent definition id, "claude"
     pub workdir: PathBuf,                // the project root, or a directory in the worktree
     pub agent_session_id: Uuid,          // passed to `claude --session-id`
@@ -424,6 +427,7 @@ resume_args = ["--resume", "{uuid}"]
 settings_args = ["--settings", "{path}"]
 system_prompt_args = ["--append-system-prompt", "{text}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
+project_permission_mode = "default"   # the permission mode of a project session (8.12)
 prompt_args = ["{prompt}"]
 send_enter_delay_ms = 150
 
@@ -463,10 +467,11 @@ fixtures.
   `bdd-bdtest-hkd_2`. More agent sessions on the same bead get
   `bdd-bdtest-hkd_2-2`, `-3` and so on: the first name that has no live tmux
   session and no record of a different bead. The name never tells the bead:
-  `@bdd_bead` does.
+  `@bdd_bead` does. A project session gets `bdd-root-<project directory>`,
+  then `-2`, `-3` and so on (8.12).
 - **User options** on each session hold the real data, so `bdd` can find its
   sessions without the session store:
-  - `@bdd_bead`: the bead id.
+  - `@bdd_bead`: the bead id. A project session does not have this option.
   - `@bdd_project`: the canonical path of the workspace.
   - `@bdd_agent`: the agent definition id.
   - `@bdd_workdir`, `@bdd_worktree`, `@bdd_branch` (phase 2): the directory of
@@ -740,6 +745,43 @@ a desktop notification. The title is `bdd · <workspace>`. The body is
 
 `bdd` does not wait for the process. Tests check only the argv.
 
+### 8.12 Project sessions
+
+A project session is an agent session without a bead, for work that the
+operator does with the agent directly. `P` and the start row of the
+project section in the TUI (9.7), and `bdd start --project`, start one with
+`Runtime::start_project_session`:
+
+1. Without `allow_more` (`--another`, or `y` in the TUI), refuse when a live
+   project session exists.
+2. Select the name `bdd-root-<project directory>`, else `-2`, `-3` and so
+   on. The directory name keeps the names of two projects on one tmux
+   server apart.
+3. Start the agent in the project root. A project session never has a
+   worktree, also with `agent.worktree = true`.
+
+The launch plan of a project session differs from the plan of a bead:
+
+- There is no prompt and no system prompt. The operator types the first
+  prompt.
+- There is no `BEADS_ACTOR`, because the operator is the actor. `BEADS_DIR`
+  and `BDD_SESSION` stay, so `bd` and the hooks work.
+- The plan does not use `agents.<id>.args` and `agents.<id>.permission_mode`.
+  These settings can turn off the permission checks of the agent, for
+  example with `--dangerously-skip-permissions` or `bypassPermissions`.
+- The plan gives `launch.project_permission_mode` of the agent definition.
+  For Claude Code it is `default`: `--permission-mode default` also overrides
+  a `defaultMode` in the Claude Code settings of the user. Without this key,
+  the plan gives no permission flag.
+- A resume follows the same rules.
+
+The record has an empty bead id, and the tmux session has no `@bdd_bead`
+option. A tmux session of the workspace without `@bdd_bead` and without a
+record becomes a project session at the reconciliation. `bdd attach`,
+`bdd stop` and `bdd resume` find a project session by its session name.
+`bdd ls` shows `(project)` in the BEAD column, and `null` as `bead_id` in the
+JSON output.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -768,6 +810,7 @@ enum Cmd {                               // extract
     ReloadBeads,
     LoadDetail(BeadId),
     StartAgent { bead: BeadId, title: String, options: StartOptions },
+    StartProject { size: (u16, u16), allow_more: bool },
     ResumeAgent { name: String, size: (u16, u16) },
     StopAgent(String),
     SendPrompt { name: String, text: String },
@@ -907,6 +950,37 @@ layout does not change.
 - The help overlay scrolls when the terminal is too small (`j` `k`, the
   arrows, `PgUp` `PgDn`, `g` `G`).
 
+### 9.7 The project section
+
+- The tree panel always shows the section `⌂ Project root` above the beads.
+  The section has a title, one row for each project session (8.12), the
+  oldest first, and a rule. A row shows the status glyph, the session name
+  and the status. A long session name loses its start, because the end
+  (`-2`) tells the sessions apart. The section does not scroll with the
+  beads.
+- Without a project session, the section has one row:
+  `+ Start an agent in the project root`. `Enter` and `s` on this row start
+  a project session. While the first project session starts, the row shows
+  `Starting an agent…`. While one more starts, the title shows it.
+- The section uses at most half of the tree panel. With more project
+  sessions than lines, the section shows a window of rows that contains
+  the current project session.
+- `k` on the first bead selects the last row of the section. `g` selects
+  the first row. `j` and `k` move through the rows, and `j` on the last row
+  selects the first bead. The tree keeps its own selection while the
+  section is selected.
+- `P` starts a project session from each row and selects the section.
+  When a project session is live, `P`, and `s` on the section, ask
+  `Start a second agent on the project root? y/n`.
+- `Enter`, `f`, `p`, `x`, `r`, `[` and `]` work on the selected project
+  session as on the sessions of a bead. `n` and `N` go through the section
+  before the first bead.
+- The section has only the Agent view. The bead keys (`h`, `l`, space, `w`,
+  `c`, `m`, `C`, `o`) do nothing on it. `w` and `Tab` show a message.
+- The TUI uses the empty bead id (`PROJECT_ID`) for the section in its
+  maps. The selected session of `PROJECT_ID` is the selected row. Messages
+  name the section `the project root`.
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -995,7 +1069,9 @@ desktop_notify = false         # a desktop notification when an agent changes to
 can come from anybody. `bdd` ignores the keys `bd_path`, `agents.*.command`,
 `agents.*.args` and `agents.*.permission_mode` in `.bdd.toml`, and shows a
 warning. The first three start programs. The last one can turn off the
-permission prompts of the agent. Thus only the global file can set them.
+permission prompts of the agent. Thus only the global file can set them. A
+project session does not use `agents.*.args` and `agents.*.permission_mode`
+at all (8.12).
 beads has the same rule for `.beads/.env`. `bdd` also ignores the `[tmux]`
 section in `.bdd.toml`, with a warning, because all projects share one tmux
 server.
@@ -1062,6 +1138,8 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 - More than one agent session on one bead (8.10, 9.5).
 - Desktop notifications for `Waiting` (8.11).
 - "Start an agent on the next ready bead", from `bd ready --json` (9.5).
+- Project sessions: an agent in the project root, without a bead (8.12,
+  9.7).
 - Also: the `bdd` tmux server configuration (risk 10), a help overlay that
   scrolls, the removal of old input queues, and the forget race (risk 11).
 

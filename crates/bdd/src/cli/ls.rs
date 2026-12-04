@@ -25,10 +25,14 @@ pub fn run(ctx: &AppContext, json: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The BEAD cell of a project session in the table.
+const PROJECT_CELL: &str = "(project)";
+
 /// One session in the JSON output.
 #[derive(Debug, Serialize)]
 struct JsonRow<'a> {
-    bead_id: &'a str,
+    /// `null` for a project session.
+    bead_id: Option<&'a str>,
     session: &'a str,
     agent: &'a str,
     /// `starting`, `running`, `waiting`, `idle`, `exited` or `unknown`.
@@ -54,7 +58,7 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
         .map(|view| {
             let session = &view.session;
             JsonRow {
-                bead_id: &session.bead_id,
+                bead_id: (!session.is_project()).then_some(session.bead_id.as_str()),
                 session: &session.name,
                 agent: &session.agent,
                 status: view.status.label().to_lowercase(),
@@ -95,7 +99,12 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
             if view.attached {
                 status.push_str(", attached");
             }
-            let mut row = vec![view.session.bead_id.clone(), view.session.name.clone()];
+            let bead = if view.session.is_project() {
+                PROJECT_CELL
+            } else {
+                &view.session.bead_id
+            };
+            let mut row = vec![bead.to_owned(), view.session.name.clone()];
             if branches {
                 let branch = view
                     .session
@@ -232,6 +241,27 @@ x.1   bdd-x_1-2  bead/x.1-2  Idle     1m
 y.2   bdd-y_2    -           Waiting  5s
 ";
         assert_eq!(render_table(&sessions, now()), expected);
+    }
+
+    #[test]
+    fn a_project_session_has_no_bead() {
+        let mut project = view("", AgentStatus::Idle, TimeDelta::minutes(2));
+        project.session.name = "bdd-root-repo".to_owned();
+        let sessions = [
+            project,
+            view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
+        ];
+        let expected = "\
+BEAD       SESSION        STATUS   AGE
+(project)  bdd-root-repo  Idle     2m
+x.1        bdd-x_1        Running  4m
+";
+        assert_eq!(render_table(&sessions, now()), expected);
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json(&sessions, now()).unwrap()).unwrap();
+        assert_eq!(value[0]["bead_id"], serde_json::Value::Null);
+        assert_eq!(value[0]["session"], "bdd-root-repo");
+        assert_eq!(value[1]["bead_id"], "x.1");
     }
 
     #[test]

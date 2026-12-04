@@ -181,8 +181,13 @@ fn fit(line: Line<'static>, width: u16) -> Line<'static> {
 fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
     let view = app.right_view();
     let has_agent = app.selected_session().is_some();
+    let project = app.project_selected();
     let tab = |name: &'static str, this: PanelView| {
-        let style = if !has_agent && this == PanelView::Agent {
+        let unused = match this {
+            PanelView::Agent => !has_agent,
+            PanelView::Details => project,
+        };
+        let style = if unused {
             theme::faint()
         } else if view == this {
             theme::accent_bold()
@@ -210,8 +215,10 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
             Span::raw(" "),
         ])
     };
-    let Some(bead) = app.selected_bead() else {
-        return;
+    let (id, title) = match app.selected_bead() {
+        Some(bead) => (bead.id.to_string(), bead.title.clone()),
+        None if project => ("Project root".to_owned(), app.workspace.clone()),
+        None => return,
     };
     let tabs_width = u16::try_from(tabs.width()).unwrap_or(0);
     let tabs_x = right.saturating_sub(tabs_width);
@@ -225,9 +232,9 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
     };
     let title = Line::from(vec![
         Span::raw(" "),
-        Span::styled(bead.id.to_string(), theme::accent()),
+        Span::styled(id, theme::accent()),
         Span::styled(" · ", theme::faint()),
-        Span::styled(bead.title.clone(), title_style),
+        Span::styled(title, title_style),
         Span::raw(" "),
     ]);
     let width = tabs_x.saturating_sub(left + 1);

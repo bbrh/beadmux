@@ -14,7 +14,7 @@ use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::app::{BeadAction, Cmd, LoadedDetail, Msg, StreamTarget};
+use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 
 /// The wait after the last selection change before the details load.
@@ -138,6 +138,25 @@ impl Executor {
                         Ok(view) => Msg::AgentStarted(view),
                         Err(e) => Msg::AgentFailed {
                             bead,
+                            error: e.to_string(),
+                        },
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::StartProject { size, allow_more } => {
+                if self.runtime.is_none() {
+                    let _ = self.tx.send(Msg::AgentFailed {
+                        bead: PROJECT_ID.clone(),
+                        error: "tmux is not available.".to_owned(),
+                    });
+                    return;
+                }
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.start_project_session(size, allow_more).await {
+                        Ok(view) => Msg::AgentStarted(view),
+                        Err(e) => Msg::AgentFailed {
+                            bead: PROJECT_ID.clone(),
                             error: e.to_string(),
                         },
                     };

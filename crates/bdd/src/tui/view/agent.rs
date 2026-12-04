@@ -5,14 +5,19 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::App;
+use crate::tui::app::{App, PROJECT_ID};
 use crate::tui::text;
 use crate::tui::theme;
 
 /// Draws the status line and the pane. Returns the position of the pane
 /// cursor while the agent has the live focus and shows its cursor.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let view = app.selected_session()?;
+    let Some(view) = app.selected_session() else {
+        if app.project_selected() {
+            project_start(app, area, buf);
+        }
+        return None;
+    };
     let session = &view.session;
     let sep = || Span::styled(" · ", theme::faint());
     let style = theme::agent(view.status);
@@ -118,4 +123,34 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let y = body.y.checked_add(u16::try_from(row).ok()?)?;
     let x = body.x.checked_add(cursor.x)?;
     (y < body.bottom() && x < body.right()).then_some(Position::new(x, y))
+}
+
+/// The Agent view of the project section without a project session.
+fn project_start(app: &App, area: Rect, buf: &mut Buffer) {
+    let lines = if app.starting.contains(&PROJECT_ID) {
+        vec![text::DocLine::new(vec![Span::styled(
+            "Starting an agent on the project root…",
+            theme::faint(),
+        )])]
+    } else {
+        vec![
+            text::DocLine::new(vec![Span::raw("No agent runs in the project root.")]),
+            text::DocLine::blank(),
+            text::DocLine::new(vec![
+                Span::styled("Press ", theme::dim()),
+                Span::styled("⏎", theme::accent()),
+                Span::styled(" or ", theme::dim()),
+                Span::styled("s", theme::accent()),
+                Span::styled(
+                    " to start one. The agent has no bead and no worktree. \
+                     It uses the permission mode default: Claude Code asks \
+                     before it edits a file or runs a command.",
+                    theme::dim(),
+                ),
+            ]),
+        ]
+    };
+    for (y, line) in (area.y..area.bottom()).zip(text::wrap(&lines, usize::from(area.width))) {
+        buf.set_line(area.x, y, &line, area.width);
+    }
 }

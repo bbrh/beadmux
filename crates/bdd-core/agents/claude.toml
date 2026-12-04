@@ -13,6 +13,9 @@ resume_args = ["--resume", "{uuid}"]
 settings_args = ["--settings", "{path}"]
 system_prompt_args = ["--append-system-prompt", "{text}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
+# A project session (no bead, the operator at the keyboard) always asks for
+# permissions, also when the settings of the user give a different mode.
+project_permission_mode = "default"
 prompt_args = ["{prompt}"]
 send_enter_delay_ms = 150
 

@@ -1,7 +1,7 @@
 //! Agent session records and agent status.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -10,13 +10,20 @@ use uuid::Uuid;
 /// The prefix of all tmux session names that `bdd` makes.
 pub const SESSION_PREFIX: &str = "bdd-";
 
+/// The longest part of the project directory name in the name of a project
+/// session.
+const PROJECT_NAME_MAX: usize = 40;
+
 /// One run of an agent on one bead, inside one tmux session. The session
 /// store keeps these records.
+///
+/// A project session is an agent session without a bead. It runs in the
+/// project root, and its bead id is empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSession {
     /// The tmux session name, for example `bdd-bdtest-hkd_2`.
     pub name: String,
-    /// The bead id, for example `bdtest-hkd.2`.
+    /// The bead id, for example `bdtest-hkd.2`. Empty for a project session.
     pub bead_id: String,
     /// The agent definition id, for example `claude`.
     pub agent: String,
@@ -51,6 +58,11 @@ pub struct Worktree {
 }
 
 impl AgentSession {
+    /// Returns true for a project session: an agent session without a bead.
+    pub fn is_project(&self) -> bool {
+        self.bead_id.is_empty()
+    }
+
     /// The start time of the current run: the last resume, else the first start.
     /// Hook records older than this time belong to an old run.
     pub fn run_started_at(&self) -> DateTime<Utc> {
@@ -159,6 +171,27 @@ pub fn session_name_for_bead(bead_id: &str) -> String {
     bdd_tmux::session_name_for(bead_id)
 }
 
+/// Returns the tmux session name for a project session in `project_root`:
+/// `bdd-root-` and the directory name, for example `bdd-root-myapp`. The
+/// directory name makes the names of two projects on one tmux server
+/// different. The rules of [`session_name_for_bead`] apply.
+pub fn session_name_for_project(project_root: &Path) -> String {
+    let dir: String = project_root
+        .file_name()
+        .map(|name| {
+            name.to_string_lossy()
+                .chars()
+                .take(PROJECT_NAME_MAX)
+                .collect()
+        })
+        .unwrap_or_default();
+    if dir.is_empty() {
+        bdd_tmux::session_name_for("root")
+    } else {
+        bdd_tmux::session_name_for(&format!("root-{dir}"))
+    }
+}
+
 /// Returns true when `name` is safe as a tmux session name and as a file
 /// name: 1 to 200 ASCII letters, digits, `-` or `_`, and the first character
 /// is not `-`.
@@ -233,6 +266,36 @@ mod tests {
             assert!(name.starts_with(SESSION_PREFIX));
             assert!(bdd_tmux::is_valid_session_name(&name));
         }
+    }
+
+    #[test]
+    fn project_session_names() {
+        assert_eq!(
+            session_name_for_project(Path::new("/home/a/myapp")),
+            "bdd-root-myapp"
+        );
+        assert_eq!(
+            session_name_for_project(Path::new("/home/a/my.app v2")),
+            "bdd-root-my_app_v2"
+        );
+        assert_eq!(session_name_for_project(Path::new("/")), "bdd-root");
+        let long = format!("/x/{}", "é".repeat(100));
+        let name = session_name_for_project(Path::new(&long));
+        assert_eq!(name.len(), "bdd-root-".len() + PROJECT_NAME_MAX);
+        assert!(is_valid_session_name(&name));
+    }
+
+    #[test]
+    fn a_project_session_has_an_empty_bead_id() {
+        let json = r#"{
+            "name": "bdd-root-app", "bead_id": "", "agent": "claude",
+            "workdir": "/repo", "agent_session_id": null,
+            "created_at": "2026-12-04T10:00:00Z"
+        }"#;
+        let mut session: AgentSession = serde_json::from_str(json).unwrap();
+        assert!(session.is_project());
+        session.bead_id = "x.1".to_owned();
+        assert!(!session.is_project());
     }
 
     #[test]

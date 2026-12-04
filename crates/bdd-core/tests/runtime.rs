@@ -915,6 +915,102 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
 }
 
 #[tokio::test]
+async fn a_project_session_runs_in_the_project_root_without_a_bead() {
+    let env = TestEnv::new(AGENT);
+    let mut config = env.config();
+    config.agent.worktree = true;
+    if let Some(claude) = config.agents.get_mut("claude") {
+        claude.args = vec!["--dangerously-skip-permissions".to_owned()];
+        claude.permission_mode = Some("bypassPermissions".to_owned());
+        claude.actor = Some("agent-{session}".to_owned());
+    }
+    let open = |config: Config| {
+        Runtime::open_with_tmux(
+            env.paths.clone(),
+            config,
+            AgentRegistry::builtin().expect("agents"),
+            env.options(Duration::from_secs(1)),
+            env.tmux.clone(),
+        )
+    };
+    let runtime = open(config.clone()).await.expect("open runtime");
+    let view = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect("start");
+    let name = "bdd-root-project";
+    assert_eq!(view.session.name, name);
+    assert!(view.session.is_project());
+    assert_eq!(view.session.worktree, None);
+    assert_eq!(view.session.workdir, env.root);
+
+    let argv = env.wait_argv(name).await;
+    let uuid = view.session.agent_session_id.expect("uuid").to_string();
+    let settings = env.paths.session_settings_file(name).display().to_string();
+    let expected = [
+        "--session-id",
+        &uuid,
+        "--settings",
+        &settings,
+        "--permission-mode",
+        "default",
+    ];
+    assert_eq!(argv, expected);
+    let data = env.paths.data_dir().join("argv");
+    let cwd = std::fs::read_to_string(data.join(format!("{name}.cwd"))).expect("cwd file");
+    assert_eq!(Path::new(cwd.trim()), env.root);
+    let vars = std::fs::read_to_string(data.join(format!("{name}.env"))).expect("env file");
+    assert!(!vars.contains("BEADS_ACTOR"), "{vars}");
+    assert!(vars.contains(&format!("BDD_SESSION={name}\n")), "{vars}");
+    let panes = env.tmux.list_panes().await.expect("list panes");
+    let pane = panes.iter().find(|p| p.session_name == name).expect("pane");
+    assert_eq!(pane.bead, None);
+    assert_eq!(pane.project.as_deref(), Some(env.project_key().as_str()));
+
+    let err = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect_err("a second start without allow_more");
+    assert_eq!(
+        err.to_string(),
+        format!("the project root has a running agent session ({name})")
+    );
+    let second = runtime
+        .start_project_session((80, 24), true)
+        .await
+        .expect("a second start");
+    assert_eq!(second.session.name, "bdd-root-project-2");
+    assert_eq!(runtime.bead_sessions("").len(), 2);
+    assert!(matches!(
+        runtime.start_agent_with("", "", options(None, true)).await,
+        Err(CoreError::EmptyBeadId)
+    ));
+
+    // A resume keeps the permission checks too.
+    runtime.stop_agent(name).await.expect("stop");
+    std::fs::remove_file(env.argv_file(name)).expect("remove argv");
+    runtime.resume_agent(name, (80, 24)).await.expect("resume");
+    let argv = env.wait_argv(name).await;
+    assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
+    assert_eq!(arg_after(&argv, "--permission-mode"), Some("default"));
+    assert!(!argv.iter().any(|a| a == "--dangerously-skip-permissions"));
+
+    // Without a record, a session without `@bdd_bead` is a project session.
+    drop(runtime);
+    env.store().update(Vec::clear).expect("clear store");
+    let runtime = open(config).await.expect("open again");
+    let sessions = runtime.bead_sessions("");
+    let mut names: Vec<&str> = sessions.iter().map(|v| v.session.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, [name, "bdd-root-project-2"]);
+    assert!(
+        sessions
+            .iter()
+            .all(|v| v.is_live() && v.session.is_project())
+    );
+}
+
+#[tokio::test]
 async fn a_session_of_another_workspace_keeps_its_name() {
     let env = TestEnv::new(AGENT);
     let runtime = env.open().await;

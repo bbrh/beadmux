@@ -67,11 +67,11 @@ pub enum CoreError {
     #[error(transparent)]
     Tmux(#[from] bdd_tmux::TmuxError),
     /// The operation needs an exited session, but the session runs.
-    #[error("bead {bead_id} has a running agent session ({name})")]
+    #[error("{} has a running agent session ({name})", owner(bead_id))]
     SessionLive {
         /// The session name.
         name: String,
-        /// The bead id of the session.
+        /// The bead id of the session. Empty for a project session.
         bead_id: String,
     },
     /// No agent session of this workspace has this name.
@@ -86,11 +86,12 @@ pub enum CoreError {
     /// A bead id matches more than one live session, so the caller must
     /// give a session name.
     #[error(
-        "bead {bead_id} has more than one agent session ({}). Give a session name",
+        "{} has more than one agent session ({}). Give a session name",
+        owner(bead_id),
         names.join(", ")
     )]
     AmbiguousSession {
-        /// The bead id.
+        /// The bead id. Empty for the project sessions.
         bead_id: String,
         /// The names of the sessions that match.
         names: Vec<String>,
@@ -139,6 +140,20 @@ pub enum CoreError {
     /// A desktop notification is not possible.
     #[error("cannot show a desktop notification: {0}")]
     Notify(String),
+    /// A start on a bead got an empty bead id. A project session has its own
+    /// start function.
+    #[error("an agent session on a bead needs a bead id")]
+    EmptyBeadId,
+}
+
+/// The owner of the sessions of `bead_id` in a message: `bead <id>`, or
+/// `the project root` for the empty bead id of a project session.
+fn owner(bead_id: &str) -> String {
+    if bead_id.is_empty() {
+        "the project root".to_owned()
+    } else {
+        format!("bead {bead_id}")
+    }
 }
 
 /// A result with [`CoreError`] as the default error.

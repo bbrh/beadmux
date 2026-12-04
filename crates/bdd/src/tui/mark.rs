@@ -10,13 +10,6 @@ use bdd_core::AgentStatus;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AgentMark(pub AgentStatus);
 
-impl AgentMark {
-    /// The status of the mark.
-    pub fn status(self) -> AgentStatus {
-        self.0
-    }
-}
-
 impl Ord for AgentMark {
     fn cmp(&self, other: &Self) -> Ordering {
         self.0

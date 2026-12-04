@@ -304,4 +304,28 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
 
     fx.bdd_ok(&["stop", "bdd-t-1_2"]);
     assert_eq!(fx.ls_json()[0]["status"], "exited");
+
+    // A project session: the project root, no bead, no prompt.
+    let started = fx.bdd_ok(&["start", "--project", "--size", "100x30"]);
+    let expected = format!(
+        "Started project session bdd-root-project in {} (100x30).",
+        fx.project.display()
+    );
+    assert!(started.contains(&expected), "{started}");
+    let argv = fx.argv("bdd-root-project");
+    assert_eq!(argv[0], "--session-id");
+    assert_eq!(argv[argv.len() - 2..], ["--permission-mode", "default"]);
+    let sessions = fx.ls_json();
+    assert_eq!(sessions[1]["session"], "bdd-root-project");
+    assert_eq!(sessions[1]["bead_id"], serde_json::Value::Null);
+    let refused = fx.bdd(&["start", "--project"]);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .starts_with("bdd: the project root has a running agent session (bdd-root-project)")
+    );
+    let stopped = fx.bdd_ok(&["stop", "bdd-root-project"]);
+    assert!(
+        stopped.contains("Stopped agent session bdd-root-project in the project root."),
+        "{stopped}"
+    );
 }

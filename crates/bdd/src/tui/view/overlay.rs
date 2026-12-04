@@ -10,7 +10,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
 use crate::tui::app::{
-    App, BEAD_TYPES, FormField, NewBeadForm, Overlay, STATUS_CHOICES, status_label,
+    App, BEAD_TYPES, FormField, NewBeadForm, Overlay, PROJECT_ID, STATUS_CHOICES, label,
+    status_label,
 };
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
@@ -25,7 +26,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             None
         }
         Overlay::Prompt { bead, input, .. } => {
-            let title = format!(" Prompt for {bead} ");
+            let title = format!(" Prompt for {} ", label(bead));
             Some(input_dialog(area, buf, &title, input, ""))
         }
         Overlay::CloseReason { bead, input } => {
@@ -45,14 +46,19 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                 "Start one more agent on "
             };
             let noun = if live == 1 { "agent" } else { "agents" };
-            let mut detail = format!("The bead has {live} live {noun}.");
+            let owner = if *bead == PROJECT_ID {
+                "The project root"
+            } else {
+                "The bead"
+            };
+            let mut detail = format!("{owner} has {live} live {noun}.");
             if *worktree == Some(true) {
                 detail.push_str(" The new agent gets a new git worktree.");
             }
             let lines = vec![
                 Line::from(vec![
                     Span::raw(question),
-                    Span::styled(bead.to_string(), theme::accent()),
+                    Span::styled(label(bead), theme::accent()),
                     Span::raw("? y/n"),
                 ]),
                 Line::styled(detail, theme::dim()),
@@ -64,7 +70,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             let lines = vec![
                 Line::from(vec![
                     Span::raw("Stop the agent on "),
-                    Span::styled(bead.to_string(), theme::accent()),
+                    Span::styled(label(bead), theme::accent()),
                     Span::raw("?"),
                 ]),
                 Line::styled(

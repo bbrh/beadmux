@@ -33,6 +33,7 @@ const BUILTIN: &[(&str, &str)] = &[("claude", include_str!("../../agents/claude.
 /// settings_args = ["--settings", "{path}"]                   # optional
 /// system_prompt_args = ["--append-system-prompt", "{text}"]  # optional
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
+/// project_permission_mode = "default"                        # optional
 /// prompt_args = ["{prompt}"]                                 # default ["{prompt}"]
 /// send_enter_delay_ms = 150                                  # default 150
 ///
@@ -99,6 +100,12 @@ pub struct LaunchDef {
     /// that the configured permission mode is ignored.
     #[serde(default)]
     pub permission_mode_args: Vec<String>,
+    /// The permission mode of a project session, a mode with the normal
+    /// permission checks. A project session ignores the configured `args`
+    /// and `permission_mode`, so they cannot turn off these checks. `None`
+    /// gives no flag: the agent uses its own settings.
+    #[serde(default)]
+    pub project_permission_mode: Option<String>,
     /// Arguments that give the prompt, with `{prompt}`. They come last.
     #[serde(default = "default_prompt_args")]
     pub prompt_args: Vec<String>,
@@ -272,6 +279,17 @@ impl AgentDef {
                 return fail(format!("launch.{name} must contain {placeholder}"));
             }
         }
+        match &launch.project_permission_mode {
+            Some(mode) if mode.trim().is_empty() => {
+                return fail("launch.project_permission_mode is empty".to_string());
+            }
+            Some(_) if launch.permission_mode_args.is_empty() => {
+                return fail(
+                    "launch.project_permission_mode needs launch.permission_mode_args".to_string(),
+                );
+            }
+            _ => {}
+        }
         if !self.hooks.is_empty() && launch.settings_args.is_empty() {
             return fail("hooks need launch.settings_args".to_string());
         }
@@ -432,6 +450,10 @@ mod tests {
         assert_eq!(def.command, "claude");
         assert_eq!(def.launch.send_enter_delay_ms, 150);
         assert_eq!(def.pane.last_lines, 15);
+        assert_eq!(
+            def.launch.project_permission_mode.as_deref(),
+            Some("default")
+        );
         let events: Vec<_> = def.hooks.iter().map(|h| h.event.as_str()).collect();
         assert_eq!(
             events,
@@ -506,6 +528,14 @@ mod tests {
             ),
             format!("{base}\nunknown_key = 1\n"),
             base.replace("settings_args = [\"--settings\", \"{path}\"]\n", ""),
+            base.replace(
+                "project_permission_mode = \"default\"",
+                "project_permission_mode = \" \"",
+            ),
+            base.replace(
+                "permission_mode_args = [\"--permission-mode\", \"{mode}\"]\n",
+                "",
+            ),
         ];
         for (i, text) in cases.iter().enumerate() {
             assert_ne!(text, &base, "case {i} did not change the text");
@@ -537,6 +567,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(def.launch.prompt_args, vec!["{prompt}"]);
+        assert_eq!(def.launch.project_permission_mode, None);
         assert!(def.hooks.is_empty());
         assert_eq!(def.pane.last_lines, 15);
     }

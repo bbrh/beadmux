@@ -144,10 +144,12 @@ pub struct AgentConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// Extra arguments, after the program and before the `bdd` arguments.
-    /// Only the global file can set them.
+    /// Only the global file can set them. A project session does not use
+    /// them.
     pub args: Vec<String>,
     /// The permission mode. `None` gives no flag, so the agent uses its own
-    /// settings. Only the global file can set it.
+    /// settings. Only the global file can set it. A project session uses
+    /// the `project_permission_mode` of the agent definition instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     /// The prompt template, with the placeholders `{id}` and `{title}`.

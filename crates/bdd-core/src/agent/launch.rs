@@ -4,6 +4,11 @@
 //! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_settings`] writes the
 //! settings file.
 //!
+//! A project session (an empty bead id) gets no prompt, no system prompt and
+//! no `BEADS_ACTOR`. It does not use the configured `args` and
+//! `permission_mode`. It gets the `project_permission_mode` of the agent
+//! definition, so its permission checks stay on.
+//!
 //! Each hook command in the settings file has this form:
 //!
 //! ```text
@@ -53,7 +58,7 @@ pub struct LaunchRequest<'a> {
     pub config: &'a AgentConfig,
     /// The directories of `bdd`.
     pub paths: &'a Paths,
-    /// The bead id.
+    /// The bead id. Empty for a project session.
     pub bead_id: &'a str,
     /// The bead title. It is untrusted text.
     pub bead_title: &'a str,
@@ -100,20 +105,30 @@ impl LaunchPlan {
         let uuid = req.agent_session_id.to_string();
         let settings_path = req.paths.session_settings_file(req.session_name);
         let settings_str = utf8(&settings_path)?;
+        let project = req.bead_id.is_empty();
         let bead_id = clean_text(req.bead_id);
         let bead_title = clean_text(req.bead_title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
-        let system_prompt = expand_placeholders(&req.config.system_prompt, &vars)
-            .trim()
-            .to_string();
+        let system_prompt = if project {
+            String::new()
+        } else {
+            expand_placeholders(&req.config.system_prompt, &vars)
+                .trim()
+                .to_string()
+        };
         let prompt = match req.mode {
-            LaunchMode::Start => Some(render_prompt(&req.config.prompt, &bead_id, &bead_title)),
-            LaunchMode::Resume => None,
+            LaunchMode::Start if !project => {
+                Some(render_prompt(&req.config.prompt, &bead_id, &bead_title))
+            }
+            LaunchMode::Start | LaunchMode::Resume => None,
         };
 
         let command = req.config.command.as_deref().unwrap_or(&req.def.command);
         let mut argv = vec![command.to_string()];
-        argv.extend(req.config.args.iter().cloned());
+        // The configured arguments can turn off the permission checks.
+        if !project {
+            argv.extend(req.config.args.iter().cloned());
+        }
         let session_args = match req.mode {
             LaunchMode::Start => &launch.session_id_args,
             LaunchMode::Resume => &launch.resume_args,
@@ -127,7 +142,12 @@ impl LaunchPlan {
                 &[("text", &system_prompt)],
             );
         }
-        if let Some(mode) = &req.config.permission_mode {
+        let permission_mode = if project {
+            &launch.project_permission_mode
+        } else {
+            &req.config.permission_mode
+        };
+        if let Some(mode) = permission_mode {
             push_expanded(&mut argv, &launch.permission_mode_args, &[("mode", mode)]);
         }
         if let Some(prompt) = &prompt {
@@ -148,7 +168,7 @@ impl LaunchPlan {
             ),
             (BEADS_DIR_ENV.to_string(), utf8(req.workspace)?.to_string()),
         ];
-        if let Some(actor) = &req.config.actor {
+        if let Some(actor) = req.config.actor.as_ref().filter(|_| !project) {
             let actor = expand_placeholders(
                 actor,
                 &[
@@ -416,6 +436,70 @@ mod tests {
                 "claude@bdd-bdtest-hkd_2".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn a_project_session_keeps_the_permission_checks() {
+        let config = AgentConfig {
+            args: vec!["--dangerously-skip-permissions".to_string()],
+            permission_mode: Some("bypassPermissions".to_string()),
+            actor: Some("{agent}@{session}".to_string()),
+            ..AgentConfig::default()
+        };
+        let def = claude();
+        let paths = Paths::new("/cfg", "/data");
+        let mut req = LaunchRequest {
+            def: &def,
+            config: &config,
+            paths: &paths,
+            bead_id: "",
+            bead_title: "",
+            session_name: "bdd-root-repo",
+            agent_session_id: Uuid::parse_str(UUID).unwrap(),
+            project_root: Path::new("/repo"),
+            workspace: Path::new("/repo/.beads"),
+            bdd_exe: Path::new("/usr/local/bin/bdd"),
+            mode: LaunchMode::Start,
+        };
+        let settings = "/data/sessions/bdd-root-repo/settings.json".to_string();
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(
+            plan.argv,
+            vec![
+                "claude".to_string(),
+                "--session-id".to_string(),
+                UUID.to_string(),
+                "--settings".to_string(),
+                settings.clone(),
+                "--permission-mode".to_string(),
+                "default".to_string(),
+            ]
+        );
+        assert_eq!(plan.prompt, None);
+        assert_eq!(plan.system_prompt, "");
+        assert!(plan.env.iter().all(|(key, _)| key != BEADS_ACTOR_ENV));
+        assert_eq!(plan.settings, hook_settings(&def, req.bdd_exe).unwrap());
+
+        req.mode = LaunchMode::Resume;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(
+            plan.argv,
+            vec![
+                "claude".to_string(),
+                "--resume".to_string(),
+                UUID.to_string(),
+                "--settings".to_string(),
+                settings,
+                "--permission-mode".to_string(),
+                "default".to_string(),
+            ]
+        );
+
+        let mut def = claude();
+        def.launch.project_permission_mode = None;
+        req.def = &def;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert!(!plan.argv.iter().any(|a| a == "--permission-mode"));
     }
 
     #[test]

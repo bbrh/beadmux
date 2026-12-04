@@ -87,6 +87,8 @@ fn navigation_keys_move_collapse_and_expand() {
     press(&mut app, 'G');
     assert_eq!(selected(&app), "bdtest-q7d");
     press(&mut app, 'g');
+    assert!(app.project_selected(), "g goes to the project section");
+    press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'h');
     assert_eq!(ids(&app).len(), 4);
@@ -1664,4 +1666,274 @@ fn failed_create_keeps_the_values_for_the_next_form() {
 
     press(&mut app, '+');
     assert_eq!(form(&app).title.value(), "", "the values are used once");
+}
+
+/// A project session: no bead, in the project root.
+fn project_session(status: AgentStatus, minute: i64) -> SessionView {
+    let mut view = session("", status);
+    view.session.name = if minute == 0 {
+        "bdd-root-demo".to_owned()
+    } else {
+        format!("bdd-root-demo-{minute}")
+    };
+    view.session.created_at += TimeDelta::minutes(minute);
+    view
+}
+
+fn with_project(status: AgentStatus) -> Arc<Vec<SessionView>> {
+    let mut list = sessions().as_ref().clone();
+    list.push(project_session(status, 0));
+    Arc::new(list)
+}
+
+fn project_start(cmds: &[Cmd]) -> Option<((u16, u16), bool)> {
+    cmds.iter().find_map(|c| match c {
+        Cmd::StartProject { size, allow_more } => Some((*size, *allow_more)),
+        _ => None,
+    })
+}
+
+#[test]
+fn p_starts_a_project_session_and_selects_the_project_section() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    let cmds = press(&mut app, 'P');
+    assert_eq!(project_start(&cmds), Some((app.pane_size(), false)));
+    assert!(start_options(&cmds).is_none());
+    assert!(app.project_selected());
+    assert_eq!(selected(&app), "");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    assert_eq!(flash_text(&app), "Starting an agent on the project root…");
+    assert!(press(&mut app, 'P').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "The agent on the project root is starting."
+    );
+
+    update(
+        &mut app,
+        Msg::AgentStarted(project_session(AgentStatus::Starting, 0)),
+    );
+    assert!(!app.starting.contains(&PROJECT_ID));
+    assert_eq!(selected_name(&app), "bdd-root-demo");
+    assert_eq!(
+        flash_text(&app),
+        "The agent on the project root started in bdd-root-demo."
+    );
+
+    // A live project session: P and s ask before a second start.
+    update(&mut app, Msg::Sessions(with_project(AgentStatus::Idle)));
+    select(&mut app, "bdtest-q7d");
+    assert_eq!(project_start(&press(&mut app, 'P')), None);
+    assert!(app.project_selected());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmStart { bead, .. }) if *bead == PROJECT_ID
+    ));
+    let cmds = press(&mut app, 'y');
+    assert_eq!(project_start(&cmds), Some((app.pane_size(), true)));
+    update(
+        &mut app,
+        Msg::AgentFailed {
+            bead: PROJECT_ID.clone(),
+            error: "boom".to_owned(),
+        },
+    );
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, .. }) if title == "Cannot start an agent on the project root"
+    ));
+    update(&mut app, key(KeyCode::Esc));
+    assert!(press(&mut app, 's').is_empty());
+    assert!(matches!(&app.overlay, Some(Overlay::ConfirmStart { .. })));
+    update(&mut app, key(KeyCode::Esc));
+    assert!(press(&mut app, 'w').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "A project session runs in the project root. It has no worktree."
+    );
+}
+
+#[test]
+fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(with_project(AgentStatus::Running)));
+    assert_eq!(selected(&app), "bdtest-hkd");
+    press(&mut app, 'k');
+    assert!(app.project_selected());
+    press(&mut app, 'k');
+    assert!(app.project_selected(), "the project section is at the top");
+    press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd");
+    press(&mut app, 'G');
+    assert_eq!(selected(&app), "bdtest-q7d");
+    press(&mut app, 'g');
+    assert!(app.project_selected());
+
+    // Tree keys and bead actions do nothing on the project section.
+    let rows = ids(&app);
+    for c in ['h', 'l', ' ', 'c', 'm', 'C', 'o'] {
+        assert!(press(&mut app, c).is_empty(), "key {c}");
+        assert!(app.overlay.is_none(), "key {c}");
+    }
+    assert_eq!(ids(&app), rows);
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(flash_text(&app), "The project root has no details.");
+    assert_eq!(app.right_view(), PanelView::Agent);
+
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.focus,
+        Some(Focus {
+            bead: PROJECT_ID.clone(),
+            name: "bdd-root-demo".to_owned(),
+        })
+    );
+    update(&mut app, ctrl('q'));
+    assert!(press(&mut app, 'x').is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmStop { bead, name }) if *bead == PROJECT_ID && name == "bdd-root-demo"
+    ));
+    let cmds = press(&mut app, 'y');
+    assert_eq!(cmds, [Cmd::StopAgent("bdd-root-demo".to_owned())]);
+    assert_eq!(flash_text(&app), "Stopping the agent on the project root…");
+
+    // An exited project session keeps its row. Without a record, the
+    // section shows the start row, and Enter starts a project session.
+    update(
+        &mut app,
+        Msg::Sessions(with_project(AgentStatus::Exited { code: Some(0) })),
+    );
+    assert!(app.project_selected());
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        flash_text(&app),
+        "The agent on the project root exited. Press r to resume it."
+    );
+    let cmds = press(&mut app, 'r');
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, Cmd::ResumeAgent { name, .. } if name == "bdd-root-demo"))
+    );
+    update(&mut app, Msg::Sessions(sessions()));
+    assert!(app.project_selected() && app.selected_session().is_none());
+    assert_eq!(app.right_view(), PanelView::Agent);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(project_start(&cmds), Some((app.pane_size(), false)));
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd");
+}
+
+#[test]
+fn the_project_section_has_a_row_for_each_project_session() {
+    let mut app = loaded(120, 30);
+    assert_eq!(app.project_window(), 0..1, "the start row");
+    press(&mut app, 'k');
+    assert!(app.project_selected() && app.selected_session().is_none());
+    press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd");
+
+    let mut list = with_project(AgentStatus::Running).as_ref().clone();
+    list.push(project_session(AgentStatus::Waiting, 2));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(app.project_window(), 0..2);
+    press(&mut app, 'k');
+    assert_eq!(
+        selected_name(&app),
+        "bdd-root-demo-2",
+        "k goes to the last row"
+    );
+    press(&mut app, 'k');
+    assert_eq!(selected_name(&app), "bdd-root-demo");
+    press(&mut app, 'k');
+    assert_eq!(selected_name(&app), "bdd-root-demo", "the first row");
+    press(&mut app, 'j');
+    assert_eq!(selected_name(&app), "bdd-root-demo-2");
+    press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd");
+    press(&mut app, 'g');
+    assert_eq!(
+        selected_name(&app),
+        "bdd-root-demo",
+        "g goes to the first row"
+    );
+    assert!(app.project_selected());
+}
+
+#[test]
+fn the_project_section_keeps_room_for_the_beads() {
+    // The tree panel has 24 lines: the section uses at most 12.
+    let mut app = loaded(120, 28);
+    let mut list = sessions().as_ref().clone();
+    list.extend((0..15).map(|i| project_session(AgentStatus::Idle, i)));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(
+        app.project_window(),
+        5..15,
+        "the newest session is the current one, and its row shows"
+    );
+    press(&mut app, 'g');
+    assert_eq!(selected_name(&app), "bdd-root-demo");
+    assert_eq!(app.project_window(), 0..10);
+    assert_eq!(app.tree_height(), 24 - 12);
+}
+
+#[test]
+fn n_goes_to_a_waiting_project_session() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(with_project(AgentStatus::Running)));
+    let mut list = with_project(AgentStatus::Waiting).as_ref().clone();
+    list.push(project_session(AgentStatus::Idle, 2));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(
+        flash_text(&app),
+        "The project root waits for input. Press n to go there."
+    );
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'n');
+    assert!(
+        app.project_selected(),
+        "the search wraps to the project row"
+    );
+    assert_eq!(selected_name(&app), "bdd-root-demo");
+    press(&mut app, 'n');
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    press(&mut app, 'N');
+    assert!(app.project_selected());
+    press(&mut app, ']');
+    assert_eq!(selected_name(&app), "bdd-root-demo-2");
+    assert_eq!(
+        app.session_position(),
+        Some((2, 2)),
+        "[ and ] select the project sessions"
+    );
+}
+
+#[test]
+fn a_waiting_project_session_gives_a_desktop_notification() {
+    let mut init = testutil::init(120, 30);
+    init.ui.desktop_notify = true;
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    update(&mut app, Msg::Sessions(with_project(AgentStatus::Running)));
+    let mut list = sessions_without_waiting().as_ref().clone();
+    list.push(project_session(AgentStatus::Waiting, 0));
+    let cmds = update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert!(cmds.contains(&Cmd::Notify {
+        title: "bdd · demo".to_owned(),
+        body: "The project root waits for input.".to_owned(),
+    }));
+}
+
+#[test]
+fn p_without_tmux_shows_the_reason() {
+    let mut init = testutil::init(120, 30);
+    init.tmux = Err("tmux is not installed.".to_owned());
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert!(press(&mut app, 'P').is_empty());
+    assert_eq!(flash_text(&app), "tmux is not installed.");
+    assert!(!app.project_selected());
 }

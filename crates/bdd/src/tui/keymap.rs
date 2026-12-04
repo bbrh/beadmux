@@ -9,7 +9,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("j k  ↓ ↑", "Move the selection"),
     ("h l  ← →", "Collapse or expand a bead"),
     ("space", "Collapse or expand a bead"),
-    ("g G", "Go to the first or last bead"),
+    ("g G", "Go to the first or last row"),
     ("/", "Filter the tree by id and title"),
     ("esc", "Close a dialog, clear the filter"),
     ("a", "Show or hide closed beads"),
@@ -21,6 +21,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("s", "Start an agent on the bead"),
     ("w", "Start an agent in a new git worktree"),
     ("S", "Start an agent on the next ready bead"),
+    ("P", "Start an agent in the project root, without a bead"),
     ("[ ]", "Previous or next agent of the bead"),
     ("⏎", "Focus the agent: keys go to the agent"),
     (EXIT_KEY, "End the focus: keys go to bdd again"),
@@ -49,6 +50,15 @@ pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("c", "claim"),
     ("m", "status"),
     ("C", "close"),
+    ("+", "new"),
+    ("/", "filter"),
+    ("q", "quit"),
+];
+
+/// The hints for the project section without a project session.
+pub const PROJECT_START_HINTS: &[(&str, &str)] = &[
+    ("⏎", "start an agent"),
+    ("S", "next ready"),
     ("+", "new"),
     ("/", "filter"),
     ("q", "quit"),

@@ -9,6 +9,8 @@ shows the live output of each agent next to the bead that it works on.
 (aoe). It is not a clone. It takes the aoe model of agents in tmux sessions
 with status detection, and builds it around one different idea: the unit of
 work is a bead, not a free session. Every agent session belongs to one bead.
+The one exception is a project session: a Claude Code session in the project
+root, without a bead, for work that you do with the agent directly.
 
 > `bdd` is a working name. Change it before the first release.
 
@@ -80,6 +82,15 @@ collapsed parent shows the number of agents in its subtree.
   priority, the parent and a one-line description. The parent is the selected
   bead when it is an epic, else the parent of the selected bead. `bdd` selects
   the new bead in the tree.
+- A project session: a Claude Code session in the project root, without a
+  bead (`P`, or `bdd start --project`). It gets no prompt and never has a
+  worktree. It does not use the settings `agents.<id>.args` and
+  `agents.<id>.permission_mode`, and it starts with the permission mode
+  `default`. Thus the agent always asks for permissions. The section
+  `⌂ Project root` above the beads shows one row for each project session.
+  Without a project session, the section shows the row
+  `+ Start an agent in the project root`: `Enter` or `s` on this row starts
+  one.
 - A git worktree for an agent session, with its own branch `bead/<id>`. The
   `w` key starts an agent in a new worktree. The setting `agent.worktree`
   gives a worktree to each new agent. The worktrees are in
@@ -118,6 +129,7 @@ bdd start <bead-id>             # Start a Claude Code agent on a bead, without t
 bdd start <bead-id> --worktree  # Start the agent in a new git worktree (--no-worktree: in the project root)
 bdd start <bead-id> --another   # Start one more agent on a bead that has a live agent
 bdd start --next                # Start an agent on the next ready bead
+bdd start --project             # Start a project session: the project root, no bead
 bdd ls                          # List the agent sessions, their branches and their status
 bdd attach <bead-id|session>    # Attach to the tmux session of an agent
 bdd stop <bead-id|session>      # Stop an agent
@@ -126,7 +138,8 @@ bdd doctor                      # Check the versions of bd, tmux and claude
 ```
 
 When a bead has more than one live agent, give the session name. `bdd ls`
-shows the session names.
+shows the session names. For a project session, always give the session
+name, for example `bdd attach bdd-root-myapp`.
 
 Settings are in `config.toml` in the `bdd` config directory
 (`~/.config/bdd` on Linux, `~/Library/Application Support/bdd` on macOS).
@@ -155,6 +168,7 @@ desktop_notify = false  # true: a desktop notification when an agent waits for i
 | `s` | Start an agent on the selected bead. On a bead with a live agent, `bdd` asks before it starts a second agent |
 | `w` | Start an agent on the selected bead in a new git worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
+| `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdd again (setting `ui.focus_exit_key`) |
@@ -178,7 +192,7 @@ terminal UI. `bdd` does not try to match the aoe feature set.
 
 | aoe | bdd |
 | --- | --- |
-| A Session is free. Its title is a random civilization name. | An agent session always belongs to one bead. Its title is the bead title. |
+| A Session is free. Its title is a random civilization name. | An agent session belongs to one bead. Its title is the bead title. A project session in the project root is the only session without a bead. |
 | Groups in the sidebar are folders that the user makes. | The tree is the parent-child hierarchy of beads. |
 | A project registry holds many projects. | `bdd` opens the beads workspace of the current directory. |
 | Status detection uses agent hooks and pane parsing. | The same two levels, for Claude Code only in version 1. |
