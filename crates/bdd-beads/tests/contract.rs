@@ -8,8 +8,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use bdd_beads::{
-    BdCli, BdCliConfig, BeadId, BeadStatus, BeadTree, BeadsClient, BeadsError, DepKind, Marks,
-    NewBead, ReloadReason, TreeFilter, WatchConfig, WorkspaceWatcher,
+    BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsClient, BeadsError, DepKind,
+    Marks, NewBead, ReloadReason, TreeFilter, WatchConfig, WorkspaceWatcher,
 };
 use tempfile::TempDir;
 
@@ -337,4 +337,76 @@ async fn real_bd_create_makes_root_beads_and_children() {
     let err = client.create(&odd).await.unwrap_err();
     assert!(matches!(err, BeadsError::Failed { .. }), "{err:?}");
     assert_eq!(client.list_all().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn real_bd_edit_changes_the_fields_and_the_parent() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let epic = ws.create(&["--title=Epic", "--type=epic"]);
+    let other = ws.create(&["--title=Other", "--type=epic"]);
+    let parent = format!("--parent={epic}");
+    let child = ws.create(&["--title=Child", &parent, "--description=Old"]);
+    let grandchild = ws.create(&["--title=Grandchild", &format!("--parent={child}")]);
+
+    let all = BeadEdit {
+        title: Some("-x --y".to_owned()),
+        issue_type: Some("bug".to_owned()),
+        priority: Some(0),
+        parent: Some(Some(other.clone())),
+        description: Some("-d *text*\nline two".to_owned()),
+    };
+    client.edit(&child, &all).await.unwrap();
+    let detail = client.show(&child).await.unwrap();
+    assert_eq!(detail.id, child, "the id does not change");
+    assert_eq!(detail.title, "-x --y");
+    assert_eq!((detail.issue_type.as_str(), detail.priority), ("bug", 0));
+    assert_eq!(detail.parent.as_ref(), Some(&other));
+    assert_eq!(detail.description.as_deref(), Some("-d *text*\nline two"));
+
+    let remove = BeadEdit {
+        parent: Some(None),
+        description: Some(String::new()),
+        ..BeadEdit::default()
+    };
+    client.edit(&child, &remove).await.unwrap();
+    let detail = client.show(&child).await.unwrap();
+    assert_eq!((detail.parent, detail.description), (None, None));
+    assert_eq!(detail.title, "-x --y", "a field without a change stays");
+    let listed = client.list_all().await.unwrap();
+    let made = listed.iter().find(|b| b.id == child).unwrap();
+    assert_eq!(made.parent_id(), None);
+
+    let missing = BeadId::from("zz-missing");
+    let orphan = BeadEdit {
+        parent: Some(Some(missing.clone())),
+        ..BeadEdit::default()
+    };
+    assert_eq!(
+        client.edit(&child, &orphan).await,
+        Err(BeadsError::NotFound(missing.clone()))
+    );
+    let title = BeadEdit {
+        title: Some("T".to_owned()),
+        ..BeadEdit::default()
+    };
+    assert_eq!(
+        client.edit(&missing, &title).await,
+        Err(BeadsError::NotFound(missing))
+    );
+    let cycle = BeadEdit {
+        parent: Some(Some(grandchild)),
+        ..BeadEdit::default()
+    };
+    let err = client.edit(&child, &cycle).await.unwrap_err();
+    assert!(matches!(err, BeadsError::Failed { .. }), "{err:?}");
+    let odd = BeadEdit {
+        issue_type: Some("nope".to_owned()),
+        ..BeadEdit::default()
+    };
+    let err = client.edit(&child, &odd).await.unwrap_err();
+    assert!(matches!(err, BeadsError::Failed { .. }), "{err:?}");
 }

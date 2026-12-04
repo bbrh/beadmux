@@ -10,8 +10,8 @@ use chrono::{DateTime, Utc};
 use crate::client::BeadsClient;
 use crate::error::BeadsError;
 use crate::model::{
-    Bead, BeadDetail, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead, NewBead,
-    VersionInfo, WhereInfo,
+    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead,
+    NewBead, VersionInfo, WhereInfo,
 };
 
 /// One operation of [`BeadsClient`], to inject errors and count calls.
@@ -39,6 +39,8 @@ pub enum FakeOp {
     Reopen,
     /// [`BeadsClient::create`].
     Create,
+    /// [`BeadsClient::edit`].
+    Edit,
 }
 
 #[derive(Debug)]
@@ -71,6 +73,11 @@ struct State {
 /// `<prefix>-<n>`, with the prefix of `where_info`. The id of a child is
 /// `<parent>.<n>`. `n` is the lowest number from 1 that no bead has. The
 /// parent must be in the list.
+///
+/// `edit` changes the fields of the bead in the list and of the stored
+/// detail, and sets the `parent-child` dependency of the list bead. A new
+/// parent must be in the list. Unlike `bd`, the fake does not refuse a
+/// parent that makes a cycle.
 #[derive(Debug)]
 pub struct FakeBeadsClient {
     state: Mutex<State>,
@@ -326,6 +333,64 @@ impl BeadsClient for FakeBeadsClient {
         state.beads.push(created);
         Ok(id)
     }
+
+    async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> Result<(), BeadsError> {
+        let mut guard = self.begin(FakeOp::Edit)?;
+        let state = &mut *guard;
+        let edit = edit.checked()?;
+        if let Some(Some(parent)) = &edit.parent
+            && !state.beads.iter().any(|b| &b.id == parent)
+        {
+            return Err(BeadsError::NotFound(parent.clone()));
+        }
+        let bead = state.beads.iter_mut().find(|b| &b.id == id);
+        if bead.is_none() && !state.details.contains_key(id) {
+            return Err(BeadsError::NotFound(id.clone()));
+        }
+        if let Some(bead) = bead {
+            edit_fields(&edit, Fields::of_bead(bead));
+            if let Some(parent) = &edit.parent {
+                let mut deps: Vec<Dependency> = bead
+                    .deps()
+                    .iter()
+                    .filter(|d| d.kind != DepKind::ParentChild)
+                    .cloned()
+                    .collect();
+                if let Some(parent) = parent {
+                    deps.push(dependency(
+                        id.as_str(),
+                        parent.as_str(),
+                        DepKind::ParentChild,
+                    ));
+                }
+                bead.dependencies = (!deps.is_empty()).then_some(deps);
+            }
+        }
+        if let Some(detail) = state.details.get_mut(id) {
+            edit_fields(&edit, Fields::of_detail(detail));
+        }
+        Ok(())
+    }
+}
+
+/// Applies a checked edit to the fields of a bead.
+fn edit_fields(edit: &BeadEdit, f: Fields<'_>) {
+    if let Some(title) = &edit.title {
+        f.title.clone_from(title);
+    }
+    if let Some(issue_type) = &edit.issue_type {
+        f.issue_type.clone_from(issue_type);
+    }
+    if let Some(priority) = edit.priority {
+        *f.priority = priority;
+    }
+    if let Some(parent) = &edit.parent {
+        f.parent.clone_from(parent);
+    }
+    if let Some(description) = &edit.description {
+        *f.description = (!description.is_empty()).then(|| description.clone());
+    }
+    *f.updated_at = Utc::now();
 }
 
 /// The first id `<base><n>`, with `n` from 1, that no bead has.
@@ -348,8 +413,14 @@ const DEFAULT_CLOSE_REASON: &str = "Closed";
 
 /// The fields that a write changes, in a [`Bead`] or in a [`BeadDetail`].
 struct Fields<'a> {
+    title: &'a mut String,
+    issue_type: &'a mut String,
+    priority: &'a mut u8,
+    parent: &'a mut Option<BeadId>,
+    description: &'a mut Option<String>,
     status: &'a mut BeadStatus,
     assignee: &'a mut Option<String>,
+    updated_at: &'a mut DateTime<Utc>,
     closed_at: &'a mut Option<DateTime<Utc>>,
     close_reason: &'a mut Option<String>,
 }
@@ -357,8 +428,14 @@ struct Fields<'a> {
 impl<'a> Fields<'a> {
     fn of_bead(b: &'a mut Bead) -> Self {
         Self {
+            title: &mut b.title,
+            issue_type: &mut b.issue_type,
+            priority: &mut b.priority,
+            parent: &mut b.parent,
+            description: &mut b.description,
             status: &mut b.status,
             assignee: &mut b.assignee,
+            updated_at: &mut b.updated_at,
             closed_at: &mut b.closed_at,
             close_reason: &mut b.close_reason,
         }
@@ -366,8 +443,14 @@ impl<'a> Fields<'a> {
 
     fn of_detail(d: &'a mut BeadDetail) -> Self {
         Self {
+            title: &mut d.title,
+            issue_type: &mut d.issue_type,
+            priority: &mut d.priority,
+            parent: &mut d.parent,
+            description: &mut d.description,
             status: &mut d.status,
             assignee: &mut d.assignee,
+            updated_at: &mut d.updated_at,
             closed_at: &mut d.closed_at,
             close_reason: &mut d.close_reason,
         }
@@ -682,6 +765,104 @@ mod tests {
         );
         assert!(client.list_all().await.unwrap().is_empty());
         assert_eq!(client.calls(FakeOp::Create), 4);
+    }
+
+    #[tokio::test]
+    async fn edit_changes_the_fields_and_the_parent() {
+        let mut child = bead("x-2", "Child");
+        child.parent = Some(BeadId::from("x-1"));
+        child.description = Some("Old".to_owned());
+        child.dependencies = Some(vec![
+            dependency("x-2", "x-1", DepKind::ParentChild),
+            dependency("x-2", "x-3", DepKind::Blocks),
+        ]);
+        let client =
+            FakeBeadsClient::with_beads(vec![bead("x-1", "Epic"), child, bead("x-3", "Other")]);
+        let id = BeadId::from("x-2");
+        client.set_detail(detail_from_bead(&bead("x-2", "Child"), &[]));
+
+        let edit = BeadEdit {
+            title: Some("  New title ".to_owned()),
+            issue_type: Some("bug".to_owned()),
+            priority: Some(0),
+            parent: Some(Some(BeadId::from("x-3"))),
+            description: Some(" New text ".to_owned()),
+        };
+        client.edit(&id, &edit).await.unwrap();
+        let listed = client.list_all().await.unwrap();
+        let made = &listed[1];
+        assert_eq!(
+            (made.title.as_str(), made.issue_type.as_str(), made.priority),
+            ("New title", "bug", 0)
+        );
+        assert_eq!(made.parent, Some(BeadId::from("x-3")));
+        assert_eq!(made.description.as_deref(), Some("New text"));
+        assert_eq!(
+            made.deps(),
+            [
+                dependency("x-2", "x-3", DepKind::Blocks),
+                dependency("x-2", "x-3", DepKind::ParentChild),
+            ]
+        );
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.title, "New title");
+        assert_eq!(shown.parent, Some(BeadId::from("x-3")));
+
+        let remove = BeadEdit {
+            parent: Some(None),
+            description: Some(" ".to_owned()),
+            ..BeadEdit::default()
+        };
+        client.edit(&id, &remove).await.unwrap();
+        let listed = client.list_all().await.unwrap();
+        let made = &listed[1];
+        assert_eq!(
+            (made.parent.as_ref(), made.description.as_deref()),
+            (None, None)
+        );
+        assert_eq!(made.deps(), [dependency("x-2", "x-3", DepKind::Blocks)]);
+        assert_eq!(made.title, "New title", "a field without a change stays");
+        assert_eq!(client.calls(FakeOp::Edit), 2);
+    }
+
+    #[tokio::test]
+    async fn edit_refuses_bad_changes_and_unknown_beads() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "A")]);
+        let id = BeadId::from("x-1");
+        let title = |t: &str| BeadEdit {
+            title: Some(t.to_owned()),
+            ..BeadEdit::default()
+        };
+        let bad = [
+            BeadEdit::default(),
+            title(" "),
+            BeadEdit {
+                issue_type: Some(String::new()),
+                ..BeadEdit::default()
+            },
+            BeadEdit {
+                priority: Some(5),
+                ..BeadEdit::default()
+            },
+        ];
+        for edit in bad {
+            let result = client.edit(&id, &edit).await;
+            assert!(
+                matches!(result, Err(BeadsError::InvalidEdit(_))),
+                "{edit:?}: {result:?}"
+            );
+        }
+        let missing = BeadId::from("nope");
+        let orphan = BeadEdit {
+            parent: Some(Some(missing.clone())),
+            ..BeadEdit::default()
+        };
+        let not_found = Err(BeadsError::NotFound(missing.clone()));
+        assert_eq!(client.edit(&id, &orphan).await, not_found);
+        assert_eq!(client.edit(&missing, &title("T")).await, not_found);
+        client.fail_next(FakeOp::Edit, BeadsError::Closed);
+        assert_eq!(client.edit(&id, &title("T")).await, Err(BeadsError::Closed));
+        assert_eq!(client.list_all().await.unwrap(), vec![bead("x-1", "A")]);
     }
 
     #[tokio::test]

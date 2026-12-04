@@ -83,6 +83,9 @@ pub enum BeadsError {
     /// `bd` process ran.
     #[error("bdd cannot create the bead: {0}")]
     InvalidNewBead(String),
+    /// [`crate::BeadsClient::edit`] refuses the changes. No `bd` process ran.
+    #[error("bdd cannot change the bead: {0}")]
+    InvalidEdit(String),
 }
 
 impl BeadsError {

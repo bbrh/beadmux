@@ -1,7 +1,7 @@
-//! The bead actions (`c`, `m`, `C`, `o`) and the keys of the help and the
-//! status menu.
+//! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`) and the keys
+//! of the help and the status menu.
 
-use bdd_beads::{BeadId, BeadStatus};
+use bdd_beads::{Bead, BeadEdit, BeadId, BeadStatus};
 use crossterm::event::KeyCode;
 use tui_input::Input;
 
@@ -86,6 +86,8 @@ impl App {
     }
 
     /// Reloads the beads after a success. Shows the error after a failure.
+    /// After a failed change, the next form of the bead shows the values of
+    /// that change again.
     pub(super) fn on_bead_action(
         &mut self,
         action: &BeadAction,
@@ -94,14 +96,44 @@ impl App {
     ) {
         match result {
             Ok(()) => {
-                if let Some(entry) = self.details.get_mut(action.bead()) {
-                    entry.key = None;
+                for id in self.changed_details(action) {
+                    if let Some(entry) = self.details.get_mut(&id) {
+                        entry.key = None;
+                    }
                 }
                 self.flash(Level::Info, action.done_text());
                 cmds.push(Cmd::ReloadBeads);
             }
-            Err(error) => self.report_error(action.failed_title(), error),
+            Err(mut error) => {
+                if let BeadAction::Edit { bead, edit } = action {
+                    self.edit_draft = Some((bead.clone(), edit.clone()));
+                    error.push_str(&format!(
+                        "\n\nPress e on {bead} to open the form again with your values."
+                    ));
+                }
+                self.report_error(action.failed_title(), error);
+            }
         }
+    }
+
+    /// The beads with a detail that the action changes: the bead, and after
+    /// a new parent also the old parent and the new parent. Their lists of
+    /// children change.
+    fn changed_details(&self, action: &BeadAction) -> Vec<BeadId> {
+        let mut ids = vec![action.bead().clone()];
+        if let BeadAction::Edit {
+            bead,
+            edit: BeadEdit {
+                parent: Some(new), ..
+            },
+        } = action
+        {
+            let tree = self.tree.as_ref();
+            let old = tree.and_then(|t| t.bead(bead)).and_then(Bead::parent_id);
+            ids.extend(old.cloned());
+            ids.extend(new.clone());
+        }
+        ids
     }
 
     pub(super) fn on_status_key(

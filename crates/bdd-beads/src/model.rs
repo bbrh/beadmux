@@ -479,6 +479,78 @@ impl NewBead {
     }
 }
 
+/// The changes of a bead, for [`crate::BeadsClient::edit`]. A field with
+/// the value `None` does not change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BeadEdit {
+    /// The new title. It must not be blank.
+    pub title: Option<String>,
+    /// The new type. It must not be blank. `bd` refuses a type that it does
+    /// not know.
+    pub issue_type: Option<String>,
+    /// The new priority, from 0 to [`NewBead::MAX_PRIORITY`].
+    pub priority: Option<u8>,
+    /// The new parent. `Some(None)` removes the parent.
+    pub parent: Option<Option<BeadId>>,
+    /// The new description. A blank description removes the description.
+    pub description: Option<String>,
+}
+
+impl BeadEdit {
+    /// Returns true when the edit changes no field.
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.issue_type.is_none()
+            && self.priority.is_none()
+            && self.parent.is_none()
+            && self.description.is_none()
+    }
+
+    /// Returns a copy without the spaces at the start and at the end of the
+    /// text fields, or the reason why `bd` cannot make the change.
+    pub(crate) fn checked(&self) -> Result<Self, BeadsError> {
+        let invalid = |reason: &str| Err(BeadsError::InvalidEdit(reason.to_owned()));
+        if self.is_empty() {
+            return invalid("the edit changes no field");
+        }
+        let title = self.title.as_deref().map(str::trim);
+        if title.is_some_and(str::is_empty) {
+            return invalid("the title is empty");
+        }
+        let issue_type = self.issue_type.as_deref().map(str::trim);
+        if issue_type.is_some_and(str::is_empty) {
+            return invalid("the type is empty");
+        }
+        if let Some(priority) = self.priority.filter(|p| *p > NewBead::MAX_PRIORITY) {
+            return invalid(&format!(
+                "the priority must be 0 to {}, not {priority}",
+                NewBead::MAX_PRIORITY
+            ));
+        }
+        Ok(Self {
+            title: title.map(str::to_owned),
+            issue_type: issue_type.map(str::to_owned),
+            priority: self.priority,
+            parent: self.parent.clone(),
+            description: self.description.as_deref().map(|d| d.trim().to_owned()),
+        })
+    }
+
+    /// Returns true when the bead has all the values of the edit. The edit
+    /// must come from [`BeadEdit::checked`].
+    pub(crate) fn is_in(&self, detail: &BeadDetail) -> bool {
+        let description = detail.description.as_deref().unwrap_or_default();
+        self.title.as_ref().is_none_or(|t| *t == detail.title)
+            && self
+                .issue_type
+                .as_ref()
+                .is_none_or(|t| *t == detail.issue_type)
+            && self.priority.is_none_or(|p| p == detail.priority)
+            && self.parent.as_ref().is_none_or(|p| *p == detail.parent)
+            && self.description.as_ref().is_none_or(|d| d == description)
+    }
+}
+
 /// The output of `bd create --json`. The client reads only the id.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CreatedBead {

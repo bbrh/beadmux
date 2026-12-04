@@ -126,8 +126,8 @@ async fn main_loop(
             return Ok(());
         }
         // Shift-Enter needs the keyboard enhancement: the live focus sends it
-        // to the agent, and the new bead form starts a new line.
-        let enhance = app.focus.is_some() || matches!(app.overlay, Some(Overlay::NewBead(_)));
+        // to the agent, and the bead form starts a new line.
+        let enhance = app.focus.is_some() || matches!(app.overlay, Some(Overlay::BeadForm(_)));
         term.set_key_enhancement(enhance)?;
         if app.take_dirty() {
             term.draw(app)?;

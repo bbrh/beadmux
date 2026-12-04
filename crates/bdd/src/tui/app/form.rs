@@ -1,15 +1,16 @@
-//! The form for a new bead (`+`) and the result of `bd create`.
+//! The bead form: a new bead (`+`) and the result of `bd create`, or a
+//! change of the selected bead (`e`).
 
-use bdd_beads::{Bead, BeadId, NewBead};
+use bdd_beads::{Bead, BeadEdit, BeadId, NewBead};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
-use super::{App, Cmd, Level, Overlay};
+use super::{App, BeadAction, Cmd, Level, Overlay};
 use crate::tui::textarea::TextArea;
 
 /// The types that the form offers, with their keys.
-pub const BEAD_TYPES: [(&str, char); 5] = [
+const BEAD_TYPES: [(&str, char); 5] = [
     ("task", 't'),
     ("bug", 'b'),
     ("feature", 'f'),
@@ -62,7 +63,7 @@ impl FormField {
     }
 }
 
-/// A bead that can be the parent of the new bead.
+/// A bead that can be the parent of the bead of the form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParentChoice {
     pub id: BeadId,
@@ -78,12 +79,25 @@ impl ParentChoice {
     }
 }
 
-/// The state of the form for a new bead.
+/// The bead that an edit form changes.
 #[derive(Debug, Clone)]
-pub struct NewBeadForm {
+pub struct EditTarget {
+    pub id: BeadId,
+    /// The values of the bead when the form opened.
+    before: NewBead,
+}
+
+/// The state of the bead form.
+#[derive(Debug, Clone)]
+pub struct BeadForm {
+    /// The bead that the form changes. `None`: the form makes a new bead.
+    pub target: Option<EditTarget>,
     pub field: FormField,
     pub title: Input,
-    /// The index of the type in [`BEAD_TYPES`].
+    /// The types that the form offers: [`BEAD_TYPES`], and the type of the
+    /// bead when [`BEAD_TYPES`] does not have it.
+    pub types: Vec<String>,
+    /// The index of the type in `types`.
     pub kind: usize,
     pub priority: u8,
     /// The beads that can be the parent.
@@ -93,27 +107,45 @@ pub struct NewBeadForm {
     pub description: TextArea,
 }
 
-impl NewBeadForm {
-    /// The type of the new bead.
-    pub fn issue_type(&self) -> &'static str {
-        BEAD_TYPES.get(self.kind).map_or("task", |(name, _)| name)
+impl BeadForm {
+    /// An empty form with these parent choices.
+    fn new(parents: Vec<ParentChoice>, parent: Option<usize>) -> Self {
+        Self {
+            target: None,
+            field: FormField::Title,
+            title: Input::default(),
+            types: BEAD_TYPES
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect(),
+            kind: 0,
+            priority: DEFAULT_PRIORITY,
+            parents,
+            parent,
+            description: TextArea::default(),
+        }
     }
 
-    /// The parent of the new bead.
+    /// The selected type.
+    pub fn issue_type(&self) -> &str {
+        self.types.get(self.kind).map_or("task", String::as_str)
+    }
+
+    /// The selected parent.
     pub fn parent_choice(&self) -> Option<&ParentChoice> {
         self.parents.get(self.parent?)
     }
 
-    /// The new bead, or `None` when the title is blank.
-    fn new_bead(&self) -> Option<NewBead> {
-        let title = self.title.value().trim();
-        (!title.is_empty()).then(|| NewBead {
-            title: title.to_owned(),
+    /// The values of the form, without the spaces at the start and at the
+    /// end of the title and the description.
+    fn values(&self) -> NewBead {
+        NewBead {
+            title: self.title.value().trim().to_owned(),
             issue_type: self.issue_type().to_owned(),
             priority: self.priority,
             parent: self.parent_choice().map(|c| c.id.clone()),
             description: self.description.value().trim().to_owned(),
-        })
+        }
     }
 
     /// Inserts pasted text into the active text field. In the title, a
@@ -156,7 +188,7 @@ impl NewBeadForm {
             }
             FormField::Description => self.description.handle(key),
             FormField::Type => {
-                let count = BEAD_TYPES.len();
+                let count = self.types.len();
                 if left {
                     self.kind = (self.kind + count - 1) % count;
                 } else if right {
@@ -211,46 +243,116 @@ fn is_newline(key: KeyEvent) -> bool {
     }
 }
 
+/// The changes from `before` to `after`.
+fn edit_between(before: &NewBead, after: &NewBead) -> BeadEdit {
+    fn changed<T: PartialEq + Clone>(before: &T, after: &T) -> Option<T> {
+        (before != after).then(|| after.clone())
+    }
+    BeadEdit {
+        title: changed(&before.title, &after.title),
+        issue_type: changed(&before.issue_type, &after.issue_type),
+        priority: changed(&before.priority, &after.priority),
+        parent: changed(&before.parent, &after.parent),
+        description: changed(&before.description, &after.description),
+    }
+}
+
+/// The values with the changes of `edit`.
+fn with_edit(values: NewBead, edit: BeadEdit) -> NewBead {
+    NewBead {
+        title: edit.title.unwrap_or(values.title),
+        issue_type: edit.issue_type.unwrap_or(values.issue_type),
+        priority: edit.priority.unwrap_or(values.priority),
+        parent: edit.parent.unwrap_or(values.parent),
+        description: edit.description.unwrap_or(values.description),
+    }
+}
+
 impl App {
     /// `+`: opens the form for a new bead. After a failed create, the form
     /// shows the values of that create again.
     pub(super) fn open_new_bead(&mut self) {
-        let (mut parents, mut parent) = self.parent_choices();
-        let mut form = NewBeadForm {
-            field: FormField::Title,
-            title: Input::default(),
-            kind: 0,
-            priority: DEFAULT_PRIORITY,
-            parents: Vec::new(),
-            parent: None,
-            description: TextArea::default(),
-        };
+        let (parents, parent) = self.parent_choices();
+        let mut form = BeadForm::new(parents, parent);
         if let Some(draft) = self.draft.take() {
-            form.title = Input::new(draft.title);
-            form.description = TextArea::new(&draft.description);
-            form.kind = BEAD_TYPES
+            self.fill_form(&mut form, draft);
+        }
+        self.overlay = Some(Overlay::BeadForm(Box::new(form)));
+    }
+
+    /// `e`: opens the form with the values of the selected bead. After a
+    /// failed change of the same bead, the form shows the values of that
+    /// change again.
+    pub(super) fn open_edit_bead(&mut self) {
+        let Some(bead) = self.selected_bead() else {
+            return;
+        };
+        let id = bead.id.clone();
+        let current = NewBead {
+            title: bead.title.clone(),
+            issue_type: bead.issue_type.clone(),
+            priority: bead.priority,
+            parent: bead.parent_id().cloned(),
+            description: bead.description.clone().unwrap_or_default(),
+        };
+        let mut form = BeadForm::new(self.ancestor_choices(&id), None);
+        self.fill_form(&mut form, current);
+        let before = form.values();
+        if let Some((_, edit)) = self.edit_draft.take_if(|(draft, _)| *draft == id) {
+            self.fill_form(&mut form, with_edit(before.clone(), edit));
+        }
+        form.target = Some(EditTarget { id, before });
+        self.overlay = Some(Overlay::BeadForm(Box::new(form)));
+    }
+
+    /// Puts the values in the form. A type or a parent that the form does
+    /// not offer becomes one more choice.
+    fn fill_form(&self, form: &mut BeadForm, values: NewBead) {
+        form.title = Input::new(values.title);
+        form.description = TextArea::new(&values.description);
+        form.kind = match form.types.iter().position(|t| *t == values.issue_type) {
+            Some(index) => index,
+            None => {
+                form.types.push(values.issue_type);
+                form.types.len() - 1
+            }
+        };
+        form.priority = values.priority.min(NewBead::MAX_PRIORITY);
+        form.parent = values.parent.map(|id| {
+            form.parents
                 .iter()
-                .position(|(name, _)| *name == draft.issue_type)
-                .unwrap_or(0);
-            form.priority = draft.priority.min(NewBead::MAX_PRIORITY);
-            parent = None;
-            if let Some(id) = draft.parent {
-                if !parents.iter().any(|c| c.id == id) {
+                .position(|c| c.id == id)
+                .unwrap_or_else(|| {
                     let bead = self.tree.as_ref().and_then(|t| t.bead(&id));
-                    parents.push(bead.map_or_else(
+                    form.parents.push(bead.map_or_else(
                         || ParentChoice {
                             id: id.clone(),
                             title: String::new(),
                         },
                         ParentChoice::of,
                     ));
-                }
-                parent = parents.iter().position(|c| c.id == id);
+                    form.parents.len() - 1
+                })
+        });
+    }
+
+    /// The parent choices to change a bead: the parent of the bead, the
+    /// parent of the parent, and so on to the root. A bead below the bead
+    /// cannot be the parent, because `bd` refuses a cycle.
+    fn ancestor_choices(&self, id: &BeadId) -> Vec<ParentChoice> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let mut choices: Vec<ParentChoice> = Vec::new();
+        let mut next = tree.bead(id).and_then(Bead::parent_id);
+        while let Some(parent) = next.and_then(|p| tree.bead(p)) {
+            if parent.id == *id || choices.iter().any(|c| c.id == parent.id) {
+                break;
             }
+            choices.push(ParentChoice::of(parent));
+            next = parent.parent_id();
         }
-        form.parents = parents;
-        form.parent = parent;
-        self.overlay = Some(Overlay::NewBead(form));
+        choices
     }
 
     /// The parent choices for the selected bead, and the default choice.
@@ -280,9 +382,9 @@ impl App {
         (choices, default)
     }
 
-    pub(super) fn on_new_bead_key(
+    pub(super) fn on_form_key(
         &mut self,
-        mut form: NewBeadForm,
+        mut form: Box<BeadForm>,
         key: KeyEvent,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
@@ -292,23 +394,42 @@ impl App {
                 form.description.newline();
             }
             KeyCode::Enter => {
-                if let Some(bead) = form.new_bead() {
-                    self.flash(
-                        Level::Info,
-                        format!("Creating the bead \"{}\"…", bead.title),
-                    );
-                    cmds.push(Cmd::CreateBead(bead));
+                let values = form.values();
+                if values.title.is_empty() {
+                    form.field = FormField::Title;
+                    let text = match form.target {
+                        Some(_) => "Type a title for the bead.",
+                        None => "Type a title for the new bead.",
+                    };
+                    self.flash(Level::Info, text);
+                } else {
+                    self.submit(form.target, values, cmds);
                     return None;
                 }
-                form.field = FormField::Title;
-                self.flash(Level::Info, "Type a title for the new bead.");
             }
             KeyCode::Tab => form.field = form.field.step(true),
             KeyCode::BackTab => form.field = form.field.step(false),
             KeyCode::Down | KeyCode::Up => form.arrow(key.code == KeyCode::Down),
             _ => form.edit(key),
         }
-        Some(Overlay::NewBead(form))
+        Some(Overlay::BeadForm(form))
+    }
+
+    /// Creates the bead, or changes the bead of `target`. A change with no
+    /// new value sends nothing.
+    fn submit(&mut self, target: Option<EditTarget>, values: NewBead, cmds: &mut Vec<Cmd>) {
+        let Some(EditTarget { id, before }) = target else {
+            let text = format!("Creating the bead \"{}\"…", values.title);
+            self.flash(Level::Info, text);
+            cmds.push(Cmd::CreateBead(values));
+            return;
+        };
+        let edit = edit_between(&before, &values);
+        if edit.is_empty() {
+            self.flash(Level::Info, format!("No change to {id}."));
+        } else {
+            self.bead_action(BeadAction::Edit { bead: id, edit }, cmds);
+        }
     }
 
     /// After a success, reloads the beads and selects the new bead when it

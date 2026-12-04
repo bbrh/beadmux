@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::error::BeadsError;
 use crate::model::{
-    Bead, BeadDetail, BeadId, BeadStatus, Comment, NewBead, VersionInfo, WhereInfo,
+    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, NewBead, VersionInfo, WhereInfo,
 };
 
 /// Reads and changes beads data. [`crate::BdCli`] runs the `bd` CLI. Tests
@@ -96,4 +96,22 @@ pub trait BeadsClient: Send + Sync {
     /// No write check: after a [`BeadsError::Timeout`], the bead can exist,
     /// but the client does not know its id. The next reload shows it.
     async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError>;
+
+    /// Runs `bd update [--title=<title>] [--type=<type>] [--priority=<p>]
+    /// [--parent=<id>] [--description=<text>] -- <id>` with a flag for each
+    /// field of `edit` that is not `None`.
+    ///
+    /// The client removes the spaces at the start and at the end of the
+    /// title, the type and the description. An edit with no field, a blank
+    /// title, a blank type or a priority above [`NewBead::MAX_PRIORITY`]
+    /// gives [`BeadsError::InvalidEdit`], and no `bd` process runs.
+    /// `Some(None)` as the parent gives `--parent=`, and `bd` removes the
+    /// parent. A blank description gives `--description=`, and `bd` removes
+    /// the description. The id of the bead does not change. A parent that
+    /// `bd` does not know gives [`BeadsError::NotFound`] with the parent id.
+    /// `bd` refuses a parent that makes a cycle.
+    ///
+    /// The write check (see [`BeadsClient::claim`]): the bead has all the
+    /// values of the edit.
+    async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> Result<(), BeadsError>;
 }

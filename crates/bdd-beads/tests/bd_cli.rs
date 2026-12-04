@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bdd_beads::{
-    BdCli, BdCliConfig, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind, NewBead,
+    BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind, NewBead,
 };
 use tempfile::TempDir;
 
@@ -608,6 +608,98 @@ exit 1"#,
 }
 
 #[tokio::test]
+async fn edit_passes_each_flag_and_its_value_as_one_element() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let id = BeadId::from("t-1");
+    let all = BeadEdit {
+        title: Some(" -x --y ".to_owned()),
+        issue_type: Some("bug".to_owned()),
+        priority: Some(0),
+        parent: Some(Some(BeadId::from("t-g11"))),
+        description: Some(" -d line1\nline2 ".to_owned()),
+    };
+    client.edit(&id, &all).await.unwrap();
+    let remove = BeadEdit {
+        parent: Some(None),
+        description: Some(" ".to_owned()),
+        ..BeadEdit::default()
+    };
+    client.edit(&id, &remove).await.unwrap();
+    let priority = BeadEdit {
+        priority: Some(4),
+        ..BeadEdit::default()
+    };
+    client.edit(&id, &priority).await.unwrap();
+    assert_eq!(
+        argv_log(&bd),
+        [
+            "[update][--title=-x --y][--type=bug][--priority=0][--parent=t-g11]\
+             [--description=-d line1",
+            "line2][--][t-1]",
+            "[update][--parent=][--description=][--][t-1]",
+            "[update][--priority=4][--][t-1]",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn edit_refuses_bad_changes_without_bd() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let blank_title = BeadEdit {
+        title: Some(" \t".to_owned()),
+        ..BeadEdit::default()
+    };
+    let blank_type = BeadEdit {
+        issue_type: Some(" ".to_owned()),
+        ..BeadEdit::default()
+    };
+    let low = BeadEdit {
+        priority: Some(5),
+        ..BeadEdit::default()
+    };
+    for edit in [BeadEdit::default(), blank_title, blank_type, low] {
+        let result = client.edit(&BeadId::from("t-1"), &edit).await;
+        assert!(
+            matches!(result, Err(BeadsError::InvalidEdit(_))),
+            "{edit:?}: {result:?}"
+        );
+    }
+    assert!(bd.calls().is_empty(), "no bd process");
+}
+
+#[tokio::test]
+async fn edit_reports_an_unknown_parent_and_an_unknown_bead() {
+    let bd = FakeBd::new(
+        r#"case "$*" in
+  *--parent=*) cat "$F/update_missing_parent.stderr" >&2 ;;
+  *) cat "$F/update_missing.stderr" >&2 ;;
+esac
+exit 1"#,
+    );
+    let client = bd.client();
+    let orphan = BeadEdit {
+        parent: Some(Some(BeadId::from("t-nope"))),
+        ..BeadEdit::default()
+    };
+    assert_eq!(
+        client.edit(&BeadId::from("t-7pi.1"), &orphan).await,
+        Err(BeadsError::NotFound(BeadId::from("t-nope")))
+    );
+    let title = BeadEdit {
+        title: Some("T".to_owned()),
+        ..BeadEdit::default()
+    };
+    let missing = BeadId::from("t-nope");
+    assert_eq!(
+        client.edit(&missing, &title).await,
+        Err(BeadsError::NotFound(missing))
+    );
+    assert_eq!(bd.calls().len(), 2, "no retry and no check");
+}
+
+#[tokio::test]
 async fn refused_claim_is_a_failure() {
     let bd = FakeBd::new("cat \"$F/claim_closed.stderr\" >&2\nexit 1");
     let err = bd.client().claim(&BeadId::from("t-6s1")).await.unwrap_err();
@@ -662,6 +754,9 @@ enum Write {
     SetStatus(BeadStatus),
     Close,
     Reopen,
+    /// An edit of the title, the priority, the parent and the description.
+    /// The other values are the values of [`show_json`].
+    Edit(&'static str),
 }
 
 async fn run_write(client: &BdCli, write: Write) -> Result<(), BeadsError> {
@@ -671,6 +766,16 @@ async fn run_write(client: &BdCli, write: Write) -> Result<(), BeadsError> {
         Write::SetStatus(status) => client.set_status(&id, status).await,
         Write::Close => client.close(&id, "x").await,
         Write::Reopen => client.reopen(&id).await,
+        Write::Edit(title) => {
+            let edit = BeadEdit {
+                title: Some(title.to_owned()),
+                priority: Some(2),
+                parent: Some(None),
+                description: Some(String::new()),
+                ..BeadEdit::default()
+            };
+            client.edit(&id, &edit).await
+        }
     }
 }
 
@@ -694,6 +799,8 @@ async fn timed_out_write_is_checked_with_show() {
         (Write::Close, None, false),
         (Write::Reopen, in_progress, true),
         (Write::Reopen, Some(show_json("closed", None)), false),
+        (Write::Edit("T"), Some(show_json("open", None)), true),
+        (Write::Edit("U"), Some(show_json("open", None)), false),
     ];
     // The first start of the program can be slow. It must not count in the
     // short timeout below.

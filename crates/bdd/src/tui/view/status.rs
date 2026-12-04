@@ -8,7 +8,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::context::ToolState;
-use crate::tui::app::{App, FormField, Level, Overlay};
+use crate::tui::app::{App, BeadForm, FormField, Level, Overlay};
 use crate::tui::keymap;
 use crate::tui::text;
 use crate::tui::theme;
@@ -86,13 +86,7 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::Prompt { .. }) => keymap::PROMPT_HINTS,
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
-        Some(Overlay::NewBead(ref form)) => match form.field {
-            FormField::Title => keymap::FORM_TITLE_HINTS,
-            FormField::Description => keymap::FORM_DESCRIPTION_HINTS,
-            FormField::Type => keymap::FORM_TYPE_HINTS,
-            FormField::Priority => keymap::FORM_PRIORITY_HINTS,
-            FormField::Parent => keymap::FORM_PARENT_HINTS,
-        },
+        Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
         Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
         Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
@@ -100,6 +94,24 @@ fn hint_set(app: &App) -> Hints {
         None => return bead_hints(app),
     };
     Hints::of(set)
+}
+
+/// The hints of the active field, then the hints of `⏎` and `esc`.
+fn form_hints(form: &BeadForm) -> Hints {
+    let mut set = match form.field {
+        FormField::Title => keymap::FORM_TITLE_HINTS,
+        FormField::Description => keymap::FORM_DESCRIPTION_HINTS,
+        FormField::Type => keymap::FORM_TYPE_HINTS,
+        FormField::Priority => keymap::FORM_PRIORITY_HINTS,
+        FormField::Parent => keymap::FORM_PARENT_HINTS,
+    }
+    .to_vec();
+    set.push(match form.target {
+        Some(_) => keymap::FORM_SAVE_HINT,
+        None => keymap::FORM_CREATE_HINT,
+    });
+    set.push(keymap::FORM_CANCEL_HINT);
+    Hints { set, last: None }
 }
 
 fn bead_hints(app: &App) -> Hints {

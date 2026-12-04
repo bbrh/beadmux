@@ -82,6 +82,10 @@ collapsed parent shows the number of agents in its subtree.
   priority, the parent and a description. The parent is the selected
   bead when it is an epic, else the parent of the selected bead. `bdd` selects
   the new bead in the tree.
+- Edit a bead in the UI (`e`). The same form shows the title, the type, the
+  priority, the parent and the description of the selected bead. The parent
+  choices are no parent, the current parent, and the parents of the current
+  parent up to the root. `bdd` sends only the changed fields to `bd update`.
 - A project session: a Claude Code session in the project root, without a
   bead (`P`, or `bdd start --project`). It gets no prompt and never has a
   worktree. It does not use the settings `agents.<id>.args` and
@@ -118,7 +122,8 @@ collapsed parent shows the number of agents in its subtree.
 - Containers or sandboxes.
 - Plugins.
 - Agents other than Claude Code. The design has space for more agents.
-- Edits of bead text in `bdd`. Use `bd edit` or `bd update`.
+- Edits of the design, the acceptance criteria, the notes, the labels and the
+  dependencies in `bdd`. Use `bd edit` or `bd update`.
 - Native Windows. Use WSL2.
 
 ## Requirements
@@ -192,6 +197,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed` |
 | `o` | Reopen a closed bead |
 | `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In the description, `Ctrl-j` or `Shift-Enter` starts a new line |
+| `e` | Edit the bead in the same form. `Enter` saves the changes |
 | `?` | Show all key bindings |
 | `q` | Quit. The agents continue to run |
 

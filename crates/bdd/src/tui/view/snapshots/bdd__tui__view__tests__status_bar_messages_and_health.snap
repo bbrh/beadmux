@@ -10,7 +10,7 @@ expression: "format!(\"{first}\\n{second}\")"
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ s start  w no worktree  S next ready  c claim  m status  C close  + new  / filter  ? help     bd ✓  tmux ✕ │"
+"│ s start  w no worktree  S next ready  c claim  m status  C close  e edit  + new  ? help       bd ✓  tmux ✕ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open ────────────────────┬ bdtest-hkd · Epic: auth ────────────────────── Agent │ Details ╮"

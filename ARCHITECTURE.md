@@ -157,7 +157,7 @@ bdd/
 │           ├── cli/            # clap: start, ls, attach, stop, hook, doctor
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
-│               ├── app/        # actions.rs (bead actions and starts), create.rs (new bead form), tests.rs
+│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
@@ -242,6 +242,14 @@ pub struct NewBead {                     // the input of `bd create`
     pub description: String,             // blank: no description
 }
 
+pub struct BeadEdit {                    // the input of `bd update` for an edit; None: no change
+    pub title: Option<String>,
+    pub issue_type: Option<String>,
+    pub priority: Option<u8>,
+    pub parent: Option<Option<BeadId>>,  // Some(None): remove the parent
+    pub description: Option<String>,     // blank: remove the description
+}
+
 pub struct AgentSession {
     pub name: String,                    // tmux session name, for example "bdd-bdtest-hkd_2"
     pub bead_id: BeadId,                 // empty for a project session
@@ -291,14 +299,16 @@ Rules for the model:
 | `bd update --status <s> -- <id>` | Change the status from the UI (`m`). | 2 |
 | `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
 | `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] --json` | Create a bead from the UI (`+`). | 2 |
+| `bd update [--title=<t>] [--type=<type>] [--priority=<p>] [--parent=<id>] [--description=<d>] -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
 | `bd events tail --follow --since <seq>` | Incremental updates, when the `bd` version has it. | 3 |
 
 `bdd` runs `bd` with argv elements, never through a shell. It sets
 `BEADS_DIR` to the workspace path, so that `bd` opens the same workspace when
 the current directory changes. The write commands put `--` before the id and
 give the close reason as one argv element (`--reason=<r>`), so bead text
-cannot become a flag. `bd create` gives each flag and its value as one argv
-element, for example `--title=<t>`, for the same reason.
+cannot become a flag. `bd create` and the `bd update` of an edit give each
+flag and its value as one argv element, for example `--title=<t>`, for the
+same reason.
 
 ### 7.2 One command at a time
 
@@ -323,8 +333,9 @@ from the server mode and from newer `bd` versions.
 **Writes** (phase 2): a lock error causes the same retries. When a write
 times out, `BdCli` kills the process, but the change can be in place. Then
 `BdCli` runs `bd show` and checks the bead: `in_progress` with an assignee for
-a claim, the new status for a status change, `closed` for a close, and not
-`closed` for a reopen. When the change is in place, the write succeeds. Else
+a claim, the new status for a status change, `closed` for a close, not
+`closed` for a reopen, and all the new values for an edit. When the change is
+in place, the write succeeds. Else
 `BdCli` reports the timeout. The check cannot tell this change from an earlier
 change with the same result.
 
@@ -409,6 +420,19 @@ The contract tests confirm these facts:
   a JSON error `invalid issue type`. `BdCli` refuses a blank title, a blank
   type and a priority above 4 (`BeadsError::InvalidNewBead`), and no `bd`
   process runs.
+- `bd update --title=<t> --type=<type> --priority=<p> --parent=<id>
+  --description=<d> -- <id>` changes only the given fields (`bd` 1.3.4). The
+  id of the bead does not change, also when the parent changes. `--parent=`
+  removes the parent, and `--description=` removes the description. The
+  update works on a closed bead, and the status stays. An unknown parent
+  gives exit code 1 and `issue <id> not found`. `BdCli` maps it to
+  `BeadsError::NotFound` with the parent id. A parent below the bead gives
+  `adding dependency would create a cycle`, the bead itself as the parent
+  gives `cannot add self-dependency`, and an unknown type gives
+  `invalid issue type`. `bd update` without a field prints
+  `No updates specified` and exits with 0. `BdCli` refuses an edit without a
+  field, a blank title, a blank type and a priority above 4
+  (`BeadsError::InvalidEdit`), and no `bd` process runs.
 
 ## 8. Agent integration
 
@@ -842,7 +866,7 @@ enum Cmd {                               // extract
     SendInput { name: String, input: AgentInput },
     StreamPane(Option<StreamTarget>),
     DropInputQueue(String),
-    Bead(BeadAction),                    // Claim, SetStatus, Close, Reopen
+    Bead(BeadAction),                    // Claim, SetStatus, Close, Reopen, Edit
     CreateBead(NewBead),
     LoadReady,
     Notify { title: String, body: String },
@@ -932,8 +956,8 @@ layout does not change.
   process.
 - `f` attaches the terminal to the agent session full screen (8.8).
 - The TUI pushes the crossterm keyboard enhancement flag
-  `DISAMBIGUATE_ESCAPE_CODES` only while the focus is on or the new bead
-  form (9.6) is open, and only when the terminal supports it (the kitty
+  `DISAMBIGUATE_ESCAPE_CODES` only while the focus is on or the bead form
+  (9.6) is open, and only when the terminal supports it (the kitty
   keyboard protocol). Then the terminal reports Shift-Enter: the agent gets
   `S-Enter`, and the form starts a new line. The TUI pops the flag when the
   focus ends, when the form closes, before an attach, at exit and at a
@@ -989,6 +1013,20 @@ layout does not change.
   When the filter hides the new bead, the selection stays and a message tells
   the user. After a failure, the TUI shows the error, and the next `+` opens
   the form with the same values.
+- `e` opens the same form with the values of the selected bead. The title of
+  the form is `Edit <id>`, and the status bar shows `⏎ save the changes`.
+  The type choices also have the type of the bead when it is not one of the
+  five types. The parent choices are no parent, the current parent, and the
+  parents of the current parent up to the root. A bead below the bead cannot
+  be the parent, because `bd` refuses a cycle. `e` does nothing on the
+  project section.
+- `Enter` compares the values with the values at the open of the form. It
+  sends `Cmd::Bead(BeadAction::Edit)` with only the changed fields. With no
+  change, the form closes with a message and sends nothing. After a success,
+  the TUI loads the details of the bead again, and after a new parent also
+  the details of the old and the new parent. After a failure, the TUI shows
+  the error, and the next `e` on the same bead opens the form with the same
+  values.
 - The help overlay scrolls when the terminal is too small (`j` `k`, the
   arrows, `PgUp` `PgDn`, `g` `G`).
 
@@ -1198,7 +1236,8 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 - A git worktree and a branch `bead/<id>` for each new bead agent session, by
   default (8.9). `w`, `--no-worktree` and `agent.worktree = false` start the
   agent in the project root.
-- Bead actions in the UI: claim, change status, close, reopen (9.6).
+- Bead actions in the UI: claim, change status, close, reopen, create and
+  edit (9.6).
 - More than one agent session on one bead (8.10, 9.5).
 - Desktop notifications for `Waiting` (8.11).
 - "Start an agent on the next ready bead", from `bd ready --json` (9.5).
@@ -1216,7 +1255,8 @@ CLI commands `start`, `ls`, `attach` and `stop`.
 2. Press `s` on the same bead and confirm. The tree marker shows `×2`, and
    `[` `]` change the session in the Agent view.
 3. Press `c`, `m`, `C` and `o` on a bead. `bd show` gives each new state, and
-   the tree shows it in 2 seconds or less.
+   the tree shows it in 2 seconds or less. Press `e`, change the title and
+   the parent, and press `Enter`. `bd show` gives the new values.
 4. Press `S`. An agent starts on the first ready bead that is not an epic and
    has no assignee.
 

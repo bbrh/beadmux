@@ -1,5 +1,5 @@
 //! Dialogs over the main screen: help, prompt and close reason inputs, the
-//! status menu, the new bead form, confirmations and errors.
+//! status menu, the bead form, confirmations and errors.
 
 use bdd_beads::{BeadId, NewBead};
 use ratatui::buffer::Buffer;
@@ -10,8 +10,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
 use crate::tui::app::{
-    App, BEAD_TYPES, FormField, NewBeadForm, Overlay, PROJECT_ID, STATUS_CHOICES, label,
-    status_label,
+    App, BeadForm, FormField, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label,
 };
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
@@ -37,7 +36,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             status_menu(app, bead, *index, area, buf);
             None
         }
-        Overlay::NewBead(form) => new_bead_form(form, area, buf),
+        Overlay::BeadForm(form) => bead_form(form, area, buf),
         Overlay::ConfirmStart { bead, worktree, .. } => {
             let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
             let question = if live == 1 {
@@ -202,13 +201,12 @@ fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buf
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 44, &lines);
 }
 
-/// The most rows that the description of a new bead shows.
+/// The most rows that the description in the bead form shows.
 const DESCRIPTION_ROWS: usize = 8;
 
-/// The form for a new bead: one row for each field, and more rows for a
-/// long description. Returns the cursor position when a text field is
-/// active.
-fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
+/// The bead form: one row for each field, and more rows for a long
+/// description. Returns the cursor position when a text field is active.
+fn bead_form(form: &BeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let width = area.width.saturating_sub(8).min(80);
     let label_width = FormField::ALL
         .iter()
@@ -251,8 +249,7 @@ fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Pos
                 }
                 FormField::Type => {
                     let kind = form.kind;
-                    let names = BEAD_TYPES.iter().map(|(name, _)| (*name).to_owned());
-                    spans.extend(radio(names, |i| i == kind));
+                    spans.extend(radio(form.types.iter().cloned(), |i| i == kind));
                 }
                 FormField::Priority => {
                     let names = (0..=NewBead::MAX_PRIORITY).map(|p| format!("P{p}"));
@@ -272,7 +269,11 @@ fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Pos
         .collect();
     let indent = " ".repeat(value_x);
     lines.extend(rows.map(|r| Line::raw(format!("{indent}{}", r.trim_end()))));
-    let inner = dialog(area, buf, " New bead ", theme::ACCENT_BRIGHT, width, &lines);
+    let title = match &form.target {
+        Some(target) => format!(" Edit {} ", target.id),
+        None => " New bead ".to_owned(),
+    };
+    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, width, &lines);
     let hidden = description.rows.len().saturating_sub(scroll + visible);
     mark_hidden(inner, buf, scroll, hidden);
     let index = FormField::ALL.iter().position(|f| *f == form.field)?;

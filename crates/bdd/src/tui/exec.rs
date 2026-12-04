@@ -296,6 +296,7 @@ async fn bead_action(beads: &dyn BeadsClient, action: BeadAction) -> Msg {
         BeadAction::SetStatus(id, status) => beads.set_status(id, *status).await,
         BeadAction::Close { bead, reason } => beads.close(bead, reason).await,
         BeadAction::Reopen(id) => beads.reopen(id).await,
+        BeadAction::Edit { bead, edit } => beads.edit(bead, edit).await,
     };
     Msg::BeadActionDone(action, result.map_err(|e| e.to_string()))
 }
@@ -596,8 +597,8 @@ pub fn to_text(raw: &str) -> Text<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bdd_beads::BeadStatus;
     use bdd_beads::fake::{FakeBeadsClient, FakeOp, bead};
+    use bdd_beads::{BeadEdit, BeadStatus};
 
     #[test]
     fn resize_waits_for_the_capture_interval_of_the_same_session() {
@@ -813,6 +814,17 @@ mod tests {
         assert_eq!(first_status(&client).await, Some(BeadStatus::Closed));
         bead_action(&client, BeadAction::Reopen(id.clone())).await;
         assert_eq!(first_status(&client).await, Some(BeadStatus::Open));
+        let edit = BeadAction::Edit {
+            bead: id.clone(),
+            edit: BeadEdit {
+                title: Some("Uno".to_owned()),
+                ..BeadEdit::default()
+            },
+        };
+        bead_action(&client, edit).await;
+        let beads = client.list_all().await.unwrap_or_default();
+        assert_eq!(beads.first().map(|b| b.title.as_str()), Some("Uno"));
+        assert_eq!(client.calls(FakeOp::Edit), 1);
 
         client.fail_next(FakeOp::Claim, bdd_beads::BeadsError::Closed);
         match bead_action(&client, BeadAction::Claim(id)).await {

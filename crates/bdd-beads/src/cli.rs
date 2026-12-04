@@ -14,7 +14,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::client::BeadsClient;
 use crate::error::BeadsError;
 use crate::model::{
-    Bead, BeadDetail, BeadId, BeadStatus, Comment, CreatedBead, NewBead, VersionInfo, WhereInfo,
+    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, CreatedBead, NewBead, VersionInfo,
+    WhereInfo,
 };
 
 const LIST_ARGS: [&str; 5] = ["list", "--all", "--limit", "0", "--json"];
@@ -273,27 +274,59 @@ impl BeadsClient for BdCli {
         let created: CreatedBead = parse(&command, &out)?;
         Ok(created.id)
     }
+
+    async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> Result<(), BeadsError> {
+        let edit = edit.checked()?;
+        // One element for each flag and its value, as for `bd create`.
+        let mut args = vec!["update".to_owned()];
+        if let Some(title) = &edit.title {
+            args.push(format!("--title={title}"));
+        }
+        if let Some(issue_type) = &edit.issue_type {
+            args.push(format!("--type={issue_type}"));
+        }
+        if let Some(priority) = edit.priority {
+            args.push(format!("--priority={priority}"));
+        }
+        if let Some(parent) = &edit.parent {
+            let parent = parent.as_ref().map_or("", BeadId::as_str);
+            args.push(format!("--parent={parent}"));
+        }
+        if let Some(description) = &edit.description {
+            args.push(format!("--description={description}"));
+        }
+        args.extend(argv(&["--", id.as_str()]));
+        let parent = edit.parent.clone().flatten();
+        self.write(id, args, Done::Edited(edit))
+            .await
+            .map_err(|e| match &parent {
+                Some(parent) => not_found(e, parent),
+                None => e,
+            })
+    }
 }
 
 /// The state of a bead after a write, for the check after a timeout.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Done {
     Claimed,
     Status(BeadStatus),
     Closed,
     Reopened,
+    Edited(BeadEdit),
 }
 
 impl Done {
-    fn matches(self, detail: &BeadDetail) -> bool {
+    fn matches(&self, detail: &BeadDetail) -> bool {
         match self {
             Self::Claimed => {
                 detail.status == BeadStatus::InProgress
                     && detail.assignee.as_deref().is_some_and(|a| !a.is_empty())
             }
-            Self::Status(status) => detail.status == status,
+            Self::Status(status) => detail.status == *status,
             Self::Closed => detail.status == BeadStatus::Closed,
             Self::Reopened => detail.status != BeadStatus::Closed,
+            Self::Edited(edit) => edit.is_in(detail),
         }
     }
 }
@@ -499,8 +532,9 @@ fn summarize_stderr(stderr: &str) -> Option<String> {
 /// Maps the error of `bd` for an id that `bd` does not know to
 /// [`BeadsError::NotFound`]. `bd` 1.0.5, and the writes and `bd comments` of
 /// `bd` 1.3.4, print `no issue found matching "<id>"`. `bd show` of `bd` 1.3.4
-/// prints `Issue <id> not found`, and `bd create` prints
-/// `parent issue <id> not found`.
+/// prints `Issue <id> not found`, `bd create` prints
+/// `parent issue <id> not found`, and `bd update --parent=<id>` prints
+/// `issue <id> not found`.
 fn not_found(error: BeadsError, id: &BeadId) -> BeadsError {
     match &error {
         BeadsError::Failed { message, .. } => {

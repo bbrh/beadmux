@@ -18,8 +18,8 @@ pub use cli::{BdCli, BdCliConfig};
 pub use client::BeadsClient;
 pub use error::BeadsError;
 pub use model::{
-    Bead, BeadDetail, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead, NewBead,
-    VersionInfo, WhereInfo, natural_cmp,
+    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead,
+    NewBead, VersionInfo, WhereInfo, natural_cmp,
 };
 pub use tree::{BeadTree, MarkSummary, Marks, TreeFilter, TreeRow, TreeState};
 pub use watch::{ReloadReason, WatchConfig, WatchError, WorkspaceWatcher};

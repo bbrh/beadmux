@@ -259,6 +259,17 @@ fn new_bead_form() {
 }
 
 #[test]
+fn edit_bead_form() {
+    let mut app = loaded(110, 16);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    let title = draw(&app);
+    update(&mut app, key(KeyCode::BackTab));
+    let description = draw(&app);
+    assert_snapshot!(format!("{title}\n{description}"));
+}
+
+#[test]
 fn new_bead_form_with_a_long_description() {
     let mut app = loaded(110, 20);
     select(&mut app, "bdtest-hkd.1");

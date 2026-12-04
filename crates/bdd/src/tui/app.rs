@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bdd_beads::{
-    Bead, BeadDetail, BeadId, BeadStatus, BeadTree, BeadsError, Comment, Marks, NewBead,
+    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment, Marks, NewBead,
     TreeFilter, TreeRow, TreeState,
 };
 use bdd_core::AgentStatus;
@@ -183,13 +183,18 @@ pub enum BeadAction {
         reason: String,
     },
     Reopen(BeadId),
+    /// A change of the fields of a bead (`e`).
+    Edit {
+        bead: BeadId,
+        edit: BeadEdit,
+    },
 }
 
 impl BeadAction {
     pub fn bead(&self) -> &BeadId {
         match self {
             Self::Claim(id) | Self::SetStatus(id, _) | Self::Reopen(id) => id,
-            Self::Close { bead, .. } => bead,
+            Self::Close { bead, .. } | Self::Edit { bead, .. } => bead,
         }
     }
 
@@ -203,6 +208,7 @@ impl BeadAction {
             }
             Self::Close { .. } => format!("Closing {id}…"),
             Self::Reopen(_) => format!("Reopening {id}…"),
+            Self::Edit { .. } => format!("Changing {id}…"),
         }
     }
 
@@ -216,6 +222,7 @@ impl BeadAction {
             }
             Self::Close { .. } => format!("Closed {id}."),
             Self::Reopen(_) => format!("Reopened {id}."),
+            Self::Edit { .. } => format!("Changed {id}."),
         }
     }
 
@@ -227,6 +234,7 @@ impl BeadAction {
             Self::SetStatus(..) => format!("Cannot change the status of {id}"),
             Self::Close { .. } => format!("Cannot close {id}"),
             Self::Reopen(_) => format!("Cannot reopen {id}"),
+            Self::Edit { .. } => format!("Cannot change {id}"),
         }
     }
 }
@@ -343,8 +351,8 @@ pub enum Overlay {
         bead: BeadId,
         input: Input,
     },
-    /// The form for a new bead (`+`).
-    NewBead(NewBeadForm),
+    /// The bead form: a new bead (`+`) or a change of a bead (`e`).
+    BeadForm(Box<BeadForm>),
     Error {
         title: String,
         body: String,
@@ -409,6 +417,8 @@ pub struct App {
     project_selected: bool,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
+    /// The last change of a bead that failed, for the next form of the bead.
+    edit_draft: Option<(BeadId, BeadEdit)>,
     /// The new bead to select when the tree has it.
     created: Option<BeadId>,
     selected: Option<BeadId>,
@@ -454,6 +464,7 @@ impl App {
             exit_key: exit_key.as_ref().copied().unwrap_or_default(),
             project_selected: false,
             draft: None,
+            edit_draft: None,
             created: None,
             selected: None,
             stream: None,
@@ -910,7 +921,7 @@ impl App {
             Some(Overlay::Prompt { input, .. } | Overlay::CloseReason { input, .. }) => {
                 insert(input);
             }
-            Some(Overlay::NewBead(form)) => form.paste(pasted),
+            Some(Overlay::BeadForm(form)) => form.paste(pasted),
             _ => {}
         }
     }
@@ -949,7 +960,7 @@ impl App {
                 }),
             },
             Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
-            Overlay::NewBead(form) => self.on_new_bead_key(form, key, cmds),
+            Overlay::BeadForm(form) => self.on_form_key(form, key, cmds),
             Overlay::CloseReason { bead, mut input } => match key.code {
                 KeyCode::Esc => None,
                 KeyCode::Enter => {
@@ -1087,6 +1098,7 @@ impl App {
             KeyCode::Char('C') => self.open_close_reason(),
             KeyCode::Char('o') => self.reopen(cmds),
             KeyCode::Char('+') => self.open_new_bead(),
+            KeyCode::Char('e') => self.open_edit_bead(),
             KeyCode::Enter => self.enter(),
             KeyCode::Char('f') => self.attach(cmds),
             KeyCode::Char('p') => self.open_prompt(),
@@ -1860,9 +1872,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 }
 
 mod actions;
-mod create;
+mod form;
 
-pub use create::{BEAD_TYPES, FormField, NewBeadForm};
+pub use form::{BeadForm, FormField};
 
 #[cfg(test)]
 mod tests;

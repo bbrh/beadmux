@@ -1,5 +1,5 @@
 use bdd_beads::fake::FakeBeadsClient;
-use bdd_beads::{BeadId, BeadsClient, BeadsError};
+use bdd_beads::{BeadEdit, BeadId, BeadsClient, BeadsError};
 use bdd_core::AgentStatus;
 use bdd_core::config::PanelView;
 use chrono::TimeDelta;
@@ -1574,10 +1574,10 @@ fn shift_enter_in_the_focus_goes_as_s_enter() {
     assert_eq!(inputs(&cmds), [key_input("S-Enter")]);
 }
 
-fn form(app: &App) -> &NewBeadForm {
+fn form(app: &App) -> &BeadForm {
     match &app.overlay {
-        Some(Overlay::NewBead(form)) => form,
-        other => panic!("no new bead form: {other:?}"),
+        Some(Overlay::BeadForm(form)) => form,
+        other => panic!("no bead form: {other:?}"),
     }
 }
 
@@ -1816,6 +1816,199 @@ fn failed_create_keeps_the_values_for_the_next_form() {
 
     press(&mut app, '+');
     assert_eq!(form(&app).title.value(), "", "the values are used once");
+}
+
+fn edit_of(cmds: &[Cmd]) -> Option<(BeadId, BeadEdit)> {
+    bead_cmds(cmds).into_iter().find_map(|a| match a {
+        BeadAction::Edit { bead, edit } => Some((bead, edit)),
+        _ => None,
+    })
+}
+
+fn target_of_form(app: &App) -> Option<&str> {
+    form(app).target.as_ref().map(|t| t.id.as_str())
+}
+
+#[test]
+fn edit_form_shows_the_bead_and_sends_only_the_changes() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'e').is_empty());
+    assert_eq!(target_of_form(&app), Some("bdtest-hkd.2"));
+    let shown = form(&app);
+    assert_eq!(shown.field, FormField::Title);
+    assert_eq!(shown.title.value(), "Session store");
+    assert_eq!((shown.issue_type(), shown.priority), ("task", 2));
+    assert!(shown.description.value().starts_with("Store the sessions"));
+    assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
+    assert_eq!(form(&app).parents.len(), 1, "the epic is a root bead");
+
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(edit_of(&cmds), None);
+    assert!(app.overlay.is_none());
+    assert_eq!(flash_text(&app), "No change to bdtest-hkd.2.");
+
+    press(&mut app, 'e');
+    type_text(&mut app, " v2");
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'b');
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, '1');
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(parent_of_form(&app), None);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        edit_of(&cmds),
+        Some((
+            id("bdtest-hkd.2"),
+            BeadEdit {
+                title: Some("Session store v2".to_owned()),
+                issue_type: Some("bug".to_owned()),
+                priority: Some(1),
+                parent: Some(None),
+                description: None,
+            }
+        ))
+    );
+    assert!(app.overlay.is_none());
+    assert_eq!(flash_text(&app), "Changing bdtest-hkd.2…");
+
+    // The title is required, and esc cancels.
+    press(&mut app, 'e');
+    update(&mut app, ctrl('u'));
+    update(&mut app, key(KeyCode::Tab));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(edit_of(&cmds), None);
+    assert_eq!(form(&app).field, FormField::Title);
+    assert_eq!(flash_text(&app), "Type a title for the bead.");
+    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, Msg::Paste("Changed\ntext".to_owned()));
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+    assert_eq!(edit_of(&cmds), None);
+}
+
+#[test]
+fn edit_form_offers_the_ancestors_as_the_parent() {
+    let mut list = beads();
+    let mut deep = bdd_beads::fake::bead("bdtest-hkd.2.1", "Redis client");
+    deep.parent = Some(id("bdtest-hkd.2"));
+    deep.issue_type = "decision".to_owned();
+    list.push(deep);
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::BeadsLoaded(Ok(list)));
+    press(&mut app, 'L');
+    select(&mut app, "bdtest-hkd.2.1");
+    press(&mut app, 'e');
+    let parents: Vec<&str> = form(&app).parents.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(parents, ["bdtest-hkd.2", "bdtest-hkd"]);
+    assert_eq!(parent_of_form(&app), Some("bdtest-hkd.2"));
+    assert_eq!(form(&app).issue_type(), "decision", "a type of the bead");
+
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(form(&app).issue_type(), "task");
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(form(&app).issue_type(), "decision");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(parent_of_form(&app), None);
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let parent = Some(Some(id("bdtest-hkd")));
+    assert_eq!(
+        edit_of(&cmds),
+        Some((
+            id("bdtest-hkd.2.1"),
+            BeadEdit {
+                parent,
+                ..BeadEdit::default()
+            }
+        ))
+    );
+
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 'e');
+    assert!(form(&app).parents.is_empty(), "a root bead");
+    assert_eq!(parent_of_form(&app), None);
+    update(&mut app, key(KeyCode::Esc));
+
+    // The project section is not a bead.
+    update(&mut app, Msg::Sessions(with_project(AgentStatus::Idle)));
+    press(&mut app, 'g');
+    press(&mut app, 'k');
+    assert!(app.project_selected());
+    assert!(press(&mut app, 'e').is_empty());
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn edit_reloads_after_a_success_and_keeps_the_values_after_a_failure() {
+    let mut app = loaded(120, 30);
+    // The selected bead loads its detail again at once.
+    select(&mut app, "bdtest-q7d");
+    let key_now = Some((clock(), 0));
+    for bead in ["bdtest-hkd.2", "bdtest-hkd", "bdtest-k2m", "bdtest-a91"] {
+        app.details.insert(
+            id(bead),
+            DetailEntry {
+                key: key_now,
+                ..DetailEntry::default()
+            },
+        );
+    }
+    let edit = BeadEdit {
+        title: Some("Session cache".to_owned()),
+        parent: Some(Some(id("bdtest-k2m"))),
+        ..BeadEdit::default()
+    };
+    let action = BeadAction::Edit {
+        bead: id("bdtest-hkd.2"),
+        edit: edit.clone(),
+    };
+    let cmds = update(&mut app, Msg::BeadActionDone(action.clone(), Ok(())));
+    assert!(cmds.contains(&Cmd::ReloadBeads));
+    assert_eq!(flash_text(&app), "Changed bdtest-hkd.2.");
+    let stale = |app: &App, bead: &str| app.details[&id(bead)].key.is_none();
+    assert!(stale(&app, "bdtest-hkd.2"));
+    assert!(stale(&app, "bdtest-hkd"), "the old parent");
+    assert!(stale(&app, "bdtest-k2m"), "the new parent");
+    assert!(!stale(&app, "bdtest-a91"));
+
+    let failed = Msg::BeadActionDone(action, Err("bd: database is locked".to_owned()));
+    let cmds = update(&mut app, failed);
+    assert!(!cmds.contains(&Cmd::ReloadBeads));
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, body })
+            if title == "Cannot change bdtest-hkd.2"
+                && body.starts_with("bd: database is locked")
+                && body.ends_with("Press e on bdtest-hkd.2 to open the form again with your values.")
+    ));
+    update(&mut app, key(KeyCode::Esc));
+
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'e');
+    assert_eq!(form(&app).title.value(), "Login form", "a different bead");
+    update(&mut app, key(KeyCode::Esc));
+
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    assert_eq!(form(&app).title.value(), "Session cache");
+    assert_eq!(parent_of_form(&app), Some("bdtest-k2m"));
+    assert_eq!(form(&app).parents.len(), 2);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(edit_of(&cmds), Some((id("bdtest-hkd.2"), edit)));
+
+    press(&mut app, 'e');
+    assert_eq!(
+        form(&app).title.value(),
+        "Session store",
+        "the values are used once"
+    );
 }
 
 /// A project session: no bead, in the project root.
