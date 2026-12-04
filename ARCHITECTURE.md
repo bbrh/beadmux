@@ -912,10 +912,12 @@ layout does not change.
   process.
 - `f` attaches the terminal to the agent session full screen (8.8).
 - The TUI pushes the crossterm keyboard enhancement flag
-  `DISAMBIGUATE_ESCAPE_CODES` only while the focus is on, and only when the
-  terminal supports it (the kitty keyboard protocol). Then the terminal
-  reports Shift-Enter, and the agent gets `S-Enter`. The TUI pops the flag
-  when the focus ends, before an attach, at exit and at a panic.
+  `DISAMBIGUATE_ESCAPE_CODES` only while the focus is on or the new bead
+  form (9.6) is open, and only when the terminal supports it (the kitty
+  keyboard protocol). Then the terminal reports Shift-Enter: the agent gets
+  `S-Enter`, and the form starts a new line. The TUI pops the flag when the
+  focus ends, when the form closes, before an attach, at exit and at a
+  panic.
 
 ### 9.5 Agent sessions of a bead
 
@@ -947,9 +949,17 @@ layout does not change.
   message. After a failure, it shows the error of `bd`.
 - `+` opens the form for a new bead. The fields are the title (required),
   the type (`task`, `bug`, `feature`, `epic` or `chore`), the priority (`P0`
-  to `P4`, default `P2`), the parent and a one-line description. `Tab`, `↑`
-  and `↓` select a field. `←` and `→` change the type, the priority and the
-  parent. `t` `b` `f` `e` `c` set the type, and `0` to `4` set the priority.
+  to `P4`, default `P2`), the parent and a description. `Tab`, `↑` and `↓`
+  select a field. `←` and `→` change the type, the priority and the parent.
+  `t` `b` `f` `e` `c` set the type, and `0` to `4` set the priority.
+- The description can have more than one line. `Ctrl-j`, `Shift-Enter` and
+  `Alt-Enter` start a new line, because some terminals send `Alt-Enter` for
+  `Shift-Enter`. A terminal without the kitty keyboard protocol sends
+  `Enter` for `Shift-Enter`: then only `Ctrl-j` starts a new line. In the
+  description, `↑` and `↓` move the cursor one line, and select a field only
+  from the first line and the last line. A paste keeps its line breaks. The
+  form wraps the description at the spaces and shows at most 8 rows around
+  the cursor. The border tells how many rows it hides.
   The parent choices are no parent, the parent of the selected bead and the
   selected bead. The default is the selected bead when it is an epic, else
   the parent of the selected bead. `Enter` sends `Cmd::CreateBead`.

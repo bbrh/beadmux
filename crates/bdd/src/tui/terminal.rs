@@ -101,8 +101,9 @@ impl Term {
     }
 
     /// Turns the keyboard enhancement on or off. bdd turns it on only for
-    /// the live focus: then the terminal reports Shift-Enter, and the agent
-    /// gets `S-Enter`. A terminal without the kitty protocol keeps its keys.
+    /// the live focus and the new bead form: then the terminal reports
+    /// Shift-Enter. The agent gets `S-Enter`, and the form starts a new
+    /// line. A terminal without the kitty protocol keeps its keys.
     pub fn set_key_enhancement(&mut self, on: bool) -> io::Result<()> {
         if !self.can_enhance || !self.active || ENHANCED.load(Ordering::SeqCst) == on {
             return Ok(());

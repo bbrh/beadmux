@@ -9,7 +9,8 @@ pub fn width(s: &str) -> usize {
     Span::raw(s).width()
 }
 
-fn char_width(c: char) -> usize {
+/// The display width of a character in terminal columns.
+pub fn char_width(c: char) -> usize {
     let mut buf = [0; 4];
     width(c.encode_utf8(&mut buf))
 }

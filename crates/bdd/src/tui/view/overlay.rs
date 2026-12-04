@@ -150,9 +150,15 @@ fn help(app: &App, scroll: usize, area: Rect, buf: &mut Buffer) {
         &shown,
     );
     let hidden = lines.len().saturating_sub(scroll + visible);
-    let more = match (scroll > 0, hidden > 0) {
-        (_, true) => format!(" ↓ {hidden} more "),
-        (true, false) => format!(" ↑ {scroll} more "),
+    mark_hidden(inner, buf, scroll, hidden);
+}
+
+/// Shows on the bottom border of a dialog how many rows it hides: below the
+/// last row, else above the first row.
+fn mark_hidden(inner: Rect, buf: &mut Buffer, above: usize, below: usize) {
+    let more = match (above > 0, below > 0) {
+        (_, true) => format!(" ↓ {below} more "),
+        (true, false) => format!(" ↑ {above} more "),
         (false, false) => return,
     };
     let more = Line::styled(more, theme::faint());
@@ -196,8 +202,12 @@ fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buf
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 44, &lines);
 }
 
-/// The form for a new bead: one row for each field. Returns the cursor
-/// position when a text field is active.
+/// The most rows that the description of a new bead shows.
+const DESCRIPTION_ROWS: usize = 8;
+
+/// The form for a new bead: one row for each field, and more rows for a
+/// long description. Returns the cursor position when a text field is
+/// active.
 fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let width = area.width.saturating_sub(8).min(80);
     let label_width = FormField::ALL
@@ -209,7 +219,14 @@ fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Pos
     // The pointer, the label and the inner padding of the dialog.
     let value_x = 2 + label_width;
     let field = usize::from(width.saturating_sub(4)).saturating_sub(value_x + 1);
-    let lines: Vec<Line<'static>> = FormField::ALL
+    let description = form.description.wrap(field);
+    // The other fields and the dialog take 8 rows of the screen.
+    let visible = DESCRIPTION_ROWS
+        .min(usize::from(area.height.saturating_sub(8)))
+        .max(1);
+    let scroll = description.cursor.0.saturating_sub(visible - 1);
+    let mut rows = description.rows.iter().skip(scroll).take(visible);
+    let mut lines: Vec<Line<'static>> = FormField::ALL
         .iter()
         .map(|&row| {
             let active = row == form.field;
@@ -225,7 +242,12 @@ fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Pos
             match row {
                 FormField::Title => spans.push(input_span(&form.title, "Required", field)),
                 FormField::Description => {
-                    spans.push(input_span(&form.description, "Optional", field));
+                    let row = rows.next().map_or("", |r| r.trim_end());
+                    spans.push(if form.description.is_empty() {
+                        Span::styled(text::truncate("Optional", field), theme::faint())
+                    } else {
+                        Span::raw(row.to_owned())
+                    });
                 }
                 FormField::Type => {
                     let kind = form.kind;
@@ -248,14 +270,27 @@ fn new_bead_form(form: &NewBeadForm, area: Rect, buf: &mut Buffer) -> Option<Pos
             Line::from(spans)
         })
         .collect();
+    let indent = " ".repeat(value_x);
+    lines.extend(rows.map(|r| Line::raw(format!("{indent}{}", r.trim_end()))));
     let inner = dialog(area, buf, " New bead ", theme::ACCENT_BRIGHT, width, &lines);
-    let input = form.input(form.field)?;
-    let row = FormField::ALL.iter().position(|f| *f == form.field)?;
-    let cursor = input
-        .visual_cursor()
-        .saturating_sub(input.visual_scroll(field));
-    let x = u16::try_from(value_x + cursor).unwrap_or(0);
-    let y = u16::try_from(row).unwrap_or(0);
+    let hidden = description.rows.len().saturating_sub(scroll + visible);
+    mark_hidden(inner, buf, scroll, hidden);
+    let index = FormField::ALL.iter().position(|f| *f == form.field)?;
+    let (row, column) = match form.field {
+        FormField::Title => {
+            let title = &form.title;
+            (
+                0,
+                title
+                    .visual_cursor()
+                    .saturating_sub(title.visual_scroll(field)),
+            )
+        }
+        FormField::Description => (description.cursor.0 - scroll, description.cursor.1),
+        _ => return None,
+    };
+    let x = u16::try_from(value_x + column).unwrap_or(0);
+    let y = u16::try_from(index + row).unwrap_or(0);
     Some(Position::new(inner.x + x, inner.y + y))
 }
 

@@ -15,6 +15,7 @@ mod terminal;
 #[cfg(test)]
 mod testutil;
 mod text;
+mod textarea;
 mod theme;
 mod view;
 
@@ -29,7 +30,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
-use self::app::{App, AppInit, Cmd, Msg, update};
+use self::app::{App, AppInit, Cmd, Msg, Overlay, update};
 use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
@@ -123,7 +124,10 @@ async fn main_loop(
         if terminal::panicked() {
             return Ok(());
         }
-        term.set_key_enhancement(app.focus.is_some())?;
+        // Shift-Enter needs the keyboard enhancement: the live focus sends it
+        // to the agent, and the new bead form starts a new line.
+        let enhance = app.focus.is_some() || matches!(app.overlay, Some(Overlay::NewBead(_)));
+        term.set_key_enhancement(enhance)?;
         if app.take_dirty() {
             term.draw(app)?;
         }

@@ -79,7 +79,7 @@ collapsed parent shows the number of agents in its subtree.
 - Bead actions in the UI: claim, change the status, close with a reason, and
   reopen.
 - Create a bead in the UI (`+`). A form asks for the title, the type, the
-  priority, the parent and a one-line description. The parent is the selected
+  priority, the parent and a description. The parent is the selected
   bead when it is an epic, else the parent of the selected bead. `bdd` selects
   the new bead in the tree.
 - A project session: a Claude Code session in the project root, without a
@@ -182,7 +182,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed` |
 | `o` | Reopen a closed bead |
-| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead |
+| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In the description, `Ctrl-j` or `Shift-Enter` starts a new line |
 | `?` | Show all key bindings |
 | `q` | Quit. The agents continue to run |
 

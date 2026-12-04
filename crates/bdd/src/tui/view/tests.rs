@@ -259,6 +259,36 @@ fn new_bead_form() {
 }
 
 #[test]
+fn new_bead_form_with_a_long_description() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, '+');
+    type_text(&mut app, "Fix the login");
+    update(&mut app, key(KeyCode::BackTab));
+    let text = "The login form fails when the password has a space. Check the form \
+        and the API handler.\n\nSteps:\n1. Open the login page.\n\
+        2. Type a password with a space.\n3. Press Enter.\n4. See the error.\n\n\
+        Expected: the login works.";
+    update(&mut app, Msg::Paste(text.to_owned()));
+    // 8 of the 10 rows show, and the cursor is on the last row. The value
+    // column starts at 15 + 2 + 15.
+    let mut at_end = terminal(&app);
+    let end = at_end.backend().to_string();
+    at_end
+        .backend_mut()
+        .assert_cursor_position(Position::new(32 + 26, 15));
+    for _ in 0..8 {
+        update(&mut app, key(KeyCode::Up));
+    }
+    let mut at_start = terminal(&app);
+    let start = at_start.backend().to_string();
+    at_start
+        .backend_mut()
+        .assert_cursor_position(Position::new(32 + 26, 8));
+    assert_snapshot!(format!("{end}\n{start}"));
+}
+
+#[test]
 fn start_confirmation_dialog() {
     let mut app = loaded(110, 12);
     select(&mut app, "bdtest-hkd.2");

@@ -106,9 +106,17 @@ pub const PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "cancel")];
 /// The hints while the input for the close reason is open.
 pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];
 
-/// The hints while a text field of the new bead form is active.
-pub const FORM_TEXT_HINTS: &[(&str, &str)] = &[
+/// The hints while the title field of the new bead form is active.
+pub const FORM_TITLE_HINTS: &[(&str, &str)] = &[
     ("tab ↑↓", "field"),
+    ("⏎", "create the bead"),
+    ("esc", "cancel"),
+];
+
+/// The hints while the description field of the new bead form is active.
+pub const FORM_DESCRIPTION_HINTS: &[(&str, &str)] = &[
+    ("^j ⇧⏎", "new line"),
+    ("tab", "field"),
     ("⏎", "create the bead"),
     ("esc", "cancel"),
 ];

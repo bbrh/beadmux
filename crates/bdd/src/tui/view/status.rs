@@ -87,7 +87,8 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::NewBead(ref form)) => match form.field {
-            FormField::Title | FormField::Description => keymap::FORM_TEXT_HINTS,
+            FormField::Title => keymap::FORM_TITLE_HINTS,
+            FormField::Description => keymap::FORM_DESCRIPTION_HINTS,
             FormField::Type => keymap::FORM_TYPE_HINTS,
             FormField::Priority => keymap::FORM_PRIORITY_HINTS,
             FormField::Parent => keymap::FORM_PARENT_HINTS,

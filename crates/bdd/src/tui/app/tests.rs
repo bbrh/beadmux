@@ -1535,7 +1535,7 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     update(&mut app, key(KeyCode::Down));
     assert_eq!(form(&app).field, FormField::Description);
-    update(&mut app, Msg::Paste(" Line one\nline two ".to_owned()));
+    update(&mut app, Msg::Paste(" Line one\r\nline two \n".to_owned()));
 
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(
@@ -1545,7 +1545,7 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
             issue_type: "bug".to_owned(),
             priority: 1,
             parent: Some(id("bdtest-hkd")),
-            description: "Line one line two".to_owned(),
+            description: "Line one\nline two".to_owned(),
         }]
     );
     assert!(app.overlay.is_none());
@@ -1561,6 +1561,65 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     let cmds = update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none(), "esc cancels the form");
     assert!(create_cmds(&cmds).is_empty());
+}
+
+fn key_with(code: KeyCode, modifiers: crossterm::event::KeyModifiers) -> Msg {
+    Msg::Key(crossterm::event::KeyEvent::new(code, modifiers))
+}
+
+#[test]
+fn new_bead_description_has_more_lines() {
+    use crossterm::event::KeyModifiers;
+
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, '+');
+    update(&mut app, Msg::Paste("Title\nwith a break".to_owned()));
+    assert_eq!(form(&app).title.value(), "Title with a break");
+    // Ctrl-j in the title does not add a line.
+    update(
+        &mut app,
+        key_with(KeyCode::Char('j'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(form(&app).field, FormField::Title);
+
+    update(&mut app, key(KeyCode::BackTab));
+    assert_eq!(form(&app).field, FormField::Description);
+    type_text(&mut app, "one");
+    update(
+        &mut app,
+        key_with(KeyCode::Char('j'), KeyModifiers::CONTROL),
+    );
+    type_text(&mut app, "two");
+    update(&mut app, key_with(KeyCode::Enter, KeyModifiers::SHIFT));
+    type_text(&mut app, "three");
+    update(&mut app, key_with(KeyCode::Enter, KeyModifiers::ALT));
+    type_text(&mut app, "four");
+    assert_eq!(form(&app).description.value(), "one\ntwo\nthree\nfour");
+
+    // The arrows move between the lines, and from the first line to the
+    // field above.
+    for _ in 0..3 {
+        update(&mut app, key(KeyCode::Up));
+    }
+    assert_eq!(form(&app).field, FormField::Description);
+    update(&mut app, key(KeyCode::Up));
+    assert_eq!(form(&app).field, FormField::Parent);
+    update(&mut app, key(KeyCode::Down));
+    update(&mut app, key(KeyCode::End));
+    update(&mut app, key(KeyCode::Delete));
+    assert_eq!(form(&app).description.value(), "onetwo\nthree\nfour");
+    for _ in 0..2 {
+        update(&mut app, key(KeyCode::Down));
+    }
+    assert_eq!(form(&app).field, FormField::Description);
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(form(&app).field, FormField::Title, "the last line");
+
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let created = create_cmds(&cmds);
+    assert_eq!(created.len(), 1, "enter creates the bead");
+    assert_eq!(created[0].description, "onetwo\nthree\nfour");
 }
 
 #[test]
@@ -1641,7 +1700,7 @@ fn failed_create_keeps_the_values_for_the_next_form() {
         issue_type: "feature".to_owned(),
         priority: 3,
         parent: Some(id("bdtest-hkd")),
-        description: "In the header".to_owned(),
+        description: "In the header\nnext to the logo".to_owned(),
     };
     let cmds = update(
         &mut app,
@@ -1658,7 +1717,7 @@ fn failed_create_keeps_the_values_for_the_next_form() {
     press(&mut app, '+');
     let shown = form(&app);
     assert_eq!(shown.title.value(), "Dark mode toggle");
-    assert_eq!(shown.description.value(), "In the header");
+    assert_eq!(shown.description.value(), "In the header\nnext to the logo");
     assert_eq!((shown.issue_type(), shown.priority), ("feature", 3));
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     let cmds = update(&mut app, key(KeyCode::Enter));

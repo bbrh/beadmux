@@ -1,11 +1,12 @@
 //! The form for a new bead (`+`) and the result of `bd create`.
 
 use bdd_beads::{Bead, BeadId, NewBead};
-use crossterm::event::{Event, KeyCode, KeyEvent};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
 use super::{App, Cmd, Level, Overlay};
+use crate::tui::textarea::TextArea;
 
 /// The types that the form offers, with their keys.
 pub const BEAD_TYPES: [(&str, char); 5] = [
@@ -89,7 +90,7 @@ pub struct NewBeadForm {
     pub parents: Vec<ParentChoice>,
     /// The index of the parent in `parents`. `None`: no parent.
     pub parent: Option<usize>,
-    pub description: Input,
+    pub description: TextArea,
 }
 
 impl NewBeadForm {
@@ -101,23 +102,6 @@ impl NewBeadForm {
     /// The parent of the new bead.
     pub fn parent_choice(&self) -> Option<&ParentChoice> {
         self.parents.get(self.parent?)
-    }
-
-    /// The input of the field, when the field holds text.
-    pub fn input(&self, field: FormField) -> Option<&Input> {
-        match field {
-            FormField::Title => Some(&self.title),
-            FormField::Description => Some(&self.description),
-            _ => None,
-        }
-    }
-
-    fn active_input(&mut self) -> Option<&mut Input> {
-        match self.field {
-            FormField::Title => Some(&mut self.title),
-            FormField::Description => Some(&mut self.description),
-            _ => None,
-        }
     }
 
     /// The new bead, or `None` when the title is blank.
@@ -132,26 +116,45 @@ impl NewBeadForm {
         })
     }
 
-    /// Inserts pasted text into the active text field. A control character,
-    /// for example a line break, becomes a space.
+    /// Inserts pasted text into the active text field. In the title, a
+    /// control character, for example a line break, becomes a space.
     pub(super) fn paste(&mut self, text: &str) {
-        if let Some(input) = self.active_input() {
-            for c in text.chars() {
-                let c = if c.is_control() { ' ' } else { c };
-                input.handle(InputRequest::InsertChar(c));
+        match self.field {
+            FormField::Title => {
+                for c in text.chars() {
+                    let c = if c.is_control() { ' ' } else { c };
+                    self.title.handle(InputRequest::InsertChar(c));
+                }
             }
+            FormField::Description => self.description.insert_str(text),
+            _ => {}
+        }
+    }
+
+    /// `↑` or `↓`: moves the cursor one line in the description. On the
+    /// first or the last line, and in the other fields, selects the
+    /// previous or the next field.
+    fn arrow(&mut self, down: bool) {
+        let moved = self.field == FormField::Description
+            && if down {
+                self.description.down()
+            } else {
+                self.description.up()
+            };
+        if !moved {
+            self.field = self.field.step(down);
         }
     }
 
     /// Applies a key that does not move between the fields.
     fn edit(&mut self, key: KeyEvent) {
-        if let Some(input) = self.active_input() {
-            input.handle_event(&Event::Key(key));
-            return;
-        }
         let left = matches!(key.code, KeyCode::Left | KeyCode::Char('h'));
         let right = matches!(key.code, KeyCode::Right | KeyCode::Char('l' | ' '));
         match self.field {
+            FormField::Title => {
+                self.title.handle_event(&Event::Key(key));
+            }
+            FormField::Description => self.description.handle(key),
             FormField::Type => {
                 let count = BEAD_TYPES.len();
                 if left {
@@ -178,7 +181,7 @@ impl NewBeadForm {
                 }
             }
             FormField::Parent if left || right => self.step_parent(right),
-            _ => {}
+            FormField::Parent => {}
         }
     }
 
@@ -195,6 +198,19 @@ impl NewBeadForm {
     }
 }
 
+/// The keys that start a new line in the description: `Ctrl-j`,
+/// `Shift-Enter` and `Alt-Enter`. Some terminals send `Alt-Enter` for
+/// `Shift-Enter`.
+fn is_newline(key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('j') => key.modifiers == KeyModifiers::CONTROL,
+        KeyCode::Enter => key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT),
+        _ => false,
+    }
+}
+
 impl App {
     /// `+`: opens the form for a new bead. After a failed create, the form
     /// shows the values of that create again.
@@ -207,11 +223,11 @@ impl App {
             priority: DEFAULT_PRIORITY,
             parents: Vec::new(),
             parent: None,
-            description: Input::default(),
+            description: TextArea::default(),
         };
         if let Some(draft) = self.draft.take() {
             form.title = Input::new(draft.title);
-            form.description = Input::new(draft.description);
+            form.description = TextArea::new(&draft.description);
             form.kind = BEAD_TYPES
                 .iter()
                 .position(|(name, _)| *name == draft.issue_type)
@@ -272,6 +288,9 @@ impl App {
     ) -> Option<Overlay> {
         match key.code {
             KeyCode::Esc => return None,
+            _ if form.field == FormField::Description && is_newline(key) => {
+                form.description.newline();
+            }
             KeyCode::Enter => {
                 if let Some(bead) = form.new_bead() {
                     self.flash(
@@ -284,8 +303,9 @@ impl App {
                 form.field = FormField::Title;
                 self.flash(Level::Info, "Type a title for the new bead.");
             }
-            KeyCode::Tab | KeyCode::Down => form.field = form.field.step(true),
-            KeyCode::BackTab | KeyCode::Up => form.field = form.field.step(false),
+            KeyCode::Tab => form.field = form.field.step(true),
+            KeyCode::BackTab => form.field = form.field.step(false),
+            KeyCode::Down | KeyCode::Up => form.arrow(key.code == KeyCode::Down),
             _ => form.edit(key),
         }
         Some(Overlay::NewBead(form))

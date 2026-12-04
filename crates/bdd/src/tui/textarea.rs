@@ -1,0 +1,334 @@
+//! A text input with more than one line. Each line is a one-line input, so
+//! the keys in a line are the keys of the one-line inputs.
+
+use std::mem;
+
+use crossterm::event::{Event, KeyEvent};
+use tui_input::backend::crossterm::to_input_request;
+use tui_input::{Input, InputRequest};
+
+use crate::tui::text;
+
+/// The lines and the cursor. The cursor is in `current`.
+#[derive(Debug, Clone, Default)]
+pub struct TextArea {
+    /// The lines above the cursor line, from the top.
+    above: Vec<Input>,
+    current: Input,
+    /// The lines below the cursor line, from the bottom: the last item is
+    /// the line directly below the cursor line.
+    below: Vec<Input>,
+    /// The column for `up` and `down`: the column before the first of
+    /// these moves, so that a short line between does not change it.
+    goal: Option<usize>,
+}
+
+/// The text area wrapped to a width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrapped {
+    pub rows: Vec<String>,
+    /// The row and the column of the cursor.
+    pub cursor: (usize, usize),
+}
+
+impl TextArea {
+    /// A text area with the text. The cursor is at the end.
+    pub fn new(value: &str) -> Self {
+        let mut area = Self::default();
+        area.insert_str(value);
+        area
+    }
+
+    /// The text. A line break is `\n`.
+    pub fn value(&self) -> String {
+        self.lines()
+            .map(Input::value)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.above.is_empty() && self.below.is_empty() && self.current.value().is_empty()
+    }
+
+    /// Inserts text at the cursor. `\n`, `\r\n` and `\r` start a new line.
+    /// Another control character, for example a tab, becomes a space.
+    pub fn insert_str(&mut self, text: &str) {
+        for c in text.replace("\r\n", "\n").chars() {
+            match c {
+                '\n' | '\r' => self.newline(),
+                c if c.is_control() => self.insert(' '),
+                c => self.insert(c),
+            }
+        }
+    }
+
+    fn insert(&mut self, c: char) {
+        self.goal = None;
+        self.current.handle(InputRequest::InsertChar(c));
+    }
+
+    /// Splits the cursor line at the cursor.
+    pub fn newline(&mut self) {
+        self.goal = None;
+        let (head, tail) = split(self.current.value(), self.current.cursor());
+        self.above.push(Input::new(head));
+        self.current = Input::new(tail).with_cursor(0);
+    }
+
+    /// Moves the cursor to the line above, in the goal column if the line is
+    /// long enough. Returns false on the first line.
+    pub fn up(&mut self) -> bool {
+        let Some(line) = self.above.pop() else {
+            return false;
+        };
+        let column = *self.goal.get_or_insert(self.current.cursor());
+        self.below.push(mem::replace(&mut self.current, line));
+        self.set_cursor(column);
+        true
+    }
+
+    /// Moves the cursor to the line below, in the goal column if the line is
+    /// long enough. Returns false on the last line.
+    pub fn down(&mut self) -> bool {
+        let Some(line) = self.below.pop() else {
+            return false;
+        };
+        let column = *self.goal.get_or_insert(self.current.cursor());
+        self.above.push(mem::replace(&mut self.current, line));
+        self.set_cursor(column);
+        true
+    }
+
+    /// Applies an edit key. Backspace at the start of a line and Delete at
+    /// the end of a line join two lines. Left and Right go across lines.
+    pub fn handle(&mut self, key: KeyEvent) {
+        let Some(request) = to_input_request(&Event::Key(key)) else {
+            return;
+        };
+        let at_start = self.current.cursor() == 0;
+        let at_end = self.current.cursor() == self.current.value().chars().count();
+        match request {
+            InputRequest::DeletePrevChar if at_start => {
+                if let Some(line) = self.above.pop() {
+                    let column = line.value().chars().count();
+                    self.current = Input::new(format!("{}{}", line.value(), self.current.value()));
+                    self.set_cursor(column);
+                }
+            }
+            InputRequest::DeleteNextChar if at_end => {
+                if let Some(line) = self.below.pop() {
+                    let column = self.current.cursor();
+                    self.current = Input::new(format!("{}{}", self.current.value(), line.value()));
+                    self.set_cursor(column);
+                }
+            }
+            InputRequest::GoToPrevChar if at_start => {
+                if self.up() {
+                    self.set_cursor(usize::MAX);
+                }
+            }
+            InputRequest::GoToNextChar if at_end => {
+                if self.down() {
+                    self.set_cursor(0);
+                }
+            }
+            request => {
+                self.current.handle(request);
+            }
+        }
+        self.goal = None;
+    }
+
+    /// Wraps the lines at word boundaries to `columns`. A word that is longer
+    /// than a row is cut. The cursor can be in the column `columns`, after
+    /// the last character of a full row.
+    pub fn wrap(&self, columns: usize) -> Wrapped {
+        let columns = columns.max(1);
+        let mut rows = Vec::new();
+        let mut cursor = (0, 0);
+        for (index, line) in self.lines().enumerate() {
+            let chars: Vec<char> = line.value().chars().collect();
+            let starts = row_starts(&chars, columns);
+            if index == self.above.len() {
+                let at = line.cursor();
+                let row = starts.iter().rposition(|&s| s <= at).unwrap_or(0);
+                let start = starts.get(row).copied().unwrap_or(0);
+                let column = chars.get(start..at).map_or(0, width);
+                cursor = (rows.len() + row, column);
+            }
+            let ends = starts.iter().skip(1).copied().chain([chars.len()]);
+            for (start, end) in starts.iter().copied().zip(ends) {
+                rows.push(chars.get(start..end).unwrap_or_default().iter().collect());
+            }
+        }
+        Wrapped { rows, cursor }
+    }
+
+    fn lines(&self) -> impl Iterator<Item = &Input> {
+        self.above
+            .iter()
+            .chain([&self.current])
+            .chain(self.below.iter().rev())
+    }
+
+    /// Sets the cursor in the cursor line. A column after the end of the
+    /// line puts the cursor at the end.
+    fn set_cursor(&mut self, column: usize) {
+        self.current = mem::take(&mut self.current).with_cursor(column);
+    }
+}
+
+/// Splits a string before the character at `index`.
+fn split(s: &str, index: usize) -> (String, String) {
+    let at = s.char_indices().nth(index).map_or(s.len(), |(i, _)| i);
+    (s[..at].to_owned(), s[at..].to_owned())
+}
+
+fn width(chars: &[char]) -> usize {
+    chars.iter().map(|&c| text::char_width(c)).sum()
+}
+
+/// The index of the first character of each row when a line wraps to
+/// `columns`. A row breaks after its last space, else before the character
+/// that does not fit. A space that does not fit stays at the end of the
+/// row, in the column of the cursor.
+fn row_starts(chars: &[char], columns: usize) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut start = 0;
+    let mut used = 0;
+    let mut after_space = None;
+    for (i, &c) in chars.iter().enumerate() {
+        let w = text::char_width(c);
+        if used + w > columns && i > start {
+            if c == ' ' {
+                start = i + 1;
+                starts.push(start);
+                used = 0;
+                after_space = None;
+                continue;
+            }
+            start = after_space.filter(|&s| s > start).unwrap_or(i);
+            starts.push(start);
+            used = chars.get(start..i).map_or(0, width);
+            after_space = None;
+        }
+        used += w;
+        if c == ' ' {
+            after_space = Some(i + 1);
+        }
+    }
+    starts
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    use super::*;
+
+    fn press(area: &mut TextArea, code: KeyCode) {
+        area.handle(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn cursor(area: &TextArea) -> (usize, usize) {
+        area.wrap(20).cursor
+    }
+
+    #[test]
+    fn line_breaks_start_new_lines() {
+        let mut area = TextArea::new("one\r\ntwo\rthree\tfour");
+        assert_eq!(area.value(), "one\ntwo\nthree four");
+        assert!(!area.is_empty());
+        area.insert_str("\n");
+        assert_eq!(area.value(), "one\ntwo\nthree four\n");
+        assert!(TextArea::new("").is_empty());
+        assert!(!TextArea::new("\n").is_empty());
+    }
+
+    #[test]
+    fn newline_splits_the_line_at_the_cursor() {
+        let mut area = TextArea::new("headtail");
+        for _ in 0..4 {
+            press(&mut area, KeyCode::Left);
+        }
+        area.newline();
+        assert_eq!(area.value(), "head\ntail");
+        assert_eq!(cursor(&area), (1, 0));
+        area.insert_str("x");
+        assert_eq!(area.value(), "head\nxtail");
+    }
+
+    #[test]
+    fn backspace_and_delete_join_lines() {
+        let mut area = TextArea::new("ab\ncd");
+        press(&mut area, KeyCode::Home);
+        press(&mut area, KeyCode::Backspace);
+        assert_eq!(area.value(), "abcd");
+        assert_eq!(cursor(&area), (0, 2));
+        area.newline();
+        assert!(area.up());
+        press(&mut area, KeyCode::End);
+        press(&mut area, KeyCode::Delete);
+        assert_eq!(area.value(), "abcd");
+        assert_eq!(cursor(&area), (0, 2));
+        press(&mut area, KeyCode::Home);
+        press(&mut area, KeyCode::Backspace);
+        assert_eq!(area.value(), "abcd", "no line above the first line");
+    }
+
+    #[test]
+    fn arrows_move_across_lines() {
+        let mut area = TextArea::new("long line\nab\nlast line");
+        assert_eq!(cursor(&area), (2, 9));
+        assert!(area.up());
+        assert_eq!(cursor(&area), (1, 2), "the line is shorter");
+        assert!(area.up());
+        assert_eq!(cursor(&area), (0, 9), "the goal column");
+        assert!(!area.up(), "the first line");
+        press(&mut area, KeyCode::Home);
+        press(&mut area, KeyCode::Left);
+        assert_eq!(cursor(&area), (0, 0));
+        press(&mut area, KeyCode::End);
+        press(&mut area, KeyCode::Right);
+        assert_eq!(cursor(&area), (1, 0));
+        press(&mut area, KeyCode::Left);
+        assert_eq!(cursor(&area), (0, 9));
+        assert!(area.down());
+        assert_eq!(cursor(&area), (1, 2));
+        assert!(area.down());
+        assert!(!area.down(), "the last line");
+        assert_eq!(cursor(&area), (2, 9));
+    }
+
+    #[test]
+    fn wrap_breaks_rows_at_spaces() {
+        let wrapped = TextArea::new("the quick brown fox\n\nabcdefghij").wrap(8);
+        assert_eq!(
+            wrapped.rows,
+            ["the ", "quick ", "brown ", "fox", "", "abcdefgh", "ij"]
+        );
+        assert_eq!(wrapped.cursor, (6, 2));
+    }
+
+    #[test]
+    fn cursor_can_follow_a_full_row() {
+        let mut area = TextArea::new("abcd efgh");
+        let wrapped = area.wrap(4);
+        assert_eq!(wrapped.rows, ["abcd ", "efgh"]);
+        assert_eq!(wrapped.cursor, (1, 4));
+        for _ in 0..5 {
+            press(&mut area, KeyCode::Left);
+        }
+        assert_eq!(area.wrap(4).cursor, (0, 4), "before the space");
+        press(&mut area, KeyCode::Right);
+        assert_eq!(area.wrap(4).cursor, (1, 0), "after the space");
+    }
+
+    #[test]
+    fn wide_characters_take_two_columns() {
+        let wrapped = TextArea::new("日本語です").wrap(5);
+        assert_eq!(wrapped.rows, ["日本", "語で", "す"]);
+        assert_eq!(wrapped.cursor, (2, 2));
+    }
+}
