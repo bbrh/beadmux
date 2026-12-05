@@ -450,7 +450,7 @@ fn the_wheel_scrolls_the_help_and_clicks_do_nothing() {
     let mut app = loaded(120, 30);
     press(&mut app, '?');
     let help_scroll = |app: &App| match app.overlay {
-        Some(Overlay::Help { scroll }) => scroll,
+        Some(Overlay::Help { scroll, .. }) => scroll,
         _ => panic!("the help is not open"),
     };
     wheel(&mut app, false, (60, 10));

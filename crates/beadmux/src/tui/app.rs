@@ -502,9 +502,11 @@ pub struct Flash {
 /// A dialog or an input over the main screen.
 #[derive(Debug, Clone)]
 pub enum Overlay {
-    /// The help. `scroll` is the first visible help line.
+    /// The help. `scroll` is the first visible help line. `query` is the
+    /// search: the rows that do not match it are gray.
     Help {
         scroll: usize,
+        query: Input,
     },
     Filter(Input),
     Prompt {
@@ -967,7 +969,7 @@ impl App {
     }
 
     /// True when `Tab` changes the view of the right panel.
-    fn has_views(&self) -> bool {
+    pub fn has_views(&self) -> bool {
         self.project_row == Some(ProjectRow::Session)
             || self.selected_session().is_some()
             || self.selected_terminal().is_some()
@@ -1446,11 +1448,14 @@ impl App {
         if !layout::fits(self.screen) {
             return false;
         }
-        if let Some(Overlay::Help { scroll }) = self.overlay {
+        if matches!(self.overlay, Some(Overlay::Help { .. })) {
             let Some(up) = up else { return false };
-            let next = scroll.saturating_add_signed(if up { -WHEEL_LINES } else { WHEEL_LINES });
-            let scroll = next.min(help::max_scroll(self));
-            self.overlay = Some(Overlay::Help { scroll });
+            let max = help::max_scroll(self);
+            if let Some(Overlay::Help { scroll, .. }) = &mut self.overlay {
+                let next =
+                    scroll.saturating_add_signed(if up { -WHEEL_LINES } else { WHEEL_LINES });
+                *scroll = next.min(max);
+            }
             return true;
         }
         if self.overlay.is_some() {
@@ -1559,6 +1564,10 @@ impl App {
                 insert(input);
             }
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
+            Some(Overlay::Help { query, .. }) => {
+                insert(query);
+                self.follow_help_match();
+            }
             _ => {}
         }
     }
@@ -1570,7 +1579,7 @@ impl App {
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
         match overlay {
-            Overlay::Help { scroll } => self.on_help_key(scroll, key.code),
+            Overlay::Help { scroll, query } => self.on_help_key(scroll, query, key),
             Overlay::Error { .. } => match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => None,
                 _ => Some(overlay),
@@ -1845,7 +1854,12 @@ impl App {
                 self.flash(Level::Info, "Reloading the beads…");
                 cmds.push(Cmd::ReloadBeads);
             }
-            KeyCode::Char('?') => self.overlay = Some(Overlay::Help { scroll: 0 }),
+            KeyCode::Char('?') => {
+                self.overlay = Some(Overlay::Help {
+                    scroll: 0,
+                    query: Input::default(),
+                });
+            }
             _ => {}
         }
     }
@@ -2523,7 +2537,7 @@ impl App {
                 "The agent {name} on {} has no worktree, so it has no branch for a pull request.",
                 label(&id)
             ),
-            Some((_, Some(tree))) if self.pull_requests.contains(&tree.branch) => {
+            Some((_, Some(tree))) if self.pushing(&tree.branch) => {
                 format!("bdm pushes {} and opens its pull request now.", tree.branch)
             }
             Some((name, Some(tree))) => {
@@ -2618,6 +2632,11 @@ impl App {
                 _ => None,
             })
             .unwrap_or(0)
+    }
+
+    /// True when the pull request job of `branch` runs.
+    pub fn pushing(&self, branch: &str) -> bool {
+        self.pull_requests.contains(branch)
     }
 
     fn push_pull_request(

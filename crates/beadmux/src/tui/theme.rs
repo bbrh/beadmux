@@ -54,6 +54,13 @@ pub fn heading() -> Style {
     Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
 
+/// The text of the help that matches the search.
+pub fn search_hit() -> Style {
+    Style::new()
+        .fg(ACCENT_BRIGHT)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+}
+
 pub fn code() -> Style {
     Style::new().fg(TEAL)
 }

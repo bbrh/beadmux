@@ -21,10 +21,7 @@ use crate::tui::theme;
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     match app.overlay.as_ref()? {
         Overlay::Filter(_) => None,
-        Overlay::Help { scroll } => {
-            help(app, *scroll, area, buf);
-            None
-        }
+        Overlay::Help { scroll, query } => Some(help(app, *scroll, query, area, buf)),
         Overlay::Prompt { bead, input, .. } => {
             let title = format!(" Prompt for {} ", label(bead));
             Some(input_dialog(area, buf, &title, input, ""))
@@ -281,21 +278,45 @@ fn dialog(
     inner
 }
 
-fn help(app: &App, scroll: usize, area: Rect, buf: &mut Buffer) {
-    let lines = help::lines(app);
+/// The help: the search line, a rule, and the visible help lines. Returns
+/// the cursor position of the search.
+fn help(app: &App, scroll: usize, query: &Input, area: Rect, buf: &mut Buffer) -> Position {
+    let help = help::build(app, query.value());
     let visible = help::visible_rows(area);
-    let scroll = scroll.min(lines.len().saturating_sub(visible));
-    let shown: Vec<Line<'static>> = lines.iter().skip(scroll).take(visible).cloned().collect();
-    let inner = dialog(
-        area,
-        buf,
-        " Keys ",
-        theme::ACCENT_BRIGHT,
-        help::width(area),
-        &shown,
-    );
-    let hidden = lines.len().saturating_sub(scroll + visible);
+    let scroll = scroll.min(help.lines.len().saturating_sub(visible));
+    let width = help::width(area);
+    let rule = "─".repeat(usize::from(width.saturating_sub(4)));
+    // The search line goes on the first row after `dialog` draws the box.
+    let mut shown = vec![Line::default(), Line::styled(rule, theme::border())];
+    shown.extend(help.lines.iter().skip(scroll).take(visible).cloned());
+    let inner = dialog(area, buf, " Keys ", theme::ACCENT_BRIGHT, width, &shown);
+    let hidden = help.lines.len().saturating_sub(scroll + visible);
     mark_hidden(inner, buf, scroll, hidden);
+    help_search(query, help.matches, inner, buf)
+}
+
+/// The search line of the help: the query, or a hint for an empty query,
+/// and the number of matches at the right. Returns the cursor position.
+fn help_search(query: &Input, matches: Option<usize>, inner: Rect, buf: &mut Buffer) -> Position {
+    let count = match matches {
+        None => String::new(),
+        Some(0) => "no match".to_owned(),
+        Some(1) => "1 match".to_owned(),
+        Some(n) => format!("{n} matches"),
+    };
+    let count = Line::styled(count, theme::faint());
+    let count_width = u16::try_from(count.width()).unwrap_or(0);
+    let field = usize::from(inner.width.saturating_sub(count_width + 3));
+    let line = Line::from(vec![
+        Span::styled("› ", theme::accent_bold()),
+        input_span(query, help::SEARCH_HINT, field),
+    ]);
+    buf.set_line(inner.x, inner.y, &line, inner.width);
+    let x = inner.right().saturating_sub(count_width);
+    buf.set_line(x, inner.y, &count, count_width);
+    let scroll = query.visual_scroll(field);
+    let cursor = u16::try_from(query.visual_cursor().saturating_sub(scroll)).unwrap_or(0);
+    Position::new(inner.x + 2 + cursor, inner.y)
 }
 
 /// Shows on the bottom border of a dialog how many rows it hides: below the

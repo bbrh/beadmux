@@ -674,7 +674,7 @@ shows an error.
 | `o` | Reopen a closed bead |
 | `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
-| `?` | Show all key bindings |
+| `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
 

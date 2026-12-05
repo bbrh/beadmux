@@ -1327,8 +1327,10 @@ fn quit_keys_and_help() {
         "ctrl-c does not ask"
     );
     press(&mut app, '?');
-    assert!(matches!(app.overlay, Some(Overlay::Help { scroll: 0 })));
-    assert!(press(&mut app, 'q').is_empty(), "q closes the help first");
+    assert!(matches!(app.overlay, Some(Overlay::Help { scroll: 0, .. })));
+    assert!(press(&mut app, 'q').is_empty(), "q goes to the search");
+    assert_eq!(help_query(&app), "q");
+    update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none());
     press(&mut app, '/');
     assert_eq!(
@@ -1930,40 +1932,92 @@ fn input_queues_go_when_their_session_ends() {
     assert_eq!(drops(&cmds), ["bdm-bdtest-hkd_2"]);
 }
 
+fn help_scroll(app: &App) -> usize {
+    match app.overlay {
+        Some(Overlay::Help { scroll, .. }) => scroll,
+        _ => usize::MAX,
+    }
+}
+
+fn help_query(app: &App) -> &str {
+    match &app.overlay {
+        Some(Overlay::Help { query, .. }) => query.value(),
+        _ => panic!("the help is not open"),
+    }
+}
+
 #[test]
 fn help_scrolls_when_it_does_not_fit() {
     let mut app = loaded(110, 20);
     press(&mut app, '?');
-    let scroll = |app: &App| match app.overlay {
-        Some(Overlay::Help { scroll }) => scroll,
-        _ => usize::MAX,
-    };
     let max = help::max_scroll(&app);
     let page = help::visible_rows(app.screen) - 1;
     assert!(max > page);
-    press(&mut app, 'j');
     update(&mut app, key(KeyCode::Down));
-    assert_eq!(scroll(&app), 2);
-    press(&mut app, 'k');
-    assert_eq!(scroll(&app), 1);
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(help_scroll(&app), 2);
+    update(&mut app, key(KeyCode::Up));
+    assert_eq!(help_scroll(&app), 1);
     update(&mut app, key(KeyCode::End));
-    assert_eq!(scroll(&app), max);
-    press(&mut app, 'j');
-    assert_eq!(scroll(&app), max, "the scroll stops at the end");
+    assert_eq!(help_scroll(&app), max);
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(help_scroll(&app), max, "the scroll stops at the end");
     update(&mut app, key(KeyCode::PageUp));
-    assert_eq!(scroll(&app), max - page);
-    press(&mut app, 'g');
-    assert_eq!(scroll(&app), 0);
+    assert_eq!(help_scroll(&app), max - page);
+    update(&mut app, key(KeyCode::Home));
+    assert_eq!(help_scroll(&app), 0);
     update(&mut app, key(KeyCode::PageDown));
-    assert_eq!(scroll(&app), page);
+    assert_eq!(help_scroll(&app), page);
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 60);
+    let mut tall = loaded(110, 70);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
-    press(&mut tall, 'j');
-    assert_eq!(scroll(&tall), 0);
+    update(&mut tall, key(KeyCode::Down));
+    assert_eq!(help_scroll(&tall), 0);
+}
+
+#[test]
+fn help_search_goes_to_the_first_match() {
+    let mut app = loaded(110, 20);
+    press(&mut app, '?');
+    type_text(&mut app, "j k");
+    assert_eq!(
+        help_query(&app),
+        "j k",
+        "letters and spaces go to the search"
+    );
+    assert_eq!(help_scroll(&app), 0, "the first match is on the screen");
+    update(&mut app, ctrl('u'));
+    assert_eq!(help_query(&app), "", "ctrl-u clears the search");
+    let visible = help::visible_rows(app.screen);
+    let shows = |app: &App, query: &str| {
+        let first = help::build(app, query).first_match.unwrap();
+        let scroll = help_scroll(app);
+        (scroll..scroll + visible).contains(&first)
+    };
+    assert!(!shows(&app, "worktree"), "the match is below");
+    type_text(&mut app, "worktree");
+    assert!(shows(&app, "worktree"));
+    let scroll = help_scroll(&app);
+    assert!(scroll > 0);
+    update(&mut app, key(KeyCode::Backspace));
+    assert_eq!(help_query(&app), "worktre");
+    assert_eq!(
+        help_scroll(&app),
+        scroll,
+        "a visible match keeps the scroll"
+    );
+    update(&mut app, ctrl('u'));
+    update(&mut app, key(KeyCode::Home));
+    update(&mut app, Msg::Paste("quit\n".to_owned()));
+    assert_eq!(help_query(&app), "quit ", "a paste goes to the search");
+    assert!(shows(&app, "quit"));
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none(), "enter closes the help");
+    press(&mut app, '?');
+    assert_eq!(help_query(&app), "", "the help opens with an empty search");
 }
 
 #[test]

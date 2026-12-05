@@ -213,6 +213,28 @@ fn help_overlay() {
 }
 
 #[test]
+fn help_search_grays_out_the_rows_that_do_not_match() {
+    let mut app = loaded(110, 32);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, '?');
+    type_text(&mut app, "agent");
+    let terminal = terminal(&app);
+    assert_eq!(terminal.backend().cursor_position(), Position::new(28, 3));
+    let buf = terminal.backend().buffer();
+    let at = |text: &str| find_text(buf, text).unwrap_or_else(|| panic!("no text {text}"));
+    let (x, y) = at("Filter the tree");
+    assert_eq!(buf[(x, y)].fg, theme::FAINT, "a row without a match");
+    let (x, y) = at("Next or previous agent");
+    assert_eq!(buf[(x, y)].fg, ratatui::style::Color::Reset, "a usable key");
+    let hit = &buf[(x + 17, y)];
+    assert_eq!((hit.symbol(), hit.fg), ("a", theme::ACCENT_BRIGHT));
+    assert!(hit.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+    let (x, y) = at("Previous or next agent");
+    assert_eq!(buf[(x, y)].fg, theme::DIM, "the bead has one agent");
+    assert_snapshot!(terminal.backend().to_string());
+}
+
+#[test]
 fn filter_line_and_prompt_dialog() {
     let mut app = loaded(110, 14);
     press(&mut app, '/');
@@ -500,7 +522,7 @@ fn help_overlay_scrolls_on_a_small_terminal() {
     let mut app = loaded(110, 20);
     press(&mut app, '?');
     let top = draw(&app);
-    press(&mut app, 'G');
+    update(&mut app, key(KeyCode::End));
     let bottom = draw(&app);
     assert_snapshot!(format!("{top}\n{bottom}"));
 }
@@ -655,6 +677,17 @@ fn agent_view_with_a_wider_tree_panel() {
         },
     );
     assert_snapshot!(draw(&app));
+}
+
+/// The position of the first cell of `text` on the screen.
+fn find_text(buf: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
+    let chars: Vec<String> = text.chars().map(String::from).collect();
+    let len = u16::try_from(chars.len()).ok()?;
+    (0..buf.area.height).find_map(|y| {
+        (0..buf.area.width.saturating_sub(len))
+            .find(|&x| (0..len).all(|i| buf[(x + i, y)].symbol() == chars[usize::from(i)]))
+            .map(|x| (x, y))
+    })
 }
 
 /// The text of the tree panel on line `y`, without the trailing spaces.

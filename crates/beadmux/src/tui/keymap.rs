@@ -4,55 +4,162 @@
 /// (`ui.focus_exit_key`) in its place.
 pub const EXIT_KEY: &str = "{exit}";
 
-/// The rows of the help overlay: keys and action.
-pub const HELP: &[(&str, &str)] = &[
-    ("j k  ↓ ↑", "Move the selection"),
-    ("J K  ⇧↓ ⇧↑", "Move the selection 13 rows"),
-    ("h l  ← →", "Collapse or expand a bead"),
-    ("space", "Collapse or expand a bead"),
-    ("H L  ⇧← ⇧→", "Collapse or expand all beads"),
-    ("g G", "Go to the project root or to the last bead"),
-    ("/", "Filter the tree by id and title"),
+/// The condition of a key in the help. The help grays out a key when its
+/// condition is false: then the key does nothing now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// The key works on each row.
+    Always,
+    /// A bead row is selected.
+    Bead,
+    /// A bead row is selected, and the bead is not closed.
+    OpenBead,
+    /// A bead row is selected, and the bead is closed.
+    ClosedBead,
+    /// tmux runs, and a bead or a row of the project section is selected.
+    Start,
+    /// tmux runs.
+    Tmux,
+    /// tmux runs, and the selected row has a live agent.
+    Live,
+    /// tmux runs, and the selected row is a terminal or has a live agent.
+    Pane,
+    /// tmux runs, and the selected row has an exited agent.
+    Exited,
+    /// tmux runs, and the selected row has an exited agent with a worktree.
+    ExitedWorktree,
+    /// The selected row has an agent with a worktree, and no pull request
+    /// job of its branch runs.
+    PullRequest,
+    /// The selected row has two or more agents.
+    TwoAgents,
+    /// An agent waits for input.
+    Waiting,
+    /// The right panel has two views, or the screen shows one panel.
+    Views,
+    /// The screen shows the tree panel and the right panel side by side.
+    Wide,
+}
+
+/// One row of the help: the keys, the action and the condition.
+pub type HelpRow = (&'static str, &'static str, When);
+
+/// The groups of the help overlay: a title and the rows.
+pub const HELP: &[(&str, &[HelpRow])] = &[
     (
-        "esc",
-        "Close a dialog, go to the live end, clear the filter",
+        "Move",
+        &[
+            ("j k  ↓ ↑", "Move the selection", When::Always),
+            ("J K  ⇧↓ ⇧↑", "Move the selection 13 rows", When::Always),
+            (
+                "g G",
+                "Go to the project root or to the last bead",
+                When::Always,
+            ),
+            ("h l  ← →", "Collapse or expand a bead", When::Bead),
+            ("space", "Collapse or expand a bead", When::Bead),
+            ("H L  ⇧← ⇧→", "Collapse or expand all beads", When::Always),
+            ("n N", "Next or previous agent that waits", When::Waiting),
+            ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
+        ],
     ),
-    ("a", "Show or hide closed beads"),
-    ("A", "Show only beads with an agent"),
-    ("n N", "Next or previous agent that waits"),
-    ("tab", "Change the panel view"),
-    ("< >", "Make the tree panel narrower or wider"),
-    ("PgUp PgDn", "Scroll the right panel"),
-    ("^u ^d", "Scroll the right panel a half page"),
-    ("s", "Start an agent on the bead, by default in a worktree"),
-    ("w", "Start an agent on the bead in the project root"),
-    ("S", "Start an agent on the next ready bead"),
-    ("P", "Start an agent in the project root, without a bead"),
-    ("t", "Select the agent, then start it on the bead"),
-    ("T", "Start a terminal in the project root or a worktree"),
-    ("[ ]", "Previous or next agent of the bead"),
-    ("⏎", "Focus the agent or the terminal: keys go to it"),
-    (EXIT_KEY, "End the focus: keys go to bdm again"),
-    ("f", "Attach full screen (detach: ^b d)"),
-    ("p", "Send a prompt to the agent"),
-    ("x", "Stop the agent or the terminal"),
-    ("r", "Resume the exited agent"),
     (
-        "D",
-        "Remove the worktree and the record of the exited agent",
+        "View",
+        &[
+            ("/", "Filter the tree by id and title", When::Always),
+            ("a", "Show or hide closed beads", When::Always),
+            ("A", "Show only beads with an agent", When::Always),
+            ("tab", "Change the panel view", When::Views),
+            ("< >", "Make the tree panel narrower or wider", When::Wide),
+            ("PgUp PgDn", "Scroll the right panel", When::Always),
+            ("^u ^d", "Scroll the right panel a half page", When::Always),
+        ],
     ),
-    ("u", "Push the branch of the agent and open a pull request"),
-    ("c", "Claim the bead"),
-    ("m", "Change the status of the bead"),
-    ("C", "Close the bead with a reason"),
-    ("o", "Reopen a closed bead"),
-    ("+", "Create a new bead"),
-    ("e", "Edit the bead in the form"),
-    ("^g", "Open the text field or the prompt in the editor"),
-    ("R", "Reload the beads"),
-    ("?", "Show this help"),
-    ("q", "Quit after a confirmation. The agents continue to run"),
-    ("^c", "Quit at once"),
+    (
+        "Agents",
+        &[
+            (
+                "s",
+                "Start an agent on the bead, by default in a worktree",
+                When::Start,
+            ),
+            (
+                "w",
+                "Start an agent on the bead in the project root",
+                When::Start,
+            ),
+            ("S", "Start an agent on the next ready bead", When::Tmux),
+            (
+                "P",
+                "Start an agent in the project root, without a bead",
+                When::Tmux,
+            ),
+            (
+                "t",
+                "Select the agent, then start it on the bead",
+                When::Start,
+            ),
+            (
+                "⏎",
+                "Focus the agent or the terminal: keys go to it",
+                When::Pane,
+            ),
+            (EXIT_KEY, "End the focus: keys go to bdm again", When::Pane),
+            ("f", "Attach full screen (detach: ^b d)", When::Pane),
+            ("p", "Send a prompt to the agent", When::Live),
+            ("x", "Stop the agent or the terminal", When::Pane),
+            ("r", "Resume the exited agent", When::Exited),
+            (
+                "D",
+                "Remove the worktree and the record of the exited agent",
+                When::ExitedWorktree,
+            ),
+            (
+                "u",
+                "Push the branch of the agent and open a pull request",
+                When::PullRequest,
+            ),
+            (
+                "T",
+                "Start a terminal in the project root or a worktree",
+                When::Tmux,
+            ),
+        ],
+    ),
+    (
+        "Beads",
+        &[
+            ("c", "Claim the bead", When::OpenBead),
+            ("m", "Change the status of the bead", When::OpenBead),
+            ("C", "Close the bead with a reason", When::OpenBead),
+            ("o", "Reopen a closed bead", When::ClosedBead),
+            ("+", "Create a new bead", When::Always),
+            ("e", "Edit the bead in the form", When::Bead),
+            ("R", "Reload the beads", When::Always),
+        ],
+    ),
+    (
+        "General",
+        &[
+            (
+                "esc",
+                "Close a dialog, go to the live end, clear the filter",
+                When::Always,
+            ),
+            (
+                "^g",
+                "Open the text field or the prompt in the editor",
+                When::Always,
+            ),
+            ("?", "Show this help", When::Always),
+            (
+                "q",
+                "Quit after a confirmation. The agents continue to run",
+                When::Always,
+            ),
+            ("^c", "Quit at once", When::Always),
+        ],
+    ),
 ];
 
 /// The help hint. The status bar keeps a place for it at the end.
@@ -239,8 +346,13 @@ pub const CONFIRM_START_HINTS: &[(&str, &str)] = &[("y", "start the agent"), ("n
 /// The hints while the quit confirmation is open.
 pub const CONFIRM_QUIT_HINTS: &[(&str, &str)] = &[("y", "quit"), ("n", "cancel")];
 
-/// The hints while the help is open.
-pub const HELP_HINTS: &[(&str, &str)] = &[("j k", "scroll"), ("esc", "close")];
+/// The hints while the help is open. The letters go to the search.
+pub const HELP_HINTS: &[(&str, &str)] = &[
+    ("↑↓", "scroll"),
+    ("PgUp PgDn", "page"),
+    ("^u", "clear"),
+    ("esc", "close"),
+];
 
 /// The hints while an error dialog is open.
 pub const DISMISS_HINTS: &[(&str, &str)] = &[("esc", "close")];

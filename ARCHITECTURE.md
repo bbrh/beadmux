@@ -2789,8 +2789,21 @@ applies to a terminal too.
   the details of the old and the new parent. After a failure, the TUI shows
   the error, and the next `e` on the same bead opens the form with the same
   values.
-- The help overlay scrolls when the terminal is too small (`j` `k`, the
-  arrows, `PgUp` `PgDn`, `g` `G`).
+- The help overlay shows the keys in groups: Move, View, Agents, Beads and
+  General. It scrolls when the terminal is too small (the arrows, `PgUp`
+  `PgDn`, `Home` `End`).
+- The other keys go to the search line of the help (`tui_input`). Each word
+  of the query must match the key or the action of a row. A word of one
+  character matches only a full key, with the same case. A longer word
+  matches a part of the key or of the action, in upper or lower case. The
+  rows that do not match stay in their place, but they become gray. The
+  matched text is underlined. When the first match is not on the screen,
+  the help scrolls to it. `Esc`, `Enter` and `?` close the help.
+- Each key row of the help has a condition (`keymap::When`). The help grays
+  out the keys with a false condition, because they do nothing now: for
+  example `x` on a row without a live agent or a terminal, `o` on a bead
+  that is not closed, `u` on a row without an agent with a worktree, and
+  the agent keys when tmux is not available.
 - `Ctrl-g` opens the text of a multi-line field of the form in the editor:
   the description, the design, the acceptance criteria or the notes. When
   the editor exits with success, the text of the file replaces the text of

@@ -1,9 +1,10 @@
-//! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`) and the keys
-//! of the help and the status menu.
+//! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`), the keys
+//! of the status menu, and the keys and the search of the help.
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus};
-use crossterm::event::KeyCode;
+use crossterm::event::{Event, KeyCode, KeyEvent};
 use tui_input::Input;
+use tui_input::backend::crossterm::EventHandler;
 
 use super::{App, BeadAction, Cmd, Level, Overlay, STATUS_CHOICES, help};
 
@@ -178,21 +179,57 @@ impl App {
         None
     }
 
-    pub(super) fn on_help_key(&mut self, scroll: usize, code: KeyCode) -> Option<Overlay> {
+    /// The keys of the help. The arrows and the page keys scroll. The other
+    /// keys go to the search, and the help scrolls to the first match.
+    pub(super) fn on_help_key(
+        &mut self,
+        scroll: usize,
+        mut query: Input,
+        key: KeyEvent,
+    ) -> Option<Overlay> {
         let max = help::max_scroll(self);
         let page = help::visible_rows(self.screen).saturating_sub(1).max(1);
-        let scroll = match code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => return None,
-            KeyCode::Char('j') | KeyCode::Down => scroll + 1,
-            KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
-            KeyCode::PageDown | KeyCode::Char(' ') => scroll + page,
+        let scroll = match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') => return None,
+            KeyCode::Down => scroll + 1,
+            KeyCode::Up => scroll.saturating_sub(1),
+            KeyCode::PageDown => scroll + page,
             KeyCode::PageUp => scroll.saturating_sub(page),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => max,
-            _ => scroll,
+            KeyCode::Home => 0,
+            KeyCode::End => max,
+            _ => match query.handle_event(&Event::Key(key)) {
+                Some(change) if change.value => self.scroll_to_match(scroll, query.value()),
+                _ => scroll,
+            },
         };
         Some(Overlay::Help {
             scroll: scroll.min(max),
+            query,
         })
+    }
+
+    /// Scrolls the open help to the first row that matches its query.
+    pub(super) fn follow_help_match(&mut self) {
+        if let Some(Overlay::Help { scroll, query }) = self.overlay.take() {
+            let scroll = self
+                .scroll_to_match(scroll, query.value())
+                .min(help::max_scroll(self));
+            self.overlay = Some(Overlay::Help { scroll, query });
+        }
+    }
+
+    /// The scroll position that shows the first row that matches the query.
+    /// A match on the screen keeps the scroll position. The line above the
+    /// match stays visible, because it is often the title of the group.
+    fn scroll_to_match(&self, scroll: usize, query: &str) -> usize {
+        let Some(first) = help::build(self, query).first_match else {
+            return scroll;
+        };
+        let visible = help::visible_rows(self.screen);
+        if (scroll..scroll + visible).contains(&first) {
+            scroll
+        } else {
+            first.saturating_sub(1)
+        }
     }
 }
