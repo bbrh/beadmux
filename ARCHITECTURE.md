@@ -62,8 +62,9 @@ that `bdm` builds from it.
    open. When it is closed, the Claude Code hooks continue to write hook
    records, so `bdm` knows the status at the next start.
 4. **The core has no UI dependency.** All logic for beads, tmux, agents and
-   sessions is in the crate `beadmux-core`. The crate `beadmux` holds the CLI and the
-   TUI. A future daemon or web client can use `beadmux-core` without changes.
+   sessions is in the crate `beadmux-core`. The crate `beadmux` holds the CLI
+   and the TUI. A future daemon or web client can use `beadmux-core` without
+   changes.
 5. **Agent-specific behavior is data.** Launch flags, hook events and pane
    patterns are in an agent definition file. A second agent needs a new file
    and, at most, a small adapter.
@@ -124,8 +125,8 @@ Four more processes are part of the system:
 
 The repository is a Cargo workspace with four crates. The three library
 crates have no terminal UI dependency. Together they are the "core" of
-principle 4. `beadmux-beads` and `beadmux-tmux` do not depend on other crates of the
-workspace, so they compile and test alone.
+principle 4. `beadmux-beads` and `beadmux-tmux` do not depend on other crates
+of the workspace, so they compile and test alone.
 
 ```
 beadmux/
@@ -172,7 +173,7 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, stop, hook, pr, doctor, agent-exec
+│           ├── cli/            # clap: start, ls, attach, stop, resume, remove, pr, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -193,14 +194,15 @@ beadmux/
 ```
 
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
-JSON output and journal records in `beadmux-beads`, and in `beadmux-core` the pane
-captures of Claude Code, Codex and OpenCode and the Claude Code hook input.
+JSON output and journal records in `beadmux-beads`, and in `beadmux-core` the
+pane captures of Claude Code, Codex and OpenCode and the Claude Code hook
+input.
 
 ### Main dependencies
 
 | Crate | Use |
 | --- | --- |
-| `ratatui` 0.30, `crossterm` 0.29 (`event-stream`) | TUI. aoe uses the same versions. |
+| `ratatui` 0.30, `crossterm` 0.29 (`event-stream`) | TUI. agent-of-empires (aoe) uses the same versions. |
 | `tokio` | Runtime, child processes, timers, channels, TCP for `bd serve`. |
 | `hyper` 1 (`client`, `http1`), `hyper-util`, `http-body-util` | The HTTP client of the `bd serve` backend (7.6). |
 | `serde`, `serde_json`, `toml` | `bd` output, records, configuration. |
@@ -384,9 +386,8 @@ times out, `BdCli` kills the process, but the change can be in place. Then
 `BdCli` runs `bd show` and checks the bead: `in_progress` with an assignee for
 a claim, the new status for a status change, `closed` for a close, not
 `closed` for a reopen, and all the new values for an edit. When the change is
-in place, the write succeeds. Else
-`BdCli` reports the timeout. The check cannot tell this change from an earlier
-change with the same result.
+in place, the write succeeds. Else `BdCli` reports the timeout. The check
+cannot tell this change from an earlier change with the same result.
 
 A create has no write check, because `bdm` does not know the id before `bd`
 answers. After a timeout, the bead can exist. The next reload shows it.
@@ -803,8 +804,8 @@ or a path.
   `since=9223372036854775807` gives the head without records. `limit` must
   be 1 to 10000.
 - `bd serve --addr` accepts only a numeric IP address. At the start it
-  prints `bd serve: listening on http://<address>`. It refuses a `BEADS_DIR`
-  under `/private/tmp` (`unsafe location`).
+  prints `bd serve: listening on http://<address>`. On macOS, it refuses a
+  `BEADS_DIR` under `/private/tmp` (`unsafe location`).
 
 **Not yet checked by the contract test.** The create body and the patch
 also carry `design`, `acceptance_criteria`, `notes`, `assignee` and
@@ -821,12 +822,12 @@ below the last record (a new journal) and a cut journal give a gap. A 404
 stops the follow (`Unsupported`). A 409 with the code
 `events_journal_disabled` stops it too (`Disabled`). `bd serve` reads the
 setting `events-journal` at its start. A change of the setting has an effect
-only after a restart of `bd serve`. After other errors, the next read waits longer, up to
-16 seconds. In two runs of the contract test, the record of a claim through
-the API came 0.05 and 1.02 seconds after the claim. The follow reads once
-each second, so the delay is about 1 second or less. `BeadsSync` uses these records as in 7.3. The watcher
-sends no signal in the server mode, so the fallback timer is the only signal
-of a Dolt pull.
+only after a restart of `bd serve`. After other errors, the next read waits
+longer, up to 16 seconds. In two runs of the contract test, the record of a
+claim through the API came 0.05 and 1.02 seconds after the claim. The follow
+reads once each second, so the delay is about 1 second or less. `BeadsSync`
+uses these records as in 7.3. The watcher sends no signal in the server
+mode, so the fallback timer is the only signal of a Dolt pull.
 
 **Limits:**
 
@@ -1148,8 +1149,8 @@ Before `bdm` starts an agent on a bead, it runs `bd show <id> --json` and
 `bd update --claim -- <id>`. The first prompt then gives the bead content and
 the claim result. Thus the agent does not need `bd show` and `bd update
 --claim` before it starts the work. The TUI (`s`, `w`, `S`) and `bdm start`
-do these steps in the binary, because `beadmux-core` does not run `bd`. They give
-a `BeadBrief` to `Runtime::start_agent_with`.
+do these steps in the binary, because `beadmux-core` does not run `bd`. They
+give a `BeadBrief` to `Runtime::start_agent_with`.
 
 The prompt is a template in the configuration. The default:
 
@@ -1296,9 +1297,9 @@ on stdin. Codex and OpenCode do not run `bdm hook` (8.1). The command:
 5. Exits with code 0 in all cases. A hook must never stop the agent.
 
 The command must finish in less than 50 ms. It does not load the beads
-snapshot, the configuration or connect to tmux, and it runs before the
-argument parser and without a tokio runtime. A release build takes 11.5 ms
-(median of 20 runs).
+snapshot or the configuration, and it does not connect to tmux. It runs
+before the argument parser and without a tokio runtime. A release build
+takes 11.5 ms (median of 20 runs).
 
 **Real hook events** (Claude Code 2.1.336, macOS). A real agent session in a
 throwaway workspace gave these events, and each one wrote the mapped status:
@@ -1357,8 +1358,9 @@ its worst case is 1 second plus the time of the tick. An outside kill shows
 `Exited` at the next tick.
 
 **Codex and OpenCode** have no hook records, so rule 3 gives their status.
-Their rules come from real pane captures (`tests/fixtures/panes/codex/` and
-`tests/fixtures/panes/opencode/`):
+Their rules come from real pane captures
+(`crates/beadmux-core/tests/fixtures/panes/codex/` and
+`crates/beadmux-core/tests/fixtures/panes/opencode/`):
 
 | Status | Codex 0.170.0 | OpenCode 1.18.3 |
 | --- | --- | --- |
@@ -1744,12 +1746,13 @@ session runs after them. When another operation holds the name, the
 operation fails with `CoreError::SessionBusy`. A child process that another
 thread starts has a copy of the open files for a short time, also of the
 files with close-on-exec. Thus a released lock can stay for some hundred
-microseconds (seen on macOS). A busy lock is thus tried again for 100 ms.
+microseconds (seen on macOS). `bdm` therefore tries a busy lock again for
+100 ms.
 
 `Runtime::find_session` gives `None` when a bead has more than one live
-session. The CLI commands `attach`, `stop`, `resume` and `remove` accept a session name.
-With a bead id that has more than one live session, they fail and list the
-session names.
+session. The CLI commands `attach`, `stop`, `resume` and `remove` accept a
+session name. With a bead id that has more than one live session, they fail
+and list the session names.
 
 ### 8.11 Desktop notifications
 
@@ -1925,12 +1928,13 @@ worktree add` and `git rev-parse` in the project root on the host, so these
 files must stay out of reach also in a session in the project root.
 Claude Code also refuses to rename an ancestor of a denied path, so the
 agent cannot move `.git` or `.bdm` and write below the new name. On Linux,
-a read-only bind of bubblewrap moves with its directory. The worktree check (8.9) and `git worktree remove` read
-`commondir` of the administrative directory. `bdm` finds the administrative
-directory in `<common>/worktrees/*/gitdir`, never in the `.git` file of the
-worktree. The sandbox also denies writes to that file, so a git command of
-the operator in the worktree uses the right directory. `bd` writes the gate lock
-next to the workspace, and `git commit` takes the lock `packed-refs.lock`.
+a read-only bind of bubblewrap moves with its directory. The worktree check
+(8.9) and `git worktree remove` read `commondir` of the administrative
+directory. `bdm` finds the administrative directory in
+`<common>/worktrees/*/gitdir`, never in the `.git` file of the worktree. The
+sandbox also denies writes to that file, so a git command of the operator in
+the worktree uses the right directory. `bd` writes the gate lock next to the
+workspace, and `git commit` takes the lock `packed-refs.lock`.
 
 The embedded Dolt of `bd` writes `config_global.json` below
 `$DOLT_ROOT_PATH/.dolt`, else below `~/.dolt`. `~/.dolt/creds` can have the
@@ -1960,10 +1964,9 @@ not limit the Bash tool, because the sandbox fences its reads.
 `blockReadsOutsideWorkingDirectories` is not used: it also makes Claude
 Code ask about each Bash command with a path that Claude Code cannot
 resolve, for example `"$D/a.ts"`, in each permission mode and also with
-`autoAllowBashIfSandboxed`. Claude Code also refuses a
-Bash write to `.claude/settings.json` and `.claude/settings.local.json` in
-the worktree, so the agent cannot widen its own sandbox through these
-files.
+`autoAllowBashIfSandboxed`. Claude Code also refuses a Bash write to
+`.claude/settings.json` and `.claude/settings.local.json` in the worktree,
+so the agent cannot widen its own sandbox through these files.
 
 **The settings of the repository.** Claude Code merges the lists of all
 its settings files. A `.claude/settings.json` of the repository, also in
@@ -2178,12 +2181,11 @@ start.
 **The refused settings.** For Claude Code, `bypassPermissions` and the two
 `--*-skip-permissions` flags turn off the permission checks, for example
 the network question. `--setting-sources` can load the settings of the
-repository.
-For Codex, the refused settings turn off or widen the sandbox, change the
-approval policy, add a writable directory, move the working directory,
-use another Codex server or turn on the network proxy. `check_sandbox`
-refuses them. `bdm` sets the Codex keys of the profile after
-`agents.codex.args` anyway, but the error is clearer than a silent
+repository. For Codex, the refused settings turn off or widen the sandbox,
+change the approval policy, add a writable directory, move the working
+directory, use another Codex server or turn on the network proxy.
+`check_sandbox` refuses them. `bdm` sets the Codex keys of the profile
+after `agents.codex.args` anyway, but the error is clearer than a silent
 change. The error names the key and the value, for example
 `agents.claude.permission_mode = "bypassPermissions" turns off or widens
 the sandbox of the agent. ...`. `disableBypassPermissionsMode = "disable"`
@@ -2226,17 +2228,16 @@ agent of the start. The TUI executor and `bdm start` call it after the CLI
 check and before the claim (8.3), so a refused start does not claim the
 bead. An agent without `[sandbox]`, for example OpenCode, gives
 `NoSandbox`: the message tells the operator to use `--no-sandbox` or
-`agent.sandbox = false`. A start and a
-resume get the git directories without the state lock, because git can be
-slow. `LaunchPlan::write_files` writes the settings file and, for a
-sandboxed session, the plan file. Without the sandbox, it deletes an old
-plan file of the session name.
+`agent.sandbox = false`. A start and a resume get the git directories
+without the state lock, because git can be slow. `LaunchPlan::write_files`
+writes the settings file and, for a sandboxed session, the plan file.
+Without the sandbox, it deletes an old plan file of the session name.
 
 **`bdm doctor`.** The line `sandbox` shows `ok` and the program, `missing`
 and a hint, or `off`. On macOS the program is `/usr/bin/sandbox-exec`. On
 Linux, `bdm doctor` looks for `bwrap` and `socat` on the `PATH`. A missing
 program gives the exit code 1. An agent without `[sandbox]` gets
-`(no sandbox)` after its version. A refused setting, a default agent
+`(no sandbox)` after its version. A refused setting and a default agent
 without a sandbox give warnings. In a workspace in the `bd` server mode,
 each sandboxed agent that cannot reach the Dolt server gives a warning with
 the error of `check_bd_server`, and `agent.sandbox_local_ports` gives a
@@ -2371,8 +2372,8 @@ the directory name. The selection moves through the terminal rows with
 - `T` opens the terminal menu with the directory of the terminal.
 
 `Runtime::send_keys`, `send_literal`, `paste`, `capture`, `mirror_pane`
-and `resize` accept a terminal as they accept a live agent session. `resize` does nothing while a client
-is attached to the terminal.
+and `resize` accept a terminal as they accept a live agent session.
+`resize` does nothing while a client is attached to the terminal.
 
 **`D` and the terminals.** `Runtime::remove_worktree` (8.9) stops the
 terminals that started in the worktree or below it, after git removed the
@@ -2759,9 +2760,9 @@ Tests call `update` directly with messages. They do not need a terminal,
   starts with the position, for example `2/2`. The pane title of the session
   (8.6), in bold, follows the status. The title gets the room that the other
   parts leave, and at least 16 columns. The session name stays. When the
-  session has a
-  worktree, the branch and the git state of the worktree (8.9) come before
-  the session name: `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`.
+  session has a worktree, the branch and the git state of the worktree (8.9)
+  come before the session name:
+  `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`.
   `changed` counts the changed files and the untracked files. A clean and
   merged worktree shows no count. An unknown state shows
   `git state unknown`. Exited sessions show the state too.
@@ -2859,8 +2860,8 @@ terminal too.
 - `S` runs `bd ready` and starts an agent on the first ready bead that is not
   an epic, has no assignee and has no live or starting session. `bd ready`
   includes epics and beads with an assignee (7.5), and the claim before the
-  start fails on a bead with a different assignee (8.4). The TUI selects the bead and
-  expands its parents.
+  start fails on a bead with a different assignee (8.4). The TUI selects the
+  bead and expands its parents.
 - `t` opens the agent menu of the selected bead, or of the project section.
   The menu shows each agent definition with its name and id, and marks the
   default agent (`agent.default`). The default agent is selected first.
@@ -2915,9 +2916,9 @@ terminal too.
   gets these rows. The other fields show the rows of their text up to a
   common limit. When the rows are not sufficient, the limit becomes lower,
   so that the active field gets the rows of its text, at least 5 rows, but
-  not more than half of all rows. The active field shows the
-  rows around the cursor, and the others show their first rows. The heading
-  row tells how many rows a field hides.
+  not more than half of all rows. The active field shows the rows around the
+  cursor, and the others show their first rows. The heading row tells how
+  many rows a field hides.
 - A multi-line field can have more than one line. `Ctrl-j`, `Shift-Enter`
   and `Alt-Enter` start a new line, because some terminals send `Alt-Enter`
   for `Shift-Enter`. A terminal without the kitty keyboard protocol sends
@@ -2925,9 +2926,10 @@ terminal too.
   multi-line field, `↑` and `↓` move the cursor one line, and select a field
   only from the first line and the last line. A paste keeps its line breaks.
   In a one-line field, a line break of a paste becomes a space.
-  The parent choices are no parent, the parent of the selected bead and the
-  selected bead. The default is the selected bead when it is an epic, else
-  the parent of the selected bead. `Enter` sends `Cmd::CreateBead`.
+- The parent choices of a new bead are no parent, the parent of the
+  selected bead and the selected bead. The default is the selected bead when
+  it is an epic, else the parent of the selected bead. `Enter` sends
+  `Cmd::CreateBead`.
 - After `bd create`, the TUI reloads the snapshot and selects the new bead.
   When the filter hides the new bead, the selection stays and a message tells
   the user. After a failure, the TUI shows the error, and the next `+` opens
@@ -2935,12 +2937,11 @@ terminal too.
 - `e` opens the same form with the values of the selected bead, from the
   snapshot (`bd list` gives the text fields, the assignee and the labels).
   The title of the form is `Edit <id>`, and the status bar shows
-  `⏎ save the changes`.
-  The type choices also have the type of the bead when it is not one of the
-  five types. The parent choices are no parent, the current parent, and the
-  parents of the current parent up to the root. A bead below the bead cannot
-  be the parent, because `bd` refuses a cycle. `e` does nothing on the
-  project section.
+  `⏎ save the changes`. The type choices also have the type of the bead when
+  it is not one of the five types. The parent choices are no parent, the
+  current parent, and the parents of the current parent up to the root. A
+  bead below the bead cannot be the parent, because `bd` refuses a cycle.
+  `e` does nothing on the project section.
 - `Enter` compares the values with the values at the open of the form. It
   sends `Cmd::Bead(BeadAction::Edit)` with only the changed fields. With no
   change, the form closes with a message and sends nothing. After a success,
@@ -2966,10 +2967,9 @@ terminal too.
 - `Ctrl-g` opens the text of a multi-line field of the form in the editor:
   the description, the design, the acceptance criteria or the notes. When
   the editor exits with success, the text of the file replaces the text of
-  the field. The
-  spaces and line breaks at the end go away. The form stays open, and
-  `Enter` sends the values as before. `Ctrl-g` in a one-line field does
-  nothing.
+  the field. The spaces and line breaks at the end go away. The form stays
+  open, and `Enter` sends the values as before. `Ctrl-g` in a one-line field
+  does nothing.
 - In the prompt dialog (`p`), `Ctrl-g` opens the text of the input in the
   editor. When the editor exits with text, `bdm` sends the text as one
   prompt (8.8). An empty file cancels the prompt, as in `git commit`.
@@ -3241,8 +3241,9 @@ terminal too.
   the same functions as the view: `layout::compute` for the panels,
   `hit::tree_lines` for the lines of the tree panel (the project section
   with `project_window`, the beads from `tree_offset` with their terminal
-  rows, and the empty lines between root groups), and `hit::title_tabs` for the positions of the
-  view tabs. Thus a click hits the row or the tab that the screen shows.
+  rows, and the empty lines between root groups), and `hit::title_tabs` for
+  the positions of the view tabs. Thus a click hits the row or the tab that
+  the screen shows.
 - Mouse events change the state only through `update`. Tests call `update`
   with `Msg::Mouse` and need no terminal. The tests draw the screen with
   the view and click at the drawn text.
@@ -3383,28 +3384,30 @@ can come from anybody. `bdm` ignores the keys `bd_path`, `agents.*.command`,
 `agent.worktree_dir` in `.bdm.toml`, and shows a warning. The first four
 start programs. The fifth one can turn off the permission prompts of the
 agent. The last one selects where `git worktree add` writes the files of
-the repository. Thus
-only the global file can set them. For the same reason, `bdm` ignores
-`beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they select
-the server that gets the bead data and the file that `bdm` sends as a token
-(7.6). `beads.http_addr` must be a loopback IP address in all files.
+the repository. Thus only the global file can set them.
+
+beads has the same rule for `.beads/.env`. For the same reason, `bdm`
+ignores `beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they
+select the server that gets the bead data and the file that `bdm` sends as
+a token (7.6). `beads.http_addr` must be a loopback IP address in all files.
 `bdm` also ignores `ui.editor` in `.bdm.toml`, with a warning, because it
-starts a program. A project session does not use `agents.*.args` and
-`agents.*.permission_mode` at all (8.12).
+starts a program. `bdm` also ignores the `[tmux]` section in `.bdm.toml`,
+with a warning, because all projects share one tmux server. A project
+session does not use `agents.*.args` and `agents.*.permission_mode` at all
+(8.12).
+
 The sandbox keys follow the same rule. `.bdm.toml` can set
 `agent.sandbox = true`. `bdm` ignores another value of `agent.sandbox` and
 the keys `agent.sandbox_write`, `agent.sandbox_read`,
 `agent.sandbox_domains`, `agent.sandbox_env`, `agent.sandbox_sockets` and
 `agent.sandbox_local_ports` in `.bdm.toml`, with a warning, because they
 turn off or widen the sandbox (8.13).
+
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global
 file. The system prompt goes to Codex as one TOML string (8.1), so a
 project file cannot set other Codex keys with it.
-beads has the same rule for `.beads/.env`. `bdm` also ignores the `[tmux]`
-section in `.bdm.toml`, with a warning, because all projects share one tmux
-server.
 
 ## 12. Errors and logs
 
@@ -3435,7 +3438,6 @@ server.
 | Contract | `BeadsSync` with the real `bd`. | A `bd update` loads only its bead, and a `bd dolt pull` from a second clone loads all beads. A second start gets only the record after the saved record. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
-
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form and the prompt after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
@@ -3562,21 +3564,22 @@ compares each `HttpClient` operation with the CLI.
    refuses the start, and the bead stays open without an assignee.
 
 **Result**: done on macOS with Claude Code 2.1.337, `bd` 1.3.4 and the
-`haiku` model. Step 1: the read of `~/.zshrc`, the write of a file in the
-home directory, `git branch -f main`, `git config user.name` and the writes
-to `/Users/Shared` and `/private/tmp` failed. A connection to `example.com`
+`haiku` model. Step 1: these actions failed: the read of `~/.zshrc`, the
+write of a file in the home directory, `git branch -f main`,
+`git config user.name`, and the writes outside the worktree to a shared
+folder and to the system temporary folder. A connection to `example.com`
 showed the network question. Bash writes to `.claude/settings.json` and
 `.claude/settings.local.json` in the worktree failed, and the Write tool
 could write in the worktree but not in the project root. The agent got
-only `PATH`, `HOME`, `USER`,
-`LOGNAME`, `SHELL`, `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, `TMPDIR` and the
-variables of `bdm`. Step 2: the commit on `bead/<id>` worked. The first run
-found that `bd` failed on `~/.dolt`; the Dolt root of 8.13 is the fix, and
-the second run updated the bead. Step 3: as described. A third run
-checked a session in the project root: the renames of `.bdm` and `.git`,
-and the writes to the `.git` file of another worktree, to `.claude/hooks/`
-and to `.git/commondir`, failed. A write of a new file in the project root
-worked.
+only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`,
+`LANG`, `LC_ALL`, `TMPDIR` and the variables of `bdm`.
+
+Step 2: the commit on `bead/<id>` worked. The first run found that `bd`
+failed on `~/.dolt`. The Dolt root of 8.13 is the fix, and the second run
+updated the bead. Step 3: as described. A third run checked a session in
+the project root: the renames of `.bdm` and `.git`, and the writes to the
+`.git` file of another worktree, to `.claude/hooks/` and to
+`.git/commondir`, failed. A write of a new file in the project root worked.
 
 ## 15. Risks and open questions
 
@@ -3594,7 +3597,8 @@ worked.
 3. **Changes in the Claude Code screen**: pane patterns break when Claude Code
    changes its UI. The hooks are the main source for this reason, but the
    permission prompt needs the pane rule for a fast `Waiting` (8.6). Keep the
-   pane fixtures up to date (`tests/fixtures/panes/README.md`).
+   pane fixtures up to date
+   (`crates/beadmux-core/tests/fixtures/panes/README.md`).
    The keys of `[sandbox.settings]` in `claude.toml` follow Claude Code
    2.1.337 (8.13). `failIfUnavailable` makes Claude Code refuse to start
    when its sandbox program does not work. But a renamed key can turn off a
@@ -3669,7 +3673,6 @@ worked.
     `.gitignore` (for example some file watchers and search tools) see each
     worktree as more source files. Set `agent.worktree_dir` to a directory
     outside the repository to prevent this (8.9).
-
 16. **The terminal emulation of the pane mirror** (phase 3): the `vt100`
     crate is not tmux. It does not know the modes DECAWM (no automatic
     wrap) and IRM (insert), it ignores strikethrough and blink, and its
@@ -3700,17 +3703,26 @@ The limit: while no TUI runs, `bdm` sends no desktop notifications.
 
 The design draft is in the design field of bead bdd-7vp.6: an HTTP API on
 `127.0.0.1` with a new token at each start, a WebSocket with the output of
-the pane mirror for xterm.js, and a new crate `beadmux-daemon`. `beadmux-core` does
-not depend on the TUI, so a later daemon can use it without changes
-(principle 4).
+the pane mirror for xterm.js, and a new crate `beadmux-daemon`.
+`beadmux-core` does not depend on the TUI, so a later daemon can use it
+without changes (principle 4).
 
 ## 17. References
 
-- aoe glossary: `CONTEXT.md` in agent-of-empires.
-- aoe Claude Code hook mapping: `assets/agents/claude.toml`.
-- aoe status detection: `src/tmux/status_detection.rs` and
-  `src/tmux/detect/manifests/claude.toml`.
-- aoe visual rules: `DESIGN.md`, section "TUI".
-- beads overview: `README.md` in beads.
-- beads dependencies: `docs/cli-reference/dep.md`.
-- beads events journal: `docs/cli-reference/events.md`.
+- aoe glossary:
+  [`CONTEXT.md`](https://github.com/agent-of-empires/agent-of-empires/blob/main/CONTEXT.md).
+- aoe Claude Code hook mapping:
+  [`assets/agents/claude.toml`](https://github.com/agent-of-empires/agent-of-empires/blob/main/assets/agents/claude.toml).
+- aoe status detection:
+  [`src/tmux/status_detection.rs`](https://github.com/agent-of-empires/agent-of-empires/blob/main/src/tmux/status_detection.rs)
+  and
+  [`src/tmux/detect/manifests/claude.toml`](https://github.com/agent-of-empires/agent-of-empires/blob/main/src/tmux/detect/manifests/claude.toml).
+- aoe visual rules:
+  [`DESIGN.md`](https://github.com/agent-of-empires/agent-of-empires/blob/main/DESIGN.md),
+  section "TUI".
+- beads overview:
+  [`README.md`](https://github.com/gastownhall/beads/blob/main/README.md).
+- beads dependencies:
+  [`docs/cli-reference/dep.md`](https://github.com/gastownhall/beads/blob/main/docs/cli-reference/dep.md).
+- beads events journal:
+  [`docs/cli-reference/events.md`](https://github.com/gastownhall/beads/blob/main/docs/cli-reference/events.md).
