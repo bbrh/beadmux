@@ -235,17 +235,15 @@ fn help_search_grays_out_the_rows_that_do_not_match() {
 }
 
 #[test]
-fn filter_line_and_prompt_dialog() {
+fn filter_line_while_typing_and_kept() {
     let mut app = loaded(110, 14);
     press(&mut app, '/');
     type_text(&mut app, "log");
-    let filter = draw(&app);
+    let typing = draw(&app);
     update(&mut app, key(KeyCode::Enter));
     select(&mut app, "bdtest-hkd.1");
-    press(&mut app, 'p');
-    type_text(&mut app, "yes");
-    let prompt = draw(&app);
-    assert_snapshot!(format!("{filter}\n{prompt}"));
+    let kept = draw(&app);
+    assert_snapshot!(format!("{typing}\n{kept}"));
 }
 
 #[test]

@@ -23,7 +23,6 @@ permission_mode_args = ["--sandbox", "{mode}"]
 project_permission_mode = "workspace-write"
 # `--` keeps a prompt that starts with `-` a prompt.
 prompt_args = ["--", "{prompt}"]
-send_enter_delay_ms = 300
 
 # The sandbox of a bead session: a Codex permission profile (beta in Codex
 # 0.170) with the lists of bdm. The commands of Codex can write only the

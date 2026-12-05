@@ -210,7 +210,7 @@ captures of Claude Code, Codex and OpenCode and the Claude Code hook input.
 | `vt100` | Keeps a copy of the screen of the pane in the Agent view, from the tmux control mode output (8.7). |
 | `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
 | `nucleo-matcher` | Fuzzy filter of the tree. |
-| `tui-input` | One-line input for prompts and the filter. |
+| `tui-input` | One-line inputs: the filter, the help search, the close reason and the one-line fields of the bead form. |
 | `base64` | The text of the OSC 52 sequence that sets the clipboard of the terminal (9.9). |
 | `uuid` | The session id that `bdm` gives to Claude Code. |
 | `directories` | Platform paths. |
@@ -861,7 +861,6 @@ system_prompt_args = ["--append-system-prompt", "{text}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
 project_permission_mode = "default"   # the permission mode of a project session (8.12)
 prompt_args = ["{prompt}"]
-send_enter_delay_ms = 150
 
 [[hooks]]                             # one entry per Claude Code hook group
 event = "PreToolUse"
@@ -905,7 +904,6 @@ agent of a start. `bdm start --agent <id>` and the agent menu of the TUI
 | Permission mode | `--permission-mode <mode>` | `--sandbox <mode>` | None |
 | Project permission mode | `default` | `workspace-write` | None |
 | Prompt | `<prompt>` | `-- <prompt>` | `--prompt=<prompt>` |
-| `send_enter_delay_ms` | 150 | 300 | 150 |
 | Status | Hooks, then pane rules | Pane rules | Pane rules |
 
 These facts decide the two new definitions:
@@ -971,10 +969,6 @@ These facts decide the two new definitions:
   prompt as one TOML basic string, with `"`, `\`, line breaks and control
   characters escaped. Thus the text cannot become a different value or a
   different key. `{text}` gives the raw text, as for Claude Code.
-- **The Codex prompt delay.** Codex treats fast key input as a paste. A
-  prompt (`p`) therefore waits 300 ms before the `Enter`. In a real run,
-  an `Enter` without a delay did not submit the text, and 150 ms was
-  sufficient once.
 - **The Codex folder trust.** Codex asks for the trust of a new folder, and
   a pane rule gives `Waiting` for this dialog. Codex 0.170 uses the trust of
   the main repository also in its git worktrees, so a worktree session gets
@@ -1491,7 +1485,7 @@ The pane mirror cuts the CPU time of `bdm` to about 28 % and the CPU time of
 the tmux server to about 25 %. In the busy run, the mirror processed 580
 output records, made 2 resyncs and 20 checks, and found 0 mismatches.
 
-### 8.8 Live focus, attach, prompt, stop and resume
+### 8.8 Live focus, attach, stop and resume
 
 These actions use the selected agent session of the selected bead (9.5).
 
@@ -1520,13 +1514,6 @@ These actions use the selected agent session of the selected bead (9.5).
   user detaches (`Ctrl-b d`), the main task restores the terminal and draws
   again. When `bdm` itself runs inside tmux, the attach makes a nested
   client. The user must press the tmux prefix two times.
-- **Prompt** (`p`): a one-line input. `bdm` runs
-  `tmux send-keys -t <name> -l -- <text>`, waits `send_enter_delay_ms`, then
-  runs `tmux send-keys -t <name> Enter`. A text with a line break, for
-  example from the editor (`Ctrl-g`, 9.6), goes as one paste through the
-  tmux paste buffer, as in the live focus. Then `bdm` waits
-  `send_enter_delay_ms` and sends `Enter`. Thus the agent does not get each
-  line as a prompt.
 - **Stop** (`x`): after a confirmation, `bdm` runs `tmux kill-session`. The
   record stays in the store with the status `Exited`, so the user can resume.
 - **Resume** (`r`): `bdm` starts a new tmux session with the same name and
@@ -2640,7 +2627,7 @@ request #<n>`. A review agent is not an agent of its bead: it does not
 count in the marks of the bead, in the `[ ]` of the bead, in the last
 update or in the work marker, and `bead_sessions` and the live check of a
 bead start leave it out. On a pull request row, `App::agent_owner` is the
-row key, so `⏎`, `f`, `p`, `x`, `r`, `D`, `[` `]` and the Agent view work
+row key, so `⏎`, `f`, `x`, `r`, `D`, `[` `]` and the Agent view work
 on the review agents. The row shows their most urgent mark on the right,
 with the number when there is more than one (`◆×2`). The Agent view
 shows `review of #<n> at <commit>` in place of the branch.
@@ -2691,7 +2678,6 @@ enum Cmd {                               // extract
     StartProject { size: (u16, u16), allow_more: bool },
     ResumeAgent { name: String, size: (u16, u16) },
     StopAgent(String),
-    SendPrompt { name: String, text: String },
     Attach(String),
     OpenEditor { target: EditorTarget, label: String, text: String },
     SendInput { name: String, input: AgentInput },
@@ -2833,7 +2819,7 @@ terminal too.
   default, the selected session is the most urgent live session, else the
   newest session. `[` and `]` select the previous or next session. A choice by
   `[`, `]`, `Enter`, a start, `n` or `N` stays until that session goes away.
-- `Enter`, `f`, `p`, `x`, `r`, `D`, `u` and the pane stream use the selected
+- `Enter`, `f`, `x`, `r`, `D`, `u` and the pane stream use the selected
   session.
 - `D` on an exited session with a worktree asks `Remove the worktree of
   <name>? y/b/n`. The dialog shows the path and the last git state of the
@@ -2970,9 +2956,6 @@ terminal too.
   spaces and line breaks at the end go away. The form stays open, and
   `Enter` sends the values as before. `Ctrl-g` in a one-line field does
   nothing.
-- In the prompt dialog (`p`), `Ctrl-g` opens the text of the input in the
-  editor. When the editor exits with text, `bdm` sends the text as one
-  prompt (8.8). An empty file cancels the prompt, as in `git commit`.
 - The editor is `$VISUAL`, else `$EDITOR`, else `ui.editor`, else `vi`. An
   empty value counts as not set. `bdm` runs the editor as git does:
   `sh -c '<editor> "$1"' sh <file>`. Thus a value with arguments, for example
@@ -2980,10 +2963,9 @@ terminal too.
   editor value comes only from the environment of the user or from the
   global file (11), never from bead text.
 - The file is `<data>/edit/<label>-<pid>-<n>.md` with the mode 600 (10.1).
-  The label is the bead id and the field, `new` and the field for a new
-  bead, or the session name for a prompt. A character other than a letter,
-  a digit, `.`, `_` or `-` becomes `-`. `bdm` removes the file after the
-  edit.
+  The label is the bead id and the field, or `new` and the field for a new
+  bead. A character other than a letter, a digit, `.`, `_` or `-` becomes
+  `-`. `bdm` removes the file after the edit.
 - The main loop runs the editor with the steps of an attach (8.8). It stops
   the event stream, calls `Term::suspend`, and waits for the editor. Then it
   calls `Term::resume`, makes a new event stream, and sends `Tick` and
@@ -3041,11 +3023,11 @@ terminal too.
 - `P` starts a project session from each row and selects the section.
   When a project session is live, `P`, and `s` on the section, ask
   `Start a second agent on the project root? y/n`.
-- `Enter`, `f`, `p`, `x`, `r`, `[` and `]` work on the selected project
+- `Enter`, `f`, `x`, `r`, `[` and `]` work on the selected project
   session as on the sessions of a bead. `n` and `N` go through the section
   before the first bead.
 - The title row has only the Details view: the project summary. The Agent
-  tab is unused. The agent keys (`f`, `p`, `x`, `r`, `D`, `[`, `]`) on the
+  tab is unused. The agent keys (`f`, `x`, `r`, `D`, `[`, `]`) on the
   title row show a message that asks for a session row. In the narrow
   layout, `Enter` on the title row opens the right panel. In the wide
   layout, `Enter` on the title row does nothing. On a session row, `Tab`
@@ -3274,7 +3256,7 @@ terminal too.
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
-| `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field or a prompt while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
+| `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
 | `<git top level>/.bdm/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdm/worktrees/.gitignore` has `*`. | `bdm`, then the agent. |
 
 `<config>` and `<data>` come from the `directories` crate. On Linux they are
@@ -3437,7 +3419,7 @@ server.
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
 
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
-| Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form and the prompt after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
+| Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 
@@ -3458,8 +3440,8 @@ made with `bd` in a second terminal is visible in 2 seconds or less.
 
 ### Phase 1: version 1
 
-tmux wrapper, agent definition, start, stop, resume, attach, prompt, `bdm
-hook`, status detection, `PaneStream`, session store, reconciliation, and the
+tmux wrapper, agent definition, start, stop, resume, attach, `bdm hook`,
+status detection, `PaneStream`, session store, reconciliation, and the
 CLI commands `start`, `ls`, `attach` and `stop`.
 
 **Exit check**:
