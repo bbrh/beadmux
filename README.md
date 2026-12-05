@@ -102,7 +102,23 @@ committed, or commits that are not in the base branch.
   `⌂ Project root` above the beads shows one row for each project session.
   Without a project session, the section shows the row
   `+ Start an agent in the project root`: `Enter` or `s` on this row starts
-  one.
+  one. The rows of the section:
+
+  ```text
+  ⌂ Project root · main · 3 changed
+    ○ Worktrees and sandboxing for new agents   4m Idle
+    ◆ claude · started 09:12                   12m Waiting
+  ```
+
+  The title row shows the branch of the project root and the number of
+  files with changes that are not committed, the untracked files included.
+  A session row shows the status glyph, the label, the time since the last
+  activity of the agent, and the status. The label is the pane title that
+  the agent sets, for example the task title of Claude Code, without the
+  status glyph of the agent. Without a pane title, the label is the agent
+  and the start time in local time. In a narrow tree, the rows hide the
+  time first. The Agent view shows the pane title after the status, also
+  for a bead session. The tmux session name stays in the Agent view.
 - A git worktree for each new bead agent session, with its own branch
   `bead/<id>`. Thus two agents do not change the same files. The `w` key and
   `bdd start --no-worktree` start an agent in the project root. The setting

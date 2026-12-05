@@ -39,4 +39,4 @@ pub use session::model::{
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;
 pub use ui_state::{UiState, UiStateFile};
-pub use worktree::{WorktreeCounts, WorktreeState};
+pub use worktree::{RootState, WorktreeCounts, WorktreeState};

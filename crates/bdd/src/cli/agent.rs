@@ -462,6 +462,7 @@ mod tests {
             attached: false,
             last_activity: created_at,
             worktree_state: None,
+            pane_title: None,
         }
     }
 

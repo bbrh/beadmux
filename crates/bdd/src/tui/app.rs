@@ -11,8 +11,8 @@ use bdd_beads::{
 };
 use bdd_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
 use bdd_core::runtime::{BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions};
-use bdd_core::{AgentRegistry, AgentStatus, UiState, Worktree, WorktreeState};
-use chrono::{DateTime, TimeDelta, Utc};
+use bdd_core::{AgentRegistry, AgentStatus, RootState, UiState, Worktree, WorktreeState};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::Text;
@@ -95,6 +95,8 @@ pub enum Msg {
     BeadsChanged(BeadChanges),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
+    /// The git state of the project root. `None` when it is not known.
+    RootState(Option<RootState>),
     /// A start or a resume is complete. `warnings` are the problems that did
     /// not stop the start.
     AgentStarted {
@@ -426,6 +428,8 @@ pub struct AppInit {
     pub show_closed: bool,
     pub warnings: Vec<String>,
     pub clock: DateTime<Utc>,
+    /// The offset of the local time zone, for the clock times in the tree.
+    pub local_offset: FixedOffset,
     pub screen: (u16, u16),
     /// The agent definitions, for the agent menu.
     pub agents: Vec<AgentChoice>,
@@ -463,6 +467,7 @@ pub struct App {
     pub tmux: Result<(), String>,
     ui: UiConfig,
     pub clock: DateTime<Utc>,
+    pub local_offset: FixedOffset,
     pub screen: Rect,
     /// The visible panel of the narrow layout.
     pub panel: Panel,
@@ -481,6 +486,8 @@ pub struct App {
     pub filter: TreeFilter,
     pub beads_error: Option<String>,
     pub sessions: Arc<Vec<SessionView>>,
+    /// The git state of the project root, for the project section.
+    pub root_state: Option<RootState>,
     sessions_seen: bool,
     /// The agent session that the user selected for a bead, by name.
     chosen: HashMap<BeadId, String>,
@@ -533,6 +540,7 @@ impl App {
             tree_percent_changed: None,
             ui: init.ui,
             clock: init.clock,
+            local_offset: init.local_offset,
             screen: Rect::new(0, 0, init.screen.0, init.screen.1),
             panel: Panel::Tree,
             narrow_toggled: false,
@@ -545,6 +553,7 @@ impl App {
             },
             beads_error: None,
             sessions: Arc::new(Vec::new()),
+            root_state: None,
             sessions_seen: false,
             chosen: HashMap::new(),
             details: HashMap::new(),
@@ -745,6 +754,20 @@ impl App {
     pub fn age_label(&self) -> Option<String> {
         let session = self.selected_session()?;
         Some(text::age(self.clock - session.session.run_started_at()))
+    }
+
+    /// The time since the last activity of a session, as the project
+    /// section shows it, for example `4m`.
+    pub fn activity_age(&self, view: &SessionView) -> String {
+        text::coarse_age(self.clock - view.last_activity)
+    }
+
+    /// The activity ages of the project sessions.
+    fn project_ages(&self) -> Vec<String> {
+        self.sessions_of(&PROJECT_ID)
+            .into_iter()
+            .map(|view| self.activity_age(view))
+            .collect()
     }
 
     /// The last change of the bead of each row, as shown in the tree.
@@ -2235,16 +2258,18 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::Resize(w, h) => app.screen = Rect::new(0, 0, w, h),
         Msg::Tick(now) => {
             let rows = app.rows();
-            let ages = (app.age_label(), app.last_updates(&rows));
+            let ages = |app: &App| (app.age_label(), app.last_updates(&rows), app.project_ages());
+            let before = ages(app);
             app.clock = now;
             app.save_tree_width(false, &mut cmds);
             let expired = app.expire_flash();
-            changed = expired || (app.age_label(), app.last_updates(&rows)) != ages;
+            changed = expired || ages(app) != before;
         }
         Msg::BeadsLoaded(result) => app.on_beads(result),
         Msg::BeadsChanged(changes) => app.on_bead_changes(changes),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),
         Msg::Sessions(list) => app.on_sessions(list, &mut cmds),
+        Msg::RootState(state) => app.root_state = state,
         Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);

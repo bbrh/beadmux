@@ -8,7 +8,8 @@
 //!
 //! The worktree checks (ARCHITECTURE 8.9) run in a second loop, because git
 //! can be slow. A check does not take the state lock. It keeps its results
-//! in `Inner::worktree_states`, and a tick copies them into its views.
+//! in `Inner::worktree_states`, and a tick copies them into its views. The
+//! same loop reads the git state of the project root.
 //!
 //! The file I/O of a tick (the session store and the hook records) runs on
 //! blocking threads, not on the async worker threads.
@@ -30,13 +31,14 @@ use super::{
 };
 use crate::agent::hook::{read_hook_record, session_of_record_path};
 use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
+use crate::agent::title::session_title;
 use crate::fsutil::blocking;
 use crate::session::model::{
     AgentSession, AgentStatus, TmuxState, Worktree, is_valid_agent_session_id,
     is_valid_session_name,
 };
 use crate::session::reconcile::{LiveRow, ReconciledSession, reconcile};
-use crate::worktree::{StateCheck, WorktreeState};
+use crate::worktree::{self, StateCheck, WorktreeState};
 use crate::{HookRecord, Result};
 
 /// The wait after a hook record event, so that a burst of hook events gives
@@ -109,10 +111,14 @@ impl Runtime {
         let mut hooks = self.read_hook_records(alive).await;
         let mut views = Vec::with_capacity(reconciled.sessions.len());
         for item in reconciled.sessions {
-            let attached = panes
+            let pane = panes
                 .iter()
                 .find(|pane| pane.session_name == item.session.name)
-                .is_some_and(|pane| pane.attached && item.tmux != TmuxState::Missing);
+                .filter(|_| item.tmux != TmuxState::Missing);
+            let attached = pane.is_some_and(|pane| pane.attached);
+            let pane_title = pane
+                .and_then(|pane| pane.title.as_deref())
+                .and_then(|title| self.pane_title(&item.session, title));
             let hook = hooks.remove(&item.session.name);
             let (status, last_activity) = self.observe(state, &item, hook, capture, now).await;
             views.push(SessionView {
@@ -121,6 +127,7 @@ impl Runtime {
                 attached,
                 last_activity,
                 worktree_state: None,
+                pane_title,
             });
         }
         state
@@ -169,6 +176,29 @@ impl Runtime {
             None => AgentStatus::Unknown,
         };
         (status, last_activity(session, hook.as_ref()))
+    }
+
+    /// The label from the pane title `raw` of a session. A title that is
+    /// only the name of the agent or of its program gives `None`.
+    fn pane_title(&self, session: &AgentSession, raw: &str) -> Option<String> {
+        let inner = &self.inner;
+        let def = inner.agents.get(&session.agent);
+        let configured = inner
+            .config
+            .agents
+            .get(&session.agent)
+            .and_then(|config| config.command.as_deref());
+        let program = configured.or(def.map(|def| def.command.as_str()));
+        let program = program.map(|program| program.rsplit('/').next().unwrap_or(program));
+        let names: Vec<&str> = [
+            Some(session.agent.as_str()),
+            def.map(|def| def.name.as_str()),
+            program,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        session_title(raw, &names)
     }
 
     /// Reads the hook records of these sessions on a blocking thread. A
@@ -260,7 +290,7 @@ impl Runtime {
 
     /// Adds the worktree states and publishes the list when it differs
     /// from the current list. Wakes the worktree checks when a session with
-    /// a worktree is new, or changed to `Idle` or `Exited`.
+    /// a worktree is new, or when a session changed to `Idle` or `Exited`.
     fn publish(&self, mut views: Vec<SessionView>) {
         // The lock orders this publish and the publish of a worktree check.
         let states = self.inner.worktree_states();
@@ -288,9 +318,11 @@ impl Runtime {
         }
     }
 
-    /// Reads the git state of the worktree of each session, stores the
-    /// results and publishes them. git runs without a lock.
+    /// Reads the git state of the worktree of each session and of the
+    /// project root, stores the results and publishes them. git runs
+    /// without a lock.
     pub(super) async fn check_worktrees(&self) {
+        self.check_root().await;
         let targets: Vec<(String, Worktree)> = self
             .current()
             .iter()
@@ -350,6 +382,22 @@ impl Runtime {
             if changed {
                 *current = Arc::new(views);
             }
+            changed
+        });
+    }
+
+    /// Reads the git state of the project root and publishes it.
+    async fn check_root(&self) {
+        let root = match worktree::root_state(&self.inner.options.project_root).await {
+            Ok(state) => Some(state),
+            Err(err) => {
+                tracing::debug!(%err, "git state of the project root unknown");
+                None
+            }
+        };
+        self.inner.root_state.send_if_modified(|current| {
+            let changed = *current != root;
+            *current = root;
             changed
         });
     }
@@ -414,16 +462,16 @@ fn state_of(
         .map(|checked| checked.state.clone())
 }
 
-/// A worktree check is due when a session with a worktree is new, has a new
-/// worktree, or changed to `Idle` or `Exited`: then the agent can have left
-/// work that is not committed.
+/// A worktree check is due when a session with a worktree is new or has a
+/// new worktree, or when a session changed to `Idle` or `Exited`: then the
+/// agent can have left work that is not committed, in its worktree or in
+/// the project root.
 fn needs_check(old: Option<&SessionView>, new: &SessionView) -> bool {
-    if new.session.worktree.is_none() {
-        return false;
-    }
-    let Some(old) = old else { return true };
+    let has_worktree = new.session.worktree.is_some();
+    let Some(old) = old else { return has_worktree };
     let stopped = matches!(new.status, AgentStatus::Idle | AgentStatus::Exited { .. });
-    old.session.worktree != new.session.worktree || (stopped && old.status != new.status)
+    (has_worktree && old.session.worktree != new.session.worktree)
+        || (stopped && old.status != new.status)
 }
 
 /// The time of the last activity of a session: the newest of the run start,

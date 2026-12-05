@@ -71,6 +71,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         show_closed: config.beads.show_closed,
         warnings,
         clock: Utc::now(),
+        local_offset: *chrono::Local::now().offset(),
         screen: (0, 0),
         agents: runtime
             .as_ref()

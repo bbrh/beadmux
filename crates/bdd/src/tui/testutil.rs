@@ -8,7 +8,7 @@ use bdd_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
 use bdd_core::config::{PanelView, UiConfig};
 use bdd_core::runtime::SessionView;
 use bdd_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_for_bead};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, update};
@@ -114,6 +114,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
         attached: false,
         last_activity: created_at,
         worktree_state: None,
+        pane_title: None,
     }
 }
 
@@ -158,6 +159,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
         show_closed: false,
         warnings: Vec::new(),
         clock: clock(),
+        local_offset: Utc.fix(),
         screen: (width, height),
         agents: AgentChoice::all(&AgentRegistry::builtin().expect("built-in agents")),
         default_agent: "claude".to_owned(),

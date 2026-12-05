@@ -59,8 +59,8 @@ use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::paths::canonical_path;
 use crate::{
-    AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, SessionStore, StatusTracker,
-    Worktree, WorktreeState, is_valid_session_name, session_name_for_bead,
+    AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, RootState, SessionStore,
+    StatusTracker, Worktree, WorktreeState, is_valid_session_name, session_name_for_bead,
     session_name_for_project, tmux_conf, worktree,
 };
 
@@ -182,6 +182,11 @@ pub struct SessionView {
     /// The git state of the worktree of the session. `None` when the session
     /// has no worktree, or before the first check.
     pub worktree_state: Option<WorktreeState>,
+    /// The title that the agent set for its pane, without control
+    /// characters and without the status glyph of the agent. `None` when
+    /// the tmux session is missing, or when the agent set no title, an empty
+    /// title, or only its own name.
+    pub pane_title: Option<String>,
 }
 
 impl SessionView {
@@ -232,6 +237,8 @@ struct Inner {
     worktree_states: std::sync::Mutex<HashMap<String, monitor::CheckedWorktree>>,
     /// Starts a worktree check of the monitor before its next interval.
     worktree_wake: Notify,
+    /// The git state of the project root from the last check.
+    root_state: watch::Sender<Option<RootState>>,
 }
 
 impl Inner {
@@ -311,6 +318,7 @@ impl Runtime {
         };
         let store = files.store;
         let (sessions, _) = watch::channel(Arc::new(Vec::new()));
+        let (root_state, _) = watch::channel(None);
         let runtime = Runtime {
             inner: Arc::new(Inner {
                 paths,
@@ -327,6 +335,7 @@ impl Runtime {
                 git: Mutex::new(()),
                 worktree_states: std::sync::Mutex::new(HashMap::new()),
                 worktree_wake: Notify::new(),
+                root_state,
             }),
         };
         runtime.refresh().await?;
@@ -339,12 +348,20 @@ impl Runtime {
         self.inner.sessions.subscribe()
     }
 
+    /// The git state of the project root: its branch and the files with
+    /// changes. `None` before the first check, and when git cannot read the
+    /// project root, for example outside a git repository.
+    pub fn root_state(&self) -> watch::Receiver<Option<RootState>> {
+        self.inner.root_state.subscribe()
+    }
+
     /// Starts the monitor loop (tmux liveness, hook records, pane parsing),
     /// the worktree checks (see [`Runtime::refresh_worktrees`]) and the
     /// search for the agent session ids that agents such as OpenCode select
-    /// themselves. The checks run every 5 seconds, and when a session with a
-    /// worktree starts or changes to `Idle` or `Exited`. The loops publish
-    /// changes through `sessions()`. Abort the handle to stop them.
+    /// themselves. The checks run every 5 seconds, when a session with a
+    /// worktree starts, and when a session changes to `Idle` or `Exited`.
+    /// The loops publish changes through `sessions()` and `root_state()`.
+    /// Abort the handle to stop them.
     pub fn spawn_monitor(&self) -> tokio::task::JoinHandle<()> {
         let runtime = self.clone();
         // One task polls all loops, so one abort stops all. A tick does not
@@ -364,10 +381,11 @@ impl Runtime {
         self.tick(&mut state, true).await
     }
 
-    /// Reads the git state of the worktree of each session now, and
-    /// publishes it in [`SessionView::worktree_state`] (ARCHITECTURE 8.9).
-    /// git runs without the lock of the monitor. A missing worktree or a git
-    /// error gives [`WorktreeState::Unknown`] and a log entry, not an error.
+    /// Reads the git state of the project root and of the worktree of each
+    /// session now. Publishes them in [`Runtime::root_state`] and in
+    /// [`SessionView::worktree_state`] (ARCHITECTURE 8.9). git runs without
+    /// the lock of the monitor. A missing worktree or a git error gives
+    /// [`WorktreeState::Unknown`] and a log entry, not an error.
     pub async fn refresh_worktrees(&self) {
         self.check_worktrees().await;
     }

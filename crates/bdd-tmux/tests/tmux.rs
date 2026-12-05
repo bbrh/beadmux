@@ -317,6 +317,37 @@ async fn exact_targets_do_not_match_prefixes() {
 }
 
 #[tokio::test]
+async fn list_panes_gives_the_pane_title_that_the_program_sets() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    // The program sets its title with OSC 2, as an agent does.
+    let script = r#"printf '\033]2;%s\007' "$TITLE"; exec sleep 30"#;
+    let mut titled = spec("bdd-titled", dir.path(), &["sh", "-c", script]);
+    titled.env = vec![("TITLE".to_owned(), "✳ Fix a|~|b".to_owned())];
+    titled.user_options = vec![
+        (OPTION_PROJECT.to_owned(), "/work/a|~|b".to_owned()),
+        (OPTION_AGENT.to_owned(), "claude".to_owned()),
+    ];
+    tmux.new_session(&titled).await.expect("new session");
+    let plain = spec("bdd-plain", dir.path(), &["sleep", "30"]);
+    tmux.new_session(&plain).await.expect("new session");
+
+    let panes = wait_for_panes(tmux, |panes| {
+        panes
+            .iter()
+            .any(|pane| pane.session_name == "bdd-titled" && pane.title.is_some())
+    })
+    .await;
+    let titled = pane(&panes, "bdd-titled");
+    assert_eq!(titled.title.as_deref(), Some("✳ Fix a|~|b"));
+    assert_eq!(titled.project.as_deref(), Some("/work/a|~|b"));
+    assert_eq!(titled.agent.as_deref(), Some("claude"));
+    // tmux gives a new pane the host name as its title.
+    assert_eq!(pane(&panes, "bdd-plain").title, None);
+}
+
+#[tokio::test]
 async fn agent_that_exits_at_once_keeps_session_and_options() {
     let server = TestServer::new();
     let tmux = &server.tmux;

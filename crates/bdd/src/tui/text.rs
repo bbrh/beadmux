@@ -37,28 +37,6 @@ pub fn truncate(s: &str, max: usize) -> String {
     out
 }
 
-/// Cuts a string to `max` columns from the start, so that the end stays.
-/// A cut string starts with `…`.
-pub fn truncate_start(s: &str, max: usize) -> String {
-    if width(s) <= max {
-        return s.to_owned();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let mut kept = Vec::new();
-    let mut used = 0;
-    for c in s.chars().rev() {
-        let w = char_width(c);
-        if used + w > max - 1 {
-            break;
-        }
-        kept.push(c);
-        used += w;
-    }
-    std::iter::once('…').chain(kept.into_iter().rev()).collect()
-}
-
 /// Pads a string with spaces on the right to `width` columns.
 pub fn pad(s: &str, columns: usize) -> String {
     let w = width(s);
@@ -238,9 +216,6 @@ mod tests {
         assert_eq!(truncate("Session store", 20), "Session store");
         assert_eq!(truncate("Session store", 8), "Session…");
         assert_eq!(truncate("abc", 0), "");
-        assert_eq!(truncate_start("bdd-root-demo-2", 20), "bdd-root-demo-2");
-        assert_eq!(truncate_start("bdd-root-demo-2", 8), "…-demo-2");
-        assert_eq!(truncate_start("abc", 0), "");
         assert_eq!(pad("ab", 4), "ab  ");
     }
 

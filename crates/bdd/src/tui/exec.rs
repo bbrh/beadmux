@@ -14,7 +14,7 @@ use bdd_beads::{
 use bdd_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
-use bdd_core::{Config, CoreError, JournalMarkFile, UiStateFile};
+use bdd_core::{Config, CoreError, JournalMarkFile, RootState, UiStateFile};
 use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -105,6 +105,10 @@ impl Executor {
         if let Some(runtime) = &runtime {
             tasks.push(tokio::spawn(forward_sessions(
                 runtime.sessions(),
+                tx.clone(),
+            )));
+            tasks.push(tokio::spawn(forward_root_state(
+                runtime.root_state(),
                 tx.clone(),
             )));
             let stream = StreamConfig {
@@ -725,6 +729,16 @@ async fn forward_sessions(mut sessions: watch::Receiver<Arc<Vec<SessionView>>>, 
     loop {
         let list = Arc::clone(&sessions.borrow_and_update());
         if tx.send(Msg::Sessions(list)).is_err() || sessions.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Sends each new git state of the project root.
+async fn forward_root_state(mut state: watch::Receiver<Option<RootState>>, tx: MsgSender) {
+    loop {
+        let current = state.borrow_and_update().clone();
+        if tx.send(Msg::RootState(current)).is_err() || state.changed().await.is_err() {
             return;
         }
     }

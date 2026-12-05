@@ -482,6 +482,70 @@ fn project_section_with_its_sessions_and_the_confirmation() {
     assert_snapshot!(format!("{bead}\n{project}\n{confirm}\n{more}"));
 }
 
+/// A project session with a pane title, `idle` minutes after its last
+/// activity.
+fn project_session(
+    name: &str,
+    status: AgentStatus,
+    title: Option<&str>,
+    idle: i64,
+) -> bdd_core::runtime::SessionView {
+    let mut view = session("", status);
+    view.session.name = name.to_owned();
+    view.pane_title = title.map(str::to_owned);
+    view.last_activity = clock() - chrono::TimeDelta::minutes(idle);
+    view
+}
+
+/// An app with two project sessions with pane titles, and the git state of
+/// the project root.
+fn project_app(width: u16) -> App {
+    let mut app = loaded(width, 14);
+    let title = "Worktrees and sandboxing for new agents";
+    let list = vec![
+        project_session("bdd-root-demo", AgentStatus::Idle, Some(title), 4),
+        project_session(
+            "bdd-root-demo-2",
+            AgentStatus::Running,
+            Some("Open beads cleanup"),
+            12,
+        ),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let root = bdd_core::RootState {
+        branch: Some("main".to_owned()),
+        uncommitted: 3,
+    };
+    update(&mut app, Msg::RootState(Some(root)));
+    app
+}
+
+#[test]
+fn project_section_shows_the_pane_titles_the_ages_and_the_git_state() {
+    let mut app = project_app(110);
+    press(&mut app, 'g');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdd-root-demo".to_owned(),
+            scrollback: 0,
+            text: to_text("> \n"),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    let wide = draw(&app);
+    // A narrow tree hides the ages first. The labels and the statuses stay.
+    let narrow = draw(&project_app(34));
+    let narrower = draw(&project_app(30));
+    for line in [2, 3] {
+        let row = |screen: &str| screen.lines().nth(line).unwrap_or_default().to_owned();
+        assert!(row(&narrow).contains("m "), "{}", row(&narrow));
+        assert!(!row(&narrower).contains("m "), "{}", row(&narrower));
+    }
+    assert_snapshot!(format!("{wide}\n{narrow}\n{narrower}"));
+}
+
 #[test]
 fn agent_view_with_a_wider_tree_panel() {
     let mut app = loaded(110, 20);

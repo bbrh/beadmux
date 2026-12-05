@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use bdd_beads::{BeadTree, MarkSummary, TreeRow};
-use bdd_core::AgentStatus;
 use bdd_core::runtime::SessionView;
+use bdd_core::{AgentStatus, RootState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -23,8 +23,12 @@ const START_TEXT: &str = "Start an agent in the project root";
 /// The text while a project session starts.
 const STARTING_TEXT: &str = "Starting an agent…";
 /// The shortest title that the update column leaves. With less room for a
-/// title, the tree hides the column.
+/// title, the tree hides the column. The age column of the project section
+/// uses the same rule for the session labels.
 const MIN_TITLE: usize = 12;
+/// The shortest branch name in the title row of the project section. With
+/// less room, the row hides the git state.
+const MIN_BRANCH: usize = 4;
 
 /// Draws the project section and the tree. Returns the cursor position
 /// when the filter input is open.
@@ -135,24 +139,32 @@ fn project_section(app: &App, area: Rect, buf: &mut Buffer) -> u16 {
     let width = usize::from(area.width);
     let sessions = app.sessions_of(&PROJECT_ID);
     let starting = app.starting.contains(&PROJECT_ID);
-    let mut lines = vec![(
-        section_title(width, starting && !sessions.is_empty()),
-        false,
-    )];
+    let title = section_title(
+        width,
+        starting && !sessions.is_empty(),
+        app.root_state.as_ref(),
+    );
+    let mut lines = vec![(title, false)];
     if sessions.is_empty() {
         let selected = app.project_selected();
         lines.push((start_line(starting, selected), selected));
     } else {
         let current = app.project_index();
         let window = app.project_window();
-        for (i, view) in sessions
+        let rows: Vec<SessionRow> = sessions
             .iter()
             .enumerate()
             .take(window.end)
             .skip(window.start)
-        {
-            let selected = app.project_selected() && current == Some(i);
-            lines.push((session_line(view, width, selected), selected));
+            .map(|(i, view)| {
+                let selected = app.project_selected() && current == Some(i);
+                SessionRow::new(app, view, selected)
+            })
+            .collect();
+        let columns = session_columns(&rows, width);
+        for row in rows {
+            let selected = row.selected;
+            lines.push((row.line(columns, width), selected));
         }
     }
     lines.push((Line::styled("─".repeat(width), theme::border()), false));
@@ -167,20 +179,56 @@ fn project_section(app: &App, area: Rect, buf: &mut Buffer) -> u16 {
     used
 }
 
-fn section_title(width: usize, starting: bool) -> Line<'static> {
+/// The title row: `⌂ Project root · main · 3 changed`. The git state
+/// follows the title when it is known and fits.
+fn section_title(width: usize, starting: bool, root: Option<&RootState>) -> Line<'static> {
     let mut spans = vec![
         Span::styled("⌂ ", theme::accent()),
         Span::styled(PROJECT_TITLE, theme::accent_bold()),
     ];
-    if starting {
-        // Another project session starts. Its row comes when it runs.
-        let used = text::width(PROJECT_TITLE) + 2;
-        let note = STARTING_TEXT;
-        let gap = width.saturating_sub(used + text::width(note)).max(1);
-        spans.push(Span::raw(" ".repeat(gap)));
+    // Another project session starts. Its row comes when it runs.
+    let note = starting.then_some(STARTING_TEXT);
+    let note_width = note.map_or(0, |note| text::width(note) + 1);
+    let used = spans_width(&spans);
+    if let Some(root) = root {
+        spans.extend(root_spans(root, width.saturating_sub(used + note_width)));
+    }
+    if let Some(note) = note {
+        let gap = width.saturating_sub(spans_width(&spans) + text::width(note));
+        spans.push(Span::raw(" ".repeat(gap.max(1))));
         spans.push(Span::styled(note, theme::faint()));
     }
     Line::from(spans)
+}
+
+/// The git state of the project root in at most `room` columns:
+/// ` · main · 3 changed`. A long branch name loses its end. Without room
+/// for [`MIN_BRANCH`] columns of the branch, only the number of changed
+/// files stays, when it fits.
+fn root_spans(root: &RootState, room: usize) -> Vec<Span<'static>> {
+    let sep = || Span::styled(" · ", theme::faint());
+    let (branch, branch_style) = match &root.branch {
+        Some(branch) => (branch.as_str(), theme::accent()),
+        None => ("detached HEAD", theme::dim()),
+    };
+    let mut changed = Vec::new();
+    if root.uncommitted > 0 {
+        let text = format!("{} changed", root.uncommitted);
+        changed.extend([sep(), Span::styled(text, theme::work())]);
+    }
+    let changed_width = spans_width(&changed);
+    let branch_room = room.saturating_sub(changed_width + 3);
+    let mut spans = Vec::new();
+    if branch_room >= text::width(branch).min(MIN_BRANCH) {
+        spans.extend([
+            sep(),
+            Span::styled(text::truncate(branch, branch_room), branch_style),
+        ]);
+    }
+    if changed_width <= room {
+        spans.extend(changed);
+    }
+    spans
 }
 
 /// The row without a project session: `s` or Enter starts one.
@@ -207,33 +255,101 @@ fn start_line(starting: bool, selected: bool) -> Line<'static> {
     ])
 }
 
-/// A project session: the status glyph, the session name and the status.
-/// A long name loses its start: the end tells the sessions apart.
-fn session_line(view: &SessionView, width: usize, selected: bool) -> Line<'static> {
-    let style = theme::agent(view.status);
-    let status = view.status.to_string();
-    let left = [
-        Span::raw("  "),
-        Span::styled(format!("{} ", view.status.glyph()), style),
-    ];
-    let used: usize = left.iter().map(Span::width).sum();
-    let room = width.saturating_sub(used + text::width(&status) + 1);
-    let name = text::truncate_start(&view.session.name, room);
-    let gap = room.saturating_sub(text::width(&name)) + 1;
-    let name_style = if selected {
-        Style::new()
-            .fg(theme::ACCENT_BRIGHT)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::new()
+/// The width of the left part of a session row: the indent and the status
+/// glyph.
+const SESSION_LEFT: usize = 4;
+
+/// The parts of a project session row before the layout.
+struct SessionRow {
+    status: AgentStatus,
+    /// The pane title, else the agent and the start time.
+    label: String,
+    /// The agent set no title, so the label is the agent and the start time.
+    fallback: bool,
+    /// The time since the last activity, for example `4m`.
+    age: String,
+    selected: bool,
+}
+
+impl SessionRow {
+    fn new(app: &App, view: &SessionView, selected: bool) -> Self {
+        let (label, fallback) = match &view.pane_title {
+            Some(title) => (title.clone(), false),
+            None => {
+                let started = view
+                    .session
+                    .run_started_at()
+                    .with_timezone(&app.local_offset)
+                    .format("%H:%M");
+                (format!("{} · started {started}", view.session.agent), true)
+            }
+        };
+        Self {
+            status: view.status,
+            label,
+            fallback,
+            age: app.activity_age(view),
+            selected,
+        }
+    }
+
+    /// Lays out the row: the status glyph and the label, then on the right
+    /// the age and the status in their columns. An age column of 0 hides
+    /// the age. A long label loses its end.
+    fn line(self, (age_column, status_column): (usize, usize), width: usize) -> Line<'static> {
+        let mut right = Vec::new();
+        if age_column > 0 {
+            right.push(Span::styled(
+                format!("{:>age_column$} ", self.age),
+                theme::faint(),
+            ));
+        }
+        let status = text::pad(&self.status.to_string(), status_column);
+        right.push(Span::styled(status, theme::dim()));
+        let room = width.saturating_sub(SESSION_LEFT + spans_width(&right) + 1);
+        let label = text::truncate(&self.label, room);
+        let gap = room.saturating_sub(text::width(&label)) + 1;
+        let label_style = if self.selected {
+            Style::new()
+                .fg(theme::ACCENT_BRIGHT)
+                .add_modifier(Modifier::BOLD)
+        } else if self.fallback {
+            theme::dim()
+        } else {
+            Style::new()
+        };
+        let mut spans = vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("{} ", self.status.glyph()),
+                theme::agent(self.status),
+            ),
+            Span::styled(label, label_style),
+            Span::raw(" ".repeat(gap)),
+        ];
+        spans.extend(right);
+        Line::from(spans)
+    }
+}
+
+/// The widths of the age column and of the status column of the session
+/// rows. The age column is 0, and the rows hide the age, when a label would
+/// get less than [`MIN_TITLE`] columns, or less than its full width when it
+/// is shorter.
+fn session_columns(rows: &[SessionRow], width: usize) -> (usize, usize) {
+    let column = |part: fn(&SessionRow) -> String| {
+        rows.iter()
+            .map(|row| text::width(&part(row)))
+            .max()
+            .unwrap_or(0)
     };
-    let mut spans = left.to_vec();
-    spans.extend([
-        Span::styled(name, name_style),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(status, theme::dim()),
-    ]);
-    Line::from(spans)
+    let status = column(|row| row.status.to_string());
+    let age = column(|row| row.age.clone());
+    let fits = rows.iter().all(|row| {
+        let label = text::width(&row.label).min(MIN_TITLE);
+        SESSION_LEFT + label + 1 + age + 1 + status <= width
+    });
+    (if fits { age } else { 0 }, status)
 }
 
 /// The parts of a bead row before the layout.

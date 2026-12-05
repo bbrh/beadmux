@@ -87,6 +87,11 @@ pub struct PaneInfo {
     pub pane_pid: Option<u32>,
     pub width: u16,
     pub height: u16,
+    /// The pane title that the program in the pane set, for example with
+    /// the escape sequence OSC 2. `None` when the title is empty or is the
+    /// default title of tmux: the host name. The text comes from the
+    /// program, so it is not trusted.
+    pub title: Option<String>,
 }
 
 /// The separator of the fields in a tmux format. tmux 3.2 and 3.3 print a
@@ -111,6 +116,27 @@ const LIST_PANES_FIELDS: usize = 13;
 /// The `list-clients` format: a marker, the control mode flag and the
 /// session of the client.
 pub(crate) const LIST_CLIENTS_FORMAT: &str = "client|~|#{client_control_mode}|~|#{session_name}";
+
+/// The second `list-panes` format: a marker, the pane id, the host name and
+/// the pane title. The title takes the remainder of the line, so a title
+/// with the separator does not break the parser. tmux 3.8 refuses a title
+/// with a control character, so a title cannot end the line.
+pub(crate) const LIST_TITLES_FORMAT: &str = "title|~|#{pane_id}|~|#{host}|~|#{pane_title}";
+
+/// Parses one line of `list-panes` output in [`LIST_TITLES_FORMAT`].
+/// Returns the pane id and the title for [`PaneInfo::title`].
+pub(crate) fn parse_title_line(line: &str) -> Option<(&str, Option<&str>)> {
+    let rest = line.strip_prefix("title")?.strip_prefix(FIELD_SEPARATOR)?;
+    let (pane_id, rest) = rest.split_once(FIELD_SEPARATOR)?;
+    let (host, title) = rest.split_once(FIELD_SEPARATOR)?;
+    if !pane_id.starts_with('%') {
+        return None;
+    }
+    let short = host.split('.').next().unwrap_or(host);
+    let default = |name: &str| !name.is_empty() && title.eq_ignore_ascii_case(name);
+    let unset = title.is_empty() || default(host) || default(short);
+    Some((pane_id, (!unset).then_some(title)))
+}
 
 /// Parses one line of `list-clients` output in [`LIST_CLIENTS_FORMAT`].
 /// Returns the session of a client that is not a control mode client.
@@ -160,6 +186,7 @@ pub(crate) fn parse_pane_line(line: &str) -> Option<PaneInfo> {
         pane_pid: pid.parse().ok().filter(|pid| *pid > 0),
         width: width.parse().unwrap_or(0),
         height: height.parse().unwrap_or(0),
+        title: None,
     })
 }
 
@@ -422,6 +449,7 @@ mod tests {
         assert_eq!(count, LIST_PANES_FIELDS - 1);
         assert!(!LIST_PANES_FORMAT.contains('\t'));
         assert_eq!(SCREEN_FORMAT.matches(FIELD_SEPARATOR).count(), 11);
+        assert_eq!(LIST_TITLES_FORMAT.matches(FIELD_SEPARATOR).count(), 3);
     }
 
     #[test]
@@ -443,8 +471,41 @@ mod tests {
                 pane_pid: Some(4242),
                 width: 100,
                 height: 30,
+                title: None,
             }
         );
+    }
+
+    #[test]
+    fn parse_title_lines() {
+        let parse = |line| parse_title_line(line);
+        assert_eq!(
+            parse("title|~|%3|~|mac.local|~|✳ Open beads cleanup"),
+            Some(("%3", Some("✳ Open beads cleanup")))
+        );
+        // The title takes the remainder of the line.
+        assert_eq!(
+            parse("title|~|%3|~|mac.local|~|a|~|b|~|"),
+            Some(("%3", Some("a|~|b|~|")))
+        );
+        // tmux gives a new pane the host name as its title.
+        for line in [
+            "title|~|%3|~|mac.local|~|mac.local",
+            "title|~|%3|~|mac.local|~|MAC",
+            "title|~|%3|~|mac.local|~|",
+        ] {
+            assert_eq!(parse(line), Some(("%3", None)), "{line}");
+        }
+        assert_eq!(parse("title|~|%3|~||~|x"), Some(("%3", Some("x"))));
+        for line in [
+            "",
+            "title|~|%3",
+            "title|~|%3|~|mac",
+            "title|~|3|~|mac|~|x",
+            "pane|~|%3|~|mac|~|x",
+        ] {
+            assert_eq!(parse(line), None, "{line}");
+        }
     }
 
     #[test]

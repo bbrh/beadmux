@@ -223,6 +223,7 @@ mod tests {
             attached: false,
             last_activity: now() - age,
             worktree_state: None,
+            pane_title: None,
         }
     }
 

@@ -129,6 +129,17 @@ impl WorktreeCounts {
     }
 }
 
+/// The git state of the project root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootState {
+    /// The branch that the project root has checked out. `None` for a
+    /// detached `HEAD`.
+    pub branch: Option<String>,
+    /// The files with a change that is not committed, the untracked files
+    /// included.
+    pub uncommitted: u32,
+}
+
 /// What the worktree directory of a session holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Existing {
@@ -579,6 +590,36 @@ impl StateCheck {
     }
 }
 
+/// Reads the git state of the project root with one `git status` call,
+/// with `--no-optional-locks` and the time limit of a state check.
+pub(crate) async fn root_state(project_root: &Path) -> Result<RootState> {
+    let args = [
+        NO_OPTIONAL_LOCKS.into(),
+        "status".into(),
+        "--porcelain=v2".into(),
+        "-z".into(),
+        "--branch".into(),
+        "--untracked-files=all".into(),
+        "--ignore-submodules=dirty".into(),
+    ];
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    Ok(parse_root_status(&text))
+}
+
+/// Parses `git status --porcelain=v2 -z --branch`.
+fn parse_root_status(text: &str) -> RootState {
+    let (changed, untracked) = parse_status(text);
+    let branch = text
+        .split('\0')
+        .find_map(|entry| entry.strip_prefix("# branch.head "))
+        .filter(|head| *head != "(detached)")
+        .map(str::to_owned);
+    RootState {
+        branch,
+        uncommitted: changed.saturating_add(untracked),
+    }
+}
+
 /// Tests the directory of a worktree and gives its canonical path, or the
 /// reason why the directory is not usable. It blocks the thread.
 fn usable_dir(path: &Path) -> std::result::Result<PathBuf, &'static str> {
@@ -839,6 +880,29 @@ prunable gitdir file points to non-existent location
                     ? notes.txt\0? dir/2 x.txt\0";
         assert_eq!(parse_status(text), (3, 2));
         assert_eq!(parse_status(""), (0, 0));
+    }
+
+    #[test]
+    fn root_status_gives_the_branch_and_the_files_with_changes() {
+        let text = "# branch.oid 4f2a\0# branch.head bead/x-2\0\
+                    # branch.upstream origin/x\0# branch.ab +1 -0\0\
+                    1 .M N... 100644 100644 100644 a a src/lib.rs\0? notes.txt\0";
+        let state = parse_root_status(text);
+        assert_eq!(
+            state,
+            RootState {
+                branch: Some("bead/x-2".to_owned()),
+                uncommitted: 2,
+            }
+        );
+        let detached = parse_root_status("# branch.oid 4f2a\0# branch.head (detached)\0");
+        assert_eq!(
+            detached,
+            RootState {
+                branch: None,
+                uncommitted: 0,
+            }
+        );
     }
 
     /// Runs git in `dir`. The test fails when git fails.
@@ -1160,6 +1224,30 @@ prunable gitdir file points to non-existent location
         commit_link(&root, Path::new("inside"));
         prepare(&root, default_dir(), "bdd-y", "y").await.unwrap();
         assert!(root.join("inside/worktrees/bdd-y/README.md").is_file());
+    }
+
+    #[tokio::test]
+    async fn the_root_state_counts_the_files_of_the_project_root_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let clean = root_state(&root).await.unwrap();
+        assert_eq!(
+            (clean.branch.as_deref(), clean.uncommitted),
+            (Some("main"), 0)
+        );
+        // The worktrees below the project root do not count.
+        let tree = prepare(&root, default_dir(), "bdd-x", "x").await.unwrap();
+        std::fs::write(tree.workdir.join("new.txt"), "x\n").unwrap();
+        std::fs::write(root.join("README.md"), "changed\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "x\n").unwrap();
+        run(&root, &["switch", "-q", "-c", "topic"]);
+        let state = root_state(&root).await.unwrap();
+        assert_eq!(
+            (state.branch.as_deref(), state.uncommitted),
+            (Some("topic"), 2)
+        );
+
+        assert!(root_state(dir.path()).await.is_err());
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,9 +11,9 @@ use crate::control::ControlClient;
 use crate::error::{TmuxError, classify};
 use crate::escape;
 use crate::model::{
-    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_PANES_FORMAT, NewSession, PaneInfo,
-    PaneState, STATE_FORMAT, TmuxVersion, is_valid_session_name, parse_client_line,
-    parse_pane_line, parse_state,
+    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_PANES_FORMAT, LIST_TITLES_FORMAT,
+    NewSession, PaneInfo, PaneState, STATE_FORMAT, TmuxVersion, is_valid_session_name,
+    parse_client_line, parse_pane_line, parse_state, parse_title_line,
 };
 
 /// Environment variables that tmux reads to find the current client.
@@ -149,15 +149,22 @@ impl Tmux {
         self.run(args, Some(&spec.name)).await.map(drop)
     }
 
-    /// Lists all panes of all sessions, and the clients of the sessions,
-    /// with one tmux call (`list-panes -a` and `list-clients`).
+    /// Lists all panes of all sessions, their titles, and the clients of
+    /// the sessions, with one tmux call (`list-panes -a`, `list-clients` and
+    /// `list-panes -a` again for the titles).
     ///
     /// [`PaneInfo::attached`] counts only the clients that are not in
     /// control mode, so a [`ControlClient`] does not make a session
     /// attached. When no server runs, the result is an empty list.
     pub async fn list_panes(&self) -> Result<Vec<PaneInfo>, TmuxError> {
         let mut args = strings(&["list-panes", "-a", "-F", LIST_PANES_FORMAT, SEPARATOR]);
-        args.extend(strings(&["list-clients", "-F", LIST_CLIENTS_FORMAT]));
+        args.extend(strings(&[
+            "list-clients",
+            "-F",
+            LIST_CLIENTS_FORMAT,
+            SEPARATOR,
+        ]));
+        args.extend(strings(&["list-panes", "-a", "-F", LIST_TITLES_FORMAT]));
         let stdout = match self.run(args, None).await {
             Ok(stdout) => stdout,
             Err(TmuxError::NoServer) => return Ok(Vec::new()),
@@ -165,17 +172,25 @@ impl Tmux {
         };
         let mut panes = Vec::new();
         let mut attached = HashSet::new();
+        let mut titles = HashMap::new();
         for line in stdout.lines().filter(|line| !line.is_empty()) {
             if let Some(pane) = parse_pane_line(line) {
                 panes.push(pane);
             } else if let Some(session) = parse_client_line(line) {
                 attached.insert(session.to_owned());
+            } else if let Some((pane_id, title)) = parse_title_line(line) {
+                titles.entry(pane_id).or_insert(title);
             } else if !line.starts_with("client") {
                 tracing::debug!(line, "tmux: ignore a list-panes line");
             }
         }
         for pane in &mut panes {
             pane.attached = attached.contains(&pane.session_name);
+            pane.title = titles
+                .get(pane.pane_id.as_str())
+                .copied()
+                .flatten()
+                .map(str::to_owned);
         }
         Ok(panes)
     }

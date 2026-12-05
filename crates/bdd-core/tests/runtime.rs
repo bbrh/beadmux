@@ -17,7 +17,8 @@ use bdd_core::runtime::{
 };
 use bdd_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
-    CoreError, HookRecord, HookStatus, Paths, SessionStore, WorktreeCounts, WorktreeState,
+    CoreError, HookRecord, HookStatus, Paths, RootState, SessionStore, WorktreeCounts,
+    WorktreeState,
 };
 use bdd_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
 use chrono::{TimeDelta, Utc};
@@ -36,6 +37,12 @@ env | grep -E '^(BDD_|BEADS_)' | sort > "$dir/$BDD_SESSION.env"
 mv "$dir/$BDD_SESSION.tmp" "$dir/$BDD_SESSION"
 echo "fake agent ready"
 while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+/// Sets the pane title to each line that it reads, with OSC 2.
+const TITLE_AGENT: &str = r#"
+echo "fake agent ready"
+while IFS= read -r line; do printf '\033]2;%s\007' "$line"; echo "title: $line"; done
 "#;
 
 /// Writes its arguments, prints a message and exits with code 3.
@@ -631,6 +638,54 @@ async fn send_prompt_types_the_text_and_presses_enter() {
         runtime.send_prompt("bdd-nothing", "x").await,
         Err(CoreError::UnknownSession(_))
     ));
+}
+
+fn pane_title_of(runtime: &Runtime, name: &str) -> Option<String> {
+    runtime
+        .sessions()
+        .borrow()
+        .iter()
+        .find(|view| view.session.name == name)
+        .and_then(|view| view.pane_title.clone())
+}
+
+/// Sets the pane title through the agent and waits for the label.
+async fn wait_pane_title(runtime: &Runtime, name: &str, title: &str, label: Option<&str>) {
+    runtime.send_prompt(name, title).await.expect("send prompt");
+    wait_pane(runtime, name, &format!("title: {title}")).await;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        runtime.refresh().await.expect("refresh");
+        let current = pane_title_of(runtime, name);
+        if current.as_deref() == label {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{name}: last title {current:?}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[tokio::test]
+async fn a_session_shows_the_pane_title_that_its_agent_sets() {
+    let env = TestEnv::new(TITLE_AGENT);
+    let runtime = env.open().await;
+    let view = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect("start");
+    let name = view.session.name;
+    wait_pane(&runtime, &name, "fake agent ready").await;
+    // tmux gives a new pane the host name as its title.
+    assert_eq!(pane_title_of(&runtime, &name), None);
+    wait_pane_title(&runtime, &name, "⠐ Fix a|~|b", Some("Fix a|~|b")).await;
+    // Only the name of the agent or of its program is no label.
+    wait_pane_title(&runtime, &name, "✳ fake-agent.sh", None).await;
+    wait_pane_title(&runtime, &name, "Two  words", Some("Two words")).await;
+    wait_pane_title(&runtime, &name, "Claude Code", None).await;
+
+    // Outside a git repository, the project root has no git state.
+    runtime.refresh_worktrees().await;
+    assert_eq!(*runtime.root_state().borrow(), None);
 }
 
 #[tokio::test]
@@ -1657,6 +1712,8 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
         .view;
     // No check ran yet.
     assert_eq!(worktree_state_of(&runtime, "bdd-t_1"), None);
+    let root_state = |runtime: &Runtime| runtime.root_state().borrow().clone();
+    assert_eq!(root_state(&runtime), None);
 
     runtime.refresh_worktrees().await;
     assert_eq!(
@@ -1664,6 +1721,11 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
         known(&base, 0, 0, 0)
     );
     assert_eq!(worktree_state_of(&runtime, &root.session.name), None);
+    let clean_root = RootState {
+        branch: Some(base.clone()),
+        uncommitted: 0,
+    };
+    assert_eq!(root_state(&runtime), Some(clean_root.clone()));
 
     // An exited session keeps its worktree and shows its state.
     std::fs::write(tree.path.join("README.md"), "changed\n").expect("write");
@@ -1674,6 +1736,17 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
     assert!(!view.is_live());
     assert_eq!(view.worktree_state, known(&base, 1, 1, 0));
     assert!(view.worktree_state.expect("state").has_work());
+    // The changes of a worktree are not changes of the project root.
+    assert_eq!(root_state(&runtime), Some(clean_root.clone()));
+    std::fs::write(env.root.join("notes.txt"), "notes\n").expect("write");
+    runtime.refresh_worktrees().await;
+    assert_eq!(
+        root_state(&runtime),
+        Some(RootState {
+            uncommitted: 1,
+            ..clean_root
+        })
+    );
     // A monitor tick keeps the state.
     runtime.refresh().await.expect("refresh");
     assert_eq!(

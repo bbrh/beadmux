@@ -105,7 +105,7 @@ application state. Background tasks send messages to the main task through one
 | --- | --- | --- |
 | `BeadsSync` | Runs `bd list` and sends a new snapshot. After records of the events journal, it loads only the changed beads and sends them (7.3). | A journal record, a file change in the workspace, a timer, or a reload command. |
 | `DetailLoader` | Runs `bd show` and `bd comments` for the selected bead. | A change of selection, with a debounce. |
-| `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees (8.9). A third loop finds the session ids that OpenCode selects (8.1). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, and a session with a worktree that starts or changes to `Idle` or `Exited`. The session id search: 2 seconds after the start of a session, then after 4, 8, 16 and 30 seconds, until it finds the id. |
+| `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees and of the project root (8.9). A third loop finds the session ids that OpenCode selects (8.1). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, a session with a worktree that starts, and a session that changes to `Idle` or `Exited`. The session id search: 2 seconds after the start of a session, then after 4, 8, 16 and 30 seconds, until it finds the id. |
 | `PaneStream` | Follows the pane of the agent in the right panel through a tmux control mode client and a `vt100` parser, and sends frames (8.7). It uses `capture-pane` for an exited session, the history view and the fallback. | The output of the pane, with one frame in 100 ms or less (33 ms with the live focus), only while the Agent view is visible. The fallback: a 100 ms timer. |
 
 Four more processes are part of the system:
@@ -975,15 +975,25 @@ These facts decide the two new definitions:
   status. Thus on Linux, an agent that fails at once can show an empty pane
   and `Exited` without a code. macOS (tmux 3.8) lost no output in 30 runs.
 - **One query for all sessions**: `AgentMonitor` runs one command per tick:
-  `tmux -L bdd list-panes -a -F 'pane|~|#{session_name}|~|#{pane_id}|~|...|~|#{@bdd_project}' ; list-clients -F 'client|~|#{client_control_mode}|~|#{session_name}'`.
+  `tmux -L bdd list-panes -a -F 'pane|~|#{session_name}|~|#{pane_id}|~|...|~|#{@bdd_project}' ; list-clients -F 'client|~|#{client_control_mode}|~|#{session_name}' ; list-panes -a -F 'title|~|#{pane_id}|~|#{host}|~|#{pane_title}'`.
   A session is attached when it has a client that is not in control mode.
   tmux counts the control mode client of the pane mirror (8.7) in
   `#{session_attached}`, so `bdd` does not use that value.
+- **Pane title**: the third command gives the title that the program in the
+  pane set, for example with the escape sequence OSC 2. tmux gives a new
+  pane the host name as its title, so `PaneInfo::title` is `None` for the
+  host name, its first label and an empty title. The title is untrusted
+  text from the agent, see 8.6.
 - **Field separator**: the formats put `|~|` (`FIELD_SEPARATOR` in
   `bdd-tmux`) between the fields. tmux 3.2 and 3.3 print a tab as `_`, and
   tmux 3.4 prints other control characters as octal escapes, so a printable
   separator is necessary. The paths come last, so a path with `|~|` does not
-  break the parser. tmux 3.2 and 3.3 also print a character that is not
+  break the parser. The pane title is a second text field, so it has a line
+  of its own and comes last there. tmux 3.8 refuses a pane title with a
+  control character, so a title cannot end the line. If another tmux version
+  keeps a line break in a title, the title ends at the line break, and the
+  parser ignores the rest unless it has the form of a `pane` or `title`
+  line. tmux 3.2 and 3.3 also print a character that is not
   ASCII as `_` when the locale is not UTF-8. Then a project path with such a
   character does not match `@bdd_project`.
 
@@ -1225,10 +1235,20 @@ example the exit screen, do not match the Codex rules.
 
 Each `SessionView` also has the time of the last agent activity
 (`last_activity`): the newest of the run start, the end of the session and
-the hook record of the current run. The tree shows this time (9.8).
+the hook record of the current run. The tree shows this time (9.7, 9.8).
 
-`AgentMonitor` sends a message only when a status or a `last_activity`
-time changes. Thus each hook event sends a message. A change to
+`SessionView::pane_title` is the pane title of the agent (8.2) as a label.
+Claude Code sets the terminal title to a short title of its task, with `✳`
+or a braille spinner frame before it. `bdd` replaces the control characters
+with spaces, keeps one space between the words, removes one status glyph
+at the start (`✳ ✢ ✶ ✻ ✽` and the braille block `U+2800` to `U+28FF`), and
+cuts the label at 100 characters. A title that is then empty, or that is
+only the agent id, its display name or the file name of its program, gives
+`None`. A missing tmux session gives `None` too. The spinner glyph goes, so
+a working agent does not change its label at each frame.
+
+`AgentMonitor` sends a message only when a status, a `last_activity`
+time or a pane title changes. Thus each hook event sends a message. A change to
 `Waiting` rings the terminal bell. The bell is a setting.
 
 ### 8.7 Output in the right panel
@@ -1517,6 +1537,20 @@ The rules of the check:
 - `SessionView::worktree_state` is `None` for a session without a worktree,
   and before the first check.
 
+**The git state of the project root.** Each check round also reads the
+project root with `git --no-optional-locks status --porcelain=v2 -z
+--branch --untracked-files=all --ignore-submodules=dirty`, with the same
+interval and time limit. The round reads the project root also without a
+session. `RootState` has the branch (`# branch.head`, `None` for a detached
+`HEAD`) and `uncommitted`: the changed files and the untracked files. The
+worktrees in `.bdd/worktrees/` do not count, because git ignores that
+directory. `Runtime::root_state` publishes the state in a `watch` channel.
+It is `None` before the first check, and when git fails, for example outside
+a git repository. A failure goes only to the debug log, because a project
+without git is a normal case. A session without a worktree runs in the
+project root, so its change to `Idle` or `Exited` starts a check round at
+once.
+
 Claude Code can show a folder trust dialog in a new directory. A pane rule
 gives `Waiting` for this dialog, and the user answers it in the live focus.
 Claude Code 2.1.336 shows no dialog in `.bdd/worktrees/`, because a linked
@@ -1648,6 +1682,7 @@ enum Msg {                               // extract
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
+    RootState(Option<RootState>),
     AgentStarted { view: SessionView, warning: Option<StartWarning> },
     AgentFailed { bead: BeadId, error: String },
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
@@ -1721,7 +1756,10 @@ Tests call `update` directly with messages. They do not need a terminal,
   notes as markdown, then the dependencies and the comments.
 - **Agent**: a status line (`● Running · claude · 4m · bdd-bdtest-hkd_2`),
   then the last pane frame. When the bead has more than one session, the line
-  starts with the position, for example `2/2`. When the session has a
+  starts with the position, for example `2/2`. The pane title of the session
+  (8.6), in bold, follows the status. The title gets the room that the other
+  parts leave, and at least 16 columns. The session name stays. When the
+  session has a
   worktree, the branch and the git state of the worktree (8.9) come before
   the session name: `bead/x.1 · 3 changed · 2 not in main · bdd-x_1`.
   `changed` counts the changed files and the untracked files. A clean and
@@ -1877,10 +1915,22 @@ layout does not change.
 
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
-  oldest first, and a rule. A row shows the status glyph, the session name
-  and the status. A long session name loses its start, because the end
-  (`-2`) tells the sessions apart. The section does not scroll with the
-  beads.
+  oldest first, and a rule. The section does not scroll with the beads.
+- The title row shows the git state of the project root (8.9):
+  `⌂ Project root · main · 3 changed`. A clean project root shows no count.
+  A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
+  When the branch does not get 4 columns, the row shows only the count.
+  Without a known state, the row shows only the title.
+- A session row shows the status glyph, the label, the age of the last
+  activity (`last_activity`, 8.6) and the status:
+  `○ Worktrees and sandboxing for new agents  4m Idle`. The label is the
+  pane title (8.6). Without a pane title, the label is the agent and the
+  start time of the current run in local time, in a dim style:
+  `claude · started 09:12`. A long label loses its end. The ages are
+  right-aligned in one column, and the statuses are in one column. The age
+  uses the units of 9.8. When a label would get less than 12 columns, or
+  less than its full width when it is shorter, the rows hide the ages. The
+  label and the status stay.
 - Without a project session, the section has one row:
   `+ Start an agent in the project root`. `Enter` and `s` on this row start
   a project session. While the first project session starts, the row shows

@@ -3,11 +3,16 @@
 use bdd_core::{AgentStatus, WorktreeState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, PROJECT_ID};
 use crate::tui::text;
 use crate::tui::theme;
+
+/// The shortest pane title in the status line. With more room, the title
+/// takes the room that the other parts leave.
+const MIN_TITLE: usize = 16;
 
 /// Draws the status line and the pane. Returns the position of the pane
 /// cursor while the agent has the live focus and shows its cursor.
@@ -34,6 +39,11 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     spans.extend([
         Span::styled(format!("{} {}", view.status.glyph(), view.status), style),
         sep(),
+    ]);
+    // The pane title comes after the status. The parts after it keep their
+    // room, so the title gets the rest.
+    let title_at = spans.len();
+    spans.extend([
         Span::raw(session.agent.clone()),
         sep(),
         Span::styled(
@@ -74,6 +84,14 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         spans.push(sep());
         spans.push(Span::styled("r", theme::accent()));
         spans.push(Span::styled(" resume", theme::dim()));
+    }
+    if let Some(title) = &view.pane_title {
+        let used: usize = spans.iter().map(Span::width).sum::<usize>() + 3;
+        let room = usize::from(area.width).saturating_sub(used);
+        let room = room.max(text::width(title).min(MIN_TITLE));
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let title = Span::styled(text::truncate(title, room), bold);
+        spans.splice(title_at..title_at, [title, sep()]);
     }
     buf.set_line(area.x, area.y, &Line::from(spans), area.width);
 
