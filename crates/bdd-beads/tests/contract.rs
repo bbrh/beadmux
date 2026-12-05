@@ -601,7 +601,7 @@ async fn real_bd_journal_names_each_changed_bead() {
 
     // The follow gives the kept records, then each new record.
     let client = BdCli::new(ws.config());
-    let mut journal = client.follow_journal();
+    let mut journal = client.follow_journal(None);
     let last = lines.len() as u64;
     let mut record = next_record(&mut journal).await;
     while record.seq < last {
@@ -643,6 +643,46 @@ async fn real_bd_journal_names_each_changed_bead() {
     assert!(some[0].deps().iter().any(|d| d.depends_on_id == blocker));
 }
 
+/// The follow starts after a given record only when the journal has that
+/// record. A record of another journal gives all kept records.
+#[tokio::test]
+async fn real_bd_follow_starts_after_a_record_of_this_journal() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    ws.bd(&["config", "set", "events-journal", "true"]);
+    for title in ["One", "Two", "Three"] {
+        ws.create(&[title]);
+    }
+    let client = BdCli::new(ws.config());
+    let mut journal = client.follow_journal(None);
+    let mut records = Vec::new();
+    for _ in 0..3 {
+        records.push(next_record(&mut journal).await);
+    }
+    drop(journal);
+    assert_eq!(records.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(!records[1].ts.is_empty(), "{:?}", records[1]);
+
+    let mut journal = client.follow_journal(Some(records[1].clone()));
+    assert_eq!(next_record(&mut journal).await, records[2]);
+    drop(journal);
+
+    let other_clone = JournalRecord {
+        ts: "2000-01-01T00:00:00Z".to_owned(),
+        ..records[1].clone()
+    };
+    let above_the_head = JournalRecord {
+        seq: 100,
+        ..records[2].clone()
+    };
+    for after in [other_clone, above_the_head] {
+        let mut journal = client.follow_journal(Some(after.clone()));
+        assert_eq!(next_record(&mut journal).await, records[0], "{after:?}");
+    }
+}
+
 #[tokio::test]
 async fn real_bd_journal_off_stops_the_follow() {
     if !enabled() {
@@ -650,7 +690,7 @@ async fn real_bd_journal_off_stops_the_follow() {
     }
     let ws = Workspace::new();
     ws.bd(&["config", "set", "events-journal", "false"]);
-    let mut journal = BdCli::new(ws.config()).follow_journal();
+    let mut journal = BdCli::new(ws.config()).follow_journal(None);
     let event = tokio::time::timeout(Duration::from_secs(120), journal.recv()).await;
     assert_eq!(
         event,
@@ -734,7 +774,7 @@ async fn real_bd_serve_matches_the_http_client() {
     assert_eq!(comments[0].text, "A *comment*");
 
     // The first read of the journal gives the head. Later writes give records.
-    let mut journal = client.follow_journal();
+    let mut journal = client.follow_journal(None);
     tokio::time::sleep(Duration::from_secs(2)).await;
     let write = Instant::now();
     client.claim(&blocker).await.unwrap();

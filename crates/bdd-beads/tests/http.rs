@@ -551,7 +551,7 @@ async fn journal_poll_starts_at_the_head_and_reports_gaps() {
         }
     })
     .await;
-    let mut journal = server.client().follow_journal();
+    let mut journal = server.client().follow_journal(None);
     let mut events = Vec::new();
     loop {
         let event = tokio::time::timeout(GENEROUS_TIMEOUT, journal.recv())
@@ -586,7 +586,7 @@ async fn journal_poll_stops_when_the_journal_is_off() {
         )
     })
     .await;
-    let mut journal = server.client().follow_journal();
+    let mut journal = server.client().follow_journal(None);
     let event = tokio::time::timeout(GENEROUS_TIMEOUT, journal.recv())
         .await
         .unwrap();

@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::client::{BeadsClient, Done, check_write};
 use crate::error::BeadsError;
-use crate::journal::Journal;
+use crate::journal::{Journal, JournalRecord};
 use crate::model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, CreatedBead, NewBead, VersionInfo,
     WhereInfo,
@@ -201,8 +201,8 @@ impl BeadsClient for BdCli {
         parse(&command, &self.run(args).await?)
     }
 
-    fn follow_journal(&self) -> Journal {
-        crate::journal::follow_bd(Arc::clone(&self.inner.config))
+    fn follow_journal(&self, after: Option<JournalRecord>) -> Journal {
+        crate::journal::follow_bd(Arc::clone(&self.inner.config), after)
     }
 
     async fn show(&self, id: &BeadId) -> Result<BeadDetail, BeadsError> {
@@ -357,7 +357,9 @@ async fn run_queue(
     }
 }
 
-async fn run_with_retry(config: &BdCliConfig, args: &[String]) -> Output {
+/// Runs `bd` once, and again after each lock error, as
+/// [`BdCliConfig::lock_retry_delays`] tells. The run does not use the queue.
+pub(crate) async fn run_with_retry(config: &BdCliConfig, args: &[String]) -> Output {
     let mut delays = config.lock_retry_delays.iter();
     loop {
         let result = run_once(config, args).await;

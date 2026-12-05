@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::client::BeadsClient;
 use crate::error::BeadsError;
-use crate::journal::{Journal, JournalEvent};
+use crate::journal::{Journal, JournalEvent, JournalRecord};
 use crate::model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead,
     NewBead, VersionInfo, WhereInfo,
@@ -59,6 +59,8 @@ struct State {
     /// The ids of each `list_some` call.
     some_calls: Vec<Vec<BeadId>>,
     journal: Option<mpsc::UnboundedReceiver<JournalEvent>>,
+    /// The `after` of each `follow_journal` call.
+    follow_calls: Vec<Option<JournalRecord>>,
 }
 
 /// An in-memory [`BeadsClient`].
@@ -125,6 +127,7 @@ impl FakeBeadsClient {
                 calls: HashMap::new(),
                 some_calls: Vec::new(),
                 journal: None,
+                follow_calls: Vec::new(),
             }),
         }
     }
@@ -183,6 +186,12 @@ impl FakeBeadsClient {
         let (tx, rx) = mpsc::unbounded_channel();
         self.lock().journal = Some(rx);
         tx
+    }
+
+    /// Returns the `after` of each `follow_journal` call, the oldest call
+    /// first.
+    pub fn follow_calls(&self) -> Vec<Option<JournalRecord>> {
+        self.lock().follow_calls.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -260,8 +269,10 @@ impl BeadsClient for FakeBeadsClient {
             .collect())
     }
 
-    fn follow_journal(&self) -> Journal {
-        match self.lock().journal.take() {
+    fn follow_journal(&self, after: Option<JournalRecord>) -> Journal {
+        let mut state = self.lock();
+        state.follow_calls.push(after);
+        match state.journal.take() {
             Some(rx) => Journal::from_channel(rx),
             None => Journal::stopped(crate::journal::JournalStop::Unsupported),
         }

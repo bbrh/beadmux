@@ -317,6 +317,7 @@ Rules for the model:
 | `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] --json` | Create a bead from the UI (`+`). | 2 |
 | `bd update [--title=<t>] [--type=<type>] [--priority=<p>] [--parent=<id>] [--description=<d>] -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
+| `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
 | `bd list --all --limit 0 --id=<id>,<id> --json` | Load only the beads of new journal records (7.3). | 3 |
 
 With `beads.backend = "http"`, `HttpClient` sends HTTP requests to
@@ -455,9 +456,14 @@ The contract tests confirm these facts with `bd` 1.3.4:
   `comment`. `issue` is the bead after the change, without dependencies,
   labels and parent. A `delete` has `"issue": null`. A dependency record has
   `dep` (`kind`, `target`), and a comment record has `comment`. Some records
-  have no `actor`. `bdd` reads only `seq`, `op` and `issue_id`.
+  have no `actor`. `bdd` reads only `seq`, `ts`, `op` and `issue_id`. `ts`
+  has a precision of one second, so two records can have the same `ts`.
 - `seq` increases by 1. `--since <seq>` gives the records after `<seq>`. No
   command gives the newest `seq` without the records.
+- A `--since` at or above the newest `seq` gives no record and exit code 0.
+  With `--follow`, `bd` then waits for a record above that `seq`.
+- Each clone has its own `seq` values, from 1. The same `seq` in two clones
+  is two different records.
 - `bd` removes records that are older than 7 days, or above 100 000
   records. A `--since` below the kept records gives exit code 1 and a JSON
   error with the code `events_journal_truncated` and the `head`.
@@ -467,14 +473,35 @@ The contract tests confirm these facts with `bd` 1.3.4:
   record.
 
 The follow of `BdCli` runs `bd events tail --follow --since <seq> --json`.
-The first run starts at 0, because `bd` has no command for the head. Thus
-the first run gives all kept records. `BeadsSync` loads their beads again, or
-all beads when the records name more than 50 beads. A run that ends starts again after its last `seq`. A cut journal gives
-a gap and a new run from the head. After five failed runs in a sequence
-(waits of 1, 2, 4, 8 and 16 seconds), the follow stops. A run with a record,
-or a run of 60 seconds, sets the count to 0. The note of a journal that is
-off, and `unknown command` from an old `bd`, stop the follow at once. The
-follow of `HttpClient` is in 7.6.
+`bd` has no command for the head. Thus `BeadsSync` saves the last record
+that it got in `<data>/projects/<hash>/journal.json` (10.1), and the follow
+of the next start begins after that record:
+
+- `BeadsSync` writes the file after each load that follows journal records,
+  not after each record. The first records of a follow can come in
+  thousands.
+- Before the first run, `BdCli` runs `bd events tail --since <seq - 1>
+  --limit 1 --json`. When the result is the saved record (`seq`, `ts`, `op`
+  and `issue_id`), the first run starts at its `seq`. The check prevents a
+  wrong start: a record of another clone, or of a journal that `bd` made
+  again, can have a `seq` at or above the newest `seq`, and then the follow
+  gets no record.
+- Without the file, or when the check finds a different record, no record,
+  a cut journal or an error, the first run starts at 0. Then it gives all
+  kept records, or a gap when `bd` removed old records.
+
+The records after the saved record are the changes from the time when `bdd`
+did not run. The first full load already has these changes, but
+`BeadsSync` loads their beads again, or all beads when the records name
+more than 50 beads.
+
+A run that ends starts again after its last `seq`. A cut journal gives a gap
+and a new run from the head. After five failed runs in a sequence (waits of
+1, 2, 4, 8 and 16 seconds), the follow stops. A run with a record, or a run
+of 60 seconds, sets the count to 0. The note of a journal that is off, and
+`unknown command` from an old `bd`, stop the follow at once. The follow of
+`HttpClient` is in 7.6. It starts at the head of `bd serve`, so it does not
+use the saved record.
 
 `BeadsSync` uses the journal in this way:
 
@@ -1851,6 +1878,7 @@ layout does not change.
 | `<data>/projects/<hash>/worktree.lock` | A lock file. A worktree start holds it while it selects the branch and runs `git worktree add`. A worktree removal holds it while git removes the worktree and the branch (8.9). | `bdd`, `bdd start`, `bdd remove`. |
 | `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdd`, `bdd start`, `bdd resume`, `bdd remove`. |
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdd`. |
+| `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdd`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session. | `bdd`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdd hook`. |
 | `<data>/logs/bdd.log` | Logs. The TUI never writes logs to the terminal. | `bdd`. |
@@ -1985,12 +2013,12 @@ server.
 | Integration | `BdCli`. | A fake `bd` script on `PATH` that returns fixtures, errors and delays. |
 | Integration | tmux wrapper, control mode client, pane mirror, start, stop, monitor, worktrees. | Real tmux on a private socket (`bdd-test-<pid>-<n>`), with a fake agent script instead of `claude`, and a temporary git repository. |
 | Integration | A frame of the pane mirror against a `capture-pane` frame of the same pane: colors, attributes, wide characters and the cursor. | The test draws both frames into ratatui buffers and compares each cell. |
-| Integration | The journal follow of `BdCli`. | The fake `bd` script gives the records of a real journal, a cut journal, a journal that is off, an old `bd` and failed runs. |
+| Integration | The journal follow of `BdCli`. | The fake `bd` script gives the records of a real journal, a cut journal, a journal that is off, an old `bd` and failed runs. Other tests give a saved record and the result of its check: the same record, a record of another clone, no record, a cut journal and an old `bd`. |
 | Integration | `HttpClient`. | A fake `bd serve` on a loopback port with fixed answers: pages, headers, request bodies, errors, the write check, the start check and the journal follow. |
-| Unit | `BeadsSync` with a journal. | A fake client and a journal channel, with the tokio clock paused. |
-| Contract | `BeadsSync` with the real `bd`. | A `bd update` loads only its bead, and a `bd dolt pull` from a second clone loads all beads. It runs only when `BDD_CONTRACT_TESTS=1`. |
+| Unit | `BeadsSync` with a journal. | A fake client and a journal channel, with the tokio clock paused. Other tests read and write the saved record in a temporary directory. |
+| Contract | `BeadsSync` with the real `bd`. | A `bd update` loads only its bead, and a `bd dolt pull` from a second clone loads all beads. A second start gets only the record after the saved record. It runs only when `BDD_CONTRACT_TESTS=1`. |
 | Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDD_CONTRACT_TESTS=1`. |
-| Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDD_CONTRACT_TESTS=1`. |
+| Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDD_CONTRACT_TESTS=1`. |
 
 The tests never start the real `claude`, and never show a real desktop
 notification.

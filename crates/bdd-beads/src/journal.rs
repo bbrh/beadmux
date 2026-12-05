@@ -7,18 +7,20 @@
 //! Dolt pull gives no record.
 //!
 //! [`follow_bd`] runs `bd events tail --follow --since <seq> --json`. `bd` has
-//! no command that gives the newest sequence number, so the first run starts
-//! at 0 and gives all records that `bd` keeps.
+//! no command that gives the newest sequence number. Thus the caller gives
+//! the last record of the previous follow, and the follow starts after it.
+//! Without that record, the first run starts at 0 and gives all records that
+//! `bd` keeps.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::cli::{BdCliConfig, bd_command, spawn_error};
+use crate::cli::{BdCliConfig, bd_command, run_with_retry, spawn_error};
 use crate::model::{Bead, BeadId};
 
 /// The waits before a new `bd events tail` after a failed one.
@@ -36,10 +38,17 @@ const STDERR_LINES: usize = 5;
 
 /// One record of the events journal. `bd` gives more fields, for example the
 /// full bead after the change, but not its dependencies.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+///
+/// All fields together identify a record. Each clone has its own sequence
+/// numbers, so the same `seq` in two clones is two different records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalRecord {
     /// The sequence number. It increases by 1 for each record.
     pub seq: u64,
+    /// The UTC time of the change, in seconds. Two records can have the same
+    /// time.
+    #[serde(default)]
+    pub ts: String,
     /// The change: `create`, `update`, `close`, `delete`, `dep_add`,
     /// `dep_remove` or `comment`.
     pub op: String,
@@ -153,6 +162,8 @@ struct Line {
     #[serde(default)]
     seq: Option<u64>,
     #[serde(default)]
+    ts: Option<String>,
+    #[serde(default)]
     op: Option<String>,
     #[serde(default)]
     issue_id: Option<BeadId>,
@@ -178,12 +189,16 @@ enum TailEnd {
     Restart { good: bool, message: String },
 }
 
-/// Follows the journal with `bd events tail --follow`. A run that ends
-/// starts again from the last sequence number. After
+/// Follows the journal with `bd events tail --follow`. The first run starts
+/// after `after` when [`start_seq`] finds that record, else at 0. A run that
+/// ends starts again from the last sequence number. After
 /// [`RESTART_DELAYS`]`.len()` failed runs in a row, the follow stops.
-pub(crate) fn follow_bd(config: Arc<BdCliConfig>) -> Journal {
+pub(crate) fn follow_bd(config: Arc<BdCliConfig>, after: Option<JournalRecord>) -> Journal {
     Journal::spawn(move |tx| async move {
-        let mut since = 0;
+        let mut since = match &after {
+            Some(after) => start_seq(&config, after).await,
+            None => 0,
+        };
         let mut failures: usize = 0;
         loop {
             let message = match tail(&config, &mut since, &tx).await {
@@ -213,6 +228,47 @@ pub(crate) fn follow_bd(config: Arc<BdCliConfig>) -> Journal {
             tokio::time::sleep(delay).await;
         }
     })
+}
+
+/// Returns the sequence number where the follow starts: the `seq` of `after`
+/// when the journal still has that record, else 0.
+///
+/// A `--since` at or above the newest `seq` gives no record, and the follow
+/// then waits. Thus a record of another clone could hide new records. The
+/// check reads the record at `seq` and compares it with `after`.
+async fn start_seq(config: &BdCliConfig, after: &JournalRecord) -> u64 {
+    let Some(before) = after.seq.checked_sub(1) else {
+        return 0;
+    };
+    let args: Vec<String> = ["events", "tail", "--since"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([before.to_string()])
+        .chain(["--limit", "1", "--json"].into_iter().map(str::to_owned))
+        .collect();
+    let found = match run_with_retry(config, &args).await {
+        Ok(stdout) => String::from_utf8_lossy(&stdout)
+            .lines()
+            .find_map(parse_line),
+        Err(error) => {
+            tracing::info!(%error, "cannot read the last journal record of the previous follow");
+            None
+        }
+    };
+    if found.as_ref() == Some(after) {
+        tracing::info!(
+            seq = after.seq,
+            "the journal follow starts after the last record of the previous follow"
+        );
+        after.seq
+    } else {
+        tracing::info!(
+            seq = after.seq,
+            ?found,
+            "the journal does not contain the last record of the previous follow: the follow starts at 0"
+        );
+        0
+    }
 }
 
 /// Runs `bd events tail --follow` once. Sends each record, and keeps the
@@ -337,6 +393,7 @@ fn parse_line(line: &str) -> Option<JournalRecord> {
     let line: Line = serde_json::from_str(line).ok()?;
     Some(JournalRecord {
         seq: line.seq?,
+        ts: line.ts.unwrap_or_default(),
         op: line.op.unwrap_or_default(),
         issue_id: line.issue_id?,
     })

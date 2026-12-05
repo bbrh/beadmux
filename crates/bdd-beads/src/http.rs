@@ -425,7 +425,7 @@ impl BeadsClient for HttpClient {
         Ok(all.into_iter().filter(|b| ids.contains(&b.id)).collect())
     }
 
-    fn follow_journal(&self) -> Journal {
+    fn follow_journal(&self, _after: Option<JournalRecord>) -> Journal {
         let client = self.clone();
         Journal::spawn(move |tx| follow_events(client, tx))
     }

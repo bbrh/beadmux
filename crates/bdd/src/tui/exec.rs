@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use ansi_to_tui::IntoText;
 use bdd_beads::{
-    BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalStop, NewBead, ReloadReason,
-    WatchConfig, WorkspaceWatcher,
+    BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop, NewBead,
+    ReloadReason, WatchConfig, WorkspaceWatcher,
 };
 use bdd_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
-use bdd_core::{Config, UiStateFile};
+use bdd_core::{Config, JournalMarkFile, UiStateFile};
 use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -71,6 +71,7 @@ impl Executor {
         runtime: Option<Runtime>,
         config: &Config,
         ui_state: UiStateFile,
+        journal_mark: JournalMarkFile,
         tx: MsgSender,
     ) -> Self {
         let (reload, reload_rx) = mpsc::channel(1);
@@ -83,6 +84,7 @@ impl Executor {
                 ..WatchConfig::default()
             },
             journal: config.beads.journal,
+            mark: journal_mark,
         };
         let mut tasks = vec![
             tokio::spawn(beads_sync(
@@ -428,6 +430,9 @@ struct SyncConfig {
     watch: WatchConfig,
     /// Follow the events journal (`beads.journal`).
     journal: bool,
+    /// The last journal record of the previous follow. The follow starts
+    /// after it.
+    mark: JournalMarkFile,
 }
 
 /// Loads the snapshot at start, on a workspace change, on the fallback timer
@@ -450,8 +455,10 @@ async fn beads_sync(
             WorkspaceWatcher::fallback_only(config.watch)
         }
     };
-    let journal = config.journal.then(|| beads.follow_journal());
-    sync_loop(beads, signals, journal, reload, tx).await;
+    let journal = config
+        .journal
+        .then(|| beads.follow_journal(config.mark.load()));
+    sync_loop(beads, signals, journal, config.mark, reload, tx).await;
 }
 
 /// The work of BeadsSync that waits.
@@ -465,6 +472,8 @@ struct SyncState {
     load_at: Option<tokio::time::Instant>,
     /// The time of the last journal record.
     last_record: Option<tokio::time::Instant>,
+    /// The last journal record that is not in the mark file.
+    unsaved: Option<JournalRecord>,
     /// The first and the last file change signal that wait for the check.
     changed: Option<(tokio::time::Instant, tokio::time::Instant)>,
 }
@@ -475,7 +484,8 @@ impl SyncState {
         match event {
             Some(JournalEvent::Record(record)) => {
                 tracing::debug!(seq = record.seq, op = %record.op, id = %record.issue_id, "journal record");
-                self.pending.insert(record.issue_id);
+                self.pending.insert(record.issue_id.clone());
+                self.unsaved = Some(record);
                 self.last_record = Some(now);
                 self.load_at.get_or_insert(now + JOURNAL_BATCH);
             }
@@ -490,6 +500,17 @@ impl SyncState {
                     self.full = true;
                 }
             }
+        }
+    }
+
+    /// Writes the last journal record to the mark file, so that the follow of
+    /// the next start begins after it. The loads call it, and not each
+    /// record, because the first records of a follow can come in thousands.
+    fn save_mark(&mut self, mark: &JournalMarkFile) {
+        if let Some(record) = self.unsaved.take()
+            && let Err(err) = mark.save(&record)
+        {
+            tracing::warn!(%err, "cannot write the journal mark file");
         }
     }
 
@@ -515,6 +536,7 @@ async fn sync_loop(
     beads: Arc<dyn BeadsClient>,
     mut signals: mpsc::Receiver<ReloadReason>,
     mut journal: Option<Journal>,
+    mark: JournalMarkFile,
     mut reload: mpsc::Receiver<()>,
     tx: MsgSender,
 ) {
@@ -532,6 +554,7 @@ async fn sync_loop(
             state.changed = None;
             let result = beads.list_all().await;
             have_snapshot = result.is_ok();
+            state.save_mark(&mark);
             if tx.send(Msg::BeadsLoaded(result)).is_err() {
                 return;
             }
@@ -563,6 +586,7 @@ async fn sync_loop(
                     Msg::BeadsLoaded(Err(error))
                 }
             };
+            state.save_mark(&mark);
             if tx.send(msg).is_err() {
                 return;
             }
@@ -1014,16 +1038,11 @@ mod tests {
     #[tokio::test]
     async fn beads_sync_loads_reloads_and_reports_errors() {
         let dir = tempfile::tempdir().unwrap();
+        let marks = tempfile::tempdir().unwrap();
         let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
         let (reload_tx, reload_rx) = mpsc::channel(1);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let config = SyncConfig {
-            watch: WatchConfig {
-                fallback: None,
-                ..WatchConfig::default()
-            },
-            journal: true,
-        };
+        let config = sync_config(&marks);
         let task = tokio::spawn(beads_sync(
             client.clone(),
             dir.path().to_path_buf(),
@@ -1050,12 +1069,30 @@ mod tests {
         task.abort();
     }
 
-    fn record(seq: u64, id: &str) -> JournalEvent {
-        JournalEvent::Record(bdd_beads::JournalRecord {
+    /// The settings of BeadsSync with the journal, without the fallback timer,
+    /// and with the mark file in `marks`.
+    fn sync_config(marks: &tempfile::TempDir) -> SyncConfig {
+        SyncConfig {
+            watch: WatchConfig {
+                fallback: None,
+                ..WatchConfig::default()
+            },
+            journal: true,
+            mark: JournalMarkFile::new(marks.path().join("journal.json")),
+        }
+    }
+
+    fn journal_record(seq: u64, id: &str) -> JournalRecord {
+        JournalRecord {
             seq,
+            ts: "2026-12-04T22:18:54Z".to_owned(),
             op: "update".to_owned(),
             issue_id: BeadId::from(id),
-        })
+        }
+    }
+
+    fn record(seq: u64, id: &str) -> JournalEvent {
+        JournalEvent::Record(journal_record(seq, id))
     }
 
     /// A `sync_loop` with a journal, and the ends of its channels.
@@ -1066,6 +1103,7 @@ mod tests {
         rx: mpsc::UnboundedReceiver<Msg>,
         task: JoinHandle<()>,
         _reload: mpsc::Sender<()>,
+        _marks: tempfile::TempDir,
     }
 
     fn journal_sync(beads: Vec<bdd_beads::Bead>) -> JournalSync {
@@ -1074,8 +1112,17 @@ mod tests {
         let (signals, signal_rx) = mpsc::channel(4);
         let (reload, reload_rx) = mpsc::channel(1);
         let (tx, rx) = mpsc::unbounded_channel();
-        let follow = Some(client.follow_journal());
-        let task = tokio::spawn(sync_loop(client.clone(), signal_rx, follow, reload_rx, tx));
+        let marks = tempfile::tempdir().unwrap();
+        let mark = sync_config(&marks).mark;
+        let follow = Some(client.follow_journal(None));
+        let task = tokio::spawn(sync_loop(
+            client.clone(),
+            signal_rx,
+            follow,
+            mark,
+            reload_rx,
+            tx,
+        ));
         JournalSync {
             client,
             journal,
@@ -1083,6 +1130,7 @@ mod tests {
             rx,
             task,
             _reload: reload,
+            _marks: marks,
         }
     }
 
@@ -1100,6 +1148,7 @@ mod tests {
             mut rx,
             task,
             _reload,
+            _marks,
         } = journal_sync(vec![bead("x-1", "One"), bead("x-2", "Two")]);
         assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(b)) if b.len() == 2));
 
@@ -1139,6 +1188,7 @@ mod tests {
             mut rx,
             task,
             _reload,
+            _marks,
         } = journal_sync(vec![bead("x-1", "One")]);
         assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
 
@@ -1173,6 +1223,7 @@ mod tests {
             mut rx,
             task,
             _reload,
+            _marks,
         } = journal_sync(beads);
         assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
 
@@ -1214,6 +1265,7 @@ mod tests {
             mut rx,
             task,
             _reload,
+            _marks,
         } = journal_sync(vec![bead("x-1", "One")]);
         assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
         journal
@@ -1230,15 +1282,82 @@ mod tests {
         task.abort();
     }
 
+    #[tokio::test]
+    async fn the_follow_starts_after_the_saved_record_and_a_load_saves_the_last_record() {
+        let workspace = tempfile::tempdir().unwrap();
+        let marks = tempfile::tempdir().unwrap();
+        let config = sync_config(&marks);
+        let mark = config.mark.clone();
+        mark.save(&journal_record(5, "x-1")).unwrap();
+        let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
+        let journal = client.journal();
+        let (_reload_tx, reload_rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(beads_sync(
+            client.clone(),
+            workspace.path().to_path_buf(),
+            config,
+            reload_rx,
+            tx,
+        ));
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert_eq!(client.follow_calls(), [Some(journal_record(5, "x-1"))]);
+        assert_eq!(mark.load(), Some(journal_record(5, "x-1")));
+
+        journal.send(record(6, "x-1")).unwrap();
+        journal.send(record(7, "x-2")).unwrap();
+        assert!(matches!(next(&mut rx).await, Msg::BeadsChanged(_)));
+        assert_eq!(mark.load(), Some(journal_record(7, "x-2")));
+
+        // A full load also saves the last record.
+        journal.send(record(8, "x-1")).unwrap();
+        journal.send(JournalEvent::Gap).unwrap();
+        while !matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))) {}
+        assert_eq!(mark.load(), Some(journal_record(8, "x-1")));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn without_the_journal_setting_no_follow_starts() {
+        let workspace = tempfile::tempdir().unwrap();
+        let marks = tempfile::tempdir().unwrap();
+        let config = SyncConfig {
+            journal: false,
+            ..sync_config(&marks)
+        };
+        config.mark.save(&journal_record(5, "x-1")).unwrap();
+        let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
+        let (_reload_tx, reload_rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(beads_sync(
+            client.clone(),
+            workspace.path().to_path_buf(),
+            config,
+            reload_rx,
+            tx,
+        ));
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        assert!(client.follow_calls().is_empty());
+        task.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_client_without_a_journal_reloads_as_before() {
         let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
         let (signal_tx, signal_rx) = mpsc::channel(4);
         let (_reload_tx, reload_rx) = mpsc::channel(1);
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let marks = tempfile::tempdir().unwrap();
         // The fake has no journal: it reports `Unsupported`, with no notice.
-        let journal = Some(client.follow_journal());
-        let task = tokio::spawn(sync_loop(client.clone(), signal_rx, journal, reload_rx, tx));
+        let journal = Some(client.follow_journal(None));
+        let task = tokio::spawn(sync_loop(
+            client.clone(),
+            signal_rx,
+            journal,
+            sync_config(&marks).mark,
+            reload_rx,
+            tx,
+        ));
         assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
         tokio::task::yield_now().await;
         let start = tokio::time::Instant::now();
@@ -1276,17 +1395,21 @@ mod tests {
         BeadId::from(made["id"].as_str().unwrap())
     }
 
-    /// Starts `beads_sync` with the real `bd` on the workspace in `dir`, with
-    /// the journal follow and without the fallback timer. Waits for the first
-    /// snapshot of `count` beads and for the beads of the kept records.
-    async fn real_sync(
-        dir: &std::path::Path,
-        count: usize,
-    ) -> (
+    /// The ends of the channels of a `beads_sync` task.
+    type RealSync = (
         mpsc::UnboundedReceiver<Msg>,
         JoinHandle<()>,
         mpsc::Sender<()>,
-    ) {
+    );
+
+    /// The mark file of [`start_real_sync`]: in `dir`, outside the workspace.
+    fn real_mark(dir: &std::path::Path) -> JournalMarkFile {
+        JournalMarkFile::new(dir.join("journal.json"))
+    }
+
+    /// Starts `beads_sync` with the real `bd` on the workspace in `dir`, with
+    /// the journal follow and without the fallback timer.
+    fn start_real_sync(dir: &std::path::Path) -> RealSync {
         let beads_dir = dir.join(".beads");
         let client = Arc::new(bdd_beads::BdCli::new(bdd_beads::BdCliConfig {
             beads_dir: Some(beads_dir.clone()),
@@ -1295,15 +1418,23 @@ mod tests {
             ..bdd_beads::BdCliConfig::default()
         }));
         let (reload_tx, reload_rx) = mpsc::channel(1);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::unbounded_channel();
         let config = SyncConfig {
             watch: WatchConfig {
                 fallback: None,
                 ..WatchConfig::default()
             },
             journal: true,
+            mark: real_mark(dir),
         };
         let task = tokio::spawn(beads_sync(client, beads_dir, config, reload_rx, tx));
+        (rx, task, reload_tx)
+    }
+
+    /// Runs [`start_real_sync`]. Waits for the first snapshot of `count`
+    /// beads and for the beads of the kept records.
+    async fn real_sync(dir: &std::path::Path, count: usize) -> RealSync {
+        let (mut rx, task, reload_tx) = start_real_sync(dir);
         let first = tokio::time::timeout(Duration::from_secs(120), rx.recv()).await;
         assert!(
             matches!(&first, Ok(Some(Msg::BeadsLoaded(Ok(b)))) if b.len() == count),
@@ -1339,6 +1470,42 @@ mod tests {
         // The record explains the file change, so no full reload follows.
         let more = tokio::time::timeout(JOURNAL_GRACE * 3, rx.recv()).await;
         assert!(more.is_err(), "unexpected message {more:?}");
+        task.abort();
+    }
+
+    /// The second start follows the journal after the last record of the
+    /// first start. Thus it gets only the record of the change between the
+    /// two starts.
+    #[tokio::test]
+    async fn real_bd_second_start_follows_after_the_saved_record() {
+        if !contract_tests() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        run_bd(dir, &["init", "--quiet", "--stealth", "--skip-agents"]);
+        run_bd(dir, &["config", "set", "events-journal", "true"]);
+        let one = bd_create(dir, "One");
+        let two = bd_create(dir, "Two");
+        let (_rx, task, _reload) = real_sync(dir, 2).await;
+        task.abort();
+        let saved = real_mark(dir).load().expect("a saved record");
+        assert_eq!((saved.op.as_str(), &saved.issue_id), ("create", &two));
+
+        run_bd(dir, &["update", one.as_str(), "--title", "Changed"]);
+        let (mut rx, task, _reload) = start_real_sync(dir);
+        let first = tokio::time::timeout(Duration::from_secs(120), rx.recv()).await;
+        assert!(
+            matches!(&first, Ok(Some(Msg::BeadsLoaded(Ok(b)))) if b.len() == 2),
+            "{first:?}"
+        );
+        let msg = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
+        let Ok(Some(Msg::BeadsChanged(changes))) = msg else {
+            panic!("expected the changed bead, not {msg:?}");
+        };
+        assert_eq!(changes.ids, [one], "only the record after the saved one");
+        let saved = real_mark(dir).load().expect("a saved record");
+        assert_eq!(saved.op, "update");
         task.abort();
     }
 

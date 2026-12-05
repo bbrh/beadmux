@@ -130,6 +130,12 @@ impl Paths {
         self.project_dir(workspace).join("ui.json")
     }
 
+    /// `<data>/projects/<hash>/journal.json`, the last events journal record
+    /// that `bdd` saw in one workspace.
+    pub fn journal_mark_file(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("journal.json")
+    }
+
     /// `<data>/projects/<hash>/worktree.lock`. A worktree start holds a lock
     /// on it while it selects the branch and runs `git worktree add`.
     pub fn worktree_lock_file(&self, workspace: &Path) -> PathBuf {

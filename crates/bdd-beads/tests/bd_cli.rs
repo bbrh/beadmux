@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bdd_beads::{
     BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind, Journal,
-    JournalEvent, JournalStop, NewBead,
+    JournalEvent, JournalRecord, JournalStop, NewBead,
 };
 use tempfile::TempDir;
 
@@ -884,7 +884,7 @@ async fn journal_follow_gives_the_records_and_continues_after_the_last() {
         r#"cat "$F/events_tail_v1_3.jsonl"; exit 0"#,
         JOURNAL_OFF,
     ));
-    let mut journal = bd.client().follow_journal();
+    let mut journal = bd.client().follow_journal(None);
     let mut seqs = Vec::new();
     loop {
         match next_event(&mut journal).await {
@@ -909,7 +909,7 @@ async fn journal_follow_continues_at_the_head_after_a_cut() {
         r#"cat "$F/events_truncated_v1_3.json"; exit 1"#,
         r#"echo 'Error: unknown command "events" for "bd"' >&2; exit 1"#,
     ));
-    let mut journal = bd.client().follow_journal();
+    let mut journal = bd.client().follow_journal(None);
     assert_eq!(next_event(&mut journal).await, JournalEvent::Gap);
     assert_eq!(
         next_event(&mut journal).await,
@@ -920,13 +920,91 @@ async fn journal_follow_continues_at_the_head_after_a_cut() {
     assert!(calls[1].ends_with("|events tail --follow --since 22 --json"));
 }
 
+/// The record with `seq` in the fixture of `bd events tail`.
+fn fixture_record(seq: u64) -> JournalRecord {
+    let text = std::fs::read_to_string(fixtures().join("events_tail_v1_3.jsonl")).unwrap();
+    text.lines()
+        .map(|line| serde_json::from_str::<JournalRecord>(line).unwrap())
+        .find(|r| r.seq == seq)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn journal_follow_starts_after_the_given_record_only_when_bd_has_it() {
+    let record = fixture_record(9);
+    let other_clone = JournalRecord {
+        ts: "2026-11-01T10:00:00Z".to_owned(),
+        ..record.clone()
+    };
+    let cases = [
+        (
+            "the same record",
+            &record,
+            r#"sed -n 9p "$F/events_tail_v1_3.jsonl""#,
+            9,
+        ),
+        (
+            "a record of another clone",
+            &other_clone,
+            r#"sed -n 9p "$F/events_tail_v1_3.jsonl""#,
+            0,
+        ),
+        ("a journal with fewer records", &record, "exit 0", 0),
+        (
+            "a cut journal",
+            &record,
+            r#"cat "$F/events_truncated_v1_3.json"; exit 1"#,
+            0,
+        ),
+        (
+            "an old bd",
+            &record,
+            r#"echo 'Error: unknown command "events" for "bd"' >&2; exit 1"#,
+            0,
+        ),
+    ];
+    for (case, after, check, since) in cases {
+        let bd = FakeBd::new(&format!(
+            r#"case "$*" in
+  "events tail --since 8 --limit 1 --json") {check} ;;
+  "events tail --follow "*) {JOURNAL_OFF} ;;
+  *) echo "unknown command" >&2; exit 2 ;;
+esac"#
+        ));
+        let mut journal = bd.client().follow_journal(Some(after.clone()));
+        assert_eq!(
+            next_event(&mut journal).await,
+            JournalEvent::Stopped(JournalStop::Disabled),
+            "{case}"
+        );
+        let calls = bd.calls();
+        assert_eq!(calls.len(), 2, "{case}: {calls:?}");
+        assert!(
+            calls[1].ends_with(&format!("|events tail --follow --since {since} --json")),
+            "{case}: {calls:?}"
+        );
+    }
+
+    // A record with `seq` 0 needs no check.
+    let bd = FakeBd::new(JOURNAL_OFF);
+    let first = JournalRecord {
+        seq: 0,
+        ..record.clone()
+    };
+    let mut journal = bd.client().follow_journal(Some(first));
+    next_event(&mut journal).await;
+    let calls = bd.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].ends_with("|events tail --follow --since 0 --json"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn journal_follow_stops_after_five_failed_restarts() {
     let bd = FakeBd::new(&events_script(
         "echo 'Error: boom' >&2; exit 1",
         "echo 'Error: boom' >&2; exit 1",
     ));
-    let mut journal = bd.client().follow_journal();
+    let mut journal = bd.client().follow_journal(None);
     // Paused time: the restart delays pass at once.
     let Some(JournalEvent::Stopped(JournalStop::Failed(message))) = journal.recv().await else {
         panic!("expected a failed follow");

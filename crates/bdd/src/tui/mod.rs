@@ -25,8 +25,8 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bdd_core::UiStateFile;
 use bdd_core::runtime::Runtime;
+use bdd_core::{JournalMarkFile, UiStateFile};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
@@ -80,12 +80,14 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
+    let journal_mark = JournalMarkFile::for_workspace(&paths, &workspace.path);
     let mut exec = Executor::start(
         beads,
         workspace.path,
         runtime.clone(),
         &config,
         ui_state,
+        journal_mark,
         tx,
     );
     let result = match Term::enter().context("cannot set up the terminal") {

@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 
 use crate::error::BeadsError;
-use crate::journal::{Journal, JournalStop};
+use crate::journal::{Journal, JournalRecord, JournalStop};
 use crate::model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, NewBead, VersionInfo, WhereInfo,
 };
@@ -36,9 +36,15 @@ pub trait BeadsClient: Send + Sync {
     /// follow runs in a background task until the [`Journal`] is dropped, so
     /// the call must be made inside a tokio runtime.
     ///
+    /// `after` is the last record of a previous follow. `BdCli` starts after
+    /// it when the journal still has it, else at the first kept record.
+    /// `HttpClient` ignores it, because `bd serve` gives the newest record:
+    /// that follow starts after the newest record.
+    ///
     /// The default implementation has no journal: it reports
     /// [`JournalStop::Unsupported`] at once.
-    fn follow_journal(&self) -> Journal {
+    fn follow_journal(&self, after: Option<JournalRecord>) -> Journal {
+        let _ = after;
         Journal::stopped(JournalStop::Unsupported)
     }
 

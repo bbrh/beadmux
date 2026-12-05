@@ -201,6 +201,7 @@ dependencies = [
 name = "bdd-core"
 version = "0.1.0"
 dependencies = [
+ "bdd-beads",
  "bdd-tmux",
  "chrono",
  "directories",
