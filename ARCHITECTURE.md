@@ -2504,7 +2504,7 @@ in the project root, with the runner, the environment and the time limit of
 | --- | --- |
 | `mine` (default) | The pull requests of the `gh` user: `--author @me`. |
 | `all` | The pull requests of all authors. |
-| `off` | No section, and no call of `gh`. |
+| `off` | No list, and no call of `gh`. The section shows only for the review agents of a pull request that is not in the list (8.17). |
 
 `M` changes the list between `mine` and `all` until the end of the TUI.
 The list has the newest change first. The title, the author and the branch
@@ -2542,8 +2542,9 @@ the rule:
 ```
 
 - The title row shows `▾` or `▸`, the list (`mine` or `all authors`) and
-  the count, or `loading…` before the first result. `h`, `l`, space and a
-  click on the arrow hide or show the rows. The rows below the beads stay.
+  the count, or `loading…` before the first result, or `not available`.
+  `h`, `l`, space and a click on the arrow hide or show the rows. The rows
+  below the beads stay.
 - A row shows the checks (`✓` green, `✕` red, `◌` amber, `·` without
   checks), the number, the title, then on the right `draft` or the review
   decision (`approved`, `changes`, `review`) and the age of the last
@@ -2569,7 +2570,9 @@ and the agent keys on the review agents of the pull request (8.17).
 number and the title, the state, the review decision, the checks, the
 author, the head and base branches, the bead, the age, the URL and the
 review agents. On the title row, it shows the list, the count, the number
-of pull requests with a bead, the last error and the keys.
+of pull requests with a bead, the number of pull requests with review
+agents that are not in the list (8.17), the last error, the reason when
+the list is not available, and the keys.
 
 ### 8.17 Review agents
 
@@ -2628,12 +2631,31 @@ on the review agents. The row shows their most urgent mark on the right,
 with the number when there is more than one (`◆×2`). The Agent view
 shows `review of #<n> at <commit>` in place of the branch.
 
-When the pull request is not in the list (it closed, or `M` changed the
-scope), its row and the keys of its review agents go away. The review
-agents keep their sessions and worktrees: the Agents section of the
-project summary shows the live ones as `review #<n>`, `bdm ls` shows all
-of them, and `bdm attach`, `bdm stop` and `bdm rm` take their session
-names.
+**A pull request that is not in the list.** When the pull request is not
+in the list (it closed, or `M` changed the scope), the review agents keep
+their sessions and worktrees, and the pull request keeps its rows until
+its last review session record is gone (`D`, `bdm rm`).
+`App::gone_prs` gives these pull requests from the records, the highest
+number first, with the URL and the bead of the newest record.
+`App::pr_items` puts them after the pull requests of the list as
+`PrItem::Gone`. Each one has a row in the section, and a row below the
+bead of the record. A closed bead of a record stays in the tree
+(`TreeFilter::keep`), also when the list is off or not available.
+
+- The row shows `· #<n> not in the list` and the mark of the review
+  agents. The Details view shows the bead, the URL and the review agents.
+- The agent keys work on the review agents as on an open pull request.
+  `s`, `w` and `t` show a message, because a review needs a pull request
+  of the list.
+- The section also shows when the list is off or not available
+  (`App::pr_list_on` is false) and such a pull request has review
+  sessions. The list still does not load.
+- Before the first result, and after `M` until the new result, each pull
+  request with review sessions is not in the list.
+
+The Agents section of the project summary also shows the live review
+agents as `review #<n>`, `bdm ls` shows all of them, and `bdm attach`,
+`bdm stop` and `bdm rm` take their session names.
 
 ## 9. TUI
 
@@ -2833,7 +2855,12 @@ terminal too.
   (8.9), for example `✕±`. An exited session counts too: its work stays in
   the worktree until the user removes it, for example with `D`.
 - `n` and `N` go through each waiting session, also through two waiting
-  sessions on one bead.
+  sessions on one bead. The order is the order of the rows: the project
+  section, the review agents of the pull request section (8.17), then the
+  beads with all beads expanded. A jump to a review agent selects the row
+  of its pull request in the section and shows the rows of the section. On
+  a pull request row below a bead, the next waiting review agent of the
+  same pull request keeps the row.
 - `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
   and then starts with `allow_more`. `s` starts with `worktree: None`, so the
   setting `agent.worktree` decides (8.9). `w` starts with
@@ -3020,7 +3047,7 @@ terminal too.
   `Start a second agent on the project root? y/n`.
 - `Enter`, `f`, `x`, `r`, `[` and `]` work on the selected project
   session as on the sessions of a bead. `n` and `N` go through the section
-  before the first bead.
+  before the pull request section and the first bead.
 - The title row has only the Details view: the project summary. The Agent
   tab is unused. The agent keys (`f`, `x`, `r`, `D`, `[`, `]`) on the
   title row show a message that asks for a session row. In the narrow
