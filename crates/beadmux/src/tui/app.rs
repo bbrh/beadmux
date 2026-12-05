@@ -10,20 +10,27 @@ use beadmux_beads::{
     Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
     Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeState,
 };
-use beadmux_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
+use beadmux_core::config::{PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig};
+use beadmux_core::pr_list::OpenPullRequest;
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
+use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
 use beadmux_core::{
-    AgentRegistry, AgentStatus, ProjectGit, RootState, UiState, Worktree, WorktreeState,
+    AgentRegistry, AgentSession, AgentStatus, BaseBranch, ProjectGit, ReviewBrief, RootState,
+    UiState, Worktree, WorktreeState,
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use ratatui::text::Text;
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
+use super::editor::{self, EditResult};
+use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, ExitKey};
 use super::last_update::{self, LastUpdate};
 use super::layout::{self, Areas, Panel};
@@ -31,6 +38,7 @@ use super::mark::AgentMark;
 use super::text;
 use super::{details, help, theme};
 use crate::context::ToolReport;
+use crate::pull_request::{self, CommentOutcome};
 
 /// The largest scroll back in the Agent view, in lines.
 pub const MAX_SCROLLBACK: u32 = 10_000;
@@ -41,6 +49,15 @@ const LIVE_END_KEY: &str = "C-End";
 
 /// The number of rows that `J` `K` and `Shift-↓` `Shift-↑` move.
 const JUMP_ROWS: isize = 13;
+
+/// The lines that one wheel event scrolls in the Details view, in the pane
+/// history and in the help.
+const WHEEL_LINES: isize = 3;
+
+/// The wheel events in one direction that send one `PgUp` or `PgDn` to a
+/// pane in the alternate screen. One key scrolls a half screen in Claude
+/// Code.
+const WHEEL_EVENTS_PER_KEY: i8 = 3;
 
 /// The wait after the last `<` or `>` before bdm saves the tree panel
 /// width. The tick is one second, so the save comes one to two seconds
@@ -60,12 +77,45 @@ const PROJECT_LABEL: &str = "the project root";
 /// The name of the project section at the start of a sentence.
 const PROJECT_LABEL_FIRST: &str = "The project root";
 
-/// The name of a tree row in a message: the bead id, or `the project root`.
+/// The name of a tree row in a message: the bead id, `the project root`,
+/// or `the pull request #7` for the review sessions of a pull request.
 pub fn label(id: &BeadId) -> String {
     if *id == PROJECT_ID {
         PROJECT_LABEL.to_owned()
+    } else if let Some(number) = review_number(id) {
+        format!("the pull request #{number}")
     } else {
         id.to_string()
+    }
+}
+
+/// The row key of the review sessions of the pull request `number`
+/// (ARCHITECTURE 8.17): `#<number>`. A bead id never starts with `#`. The
+/// keys of the sessions, the starts and the selected session use it like
+/// a bead id.
+pub fn review_key(number: u64) -> BeadId {
+    BeadId::new(format!("#{number}"))
+}
+
+/// The pull request number of a review key.
+pub fn review_number(id: &BeadId) -> Option<u64> {
+    id.as_str().strip_prefix('#')?.parse().ok()
+}
+
+/// The row key of a session: the review key of a review session, else the
+/// bead id. The bead of a review session does not own it.
+pub fn owner_of(session: &AgentSession) -> BeadId {
+    match &session.review {
+        Some(review) => review_key(review.number),
+        None => BeadId::new(session.bead_id.clone()),
+    }
+}
+
+/// True when the row key `id` owns `session` ([`owner_of`]).
+fn owned_by(session: &AgentSession, id: &BeadId) -> bool {
+    match &session.review {
+        Some(review) => review_number(id) == Some(review.number),
+        None => session.bead_id == id.as_str(),
     }
 }
 
@@ -78,6 +128,9 @@ fn labels_first(ids: &[BeadId]) -> String {
         .map(|(i, id)| {
             if i == 0 && *id == PROJECT_ID {
                 PROJECT_LABEL_FIRST.to_owned()
+            } else if i == 0 && review_number(id).is_some() {
+                let name = label(id);
+                name.replacen("the", "The", 1)
             } else {
                 label(id)
             }
@@ -90,6 +143,9 @@ fn labels_first(ids: &[BeadId]) -> String {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Key(KeyEvent),
+    /// A click or a wheel event (ARCHITECTURE 9.9). The main loop does not
+    /// send the mouse moves.
+    Mouse(MouseEvent),
     /// Text from a bracketed paste.
     Paste(String),
     Resize(u16, u16),
@@ -123,6 +179,11 @@ pub enum Msg {
     /// An agent action (stop, resume, prompt, attach) is complete.
     ActionDone(String),
     ActionFailed(String),
+    /// The editor of `Cmd::OpenEditor` closed.
+    EditorClosed {
+        target: EditorTarget,
+        result: EditResult,
+    },
     /// A worktree removal is complete. `Err` holds the error text.
     WorktreeRemoved {
         name: String,
@@ -148,6 +209,36 @@ pub enum Msg {
     },
     /// A warning from a background task.
     Notice(String),
+    /// The directories for a terminal (`T`). `error` is the error text
+    /// when git cannot list the worktrees: `dirs` then has only the
+    /// project root.
+    TerminalDirs {
+        dirs: Vec<TerminalDir>,
+        error: Option<String>,
+    },
+    /// The terminals of the workspace, the oldest first.
+    Terminals(Arc<Vec<TerminalView>>),
+    /// A terminal of `Cmd::StartTerminal` runs.
+    TerminalStarted(TerminalView),
+    /// The base branches for a pull request of the session `name` (`u`),
+    /// or the error text.
+    PrBases {
+        bead: BeadId,
+        name: String,
+        branch: String,
+        result: Result<Vec<BaseBranch>, String>,
+    },
+    /// The pull request of `branch` is open, or the error text.
+    PullRequestDone {
+        bead: BeadId,
+        branch: String,
+        result: Result<pull_request::Done, String>,
+    },
+    /// The open pull requests of `scope` (ARCHITECTURE 8.16), or the error.
+    PullRequests {
+        scope: PrScope,
+        result: Result<Vec<OpenPullRequest>, PrListError>,
+    },
 }
 
 /// A command for the executor.
@@ -162,6 +253,14 @@ pub enum Cmd {
     StartAgent {
         bead: BeadId,
         title: String,
+        options: StartOptions,
+    },
+    /// Starts a review agent on an open pull request (ARCHITECTURE 8.17).
+    /// `key` is the review key of the pull request, `bead` its bead.
+    StartReview {
+        key: BeadId,
+        bead: Option<BeadId>,
+        review: ReviewBrief,
         options: StartOptions,
     },
     /// Starts a project session: an agent in the project root, without a
@@ -189,6 +288,13 @@ pub enum Cmd {
     },
     /// Gives the terminal to `tmux attach` (the full-screen attach).
     Attach(String),
+    /// Gives the terminal to the editor with `text` (`Ctrl-g`). `label`, a
+    /// bead id or a session name, is a part of the file name.
+    OpenEditor {
+        target: EditorTarget,
+        label: String,
+        text: String,
+    },
     /// Adds an input to the input queue of a session (the live focus).
     SendInput {
         name: String,
@@ -212,6 +318,54 @@ pub enum Cmd {
     },
     /// Writes the TUI state file for the next start.
     SaveUiState(UiState),
+    /// Lists the directories for a terminal: the project root and the
+    /// worktrees.
+    LoadTerminalDirs,
+    /// Starts a terminal in `dir` with the pane size `size`. `label` names
+    /// the directory in the messages.
+    StartTerminal {
+        dir: PathBuf,
+        label: String,
+        size: (u16, u16),
+    },
+    /// Opens a window outside bdm in `dir` in the way of `mode`.
+    OpenWindow {
+        dir: PathBuf,
+        label: String,
+        mode: WindowMode,
+    },
+    /// Kills a terminal and the programs in it.
+    StopTerminal(String),
+    /// Lists the base branches for a pull request of the session `name`
+    /// with the branch `branch`.
+    LoadPrBases {
+        bead: BeadId,
+        name: String,
+        branch: String,
+    },
+    /// Pushes `branch` and opens a pull request to `base` (ARCHITECTURE
+    /// 8.15).
+    OpenPullRequest {
+        bead: BeadId,
+        branch: String,
+        base: String,
+    },
+    /// Lists the open pull requests of `scope` with `gh pr list`.
+    LoadPullRequests(PrScope),
+}
+
+/// The text field that the editor changes (`Ctrl-g`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorTarget {
+    /// A multi-line field of the bead form.
+    Form(FormField),
+    /// The input of the prompt dialog.
+    Prompt,
+}
+
+/// `Ctrl-g`: opens the text of the field in the editor.
+fn is_editor_key(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL
 }
 
 /// A change of a bead through `bd`.
@@ -359,7 +513,8 @@ pub struct ProjectInfo {
     pub home: Option<PathBuf>,
 }
 
-/// The selected row of the project section.
+/// The selected row of a section above the beads: the project section or
+/// the pull request section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectRow {
     /// The title row `⌂ Project root`. The right panel shows the project
@@ -368,6 +523,29 @@ pub enum ProjectRow {
     /// The row of the current project session, or the start row when the
     /// project has no session.
     Session,
+    /// A terminal row of the project section: [`App::selected_terminal`].
+    Terminal,
+    /// The title row of the pull request section.
+    PrTitle,
+    /// A row of the pull request section: [`App::selected_pr`].
+    Pr,
+}
+
+impl ProjectRow {
+    /// True for a row of the pull request section.
+    pub fn in_pr_section(self) -> bool {
+        matches!(self, Self::PrTitle | Self::Pr)
+    }
+}
+
+/// A row below a bead row, or a row of a section other than its title and
+/// its session rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubRow {
+    /// A terminal, by its session name.
+    Terminal(String),
+    /// A pull request, by its number.
+    Pr(u64),
 }
 
 /// The last pane capture of a session.
@@ -399,9 +577,11 @@ pub struct Flash {
 /// A dialog or an input over the main screen.
 #[derive(Debug, Clone)]
 pub enum Overlay {
-    /// The help. `scroll` is the first visible help line.
+    /// The help. `scroll` is the first visible help line. `query` is the
+    /// search: the rows that do not match it are gray.
     Help {
         scroll: usize,
+        query: Input,
     },
     Filter(Input),
     Prompt {
@@ -413,12 +593,19 @@ pub enum Overlay {
         bead: BeadId,
         name: String,
     },
+    /// Asks before `x` stops a terminal. `label` is the text of its row.
+    ConfirmStopTerminal {
+        name: String,
+        label: String,
+    },
     /// Asks before `D` removes the worktree of an exited session. `state` is
-    /// the last git state of the worktree.
+    /// the last git state of the worktree. `terminals` is the number of
+    /// terminals in the worktree: they stop with it.
     ConfirmRemove {
         name: String,
         worktree: Worktree,
         state: Option<WorktreeState>,
+        terminals: usize,
     },
     /// Asks before `q` quits bdm.
     ConfirmQuit,
@@ -450,10 +637,45 @@ pub enum Overlay {
     },
     /// The bead form: a new bead (`+`) or a change of a bead (`e`).
     BeadForm(Box<BeadForm>),
+    /// The terminal menu (`T`): selects the directory of a new terminal or
+    /// of a window. `index` is the selected entry of `dirs`.
+    TerminalMenu {
+        dirs: Vec<TerminalDir>,
+        index: usize,
+    },
+    /// The base branch menu of a pull request (`u`). `index` is the
+    /// selected entry of `bases`.
+    PrMenu {
+        bead: BeadId,
+        name: String,
+        branch: String,
+        bases: Vec<BaseBranch>,
+        index: usize,
+    },
+    /// Asks before a pull request when the worktree has files with changes
+    /// that are not committed: the pull request does not contain them.
+    ConfirmPr {
+        bead: BeadId,
+        branch: String,
+        base: String,
+        uncommitted: u32,
+    },
     Error {
         title: String,
         body: String,
     },
+}
+
+/// The session of the base branch menu (`u`), and the base branches when
+/// the menu is open.
+#[derive(Debug, Clone)]
+struct PrMenu {
+    bead: BeadId,
+    /// The session name.
+    name: String,
+    /// The session branch.
+    branch: String,
+    bases: Vec<BaseBranch>,
 }
 
 /// The inputs of a new [`App`].
@@ -479,6 +701,9 @@ pub struct AppInit {
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent (`agent.default`).
     pub default_agent: String,
+    /// How the terminal menu opens a window outside bdm. `None`: the menu
+    /// has no window.
+    pub window: Option<WindowMode>,
 }
 
 /// An agent definition in the agent menu.
@@ -531,6 +756,18 @@ pub struct App {
     pub filter: TreeFilter,
     pub beads_error: Option<String>,
     pub sessions: Arc<Vec<SessionView>>,
+    /// The terminals of the workspace, the oldest first.
+    pub terminals: Arc<Vec<TerminalView>>,
+    /// The selected row below the selected bead: a terminal or a pull
+    /// request. Also a terminal row of the project section with
+    /// [`ProjectRow::Terminal`], and a row of the pull request section with
+    /// [`ProjectRow::Pr`].
+    sub_row: Option<SubRow>,
+    /// The open pull requests (ARCHITECTURE 8.16).
+    pub prs: PrEntry,
+    /// The pull request section shows its rows. `h` and `l` on the section
+    /// change it.
+    pub prs_open: bool,
     /// The git state of the project root, for the project section.
     pub root_state: Option<RootState>,
     /// The git data of the project summary.
@@ -551,6 +788,9 @@ pub struct App {
     /// The sessions with an alternate screen pane that a scroll key of bdm
     /// scrolled. `Esc` and the live focus send them back to the live end.
     pub pane_scrolled: HashSet<String>,
+    /// The wheel events in one direction since the last scroll key to a
+    /// pane in the alternate screen: positive down, negative up.
+    pane_wheel: i8,
     pub frames: HashMap<String, PaneView>,
     pub pane_errors: HashMap<String, String>,
     pub starting: HashSet<BeadId>,
@@ -564,6 +804,10 @@ pub struct App {
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent.
     pub default_agent: String,
+    /// How the terminal menu opens a window outside bdm.
+    pub window: Option<WindowMode>,
+    /// The branches with a pull request job that runs.
+    pr_jobs: HashSet<String>,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
     /// The last change of a bead that failed, for the next form of the bead.
@@ -571,6 +815,8 @@ pub struct App {
     /// The new bead to select when the tree has it.
     created: Option<BeadId>,
     selected: Option<BeadId>,
+    /// The pull request of the selected row at the last sync.
+    selected_pr_number: Option<u64>,
     stream: Option<StreamTarget>,
     dirty: bool,
 }
@@ -579,6 +825,7 @@ impl App {
     pub fn new(init: AppInit) -> Self {
         let exit_key = ExitKey::parse(&init.ui.focus_exit_key);
         let tree_percent = UiState::start_tree_width(init.ui_state.as_ref(), init.ui.tree_width);
+        let pr_scope = init.ui.pull_requests;
         let mut app = Self {
             workspace: init.workspace,
             project: init.project,
@@ -603,6 +850,10 @@ impl App {
             },
             beads_error: None,
             sessions: Arc::new(Vec::new()),
+            terminals: Arc::new(Vec::new()),
+            sub_row: None,
+            prs: PrEntry::new(pr_scope),
+            prs_open: true,
             root_state: None,
             summary: SummaryEntry::default(),
             summary_open: false,
@@ -615,6 +866,7 @@ impl App {
             detail_scroll: 0,
             agent_scroll: 0,
             pane_scrolled: HashSet::new(),
+            pane_wheel: 0,
             frames: HashMap::new(),
             pane_errors: HashMap::new(),
             starting: HashSet::new(),
@@ -623,10 +875,13 @@ impl App {
             project_row: None,
             agents: init.agents,
             default_agent: init.default_agent,
+            window: init.window,
+            pr_jobs: HashSet::new(),
             draft: None,
             edit_draft: None,
             created: None,
             selected: None,
+            selected_pr_number: None,
             stream: None,
             dirty: true,
         };
@@ -662,18 +917,23 @@ impl App {
     }
 
     /// The selected row: [`PROJECT_ID`] for a row of the project section,
-    /// else the selected bead.
+    /// else the selected bead. `None` for a row of the pull request section.
     pub fn selected_id(&self) -> Option<&BeadId> {
-        if self.project_row.is_some() {
-            Some(&PROJECT_ID)
-        } else {
-            self.tree_state.selected()
+        match self.project_row {
+            Some(row) if row.in_pr_section() => None,
+            Some(_) => Some(&PROJECT_ID),
+            None => self.tree_state.selected(),
         }
     }
 
     /// True when a row of the project section is selected: the title row,
-    /// a session row or the start row.
+    /// a session row, the start row or a terminal row.
     pub fn project_selected(&self) -> bool {
+        self.project_row.is_some_and(|row| !row.in_pr_section())
+    }
+
+    /// True when a row of a section above the beads is selected.
+    pub fn header_selected(&self) -> bool {
         self.project_row.is_some()
     }
 
@@ -701,22 +961,29 @@ impl App {
             .position(|s| &s.session.name == name)
     }
 
-    /// The project rows on the screen. Without a project session, the
-    /// section has one row that starts a session. The section uses at
-    /// most half of the tree panel, and the window keeps the current
-    /// project session on the screen.
+    /// The project rows on the screen: the session rows, or one row that
+    /// starts a session, then the terminal rows. The sections above the
+    /// beads use at most half of the tree panel, and the window keeps the
+    /// selected terminal row, else the current project session, on the
+    /// screen.
     pub fn project_window(&self) -> Range<usize> {
-        let rows = self.sessions_of(&PROJECT_ID).len().max(1);
-        let height = self.areas().tree.map_or(0, |r| usize::from(r.height));
-        let room = (height / 2).saturating_sub(PROJECT_CHROME).max(1);
-        let shown = rows.min(room);
-        let first = (self.project_index().unwrap_or(0) + 1).saturating_sub(shown);
+        let sessions = self.sessions_of(&PROJECT_ID).len().max(1);
+        let terminals = self.terminals_of(&PROJECT_ID);
+        let shown = self.header_rows().0;
+        let selected = self
+            .selected_terminal()
+            .filter(|_| self.project_row == Some(ProjectRow::Terminal))
+            .and_then(|t| terminals.iter().position(|o| o.name == t.name))
+            .map(|i| sessions + i);
+        let anchor = selected.or(self.project_index()).unwrap_or(0);
+        let first = (anchor + 1).saturating_sub(shown);
         first..first + shown
     }
 
-    /// The number of lines of the project section.
+    /// The number of lines of the sections above the beads.
     fn project_height(&self) -> usize {
-        PROJECT_CHROME + self.project_window().len()
+        let (project, prs) = self.header_rows();
+        PROJECT_CHROME + usize::from(self.pr_section_shown()) + project + prs
     }
 
     pub fn selected_bead(&self) -> Option<&Bead> {
@@ -728,7 +995,7 @@ impl App {
         let mut list: Vec<&SessionView> = self
             .sessions
             .iter()
-            .filter(|s| s.session.bead_id == id.as_str())
+            .filter(|s| owned_by(&s.session, id))
             .collect();
         list.sort_by(|a, b| {
             (a.session.created_at, &a.session.name).cmp(&(b.session.created_at, &b.session.name))
@@ -756,20 +1023,33 @@ impl App {
     }
 
     /// The session of the selected row. The title row of the project
-    /// section has no session.
+    /// section and a terminal row have no session. A pull request row has
+    /// its review sessions.
     pub fn selected_session(&self) -> Option<&SessionView> {
-        if self.title_selected() {
+        if let Some(pr) = self.selected_pr() {
+            return self.session_for(&review_key(pr.number));
+        }
+        if self.title_selected() || self.sub_row.is_some() {
             return None;
         }
         self.session_for(self.selected_id()?)
     }
 
+    /// The row key of the agent keys: the review key on a pull request row,
+    /// else the selected bead or the project.
+    pub fn agent_owner(&self) -> Option<BeadId> {
+        match self.selected_pr() {
+            Some(pr) => Some(review_key(pr.number)),
+            None => self.selected_id().cloned(),
+        }
+    }
+
     /// The position of the selected session in the sessions of its bead,
     /// counted from 1, and the number of sessions.
     pub fn session_position(&self) -> Option<(usize, usize)> {
-        let id = self.selected_id()?;
+        let id = self.agent_owner()?;
         let name = &self.selected_session()?.session.name;
-        let list = self.sessions_of(id);
+        let list = self.sessions_of(&id);
         let index = list.iter().position(|s| &s.session.name == name)?;
         Some((index + 1, list.len()))
     }
@@ -777,7 +1057,7 @@ impl App {
     fn has_live_session(&self, id: &BeadId) -> bool {
         self.sessions
             .iter()
-            .any(|s| s.session.bead_id == id.as_str() && s.is_live())
+            .any(|s| owned_by(&s.session, id) && s.is_live())
     }
 
     /// The view of the right panel: the selected view when the row has an
@@ -794,8 +1074,10 @@ impl App {
     }
 
     /// True when `Tab` changes the view of the right panel.
-    fn has_views(&self) -> bool {
-        self.project_row == Some(ProjectRow::Session) || self.selected_session().is_some()
+    pub fn has_views(&self) -> bool {
+        self.project_row == Some(ProjectRow::Session)
+            || self.selected_session().is_some()
+            || self.selected_terminal().is_some()
     }
 
     /// The pane size of the Agent view: the right panel without its status
@@ -863,7 +1145,7 @@ impl App {
         let mut marks: Marks<AgentMark> = HashMap::new();
         for view in self.sessions.iter() {
             marks
-                .entry(BeadId::new(view.session.bead_id.clone()))
+                .entry(owner_of(&view.session))
                 .or_default()
                 .push(AgentMark(view.status));
         }
@@ -883,7 +1165,7 @@ impl App {
         for view in self.sessions.iter() {
             let at = view.session.run_started_at();
             starts
-                .entry(BeadId::new(view.session.bead_id.clone()))
+                .entry(owner_of(&view.session))
                 .and_modify(|t| *t = (*t).max(at))
                 .or_insert(at);
         }
@@ -948,9 +1230,9 @@ impl App {
     }
 
     /// Applies a tree action to the selected bead. It does nothing while
-    /// the project section is selected.
+    /// a section above the beads is selected.
     fn with_tree(&mut self, f: impl FnOnce(&mut TreeState, &BeadTree<AgentMark>)) {
-        if self.project_selected() {
+        if self.header_selected() {
             return;
         }
         if let Some(tree) = &self.tree {
@@ -971,8 +1253,10 @@ impl App {
         }
     }
 
-    /// Selects the row above. The project section is above the first
-    /// bead, and its title row is above its session rows.
+    /// Selects the row above. The project section is above the pull request
+    /// section, and both are above the first bead. A title row is above the
+    /// other rows of its section. The terminal rows and the pull request rows
+    /// of a bead are below the bead.
     fn select_up(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {}
@@ -980,25 +1264,83 @@ impl App {
                 Some(index) => self.choose_project(index - 1),
                 None => self.project_row = Some(ProjectRow::Title),
             },
+            Some(ProjectRow::Terminal) => {
+                if !self.sub_up() {
+                    self.project_row = Some(ProjectRow::Session);
+                    self.sub_row = None;
+                    let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
+                    self.choose_project(last);
+                }
+            }
+            Some(ProjectRow::PrTitle) => self.select_last_project_row(),
+            Some(ProjectRow::Pr) => {
+                if !self.pr_up() {
+                    self.select_pr_title();
+                }
+            }
+            None if self.sub_row.is_some() => {
+                if !self.sub_up() {
+                    self.select_sub(None);
+                }
+            }
             None => {
                 let index = match &self.tree {
                     Some(tree) => self.tree_state.sync(tree),
                     None => None,
                 };
                 if index.unwrap_or(0) == 0 {
-                    self.project_row = Some(ProjectRow::Session);
-                    let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
-                    self.choose_project(last);
+                    self.select_last_header_row();
                 } else {
                     self.with_tree(TreeState::up);
+                    let id = self.tree_state.selected().cloned();
+                    let last = id.and_then(|id| self.sub_rows_of(&id).pop());
+                    self.select_sub(last);
                 }
             }
         }
     }
 
+    /// Selects the last row of the project section: its last terminal row,
+    /// else its last session row or the start row.
+    fn select_last_project_row(&mut self) {
+        let last = self
+            .terminals_of(&PROJECT_ID)
+            .last()
+            .map(|t| t.name.clone());
+        match last {
+            Some(name) => {
+                self.project_row = Some(ProjectRow::Terminal);
+                self.select_sub(Some(SubRow::Terminal(name)));
+            }
+            None => {
+                self.project_row = Some(ProjectRow::Session);
+                let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
+                self.choose_project(last);
+            }
+        }
+    }
+
+    /// Selects the last row above the beads: the last row of the pull
+    /// request section, else the last row of the project section.
+    fn select_last_header_row(&mut self) {
+        if !self.pr_section_shown() {
+            self.select_last_project_row();
+            return;
+        }
+        let last = self.section_prs().last().map(|pr| pr.number);
+        match last {
+            Some(number) => {
+                self.project_row = Some(ProjectRow::Pr);
+                self.select_sub(Some(SubRow::Pr(number)));
+            }
+            None => self.select_pr_title(),
+        }
+    }
+
     /// Selects the row below. The first session row, or the start row,
-    /// is below the title row, and the first bead is below the project
-    /// section.
+    /// is below the title row, the terminal rows of the project section
+    /// follow, then the pull request section, then the first bead. The
+    /// terminal rows and the pull request rows of a bead are below the bead.
     fn select_down(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {
@@ -1007,14 +1349,61 @@ impl App {
             }
             Some(ProjectRow::Session) => {
                 let next = self.project_index().map_or(usize::MAX, |i| i + 1);
+                let terminal = self
+                    .terminals_of(&PROJECT_ID)
+                    .first()
+                    .map(|t| t.name.clone());
                 if next < self.sessions_of(&PROJECT_ID).len() {
                     self.choose_project(next);
-                } else if !self.rows().is_empty() {
-                    self.project_row = None;
-                    self.with_tree(TreeState::top);
+                } else if let Some(name) = terminal {
+                    self.project_row = Some(ProjectRow::Terminal);
+                    self.select_sub(Some(SubRow::Terminal(name)));
+                } else {
+                    self.select_after_project();
                 }
             }
-            None => self.with_tree(TreeState::down),
+            Some(ProjectRow::Terminal) => {
+                if !self.sub_down() {
+                    self.select_after_project();
+                }
+            }
+            Some(ProjectRow::PrTitle | ProjectRow::Pr) => {
+                if !self.pr_down() {
+                    self.first_bead();
+                }
+            }
+            None => {
+                if self.sub_down() {
+                    return;
+                }
+                let index = match &self.tree {
+                    Some(tree) => self.tree_state.sync(tree),
+                    None => None,
+                };
+                if index.is_some_and(|i| i + 1 < self.rows().len()) {
+                    self.select_sub(None);
+                    self.with_tree(TreeState::down);
+                }
+            }
+        }
+    }
+
+    /// Selects the row below the project section: the title row of the pull
+    /// request section, else the first bead.
+    fn select_after_project(&mut self) {
+        if self.pr_section_shown() {
+            self.select_pr_title();
+        } else {
+            self.first_bead();
+        }
+    }
+
+    /// Selects the first bead, when the tree has a row.
+    fn first_bead(&mut self) {
+        if !self.rows().is_empty() {
+            self.project_row = None;
+            self.sub_row = None;
+            self.with_tree(TreeState::top);
         }
     }
 
@@ -1043,6 +1432,7 @@ impl App {
     /// Selects the title row of the project section.
     fn select_top(&mut self) {
         self.project_row = Some(ProjectRow::Title);
+        self.sub_row = None;
     }
 
     /// Makes a project session the current one, by its position.
@@ -1055,12 +1445,14 @@ impl App {
             self.chosen.insert(PROJECT_ID.clone(), name);
             self.agent_scroll = 0;
         }
+        self.sub_row = None;
     }
 
     /// Selects the last bead.
     fn select_bottom(&mut self) {
         if !self.rows().is_empty() {
             self.project_row = None;
+            self.sub_row = None;
             self.with_tree(TreeState::bottom);
         }
     }
@@ -1068,6 +1460,7 @@ impl App {
     /// Selects a row: the session row of the project section, or a bead
     /// with its ancestors expanded.
     fn select_row(&mut self, id: &BeadId) {
+        self.sub_row = None;
         if *id == PROJECT_ID {
             self.project_row = Some(ProjectRow::Session);
             return;
@@ -1111,11 +1504,10 @@ impl App {
         }
     }
 
-    /// The selected session when it is live and its pane uses the
-    /// alternate screen.
+    /// The selected session or terminal when it is live and its pane uses
+    /// the alternate screen.
     fn alternate_session(&self) -> Option<&str> {
-        let view = self.selected_session().filter(|s| s.is_live())?;
-        let name = view.session.name.as_str();
+        let name = self.live_pane()?;
         self.frames
             .get(name)
             .is_some_and(|f| f.alternate)
@@ -1141,8 +1533,8 @@ impl App {
         if !self.right_visible() || self.right_view() != PanelView::Agent {
             return None;
         }
-        let name = &self.selected_session()?.session.name;
-        self.pane_scrolled.contains(name).then(|| name.clone())
+        let name = self.live_pane()?;
+        self.pane_scrolled.contains(name).then(|| name.to_owned())
     }
 
     /// Sends the pane of a session that bdm scrolled back to the live end:
@@ -1154,11 +1546,8 @@ impl App {
     }
 
     fn detail_max_scroll(&self) -> usize {
-        let Some(id) = self.selected_id() else {
-            return 0;
-        };
         let (w, h) = self.areas().right_size();
-        let lines = details::lines(self, id, w).len();
+        let lines = details::selected_lines(self, w).len();
         lines.saturating_sub(usize::from(h))
     }
 
@@ -1189,6 +1578,110 @@ impl App {
             },
             None => self.on_normal_key(key, cmds),
         }
+    }
+
+    /// A click or a wheel event. Returns false when the event has no effect.
+    /// The help takes the wheel at each position. Other dialogs take no
+    /// mouse events. The live focus takes only the wheel over the right
+    /// panel.
+    fn on_mouse(&mut self, mouse: MouseEvent, cmds: &mut Vec<Cmd>) -> bool {
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => Some(true),
+            MouseEventKind::ScrollDown => Some(false),
+            MouseEventKind::Down(MouseButton::Left) => None,
+            _ => return false,
+        };
+        if !layout::fits(self.screen) {
+            return false;
+        }
+        if matches!(self.overlay, Some(Overlay::Help { .. })) {
+            let Some(up) = up else { return false };
+            let max = help::max_scroll(self);
+            if let Some(Overlay::Help { scroll, .. }) = &mut self.overlay {
+                let next =
+                    scroll.saturating_add_signed(if up { -WHEEL_LINES } else { WHEEL_LINES });
+                *scroll = next.min(max);
+            }
+            return true;
+        }
+        if self.overlay.is_some() {
+            return false;
+        }
+        let target = hit::target(self, mouse.column, mouse.row);
+        match (up, target.panel()) {
+            (Some(up), Some(Panel::Right)) => self.wheel_right(up, cmds),
+            _ if self.focus.is_some() => return false,
+            (Some(up), Some(Panel::Tree)) => self.select_by(if up { -1 } else { 1 }),
+            (Some(_), None) => return false,
+            (None, _) => return self.click(target),
+        }
+        true
+    }
+
+    /// A wheel event over the right panel: it scrolls as the scroll keys.
+    /// A pane in the alternate screen gets one `PgUp` or `PgDn` for each
+    /// [`WHEEL_EVENTS_PER_KEY`] wheel events in one direction.
+    fn wheel_right(&mut self, up: bool, cmds: &mut Vec<Cmd>) {
+        let alternate = match self.right_view() {
+            PanelView::Agent => self.alternate_session().map(str::to_owned),
+            PanelView::Details => None,
+        };
+        let Some(name) = alternate else {
+            self.scroll(if up { -WHEEL_LINES } else { WHEEL_LINES }, cmds);
+            return;
+        };
+        let step = if up { -1 } else { 1 };
+        self.pane_wheel = if self.pane_wheel.signum() == step {
+            self.pane_wheel + step
+        } else {
+            step
+        };
+        if self.pane_wheel.abs() >= WHEEL_EVENTS_PER_KEY {
+            self.pane_wheel = 0;
+            self.scroll_pane(name, up, cmds);
+        }
+    }
+
+    /// A left click. It selects a row of the tree panel, or changes the
+    /// view with a tab of the right panel title. A click on the expand
+    /// arrow of a bead also expands or collapses the bead. A click never
+    /// starts an agent. Returns false when the click has no effect.
+    fn click(&mut self, target: Target) -> bool {
+        match target {
+            Target::ProjectTitle => self.select_top(),
+            Target::ProjectSession(index) => {
+                self.project_row = Some(ProjectRow::Session);
+                self.choose_project(index);
+            }
+            Target::ProjectStart => {
+                self.project_row = Some(ProjectRow::Session);
+                self.sub_row = None;
+            }
+            Target::Terminal { bead, name } => self.click_terminal(bead, name),
+            Target::PrTitle { arrow } => {
+                self.select_pr_title();
+                if arrow {
+                    self.toggle_prs();
+                }
+            }
+            Target::Pr { bead, number } => self.click_pr(bead, number),
+            Target::Bead { id, arrow } => {
+                self.project_row = None;
+                self.sub_row = None;
+                self.tree_state.select(id);
+                if arrow {
+                    self.with_tree(TreeState::toggle);
+                }
+            }
+            Target::Tab(view) if view != self.right_view() => {
+                self.change_view();
+                if self.is_narrow() {
+                    self.narrow_toggled = true;
+                }
+            }
+            Target::Tab(_) | Target::Panel(_) | Target::Outside => return false,
+        }
+        true
     }
 
     /// Sends an input to the focused agent. Input brings the Agent view
@@ -1224,6 +1717,10 @@ impl App {
                 insert(input);
             }
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
+            Some(Overlay::Help { query, .. }) => {
+                insert(query);
+                self.follow_help_match();
+            }
             _ => {}
         }
     }
@@ -1235,7 +1732,7 @@ impl App {
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
         match overlay {
-            Overlay::Help { scroll } => self.on_help_key(scroll, key.code),
+            Overlay::Help { scroll, query } => self.on_help_key(scroll, query, key),
             Overlay::Error { .. } => match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => None,
                 _ => Some(overlay),
@@ -1268,6 +1765,42 @@ impl App {
                 self.on_agent_menu_key(bead, title, index, key.code, cmds)
             }
             Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
+            Overlay::TerminalMenu { dirs, index } => {
+                self.on_terminal_menu_key(dirs, index, key.code, cmds)
+            }
+            Overlay::PrMenu {
+                bead,
+                name,
+                branch,
+                bases,
+                index,
+            } => {
+                let menu = PrMenu {
+                    bead,
+                    name,
+                    branch,
+                    bases,
+                };
+                self.on_pr_menu_key(menu, index, key.code, cmds)
+            }
+            Overlay::ConfirmPr {
+                bead,
+                branch,
+                base,
+                uncommitted,
+            } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.push_pull_request(bead, branch, base, cmds);
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmPr {
+                    bead,
+                    branch,
+                    base,
+                    uncommitted,
+                }),
+            },
             Overlay::BeadForm(form) => self.on_form_key(form, key, cmds),
             Overlay::CloseReason { bead, mut input } => match key.code {
                 KeyCode::Esc => None,
@@ -1312,14 +1845,20 @@ impl App {
                 mut input,
             } => match key.code {
                 KeyCode::Esc => None,
+                _ if is_editor_key(key) => {
+                    cmds.push(Cmd::OpenEditor {
+                        target: EditorTarget::Prompt,
+                        label: format!("{name}-prompt"),
+                        text: input.value().to_owned(),
+                    });
+                    Some(Overlay::Prompt { bead, name, input })
+                }
                 KeyCode::Enter => {
                     let text = input.value().trim().to_owned();
                     if text.is_empty() {
                         return Some(Overlay::Prompt { bead, name, input });
                     }
-                    let message = format!("Sending the prompt to {}…", label(&bead));
-                    self.flash(Level::Info, message);
-                    cmds.push(Cmd::SendPrompt { name, text });
+                    self.send_prompt(&bead, name, text, cmds);
                     None
                 }
                 _ => {
@@ -1337,10 +1876,20 @@ impl App {
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
                 _ => Some(Overlay::ConfirmStop { bead, name }),
             },
+            Overlay::ConfirmStopTerminal { name, label } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.flash(Level::Info, format!("Stopping the terminal {name}…"));
+                    cmds.push(Cmd::StopTerminal(name));
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmStopTerminal { name, label }),
+            },
             Overlay::ConfirmRemove {
                 name,
                 worktree,
                 state,
+                terminals,
             } => match key.code {
                 KeyCode::Char('y' | 'Y' | 'b' | 'B') | KeyCode::Enter => {
                     let delete_branch = matches!(key.code, KeyCode::Char('b' | 'B'));
@@ -1356,6 +1905,7 @@ impl App {
                     name,
                     worktree,
                     state,
+                    terminals,
                 }),
             },
             Overlay::ConfirmQuit => match key.code {
@@ -1384,6 +1934,9 @@ impl App {
             KeyCode::Char('L') => self.expand_all(),
             KeyCode::Left if shift => self.collapse_all(),
             KeyCode::Right if shift => self.expand_all(),
+            KeyCode::Char('h') | KeyCode::Left if self.pr_section_selected() => self.collapse_prs(),
+            KeyCode::Char('l') | KeyCode::Right if self.pr_section_selected() => self.expand_prs(),
+            KeyCode::Char(' ') if self.pr_section_selected() => self.toggle_prs(),
             KeyCode::Char('h') | KeyCode::Left => self.with_tree(TreeState::collapse_or_parent),
             KeyCode::Char('l') | KeyCode::Right => self.with_tree(TreeState::expand),
             KeyCode::Char(' ') => self.with_tree(TreeState::toggle),
@@ -1415,13 +1968,16 @@ impl App {
                 };
                 self.flash(Level::Info, text);
             }
+            KeyCode::Char('M') => self.change_pr_scope(),
             KeyCode::Char('n') => self.jump_waiting(true),
             KeyCode::Char('N') => self.jump_waiting(false),
             KeyCode::Char('<') => self.change_tree_width(false),
             KeyCode::Char('>') => self.change_tree_width(true),
             KeyCode::Tab | KeyCode::BackTab => self.tab(),
-            // A project session always runs in the project root, so `w`
-            // starts one as `s` does.
+            // A review always runs in its own worktree, and a project
+            // session always runs in the project root, so `w` starts one as
+            // `s` does.
+            KeyCode::Char('s' | 'w') if self.selected_pr().is_some() => self.start_review(cmds),
             KeyCode::Char('s' | 'w') if self.project_selected() => self.start_project(cmds),
             KeyCode::Enter
                 if self.project_row == Some(ProjectRow::Session)
@@ -1433,6 +1989,7 @@ impl App {
             KeyCode::Char('w') => self.start_agent(Some(false), cmds),
             KeyCode::Char('P') => self.start_project(cmds),
             KeyCode::Char('t') => self.open_agent_menu(),
+            KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
             KeyCode::Char('[') => self.cycle_session(false),
             KeyCode::Char(']') => self.cycle_session(true),
@@ -1447,6 +2004,7 @@ impl App {
             KeyCode::Char('p') => self.open_prompt(),
             KeyCode::Char('x') => self.confirm_stop(),
             KeyCode::Char('D') => self.confirm_remove(),
+            KeyCode::Char('u') => self.load_pr_bases(cmds),
             KeyCode::Char('r') => self.resume(cmds),
             KeyCode::Char('R') => {
                 for entry in self.details.values_mut() {
@@ -1454,8 +2012,14 @@ impl App {
                 }
                 self.flash(Level::Info, "Reloading the beads…");
                 cmds.push(Cmd::ReloadBeads);
+                self.reload_prs();
             }
-            KeyCode::Char('?') => self.overlay = Some(Overlay::Help { scroll: 0 }),
+            KeyCode::Char('?') => {
+                self.overlay = Some(Overlay::Help {
+                    scroll: 0,
+                    query: Input::default(),
+                });
+            }
             _ => {}
         }
     }
@@ -1552,20 +2116,27 @@ impl App {
     }
 
     fn tab(&mut self) {
-        let has_session = self.has_views();
         if self.is_narrow() {
             match self.panel {
                 Panel::Tree => {
                     self.panel = Panel::Right;
                     self.narrow_toggled = false;
                 }
-                Panel::Right if has_session && !self.narrow_toggled => {
+                Panel::Right if self.has_views() && !self.narrow_toggled => {
                     self.toggle_view();
                     self.narrow_toggled = true;
                 }
                 Panel::Right => self.panel = Panel::Tree,
             }
-        } else if has_session {
+        } else {
+            self.change_view();
+        }
+    }
+
+    /// Changes the right panel between the Agent view and the Details view.
+    /// A row without an agent session gets a message.
+    fn change_view(&mut self) {
+        if self.has_views() {
             self.toggle_view();
         } else if let Some(id) = self.selected_id() {
             let text = self.no_agent_text(id);
@@ -1575,6 +2146,13 @@ impl App {
 
     /// The message for an agent key on a row without an agent session.
     fn no_agent_text(&self, id: &BeadId) -> String {
+        match self.sub_row {
+            Some(SubRow::Terminal(_)) => {
+                return "A terminal row has no agent. Select the row of the agent above it."
+                    .to_owned();
+            }
+            Some(SubRow::Pr(_)) | None => {}
+        }
         if self.title_selected() && !self.sessions_of(&PROJECT_ID).is_empty() {
             return "The title row has no agent. Select a project session below it.".to_owned();
         }
@@ -1688,19 +2266,35 @@ impl App {
         }
     }
 
-    /// `t`: opens the agent menu for the selected row, a bead or the project
-    /// section. The default agent is selected first.
+    /// `s` and `w` on a pull request row: starts a review agent
+    /// (ARCHITECTURE 8.17).
+    fn start_review(&mut self, cmds: &mut Vec<Cmd>) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(pr) = self.selected_pr() else {
+            return;
+        };
+        let (id, title) = (review_key(pr.number), pr.title.clone());
+        self.start_or_ask(id, title, None, None, cmds);
+    }
+
+    /// `t`: opens the agent menu for the selected row: a bead, the project
+    /// section or a pull request. The default agent is selected first.
     fn open_agent_menu(&mut self) {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
-        let title = self
-            .selected_bead()
-            .map(|b| b.title.clone())
-            .unwrap_or_default();
+        let title = match self.selected_pr() {
+            Some(pr) => pr.title.clone(),
+            None => self
+                .selected_bead()
+                .map(|b| b.title.clone())
+                .unwrap_or_default(),
+        };
         let index = self
             .agents
             .iter()
@@ -1735,8 +2329,11 @@ impl App {
                 return Some(Overlay::AgentMenu { bead, title, index });
             }
             KeyCode::Enter | KeyCode::Char('s') => None,
-            // A project session always runs in the project root.
-            KeyCode::Char('w') if bead != PROJECT_ID => Some(false),
+            // A project session always runs in the project root, and a
+            // review in its own worktree.
+            KeyCode::Char('w') if bead != PROJECT_ID && review_number(&bead).is_none() => {
+                Some(false)
+            }
             KeyCode::Char('w') => None,
             _ => return Some(Overlay::AgentMenu { bead, title, index }),
         };
@@ -1794,6 +2391,17 @@ impl App {
         options: StartOptions,
         cmds: &mut Vec<Cmd>,
     ) {
+        let review = match review_number(&id) {
+            Some(number) => match self.prs.all().iter().find(|pr| pr.number == number) {
+                Some(pr) => Some((self.prs.bead_of(number).cloned(), review_brief(pr))),
+                None => {
+                    let text = format!("The pull request #{number} is not open now.");
+                    self.flash(Level::Error, text);
+                    return;
+                }
+            },
+            None => None,
+        };
         self.starting.insert(id.clone());
         self.apply_marks();
         self.show_agent();
@@ -1802,13 +2410,22 @@ impl App {
             .agent
             .as_deref()
             .map_or("an agent", |agent| self.agent_name(agent));
-        let text = if options.worktree == Some(false) {
+        let text = if review.is_some() {
+            format!("Starting {who} to review {name}…")
+        } else if options.worktree == Some(false) {
             format!("Starting {who} on {name} in the project root…")
         } else {
             format!("Starting {who} on {name}…")
         };
         self.flash(Level::Info, text);
-        if id == PROJECT_ID {
+        if let Some((bead, review)) = review {
+            cmds.push(Cmd::StartReview {
+                key: id,
+                bead,
+                review,
+                options,
+            });
+        } else if id == PROJECT_ID {
             cmds.push(Cmd::StartProject {
                 size: options.size,
                 allow_more: options.allow_more,
@@ -1868,7 +2485,7 @@ impl App {
     /// `[` and `]`: selects the previous or the next agent session of the
     /// selected bead.
     fn cycle_session(&mut self, forward: bool) {
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
         let current = self.selected_session().map(|s| s.session.name.clone());
@@ -1915,9 +2532,21 @@ impl App {
     /// bead without a live agent, Enter expands or collapses the children,
     /// or shows how to start or resume an agent.
     fn enter(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some(id) = self.selected_id().cloned() else {
+        let pr_row = self.pr_section_selected() || self.selected_pr().is_some();
+        if pr_row && !self.selected_session().is_some_and(SessionView::is_live) {
+            // The right panel shows the pull request, or its review agent.
+            if self.is_narrow() {
+                self.panel = Panel::Right;
+                self.narrow_toggled = false;
+            }
+            return;
+        }
+        let Some(id) = self.agent_owner() else {
             return;
         };
+        if self.focus_terminal(cmds) {
+            return;
+        }
         if self.title_selected() {
             // The right panel shows the project summary.
             if self.is_narrow() {
@@ -1949,9 +2578,15 @@ impl App {
 
     /// `f`: the full-screen attach to the agent of the selected bead.
     fn attach(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
+        if let Some(name) = self.selected_terminal().map(|t| t.name.clone()) {
+            if self.require_tmux() {
+                cmds.push(Cmd::Attach(name));
+            }
+            return;
+        }
         match self
             .selected_session()
             .map(|s| (s.session.name.clone(), s.is_live()))
@@ -1980,7 +2615,7 @@ impl App {
         if !self.require_tmux() {
             return None;
         }
-        let id = self.selected_id()?.clone();
+        let id = self.agent_owner()?;
         let name = label(&id);
         let text = match self.selected_session() {
             Some(s) if s.is_live() => return Some((id, s.session.name.clone())),
@@ -2001,7 +2636,55 @@ impl App {
         }
     }
 
+    /// Sends `text` to the agent session `name` on `bead`.
+    fn send_prompt(&mut self, bead: &BeadId, name: String, text: String, cmds: &mut Vec<Cmd>) {
+        let message = format!("Sending the prompt to {}…", label(bead));
+        self.flash(Level::Info, message);
+        cmds.push(Cmd::SendPrompt { name, text });
+    }
+
+    /// Puts the text of the editor into its field. In the prompt dialog,
+    /// sends the text, or cancels the prompt when the text is empty. After
+    /// a failure, the field keeps its text.
+    fn on_editor_closed(&mut self, target: EditorTarget, result: EditResult, cmds: &mut Vec<Cmd>) {
+        let text = match result {
+            EditResult::Text(text) => text,
+            EditResult::AtOnce => {
+                self.flash(Level::Warn, editor::AT_ONCE_HINT);
+                return;
+            }
+            EditResult::Failed(error) => {
+                self.flash(Level::Error, error);
+                return;
+            }
+        };
+        match (target, self.overlay.take()) {
+            (EditorTarget::Form(field), Some(Overlay::BeadForm(mut form))) => {
+                form.set_text(field, &text);
+                self.overlay = Some(Overlay::BeadForm(form));
+            }
+            (EditorTarget::Prompt, Some(Overlay::Prompt { bead, name, .. })) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    self.flash(Level::Info, "The prompt is empty. bdm sent nothing.");
+                } else {
+                    self.send_prompt(&bead, name, text.to_owned(), cmds);
+                }
+            }
+            (_, overlay) => {
+                self.overlay = overlay;
+                self.flash(
+                    Level::Warn,
+                    "The dialog closed. bdm did not use the text of the editor.",
+                );
+            }
+        }
+    }
+
     fn confirm_stop(&mut self) {
+        if self.confirm_stop_terminal() {
+            return;
+        }
         if let Some((bead, name)) = self.live_session() {
             self.overlay = Some(Overlay::ConfirmStop { bead, name });
         }
@@ -2013,7 +2696,7 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
         let session = self.selected_session().map(|s| {
@@ -2037,15 +2720,186 @@ impl App {
             }
             Some((name, false, None, _)) => format!("The agent {name} on {id} has no worktree."),
             Some((name, false, Some(worktree), state)) => {
+                let terminals = self.terminals_in(&worktree.path);
                 self.overlay = Some(Overlay::ConfirmRemove {
                     name,
                     worktree,
                     state,
+                    terminals,
                 });
                 return;
             }
         };
         self.flash(Level::Info, text);
+    }
+
+    /// `u`: lists the base branches for a pull request of the branch of the
+    /// selected session. The base branch menu opens when the list comes.
+    fn load_pr_bases(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let session = self
+            .selected_session()
+            .map(|s| (s.session.name.clone(), s.session.worktree.clone()));
+        let text = match session {
+            None if self.title_selected() => self.no_agent_text(&id),
+            None => format!("No agent on {}.", label(&id)),
+            Some((name, None)) => format!(
+                "The agent {name} on {} has no worktree, so it has no branch for a pull request.",
+                label(&id)
+            ),
+            Some((name, Some(tree))) if tree.branch.is_empty() => format!(
+                "The review agent {name} has a worktree without a branch, so it has no branch \
+                 for a pull request."
+            ),
+            Some((_, Some(tree))) if self.pushing(&tree.branch) => {
+                format!("bdm pushes {} and opens its pull request now.", tree.branch)
+            }
+            Some((name, Some(tree))) => {
+                cmds.push(Cmd::LoadPrBases {
+                    bead: id,
+                    name,
+                    branch: tree.branch,
+                });
+                return;
+            }
+        };
+        self.flash(Level::Info, text);
+    }
+
+    /// Opens the base branch menu of the session `name` with the base
+    /// branch selected: the first entry of `bases`.
+    fn open_pr_menu(&mut self, menu: PrMenu, result: Result<Vec<BaseBranch>, String>) {
+        let bases = match result {
+            Ok(bases) => bases,
+            Err(error) => {
+                let title = format!("Cannot list the branches for {}", menu.branch);
+                self.report_error(title, error);
+                return;
+            }
+        };
+        // A dialog or the live focus that came after `u` keeps the keys.
+        if self.overlay.is_some() || self.focus.is_some() {
+            return;
+        }
+        if bases.is_empty() {
+            let text = format!("No branch other than {} for a pull request.", menu.branch);
+            self.flash(Level::Info, text);
+            return;
+        }
+        self.overlay = Some(Overlay::PrMenu {
+            bead: menu.bead,
+            name: menu.name,
+            branch: menu.branch,
+            bases,
+            index: 0,
+        });
+    }
+
+    /// The keys of the base branch menu. `⏎` pushes the branch and opens the
+    /// pull request to the selected base branch, after a confirmation when
+    /// the worktree has files with changes that are not committed.
+    fn on_pr_menu_key(
+        &mut self,
+        menu: PrMenu,
+        index: usize,
+        code: KeyCode,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let last = menu.bases.len().saturating_sub(1);
+        let index = match code {
+            KeyCode::Esc | KeyCode::Char('q') => return None,
+            KeyCode::Char('j') | KeyCode::Down => (index + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => index.saturating_sub(1),
+            KeyCode::Enter => {
+                let base = menu.bases.into_iter().nth(index)?.name;
+                let uncommitted = self.uncommitted_of(&menu.name);
+                if uncommitted > 0 {
+                    return Some(Overlay::ConfirmPr {
+                        bead: menu.bead,
+                        branch: menu.branch,
+                        base,
+                        uncommitted,
+                    });
+                }
+                self.push_pull_request(menu.bead, menu.branch, base, cmds);
+                return None;
+            }
+            _ => index,
+        };
+        Some(Overlay::PrMenu {
+            bead: menu.bead,
+            name: menu.name,
+            branch: menu.branch,
+            bases: menu.bases,
+            index,
+        })
+    }
+
+    /// The files with changes that are not committed in the worktree of the
+    /// session `name`, from the last worktree check.
+    fn uncommitted_of(&self, name: &str) -> u32 {
+        self.sessions
+            .iter()
+            .find(|s| s.session.name == name)
+            .and_then(|s| match &s.worktree_state {
+                Some(WorktreeState::Known(counts)) => Some(counts.uncommitted()),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    /// True when the pull request job of `branch` runs.
+    pub fn pushing(&self, branch: &str) -> bool {
+        self.pr_jobs.contains(branch)
+    }
+
+    fn push_pull_request(
+        &mut self,
+        bead: BeadId,
+        branch: String,
+        base: String,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        let text = format!("Pushing {branch} and opening a pull request to {base}…");
+        self.flash(Level::Info, text);
+        self.pr_jobs.insert(branch.clone());
+        cmds.push(Cmd::OpenPullRequest { bead, branch, base });
+    }
+
+    fn on_pull_request(
+        &mut self,
+        bead: &BeadId,
+        branch: &str,
+        result: Result<pull_request::Done, String>,
+    ) {
+        self.pr_jobs.remove(branch);
+        let done = match result {
+            Ok(done) => done,
+            Err(error) => {
+                let title = format!("Cannot open a pull request for {}", label(bead));
+                self.report_error(title, error);
+                return;
+            }
+        };
+        let url = &done.opened.url;
+        let text = if done.opened.created {
+            format!("Opened a pull request for {}: {url}", label(bead))
+        } else {
+            format!("The push updated the open pull request {url}")
+        };
+        self.flash(Level::Info, text);
+        if let CommentOutcome::Failed(error) = done.comment {
+            let text = format!(
+                "Cannot add the comment {} to {}: {error}",
+                pull_request::comment_text(url),
+                label(bead)
+            );
+            self.notice(Level::Warn, text);
+        }
+        // The new pull request, or the new head of the open one.
+        self.reload_prs();
     }
 
     fn on_worktree_removed(&mut self, name: &str, result: Result<RemovedWorktree, String>) {
@@ -2058,18 +2912,38 @@ impl App {
             }
         };
         let branch = &removed.worktree.branch;
+        // The terminals that stopped with the worktree, after `sep`.
+        let stopped = |sep: &str| match removed.terminals {
+            0 => String::new(),
+            1 => format!("{sep}stopped its terminal"),
+            n => format!("{sep}stopped its {n} terminals"),
+        };
         let (level, text) = match &removed.branch {
+            // The detached worktree of a review has no branch.
+            BranchOutcome::Kept if branch.is_empty() => (
+                Level::Info,
+                format!("Removed the worktree of {name}{}.", stopped(" and ")),
+            ),
             BranchOutcome::Kept => (
                 Level::Info,
-                format!("Removed the worktree of {name}. The branch {branch} stays."),
+                format!(
+                    "Removed the worktree of {name}{}. The branch {branch} stays.",
+                    stopped(" and ")
+                ),
             ),
             BranchOutcome::Deleted => (
                 Level::Info,
-                format!("Removed the worktree of {name} and deleted the branch {branch}."),
+                format!(
+                    "Removed the worktree of {name}{} and deleted the branch {branch}.",
+                    stopped(", ")
+                ),
             ),
             BranchOutcome::NotDeleted(error) => (
                 Level::Warn,
-                format!("Removed the worktree of {name}. The branch {branch} stays: {error}"),
+                format!(
+                    "Removed the worktree of {name}{}. The branch {branch} stays: {error}",
+                    stopped(" and ")
+                ),
             ),
         };
         self.flash(level, text);
@@ -2079,7 +2953,7 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
         let session = self
@@ -2119,6 +2993,7 @@ impl App {
                     }
                 }
                 self.tree = Some(tree);
+                self.relink_prs();
                 self.select_created();
                 if self.beads_error.take().is_some() {
                     self.flash(Level::Info, "The beads loaded again.");
@@ -2163,8 +3038,9 @@ impl App {
                 .sessions
                 .iter()
                 .any(|o| o.session.name == view.session.name && o.status == AgentStatus::Waiting);
-            if !was_waiting && !newly_waiting.contains(&view.session.bead_id) {
-                newly_waiting.push(view.session.bead_id.clone());
+            let owner = owner_of(&view.session).0;
+            if !was_waiting && !newly_waiting.contains(&owner) {
+                newly_waiting.push(owner);
             }
         }
         if self.sessions_seen && !newly_waiting.is_empty() {
@@ -2193,6 +3069,7 @@ impl App {
         self.sessions = list;
         self.sessions_seen = true;
         self.apply_marks();
+        self.relink_prs();
     }
 
     /// The desktop notification for agents that changed to `Waiting`.
@@ -2214,12 +3091,17 @@ impl App {
     }
 
     fn on_started(&mut self, view: SessionView, warnings: Vec<String>) {
-        let bead = BeadId::new(view.session.bead_id.clone());
+        let bead = owner_of(&view.session);
         self.starting.remove(&bead);
         let name = view.session.name.clone();
         let mut text = format!("The agent on {} started in {name}", label(&bead));
-        if let Some(tree) = &view.session.worktree {
-            text.push_str(&format!(" on the branch {}", tree.branch));
+        match (&view.session.review, &view.session.worktree) {
+            (Some(review), _) => {
+                let commit: String = review.head_oid.chars().take(7).collect();
+                text.push_str(&format!(" at the commit {commit}"));
+            }
+            (None, Some(tree)) => text.push_str(&format!(" on the branch {}", tree.branch)),
+            (None, None) => {}
         }
         // The Agent view shows the new session.
         self.chosen.insert(bead.clone(), name.clone());
@@ -2243,10 +3125,15 @@ impl App {
             Some(tree) => self.tree_state.sync(tree),
             None => None,
         };
+        self.sync_sub_row();
+        self.sync_pr_row();
         let selected = self.selected_id().cloned();
-        if selected != self.selected {
+        let selected_pr = self.selected_pr().map(|pr| pr.number);
+        if selected != self.selected || selected_pr != self.selected_pr_number {
+            self.selected_pr_number = selected_pr;
             self.detail_scroll = 0;
             self.agent_scroll = 0;
+            self.pane_wheel = 0;
             self.details
                 .retain(|id, e| Some(id) == selected.as_ref() || e.data.is_some());
             for (id, entry) in &mut self.details {
@@ -2264,6 +3151,7 @@ impl App {
         self.sync_focus();
         self.sync_detail(cmds);
         self.sync_summary(cmds);
+        self.sync_prs(cmds);
         self.sync_stream(cmds);
     }
 
@@ -2274,12 +3162,17 @@ impl App {
         let Some(focus) = &self.focus else {
             return;
         };
+        if focus.name.starts_with(SHELL_SESSION_PREFIX) {
+            self.sync_terminal_focus();
+            return;
+        }
         let session = self.sessions.iter().find(|s| s.session.name == focus.name);
         let text = match session {
             None => format!("The session {} is gone.", focus.name),
             Some(s) if !s.is_live() => format!("The agent on {} exited.", label(&focus.bead)),
-            Some(_) if self.selected_id() != Some(&focus.bead) => {
-                format!("{} is not in the tree.", focus.bead)
+            Some(_) if self.agent_owner().as_ref() != Some(&focus.bead) => {
+                let name = labels_first(std::slice::from_ref(&focus.bead));
+                format!("{name} is not in the tree.")
             }
             Some(_) => {
                 self.view = PanelView::Agent;
@@ -2298,15 +3191,32 @@ impl App {
     fn scroll_tree_to(&mut self, index: usize) {
         let height = self.tree_height().max(1);
         let rows = self.rows();
-        let gaps = |n: usize| rows.iter().take(n).filter(|r| r.gap_above).count();
-        let line = index + gaps(index + 1);
+        let lines = hit::bead_lines(self, &rows);
+        let sub = match self.project_row {
+            None => self.sub_row.clone(),
+            Some(_) => None,
+        };
+        let target = match (sub, rows.get(index)) {
+            (Some(SubRow::Terminal(name)), Some(row)) => self
+                .terminals_of(&row.id)
+                .iter()
+                .position(|t| t.name == name)
+                .map(|j| TreeLine::Terminal(index, j)),
+            (Some(SubRow::Pr(number)), Some(row)) => self
+                .prs_of(&row.id)
+                .iter()
+                .position(|pr| pr.number == number)
+                .map(|j| TreeLine::BeadPr(index, j)),
+            _ => None,
+        }
+        .unwrap_or(TreeLine::Bead(index));
+        let line = lines.iter().position(|l| *l == target).unwrap_or(0);
         if line < self.tree_offset {
             self.tree_offset = line;
         } else if line >= self.tree_offset + height {
             self.tree_offset = line + 1 - height;
         }
-        let lines = rows.len() + gaps(rows.len());
-        self.tree_offset = self.tree_offset.min(lines.saturating_sub(height));
+        self.tree_offset = self.tree_offset.min(lines.len().saturating_sub(height));
     }
 
     fn sync_detail(&mut self, cmds: &mut Vec<Cmd>) {
@@ -2353,7 +3263,21 @@ impl App {
     }
 
     fn sync_stream(&mut self, cmds: &mut Vec<Cmd>) {
-        let target = if self.right_visible() && self.right_view() == PanelView::Agent {
+        let shown = self.right_visible() && self.right_view() == PanelView::Agent;
+        let terminal = self
+            .selected_terminal()
+            .filter(|_| shown)
+            .map(|t| StreamTarget {
+                name: t.name.clone(),
+                size: self.pane_size(),
+                scrollback: self.agent_scroll,
+                live: true,
+                attached: t.attached,
+                focused: self.focus.as_ref().is_some_and(|f| f.name == t.name),
+            });
+        let target = if terminal.is_some() {
+            terminal
+        } else if shown {
             self.selected_session().map(|s| StreamTarget {
                 name: s.session.name.clone(),
                 size: self.pane_size(),
@@ -2389,6 +3313,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     let mut changed = true;
     match msg {
         Msg::Key(key) => app.on_key(key, &mut cmds),
+        Msg::Mouse(mouse) => changed = app.on_mouse(mouse, &mut cmds),
         Msg::Paste(text) => app.on_paste(text, &mut cmds),
         Msg::Resize(w, h) => app.screen = Rect::new(0, 0, w, h),
         Msg::Tick(now) => {
@@ -2423,6 +3348,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
+        Msg::EditorClosed { target, result } => app.on_editor_closed(target, result, &mut cmds),
         Msg::WorktreeRemoved { name, result } => app.on_worktree_removed(&name, result),
         Msg::PaneFrame {
             name,
@@ -2459,6 +3385,29 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             );
         }
         Msg::Notice(text) => app.notice(Level::Warn, text),
+        Msg::TerminalDirs { dirs, error } => app.open_terminal_menu(dirs, error),
+        Msg::Terminals(list) => app.on_terminals(list, &mut cmds),
+        Msg::TerminalStarted(view) => app.on_terminal_started(view, &mut cmds),
+        Msg::PrBases {
+            bead,
+            name,
+            branch,
+            result,
+        } => {
+            let menu = PrMenu {
+                bead,
+                name,
+                branch,
+                bases: Vec::new(),
+            };
+            app.open_pr_menu(menu, result);
+        }
+        Msg::PullRequestDone {
+            bead,
+            branch,
+            result,
+        } => app.on_pull_request(&bead, &branch, result),
+        Msg::PullRequests { scope, result } => app.on_prs(scope, result),
     }
     app.sync(&mut cmds);
     app.dirty |= changed;
@@ -2467,8 +3416,18 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 
 mod actions;
 mod form;
+mod prs;
+mod terminals;
 
 pub use form::{BeadForm, FormField};
+use prs::review_brief;
+pub use prs::{PrEntry, PrListError};
 
+#[cfg(test)]
+mod mouse_tests;
+#[cfg(test)]
+mod pr_tests;
+#[cfg(test)]
+mod terminal_tests;
 #[cfg(test)]
 mod tests;

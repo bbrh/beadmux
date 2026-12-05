@@ -1,12 +1,12 @@
 //! The bead form: a new bead (`+`) and the result of `bd create`, or a
 //! change of the selected bead (`e`).
 
-use beadmux_beads::{Bead, BeadEdit, BeadId, NewBead};
+use beadmux_beads::{Bead, BeadEdit, BeadId, NewBead, clean_labels};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
-use super::{App, BeadAction, Cmd, Level, Overlay};
+use super::{App, BeadAction, Cmd, EditorTarget, Level, Overlay, is_editor_key};
 use crate::tui::textarea::TextArea;
 
 /// The types that the form offers, with their keys.
@@ -21,33 +21,79 @@ const BEAD_TYPES: [(&str, char); 5] = [
 /// The priority of a new form.
 const DEFAULT_PRIORITY: u8 = 2;
 
-/// A field of the form, in the order of the rows.
+/// The bead part of the name of an editor file for a new bead.
+const NEW_BEAD_LABEL: &str = "new";
+
+/// The text between the labels in the labels field.
+const LABEL_SEPARATOR: &str = ", ";
+
+/// A field of the form. `Tab` selects the fields in the order of
+/// [`FormField::ALL`]: the title, the text fields of the left column, then
+/// the fields of the right column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormField {
     Title,
+    Description,
+    Design,
+    Acceptance,
+    Notes,
     Type,
     Priority,
     Parent,
-    Description,
+    Assignee,
+    Labels,
 }
 
 impl FormField {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 10] = [
         Self::Title,
+        Self::Description,
+        Self::Design,
+        Self::Acceptance,
+        Self::Notes,
         Self::Type,
         Self::Priority,
         Self::Parent,
+        Self::Assignee,
+        Self::Labels,
+    ];
+
+    /// The text fields with more than one line, in the order of the left
+    /// column.
+    pub const TEXTS: [Self; 4] = [
         Self::Description,
+        Self::Design,
+        Self::Acceptance,
+        Self::Notes,
+    ];
+
+    /// The fields of the right column.
+    pub const PROPERTIES: [Self; 5] = [
+        Self::Type,
+        Self::Priority,
+        Self::Parent,
+        Self::Assignee,
+        Self::Labels,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Title => "Title",
+            Self::Description => "Description",
+            Self::Design => "Design",
+            Self::Acceptance => "Acceptance criteria",
+            Self::Notes => "Notes",
             Self::Type => "Type",
             Self::Priority => "Priority",
             Self::Parent => "Parent",
-            Self::Description => "Description",
+            Self::Assignee => "Assignee",
+            Self::Labels => "Labels",
         }
+    }
+
+    /// True for a text field with more than one line.
+    pub fn is_text(self) -> bool {
+        Self::TEXTS.contains(&self)
     }
 
     /// The next field, or the previous field. The order wraps around.
@@ -104,7 +150,13 @@ pub struct BeadForm {
     pub parents: Vec<ParentChoice>,
     /// The index of the parent in `parents`. `None`: no parent.
     pub parent: Option<usize>,
+    pub assignee: Input,
+    /// The labels, with a comma between two labels.
+    pub labels: Input,
     pub description: TextArea,
+    pub design: TextArea,
+    pub acceptance: TextArea,
+    pub notes: TextArea,
 }
 
 impl BeadForm {
@@ -122,7 +174,12 @@ impl BeadForm {
             priority: DEFAULT_PRIORITY,
             parents,
             parent,
+            assignee: Input::default(),
+            labels: Input::default(),
             description: TextArea::default(),
+            design: TextArea::default(),
+            acceptance: TextArea::default(),
+            notes: TextArea::default(),
         }
     }
 
@@ -137,42 +194,111 @@ impl BeadForm {
     }
 
     /// The values of the form, without the spaces at the start and at the
-    /// end of the title and the description.
+    /// end of the text fields. The labels are as [`clean_labels`] gives
+    /// them.
     fn values(&self) -> NewBead {
+        let labels: Vec<String> = self.labels.value().split(',').map(str::to_owned).collect();
         NewBead {
             title: self.title.value().trim().to_owned(),
             issue_type: self.issue_type().to_owned(),
             priority: self.priority,
             parent: self.parent_choice().map(|c| c.id.clone()),
             description: self.description.value().trim().to_owned(),
+            design: self.design.value().trim().to_owned(),
+            acceptance_criteria: self.acceptance.value().trim().to_owned(),
+            notes: self.notes.value().trim().to_owned(),
+            assignee: self.assignee.value().trim().to_owned(),
+            labels: clean_labels(&labels),
         }
     }
 
-    /// Inserts pasted text into the active text field. In the title, a
-    /// control character, for example a line break, becomes a space.
+    /// The multi-line text field of `field`, if it has one.
+    pub fn text(&self, field: FormField) -> Option<&TextArea> {
+        match field {
+            FormField::Description => Some(&self.description),
+            FormField::Design => Some(&self.design),
+            FormField::Acceptance => Some(&self.acceptance),
+            FormField::Notes => Some(&self.notes),
+            _ => None,
+        }
+    }
+
+    /// The multi-line text field of `field`, if it has one. `Ctrl-g` opens
+    /// these fields in the editor.
+    fn text_mut(&mut self, field: FormField) -> Option<&mut TextArea> {
+        match field {
+            FormField::Description => Some(&mut self.description),
+            FormField::Design => Some(&mut self.design),
+            FormField::Acceptance => Some(&mut self.acceptance),
+            FormField::Notes => Some(&mut self.notes),
+            _ => None,
+        }
+    }
+
+    /// The one-line text field of `field`, if it has one.
+    fn input_mut(&mut self, field: FormField) -> Option<&mut Input> {
+        match field {
+            FormField::Title => Some(&mut self.title),
+            FormField::Assignee => Some(&mut self.assignee),
+            FormField::Labels => Some(&mut self.labels),
+            _ => None,
+        }
+    }
+
+    /// `Ctrl-g`: the command that opens the active multi-line field in the
+    /// editor. In another field, `None`.
+    fn editor_cmd(&mut self) -> Option<Cmd> {
+        let field = self.field;
+        let text = self.text(field)?.value();
+        let bead = self
+            .target
+            .as_ref()
+            .map_or_else(|| NEW_BEAD_LABEL.to_owned(), |t| t.id.to_string());
+        Some(Cmd::OpenEditor {
+            target: EditorTarget::Form(field),
+            label: format!("{bead}-{}", field.label().to_lowercase()),
+            text,
+        })
+    }
+
+    /// Replaces the text of a multi-line field with the text of the editor,
+    /// without the spaces and the line breaks at the end.
+    pub(super) fn set_text(&mut self, field: FormField, text: &str) {
+        if let Some(area) = self.text_mut(field) {
+            *area = TextArea::new(text.trim_end());
+        }
+    }
+
+    /// Inserts pasted text into the active text field. In a one-line field,
+    /// a control character, for example a line break, becomes a space.
     pub(super) fn paste(&mut self, text: &str) {
-        match self.field {
-            FormField::Title => {
-                for c in text.chars() {
-                    let c = if c.is_control() { ' ' } else { c };
-                    self.title.handle(InputRequest::InsertChar(c));
-                }
+        let field = self.field;
+        if let Some(area) = self.text_mut(field) {
+            area.insert_str(text);
+        } else if let Some(input) = self.input_mut(field) {
+            for c in text.chars() {
+                let c = if c.is_control() { ' ' } else { c };
+                input.handle(InputRequest::InsertChar(c));
             }
-            FormField::Description => self.description.insert_str(text),
-            _ => {}
         }
     }
 
-    /// `↑` or `↓`: moves the cursor one line in the description. On the
+    /// Starts a new line in the active multi-line field.
+    fn newline(&mut self) {
+        let field = self.field;
+        if let Some(area) = self.text_mut(field) {
+            area.newline();
+        }
+    }
+
+    /// `↑` or `↓`: moves the cursor one line in a multi-line field. On the
     /// first or the last line, and in the other fields, selects the
     /// previous or the next field.
     fn arrow(&mut self, down: bool) {
-        let moved = self.field == FormField::Description
-            && if down {
-                self.description.down()
-            } else {
-                self.description.up()
-            };
+        let field = self.field;
+        let moved = self
+            .text_mut(field)
+            .is_some_and(|area| if down { area.down() } else { area.up() });
         if !moved {
             self.field = self.field.step(down);
         }
@@ -180,13 +306,18 @@ impl BeadForm {
 
     /// Applies a key that does not move between the fields.
     fn edit(&mut self, key: KeyEvent) {
+        let field = self.field;
+        if let Some(area) = self.text_mut(field) {
+            area.handle(key);
+            return;
+        }
+        if let Some(input) = self.input_mut(field) {
+            input.handle_event(&Event::Key(key));
+            return;
+        }
         let left = matches!(key.code, KeyCode::Left | KeyCode::Char('h'));
         let right = matches!(key.code, KeyCode::Right | KeyCode::Char('l' | ' '));
-        match self.field {
-            FormField::Title => {
-                self.title.handle_event(&Event::Key(key));
-            }
-            FormField::Description => self.description.handle(key),
+        match field {
             FormField::Type => {
                 let count = self.types.len();
                 if left {
@@ -213,7 +344,7 @@ impl BeadForm {
                 }
             }
             FormField::Parent if left || right => self.step_parent(right),
-            FormField::Parent => {}
+            _ => {}
         }
     }
 
@@ -230,7 +361,7 @@ impl BeadForm {
     }
 }
 
-/// The keys that start a new line in the description: `Ctrl-j`,
+/// The keys that start a new line in a multi-line field: `Ctrl-j`,
 /// `Shift-Enter` and `Alt-Enter`. Some terminals send `Alt-Enter` for
 /// `Shift-Enter`.
 fn is_newline(key: KeyEvent) -> bool {
@@ -254,6 +385,11 @@ fn edit_between(before: &NewBead, after: &NewBead) -> BeadEdit {
         priority: changed(&before.priority, &after.priority),
         parent: changed(&before.parent, &after.parent),
         description: changed(&before.description, &after.description),
+        design: changed(&before.design, &after.design),
+        acceptance_criteria: changed(&before.acceptance_criteria, &after.acceptance_criteria),
+        notes: changed(&before.notes, &after.notes),
+        assignee: changed(&before.assignee, &after.assignee),
+        labels: changed(&before.labels, &after.labels),
     }
 }
 
@@ -265,6 +401,13 @@ fn with_edit(values: NewBead, edit: BeadEdit) -> NewBead {
         priority: edit.priority.unwrap_or(values.priority),
         parent: edit.parent.unwrap_or(values.parent),
         description: edit.description.unwrap_or(values.description),
+        design: edit.design.unwrap_or(values.design),
+        acceptance_criteria: edit
+            .acceptance_criteria
+            .unwrap_or(values.acceptance_criteria),
+        notes: edit.notes.unwrap_or(values.notes),
+        assignee: edit.assignee.unwrap_or(values.assignee),
+        labels: edit.labels.unwrap_or(values.labels),
     }
 }
 
@@ -288,12 +431,18 @@ impl App {
             return;
         };
         let id = bead.id.clone();
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
         let current = NewBead {
             title: bead.title.clone(),
             issue_type: bead.issue_type.clone(),
             priority: bead.priority,
             parent: bead.parent_id().cloned(),
-            description: bead.description.clone().unwrap_or_default(),
+            description: text(&bead.description),
+            design: text(&bead.design),
+            acceptance_criteria: text(&bead.acceptance_criteria),
+            notes: text(&bead.notes),
+            assignee: text(&bead.assignee),
+            labels: bead.labels.clone(),
         };
         let mut form = BeadForm::new(self.ancestor_choices(&id), None);
         self.fill_form(&mut form, current);
@@ -310,6 +459,11 @@ impl App {
     fn fill_form(&self, form: &mut BeadForm, values: NewBead) {
         form.title = Input::new(values.title);
         form.description = TextArea::new(&values.description);
+        form.design = TextArea::new(&values.design);
+        form.acceptance = TextArea::new(&values.acceptance_criteria);
+        form.notes = TextArea::new(&values.notes);
+        form.assignee = Input::new(values.assignee);
+        form.labels = Input::new(values.labels.join(LABEL_SEPARATOR));
         form.kind = match form.types.iter().position(|t| *t == values.issue_type) {
             Some(index) => index,
             None => {
@@ -390,9 +544,8 @@ impl App {
     ) -> Option<Overlay> {
         match key.code {
             KeyCode::Esc => return None,
-            _ if form.field == FormField::Description && is_newline(key) => {
-                form.description.newline();
-            }
+            _ if is_editor_key(key) => cmds.extend(form.editor_cmd()),
+            _ if form.field.is_text() && is_newline(key) => form.newline(),
             KeyCode::Enter => {
                 let values = form.values();
                 if values.title.is_empty() {

@@ -1,7 +1,9 @@
 //! Draws the state. The view reads [`App`] and changes nothing.
 
 mod agent;
+mod form;
 mod overlay;
+mod prs;
 mod status;
 mod tree;
 
@@ -9,14 +11,15 @@ use beadmux_core::config::PanelView;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
 use super::app::App;
 use super::layout::{self, Areas};
+use super::pr_details::open_count;
 use super::text;
-use super::{details, theme};
+use super::{details, hit, theme};
 
 /// Draws one frame.
 pub fn render(app: &App, frame: &mut Frame<'_>) {
@@ -87,13 +90,15 @@ fn chrome(app: &App, areas: &Areas, buf: &mut Buffer) {
                 &tree_title(sep - area.x - 2),
                 sep - area.x - 2,
             );
-            right_title(app, sep + 1, right, area.y, buf);
         }
         (None, true) => {
             let width = area.width.saturating_sub(4);
             buf.set_line(area.x + 1, area.y, &tree_title(width), width);
         }
-        (None, false) => right_title(app, area.x + 1, right, area.y, buf),
+        (None, false) => {}
+    }
+    if let Some((left, corner)) = areas.right_title() {
+        right_title(app, left, corner, area.y, buf);
     }
     if app.focus.is_some() && areas.right.is_some() {
         live_border(areas, buf);
@@ -179,48 +184,23 @@ fn fit(line: Line<'static>, width: u16) -> Line<'static> {
 /// Draws the right panel title (`id · title`) and the view tabs between the
 /// columns `left` and `right` (the corner).
 fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
-    let view = app.right_view();
-    let has_agent = app.selected_session().is_some();
-    let project = app.project_selected();
-    let tab = |name: &'static str, this: PanelView| {
-        let unused = this == PanelView::Agent && !has_agent;
-        let style = if unused {
-            theme::faint()
-        } else if view == this {
-            theme::accent_bold()
-        } else {
-            theme::dim()
-        };
-        Span::styled(name, style)
+    let Some(tabs) = hit::title_tabs(app, left, right) else {
+        return;
     };
-    let tabs = if app.focus.is_some() {
-        let badge = Style::new()
-            .fg(Color::Black)
-            .bg(theme::ACCENT)
-            .add_modifier(Modifier::BOLD);
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(" LIVE ", badge),
-            Span::raw(" "),
-        ])
+    let (id, title) = if app.pr_title_selected() {
+        let count = app.prs.list.as_ref().map(|l| l.len()).unwrap_or(0);
+        (prs::PR_TITLE.to_owned(), open_count(count))
+    } else if let Some(pr) = app.selected_pr() {
+        (format!("#{}", pr.number), pr.title.clone())
     } else {
-        Line::from(vec![
-            Span::raw(" "),
-            tab("Agent", PanelView::Agent),
-            Span::styled(" │ ", theme::border()),
-            tab("Details", PanelView::Details),
-            Span::raw(" "),
-        ])
+        match app.selected_bead() {
+            Some(bead) => (bead.id.to_string(), bead.title.clone()),
+            None => ("Project root".to_owned(), app.workspace.clone()),
+        }
     };
-    let (id, title) = match app.selected_bead() {
-        Some(bead) => (bead.id.to_string(), bead.title.clone()),
-        None if project => ("Project root".to_owned(), app.workspace.clone()),
-        None => return,
-    };
-    let tabs_width = u16::try_from(tabs.width()).unwrap_or(0);
-    let tabs_x = right.saturating_sub(tabs_width);
-    if tabs_x > left + 4 {
-        buf.set_line(tabs_x, y, &tabs, tabs_width);
+    if let Some(line) = &tabs.line {
+        let width = u16::try_from(line.width()).unwrap_or(0);
+        buf.set_line(tabs.x, y, line, width);
     }
     let title_style = if app.focus.is_some() {
         theme::accent()
@@ -234,14 +214,14 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
         Span::styled(title, title_style),
         Span::raw(" "),
     ]);
-    let width = tabs_x.saturating_sub(left + 1);
+    let width = tabs.x.saturating_sub(left + 1);
     buf.set_line(left, y, &fit(title, width), width);
 }
 
 /// Draws the right panel. Returns the cursor of the agent pane while the
 /// agent has the live focus.
 fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let Some(id) = app.selected_id() else {
+    if app.selected_id().is_none() && !app.pr_section_selected() {
         let text = if app.tree.is_some() {
             "No bead is selected."
         } else {
@@ -254,11 +234,11 @@ fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             area.width,
         );
         return None;
-    };
+    }
     match app.right_view() {
         PanelView::Agent => agent::render(app, area, buf),
         PanelView::Details => {
-            let lines = details::lines(app, id, area.width);
+            let lines = details::selected_lines(app, area.width);
             let rows = lines
                 .iter()
                 .skip(app.detail_scroll)

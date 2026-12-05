@@ -8,12 +8,15 @@ use std::time::{Duration, Instant};
 
 use ansi_to_tui::IntoText;
 use beadmux_beads::{
-    BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop, NewBead,
-    ReloadReason, WatchConfig, WorkspaceWatcher,
+    BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
+    NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
 };
+use beadmux_core::pr_list;
+use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
+use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, ProjectGit, RootState, UiStateFile, project_git,
 };
@@ -21,11 +24,12 @@ use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
+use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, PrListError, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
-use crate::context::{AgentCli, project_root_of};
+use crate::context::{AgentCli, project_root_of, workspace_bd};
+use crate::pull_request::{self, Target};
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -41,6 +45,10 @@ const MAX_BEAD_RELOAD: usize = 50;
 /// The time after a failure of the pane mirror of a session before the pane
 /// stream tries tmux control mode again for that session.
 const MIRROR_RETRY: Duration = Duration::from_secs(10);
+
+/// The time limit of all steps of a pull request. Each git and `gh` call
+/// also has its own limit.
+const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
@@ -62,6 +70,13 @@ pub struct Executor {
     agent_clis: Vec<AgentCli>,
     /// The id of the default agent (`agent.default`).
     default_agent: String,
+    /// The directory that contains the workspace, for the terminal menu
+    /// and the pull requests.
+    project_root: PathBuf,
+    /// The setting `agent.base_branch`, for the base branch menu.
+    base_branch: Option<String>,
+    /// The `bd` CLI for the bead comment of a pull request.
+    bd: BdCli,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -86,9 +101,11 @@ impl Executor {
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
         let (summary, summary_rx) = mpsc::channel(1);
+        let project_root = project_root_of(&workspace);
+        let bd = workspace_bd(config, &workspace);
         let source = SummarySource {
             runtime: runtime.clone(),
-            project_root: project_root_of(&workspace),
+            project_root: project_root.clone(),
             worktree_dir: config.agent.worktree_dir.clone(),
             base_branch: config.agent.base_branch.clone(),
         };
@@ -117,6 +134,10 @@ impl Executor {
         if let Some(runtime) = &runtime {
             tasks.push(tokio::spawn(forward_sessions(
                 runtime.sessions(),
+                tx.clone(),
+            )));
+            tasks.push(tokio::spawn(forward_terminals(
+                runtime.terminals(),
                 tx.clone(),
             )));
             tasks.push(tokio::spawn(forward_root_state(
@@ -153,15 +174,18 @@ impl Executor {
             inputs: HashMap::new(),
             agent_clis,
             default_agent: config.agent.default.clone(),
+            project_root,
+            base_branch: config.agent.base_branch.clone(),
+            bd,
             tasks,
         }
     }
 
     /// Runs one command in the background. The main loop handles `Quit`,
-    /// `Bell` and `Attach`, because they need the terminal.
+    /// `Bell`, `Attach` and `OpenEditor`, because they need the terminal.
     pub fn run(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Quit | Cmd::Bell | Cmd::Attach(_) => {}
+            Cmd::Quit | Cmd::Bell | Cmd::Attach(_) | Cmd::OpenEditor { .. } => {}
             Cmd::ReloadBeads => {
                 // A full channel already holds a reload request.
                 let _ = self.reload.try_send(());
@@ -222,6 +246,45 @@ impl Executor {
                         }
                         Err(e) => Msg::AgentFailed {
                             bead,
+                            error: e.to_string(),
+                        },
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::StartReview {
+                key,
+                bead,
+                review,
+                options,
+            } => {
+                if self.runtime.is_none() {
+                    let _ = self.tx.send(Msg::AgentFailed {
+                        bead: key,
+                        error: "tmux is not available.".to_owned(),
+                    });
+                    return;
+                }
+                let cli = self.agent_cli(options.agent.as_deref());
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let checked = match check_cli(cli).await {
+                        Ok(()) => rt
+                            .check_bead_start(options.agent.as_deref())
+                            .map_err(|err| err.to_string()),
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = checked {
+                        let _ = tx.send(Msg::AgentFailed { bead: key, error });
+                        return;
+                    }
+                    let bead_id = bead.as_ref().map_or("", BeadId::as_str);
+                    let msg = match rt.start_review(bead_id, &review, options).await {
+                        Ok(started) => Msg::AgentStarted {
+                            view: started.view,
+                            warnings: started.warning.iter().map(ToString::to_string).collect(),
+                        },
+                        Err(e) => Msg::AgentFailed {
+                            bead: key,
                             error: e.to_string(),
                         },
                     };
@@ -332,6 +395,104 @@ impl Executor {
                         .await
                         .map_err(|e| e.to_string());
                     let _ = tx.send(Msg::WorktreeRemoved { name, result });
+                });
+            }
+            Cmd::LoadTerminalDirs => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let msg = match terminal::list_dirs(&root).await {
+                        Ok(dirs) => Msg::TerminalDirs { dirs, error: None },
+                        Err(e) => Msg::TerminalDirs {
+                            dirs: vec![TerminalDir::root(&root)],
+                            error: Some(e.to_string()),
+                        },
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::StartTerminal { dir, label, size } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.start_terminal(&dir, size).await {
+                        Ok(view) => Msg::TerminalStarted(view),
+                        Err(e) => {
+                            Msg::ActionFailed(format!("Cannot start a terminal in {label}: {e}"))
+                        }
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::OpenWindow { dir, label, mode } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.open_window(&dir, &mode).await {
+                        Ok(()) => Msg::ActionDone(format!("Opened {label} in {}.", mode.label())),
+                        Err(e) => Msg::ActionFailed(format!("Cannot open {label}: {e}")),
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::StopTerminal(name) => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.stop_terminal(&name).await {
+                        Ok(()) => Msg::ActionDone(format!("Stopped the terminal {name}.")),
+                        Err(e) => {
+                            Msg::ActionFailed(format!("Cannot stop the terminal {name}: {e}"))
+                        }
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::LoadPrBases { bead, name, branch } => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                let setting = self.base_branch.clone();
+                tokio::spawn(async move {
+                    let result =
+                        beadmux_core::worktree::base_branches(&root, setting.as_deref(), &branch)
+                            .await
+                            .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::PrBases {
+                        bead,
+                        name,
+                        branch,
+                        result,
+                    });
+                });
+            }
+            Cmd::OpenPullRequest { bead, branch, base } => {
+                let (beads, bd) = (Arc::clone(&self.beads), self.bd.clone());
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let target = Target {
+                        bead: bead.clone(),
+                        branch: branch.clone(),
+                        base,
+                    };
+                    let runner = SystemRunner::default();
+                    let job = pull_request::open(&runner, beads.as_ref(), &bd, &root, &target);
+                    let result = match tokio::time::timeout(PULL_REQUEST_TIMEOUT, job).await {
+                        Ok(Ok(done)) => Ok(done),
+                        Ok(Err(e)) => Err(format!("{e:#}")),
+                        Err(_) => Err(format!(
+                            "the steps did not finish in {}s",
+                            PULL_REQUEST_TIMEOUT.as_secs()
+                        )),
+                    };
+                    let _ = tx.send(Msg::PullRequestDone {
+                        bead,
+                        branch,
+                        result,
+                    });
+                });
+            }
+            Cmd::LoadPullRequests(scope) => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = pr_list::list(&SystemRunner::default(), &root, scope)
+                        .await
+                        .map_err(|e| PrListError {
+                            unavailable: pr_list::is_unavailable(&e),
+                            text: e.to_string(),
+                        });
+                    let _ = tx.send(Msg::PullRequests { scope, result });
                 });
             }
             Cmd::SendPrompt { name, text } => {
@@ -788,6 +949,16 @@ async fn forward_sessions(mut sessions: watch::Receiver<Arc<Vec<SessionView>>>, 
     loop {
         let list = Arc::clone(&sessions.borrow_and_update());
         if tx.send(Msg::Sessions(list)).is_err() || sessions.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Sends each new terminal list of the runtime.
+async fn forward_terminals(mut terminals: watch::Receiver<Arc<Vec<TerminalView>>>, tx: MsgSender) {
+    loop {
+        let list = Arc::clone(&terminals.borrow_and_update());
+        if tx.send(Msg::Terminals(list)).is_err() || terminals.changed().await.is_err() {
             return;
         }
     }
@@ -1263,7 +1434,7 @@ mod tests {
         let workspace = root.join(".beads");
         std::fs::create_dir_all(&workspace).unwrap();
         let mut config = Config::default();
-        for id in ["claude", "codex"] {
+        for id in ["claude", "opencode"] {
             config.agents.entry(id.to_owned()).or_default().command =
                 Some("/usr/bin/true".to_owned());
         }
@@ -1317,10 +1488,10 @@ mod tests {
             error.starts_with("agents.claude.permission_mode = \"bypassPermissions\""),
             "{error}"
         );
-        exec.run(start(Some("codex")));
+        exec.run(start(Some("opencode")));
         let (_, error) = next_failure(&mut rx).await;
         assert!(
-            error.starts_with("the Codex agent has no sandbox"),
+            error.starts_with("the OpenCode agent has no sandbox"),
             "{error}"
         );
         assert_eq!(client.calls(FakeOp::Show), 0);

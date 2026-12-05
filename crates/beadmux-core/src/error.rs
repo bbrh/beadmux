@@ -159,6 +159,18 @@ pub enum CoreError {
         /// The project root.
         dir: PathBuf,
     },
+    /// The directory of a new terminal does not exist.
+    #[error("the directory {} does not exist", .0.display())]
+    TerminalDirMissing(PathBuf),
+    /// The program of the setting `ui.terminal_command` did not start, or
+    /// it exited with an error.
+    #[error("the terminal command {program:?} {reason}")]
+    TerminalCommand {
+        /// The program: the first element of the setting.
+        program: String,
+        /// What went wrong, for example `exited with status 1`.
+        reason: String,
+    },
     /// A git command failed.
     #[error("git {}: {message}", args.join(" "))]
     Git {
@@ -166,6 +178,18 @@ pub enum CoreError {
         args: Vec<String>,
         /// The error output of git, or the cause.
         message: String,
+    },
+    /// The head commit of a pull request is not in the repository after
+    /// `git fetch`, so the review cannot start.
+    #[error(
+        "the commit {oid} of the pull request #{number} is not in the repository after git fetch. \
+         The pull request can have a new head: load the list again with R"
+    )]
+    ReviewHead {
+        /// The number of the pull request.
+        number: u64,
+        /// The head commit from the list of the pull requests.
+        oid: String,
     },
     /// The worktree directory of a new session exists, but `bdm` cannot use
     /// it.
@@ -231,17 +255,28 @@ pub enum CoreError {
         /// The display name of the agent.
         agent: String,
     },
-    /// The sandbox is on, and a setting turns off the permission checks of
-    /// the agent, which the sandbox needs.
+    /// The sandbox is on, and a setting turns off or widens the sandbox of
+    /// the agent, or turns off the permission checks that the sandbox needs.
     #[error(
-        "{key} = {value:?} turns off the permission checks of the agent, and the sandbox needs \
-         them. Use another permission mode, or start with --no-sandbox"
+        "{key} = {value:?} turns off or widens the sandbox of the agent. \
+         Remove the setting, or start with --no-sandbox"
     )]
     SandboxRefused {
         /// The setting, for example `agents.claude.permission_mode`.
         key: String,
         /// The refused value.
         value: String,
+    },
+    /// The sandbox is on, and the sandbox of the agent cannot reach the Dolt
+    /// server of the workspace in the `bd` server mode.
+    #[error("the workspace uses the bd server mode with {server}, and {reason}. {hint}")]
+    SandboxBdServer {
+        /// The Dolt server, for example `the port 127.0.0.1:3307`.
+        server: String,
+        /// Why the sandbox blocks the connection.
+        reason: String,
+        /// What the operator can do.
+        hint: String,
     },
     /// The plan file of `bdm agent-exec` is not valid.
     #[error("invalid agent plan {}: {reason}", path.display())]

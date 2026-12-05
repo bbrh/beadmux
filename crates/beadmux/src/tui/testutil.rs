@@ -1,17 +1,21 @@
 //! Test data: a small bead graph, hand-made sessions and a fixed clock.
 
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
-use beadmux_core::config::{PanelView, UiConfig};
+use beadmux_core::config::{PanelView, PrScope, UiConfig};
+use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::runtime::SessionView;
+use beadmux_core::terminal::{TerminalDir, TerminalView};
 use beadmux_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_for_bead};
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, ProjectInfo, update};
+use super::editor::Editor;
 use crate::context::{ToolReport, ToolState};
 
 pub fn clock() -> DateTime<Utc> {
@@ -108,6 +112,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: None,
             worktree: None,
         },
         status,
@@ -159,6 +164,8 @@ pub fn init(width: u16, height: u16) -> AppInit {
             default_view: PanelView::Agent,
             capture_interval_ms: 100,
             bell_on_waiting: true,
+            // The pull request tests turn the section on.
+            pull_requests: PrScope::Off,
             ..UiConfig::default()
         },
         ui_state: None,
@@ -169,7 +176,28 @@ pub fn init(width: u16, height: u16) -> AppInit {
         screen: (width, height),
         agents: AgentChoice::all(&AgentRegistry::builtin().expect("built-in agents")),
         default_agent: "claude".to_owned(),
+        window: None,
     }
+}
+
+/// The directories of the terminal menu: the project root, the worktree
+/// of `extra_session("bdtest-hkd.2", _, 2)` and a worktree outside the
+/// project.
+pub fn terminal_dirs() -> Vec<TerminalDir> {
+    let dir = |path: &str, branch: Option<&str>, root: bool| TerminalDir {
+        path: PathBuf::from(path),
+        branch: branch.map(str::to_owned),
+        root,
+    };
+    vec![
+        dir("/work/demo", Some("main"), true),
+        dir(
+            "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2-2",
+            Some("bead/bdtest-hkd.2-2"),
+            false,
+        ),
+        dir("/work/other", None, false),
+    ]
 }
 
 /// An app with the snapshot and the sessions loaded.
@@ -220,4 +248,121 @@ pub async fn detail(client: &FakeBeadsClient, id: &str) -> Msg {
         Err(e) => Err(e),
     };
     Msg::DetailLoaded(id, result)
+}
+
+/// Writes an executable fake editor script with `body` in `dir` and
+/// returns its path.
+pub fn fake_editor(dir: &Path, name: &str, body: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+/// An editor with the files in `<dir>/edit`, and only `VISUAL` set, to
+/// `visual`. An edit that does not change the file returns at once, also
+/// in a busy test run.
+pub fn visual(dir: &Path, visual: String) -> Editor {
+    Editor::with_env(dir.join("edit"), None, move |name| {
+        (name == "VISUAL").then(|| visual.clone())
+    })
+    .with_at_once(std::time::Duration::from_secs(60))
+}
+
+/// A terminal of the bead `bead` (`None`: the project section) in `dir`,
+/// `n` minutes newer than [`session`], that runs `command`.
+pub fn terminal(name: &str, bead: Option<&str>, dir: &str, command: &str, n: i64) -> TerminalView {
+    TerminalView {
+        name: name.to_owned(),
+        dir: PathBuf::from(dir),
+        bead_id: bead.map(str::to_owned),
+        created_at: clock() - chrono::TimeDelta::minutes(4) + chrono::TimeDelta::minutes(n),
+        command: Some(command.to_owned()),
+        title: None,
+        attached: false,
+    }
+}
+
+/// Two terminals of `bdtest-hkd.2` in its worktree, one of the project
+/// root, and one of a bead that the tree does not have.
+pub fn terminals() -> Arc<Vec<TerminalView>> {
+    let tree = "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2";
+    Arc::new(vec![
+        terminal(
+            "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d",
+            Some("bdtest-hkd.2"),
+            tree,
+            "node",
+            0,
+        ),
+        terminal(
+            "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d-2",
+            Some("bdtest-hkd.2"),
+            tree,
+            "zsh",
+            1,
+        ),
+        terminal("bdmsh-demo-5e6f7a8b", None, "/home/test/demo", "zsh", 2),
+        terminal(
+            "bdmsh-gone-9c0d1e2f",
+            Some("bdtest-zzz"),
+            "/work/gone",
+            "vim",
+            3,
+        ),
+    ])
+}
+
+/// An open pull request of the head branch `head`, changed `minutes` before
+/// [`clock`].
+pub fn open_pr(number: u64, title: &str, head: &str, minutes: i64) -> OpenPullRequest {
+    OpenPullRequest {
+        number,
+        title: title.to_owned(),
+        url: format!("https://example.test/demo/pull/{number}"),
+        head: head.to_owned(),
+        head_oid: format!("{number:040x}"),
+        base: "main".to_owned(),
+        author: "alice".to_owned(),
+        draft: false,
+        cross_repository: false,
+        review: Some(ReviewDecision::ReviewRequired),
+        checks: Some(Checks::Passing),
+        updated_at: ago(minutes),
+    }
+}
+
+/// Four open pull requests, the newest change first: one of
+/// `bdtest-hkd.2`, one of the closed bead `bdtest-a91`, one of a branch
+/// without a bead, and a draft of `bdtest-hkd.2` with failing checks.
+pub fn open_prs() -> Vec<OpenPullRequest> {
+    let mut draft = open_pr(12, "Try a second store", "bead/bdtest-hkd.2-2", 90);
+    draft.draft = true;
+    draft.checks = Some(Checks::Failing);
+    let mut typo = open_pr(8, "Fix typo in footer", "bead/bdtest-a91", 30);
+    typo.review = Some(ReviewDecision::Approved);
+    vec![
+        open_pr(7, "Session store", "bead/bdtest-hkd.2", 5),
+        typo,
+        open_pr(9, "Bump tokio", "deps/tokio", 60),
+        draft,
+    ]
+}
+
+/// The app of [`loaded`] with the pull request section of the user and the
+/// pull requests of [`open_prs`].
+pub fn with_prs(width: u16, height: u16) -> App {
+    let mut init = init(width, height);
+    init.ui.pull_requests = PrScope::Mine;
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    update(&mut app, Msg::Sessions(sessions()));
+    update(
+        &mut app,
+        Msg::PullRequests {
+            scope: PrScope::Mine,
+            result: Ok(open_prs()),
+        },
+    );
+    app
 }

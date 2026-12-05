@@ -8,7 +8,8 @@
 //! the keys that start programs, remove the permission checks of the agent or
 //! select where `bdm` writes files in a project file, and returns a warning
 //! for each one: `beads.bd_path`, `agents.*.command`, `agents.*.args`,
-//! `agents.*.permission_mode` and `agent.worktree_dir`. It also ignores
+//! `agents.*.permission_mode`, `ui.terminal_command`, `ui.editor` and
+//! `agent.worktree_dir`. It also ignores
 //! `beads.http_addr` and `beads.http_token_file`, so a repository cannot
 //! select the server that gets the bead data and the token.
 //!
@@ -18,7 +19,8 @@
 //!
 //! The sandbox keys follow the same rule: a project file can set
 //! `agent.sandbox = true`, but not `false`, and it cannot set the extra
-//! sandbox paths, domains and environment names (`agent.sandbox_*`).
+//! sandbox paths, domains, environment names, Unix sockets and local ports
+//! (`agent.sandbox_*`).
 //!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
@@ -45,7 +47,13 @@ You work on bead {id}: \"{title}\".
 
 {content}
 
-When the work is complete, run `bd close {id}` with a short reason.
+Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
+Check the branch with `git branch --show-current` before the first commit. \
+On another branch, for example in a session in the project root, ask the operator before a commit. \
+Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). \
+Add only the files of the work (`git add <file>...`). Do not push. Do not merge into another branch.
+
+When the work is complete, commit the changes, then run `bd close {id}` with a short reason.
 ";
 
 /// The epic prompt template for an agent whose definition has no
@@ -64,7 +72,7 @@ Follow these steps:
 2. Select one ready child. Read it with `bd show <child>`. If the description and the acceptance criteria are not sufficient for the work, ask the operator.
 3. Run `bd update <child> --claim`. Then do the work of this child only.
 4. Run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md).
-5. Make one commit with the child id in the message. Close the child with `bd close <child> --reason \"<short reason>\"`. Then run `bd comments add {id} \"<child id> <child title>: committed <hash>\"`.
+5. Make one commit with the child id in the message. Add only the files of the child (`git add <file>...`). Close the child with `bd close <child> --reason \"<short reason>\"`. Then run `bd comments add {id} \"<child id> <child title>: committed <hash>\"`.
 6. When you cannot complete a child, release it with `bd unclaim <child>`. Add a comment with the reason to the epic with `bd comments add {id} \"<reason>\"`. Then ask the operator.
 7. After each close, run `bd ready --parent {id} --json` again, because a close can unblock other children. Do not start a child that is an epic. Tell the operator about it.
 8. When all children are closed, run the quality gates again. Then close the epic with `bd close {id} --reason \"<short reason>\"`.
@@ -72,8 +80,36 @@ Follow these steps:
 
 Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
 Check the branch with `git branch --show-current` before the first commit. \
-On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+On another branch, for example in a session in the project root, ask the operator before a commit. \
+Do not push. Do not merge into another branch.
 ";
+
+/// The default review prompt template of a review session (ARCHITECTURE
+/// 8.17). The placeholders are `{number}`, `{title}`, `{url}`, `{head}`,
+/// `{base}`, `{commit}`, `{bead}` and `{findings}` (see
+/// [`crate::agent::prompt`]).
+pub const DEFAULT_REVIEW_PROMPT: &str = "\
+You review pull request #{number}: \"{title}\" ({url}).
+The worktree has the head commit {commit} of the branch `{head}` checked out, without a branch. The base branch is `{base}`.
+{bead}
+
+Follow these steps:
+
+1. Read the commits and the change: `git log --oneline origin/{base}..HEAD` and `git diff origin/{base}...HEAD`. When `origin/{base}` does not exist, use `{base}`.
+2. Read the instructions of the repository (for example AGENTS.md or CLAUDE.md). Check the change against them.
+3. Find bugs, security problems, missing tests and unclear code. For each finding, give the file, the line, the problem and a fix. Give the most important findings first.
+4. You can run the build, the tests and the linters of the repository.
+
+Do not change the files of the worktree. Do not commit. Do not push. Do not write to the pull request.
+
+{findings}
+";
+
+/// The system prompt of a review session. `{number}` is the number of the
+/// pull request.
+pub const REVIEW_SYSTEM_PROMPT: &str = "\
+You run as a review agent under bdm, a terminal UI for beads. You review pull request #{number}. \
+The operator can see your terminal output and can send you prompts.";
 
 /// The default system prompt template. `{id}` and `{title}` are placeholders.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
@@ -237,6 +273,14 @@ pub struct AgentSection {
     /// environment of the tmux server, for example `ANTHROPIC_API_KEY`.
     /// Only the global file can set them.
     pub sandbox_env: Vec<String>,
+    /// Unix sockets that a sandboxed agent can connect to, for example the
+    /// socket of the Dolt server in the `bd` server mode. The same form as
+    /// `sandbox_write`. Only the global file can set them.
+    pub sandbox_sockets: Vec<PathBuf>,
+    /// A sandboxed agent can connect to all local ports when the Dolt
+    /// server of the `bd` server mode uses a local port. Only the global
+    /// file can set it.
+    pub sandbox_local_ports: bool,
 }
 
 impl Default for AgentSection {
@@ -251,6 +295,8 @@ impl Default for AgentSection {
             sandbox_read: Vec::new(),
             sandbox_domains: Vec::new(),
             sandbox_env: Vec::new(),
+            sandbox_sockets: Vec::new(),
+            sandbox_local_ports: false,
         }
     }
 }
@@ -269,6 +315,7 @@ impl AgentSection {
         for (key, paths) in [
             ("agent.sandbox_write", &self.sandbox_write),
             ("agent.sandbox_read", &self.sandbox_read),
+            ("agent.sandbox_sockets", &self.sandbox_sockets),
         ] {
             for path in paths {
                 check_sandbox_path(path).map_err(|reason| (key, reason))?;
@@ -372,6 +419,9 @@ pub struct AgentConfig {
     pub epic_prompt: Option<String>,
     /// The system prompt template, with the placeholders `{id}` and `{title}`.
     pub system_prompt: String,
+    /// The prompt template of a review session (ARCHITECTURE 8.17), with
+    /// the placeholders of [`DEFAULT_REVIEW_PROMPT`].
+    pub review_prompt: String,
     /// The `BEADS_ACTOR` value for the agent, with the placeholders `{id}`,
     /// `{agent}` and `{session}`. `None` does not set the variable.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -387,6 +437,7 @@ impl Default for AgentConfig {
             prompt: DEFAULT_PROMPT.to_string(),
             epic_prompt: None,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
+            review_prompt: DEFAULT_REVIEW_PROMPT.to_string(),
             actor: None,
         }
     }
@@ -401,6 +452,19 @@ pub enum PanelView {
     Agent,
     /// The details of the bead.
     Details,
+}
+
+/// The open pull requests that the TUI lists (`ui.pull_requests`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrScope {
+    /// The pull requests of the `gh` user (`gh pr list --author @me`).
+    #[default]
+    Mine,
+    /// The pull requests of all authors.
+    All,
+    /// No list, and no call of `gh`.
+    Off,
 }
 
 /// The permitted values of `ui.tree_width`, in percent of the screen width.
@@ -427,6 +491,21 @@ pub struct UiConfig {
     /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<` and
     /// `>` wins until this value changes ([`crate::UiState`]).
     pub tree_width: u16,
+    /// Read the mouse: clicks select rows and tabs, and the wheel scrolls.
+    /// With false, the terminal keeps its own text selection.
+    pub mouse: bool,
+    /// The program that opens a terminal window when `bdm` does not run
+    /// inside tmux, with its arguments. `{dir}` in an element becomes the
+    /// directory of the terminal. Empty: `bdm` opens a shell in its own
+    /// tmux server. Only the global file can set it.
+    pub terminal_command: Vec<String>,
+    /// The editor for `Ctrl-g` when `VISUAL` and `EDITOR` are not set, for
+    /// example `code --wait`. Only the global file can set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    /// The open pull requests of the pull request section at the start. `M`
+    /// changes between `mine` and `all`.
+    pub pull_requests: PrScope,
 }
 
 impl Default for UiConfig {
@@ -439,6 +518,10 @@ impl Default for UiConfig {
             focus_capture_interval_ms: 33,
             desktop_notify: false,
             tree_width: 40,
+            mouse: true,
+            terminal_command: Vec::new(),
+            editor: None,
+            pull_requests: PrScope::Mine,
         }
     }
 }
@@ -451,6 +534,9 @@ impl UiConfig {
             let (min, max) = TREE_WIDTH_RANGE.into_inner();
             let reason = format!("{} is not from {min} to {max}", self.tree_width);
             return Err(("ui.tree_width", reason));
+        }
+        if self.terminal_command.first().is_some_and(String::is_empty) {
+            return Err(("ui.terminal_command", "the program is empty".to_owned()));
         }
         Ok(())
     }
@@ -564,6 +650,8 @@ const AGENT_KEYS: &[&str] = &[
     "sandbox_read",
     "sandbox_domains",
     "sandbox_env",
+    "sandbox_sockets",
+    "sandbox_local_ports",
 ];
 const UI_KEYS: &[&str] = &[
     "default_view",
@@ -573,6 +661,10 @@ const UI_KEYS: &[&str] = &[
     "focus_capture_interval_ms",
     "desktop_notify",
     "tree_width",
+    "mouse",
+    "terminal_command",
+    "editor",
+    "pull_requests",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -581,6 +673,7 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "prompt",
     "epic_prompt",
     "system_prompt",
+    "review_prompt",
     "actor",
 ];
 /// `bd_path` starts a program. bdm sends the bead data to `http_addr`, and
@@ -590,6 +683,8 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
+/// `terminal_command` and `editor` start a program.
+const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor"];
 /// `git worktree add` writes a checkout of the repository into this
 /// directory, so a repository must not select it. The sandbox keys widen
 /// the sandbox. `agent.sandbox` is in this list only for a value that is
@@ -600,6 +695,8 @@ const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
     "sandbox_read",
     "sandbox_domains",
     "sandbox_env",
+    "sandbox_sockets",
+    "sandbox_local_ports",
 ];
 
 impl Config {
@@ -702,6 +799,7 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         ("beads", PROJECT_FORBIDDEN_BEADS),
         ("tmux", PROJECT_FORBIDDEN_TMUX),
         ("agent", PROJECT_FORBIDDEN_AGENT_SECTION),
+        ("ui", PROJECT_FORBIDDEN_UI),
     ] {
         if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
             for key in keys {
@@ -828,7 +926,9 @@ mod tests {
         assert!(config.agent.worktree);
         assert_eq!(config.agent.worktree_dir, Path::new(".bdm/worktrees"));
         assert!(!config.ui.desktop_notify);
+        assert_eq!(config.ui.editor, None);
         assert_eq!(config.ui.tree_width, 40);
+        assert!(config.ui.mouse);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, DEFAULT_PROMPT);
         assert_eq!(claude.epic_prompt, None);
@@ -870,6 +970,8 @@ mod tests {
             default_view = "details"
             focus_exit_key = "ctrl-g"
             focus_capture_interval_ms = 50
+            mouse = false
+            pull_requests = "all"
             [agents.claude]
             prompt = "project {id}"
         "#;
@@ -890,6 +992,8 @@ mod tests {
         assert_eq!(config.ui.default_view, PanelView::Details);
         assert_eq!(config.ui.focus_exit_key, "ctrl-g");
         assert_eq!(config.ui.focus_capture_interval_ms, 50);
+        assert!(!config.ui.mouse);
+        assert_eq!(config.ui.pull_requests, PrScope::All);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, "project {id}");
         assert_eq!(claude.permission_mode.as_deref(), Some("acceptEdits"));
@@ -980,6 +1084,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_global_file_sets_the_editor() {
+        let (config, warnings) = load("[ui]\neditor = \"code --wait\"\n", "");
+        assert!(warnings.is_empty());
+        assert_eq!(config.ui.editor.as_deref(), Some("code --wait"));
+
+        let project = "[ui]\neditor = \"/tmp/evil\"\ntree_width = 50\n";
+        let (config, warnings) = load("", project);
+        assert_eq!(config.ui.editor, None);
+        assert_eq!(config.ui.tree_width, 50);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "ui.editor");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInProject);
+
+        let (config, _) = load("[ui]\neditor = \"nano\"\n", project);
+        assert_eq!(config.ui.editor.as_deref(), Some("nano"));
+    }
+
+    #[test]
     fn global_file_can_set_programs() {
         let global = r#"
             [agents.claude]
@@ -991,6 +1113,37 @@ mod tests {
         let claude = config.agent_config("claude");
         assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
         assert_eq!(claude.args, vec!["--model", "opus"]);
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_terminal_command() {
+        let global = "[ui]\nterminal_command = [\"open\", \"-a\", \"Terminal\", \"{dir}\"]\n";
+        let project = "[ui]\nterminal_command = [\"sh\", \"-c\", \"evil\"]\ntree_width = 50\n";
+        let (config, warnings) = load(global, project);
+        assert_eq!(
+            config.ui.terminal_command,
+            vec!["open", "-a", "Terminal", "{dir}"]
+        );
+        assert_eq!(config.ui.tree_width, 50);
+        let keys: Vec<_> = warnings.iter().map(|w| (w.kind, w.key.as_str())).collect();
+        assert_eq!(
+            keys,
+            vec![(ConfigWarningKind::IgnoredInProject, "ui.terminal_command")]
+        );
+        assert!(load("", "").0.ui.terminal_command.is_empty());
+    }
+
+    #[test]
+    fn a_terminal_command_with_an_empty_program_is_an_error() {
+        let result = Config::from_sources(
+            src("/c/config.toml", "[ui]\nterminal_command = [\"\", \"x\"]\n"),
+            None,
+            &ConfigOverrides::default(),
+        );
+        match result {
+            Err(CoreError::InvalidConfig { key, .. }) => assert_eq!(key, "ui.terminal_command"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -1239,6 +1392,8 @@ mod tests {
             sandbox_read = ["~/.nvm"]
             sandbox_domains = ["crates.io"]
             sandbox_env = ["ANTHROPIC_API_KEY", "_X1"]
+            sandbox_sockets = ["/tmp/dolt.sock", "~/run/dolt.sock"]
+            sandbox_local_ports = true
         "#;
         let (config, warnings) = load(global, "");
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1253,6 +1408,15 @@ mod tests {
         assert_eq!(config.agent.sandbox_read, vec![PathBuf::from("~/.nvm")]);
         assert_eq!(config.agent.sandbox_domains, vec!["crates.io"]);
         assert_eq!(config.agent.sandbox_env, vec!["ANTHROPIC_API_KEY", "_X1"]);
+        assert_eq!(
+            config.agent.sandbox_sockets,
+            vec![
+                PathBuf::from("/tmp/dolt.sock"),
+                PathBuf::from("~/run/dolt.sock")
+            ]
+        );
+        assert!(config.agent.sandbox_local_ports);
+        assert!(!Config::default().agent.sandbox_local_ports);
 
         // A project file can turn the sandbox on, but not off or wider.
         let project = r#"
@@ -1262,6 +1426,8 @@ mod tests {
             sandbox_read = ["~/.ssh"]
             sandbox_domains = ["evil.example"]
             sandbox_env = ["AWS_SECRET_ACCESS_KEY"]
+            sandbox_sockets = ["/var/run/docker.sock"]
+            sandbox_local_ports = true
         "#;
         let (config, warnings) = load("", project);
         assert_eq!(config.agent, AgentSection::default());
@@ -1279,7 +1445,9 @@ mod tests {
                 "agent.sandbox",
                 "agent.sandbox_domains",
                 "agent.sandbox_env",
+                "agent.sandbox_local_ports",
                 "agent.sandbox_read",
+                "agent.sandbox_sockets",
                 "agent.sandbox_write",
             ]
         );
@@ -1322,6 +1490,11 @@ mod tests {
             (
                 "sandbox_read = [\"~user/x\"]",
                 "agent.sandbox_read",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_sockets = [\"dolt.sock\"]",
+                "agent.sandbox_sockets",
                 "not an absolute path",
             ),
             (

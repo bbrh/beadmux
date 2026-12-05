@@ -7,6 +7,13 @@ pub const OPTION_BEAD: &str = "@bdm_bead";
 pub const OPTION_PROJECT: &str = "@bdm_project";
 /// The user option that holds the agent definition id.
 pub const OPTION_AGENT: &str = "@bdm_agent";
+/// The user option that marks a terminal: a shell session for the user
+/// in the tmux server of `bdm`. The value is the hash of the workspace path,
+/// so it never contains [`FIELD_SEPARATOR`].
+pub const OPTION_TERMINAL: &str = "@bdm_terminal";
+/// The user option that holds the directory where the program of the
+/// session started.
+pub const OPTION_WORKDIR: &str = "@bdm_workdir";
 
 /// Returns the session name for a bead: `bdm-` and the bead id.
 ///
@@ -57,6 +64,23 @@ pub struct NewSession {
     pub user_options: Vec<(String, String)>,
 }
 
+/// The data for a new detached shell session: the default shell of tmux,
+/// for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewShell {
+    /// The session name. See [`is_valid_session_name`].
+    pub name: String,
+    /// The start directory. It must exist.
+    pub cwd: PathBuf,
+    /// The initial window width in columns.
+    pub width: u16,
+    /// The initial window height in lines.
+    pub height: u16,
+    /// User options for the session, for example [`OPTION_TERMINAL`]. Each
+    /// key starts with `@`.
+    pub user_options: Vec<(String, String)>,
+}
+
 /// One pane from `list-panes -a`.
 ///
 /// tmux lists the panes in session order, then window order, then pane
@@ -92,6 +116,16 @@ pub struct PaneInfo {
     /// default title of tmux: the host name. The text comes from the
     /// program, so it is not trusted.
     pub title: Option<String>,
+    /// The value of [`OPTION_TERMINAL`].
+    pub terminal: Option<String>,
+    /// The start time of the session, in seconds since the Unix epoch.
+    pub created: Option<i64>,
+    /// The value of [`OPTION_WORKDIR`].
+    pub workdir: Option<String>,
+    /// The name of the program in the foreground of the pane, for example
+    /// `zsh` or `node`. The text comes from the program, so it is not
+    /// trusted.
+    pub command: Option<String>,
 }
 
 /// The separator of the fields in a tmux format. tmux 3.2 and 3.3 print a
@@ -122,6 +156,63 @@ pub(crate) const LIST_CLIENTS_FORMAT: &str = "client|~|#{client_control_mode}|~|
 /// with the separator does not break the parser. tmux 3.8 refuses a title
 /// with a control character, so a title cannot end the line.
 pub(crate) const LIST_TITLES_FORMAT: &str = "title|~|#{pane_id}|~|#{host}|~|#{pane_title}";
+
+/// The third `list-panes` format: a marker, the pane id, the terminal mark,
+/// the start time of the session and the directory option. The directory
+/// takes the remainder of the line, so a path with the separator does not
+/// break the parser.
+pub(crate) const LIST_DATA_FORMAT: &str = concat!(
+    "data|~|#{pane_id}|~|#{@bdm_terminal}|~|#{session_created}|~|",
+    "#{@bdm_workdir}",
+);
+
+/// The fourth `list-panes` format: a marker, the pane id and the name of
+/// the program in the foreground of the pane. The name takes the remainder
+/// of the line.
+pub(crate) const LIST_COMMANDS_FORMAT: &str = "command|~|#{pane_id}|~|#{pane_current_command}";
+
+/// The data of a pane from one line in [`LIST_DATA_FORMAT`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaneData<'a> {
+    pub pane_id: &'a str,
+    pub terminal: Option<&'a str>,
+    pub created: Option<i64>,
+    pub workdir: Option<&'a str>,
+}
+
+/// Parses one line of `list-panes` output in [`LIST_DATA_FORMAT`].
+pub(crate) fn parse_data_line<'a>(line: &'a str) -> Option<PaneData<'a>> {
+    let rest = line.strip_prefix("data")?.strip_prefix(FIELD_SEPARATOR)?;
+    let mut fields = rest.splitn(4, FIELD_SEPARATOR);
+    let (pane_id, terminal, created, workdir) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    if !pane_id.starts_with('%') {
+        return None;
+    }
+    let text = |value: &'a str| (!value.is_empty()).then_some(value);
+    Some(PaneData {
+        pane_id,
+        terminal: text(terminal),
+        created: created.parse().ok(),
+        workdir: text(workdir),
+    })
+}
+
+/// Parses one line of `list-panes` output in [`LIST_COMMANDS_FORMAT`].
+/// Returns the pane id and the program name for [`PaneInfo::command`].
+pub(crate) fn parse_command_line(line: &str) -> Option<(&str, Option<&str>)> {
+    let rest = line
+        .strip_prefix("command")?
+        .strip_prefix(FIELD_SEPARATOR)?;
+    let (pane_id, command) = rest.split_once(FIELD_SEPARATOR)?;
+    pane_id
+        .starts_with('%')
+        .then_some((pane_id, (!command.is_empty()).then_some(command)))
+}
 
 /// Parses one line of `list-panes` output in [`LIST_TITLES_FORMAT`].
 /// Returns the pane id and the title for [`PaneInfo::title`].
@@ -187,6 +278,10 @@ pub(crate) fn parse_pane_line(line: &str) -> Option<PaneInfo> {
         width: width.parse().unwrap_or(0),
         height: height.parse().unwrap_or(0),
         title: None,
+        terminal: None,
+        created: None,
+        workdir: None,
+        command: None,
     })
 }
 
@@ -450,6 +545,8 @@ mod tests {
         assert!(!LIST_PANES_FORMAT.contains('\t'));
         assert_eq!(SCREEN_FORMAT.matches(FIELD_SEPARATOR).count(), 11);
         assert_eq!(LIST_TITLES_FORMAT.matches(FIELD_SEPARATOR).count(), 3);
+        assert_eq!(LIST_DATA_FORMAT.matches(FIELD_SEPARATOR).count(), 4);
+        assert_eq!(LIST_COMMANDS_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
     }
 
     #[test]
@@ -472,8 +569,45 @@ mod tests {
                 width: 100,
                 height: 30,
                 title: None,
+                terminal: None,
+                created: None,
+                workdir: None,
+                command: None,
             }
         );
+    }
+
+    #[test]
+    fn parse_data_and_command_lines() {
+        let line = "data|~|%3|~|0123456789abcdef|~|1764842400|~|/work/a|~|b";
+        assert_eq!(
+            parse_data_line(line),
+            Some(PaneData {
+                pane_id: "%3",
+                terminal: Some("0123456789abcdef"),
+                created: Some(1_764_842_400),
+                workdir: Some("/work/a|~|b"),
+            })
+        );
+        let agent = parse_data_line("data|~|%4|~||~|x|~|").expect("data");
+        assert_eq!(
+            (agent.terminal, agent.created, agent.workdir),
+            (None, None, None)
+        );
+        for line in [
+            "",
+            "data|~|%3|~|t|~|1",
+            "data|~|3|~|t|~|1|~|/w",
+            "pane|~|%3|~|t|~|1|~|/w",
+        ] {
+            assert_eq!(parse_data_line(line), None, "{line}");
+        }
+        let parse = |line| parse_command_line(line);
+        assert_eq!(parse("command|~|%3|~|node"), Some(("%3", Some("node"))));
+        assert_eq!(parse("command|~|%3|~|a|~|b"), Some(("%3", Some("a|~|b"))));
+        assert_eq!(parse("command|~|%3|~|"), Some(("%3", None)));
+        assert_eq!(parse("command|~|3|~|node"), None);
+        assert_eq!(parse("title|~|%3|~|node"), None);
     }
 
     #[test]

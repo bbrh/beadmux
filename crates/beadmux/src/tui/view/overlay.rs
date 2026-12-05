@@ -1,7 +1,10 @@
 //! Dialogs over the main screen: help, prompt and close reason inputs, the
-//! status menu, the agent menu, the bead form, confirmations and errors.
+//! status menu, the agent menu, the terminal menu, the base branch menu of
+//! a pull request, the bead form, confirmations and errors.
 
-use beadmux_beads::{BeadId, NewBead};
+use beadmux_beads::BeadId;
+use beadmux_core::BaseBranch;
+use beadmux_core::terminal::TerminalDir;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
@@ -9,9 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
-use crate::tui::app::{
-    App, BeadForm, FormField, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label,
-};
+use crate::tui::app::{App, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label};
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
@@ -20,10 +21,7 @@ use crate::tui::theme;
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     match app.overlay.as_ref()? {
         Overlay::Filter(_) => None,
-        Overlay::Help { scroll } => {
-            help(app, *scroll, area, buf);
-            None
-        }
+        Overlay::Help { scroll, query } => Some(help(app, *scroll, query, area, buf)),
         Overlay::Prompt { bead, input, .. } => {
             let title = format!(" Prompt for {} ", label(bead));
             Some(input_dialog(area, buf, &title, input, ""))
@@ -40,7 +38,54 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             agent_menu(app, bead, *index, area, buf);
             None
         }
-        Overlay::BeadForm(form) => bead_form(form, area, buf),
+        Overlay::TerminalMenu { dirs, index } => {
+            terminal_menu(dirs, *index, area, buf);
+            None
+        }
+        Overlay::PrMenu {
+            branch,
+            bases,
+            index,
+            ..
+        } => {
+            pr_menu(branch, bases, *index, area, buf);
+            None
+        }
+        Overlay::ConfirmPr {
+            branch,
+            base,
+            uncommitted,
+            ..
+        } => {
+            let noun = if *uncommitted == 1 { "file" } else { "files" };
+            let verb = if *uncommitted == 1 { "has" } else { "have" };
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw("Open a pull request of "),
+                    Span::styled(branch.clone(), theme::accent()),
+                    Span::raw(" to "),
+                    Span::styled(base.clone(), theme::accent()),
+                    Span::raw("? y/n"),
+                ]),
+                Line::styled(
+                    format!(
+                        "{uncommitted} {noun} in the worktree {verb} changes that are not \
+                         committed. The pull request does not contain them."
+                    ),
+                    theme::dim(),
+                ),
+            ];
+            dialog(
+                area,
+                buf,
+                " Pull request ",
+                theme::ACCENT_BRIGHT,
+                64,
+                &lines,
+            );
+            None
+        }
+        Overlay::BeadForm(form) => super::form::render(app, form, area, buf),
         Overlay::ConfirmStart { bead, worktree, .. } => {
             let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
             let question = if live == 1 {
@@ -84,10 +129,33 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             dialog(area, buf, " Stop agent ", theme::ACCENT_BRIGHT, 64, &lines);
             None
         }
+        Overlay::ConfirmStopTerminal { name, label } => {
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw("Stop the terminal "),
+                    Span::styled(name.clone(), theme::accent()),
+                    Span::raw("?"),
+                ]),
+                Line::styled(
+                    format!("tmux kills the shell and the programs in it: {label}."),
+                    theme::dim(),
+                ),
+            ];
+            dialog(
+                area,
+                buf,
+                " Stop terminal ",
+                theme::ACCENT_BRIGHT,
+                64,
+                &lines,
+            );
+            None
+        }
         Overlay::ConfirmRemove {
             name,
             worktree,
             state,
+            terminals,
         } => {
             let mut lines = vec![
                 Line::from(vec![
@@ -107,6 +175,17 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             if !work.is_empty() {
                 lines.push(Line::from(work));
             }
+            match terminals {
+                0 => {}
+                1 => lines.push(Line::styled(
+                    "A terminal runs in the worktree. It stops with the worktree.",
+                    theme::accent(),
+                )),
+                n => lines.push(Line::styled(
+                    format!("{n} terminals run in the worktree. They stop with the worktree."),
+                    theme::accent(),
+                )),
+            }
             lines.extend([
                 Line::styled(
                     "git does not remove a worktree with changes or untracked files. \
@@ -114,10 +193,14 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                     theme::dim(),
                 ),
                 Line::styled(
-                    format!(
-                        "y keeps the branch {}. b also deletes it with git branch -d.",
-                        worktree.branch
-                    ),
+                    if worktree.branch.is_empty() {
+                        "The worktree of a review has no branch. y removes it.".to_owned()
+                    } else {
+                        format!(
+                            "y keeps the branch {}. b also deletes it with git branch -d.",
+                            worktree.branch
+                        )
+                    },
                     theme::dim(),
                 ),
             ]);
@@ -199,21 +282,45 @@ fn dialog(
     inner
 }
 
-fn help(app: &App, scroll: usize, area: Rect, buf: &mut Buffer) {
-    let lines = help::lines(app);
+/// The help: the search line, a rule, and the visible help lines. Returns
+/// the cursor position of the search.
+fn help(app: &App, scroll: usize, query: &Input, area: Rect, buf: &mut Buffer) -> Position {
+    let help = help::build(app, query.value());
     let visible = help::visible_rows(area);
-    let scroll = scroll.min(lines.len().saturating_sub(visible));
-    let shown: Vec<Line<'static>> = lines.iter().skip(scroll).take(visible).cloned().collect();
-    let inner = dialog(
-        area,
-        buf,
-        " Keys ",
-        theme::ACCENT_BRIGHT,
-        help::width(area),
-        &shown,
-    );
-    let hidden = lines.len().saturating_sub(scroll + visible);
+    let scroll = scroll.min(help.lines.len().saturating_sub(visible));
+    let width = help::width(area);
+    let rule = "─".repeat(usize::from(width.saturating_sub(4)));
+    // The search line goes on the first row after `dialog` draws the box.
+    let mut shown = vec![Line::default(), Line::styled(rule, theme::border())];
+    shown.extend(help.lines.iter().skip(scroll).take(visible).cloned());
+    let inner = dialog(area, buf, " Keys ", theme::ACCENT_BRIGHT, width, &shown);
+    let hidden = help.lines.len().saturating_sub(scroll + visible);
     mark_hidden(inner, buf, scroll, hidden);
+    help_search(query, help.matches, inner, buf)
+}
+
+/// The search line of the help: the query, or a hint for an empty query,
+/// and the number of matches at the right. Returns the cursor position.
+fn help_search(query: &Input, matches: Option<usize>, inner: Rect, buf: &mut Buffer) -> Position {
+    let count = match matches {
+        None => String::new(),
+        Some(0) => "no match".to_owned(),
+        Some(1) => "1 match".to_owned(),
+        Some(n) => format!("{n} matches"),
+    };
+    let count = Line::styled(count, theme::faint());
+    let count_width = u16::try_from(count.width()).unwrap_or(0);
+    let field = usize::from(inner.width.saturating_sub(count_width + 3));
+    let line = Line::from(vec![
+        Span::styled("› ", theme::accent_bold()),
+        input_span(query, help::SEARCH_HINT, field),
+    ]);
+    buf.set_line(inner.x, inner.y, &line, inner.width);
+    let x = inner.right().saturating_sub(count_width);
+    buf.set_line(x, inner.y, &count, count_width);
+    let scroll = query.visual_scroll(field);
+    let cursor = u16::try_from(query.visual_cursor().saturating_sub(scroll)).unwrap_or(0);
+    Position::new(inner.x + 2 + cursor, inner.y)
 }
 
 /// Shows on the bottom border of a dialog how many rows it hides: below the
@@ -306,123 +413,133 @@ fn agent_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buff
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 48, &lines);
 }
 
-/// The most rows that the description in the bead form shows.
-const DESCRIPTION_ROWS: usize = 8;
+/// The width of the terminal menu.
+const TERMINAL_MENU_WIDTH: u16 = 64;
 
-/// The bead form: one row for each field, and more rows for a long
-/// description. Returns the cursor position when a text field is active.
-fn bead_form(form: &BeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let width = area.width.saturating_sub(8).min(80);
-    let label_width = FormField::ALL
+/// The terminal menu: the project root and the worktrees, each with its
+/// branch. A long list shows a window of rows around the selected row.
+fn terminal_menu(dirs: &[TerminalDir], index: usize, area: Rect, buf: &mut Buffer) {
+    // The border, the padding and the pointer of the dialog.
+    let room = usize::from(TERMINAL_MENU_WIDTH.min(area.width.saturating_sub(4))).saturating_sub(6);
+    let names: Vec<String> = dirs
         .iter()
-        .map(|f| text::width(f.label()))
-        .max()
-        .unwrap_or(0)
-        + 2;
-    // The pointer, the label and the inner padding of the dialog.
-    let value_x = 2 + label_width;
-    let field = usize::from(width.saturating_sub(4)).saturating_sub(value_x + 1);
-    let description = form.description.wrap(field);
-    // The other fields and the dialog take 8 rows of the screen.
-    let visible = DESCRIPTION_ROWS
-        .min(usize::from(area.height.saturating_sub(8)))
-        .max(1);
-    let scroll = description.cursor.0.saturating_sub(visible - 1);
-    let mut rows = description.rows.iter().skip(scroll).take(visible);
-    let mut lines: Vec<Line<'static>> = FormField::ALL
-        .iter()
-        .map(|&row| {
-            let active = row == form.field;
-            let (pointer, label_style) = if active {
-                ("› ", theme::accent_bold())
+        .map(|dir| {
+            let name = if dir.root {
+                "Project root".to_owned()
             } else {
-                ("  ", theme::dim())
+                dir.name()
             };
-            let mut spans = vec![
-                Span::styled(pointer, theme::accent_bold()),
-                Span::styled(text::pad(row.label(), label_width), label_style),
-            ];
-            match row {
-                FormField::Title => spans.push(input_span(&form.title, "Required", field)),
-                FormField::Description => {
-                    let row = rows.next().map_or("", |r| r.trim_end());
-                    spans.push(if form.description.is_empty() {
-                        Span::styled(text::truncate("Optional", field), theme::faint())
-                    } else {
-                        Span::raw(row.to_owned())
-                    });
-                }
-                FormField::Type => {
-                    let kind = form.kind;
-                    spans.extend(radio(form.types.iter().cloned(), |i| i == kind));
-                }
-                FormField::Priority => {
-                    let names = (0..=NewBead::MAX_PRIORITY).map(|p| format!("P{p}"));
-                    let priority = usize::from(form.priority);
-                    spans.extend(radio(names, |i| i == priority));
-                }
-                FormField::Parent => spans.push(match form.parent_choice() {
-                    Some(choice) => {
-                        let value = format!("{}  {}", choice.id, choice.title);
-                        Span::raw(text::truncate(value.trim_end(), field))
-                    }
-                    None => Span::styled("none", theme::dim()),
-                }),
-            }
-            Line::from(spans)
+            text::truncate(&name, room / 2)
         })
         .collect();
-    let indent = " ".repeat(value_x);
-    lines.extend(rows.map(|r| Line::raw(format!("{indent}{}", r.trim_end()))));
-    let title = match &form.target {
-        Some(target) => format!(" Edit {} ", target.id),
-        None => " New bead ".to_owned(),
-    };
-    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, width, &lines);
-    let hidden = description.rows.len().saturating_sub(scroll + visible);
-    mark_hidden(inner, buf, scroll, hidden);
-    let index = FormField::ALL.iter().position(|f| *f == form.field)?;
-    let (row, column) = match form.field {
-        FormField::Title => {
-            let title = &form.title;
-            (
-                0,
-                title
-                    .visual_cursor()
-                    .saturating_sub(title.visual_scroll(field)),
-            )
-        }
-        FormField::Description => (description.cursor.0 - scroll, description.cursor.1),
-        _ => return None,
-    };
-    let x = u16::try_from(value_x + column).unwrap_or(0);
-    let y = u16::try_from(index + row).unwrap_or(0);
-    Some(Position::new(inner.x + x, inner.y + y))
+    let name_width = names.iter().map(|n| text::width(n)).max().unwrap_or(0) + 2;
+    let rows = usize::from(area.height.saturating_sub(4)).max(1);
+    let first = (index + 1).saturating_sub(rows);
+    let lines: Vec<Line<'static>> = dirs
+        .iter()
+        .zip(names)
+        .enumerate()
+        .skip(first)
+        .take(rows)
+        .map(|(i, (dir, name))| {
+            let selected = i == index;
+            let pointer = if selected { "› " } else { "  " };
+            let name_style = if selected {
+                theme::accent_bold()
+            } else {
+                Style::new()
+            };
+            let branch = dir.branch.as_deref().unwrap_or_default();
+            let branch = text::truncate(branch, room.saturating_sub(name_width));
+            Line::from(vec![
+                Span::styled(pointer, theme::accent_bold()),
+                Span::styled(text::pad(&name, name_width), name_style),
+                Span::styled(branch, theme::dim()),
+            ])
+        })
+        .collect();
+    dialog(
+        area,
+        buf,
+        " New terminal ",
+        theme::ACCENT_BRIGHT,
+        TERMINAL_MENU_WIDTH,
+        &lines,
+    );
 }
 
-/// The choices of a form field as radio buttons: `● ` before the selected
-/// choice, `○ ` before the others.
-fn radio(
-    names: impl Iterator<Item = String>,
-    selected: impl Fn(usize) -> bool,
-) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (i, name) in names.enumerate() {
-        if i > 0 {
-            spans.push(Span::raw("  "));
-        }
-        if selected(i) {
-            spans.push(Span::styled(format!("● {name}"), theme::accent_bold()));
-        } else {
-            spans.push(Span::styled(format!("○ {name}"), theme::dim()));
-        }
+/// The width of the base branch menu.
+const PR_MENU_WIDTH: u16 = 64;
+
+/// The base branch menu of a pull request: the base branch first, then the
+/// other branches, each with its place: local, origin or both. A long list
+/// shows a window of rows around the selected row.
+fn pr_menu(branch: &str, bases: &[BaseBranch], index: usize, area: Rect, buf: &mut Buffer) {
+    // The border, the padding and the pointer of the dialog.
+    let room = usize::from(PR_MENU_WIDTH.min(area.width.saturating_sub(4))).saturating_sub(6);
+    let names: Vec<String> = bases
+        .iter()
+        .map(|base| text::truncate(&base.name, room * 2 / 3))
+        .collect();
+    let name_width = names.iter().map(|n| text::width(n)).max().unwrap_or(0) + 2;
+    // The question line and the rows.
+    let rows = usize::from(area.height.saturating_sub(5)).max(1);
+    let first = (index + 1).saturating_sub(rows);
+    let mut lines = vec![Line::styled("Select the base branch.", theme::dim())];
+    lines.extend(
+        bases
+            .iter()
+            .zip(names)
+            .enumerate()
+            .skip(first)
+            .take(rows)
+            .map(|(i, (base, name))| {
+                let selected = i == index;
+                let pointer = if selected { "› " } else { "  " };
+                let name_style = if selected {
+                    theme::accent_bold()
+                } else {
+                    Style::new()
+                };
+                let place = base_place(base, i == 0);
+                let place = text::truncate(&place, room.saturating_sub(name_width));
+                Line::from(vec![
+                    Span::styled(pointer, theme::accent_bold()),
+                    Span::styled(text::pad(&name, name_width), name_style),
+                    Span::styled(place, theme::dim()),
+                ])
+            }),
+    );
+    let title = format!(" Pull request of {} ", text::truncate(branch, room));
+    dialog(
+        area,
+        buf,
+        &title,
+        theme::ACCENT_BRIGHT,
+        PR_MENU_WIDTH,
+        &lines,
+    );
+}
+
+/// Where a base branch is, for the base branch menu, for example
+/// `base · local, origin`.
+fn base_place(base: &BaseBranch, first: bool) -> String {
+    let place = match (base.local, base.remote) {
+        (true, true) => "local, origin",
+        (true, false) => "local",
+        (false, true) => "origin",
+        (false, false) => "not found",
+    };
+    if first {
+        format!("base · {place}")
+    } else {
+        place.to_owned()
     }
-    spans
 }
 
 /// The visible part of an input in `field` columns. An empty input shows
 /// the `hint`.
-fn input_span(input: &Input, hint: &str, field: usize) -> Span<'static> {
+pub(super) fn input_span(input: &Input, hint: &str, field: usize) -> Span<'static> {
     if input.value().is_empty() {
         return Span::styled(text::truncate(hint, field), theme::faint());
     }

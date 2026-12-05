@@ -93,6 +93,12 @@ impl Paths {
         self.data_dir.join("tmux.conf")
     }
 
+    /// `<data>/edit`, the directory of the temporary files of the editor
+    /// (`Ctrl-g` in the TUI).
+    pub fn edit_dir(&self) -> PathBuf {
+        self.data_dir.join("edit")
+    }
+
     /// `<data>/hooks`, the directory of hook records.
     pub fn hooks_dir(&self) -> PathBuf {
         self.data_dir.join("hooks")
@@ -244,6 +250,7 @@ mod tests {
         assert_eq!(paths.agents_dir(), Path::new("/c/agents"));
         assert_eq!(paths.log_file(), Path::new("/d/logs/bdm.log"));
         assert_eq!(paths.tmux_conf_file(), Path::new("/d/tmux.conf"));
+        assert_eq!(paths.edit_dir(), Path::new("/d/edit"));
         assert_eq!(
             paths.hook_record_file("bdm-x_1"),
             Path::new("/d/hooks/bdm-x_1.json")

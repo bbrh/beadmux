@@ -4,14 +4,17 @@
 
 mod app;
 mod details;
+mod editor;
 mod exec;
 mod help;
+mod hit;
 mod input;
 mod keymap;
 mod last_update;
 mod layout;
 mod mark;
 mod markdown;
+mod pr_details;
 mod screen;
 mod summary;
 mod terminal;
@@ -28,14 +31,16 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
+use beadmux_core::terminal::WindowMode;
 use beadmux_core::{JournalMarkFile, UiStateFile};
 use chrono::Utc;
-use crossterm::event::{Event, EventStream};
+use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
-use self::app::{AgentChoice, App, AppInit, Cmd, Msg, Overlay, ProjectInfo, update};
+use self::app::{AgentChoice, App, AppInit, Cmd, EditorTarget, Msg, Overlay, ProjectInfo, update};
+use self::editor::Editor;
 use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
@@ -88,10 +93,12 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
             .map(|rt| AgentChoice::all(rt.agents()))
             .unwrap_or_default(),
         default_agent: config.agent.default.clone(),
+        window: WindowMode::detect(&config.ui),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
     let journal_mark = JournalMarkFile::for_workspace(&paths, &workspace.path);
+    let editor = Editor::new(paths.edit_dir(), config.ui.editor.clone());
     let mut exec = Executor::start(
         beads,
         workspace.path,
@@ -101,8 +108,11 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         journal_mark,
         tx,
     );
-    let result = match Term::enter().context("cannot set up the terminal") {
-        Ok(mut term) => main_loop(&mut app, &mut term, &mut exec, runtime.as_ref(), &mut rx).await,
+    let result = match Term::enter(config.ui.mouse).context("cannot set up the terminal") {
+        Ok(mut term) => {
+            let runtime = runtime.as_ref();
+            main_loop(&mut app, &mut term, &mut exec, runtime, &editor, &mut rx).await
+        }
         Err(e) => Err(e),
     };
     drop(exec);
@@ -123,6 +133,7 @@ async fn main_loop(
     term: &mut Term,
     exec: &mut Executor,
     runtime: Option<&Runtime>,
+    editor: &Editor,
     rx: &mut mpsc::UnboundedReceiver<Msg>,
 ) -> anyhow::Result<()> {
     let size = term.size()?;
@@ -142,11 +153,17 @@ async fn main_loop(
                     drop(events);
                     let msg = attach(term, runtime, &name).await?;
                     events = EventStream::new();
-                    let size = term.size()?;
-                    queue.extend(update(app, Msg::Tick(Utc::now())));
-                    queue.extend(update(app, Msg::Resize(size.width, size.height)));
-                    queue.extend(update(app, msg));
-                    exec.refresh_stream();
+                    queue.extend(resumed(app, term, exec, msg)?);
+                }
+                Cmd::OpenEditor {
+                    target,
+                    label,
+                    text,
+                } => {
+                    drop(events);
+                    let msg = open_editor(term, editor, target, &label, &text).await?;
+                    events = EventStream::new();
+                    queue.extend(resumed(app, term, exec, msg)?);
                 }
                 other => exec.run(other),
             }
@@ -166,6 +183,10 @@ async fn main_loop(
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
                 Some(Ok(Event::Resize(w, h))) => Msg::Resize(w, h),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
+                // The capture reports each move of the mouse.
+                Some(Ok(Event::Mouse(mouse))) if mouse.kind != MouseEventKind::Moved => {
+                    Msg::Mouse(mouse)
+                }
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => return Err(e).context("cannot read the terminal input"),
                 None => return Ok(()),
@@ -178,6 +199,33 @@ async fn main_loop(
             queue.extend(update(app, msg));
         }
     }
+}
+
+/// Updates the state after the TUI takes the terminal again: the clock,
+/// the screen size, and `msg`, the result of the program that had the
+/// terminal.
+fn resumed(app: &mut App, term: &Term, exec: &Executor, msg: Msg) -> anyhow::Result<Vec<Cmd>> {
+    let size = term.size()?;
+    let mut cmds = update(app, Msg::Tick(Utc::now()));
+    cmds.extend(update(app, Msg::Resize(size.width, size.height)));
+    cmds.extend(update(app, msg));
+    exec.refresh_stream();
+    Ok(cmds)
+}
+
+/// Gives the terminal to the editor until it exits. The agents continue to
+/// run, and their statuses update after the editor.
+async fn open_editor(
+    term: &mut Term,
+    editor: &Editor,
+    target: EditorTarget,
+    label: &str,
+    text: &str,
+) -> anyhow::Result<Msg> {
+    term.suspend().context("cannot leave the TUI screen")?;
+    let result = editor.edit(label, text).await;
+    term.resume().context("cannot restore the TUI screen")?;
+    Ok(Msg::EditorClosed { target, result })
 }
 
 /// Gives the terminal to `tmux attach` until the user detaches.

@@ -1,59 +1,126 @@
-//! The lines and the size of the help overlay. `update` and the view use
-//! the same functions, so the scroll limit agrees with the drawn dialog.
+//! The help overlay: the keys in groups, the search, and the gray keys that
+//! do nothing now. `update` and the view use the same functions, so the
+//! scroll limit agrees with the drawn dialog.
 
 use beadmux_beads::BeadStatus;
 use beadmux_core::AgentStatus;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::app::App;
-use super::keymap;
+use super::app::{App, review_key};
+use super::keymap::{self, When};
 use super::text::{self, DocLine};
 use super::theme;
 
 /// The largest width of the help dialog, with its border.
 pub const MAX_WIDTH: u16 = 72;
 
+/// The text of the empty search line.
+pub const SEARCH_HINT: &str = "Type a key or a word. Gray keys do nothing now.";
+
 /// The width of the help dialog on a screen.
 pub fn width(screen: Rect) -> u16 {
     MAX_WIDTH.min(screen.width.saturating_sub(4))
 }
 
-/// The number of help lines that the dialog shows at one time. The dialog
-/// stays above the status bar, so its hints stay on the screen.
+/// The number of help lines that the dialog shows at one time. The search
+/// line and the rule below it use 2 more rows. The dialog stays above the
+/// status bar, so its hints stay on the screen.
 pub fn visible_rows(screen: Rect) -> usize {
-    usize::from(screen.height.saturating_sub(7))
+    usize::from(screen.height.saturating_sub(9))
 }
 
-/// The largest scroll position of the help.
+/// The largest scroll position of the help. The query changes only the
+/// styles, so the number of lines is the same for each query.
 pub fn max_scroll(app: &App) -> usize {
-    lines(app).len().saturating_sub(visible_rows(app.screen))
+    build(app, "")
+        .lines
+        .len()
+        .saturating_sub(visible_rows(app.screen))
 }
 
-/// The help lines, wrapped to the inner width of the dialog.
-pub fn lines(app: &App) -> Vec<Line<'static>> {
+/// The help for a query.
+pub struct Help {
+    /// The lines, wrapped to the inner width of the dialog.
+    pub lines: Vec<Line<'static>>,
+    /// The number of key rows that match the query. `None` without a query.
+    pub matches: Option<usize>,
+    /// The first line of the first key row that matches the query.
+    pub first_match: Option<usize>,
+}
+
+/// The help lines. A query grays out the rows that do not match it, and
+/// marks the matched text. A key that does nothing now is gray also
+/// without a query.
+pub fn build(app: &App, query: &str) -> Help {
+    let words: Vec<Vec<char>> = query
+        .split_whitespace()
+        .map(|w| w.chars().collect())
+        .collect();
     let exit_key = app.exit_key.label();
-    let rows: Vec<(&str, &str)> = keymap::HELP
+    let key_of = |key: &str| {
+        if key == keymap::EXIT_KEY {
+            exit_key.clone()
+        } else {
+            key.to_owned()
+        }
+    };
+    let key_width = keymap::HELP
         .iter()
-        .map(|&(key, action)| {
-            let key = if key == keymap::EXIT_KEY {
-                exit_key.as_str()
-            } else {
-                key
+        .flat_map(|(_, rows)| rows.iter())
+        .map(|(key, _, _)| text::width(&key_of(key)))
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let inner = usize::from(width(app.screen).saturating_sub(4));
+    let mut help = Help {
+        lines: Vec::new(),
+        matches: (!words.is_empty()).then_some(0),
+        first_match: None,
+    };
+    for (i, (title, rows)) in keymap::HELP.iter().enumerate() {
+        if i > 0 {
+            help.lines.push(Line::default());
+        }
+        let found = rows
+            .iter()
+            .any(|(key, action, _)| matches(&words, &key_of(key), action));
+        let style = if found {
+            theme::heading()
+        } else {
+            theme::faint()
+        };
+        help.lines.push(Line::styled(*title, style));
+        for &(key, action, when) in *rows {
+            let key = key_of(key);
+            let hit = matches(&words, &key, action);
+            let (key_style, action_style) = match (hit, usable(app, when)) {
+                (false, _) => (theme::faint(), theme::faint()),
+                (true, true) => (theme::accent(), Style::new()),
+                (true, false) => (theme::dim(), theme::dim()),
             };
-            (key, action)
-        })
-        .collect();
-    let key_width = rows.iter().map(|(k, _)| text::width(k)).max().unwrap_or(0) + 2;
-    let mut docs: Vec<DocLine> = rows
-        .iter()
-        .map(|(key, action)| {
-            DocLine::new(vec![
-                Span::styled(text::pad(key, key_width), theme::accent()),
-                Span::raw((*action).to_owned()),
-            ])
-        })
-        .collect();
+            let marked: &[Vec<char>] = if hit { &words } else { &[] };
+            let mut spans = mark(&key, marked, true, key_style);
+            let padding = key_width.saturating_sub(text::width(&key));
+            spans.push(Span::styled(" ".repeat(padding), key_style));
+            spans.extend(mark(action, marked, false, action_style));
+            if hit && let Some(count) = help.matches.as_mut() {
+                *count += 1;
+                help.first_match.get_or_insert(help.lines.len());
+            }
+            let row = DocLine::new(spans).indented(key_width);
+            help.lines.extend(text::wrap(&[row], inner));
+        }
+    }
+    let legend = legend(key_width);
+    help.lines.push(Line::default());
+    help.lines.extend(text::wrap(&legend, inner));
+    help
+}
+
+/// The lines that explain the glyphs of the tree.
+fn legend(key_width: usize) -> Vec<DocLine> {
     let agent = |status: AgentStatus, label: &'static str| {
         [
             Span::styled(status.glyph().to_string(), theme::agent(status)),
@@ -87,10 +154,341 @@ pub fn lines(app: &App) -> Vec<Line<'static>> {
         Span::styled(theme::WORK_GLYPH.to_string(), theme::work()),
         Span::styled(" changes or commits that are not merged", theme::dim()),
     ];
-    docs.push(DocLine::blank());
-    docs.push(DocLine::new(agents));
-    docs.push(DocLine::new(beads));
-    docs.push(DocLine::new(worktree));
-    let inner = width(app.screen).saturating_sub(4);
-    text::wrap(&docs, usize::from(inner))
+    [agents, beads, worktree]
+        .into_iter()
+        .map(|spans| DocLine::new(spans).indented(key_width))
+        .collect()
+}
+
+/// True when the key of the condition does something now.
+fn usable(app: &App, when: When) -> bool {
+    let tmux = app.tmux.is_ok();
+    let bead = app.selected_bead();
+    let session = app.selected_session();
+    match when {
+        When::Always => true,
+        When::Bead => bead.is_some(),
+        When::OpenBead => bead.is_some_and(|b| b.status != BeadStatus::Closed),
+        When::ClosedBead => bead.is_some_and(|b| b.status == BeadStatus::Closed),
+        When::Start => {
+            tmux && app
+                .agent_owner()
+                .is_some_and(|id| !app.starting.contains(&id))
+        }
+        When::Review => {
+            tmux && app
+                .selected_pr()
+                .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
+        }
+        When::Tmux => tmux,
+        When::Live => tmux && session.is_some_and(|s| s.is_live()),
+        When::Pane => {
+            tmux && (app.selected_terminal().is_some() || session.is_some_and(|s| s.is_live()))
+        }
+        When::Exited => tmux && session.is_some_and(|s| !s.is_live()),
+        When::ExitedWorktree => {
+            tmux && session.is_some_and(|s| !s.is_live() && s.session.worktree.is_some())
+        }
+        When::PullRequest => session
+            .and_then(|s| s.session.worktree.as_ref())
+            .is_some_and(|tree| !app.pushing(&tree.branch)),
+        When::TwoAgents => app.session_position().is_some_and(|(_, count)| count > 1),
+        When::Waiting => app
+            .sessions
+            .iter()
+            .any(|s| s.status == AgentStatus::Waiting),
+        When::Views => app.is_narrow() || app.has_views(),
+        When::Wide => !app.is_narrow(),
+        When::PrList => app.pr_section_shown(),
+        When::PrSection => app.pr_section_selected(),
+    }
+}
+
+/// True when each word of the query matches the key or the action.
+fn matches(words: &[Vec<char>], key: &str, action: &str) -> bool {
+    words
+        .iter()
+        .all(|word| !find(key, word, true).is_empty() || !find(action, word, false).is_empty())
+}
+
+/// The character ranges of `text` that match `word`. A word of one
+/// character matches only a full key of the key column, with the same
+/// case, because `s` and `S` are different keys. A longer word matches
+/// each part of the text, in upper or lower case.
+fn find(text: &str, word: &[char], is_key: bool) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    if let [single] = word {
+        if !is_key {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let mut start = 0;
+        for token in chars.split(|c| c.is_whitespace()) {
+            if token == [*single] {
+                found.push((start, start + 1));
+            }
+            start += token.len() + 1;
+        }
+        return found;
+    }
+    if word.is_empty() || word.len() > chars.len() {
+        return Vec::new();
+    }
+    let folded: Vec<char> = chars.iter().copied().map(fold).collect();
+    let word: Vec<char> = word.iter().copied().map(fold).collect();
+    folded
+        .windows(word.len())
+        .enumerate()
+        .filter(|(_, window)| *window == word.as_slice())
+        .map(|(start, _)| (start, start + word.len()))
+        .collect()
+}
+
+/// A character in lower case, for a search that ignores the case.
+fn fold(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// The spans of a text. The parts that match a word get the search style.
+fn mark(text: &str, words: &[Vec<char>], is_key: bool, style: Style) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut hit = vec![false; chars.len()];
+    for word in words {
+        for (start, end) in find(text, word, is_key) {
+            hit[start..end].fill(true);
+        }
+    }
+    let mut spans = Vec::new();
+    let mut run = String::new();
+    let mut run_hit = false;
+    for (&c, &h) in chars.iter().zip(&hit) {
+        if h != run_hit && !run.is_empty() {
+            spans.push(styled_run(std::mem::take(&mut run), run_hit, style));
+        }
+        run_hit = h;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        spans.push(styled_run(run, run_hit, style));
+    }
+    spans
+}
+
+fn styled_run(run: String, hit: bool, style: Style) -> Span<'static> {
+    if hit {
+        Span::styled(run, style.patch(theme::search_hit()))
+    } else {
+        Span::styled(run, style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ratatui::style::{Color, Modifier};
+
+    use beadmux_core::BaseBranch;
+    use crossterm::event::KeyCode;
+
+    use super::*;
+    use crate::tui::app::{Msg, update};
+    use crate::tui::testutil::{
+        extra_session, key, loaded, press, select, session, sessions, terminals,
+    };
+
+    fn chars(word: &str) -> Vec<char> {
+        word.chars().collect()
+    }
+
+    /// The color of the key on the help row with the action.
+    fn key_color(app: &App, query: &str, action: &str) -> Option<Color> {
+        let help = build(app, query);
+        let line = help.lines.iter().find(|l| l.to_string().contains(action))?;
+        line.spans.first()?.style.fg
+    }
+
+    #[test]
+    fn one_character_matches_only_a_full_key_with_the_same_case() {
+        assert_eq!(find("s", &chars("s"), true), [(0, 1)]);
+        assert!(find("S", &chars("s"), true).is_empty());
+        assert!(find("space", &chars("s"), true).is_empty());
+        assert!(find("Start", &chars("s"), false).is_empty());
+        assert_eq!(find("j k  ↓ ↑", &chars("k"), true), [(2, 3)]);
+        assert_eq!(find("j k  ↓ ↑", &chars("↑"), true), [(7, 8)]);
+    }
+
+    #[test]
+    fn a_longer_word_matches_each_part_in_upper_or_lower_case() {
+        assert_eq!(find("Start the agent", &chars("ST"), false), [(0, 2)]);
+        assert_eq!(find("PgUp PgDn", &chars("pg"), true), [(0, 2), (5, 7)]);
+        assert!(find("tab", &chars("tabs"), true).is_empty());
+    }
+
+    #[test]
+    fn the_query_grays_out_the_rows_that_do_not_match() {
+        let app = loaded(110, 30);
+        let all = build(&app, "");
+        assert_eq!(all.matches, None);
+        assert_eq!(all.first_match, None);
+        let found = build(&app, "worktree");
+        assert_eq!(found.matches, Some(3), "s, T and D");
+        assert_eq!(found.lines.len(), all.lines.len(), "the rows stay");
+        let first = found.first_match.unwrap();
+        assert!(
+            found.lines[first]
+                .to_string()
+                .contains("by default in a worktree")
+        );
+        assert_eq!(
+            key_color(&app, "worktree", "by default in a worktree"),
+            Some(theme::ACCENT)
+        );
+        assert_eq!(
+            key_color(&app, "worktree", "Remove the worktree"),
+            Some(theme::DIM),
+            "a match that does nothing now"
+        );
+        assert_eq!(
+            key_color(&app, "worktree", "Claim the bead"),
+            Some(theme::FAINT)
+        );
+        assert_eq!(build(&app, "stop agent").matches, Some(1));
+        assert_eq!(build(&app, "x").matches, Some(1));
+        assert_eq!(build(&app, "  ").matches, None, "spaces are no query");
+        let none = build(&app, "zzz");
+        assert_eq!((none.matches, none.first_match), (Some(0), None));
+    }
+
+    #[test]
+    fn the_matched_text_has_the_search_style() {
+        let app = loaded(110, 30);
+        let help = build(&app, "TREE");
+        let hits: Vec<String> = help
+            .lines
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .filter(|s| s.style.add_modifier.contains(Modifier::UNDERLINED))
+            .map(|s| s.content.to_string())
+            .collect();
+        assert!(!hits.is_empty());
+        assert!(
+            hits.iter().all(|h| h.eq_ignore_ascii_case("tree")),
+            "{hits:?}"
+        );
+    }
+
+    #[test]
+    fn keys_that_do_nothing_now_are_gray() {
+        let mut app = loaded(110, 30);
+        let color = |app: &App, action: &str| key_color(app, "", action);
+        select(&mut app, "bdtest-k2m.1");
+        assert_eq!(color(&app, "Stop the agent"), Some(theme::DIM));
+        assert_eq!(color(&app, "Resume the exited"), Some(theme::DIM));
+        assert_eq!(color(&app, "Previous or next agent"), Some(theme::DIM));
+        assert_eq!(color(&app, "Reopen a closed bead"), Some(theme::DIM));
+        assert_eq!(color(&app, "Claim the bead"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "in a worktree"), Some(theme::ACCENT));
+        assert_eq!(
+            color(&app, "Next or previous agent"),
+            Some(theme::ACCENT),
+            "the agent on bdtest-hkd.1 waits"
+        );
+
+        select(&mut app, "bdtest-hkd.2");
+        assert_eq!(color(&app, "Stop the agent"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Focus the agent"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Resume the exited"), Some(theme::DIM));
+
+        let exited = extra_session("bdtest-k2m.1", AgentStatus::Exited { code: Some(0) }, 2);
+        let sessions = vec![session("bdtest-hkd.2", AgentStatus::Running), exited];
+        update(&mut app, Msg::Sessions(Arc::new(sessions)));
+        select(&mut app, "bdtest-k2m.1");
+        assert_eq!(color(&app, "Resume the exited"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Remove the worktree"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Stop the agent"), Some(theme::DIM));
+        assert_eq!(
+            color(&app, "Next or previous agent"),
+            Some(theme::DIM),
+            "no agent waits"
+        );
+
+        press(&mut app, 'a');
+        select(&mut app, "bdtest-a91");
+        assert_eq!(color(&app, "Reopen a closed bead"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Claim the bead"), Some(theme::DIM));
+
+        press(&mut app, 'g');
+        assert!(app.title_selected());
+        assert_eq!(color(&app, "Edit the bead"), Some(theme::DIM));
+        assert_eq!(color(&app, "Collapse or expand a bead"), Some(theme::DIM));
+        assert_eq!(color(&app, "in a worktree"), Some(theme::ACCENT));
+
+        app.tmux = Err("tmux is not installed.".to_owned());
+        assert_eq!(color(&app, "in a worktree"), Some(theme::DIM));
+        assert_eq!(color(&app, "without a bead"), Some(theme::DIM));
+        assert_eq!(color(&app, "Create a new bead"), Some(theme::ACCENT));
+    }
+
+    #[test]
+    fn terminal_keys_and_the_pull_request_key_follow_their_handlers() {
+        let mut app = loaded(110, 30);
+        let color = |app: &App, action: &str| key_color(app, "", action);
+        update(&mut app, Msg::Terminals(terminals()));
+        select(&mut app, "bdtest-hkd.1");
+        assert_eq!(color(&app, "Focus the agent"), Some(theme::ACCENT));
+        assert_eq!(
+            color(&app, "Push the branch"),
+            Some(theme::DIM),
+            "no worktree"
+        );
+
+        select(&mut app, "bdtest-hkd.2");
+        press(&mut app, 'j');
+        assert!(app.selected_terminal().is_some());
+        assert_eq!(color(&app, "Focus the agent"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "End the focus"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Attach full screen"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Stop the agent"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Change the panel view"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Start a terminal"), Some(theme::ACCENT));
+        assert_eq!(
+            color(&app, "Send a prompt"),
+            Some(theme::DIM),
+            "a terminal row has no agent"
+        );
+        assert_eq!(color(&app, "Push the branch"), Some(theme::DIM));
+
+        let mut list = (*sessions()).clone();
+        list.push(extra_session("bdtest-hkd.2", AgentStatus::Idle, 2));
+        update(&mut app, Msg::Sessions(Arc::new(list)));
+        select(&mut app, "bdtest-hkd.2");
+        press(&mut app, ']');
+        assert_eq!(color(&app, "Push the branch"), Some(theme::ACCENT));
+        app.tmux = Err("tmux is not installed.".to_owned());
+        assert_eq!(color(&app, "Focus the agent"), Some(theme::DIM));
+        assert_eq!(
+            color(&app, "Push the branch"),
+            Some(theme::ACCENT),
+            "u needs no tmux"
+        );
+
+        // While the pull request job of the branch runs, `u` does nothing.
+        press(&mut app, 'u');
+        let main = BaseBranch {
+            name: "main".to_owned(),
+            local: true,
+            remote: true,
+        };
+        let bases = Msg::PrBases {
+            bead: "bdtest-hkd.2".into(),
+            name: "bdm-bdtest-hkd_2-2".to_owned(),
+            branch: "bead/bdtest-hkd.2-2".to_owned(),
+            result: Ok(vec![main]),
+        };
+        update(&mut app, bases);
+        update(&mut app, key(KeyCode::Enter));
+        assert!(app.pushing("bead/bdtest-hkd.2-2"));
+        assert_eq!(color(&app, "Push the branch"), Some(theme::DIM));
+    }
 }

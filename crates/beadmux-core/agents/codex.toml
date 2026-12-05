@@ -17,12 +17,91 @@ resume_args = ["resume", "--last"]
 # TOML string, so the text cannot become a different value.
 system_prompt_args = ["-c", "developer_instructions={text_toml}"]
 # The permission mode is the Codex sandbox mode: read-only, workspace-write
-# or danger-full-access. A project session always gets workspace-write.
+# or danger-full-access. A project session always gets workspace-write. A
+# sandboxed bead session refuses each mode (see [sandbox]).
 permission_mode_args = ["--sandbox", "{mode}"]
 project_permission_mode = "workspace-write"
 # `--` keeps a prompt that starts with `-` a prompt.
 prompt_args = ["--", "{prompt}"]
 send_enter_delay_ms = 300
+
+# The sandbox of a bead session: a Codex permission profile (beta in Codex
+# 0.170) with the lists of bdm. The commands of Codex can write only the
+# write paths, the working directory and the temporary directories, cannot
+# read the denied paths, and have no network. Codex itself still reaches its
+# API. ARCHITECTURE 8.13 has the details.
+#
+# No `unix_socket_systems` and no `local_port_settings`: without network,
+# `bd` cannot reach a Dolt server. Thus bdm refuses a sandboxed start in a
+# workspace in the bd server mode.
+[sandbox]
+# `--sandbox` selects the old sandbox modes and ignores the permission
+# profile, so each mode is refused. These arguments turn off or widen the
+# sandbox, change the approval policy, add a writable directory, move the
+# working directory or use another Codex server.
+refused_permission_modes = ["danger-full-access", "workspace-write", "read-only"]
+refused_args = [
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--yolo",
+  "--approve-for-me",
+  "--not-so-yolo",
+  "--sandbox",
+  "-s",
+  "--ask-for-approval",
+  "-a",
+  "--add-dir",
+  "--cd",
+  "-C",
+  "--worktree",
+  "--remote",
+  "--dangerously-bypass-hook-trust",
+]
+# The `-c` keys of the sandbox. bdm sets them after the configured
+# arguments, but a clear error is better than a silent change. The network
+# proxy of Codex (an experimental feature) controls the network of the
+# commands. Nobody checked it with `network.enabled = false`, so it is
+# refused. `-c features={...}` sets the table above it, so it is refused too.
+refused_config = [
+  "sandbox_mode",
+  "sandbox_workspace_write",
+  "default_permissions",
+  "permissions",
+  "projects",
+  "approval_policy",
+  "features.network_proxy",
+]
+# Codex reads `--enable <name>` as `-c features.<name>=true`, so
+# `--enable network_proxy` is refused too.
+config_flags = { "--enable" = "features.{value}=true" }
+# Codex finds its login in $CODEX_HOME, else in ~/.codex.
+env = ["CODEX_HOME"]
+# No approval questions: a blocked command fails, and it cannot run outside
+# the sandbox. No shared Codex server, which has the full environment.
+args = ["--no-daemon", "--ask-for-approval", "never"]
+config_args = ["-c", "{key}={value}"]
+
+[sandbox.config]
+default_permissions = "beadmux"
+
+[sandbox.config.permissions.beadmux]
+# The working directory and the temporary directories are writable.
+extends = ":workspace"
+network.enabled = false
+
+# The more specific path wins. When one path is in two lists, the first of
+# these keys wins, so a denied write path stays readable.
+[sandbox.config.permissions.beadmux.filesystem]
+":root" = "read"
+"{workdir}" = "write"
+"{deny_write_paths}" = "read"
+"{write_paths}" = "write"
+"{read_paths}" = "read"
+"{deny_read_paths}" = "deny"
+
+# Codex loads the `.codex/` configuration, hooks and rules of a trusted
+# project. They can widen the sandbox, and an MCP server runs outside it.
+[sandbox.config.projects."{workdir}"]
+trust_level = "untrusted"
 
 # No [[hooks]]: Codex 0.170 has hooks, but each new or changed hook needs a
 # review in the Codex screen, and the trust goes into ~/.codex/config.toml.

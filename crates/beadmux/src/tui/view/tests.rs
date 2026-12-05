@@ -213,6 +213,28 @@ fn help_overlay() {
 }
 
 #[test]
+fn help_search_grays_out_the_rows_that_do_not_match() {
+    let mut app = loaded(110, 32);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, '?');
+    type_text(&mut app, "agent");
+    let terminal = terminal(&app);
+    assert_eq!(terminal.backend().cursor_position(), Position::new(28, 3));
+    let buf = terminal.backend().buffer();
+    let at = |text: &str| find_text(buf, text).unwrap_or_else(|| panic!("no text {text}"));
+    let (x, y) = at("Filter the tree");
+    assert_eq!(buf[(x, y)].fg, theme::FAINT, "a row without a match");
+    let (x, y) = at("Next or previous agent");
+    assert_eq!(buf[(x, y)].fg, ratatui::style::Color::Reset, "a usable key");
+    let hit = &buf[(x + 17, y)];
+    assert_eq!((hit.symbol(), hit.fg), ("a", theme::ACCENT_BRIGHT));
+    assert!(hit.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+    let (x, y) = at("Previous or next agent");
+    assert_eq!(buf[(x, y)].fg, theme::DIM, "the bead has one agent");
+    assert_snapshot!(terminal.backend().to_string());
+}
+
+#[test]
 fn filter_line_and_prompt_dialog() {
     let mut app = loaded(110, 14);
     press(&mut app, '/');
@@ -267,19 +289,23 @@ fn status_menu_and_close_reason_dialogs() {
 
 #[test]
 fn new_bead_form() {
-    let mut app = loaded(110, 14);
+    let mut app = loaded(110, 24);
     select(&mut app, "bdtest-hkd.1");
     press(&mut app, '+');
     let empty = draw(&app);
     type_text(&mut app, "Fix the login");
     let mut terminal = terminal(&app);
     let title = terminal.backend().to_string();
-    // The dialog is 80 columns wide: 15 at the left, then the border, the
-    // padding, the pointer and the label column of 13.
+    // The form starts in the column 2 of the screen. Then come the border,
+    // the padding, the pointer and the label `Title` with 2 spaces.
     terminal
         .backend_mut()
-        .assert_cursor_position(Position::new(15 + 2 + 2 + 13 + 13, 4));
-    update(&mut app, key(KeyCode::Tab));
+        .assert_cursor_position(Position::new(2 + 2 + 2 + 7 + 13, 2));
+    update(&mut app, key(KeyCode::BackTab));
+    type_text(&mut app, "ui, auth");
+    for _ in 0..4 {
+        update(&mut app, key(KeyCode::BackTab));
+    }
     press(&mut app, 'e');
     update(&mut app, key(KeyCode::Tab));
     let priority = draw(&app);
@@ -288,34 +314,46 @@ fn new_bead_form() {
 
 #[test]
 fn edit_bead_form() {
-    let mut app = loaded(110, 16);
+    let mut app = loaded(110, 24);
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'e');
     let title = draw(&app);
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     let description = draw(&app);
     assert_snapshot!(format!("{title}\n{description}"));
 }
 
 #[test]
+fn narrow_bead_form_puts_the_fields_below_the_text() {
+    let mut app = loaded(80, 30);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    for _ in 0..2 {
+        update(&mut app, key(KeyCode::BackTab));
+    }
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
 fn new_bead_form_with_a_long_description() {
-    let mut app = loaded(110, 20);
+    let mut app = loaded(110, 24);
     select(&mut app, "bdtest-hkd.1");
     press(&mut app, '+');
     type_text(&mut app, "Fix the login");
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     let text = "The login form fails when the password has a space. Check the form \
         and the API handler.\n\nSteps:\n1. Open the login page.\n\
         2. Type a password with a space.\n3. Press Enter.\n4. See the error.\n\n\
         Expected: the login works.";
     update(&mut app, Msg::Paste(text.to_owned()));
-    // 8 of the 10 rows show, and the cursor is on the last row. The value
-    // column starts at 15 + 2 + 15.
+    // The active description gets the free rows: 9 of its 10 rows show,
+    // and the cursor is on the last row. The text starts in the column
+    // 2 + 2 + 2.
     let mut at_end = terminal(&app);
     let end = at_end.backend().to_string();
     at_end
         .backend_mut()
-        .assert_cursor_position(Position::new(32 + 26, 15));
+        .assert_cursor_position(Position::new(6 + 26, 13));
     for _ in 0..8 {
         update(&mut app, key(KeyCode::Up));
     }
@@ -323,8 +361,11 @@ fn new_bead_form_with_a_long_description() {
     let start = at_start.backend().to_string();
     at_start
         .backend_mut()
-        .assert_cursor_position(Position::new(32 + 26, 8));
-    assert_snapshot!(format!("{end}\n{start}"));
+        .assert_cursor_position(Position::new(6 + 26, 5));
+    // An inactive field shows its first rows.
+    update(&mut app, key(KeyCode::Tab));
+    let design = draw(&app);
+    assert_snapshot!(format!("{end}\n{start}\n{design}"));
 }
 
 #[test]
@@ -339,6 +380,136 @@ fn agent_menu_of_a_bead_and_of_the_project_section() {
     press(&mut app, 't');
     let project = draw(&app);
     assert_snapshot!(format!("{bead}\n{project}"));
+}
+
+#[test]
+fn terminal_menu_with_the_branches_and_a_window_of_a_long_list() {
+    let mut app = loaded(110, 12);
+    let dirs = testutil::terminal_dirs();
+    update(&mut app, Msg::TerminalDirs { dirs, error: None });
+    press(&mut app, 'j');
+    let short = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    let mut dirs = testutil::terminal_dirs();
+    dirs.extend((1..=8).map(|n| beadmux_core::terminal::TerminalDir {
+        path: format!("/work/demo/.bdm/worktrees/bdm-x_{n}").into(),
+        branch: Some(format!("bead/x.{n}")),
+        root: false,
+    }));
+    update(&mut app, Msg::TerminalDirs { dirs, error: None });
+    for _ in 0..9 {
+        press(&mut app, 'j');
+    }
+    let long = draw(&app);
+    assert_snapshot!(format!("{short}\n{long}"));
+}
+
+#[test]
+fn terminal_rows_in_the_tree_and_the_pane_of_a_terminal() {
+    let mut app = loaded(110, 18);
+    update(&mut app, Msg::Terminals(testutil::terminals()));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d".to_owned(),
+            scrollback: 0,
+            text: to_text("~/demo $ npm run dev\n\n  ready on http://localhost:3000\n"),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    let bead = draw(&app);
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    let project = draw(&app);
+    assert_snapshot!(format!("{bead}\n{project}"));
+}
+
+#[test]
+fn pull_request_section_and_rows_below_a_bead() {
+    let mut app = testutil::with_prs(110, 24);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    let row = draw(&app);
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    let title = draw(&app);
+    press(&mut app, 'h');
+    let collapsed = draw(&app);
+    assert_snapshot!(format!("{row}\n{title}\n{collapsed}"));
+}
+
+#[test]
+fn pull_request_rows_have_colored_checks() {
+    let mut app = testutil::with_prs(110, 24);
+    select(&mut app, "bdtest-hkd.2");
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    let find = |glyph: &str| {
+        (0..buf.area.height)
+            .flat_map(|y| (0..44).map(move |x| (x, y)))
+            .find(|&(x, y)| buf[(x, y)].symbol() == glyph)
+            .expect("glyph")
+    };
+    let passing = find("✓");
+    assert_eq!(buf[passing].fg, theme::GREEN);
+    let failing = find("✕");
+    assert_eq!(buf[failing].fg, theme::RED);
+    // The title of the section uses the accent color.
+    assert_eq!(buf[(4, 3)].symbol(), "P");
+    assert_eq!(buf[(4, 3)].fg, theme::ACCENT);
+}
+
+#[test]
+fn a_pull_request_row_shows_the_mark_of_its_review_agents() {
+    let mut app = testutil::with_prs(110, 24);
+    let mut list = testutil::sessions().as_ref().clone();
+    let mut review = session("bdtest-a91", AgentStatus::Waiting);
+    review.session.name = "bdm-pr8-demo".to_owned();
+    review.session.review = Some(beadmux_core::Review {
+        number: 8,
+        url: "https://example.test/demo/pull/8".to_owned(),
+        head_oid: format!("{:040x}", 8),
+    });
+    list.push(review);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let frame = draw(&app);
+    let waiting = AgentStatus::Waiting.glyph();
+    let rows: Vec<&str> = frame
+        .lines()
+        .filter(|line| line.contains("Fix typo"))
+        .collect();
+    assert_eq!(rows.len(), 3, "{frame}");
+    for row in rows {
+        let tree = row.split('│').nth(1).unwrap_or_default();
+        // The pull request rows have the mark, the bead row does not.
+        assert_eq!(tree.contains("#8"), tree.contains(waiting), "{tree:?}");
+    }
+}
+
+#[test]
+fn stop_terminal_and_remove_dialogs_name_the_terminals() {
+    let mut app = loaded(110, 14);
+    update(&mut app, Msg::Terminals(testutil::terminals()));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    press(&mut app, 'x');
+    let stop = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    let mut exited = session("bdtest-hkd.2", AgentStatus::Exited { code: Some(0) });
+    exited.session.worktree = Some(beadmux_core::Worktree {
+        path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
+        branch: "bead/bdtest-hkd.2".to_owned(),
+    });
+    update(&mut app, Msg::Sessions(Arc::new(vec![exited])));
+    press(&mut app, 'k');
+    press(&mut app, 'D');
+    let remove = draw(&app);
+    assert_snapshot!(format!("{stop}\n{remove}"));
 }
 
 #[test]
@@ -414,7 +585,7 @@ fn help_overlay_scrolls_on_a_small_terminal() {
     let mut app = loaded(110, 20);
     press(&mut app, '?');
     let top = draw(&app);
-    press(&mut app, 'G');
+    update(&mut app, key(KeyCode::End));
     let bottom = draw(&app);
     assert_snapshot!(format!("{top}\n{bottom}"));
 }
@@ -569,6 +740,17 @@ fn agent_view_with_a_wider_tree_panel() {
         },
     );
     assert_snapshot!(draw(&app));
+}
+
+/// The position of the first cell of `text` on the screen.
+fn find_text(buf: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
+    let chars: Vec<String> = text.chars().map(String::from).collect();
+    let len = u16::try_from(chars.len()).ok()?;
+    (0..buf.area.height).find_map(|y| {
+        (0..buf.area.width.saturating_sub(len))
+            .find(|&x| (0..len).all(|i| buf[(x + i, y)].symbol() == chars[usize::from(i)]))
+            .map(|x| (x, y))
+    })
 }
 
 /// The text of the tree panel on line `y`, without the trailing spaces.
@@ -812,4 +994,35 @@ async fn project_summary_shows_each_section_of_a_repository() {
     };
     assert_eq!(right_panel(&session), right_panel(&title));
     assert_snapshot!(title);
+}
+
+#[test]
+fn pull_request_menu_and_confirmation() {
+    let mut app = loaded(110, 12);
+    let base = |name: &str, local: bool, remote: bool| beadmux_core::BaseBranch {
+        name: name.to_owned(),
+        local,
+        remote,
+    };
+    let msg = Msg::PrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        result: Ok(vec![
+            base("main", true, true),
+            base("feature", true, false),
+            base("release", false, true),
+        ]),
+    };
+    update(&mut app, msg);
+    press(&mut app, 'j');
+    let menu = draw(&app);
+    app.overlay = Some(crate::tui::app::Overlay::ConfirmPr {
+        bead: BeadId::from("bdtest-hkd.2"),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        base: "main".to_owned(),
+        uncommitted: 3,
+    });
+    let confirm = draw(&app);
+    assert_snapshot!(format!("{menu}\n{confirm}"));
 }

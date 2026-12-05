@@ -1,6 +1,8 @@
-//! The Agent view: a status line and the last pane frame.
+//! The Agent view: a status line and the last pane frame of the agent
+//! session or of the terminal of the selected row.
 
 use beadmux_core::AgentStatus;
+use beadmux_core::terminal::TerminalView;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -18,6 +20,9 @@ const MIN_TITLE: usize = 16;
 /// Draws the status line and the pane. Returns the position of the pane
 /// cursor while the agent has the live focus and shows its cursor.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    if let Some(terminal) = app.selected_terminal() {
+        return render_terminal(app, terminal, area, buf);
+    }
     let Some(view) = app.selected_session() else {
         if app.project_selected() {
             project_start(app, area, buf);
@@ -55,7 +60,14 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     ]);
     // The session name comes last: a narrow panel cuts it first.
     if let Some(worktree) = &session.worktree {
-        spans.push(Span::styled(worktree.branch.clone(), theme::accent()));
+        let place = match &session.review {
+            Some(review) => {
+                let commit: String = review.head_oid.chars().take(7).collect();
+                format!("review of #{} at {commit}", review.number)
+            }
+            None => worktree.branch.clone(),
+        };
+        spans.push(Span::styled(place, theme::accent()));
         spans.push(sep());
         for part in git_state(view.worktree_state.as_ref()) {
             spans.push(part);
@@ -67,20 +79,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         spans.push(sep());
         spans.push(Span::styled("attached", theme::accent()));
     }
-    if app.agent_scroll > 0 {
-        spans.push(sep());
-        spans.push(Span::styled(
-            format!("↑{} lines", app.agent_scroll),
-            theme::accent(),
-        ));
-        spans.push(Span::styled(" esc live", theme::dim()));
-    } else if app.pane_scrolled.contains(&session.name) {
-        // The agent keeps the scroll position, so bdm does not know the
-        // number of lines.
-        spans.push(sep());
-        spans.push(Span::styled("scrolled", theme::accent()));
-        spans.push(Span::styled(" esc live", theme::dim()));
-    }
+    scroll_spans(app, &session.name, &mut spans);
     if matches!(view.status, AgentStatus::Exited { .. }) {
         spans.push(sep());
         spans.push(Span::styled("r", theme::accent()));
@@ -95,18 +94,92 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         spans.splice(title_at..title_at, [title, sep()]);
     }
     buf.set_line(area.x, area.y, &Line::from(spans), area.width);
+    let waiting = if view.is_live() {
+        "Waiting for the agent output…"
+    } else {
+        "Loading the last output…"
+    };
+    pane(app, &session.name, view.is_live(), waiting, area, buf)
+}
 
+/// The Agent view of a terminal: `$ label · directory · session name`, then
+/// the pane.
+fn render_terminal(
+    app: &App,
+    terminal: &TerminalView,
+    area: Rect,
+    buf: &mut Buffer,
+) -> Option<Position> {
+    let sep = || Span::styled(" · ", theme::faint());
+    let mut spans = vec![
+        Span::styled("$ ", theme::accent()),
+        Span::styled(
+            terminal.label().to_owned(),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        sep(),
+        Span::styled(terminal.dir.display().to_string(), theme::accent()),
+        sep(),
+        Span::styled(terminal.name.clone(), theme::dim()),
+    ];
+    if terminal.attached {
+        spans.push(sep());
+        spans.push(Span::styled("attached", theme::accent()));
+    }
+    scroll_spans(app, &terminal.name, &mut spans);
+    buf.set_line(area.x, area.y, &Line::from(spans), area.width);
+    pane(
+        app,
+        &terminal.name,
+        true,
+        "Waiting for the terminal…",
+        area,
+        buf,
+    )
+}
+
+/// The scroll state after the status line: the lines above the live end,
+/// or `scrolled` for a pane that a scroll key of bdm scrolled.
+fn scroll_spans(app: &App, name: &str, spans: &mut Vec<Span<'static>>) {
+    let sep = || Span::styled(" · ", theme::faint());
+    if app.agent_scroll > 0 {
+        spans.push(sep());
+        spans.push(Span::styled(
+            format!("↑{} lines", app.agent_scroll),
+            theme::accent(),
+        ));
+        spans.push(Span::styled(" esc live", theme::dim()));
+    } else if app.pane_scrolled.contains(name) {
+        // The program keeps the scroll position, so bdm does not know the
+        // number of lines.
+        spans.push(sep());
+        spans.push(Span::styled("scrolled", theme::accent()));
+        spans.push(Span::styled(" esc live", theme::dim()));
+    }
+}
+
+/// Draws the last frame of the pane `name` below the status line. `waiting`
+/// is the text before the first frame. Returns the position of the pane
+/// cursor during the live focus on the pane.
+fn pane(
+    app: &App,
+    name: &str,
+    live: bool,
+    waiting: &str,
+    area: Rect,
+    buf: &mut Buffer,
+) -> Option<Position> {
     let body = Rect::new(
         area.x,
         area.y + 1,
         area.width,
         area.height.saturating_sub(1),
     );
-    let frame = app.frames.get(&session.name);
-    let error = app.pane_errors.get(&session.name);
+    let frame = app.frames.get(name);
+    let error = app.pane_errors.get(name);
     // An exited agent keeps its last frame: it often shows why it stopped.
     let frame = match (frame, error) {
-        (Some(frame), _) if !view.is_live() => frame,
+        (Some(frame), _) if !live => frame,
         (_, Some(error)) => {
             let line = Line::styled(format!("Cannot capture the pane: {error}"), theme::dim());
             buf.set_line(body.x, body.y, &line, body.width);
@@ -114,15 +187,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
         (Some(frame), None) => frame,
         (None, None) => {
-            let text = if view.is_live() {
-                "Waiting for the agent output…"
-            } else {
-                "Loading the last output…"
-            };
             buf.set_line(
                 body.x,
                 body.y,
-                &Line::styled(text, theme::faint()),
+                &Line::styled(waiting.to_owned(), theme::faint()),
                 body.width,
             );
             return None;
@@ -143,7 +211,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     for (y, line) in (body.y..body.bottom()).zip(lines.iter().take(used).skip(skip)) {
         buf.set_line(body.x, y, line, body.width);
     }
-    let focused = app.focus.as_ref().is_some_and(|f| f.name == session.name);
+    let focused = app.focus.as_ref().is_some_and(|f| f.name == name);
     let cursor = frame.cursor.filter(|c| c.visible)?;
     if !focused || app.agent_scroll > 0 {
         return None;

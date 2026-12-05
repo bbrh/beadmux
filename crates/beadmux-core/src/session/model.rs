@@ -18,11 +18,16 @@ const PROJECT_NAME_MAX: usize = 40;
 ///
 /// A project session is an agent session without a bead. It runs in the
 /// project root, and its bead id is empty.
+///
+/// A review session reviews an open pull request in a detached worktree
+/// (ARCHITECTURE 8.17). Its bead id is the bead of the pull request, or
+/// empty when the pull request has no bead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSession {
     /// The tmux session name, for example `bdm-bdtest-hkd_2`.
     pub name: String,
-    /// The bead id, for example `bdtest-hkd.2`. Empty for a project session.
+    /// The bead id, for example `bdtest-hkd.2`. Empty for a project session,
+    /// and for a review session of a pull request without a bead.
     pub bead_id: String,
     /// The agent definition id, for example `claude`.
     pub agent: String,
@@ -45,9 +50,24 @@ pub struct AgentSession {
     /// The exit code of the agent, when tmux gave one.
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// The pull request that a review session reviews. `None` for other
+    /// sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+}
+
+/// The pull request of a review session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    /// The number of the pull request.
+    pub number: u64,
+    /// The URL of the pull request.
+    pub url: String,
+    /// The head commit that the worktree of the review has checked out.
+    pub head_oid: String,
 }
 
 /// A git worktree that `bdm` made for one agent session.
@@ -56,13 +76,20 @@ pub struct Worktree {
     /// The directory of the worktree.
     pub path: PathBuf,
     /// The branch that the worktree has checked out, for example `bead/bdtest-hkd.2`.
+    /// Empty for the detached worktree of a review session.
     pub branch: String,
 }
 
 impl AgentSession {
-    /// Returns true for a project session: an agent session without a bead.
+    /// Returns true for a project session: an agent session without a bead
+    /// that is not a review session.
     pub fn is_project(&self) -> bool {
-        self.bead_id.is_empty()
+        self.bead_id.is_empty() && self.review.is_none()
+    }
+
+    /// Returns true for a review session.
+    pub fn is_review(&self) -> bool {
+        self.review.is_some()
     }
 
     /// The start time of the current run: the last resume, else the first start.
@@ -178,7 +205,29 @@ pub fn session_name_for_bead(bead_id: &str) -> String {
 /// directory name makes the names of two projects on one tmux server
 /// different. The rules of [`session_name_for_bead`] apply.
 pub fn session_name_for_project(project_root: &Path) -> String {
-    let dir: String = project_root
+    let dir = project_dir_name(project_root);
+    if dir.is_empty() {
+        beadmux_tmux::session_name_for("root")
+    } else {
+        beadmux_tmux::session_name_for(&format!("root-{dir}"))
+    }
+}
+
+/// Returns the tmux session name for a review of the pull request `number`
+/// in `project_root`: `bdm-pr<number>-` and the directory name, for example
+/// `bdm-pr7-myapp`. The rules of [`session_name_for_bead`] apply.
+pub fn session_name_for_review(project_root: &Path, number: u64) -> String {
+    let dir = project_dir_name(project_root);
+    if dir.is_empty() {
+        beadmux_tmux::session_name_for(&format!("pr{number}"))
+    } else {
+        beadmux_tmux::session_name_for(&format!("pr{number}-{dir}"))
+    }
+}
+
+/// The start of the directory name of the project root, for a session name.
+fn project_dir_name(project_root: &Path) -> String {
+    project_root
         .file_name()
         .map(|name| {
             name.to_string_lossy()
@@ -186,12 +235,7 @@ pub fn session_name_for_project(project_root: &Path) -> String {
                 .take(PROJECT_NAME_MAX)
                 .collect()
         })
-        .unwrap_or_default();
-    if dir.is_empty() {
-        beadmux_tmux::session_name_for("root")
-    } else {
-        beadmux_tmux::session_name_for(&format!("root-{dir}"))
-    }
+        .unwrap_or_default()
 }
 
 /// Returns true when `name` is safe as a tmux session name and as a file
@@ -313,6 +357,15 @@ mod tests {
     }
 
     #[test]
+    fn review_session_names() {
+        assert_eq!(
+            session_name_for_review(Path::new("/home/a/my.app"), 7),
+            "bdm-pr7-my_app"
+        );
+        assert_eq!(session_name_for_review(Path::new("/"), 12), "bdm-pr12");
+    }
+
+    #[test]
     fn a_project_session_has_an_empty_bead_id() {
         let json = r#"{
             "name": "bdm-root-app", "bead_id": "", "agent": "claude",
@@ -321,8 +374,22 @@ mod tests {
         }"#;
         let mut session: AgentSession = serde_json::from_str(json).unwrap();
         assert!(session.is_project());
+        assert!(!session.is_review());
         session.bead_id = "x.1".to_owned();
         assert!(!session.is_project());
+        // A review of a pull request without a bead is not a project
+        // session.
+        session.bead_id.clear();
+        session.review = Some(Review {
+            number: 7,
+            url: "https://example.test/pull/7".to_owned(),
+            head_oid: "a".repeat(40),
+        });
+        assert!(!session.is_project());
+        assert!(session.is_review());
+        let back: AgentSession =
+            serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
+        assert_eq!(back, session);
     }
 
     #[test]

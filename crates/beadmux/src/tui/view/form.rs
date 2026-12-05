@@ -1,0 +1,392 @@
+//! The bead form (ARCHITECTURE 9.6). The form fills the screen above the
+//! status bar. The title is the header. Below it, the multi-line text fields
+//! are in the left column, and the other fields are in the right column. A
+//! narrow form puts the other fields below the text fields.
+
+use beadmux_beads::NewBead;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
+
+use super::overlay::input_span;
+use crate::tui::app::{App, BeadForm, FormField};
+use crate::tui::{layout, text, theme};
+
+/// The widest form, with its border.
+const MAX_WIDTH: u16 = 160;
+/// The narrowest inner width that has two columns.
+const TWO_COLUMNS: u16 = 90;
+/// The narrowest and the widest right column.
+const RIGHT_WIDTH: (u16, u16) = (40, 54);
+/// The columns between the left and the right column: a space, a line and a
+/// space.
+const GAP: u16 = 3;
+/// The width of the pointer `› ` in front of a label.
+const POINTER: usize = 2;
+/// The rows that the active multi-line field gets at least, also when its
+/// text is shorter, unless this is more than half of the rows.
+const ACTIVE_MIN_ROWS: usize = 5;
+/// The hint of an empty labels field.
+const LABELS_HINT: &str = "Optional: ui, api";
+
+/// Lines for a part of the form, and the cursor position in these lines.
+struct Part {
+    lines: Vec<Line<'static>>,
+    /// The row and the column of the cursor, when the active field of the
+    /// form is in this part and has a cursor.
+    cursor: Option<(usize, usize)>,
+}
+
+impl Part {
+    /// Draws the lines in `rect`. Returns the cursor position when the
+    /// cursor is in `rect`.
+    fn draw(&self, rect: Rect, buf: &mut Buffer) -> Option<Position> {
+        for (y, line) in (rect.y..rect.bottom()).zip(&self.lines) {
+            buf.set_line(rect.x, y, line, rect.width);
+        }
+        let (row, column) = self.cursor?;
+        let row = u16::try_from(row).ok().filter(|r| *r < rect.height)?;
+        let column = u16::try_from(column).ok().filter(|c| *c < rect.width)?;
+        Some(Position::new(rect.x + column, rect.y + row))
+    }
+}
+
+/// Draws the form. Returns the cursor position when a text field is active.
+pub fn render(app: &App, form: &BeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    let rule = layout::compute(area, app.panel, app.tree_percent).rule;
+    let width = area.width.saturating_sub(4).min(MAX_WIDTH);
+    let top = area.y + 1;
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        top,
+        width,
+        rule.saturating_sub(top),
+    );
+    Clear.render(rect, buf);
+    let title = match &form.target {
+        Some(target) => format!(" Edit {} ", target.id),
+        None => " New bead ".to_owned(),
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT_BRIGHT))
+        .title(Line::styled(title, Style::new().fg(theme::ACCENT_BRIGHT)))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(rect);
+    block.render(rect, buf);
+    if inner.is_empty() {
+        return None;
+    }
+
+    let mut cursor = header(form, usize::from(inner.width)).draw(inner, buf);
+    // The header row and the rule below it.
+    let body = Rect {
+        y: inner.y + 2,
+        height: inner.height.saturating_sub(2),
+        ..inner
+    };
+    let rule_y = inner.y + 1;
+    if inner.width >= TWO_COLUMNS {
+        let right_width = (inner.width / 3).clamp(RIGHT_WIDTH.0, RIGHT_WIDTH.1);
+        let left = Rect {
+            width: inner.width - right_width - GAP,
+            ..body
+        };
+        let right = Rect {
+            x: left.right() + GAP,
+            width: right_width,
+            ..body
+        };
+        let line_x = left.right() + 1;
+        rule_line(buf, inner, rule_y, Some(line_x));
+        for y in body.y..body.bottom() {
+            buf.set_string(line_x, y, "│", theme::faint());
+        }
+        let texts = texts(form, usize::from(left.width), usize::from(left.height));
+        let properties = properties(form, usize::from(right.width));
+        let in_texts = texts.draw(left, buf);
+        let in_properties = properties.draw(right, buf);
+        cursor = cursor.or(in_texts).or(in_properties);
+    } else {
+        rule_line(buf, inner, rule_y, None);
+        let properties = properties(form, usize::from(body.width));
+        let below = u16::try_from(properties.lines.len() + 1).unwrap_or(u16::MAX);
+        let top = Rect {
+            height: body.height.saturating_sub(below),
+            ..body
+        };
+        let bottom = Rect {
+            y: top.bottom() + 1,
+            height: body.bottom().saturating_sub(top.bottom() + 1),
+            ..body
+        };
+        rule_line(buf, inner, top.bottom(), None);
+        let texts = texts(form, usize::from(top.width), usize::from(top.height));
+        let in_texts = texts.draw(top, buf);
+        let in_properties = properties.draw(bottom, buf);
+        cursor = cursor.or(in_texts).or(in_properties);
+    }
+    cursor
+}
+
+/// A faint horizontal line over the width of `inner` in the row `y`. A
+/// `┬` joins the vertical line in the column `join`.
+fn rule_line(buf: &mut Buffer, inner: Rect, y: u16, join: Option<u16>) {
+    if y >= inner.bottom() {
+        return;
+    }
+    for x in inner.x..inner.right() {
+        let symbol = if Some(x) == join { "┬" } else { "─" };
+        buf.set_string(x, y, symbol, theme::faint());
+    }
+}
+
+/// The pointer and the label of a field. The pointer `› ` marks the active
+/// field.
+fn label(field: FormField, active: bool, width: usize) -> [Span<'static>; 2] {
+    let (pointer, style) = if active {
+        ("› ", theme::accent_bold())
+    } else {
+        ("  ", theme::dim())
+    };
+    [
+        Span::styled(pointer, theme::accent_bold()),
+        Span::styled(text::pad(field.label(), width), style),
+    ]
+}
+
+/// The title row over the full width.
+fn header(form: &BeadForm, width: usize) -> Part {
+    let active = form.field == FormField::Title;
+    let label_width = text::width(FormField::Title.label()) + 2;
+    let field = width.saturating_sub(POINTER + label_width);
+    let mut spans = label(FormField::Title, active, label_width).to_vec();
+    spans.push(input_span(&form.title, "Required", field));
+    let column = form
+        .title
+        .visual_cursor()
+        .saturating_sub(form.title.visual_scroll(field));
+    Part {
+        lines: vec![Line::from(spans)],
+        cursor: active.then_some((0, POINTER + label_width + column)),
+    }
+}
+
+/// The multi-line fields, each with a heading row, in `width` columns and
+/// `height` rows. The active field shows the rows around the cursor. The
+/// other fields show their first rows. A heading tells how many rows the
+/// field hides.
+fn texts(form: &BeadForm, width: usize, height: usize) -> Part {
+    let fields = FormField::TEXTS;
+    let columns = width.saturating_sub(POINTER).max(1);
+    let wrapped: Vec<_> = fields
+        .iter()
+        .filter_map(|f| form.text(*f))
+        .map(|area| area.wrap(columns))
+        .collect();
+    let wants: Vec<usize> = wrapped.iter().map(|w| w.rows.len()).collect();
+    let active = fields.iter().position(|f| *f == form.field);
+    let rows = body_rows(
+        &wants,
+        active.unwrap_or(0),
+        height.saturating_sub(fields.len()),
+    );
+    let mut lines = Vec::new();
+    let mut cursor = None;
+    for (i, (field, wrapped)) in fields.iter().zip(&wrapped).enumerate() {
+        let is_active = active == Some(i);
+        let shown = rows.get(i).copied().unwrap_or(1);
+        let scroll = if is_active {
+            wrapped.cursor.0.saturating_sub(shown.saturating_sub(1))
+        } else {
+            0
+        };
+        let below = wrapped.rows.len().saturating_sub(scroll + shown);
+        let more = match (scroll > 0, below > 0) {
+            (_, true) => format!("↓ {below} more"),
+            (true, false) => format!("↑ {scroll} more"),
+            (false, false) => String::new(),
+        };
+        let room = width.saturating_sub(POINTER + text::width(&more));
+        let mut heading = label(*field, is_active, room).to_vec();
+        heading.push(Span::styled(more, theme::faint()));
+        lines.push(Line::from(heading));
+        if is_active {
+            let (row, column) = wrapped.cursor;
+            cursor = Some((lines.len() + row - scroll, POINTER + column));
+        }
+        let empty = form.text(*field).is_none_or(|area| area.is_empty());
+        for row in 0..shown {
+            let line = match wrapped.rows.get(scroll + row) {
+                Some(_) if empty => Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(text::truncate("Optional", columns), theme::faint()),
+                ]),
+                Some(text) => Line::raw(format!("  {}", text.trim_end())),
+                None => Line::default(),
+            };
+            lines.push(line);
+        }
+    }
+    Part { lines, cursor }
+}
+
+/// The rows of each multi-line field, without the heading rows. The other
+/// fields get the rows of their text up to a common limit, and the `active`
+/// field gets the remaining rows. The limit is as high as possible, so that
+/// the active field gets the rows of its text, at least [`ACTIVE_MIN_ROWS`],
+/// but not more than half of `total`. Each field gets at least one row, also
+/// when `total` is too small.
+fn body_rows(wants: &[usize], active: usize, total: usize) -> Vec<usize> {
+    let wants: Vec<usize> = wants.iter().map(|w| (*w).max(1)).collect();
+    let need = wants
+        .get(active)
+        .copied()
+        .unwrap_or(1)
+        .max(ACTIVE_MIN_ROWS)
+        .min((total / 2).max(1));
+    let others = |limit: usize| -> usize {
+        wants
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != active)
+            .map(|(_, w)| (*w).min(limit))
+            .sum()
+    };
+    let most = wants.iter().copied().max().unwrap_or(1);
+    let limit = (1..=most)
+        .rev()
+        .find(|limit| others(*limit) + need <= total)
+        .unwrap_or(1);
+    let rest = total.saturating_sub(others(limit)).max(1);
+    wants
+        .iter()
+        .enumerate()
+        .map(|(i, w)| if i == active { rest } else { (*w).min(limit) })
+        .collect()
+}
+
+/// The fields of the right column in `width` columns. A field that is too
+/// wide for one row continues in the next rows.
+fn properties(form: &BeadForm, width: usize) -> Part {
+    let label_width = FormField::PROPERTIES
+        .iter()
+        .map(|f| text::width(f.label()))
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let value_x = POINTER + label_width;
+    let field = width.saturating_sub(value_x).max(1);
+    let kind = form.kind;
+    let priority = usize::from(form.priority);
+    let priorities = (0..=NewBead::MAX_PRIORITY).map(|p| format!("P{p}"));
+    let parent = match form.parent_choice() {
+        Some(choice) => {
+            let id = text::truncate(choice.id.as_str(), field);
+            let room = field.saturating_sub(text::width(&id) + 2);
+            vec![
+                Span::raw(id),
+                Span::raw("  "),
+                Span::styled(text::truncate(&choice.title, room), theme::dim()),
+            ]
+        }
+        None => vec![Span::styled("none", theme::dim())],
+    };
+    let rows = [
+        (
+            FormField::Type,
+            radio(form.types.iter().cloned(), |i| i == kind, field),
+        ),
+        (
+            FormField::Priority,
+            radio(priorities, |i| i == priority, field),
+        ),
+        (FormField::Parent, vec![parent]),
+        (
+            FormField::Assignee,
+            vec![vec![input_span(&form.assignee, "Optional", field)]],
+        ),
+        (
+            FormField::Labels,
+            vec![vec![input_span(&form.labels, LABELS_HINT, field)]],
+        ),
+    ];
+    let mut lines = Vec::new();
+    let mut cursor = None;
+    for (field_kind, values) in rows {
+        let active = field_kind == form.field;
+        let input = match field_kind {
+            FormField::Assignee => Some(&form.assignee),
+            FormField::Labels => Some(&form.labels),
+            _ => None,
+        };
+        if active && let Some(input) = input {
+            let column = input
+                .visual_cursor()
+                .saturating_sub(input.visual_scroll(field));
+            cursor = Some((lines.len(), value_x + column));
+        }
+        for (i, value) in values.into_iter().enumerate() {
+            let mut spans = if i == 0 {
+                label(field_kind, active, label_width).to_vec()
+            } else {
+                vec![Span::raw(" ".repeat(value_x))]
+            };
+            spans.extend(value);
+            lines.push(Line::from(spans));
+        }
+    }
+    Part { lines, cursor }
+}
+
+/// The choices of a field as radio buttons: `● ` before the selected
+/// choice, `○ ` before the others. A choice that does not fit in `width`
+/// columns goes to the next row.
+fn radio(
+    names: impl Iterator<Item = String>,
+    selected: impl Fn(usize) -> bool,
+    width: usize,
+) -> Vec<Vec<Span<'static>>> {
+    let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut used = 0;
+    for (i, name) in names.enumerate() {
+        let (text, style) = if selected(i) {
+            (format!("● {name}"), theme::accent_bold())
+        } else {
+            (format!("○ {name}"), theme::dim())
+        };
+        let size = text::width(&text);
+        if used > 0 && used + 2 + size > width {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        if let Some(row) = rows.last_mut() {
+            if used > 0 {
+                row.push(Span::raw("  "));
+                used += 2;
+            }
+            row.push(Span::styled(text, style));
+            used += size;
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::body_rows;
+
+    #[test]
+    fn the_active_field_gets_the_free_rows() {
+        // All text fits: each field gets its rows, the active field the rest.
+        assert_eq!(body_rows(&[2, 1, 3, 1], 1, 20), [2, 14, 3, 1]);
+        // The active field gets at least 5 rows when the others need them.
+        assert_eq!(body_rows(&[1, 9, 9, 9], 0, 20), [5, 5, 5, 5]);
+        // A long active text gets half of the rows. The others share a limit.
+        assert_eq!(body_rows(&[30, 9, 2, 9], 0, 20), [10, 4, 2, 4]);
+        // Too few rows: each field keeps one row.
+        assert_eq!(body_rows(&[3, 3, 3, 3], 2, 2), [1, 1, 1, 1]);
+    }
+}

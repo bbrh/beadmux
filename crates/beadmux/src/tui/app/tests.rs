@@ -1,13 +1,14 @@
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
-use beadmux_core::AgentStatus;
 use beadmux_core::config::PanelView;
 use beadmux_core::runtime::StartWarning;
+use beadmux_core::{AgentStatus, WorktreeCounts};
 use chrono::TimeDelta;
 use crossterm::event::KeyCode;
 use ratatui::text::Text;
 
 use super::*;
+use crate::tui::editor::Editor;
 use crate::tui::layout::Panel;
 use crate::tui::testutil::{
     self, beads, clock, ctrl, key, loaded, press, select, session, sessions, type_text,
@@ -469,6 +470,7 @@ fn a_worktree_removal_shows_the_branch_or_the_error_of_git() {
                 branch: "bead/bdtest-hkd.2".to_owned(),
             },
             branch,
+            terminals: 0,
         })
     };
     let cases = [
@@ -1325,8 +1327,10 @@ fn quit_keys_and_help() {
         "ctrl-c does not ask"
     );
     press(&mut app, '?');
-    assert!(matches!(app.overlay, Some(Overlay::Help { scroll: 0 })));
-    assert!(press(&mut app, 'q').is_empty(), "q closes the help first");
+    assert!(matches!(app.overlay, Some(Overlay::Help { scroll: 0, .. })));
+    assert!(press(&mut app, 'q').is_empty(), "q goes to the search");
+    assert_eq!(help_query(&app), "q");
+    update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none());
     press(&mut app, '/');
     assert_eq!(
@@ -1928,40 +1932,92 @@ fn input_queues_go_when_their_session_ends() {
     assert_eq!(drops(&cmds), ["bdm-bdtest-hkd_2"]);
 }
 
+fn help_scroll(app: &App) -> usize {
+    match app.overlay {
+        Some(Overlay::Help { scroll, .. }) => scroll,
+        _ => usize::MAX,
+    }
+}
+
+fn help_query(app: &App) -> &str {
+    match &app.overlay {
+        Some(Overlay::Help { query, .. }) => query.value(),
+        _ => panic!("the help is not open"),
+    }
+}
+
 #[test]
 fn help_scrolls_when_it_does_not_fit() {
     let mut app = loaded(110, 20);
     press(&mut app, '?');
-    let scroll = |app: &App| match app.overlay {
-        Some(Overlay::Help { scroll }) => scroll,
-        _ => usize::MAX,
-    };
     let max = help::max_scroll(&app);
     let page = help::visible_rows(app.screen) - 1;
     assert!(max > page);
-    press(&mut app, 'j');
     update(&mut app, key(KeyCode::Down));
-    assert_eq!(scroll(&app), 2);
-    press(&mut app, 'k');
-    assert_eq!(scroll(&app), 1);
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(help_scroll(&app), 2);
+    update(&mut app, key(KeyCode::Up));
+    assert_eq!(help_scroll(&app), 1);
     update(&mut app, key(KeyCode::End));
-    assert_eq!(scroll(&app), max);
-    press(&mut app, 'j');
-    assert_eq!(scroll(&app), max, "the scroll stops at the end");
+    assert_eq!(help_scroll(&app), max);
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(help_scroll(&app), max, "the scroll stops at the end");
     update(&mut app, key(KeyCode::PageUp));
-    assert_eq!(scroll(&app), max - page);
-    press(&mut app, 'g');
-    assert_eq!(scroll(&app), 0);
+    assert_eq!(help_scroll(&app), max - page);
+    update(&mut app, key(KeyCode::Home));
+    assert_eq!(help_scroll(&app), 0);
     update(&mut app, key(KeyCode::PageDown));
-    assert_eq!(scroll(&app), page);
+    assert_eq!(help_scroll(&app), page);
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 60);
+    let mut tall = loaded(110, 70);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
-    press(&mut tall, 'j');
-    assert_eq!(scroll(&tall), 0);
+    update(&mut tall, key(KeyCode::Down));
+    assert_eq!(help_scroll(&tall), 0);
+}
+
+#[test]
+fn help_search_goes_to_the_first_match() {
+    let mut app = loaded(110, 20);
+    press(&mut app, '?');
+    type_text(&mut app, "j k");
+    assert_eq!(
+        help_query(&app),
+        "j k",
+        "letters and spaces go to the search"
+    );
+    assert_eq!(help_scroll(&app), 0, "the first match is on the screen");
+    update(&mut app, ctrl('u'));
+    assert_eq!(help_query(&app), "", "ctrl-u clears the search");
+    let visible = help::visible_rows(app.screen);
+    let shows = |app: &App, query: &str| {
+        let first = help::build(app, query).first_match.unwrap();
+        let scroll = help_scroll(app);
+        (scroll..scroll + visible).contains(&first)
+    };
+    assert!(!shows(&app, "worktree"), "the match is below");
+    type_text(&mut app, "worktree");
+    assert!(shows(&app, "worktree"));
+    let scroll = help_scroll(&app);
+    assert!(scroll > 0);
+    update(&mut app, key(KeyCode::Backspace));
+    assert_eq!(help_query(&app), "worktre");
+    assert_eq!(
+        help_scroll(&app),
+        scroll,
+        "a visible match keeps the scroll"
+    );
+    update(&mut app, ctrl('u'));
+    update(&mut app, key(KeyCode::Home));
+    update(&mut app, Msg::Paste("quit\n".to_owned()));
+    assert_eq!(help_query(&app), "quit ", "a paste goes to the search");
+    assert!(shows(&app, "quit"));
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none(), "enter closes the help");
+    press(&mut app, '?');
+    assert_eq!(help_query(&app), "", "the help opens with an empty search");
 }
 
 #[test]
@@ -1982,6 +2038,17 @@ fn form(app: &App) -> &BeadForm {
         Some(Overlay::BeadForm(form)) => form,
         other => panic!("no bead form: {other:?}"),
     }
+}
+
+/// Presses `Tab` until the field is active.
+fn go_to(app: &mut App, field: FormField) {
+    for _ in 0..FormField::ALL.len() {
+        if form(app).field == field {
+            return;
+        }
+        update(app, key(KeyCode::Tab));
+    }
+    panic!("no field {field:?}");
 }
 
 fn parent_of_form(app: &App) -> Option<&str> {
@@ -2013,6 +2080,15 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     let cmds = type_text(&mut app, "Fix the login, quickly");
     assert!(!cmds.contains(&Cmd::Quit));
     update(&mut app, key(KeyCode::Tab));
+    assert_eq!(form(&app).field, FormField::Description);
+    update(&mut app, Msg::Paste(" Line one\r\nline two \n".to_owned()));
+    // Tab selects the text fields, then the fields of the right column.
+    for field in [FormField::Design, FormField::Acceptance, FormField::Notes] {
+        update(&mut app, key(KeyCode::Tab));
+        assert_eq!(form(&app).field, field);
+    }
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(form(&app).field, FormField::Type);
     press(&mut app, 'b');
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, '0');
@@ -2028,8 +2104,12 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     update(&mut app, key(KeyCode::Right));
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     update(&mut app, key(KeyCode::Down));
-    assert_eq!(form(&app).field, FormField::Description);
-    update(&mut app, Msg::Paste(" Line one\r\nline two \n".to_owned()));
+    assert_eq!(form(&app).field, FormField::Assignee);
+    type_text(&mut app, " alice ");
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(form(&app).field, FormField::Labels);
+    update(&mut app, Msg::Paste("ui, ,backend\n,ui".to_owned()));
+    assert_eq!(form(&app).labels.value(), "ui, ,backend ,ui");
 
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(
@@ -2040,6 +2120,9 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
             priority: 1,
             parent: Some(id("bdtest-hkd")),
             description: "Line one\nline two".to_owned(),
+            assignee: "alice".to_owned(),
+            labels: vec!["backend".to_owned(), "ui".to_owned()],
+            ..NewBead::default()
         }]
     );
     assert!(app.overlay.is_none());
@@ -2051,7 +2134,11 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     press(&mut app, '+');
     type_text(&mut app, "x");
     update(&mut app, key(KeyCode::BackTab));
-    assert_eq!(form(&app).field, FormField::Description);
+    assert_eq!(
+        form(&app).field,
+        FormField::Labels,
+        "the order wraps around"
+    );
     let cmds = update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none(), "esc cancels the form");
     assert!(create_cmds(&cmds).is_empty());
@@ -2077,7 +2164,7 @@ fn new_bead_description_has_more_lines() {
     );
     assert_eq!(form(&app).field, FormField::Title);
 
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     assert_eq!(form(&app).field, FormField::Description);
     type_text(&mut app, "one");
     update(
@@ -2098,7 +2185,7 @@ fn new_bead_description_has_more_lines() {
     }
     assert_eq!(form(&app).field, FormField::Description);
     update(&mut app, key(KeyCode::Up));
-    assert_eq!(form(&app).field, FormField::Parent);
+    assert_eq!(form(&app).field, FormField::Title);
     update(&mut app, key(KeyCode::Down));
     update(&mut app, key(KeyCode::End));
     update(&mut app, key(KeyCode::Delete));
@@ -2108,12 +2195,33 @@ fn new_bead_description_has_more_lines() {
     }
     assert_eq!(form(&app).field, FormField::Description);
     update(&mut app, key(KeyCode::Down));
-    assert_eq!(form(&app).field, FormField::Title, "the last line");
+    assert_eq!(form(&app).field, FormField::Design, "the last line");
+
+    // The other multi-line fields also have more lines.
+    type_text(&mut app, "plan");
+    update(&mut app, key_with(KeyCode::Enter, KeyModifiers::SHIFT));
+    type_text(&mut app, "b");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, Msg::Paste("x\ny".to_owned()));
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "n");
+    update(
+        &mut app,
+        key_with(KeyCode::Char('j'), KeyModifiers::CONTROL),
+    );
 
     let cmds = update(&mut app, key(KeyCode::Enter));
     let created = create_cmds(&cmds);
     assert_eq!(created.len(), 1, "enter creates the bead");
     assert_eq!(created[0].description, "onetwo\nthree\nfour");
+    assert_eq!(
+        (
+            created[0].design.as_str(),
+            created[0].acceptance_criteria.as_str(),
+            created[0].notes.as_str()
+        ),
+        ("plan\nb", "x\ny", "n")
+    );
 }
 
 #[test]
@@ -2138,7 +2246,7 @@ fn new_bead_form_defaults_follow_the_selection() {
     update(&mut empty, Msg::BeadsLoaded(Ok(Vec::new())));
     press(&mut empty, '+');
     for _ in 0..3 {
-        update(&mut empty, key(KeyCode::Tab));
+        update(&mut empty, key(KeyCode::BackTab));
     }
     assert_eq!(form(&empty).field, FormField::Parent);
     update(&mut empty, key(KeyCode::Right));
@@ -2195,6 +2303,11 @@ fn failed_create_keeps_the_values_for_the_next_form() {
         priority: 3,
         parent: Some(id("bdtest-hkd")),
         description: "In the header\nnext to the logo".to_owned(),
+        design: "A CSS variable".to_owned(),
+        acceptance_criteria: "The toggle works".to_owned(),
+        notes: "See the mockup".to_owned(),
+        assignee: "alice".to_owned(),
+        labels: vec!["theme".to_owned(), "ui".to_owned()],
     };
     let cmds = update(
         &mut app,
@@ -2212,6 +2325,22 @@ fn failed_create_keeps_the_values_for_the_next_form() {
     let shown = form(&app);
     assert_eq!(shown.title.value(), "Dark mode toggle");
     assert_eq!(shown.description.value(), "In the header\nnext to the logo");
+    assert_eq!(
+        (
+            shown.design.value(),
+            shown.acceptance.value(),
+            shown.notes.value()
+        ),
+        (
+            "A CSS variable".to_owned(),
+            "The toggle works".to_owned(),
+            "See the mockup".to_owned()
+        )
+    );
+    assert_eq!(
+        (shown.assignee.value(), shown.labels.value()),
+        ("alice", "theme, ui")
+    );
     assert_eq!((shown.issue_type(), shown.priority), ("feature", 3));
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     let cmds = update(&mut app, key(KeyCode::Enter));
@@ -2243,6 +2372,10 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     assert_eq!(shown.title.value(), "Session store");
     assert_eq!((shown.issue_type(), shown.priority), ("task", 2));
     assert!(shown.description.value().starts_with("Store the sessions"));
+    assert_eq!(
+        (shown.assignee.value(), shown.labels.value()),
+        ("alice", "backend")
+    );
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     assert_eq!(form(&app).parents.len(), 1, "the epic is a root bead");
 
@@ -2253,6 +2386,8 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
 
     press(&mut app, 'e');
     type_text(&mut app, " v2");
+    go_to(&mut app, FormField::Notes);
+    type_text(&mut app, "Use redis 7");
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'b');
     update(&mut app, key(KeyCode::Tab));
@@ -2260,6 +2395,10 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     update(&mut app, key(KeyCode::Tab));
     update(&mut app, key(KeyCode::Right));
     assert_eq!(parent_of_form(&app), None);
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, ctrl('u'));
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, ", auth");
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(
         edit_of(&cmds),
@@ -2270,7 +2409,10 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
                 issue_type: Some("bug".to_owned()),
                 priority: Some(1),
                 parent: Some(None),
-                description: None,
+                notes: Some("Use redis 7".to_owned()),
+                assignee: Some(String::new()),
+                labels: Some(vec!["auth".to_owned(), "backend".to_owned()]),
+                ..BeadEdit::default()
             }
         ))
     );
@@ -2285,7 +2427,7 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     assert_eq!(edit_of(&cmds), None);
     assert_eq!(form(&app).field, FormField::Title);
     assert_eq!(flash_text(&app), "Type a title for the bead.");
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     update(&mut app, Msg::Paste("Changed\ntext".to_owned()));
     let cmds = update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none());
@@ -2309,7 +2451,7 @@ fn edit_form_offers_the_ancestors_as_the_parent() {
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd.2"));
     assert_eq!(form(&app).issue_type(), "decision", "a type of the bead");
 
-    update(&mut app, key(KeyCode::Tab));
+    go_to(&mut app, FormField::Type);
     update(&mut app, key(KeyCode::Right));
     assert_eq!(form(&app).issue_type(), "task");
     update(&mut app, key(KeyCode::Left));
@@ -2346,6 +2488,184 @@ fn edit_form_offers_the_ancestors_as_the_parent() {
     assert!(app.project_selected());
     assert!(press(&mut app, 'e').is_empty());
     assert!(app.overlay.is_none());
+}
+
+/// Runs the editor of the one `Cmd::OpenEditor` in `cmds`, as the main
+/// loop does, and gives the result to `update`.
+async fn run_editor(app: &mut App, editor: &Editor, cmds: &[Cmd]) -> Vec<Cmd> {
+    let [
+        Cmd::OpenEditor {
+            target,
+            label,
+            text,
+        },
+    ] = cmds
+    else {
+        panic!("no editor command: {cmds:?}");
+    };
+    let result = editor.edit(label, text).await;
+    update(
+        app,
+        Msg::EditorClosed {
+            target: *target,
+            result,
+        },
+    )
+}
+
+#[tokio::test]
+async fn ctrl_g_puts_the_text_of_the_editor_into_the_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"printf 'From the editor\n\nline two\n' > "$1""#;
+    let editor = testutil::visual(dir.path(), testutil::fake_editor(dir.path(), "ed.sh", body));
+    let text = "From the editor\n\nline two";
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, '+');
+    // In the title, Ctrl-g does nothing, and g is text.
+    assert!(update(&mut app, ctrl('g')).is_empty());
+    press(&mut app, 'g');
+    assert_eq!(form(&app).title.value(), "g");
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "old text");
+    let cmds = update(&mut app, ctrl('g'));
+    assert_eq!(
+        cmds,
+        [Cmd::OpenEditor {
+            target: EditorTarget::Form(FormField::Description),
+            label: "new-description".to_owned(),
+            text: "old text".to_owned(),
+        }]
+    );
+    run_editor(&mut app, &editor, &cmds).await;
+    assert_eq!(form(&app).description.value(), text);
+    assert_eq!(
+        form(&app).field,
+        FormField::Description,
+        "the form stays open"
+    );
+    // Ctrl-g also opens the other multi-line fields.
+    go_to(&mut app, FormField::Acceptance);
+    let cmds = update(&mut app, ctrl('g'));
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::OpenEditor { target: EditorTarget::Form(FormField::Acceptance), label, .. }]
+            if label == "new-acceptance criteria"
+    ));
+    run_editor(&mut app, &editor, &cmds).await;
+    assert_eq!(form(&app).acceptance.value(), text);
+    // In a one-line field of the right column, Ctrl-g does nothing.
+    go_to(&mut app, FormField::Assignee);
+    assert!(update(&mut app, ctrl('g')).is_empty());
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(create_cmds(&cmds)[0].description, text);
+    assert_eq!(create_cmds(&cmds)[0].acceptance_criteria, text);
+
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    update(&mut app, key(KeyCode::Tab));
+    let cmds = update(&mut app, ctrl('g'));
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::OpenEditor { label, text, .. }]
+            if label == "bdtest-hkd.2-description" && text.starts_with("Store the sessions")
+    ));
+    run_editor(&mut app, &editor, &cmds).await;
+    assert_eq!(form(&app).description.value(), text);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let edit = BeadEdit {
+        description: Some(text.to_owned()),
+        ..BeadEdit::default()
+    };
+    assert_eq!(edit_of(&cmds), Some((id("bdtest-hkd.2"), edit)));
+}
+
+#[tokio::test]
+async fn ctrl_g_sends_the_text_of_the_editor_as_one_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"printf 'first line\nsecond line\n' > "$1""#;
+    let two_lines = testutil::visual(
+        dir.path(),
+        testutil::fake_editor(dir.path(), "two.sh", body),
+    );
+    let body = r#": > "$1""#;
+    let empty = testutil::visual(
+        dir.path(),
+        testutil::fake_editor(dir.path(), "empty.sh", body),
+    );
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'p');
+    type_text(&mut app, "draft");
+    let cmds = update(&mut app, ctrl('g'));
+    assert_eq!(
+        cmds,
+        [Cmd::OpenEditor {
+            target: EditorTarget::Prompt,
+            label: "bdm-bdtest-hkd_1-prompt".to_owned(),
+            text: "draft".to_owned(),
+        }]
+    );
+    assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
+    let cmds = run_editor(&mut app, &two_lines, &cmds).await;
+    assert_eq!(
+        cmds,
+        [Cmd::SendPrompt {
+            name: "bdm-bdtest-hkd_1".to_owned(),
+            text: "first line\nsecond line".to_owned(),
+        }]
+    );
+    assert!(app.overlay.is_none());
+
+    press(&mut app, 'p');
+    type_text(&mut app, "draft");
+    let cmds = update(&mut app, ctrl('g'));
+    let cmds = run_editor(&mut app, &empty, &cmds).await;
+    assert!(cmds.is_empty(), "an empty file sends nothing: {cmds:?}");
+    assert!(app.overlay.is_none(), "an empty file cancels the prompt");
+    assert_eq!(flash_text(&app), "The prompt is empty. bdm sent nothing.");
+}
+
+#[tokio::test]
+async fn a_failed_editor_keeps_the_text_and_tells_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = testutil::fake_editor(dir.path(), "fail.sh", r#"echo new > "$1"; exit 3"#);
+    let failing = testutil::visual(dir.path(), script.clone());
+    let quick = testutil::fake_editor(dir.path(), "quick.sh", "exit 0");
+    let at_once = testutil::visual(dir.path(), quick);
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    update(&mut app, key(KeyCode::Tab));
+    let before = form(&app).description.value();
+    let cmds = update(&mut app, ctrl('g'));
+    run_editor(&mut app, &failing, &cmds).await;
+    assert_eq!(form(&app).description.value(), before);
+    assert_eq!(
+        flash_text(&app),
+        format!("The editor \"{script}\" exited with exit status: 3. The text did not change.")
+    );
+    let cmds = update(&mut app, ctrl('g'));
+    run_editor(&mut app, &at_once, &cmds).await;
+    assert_eq!(form(&app).description.value(), before);
+    assert_eq!(flash_text(&app), editor::AT_ONCE_HINT);
+
+    // The prompt dialog stays open with its text.
+    update(&mut app, key(KeyCode::Esc));
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'p');
+    type_text(&mut app, "draft");
+    let cmds = update(&mut app, ctrl('g'));
+    assert!(run_editor(&mut app, &failing, &cmds).await.is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Prompt { input, .. }) if input.value() == "draft"
+    ));
+    assert!(
+        flash_text(&app).contains("exit status: 3"),
+        "{}",
+        flash_text(&app)
+    );
 }
 
 #[test]
@@ -3120,4 +3440,240 @@ fn the_agent_menu_needs_tmux() {
     assert!(press(&mut app, 't').is_empty());
     assert!(app.overlay.is_none());
     assert_eq!(flash_text(&app), "tmux is not installed.");
+}
+
+fn base(name: &str, local: bool, remote: bool) -> BaseBranch {
+    BaseBranch {
+        name: name.to_owned(),
+        local,
+        remote,
+    }
+}
+
+/// The base branches of the session `bdm-bdtest-hkd_2-2`: the base branch
+/// first, without the session branch.
+fn pr_bases_msg() -> Msg {
+    Msg::PrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        result: Ok(vec![
+            base("main", true, true),
+            base("feature", true, false),
+            base("release", false, true),
+        ]),
+    }
+}
+
+fn pr_menu(app: &App) -> Option<(Vec<&str>, usize)> {
+    match &app.overlay {
+        Some(Overlay::PrMenu { bases, index, .. }) => {
+            Some((bases.iter().map(|b| b.name.as_str()).collect(), *index))
+        }
+        _ => None,
+    }
+}
+
+/// An app with a second session on `bdtest-hkd.2` with a worktree, and the
+/// worktree state `counts`. The second session is selected.
+fn app_with_worktree(counts: Option<WorktreeCounts>) -> App {
+    let mut app = loaded(120, 30);
+    let mut list = (*sessions()).clone();
+    let mut extra = testutil::extra_session("bdtest-hkd.2", AgentStatus::Idle, 2);
+    extra.worktree_state = counts.map(WorktreeState::Known);
+    list.push(extra);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Char(']')));
+    assert_eq!(
+        app.selected_session().map(|s| s.session.name.as_str()),
+        Some("bdm-bdtest-hkd_2-2")
+    );
+    app
+}
+
+fn open_pr(bead: &str, branch: &str, base: &str) -> Cmd {
+    Cmd::OpenPullRequest {
+        bead: BeadId::from(bead),
+        branch: branch.to_owned(),
+        base: base.to_owned(),
+    }
+}
+
+#[test]
+fn u_opens_the_base_branch_menu_and_enter_gives_the_pull_request() {
+    let mut app = app_with_worktree(None);
+    let cmds = press(&mut app, 'u');
+    assert!(cmds.contains(&Cmd::LoadPrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+    }));
+    assert!(app.overlay.is_none(), "the menu waits for the list");
+    update(&mut app, pr_bases_msg());
+    assert_eq!(
+        pr_menu(&app),
+        Some((vec!["main", "feature", "release"], 0)),
+        "the base branch first and selected"
+    );
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(pr_menu(&app).map(|(_, i)| i), Some(2), "the last branch");
+    press(&mut app, 'k');
+    assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+    let expected = open_pr("bdtest-hkd.2", "bead/bdtest-hkd.2-2", "feature");
+    assert!(cmds.contains(&expected), "{cmds:?}");
+    assert_eq!(
+        flash_text(&app),
+        "Pushing bead/bdtest-hkd.2-2 and opening a pull request to feature…"
+    );
+
+    // A second `u` while the job runs opens no second job.
+    assert!(press(&mut app, 'u').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "bdm pushes bead/bdtest-hkd.2-2 and opens its pull request now."
+    );
+    let done = pull_request::Done {
+        opened: beadmux_core::pull_request::Opened {
+            url: "https://example.test/pull/7".to_owned(),
+            created: true,
+            commits: 2,
+        },
+        comment: CommentOutcome::Added,
+    };
+    update(
+        &mut app,
+        Msg::PullRequestDone {
+            bead: BeadId::from("bdtest-hkd.2"),
+            branch: "bead/bdtest-hkd.2-2".to_owned(),
+            result: Ok(done),
+        },
+    );
+    assert_eq!(
+        flash_text(&app),
+        "Opened a pull request for bdtest-hkd.2: https://example.test/pull/7"
+    );
+    assert!(!press(&mut app, 'u').is_empty(), "the job ended");
+}
+
+#[test]
+fn esc_closes_the_base_branch_menu_without_a_pull_request() {
+    let mut app = app_with_worktree(None);
+    press(&mut app, 'u');
+    update(&mut app, pr_bases_msg());
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, Cmd::OpenPullRequest { .. }))
+    );
+    // A dialog that came after `u` keeps the keys.
+    press(&mut app, 'u');
+    press(&mut app, '?');
+    update(&mut app, pr_bases_msg());
+    assert!(matches!(app.overlay, Some(Overlay::Help { .. })));
+}
+
+#[test]
+fn changes_that_are_not_committed_need_a_confirmation() {
+    let counts = WorktreeCounts {
+        changed_files: 2,
+        untracked_files: 1,
+        unmerged_commits: 1,
+        base: "main".to_owned(),
+    };
+    let mut app = app_with_worktree(Some(counts));
+    press(&mut app, 'u');
+    update(&mut app, pr_bases_msg());
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert!(matches!(
+        app.overlay,
+        Some(Overlay::ConfirmPr { uncommitted: 3, .. })
+    ));
+    update(&mut app, key(KeyCode::Char('n')));
+    assert!(app.overlay.is_none());
+
+    press(&mut app, 'u');
+    update(&mut app, pr_bases_msg());
+    update(&mut app, key(KeyCode::Enter));
+    let cmds = press(&mut app, 'y');
+    assert!(app.overlay.is_none());
+    assert!(cmds.contains(&open_pr("bdtest-hkd.2", "bead/bdtest-hkd.2-2", "main")));
+}
+
+#[test]
+fn a_session_without_a_worktree_and_a_failure_give_messages() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(sessions()));
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'u').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "The agent bdm-bdtest-hkd_2 on bdtest-hkd.2 has no worktree, so it has no branch \
+         for a pull request."
+    );
+    select(&mut app, "bdtest-k2m.1");
+    assert!(press(&mut app, 'u').is_empty());
+
+    // The error of git or gh shows in the error dialog.
+    update(
+        &mut app,
+        Msg::PullRequestDone {
+            bead: BeadId::from("bdtest-hkd.2"),
+            branch: "bead/bdtest-hkd.2-2".to_owned(),
+            result: Err("`gh pr view` failed: HTTP 401: Bad credentials".to_owned()),
+        },
+    );
+    match &app.overlay {
+        Some(Overlay::Error { title, body }) => {
+            assert_eq!(title, "Cannot open a pull request for bdtest-hkd.2");
+            assert!(body.contains("Bad credentials"), "{body}");
+        }
+        other => panic!("{other:?}"),
+    }
+    update(&mut app, key(KeyCode::Esc));
+
+    // An open pull request and a comment that failed.
+    let done = pull_request::Done {
+        opened: beadmux_core::pull_request::Opened {
+            url: "https://example.test/pull/7".to_owned(),
+            created: false,
+            commits: 1,
+        },
+        comment: CommentOutcome::Failed("bd is busy".to_owned()),
+    };
+    update(
+        &mut app,
+        Msg::PullRequestDone {
+            bead: BeadId::from("bdtest-hkd.2"),
+            branch: "bead/bdtest-hkd.2-2".to_owned(),
+            result: Ok(done),
+        },
+    );
+    assert_eq!(
+        flash_text(&app),
+        "The push updated the open pull request https://example.test/pull/7"
+    );
+    assert_eq!(
+        app.notices.back().map(|(_, text)| text.as_str()),
+        Some("Cannot add the comment PR: https://example.test/pull/7 to bdtest-hkd.2: bd is busy")
+    );
+
+    // A list error shows in the error dialog.
+    let mut app = app_with_worktree(None);
+    let msg = Msg::PrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        result: Err("the main worktree has no branch checked out".to_owned()),
+    };
+    update(&mut app, msg);
+    assert!(matches!(&app.overlay, Some(Overlay::Error { title, .. })
+        if title == "Cannot list the branches for bead/bdtest-hkd.2-2"));
 }

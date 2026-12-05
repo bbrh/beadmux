@@ -15,9 +15,10 @@ use beadmux_core::runtime::{
     BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
     OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
 };
+use beadmux_core::terminal::{TerminalView, WindowMode};
 use beadmux_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
-    CoreError, HookRecord, HookStatus, Paths, RootState, SessionStore, WorktreeCounts,
+    CoreError, HookRecord, HookStatus, Paths, ReviewBrief, RootState, SessionStore, WorktreeCounts,
     WorktreeState,
 };
 use beadmux_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
@@ -44,6 +45,10 @@ const TITLE_AGENT: &str = r#"
 echo "fake agent ready"
 while IFS= read -r line; do printf '\033]2;%s\007' "$line"; echo "title: $line"; done
 "#;
+
+/// Asks for bracketed paste and shows each byte that it reads: ESC as `^[`
+/// and CR as `^M`.
+const PASTE_AGENT: &str = r"stty raw -echo; printf '\033[?2004hfake agent ready\r\n'; exec cat -uv";
 
 /// Writes its arguments, prints a message and exits with code 3.
 const FAILING_AGENT: &str = r#"
@@ -342,6 +347,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         resumed_at: None,
         ended_at: None,
         exit_code: None,
+        review: None,
         worktree: None,
     }
 }
@@ -641,6 +647,23 @@ async fn send_prompt_types_the_text_and_presses_enter() {
         runtime.send_prompt("bdm-nothing", "x").await,
         Err(CoreError::UnknownSession(_))
     ));
+}
+
+#[tokio::test]
+async fn send_prompt_pastes_a_text_with_more_lines() {
+    let env = TestEnv::new(PASTE_AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_pane(&runtime, "bdm-t_1", "fake agent ready").await;
+    runtime
+        .send_prompt("bdm-t_1", "one\ntwo")
+        .await
+        .expect("send prompt");
+    // One paste, then Enter.
+    wait_pane(&runtime, "bdm-t_1", "^[[200~one^Mtwo^[[201~^M").await;
 }
 
 fn pane_title_of(runtime: &Runtime, name: &str) -> Option<String> {
@@ -1459,6 +1482,153 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     );
 }
 
+fn terminals(runtime: &Runtime) -> Vec<TerminalView> {
+    runtime.terminals().borrow().to_vec()
+}
+
+async fn wait_terminals(runtime: &Runtime, check: impl Fn(&[TerminalView]) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        runtime.refresh().await.expect("refresh");
+        let list = terminals(runtime);
+        if check(&list) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timeout, last terminals: {list:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_is_a_shell_session_of_the_workspace_but_not_an_agent_session() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let root = env.root.canonicalize().expect("canonical root");
+    let first = runtime
+        .start_terminal(&env.root, (70, 20))
+        .await
+        .expect("start terminal");
+    assert!(first.name.starts_with("bdmsh-project-"), "{first:?}");
+    assert_eq!(first.dir, root);
+    assert_eq!(first.bead_id, None);
+    // A second terminal in the same directory gets the next name.
+    let second = runtime
+        .start_terminal(&env.root, (70, 20))
+        .await
+        .expect("second terminal");
+    assert_eq!(second.name, format!("{}-2", first.name));
+    let names: Vec<String> = terminals(&runtime).into_iter().map(|t| t.name).collect();
+    assert_eq!(names, [first.name.clone(), second.name.clone()]);
+
+    let panes = env.tmux.list_panes().await.expect("list panes");
+    let pane = panes
+        .iter()
+        .find(|p| p.session_name == first.name)
+        .expect("terminal pane");
+    assert_eq!(pane.project, None);
+    assert!(runtime.find_session(&first.name).is_none());
+    assert!(runtime.bead_sessions("").is_empty());
+
+    // The pane operations of the Agent view work on a terminal.
+    runtime
+        .send_literal(&first.name, "echo term-$((40+2))")
+        .await
+        .expect("type");
+    runtime
+        .send_keys(&first.name, &["Enter"])
+        .await
+        .expect("enter");
+    wait_pane(&runtime, &first.name, "term-42").await;
+    runtime.resize(&first.name, 60, 15).await.expect("resize");
+    let size = env
+        .tmux
+        .display(&first.name, "#{window_width}x#{window_height}")
+        .await
+        .expect("size");
+    assert_eq!(size, "60x15");
+    runtime
+        .send_literal(&first.name, "sleep 30")
+        .await
+        .expect("type");
+    runtime
+        .send_keys(&first.name, &["Enter"])
+        .await
+        .expect("enter");
+    let name = first.name.clone();
+    wait_terminals(&runtime, |list| {
+        list.iter()
+            .any(|t| t.name == name && t.command.as_deref() == Some("sleep"))
+    })
+    .await;
+
+    // A second runtime of the same workspace sees the terminals. The
+    // terminals of another workspace stay out.
+    let other = env
+        .tmux
+        .new_shell_session(&beadmux_tmux::NewShell {
+            name: "bdmsh-other".to_owned(),
+            cwd: env.root.clone(),
+            width: 40,
+            height: 10,
+            user_options: vec![(
+                beadmux_tmux::OPTION_TERMINAL.to_owned(),
+                "0000000000000000".to_owned(),
+            )],
+        })
+        .await;
+    other.expect("terminal of another workspace");
+    let again = env.open().await;
+    let names: Vec<String> = terminals(&again).into_iter().map(|t| t.name).collect();
+    assert_eq!(names, [first.name.clone(), second.name.clone()]);
+
+    runtime.stop_terminal(&first.name).await.expect("stop");
+    assert!(!env.tmux.has_session(&first.name).await.expect("has"));
+    assert_eq!(terminals(&runtime).len(), 1);
+    let err = runtime
+        .stop_terminal("bdmsh-other")
+        .await
+        .expect_err("a terminal of another workspace");
+    assert!(matches!(err, CoreError::UnknownSession(_)), "{err:?}");
+    assert!(env.tmux.has_session("bdmsh-other").await.expect("has"));
+
+    // An exit of the shell ends the terminal.
+    runtime
+        .send_literal(&second.name, "exit")
+        .await
+        .expect("type");
+    runtime
+        .send_keys(&second.name, &["Enter"])
+        .await
+        .expect("enter");
+    wait_terminals(&runtime, <[TerminalView]>::is_empty).await;
+
+    let missing = env.root.join("missing");
+    let err = runtime
+        .start_terminal(&missing, (70, 20))
+        .await
+        .expect_err("no directory");
+    assert!(matches!(err, CoreError::TerminalDirMissing(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_window_runs_the_terminal_command_in_its_directory() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let command = WindowMode::Command(vec!["true".to_owned()]);
+    runtime
+        .open_window(&env.root, &command)
+        .await
+        .expect("terminal command");
+    let err = runtime
+        .open_window(&env.root.join("missing"), &command)
+        .await
+        .expect_err("no directory");
+    assert!(matches!(err, CoreError::TerminalDirMissing(_)), "{err:?}");
+}
+
 #[tokio::test]
 async fn a_session_of_another_workspace_keeps_its_name() {
     let env = TestEnv::new(AGENT);
@@ -1625,11 +1795,26 @@ async fn remove_worktree_removes_a_clean_worktree_and_the_record_of_an_exited_se
             "work",
         ],
     );
+    // A terminal in the worktree belongs to the bead, and the removal
+    // stops it. A terminal in the project root stays.
+    let inside = runtime
+        .start_terminal(&tree.path, (70, 20))
+        .await
+        .expect("terminal in the worktree");
+    assert_eq!(inside.bead_id.as_deref(), Some("t.1"));
+    let outside = runtime
+        .start_terminal(&env.root, (70, 20))
+        .await
+        .expect("terminal in the project root");
     let removed = runtime
         .remove_worktree("bdm-t_1", true)
         .await
         .expect("remove");
     assert_eq!(removed.worktree, tree);
+    assert_eq!(removed.terminals, 1);
+    assert!(!env.tmux.has_session(&inside.name).await.expect("has"));
+    let names: Vec<String> = terminals(&runtime).into_iter().map(|t| t.name).collect();
+    assert_eq!(names, [outside.name]);
     assert!(
         matches!(&removed.branch, BranchOutcome::NotDeleted(message) if message.contains("not fully merged")),
         "{:?}",
@@ -2520,26 +2705,118 @@ async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
     assert!(settings.get("sandbox").is_none(), "{settings}");
 }
 
+/// The `-c <key>=<value>` pairs of a Codex argv, with each value parsed as
+/// TOML.
+fn codex_config(argv: &[String]) -> toml::Table {
+    let mut table = toml::Table::new();
+    for pair in argv.windows(2).filter(|pair| pair[0] == "-c") {
+        let (key, value) = pair[1].split_once('=').expect("key=value");
+        let parsed: toml::Table = toml::from_str(&format!("x = {value}")).expect("toml");
+        table.insert(key.to_owned(), parsed["x"].clone());
+    }
+    table
+}
+
+#[tokio::test]
+async fn a_sandboxed_codex_worktree_session_gets_the_permission_profile() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let mut config = config_with_all_agents(&env);
+    config.agent.sandbox = true;
+    config.agent.sandbox_env = vec!["MY_KEY".to_owned()];
+    let runtime = open_sandboxed(&env, config).await;
+    runtime
+        .check_bead_start(Some("codex"))
+        .expect("codex has a sandbox");
+    let start = StartOptions {
+        agent: Some("codex".to_owned()),
+        ..options(Some(true), false)
+    };
+    let view = runtime
+        .start_agent_with("t.1", &brief("One"), start)
+        .await
+        .expect("start")
+        .view;
+    let workdir = view.session.workdir.clone();
+    let tree = view.session.worktree.expect("worktree").path;
+    assert_eq!(workdir, tree);
+    assert_eq!(env.wait_argv("bdm-t_1").await[0], "agent-exec");
+
+    let session_dir = env.paths.data_dir().join("sessions/bdm-t_1");
+    let plan = read_json(&session_dir.join("plan.json"));
+    let argv = strings(&plan["argv"]);
+    assert!(argv.contains(&"--no-daemon".to_owned()), "{argv:?}");
+    assert_eq!(arg_after(&argv, "--ask-for-approval"), Some("never"));
+    assert!(!argv.contains(&"--sandbox".to_owned()), "{argv:?}");
+    assert_eq!(strings(&plan["pass"]), vec!["MY_KEY", "CODEX_HOME"]);
+    let settings = read_json(&session_dir.join("settings.json"));
+    assert!(settings.get("sandbox").is_none(), "{settings}");
+
+    let config = codex_config(&argv);
+    assert_eq!(config["default_permissions"].as_str(), Some("beadmux"));
+    let profile = &config["permissions"]["beadmux"];
+    assert_eq!(profile["extends"].as_str(), Some(":workspace"));
+    assert_eq!(profile["network"]["enabled"].as_bool(), Some(false));
+    let common = env.root.join(".git");
+    let admins: Vec<PathBuf> = std::fs::read_dir(common.join("worktrees"))
+        .expect("admin dirs")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    let admin = &admins[0];
+    let filesystem = &profile["filesystem"];
+    let access = |path: &Path| filesystem.get(path_text(path)).and_then(|v| v.as_str());
+    for path in [
+        &tree,
+        admin,
+        &common.join("refs/heads/bead"),
+        &env.workspace,
+    ] {
+        assert_eq!(
+            access(path),
+            Some("write"),
+            "{} in {filesystem}",
+            path.display()
+        );
+    }
+    // `git commit` writes the admin directory, but the files that tell git
+    // where its configuration is stay read-only.
+    for path in [
+        tree.join(".git"),
+        admin.join("commondir"),
+        admin.join("gitdir"),
+        env.workspace.join("config.yaml"),
+    ] {
+        assert_eq!(
+            access(&path),
+            Some("read"),
+            "{} in {filesystem}",
+            path.display()
+        );
+    }
+    assert_eq!(
+        config["projects"][path_text(&tree).as_str()]["trust_level"].as_str(),
+        Some("untrusted")
+    );
+}
+
 #[tokio::test]
 async fn an_agent_without_a_sandbox_fails_before_it_takes_a_name() {
     let env = TestEnv::new(AGENT);
     let mut config = config_with_all_agents(&env);
     config.agent.sandbox = true;
     let runtime = open_sandboxed(&env, config).await;
-    for agent in ["codex", "opencode"] {
-        assert!(matches!(
-            runtime.check_bead_start(Some(agent)),
-            Err(CoreError::NoSandbox { .. })
-        ));
-        let start = StartOptions {
-            agent: Some(agent.to_owned()),
-            ..options(Some(false), false)
-        };
-        assert!(matches!(
-            runtime.start_agent_with("t.1", &brief("One"), start).await,
-            Err(CoreError::NoSandbox { .. })
-        ));
-    }
+    assert!(matches!(
+        runtime.check_bead_start(Some("opencode")),
+        Err(CoreError::NoSandbox { .. })
+    ));
+    let start = StartOptions {
+        agent: Some("opencode".to_owned()),
+        ..options(Some(false), false)
+    };
+    assert!(matches!(
+        runtime.start_agent_with("t.1", &brief("One"), start).await,
+        Err(CoreError::NoSandbox { .. })
+    ));
     assert!(env.store().load().expect("load store").is_empty());
     assert!(!env.root.join(".bdm").exists());
     // A project session of an agent without a sandbox starts.
@@ -2551,4 +2828,135 @@ async fn an_agent_without_a_sandbox_fails_before_it_takes_a_name() {
         .start_project_session_with(project)
         .await
         .expect("project session");
+}
+
+#[tokio::test]
+async fn a_server_mode_workspace_refuses_a_sandbox_without_a_rule_for_its_server() {
+    let env = TestEnv::new(AGENT);
+    std::fs::write(
+        env.workspace.join("metadata.json"),
+        r#"{"backend": "dolt", "dolt_mode": "server", "dolt_server_port": 3307}"#,
+    )
+    .expect("write metadata");
+    let mut config = config_with_all_agents(&env);
+    config.agent.sandbox = true;
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    for agent in ["claude", "codex"] {
+        assert!(matches!(
+            runtime.check_bead_start(Some(agent)),
+            Err(CoreError::SandboxBdServer { .. })
+        ));
+    }
+    let start = StartOptions {
+        agent: Some("claude".to_owned()),
+        ..options(Some(false), false)
+    };
+    assert!(matches!(
+        runtime.start_agent_with("t.1", &brief("One"), start).await,
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+    assert!(env.store().load().expect("load store").is_empty());
+
+    // The global opt-in opens the local ports for Claude Code on macOS.
+    config.agent.sandbox_local_ports = true;
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    assert_eq!(
+        runtime.check_bead_start(Some("claude")).is_ok(),
+        cfg!(target_os = "macos")
+    );
+    assert!(matches!(
+        runtime.check_bead_start(Some("codex")),
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+
+    // The repository selects the socket in metadata.json, so only a socket
+    // of agent.sandbox_sockets in the global file passes.
+    let socket = env.root.join("dolt.sock");
+    std::fs::write(
+        env.workspace.join("metadata.json"),
+        format!(
+            r#"{{"dolt_mode": "server", "dolt_server_socket": "{}"}}"#,
+            socket.display()
+        ),
+    )
+    .expect("write metadata");
+    config.agent.sandbox_local_ports = false;
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    assert!(matches!(
+        runtime.check_bead_start(Some("claude")),
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+    config.agent.sandbox_sockets = vec![socket];
+    let runtime = open_sandboxed(&env, config).await;
+    assert_eq!(
+        runtime.check_bead_start(Some("claude")).is_ok(),
+        cfg!(target_os = "macos")
+    );
+    assert!(matches!(
+        runtime.check_bead_start(Some("codex")),
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_review_runs_in_a_detached_worktree_and_each_review_gets_its_own() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    // A live agent on the bead does not stop a review.
+    runtime
+        .start_agent_with("t.1", &brief("One"), options(None, false))
+        .await
+        .expect("bead start");
+    let head = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    let review = ReviewBrief {
+        number: 7,
+        title: "One".to_owned(),
+        url: "https://example.test/pull/7".to_owned(),
+        head: "bead/t.1".to_owned(),
+        base: "main".to_owned(),
+        head_oid: head.clone(),
+    };
+    let view = runtime
+        .start_review("t.1", &review, options(None, false))
+        .await
+        .expect("review start")
+        .view;
+    assert_eq!(view.session.name, "bdm-pr7-project");
+    assert_eq!(view.session.bead_id, "t.1");
+    assert_eq!(view.session.review.as_ref().map(|r| r.number), Some(7));
+    let tree = view.session.worktree.clone().expect("worktree");
+    assert_eq!(tree.path, env.root.join(".bdm/worktrees/bdm-pr7-project"));
+    assert_eq!(tree.branch, "");
+    assert_eq!(view.session.workdir, tree.path);
+    assert_eq!(git(&tree.path, &["rev-parse", "HEAD"]).trim(), head);
+    // The review is not a session of the bead.
+    assert_eq!(runtime.bead_sessions("t.1").len(), 1);
+    let stored = env.store().load().expect("load");
+    let record = stored.iter().find(|r| r.name == "bdm-pr7-project");
+    assert_eq!(
+        record.and_then(|r| r.review.as_ref()).map(|r| r.number),
+        Some(7)
+    );
+
+    // A second review gets a new name and a new worktree, also when the
+    // first one exited, and also without a bead.
+    runtime.stop_agent("bdm-pr7-project").await.expect("stop");
+    let second = runtime
+        .start_review("", &review, options(None, false))
+        .await
+        .expect("second review")
+        .view;
+    assert_eq!(second.session.name, "bdm-pr7-project-2");
+    assert!(!second.session.is_project());
+    let second_tree = second.session.worktree.clone().expect("worktree");
+    assert_ne!(second_tree.path, tree.path);
+
+    // The worktree of a review has no branch to delete.
+    let removed = runtime
+        .remove_worktree("bdm-pr7-project", true)
+        .await
+        .expect("remove");
+    assert_eq!(removed.branch, BranchOutcome::Kept);
+    assert!(!tree.path.exists());
 }

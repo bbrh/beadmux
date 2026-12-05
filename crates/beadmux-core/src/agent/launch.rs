@@ -21,9 +21,13 @@
 //! A sandboxed bead session ([`LaunchRequest::sandbox`]) needs the
 //! `[sandbox]` table of the agent definition ([`check_sandbox`]). Its
 //! settings file also gets the sandbox settings of the definition, with the
-//! lists of [`SandboxRules`]. The tmux pane runs `bdm agent-exec --plan
-//! <file>`, which starts the agent with a reduced environment
-//! ([`crate::agent::exec`]).
+//! lists of [`SandboxRules`]. Its argv gets the sandbox `args` and one
+//! `config_args` group for each key of the sandbox `config`, after the
+//! permission mode and before the prompt. The tmux pane runs `bdm
+//! agent-exec --plan <file>`, which starts the agent with a reduced
+//! environment ([`crate::agent::exec`]). In a workspace in the `bd` server
+//! mode, the sandbox must have a rule for the Dolt server
+//! ([`check_bd_server`]).
 //!
 //! Each hook command in the settings file has this form:
 //!
@@ -41,12 +45,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::agent::def::{AgentDef, HookDef, SandboxDef};
+use crate::agent::def::{AgentDef, HookDef, SANDBOX_LIST_PLACEHOLDERS, SandboxDef};
 use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
-use crate::agent::prompt::{BeadBrief, clean_line, render_prompt};
-use crate::agent::sandbox::SandboxRules;
-use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT};
+use crate::agent::prompt::{
+    BeadBrief, ReviewBrief, clean_line, render_prompt, render_review_prompt,
+};
+use crate::agent::sandbox::{BdServer, SandboxRules};
+use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT, REVIEW_SYSTEM_PROMPT};
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
@@ -100,6 +106,10 @@ pub struct LaunchRequest<'a> {
     /// The sandbox rules of a sandboxed bead session. `None`: no sandbox.
     /// A project session ignores them.
     pub sandbox: Option<&'a SandboxRules>,
+    /// The pull request of a review session (ARCHITECTURE 8.17). The
+    /// session gets the review prompt and the review system prompt. A
+    /// review session is not a project session, also without a bead.
+    pub review: Option<&'a ReviewBrief>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -158,27 +168,40 @@ impl LaunchPlan {
         let session_id = agent_session_id.unwrap_or_default();
         let settings_path = req.paths.session_settings_file(req.session_name);
         let settings_str = utf8(&settings_path)?;
-        let project = req.bead_id.is_empty();
+        let project = req.bead_id.is_empty() && req.review.is_none();
         let sandbox = match req.sandbox.filter(|_| !project) {
-            Some(rules) => Some((check_sandbox(req.def, req.config)?, rules)),
+            Some(rules) => {
+                let def = check_sandbox(req.def, req.config)?;
+                let server = rules.bd_server.as_ref();
+                let allowed =
+                    server.is_some_and(|s| s.allowed(&rules.unix_sockets, rules.local_ports));
+                check_bd_server(req.def, server, allowed)?;
+                Some((def, rules))
+            }
             None => None,
         };
         let bead_id = clean_line(req.bead_id);
         let bead_title = clean_line(&req.bead.title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
-        let system_prompt = if project {
-            String::new()
-        } else {
-            expand_placeholders(&req.config.system_prompt, &vars)
+        let number = req.review.map(|review| review.number.to_string());
+        let system_prompt = match &number {
+            _ if project => String::new(),
+            Some(number) => expand_placeholders(REVIEW_SYSTEM_PROMPT, &[("number", number)]),
+            None => expand_placeholders(&req.config.system_prompt, &vars)
                 .trim()
-                .to_string()
+                .to_string(),
         };
-        let prompt = match req.mode {
-            LaunchMode::Start if !project => {
+        let prompt = match (req.mode, req.review) {
+            (LaunchMode::Start, Some(review)) => Some(render_review_prompt(
+                &req.config.review_prompt,
+                req.bead_id,
+                review,
+            )),
+            (LaunchMode::Start, None) if !project => {
                 let template = prompt_template(req.def, req.config, req.bead);
                 Some(render_prompt(template, req.bead_id, req.bead))
             }
-            LaunchMode::Start | LaunchMode::Resume => None,
+            (LaunchMode::Start | LaunchMode::Resume, _) => None,
         };
 
         let command = req.config.command.as_deref().unwrap_or(&req.def.command);
@@ -209,6 +232,17 @@ impl LaunchPlan {
         if let Some(mode) = permission_mode {
             push_expanded(&mut argv, &launch.permission_mode_args, &[("mode", mode)]);
         }
+        if let Some((def, rules)) = sandbox {
+            argv.extend(def.args.iter().cloned());
+            for (key, value) in &def.config {
+                let value = inline_toml(&req.def.id, key, &expand_lists(value, rules))?;
+                push_expanded(
+                    &mut argv,
+                    &def.config_args,
+                    &[("key", key), ("value", &value)],
+                );
+            }
+        }
         if let Some(prompt) = &prompt {
             push_expanded(&mut argv, &launch.prompt_args, &[("prompt", prompt)]);
         }
@@ -228,10 +262,15 @@ impl LaunchPlan {
             (BEADS_DIR_ENV.to_string(), utf8(req.workspace)?.to_string()),
         ];
         if let Some(actor) = req.config.actor.as_ref().filter(|_| !project) {
+            // A review without a bead has the id `pr<number>`.
+            let id = match &number {
+                Some(number) if bead_id.is_empty() => format!("pr{number}"),
+                _ => bead_id.clone(),
+            };
             let actor = expand_placeholders(
                 actor,
                 &[
-                    ("id", &bead_id),
+                    ("id", &id),
                     ("agent", &req.def.id),
                     ("session", req.session_name),
                 ],
@@ -253,10 +292,16 @@ impl LaunchPlan {
                     "--plan".to_owned(),
                     utf8(&exec_path)?.to_owned(),
                 ];
+                let mut pass = rules.env.clone();
+                for name in &def.env {
+                    if !pass.contains(name) {
+                        pass.push(name.clone());
+                    }
+                }
                 let exec = ExecPlan {
                     argv: argv.clone(),
                     env: env.clone(),
-                    pass: rules.env.clone(),
+                    pass,
                 };
                 (pane_argv, Some(exec))
             }
@@ -298,7 +343,7 @@ impl LaunchPlan {
 
 /// Checks that the agent can start in its sandbox: its definition has a
 /// `[sandbox]` table ([`CoreError::NoSandbox`]), and the configured `args`
-/// and `permission_mode` do not turn off the permission checks
+/// and `permission_mode` do not turn off or widen the sandbox
 /// ([`CoreError::SandboxRefused`]). Returns the `[sandbox]` table.
 pub fn check_sandbox<'a>(def: &'a AgentDef, config: &AgentConfig) -> Result<&'a SandboxDef> {
     let sandbox = def.sandbox.as_ref().ok_or_else(|| CoreError::NoSandbox {
@@ -313,15 +358,104 @@ pub fn check_sandbox<'a>(def: &'a AgentDef, config: &AgentConfig) -> Result<&'a 
     }
 }
 
-/// The sandbox settings of the agent definition, with each list placeholder
-/// replaced by its list.
-fn sandbox_settings(def: &SandboxDef, rules: &SandboxRules) -> Map<String, Value> {
-    def.settings
-        .iter()
-        .map(|(key, value)| (key.clone(), expand_lists(value, rules)))
-        .collect()
+/// Checks that the sandbox of the agent can reach the Dolt server of a
+/// workspace in the `bd` server mode ([`CoreError::SandboxBdServer`]).
+/// `allowed` is [`BdServer::allowed`] for the global settings. An agent
+/// without a sandbox passes.
+pub fn check_bd_server(def: &AgentDef, server: Option<&BdServer>, allowed: bool) -> Result<()> {
+    check_bd_server_on(def, server, allowed, std::env::consts::OS)
 }
 
+fn check_bd_server_on(
+    def: &AgentDef,
+    server: Option<&BdServer>,
+    allowed: bool,
+    os: &str,
+) -> Result<()> {
+    let (Some(sandbox), Some(server)) = (def.sandbox.as_ref(), server) else {
+        return Ok(());
+    };
+    let supports = |systems: &[String]| systems.iter().any(|s| s == os);
+    let sockets = supports(&sandbox.unix_socket_systems);
+    let ports = supports(&sandbox.local_port_systems);
+    let name = &def.name;
+    let mut ways = vec!["Start with --no-sandbox"];
+    let reason = match server {
+        BdServer::Socket(_) if sockets && allowed => return Ok(()),
+        BdServer::Socket(_) if sockets => {
+            ways.push("add the socket to agent.sandbox_sockets in the global configuration file");
+            format!("the sandbox of {name} allows only the Unix sockets of agent.sandbox_sockets")
+        }
+        BdServer::Socket(_) => {
+            format!("the sandbox of {name} on {os} cannot allow one Unix socket")
+        }
+        BdServer::Port { .. } if !server.is_local_port() => format!(
+            "the sandbox of {name} blocks the connection to a Dolt server on another machine"
+        ),
+        BdServer::Port { .. } if ports && allowed => return Ok(()),
+        BdServer::Port { .. } => {
+            if sockets {
+                ways.push("start the Dolt server on a Unix socket of agent.sandbox_sockets");
+            }
+            if ports {
+                ways.push("set agent.sandbox_local_ports = true in the global configuration file");
+                format!(
+                    "the sandbox of {name} can connect to a local port only when it can connect \
+                     to all local ports"
+                )
+            } else {
+                format!("the sandbox of {name} on {os} cannot connect to a local port")
+            }
+        }
+    };
+    let hint = match ways.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{}, or {last}.", first.join(", ")),
+        _ => format!("{}.", ways.join("")),
+    };
+    Err(CoreError::SandboxBdServer {
+        server: server.to_string(),
+        reason,
+        hint,
+    })
+}
+
+/// The sandbox settings of the agent definition, with each list placeholder
+/// replaced by its list. With `rules.local_ports`, the
+/// `local_port_settings` merge into them.
+fn sandbox_settings(def: &SandboxDef, rules: &SandboxRules) -> Map<String, Value> {
+    let mut settings: Map<String, Value> = def
+        .settings
+        .iter()
+        .map(|(key, value)| (key.clone(), expand_lists(value, rules)))
+        .collect();
+    if rules.local_ports {
+        for (key, value) in &def.local_port_settings {
+            merge_value(
+                settings.entry(key.clone()).or_insert(Value::Null),
+                expand_lists(value, rules),
+            );
+        }
+    }
+    settings
+}
+
+/// Merges `add` into `target`: tables merge key by key, other values
+/// replace.
+fn merge_value(target: &mut Value, add: Value) {
+    match (target, add) {
+        (Value::Object(target), Value::Object(add)) => {
+            for (key, value) in add {
+                merge_value(target.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (target, add) => *target = add,
+    }
+}
+
+/// Expands the list placeholders: an array element to the elements of its
+/// list, a table key to one key for each element. When two keys are equal,
+/// a literal key wins, then the first placeholder of
+/// [`SANDBOX_LIST_PLACEHOLDERS`].
 fn expand_lists(value: &Value, rules: &SandboxRules) -> Value {
     match value {
         Value::Array(items) => {
@@ -334,13 +468,39 @@ fn expand_lists(value: &Value, rules: &SandboxRules) -> Value {
             }
             Value::Array(out)
         }
-        Value::Object(map) => Value::Object(
-            map.iter()
+        Value::Object(map) => {
+            let mut out: Map<String, Value> = map
+                .iter()
+                .filter(|(key, _)| rules.list(key).is_none())
                 .map(|(key, item)| (key.clone(), expand_lists(item, rules)))
-                .collect(),
-        ),
+                .collect();
+            for placeholder in SANDBOX_LIST_PLACEHOLDERS {
+                let (Some(item), Some(list)) = (map.get(placeholder), rules.list(placeholder))
+                else {
+                    continue;
+                };
+                let item = expand_lists(item, rules);
+                for name in list {
+                    out.entry(name.clone()).or_insert_with(|| item.clone());
+                }
+            }
+            Value::Object(out)
+        }
         other => other.clone(),
     }
+}
+
+/// One value of `[sandbox.config]` as one inline TOML value.
+fn inline_toml(agent: &str, key: &str, value: &Value) -> Result<String> {
+    use serde::Serialize as _;
+    let mut out = String::new();
+    value
+        .serialize(toml::ser::ValueSerializer::new(&mut out))
+        .map_err(|err| CoreError::InvalidAgentDef {
+            id: agent.to_owned(),
+            reason: format!("sandbox.config.{key} is not a TOML value: {err}"),
+        })?;
+    Ok(out)
 }
 
 /// The prompt template for a bead. An epic gets `agents.<id>.epic_prompt`,
@@ -514,6 +674,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            review: None,
         })
         .unwrap()
     }
@@ -598,6 +759,70 @@ mod tests {
     }
 
     #[test]
+    fn a_review_session_gets_the_review_prompts_and_is_no_project_session() {
+        let config = AgentConfig {
+            args: vec!["--model".to_string(), "opus".to_string()],
+            actor: Some("{agent}-{id}".to_string()),
+            ..AgentConfig::default()
+        };
+        let def = claude();
+        let paths = Paths::new("/cfg", "/data");
+        let review = ReviewBrief {
+            number: 7,
+            title: "Session store".to_owned(),
+            head_oid: "a".repeat(40),
+            ..ReviewBrief::default()
+        };
+        let mut req = LaunchRequest {
+            def: &def,
+            config: &config,
+            paths: &paths,
+            bead_id: "",
+            bead: &BeadBrief::default(),
+            session_name: "bdm-pr7-repo",
+            agent_session_id: Some(UUID),
+            project_root: Path::new("/repo/.bdm/worktrees/bdm-pr7-repo"),
+            workspace: Path::new("/repo/.beads"),
+            bdm_exe: Path::new("/usr/local/bin/bdm"),
+            mode: LaunchMode::Start,
+            sandbox: None,
+            review: Some(&review),
+        };
+        let plan = LaunchPlan::build(&req).unwrap();
+        let prompt = render_review_prompt(&config.review_prompt, "", &review);
+        assert_eq!(plan.prompt.as_deref(), Some(prompt.as_str()));
+        assert_eq!(
+            plan.system_prompt,
+            REVIEW_SYSTEM_PROMPT.replace("{number}", "7")
+        );
+        // The configured arguments and the actor apply, as for a bead.
+        assert!(plan.argv.contains(&"opus".to_string()));
+        let actor = plan.env.iter().find(|(key, _)| key == BEADS_ACTOR_ENV);
+        assert_eq!(actor.map(|(_, value)| value.as_str()), Some("claude-pr7"));
+
+        req.bead_id = "bdtest-hkd.2";
+        let plan = LaunchPlan::build(&req).unwrap();
+        let actor = plan.env.iter().find(|(key, _)| key == BEADS_ACTOR_ENV);
+        assert_eq!(
+            actor.map(|(_, value)| value.as_str()),
+            Some("claude-bdtest-hkd.2")
+        );
+        assert!(
+            plan.prompt
+                .unwrap()
+                .contains("bd comments add bdtest-hkd.2")
+        );
+
+        req.mode = LaunchMode::Resume;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.prompt, None);
+        assert_eq!(
+            plan.system_prompt,
+            REVIEW_SYSTEM_PROMPT.replace("{number}", "7")
+        );
+    }
+
+    #[test]
     fn a_project_session_keeps_the_permission_checks() {
         let config = AgentConfig {
             args: vec!["--dangerously-skip-permissions".to_string()],
@@ -620,6 +845,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            review: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -695,6 +921,7 @@ mod tests {
     fn rules() -> SandboxRules {
         let strings = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         SandboxRules {
+            workdir: "/repo".to_owned(),
             write: strings(&["/repo/.beads", "/repo/.git/objects"]),
             deny_write: strings(&["/repo/.beads/config.yaml"]),
             read: strings(&["/home/u/repo", "/home/u/.cargo"]),
@@ -702,6 +929,7 @@ mod tests {
             domains: strings(&["crates.io"]),
             env: strings(&["ANTHROPIC_API_KEY"]),
             vars: vec![("DOLT_ROOT_PATH".to_owned(), "/data/dolt".to_owned())],
+            ..SandboxRules::default()
         }
     }
 
@@ -720,9 +948,14 @@ mod tests {
         req.sandbox = Some(&rules);
         let plan = LaunchPlan::build(&req).unwrap();
 
-        // The agent gets the same arguments and variables, and the Dolt
-        // root, through `bdm agent-exec`.
-        assert_eq!(plan.argv, open.argv);
+        // The agent gets the same arguments and variables, the sandbox
+        // arguments before the prompt, and the Dolt root, through `bdm
+        // agent-exec`.
+        let mut argv = open.argv.clone();
+        let prompt = argv.pop().unwrap();
+        argv.extend(SETTING_SOURCES.map(str::to_owned));
+        argv.push(prompt);
+        assert_eq!(plan.argv, argv);
         let mut env = open.env.clone();
         env.push(("DOLT_ROOT_PATH".to_string(), "/data/dolt".to_string()));
         assert_eq!(plan.env, env);
@@ -758,14 +991,14 @@ mod tests {
                     "denyRead": ["/home/u"],
                     "allowRead": ["/home/u/repo", "/home/u/.cargo"],
                 },
-                "network": { "allowedDomains": ["crates.io"] },
+                "network": { "allowedDomains": ["crates.io"], "allowUnixSockets": [] },
             }),
         );
         map.insert(
             "permissions".to_string(),
             json!({
                 "disableBypassPermissionsMode": "disable",
-                "blockReadsOutsideWorkingDirectories": true,
+                "blockFileToolReadsOutsideWorkingDirectories": true,
                 "blockWritesOutsideWorkingDirectories": true,
             }),
         );
@@ -783,6 +1016,296 @@ mod tests {
             assert_eq!(plan.exec, None);
             assert!(plan.settings.get("sandbox").is_none());
         }
+    }
+
+    /// The sandbox arguments of `claude.toml`.
+    const SETTING_SOURCES: [&str; 3] = ["--setting-sources", "user", "--strict-mcp-config"];
+
+    /// The index of the sandbox arguments of `claude.toml` in `argv`.
+    fn setting_sources_at(argv: &[String]) -> Option<usize> {
+        argv.windows(3).position(|window| window == SETTING_SOURCES)
+    }
+
+    /// The argument after the first `flag` in `argv`.
+    fn arg_after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+        let at = argv.iter().position(|arg| arg == flag)?;
+        argv.get(at + 1).map(String::as_str)
+    }
+
+    /// A sandboxed bead session of Claude Code loads no settings file and
+    /// no MCP server of the repository, so a `.claude/settings.json` of the
+    /// repository cannot widen its sandbox. The settings file of `bdm`
+    /// keeps the hooks. A project session and a session without the
+    /// sandbox load all sources.
+    #[test]
+    fn only_a_sandboxed_bead_session_leaves_out_the_project_settings() {
+        let def = claude();
+        let config = AgentConfig {
+            args: vec!["--mcp-config".to_string(), "/etc/bdm/mcp.json".to_string()],
+            permission_mode: Some("acceptEdits".to_string()),
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let rules = rules();
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.sandbox = Some(&rules);
+
+        // A start: after the permission mode and before the prompt.
+        let plan = LaunchPlan::build(&req).unwrap();
+        let at = setting_sources_at(&plan.argv).expect("the start has the arguments");
+        assert_eq!(plan.argv[at - 2..at], ["--permission-mode", "acceptEdits"]);
+        assert_eq!(at + 3, plan.argv.len() - 1);
+        assert_eq!(plan.argv.last(), plan.prompt.as_ref());
+        assert_eq!(plan.exec.as_ref().map(|exec| &exec.argv), Some(&plan.argv));
+        assert_eq!(
+            arg_after(&plan.argv, "--mcp-config"),
+            Some("/etc/bdm/mcp.json")
+        );
+        assert!(plan.settings["hooks"]["SessionStart"].is_array());
+        assert!(plan.settings["sandbox"]["enabled"].as_bool().unwrap());
+
+        // A resume of the session gets the same arguments, at the end.
+        req.mode = LaunchMode::Resume;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(arg_after(&plan.argv, "--resume"), Some(UUID));
+        assert_eq!(setting_sources_at(&plan.argv), Some(plan.argv.len() - 3));
+        assert!(plan.settings["hooks"]["SessionStart"].is_array());
+
+        // Without the sandbox (`--no-sandbox`), Claude Code loads all sources.
+        req.sandbox = None;
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            req.mode = mode;
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert!(!plan.argv.iter().any(|arg| arg == "--setting-sources"));
+            assert!(!plan.argv.iter().any(|arg| arg == "--strict-mcp-config"));
+        }
+
+        // A project session never has a sandbox, so it loads all sources.
+        req.sandbox = Some(&rules);
+        req.bead_id = "";
+        req.session_name = "bdm-root-repo";
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            req.mode = mode;
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert_eq!(setting_sources_at(&plan.argv), None);
+            assert!(plan.settings["hooks"]["SessionStart"].is_array());
+        }
+
+        // The configured arguments cannot select the setting sources of a
+        // sandboxed session. Without the sandbox, their value stays.
+        let wide = AgentConfig {
+            args: vec!["--setting-sources".to_string(), "user,project".to_string()],
+            ..AgentConfig::default()
+        };
+        let mut req = request(&def, &wide, &paths, &brief, LaunchMode::Start);
+        req.sandbox = Some(&rules);
+        match LaunchPlan::build(&req) {
+            Err(CoreError::SandboxRefused { key, value }) => {
+                assert_eq!(
+                    (key.as_str(), value.as_str()),
+                    ("agents.claude.args", "--setting-sources")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        req.sandbox = None;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(
+            arg_after(&plan.argv, "--setting-sources"),
+            Some("user,project")
+        );
+        assert_eq!(setting_sources_at(&plan.argv), None);
+    }
+
+    #[test]
+    fn the_dolt_server_of_the_server_mode_opens_only_with_a_rule() {
+        let socket = BdServer::Socket(vec![
+            PathBuf::from("/tmp/dolt.sock"),
+            PathBuf::from("/private/tmp/dolt.sock"),
+        ]);
+        let port = BdServer::Port {
+            host: "127.0.0.1".to_owned(),
+            port: Some(3307),
+        };
+        let remote = BdServer::Port {
+            host: "db.example".to_owned(),
+            port: Some(3307),
+        };
+        let claude = claude();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        let check = |def: &AgentDef, server: Option<&BdServer>, allowed: bool, os: &str| {
+            match check_bd_server_on(def, server, allowed, os) {
+                Ok(()) => None,
+                Err(err @ CoreError::SandboxBdServer { .. }) => Some(err.to_string()),
+                Err(other) => panic!("{other:?}"),
+            }
+        };
+        // The embedded mode, and an agent without a sandbox, always pass.
+        for def in [&claude, &codex, &opencode] {
+            assert_eq!(check(def, None, false, "linux"), None);
+        }
+        assert_eq!(check(&opencode, Some(&port), false, "macos"), None);
+
+        // The global settings allow the server only on macOS.
+        assert_eq!(check(&claude, Some(&socket), true, "macos"), None);
+        assert_eq!(check(&claude, Some(&port), true, "macos"), None);
+        let cases = [
+            (
+                &claude,
+                &socket,
+                false,
+                "macos",
+                "with the Unix socket /tmp/dolt.sock, and the sandbox of Claude Code allows only the Unix sockets of agent.sandbox_sockets. Start with --no-sandbox, or add the socket to agent.sandbox_sockets in the global configuration file.",
+            ),
+            (
+                &claude,
+                &socket,
+                true,
+                "linux",
+                "with the Unix socket /tmp/dolt.sock, and the sandbox of Claude Code on linux cannot allow one Unix socket. Start with --no-sandbox.",
+            ),
+            (
+                &claude,
+                &port,
+                false,
+                "macos",
+                "with the port 127.0.0.1:3307, and the sandbox of Claude Code can connect to a local port only when it can connect to all local ports. Start with --no-sandbox, start the Dolt server on a Unix socket of agent.sandbox_sockets, or set agent.sandbox_local_ports = true in the global configuration file.",
+            ),
+            (
+                &claude,
+                &port,
+                true,
+                "linux",
+                "the sandbox of Claude Code on linux cannot connect to a local port. Start with --no-sandbox.",
+            ),
+            (
+                &claude,
+                &remote,
+                true,
+                "macos",
+                "the sandbox of Claude Code blocks the connection to a Dolt server on another machine. Start with --no-sandbox.",
+            ),
+            (
+                &codex,
+                &socket,
+                true,
+                "macos",
+                "the sandbox of Codex on macos cannot allow one Unix socket. Start with --no-sandbox.",
+            ),
+            (
+                &codex,
+                &port,
+                true,
+                "macos",
+                "the sandbox of Codex on macos cannot connect to a local port. Start with --no-sandbox.",
+            ),
+        ];
+        for (i, (def, server, allowed, os, expected)) in cases.into_iter().enumerate() {
+            let message =
+                check(def, Some(server), allowed, os).unwrap_or_else(|| panic!("case {i} passed"));
+            assert!(
+                message.starts_with("the workspace uses the bd server mode with "),
+                "case {i}: {message}"
+            );
+            assert!(message.contains(expected), "case {i}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_plan_allows_the_socket_or_the_local_ports_of_the_dolt_server() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Server mode");
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let network = |rules: &SandboxRules| {
+            let mut req = req;
+            req.sandbox = Some(rules);
+            LaunchPlan::build(&req).map(|plan| plan.settings["sandbox"]["network"].clone())
+        };
+
+        let server = BdServer::Socket(vec![
+            PathBuf::from("/tmp/dolt.sock"),
+            PathBuf::from("/private/tmp/dolt.sock"),
+        ]);
+        let other = SandboxRules {
+            unix_sockets: vec!["/run/other.sock".to_owned()],
+            bd_server: Some(server.clone()),
+            ..rules()
+        };
+        assert!(matches!(
+            network(&other),
+            Err(CoreError::SandboxBdServer { .. })
+        ));
+        let socket = SandboxRules {
+            unix_sockets: vec!["/private/tmp/dolt.sock".to_owned()],
+            bd_server: Some(server),
+            ..rules()
+        };
+        let expected = json!({
+            "allowedDomains": ["crates.io"],
+            "allowUnixSockets": ["/private/tmp/dolt.sock"],
+        });
+        if std::env::consts::OS == "macos" {
+            assert_eq!(network(&socket).unwrap(), expected);
+        } else {
+            assert!(matches!(
+                network(&socket),
+                Err(CoreError::SandboxBdServer { .. })
+            ));
+        }
+
+        let port = BdServer::Port {
+            host: "localhost".to_owned(),
+            port: None,
+        };
+        let closed = SandboxRules {
+            bd_server: Some(port.clone()),
+            ..rules()
+        };
+        assert!(matches!(
+            network(&closed),
+            Err(CoreError::SandboxBdServer { .. })
+        ));
+        let open = SandboxRules {
+            bd_server: Some(port),
+            local_ports: true,
+            ..rules()
+        };
+        let expected = json!({
+            "allowedDomains": ["crates.io"],
+            "allowUnixSockets": [],
+            "allowLocalBinding": true,
+        });
+        if std::env::consts::OS == "macos" {
+            assert_eq!(network(&open).unwrap(), expected);
+        } else {
+            assert!(matches!(
+                network(&open),
+                Err(CoreError::SandboxBdServer { .. })
+            ));
+        }
+
+        // A project session has no sandbox, so the server needs no rule.
+        req.bead_id = "";
+        req.session_name = "bdm-root-repo";
+        req.sandbox = Some(&closed);
+        assert!(LaunchPlan::build(&req).is_ok());
+    }
+
+    #[test]
+    fn local_port_settings_merge_into_the_settings() {
+        let mut target = json!({ "a": { "b": 1, "c": [1] }, "d": 1 });
+        merge_value(
+            &mut target,
+            json!({ "a": { "c": [2], "e": true }, "f": "x" }),
+        );
+        assert_eq!(
+            target,
+            json!({ "a": { "b": 1, "c": [2], "e": true }, "d": 1, "f": "x" })
+        );
     }
 
     #[test]
@@ -828,18 +1351,147 @@ mod tests {
             assert!(LaunchPlan::build(&req).is_ok());
         }
 
-        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
         let config = AgentConfig::default();
-        let mut req = request(&codex, &config, &paths, &brief, LaunchMode::Start);
+        let mut req = request(&opencode, &config, &paths, &brief, LaunchMode::Start);
         req.sandbox = Some(&rules);
         match LaunchPlan::build(&req) {
             Err(err @ CoreError::NoSandbox { .. }) => {
                 assert!(
                     err.to_string()
-                        .starts_with("the Codex agent has no sandbox")
+                        .starts_with("the OpenCode agent has no sandbox")
                 );
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// The `-c` values of a sandboxed Codex plan after `--no-daemon -a
+    /// never`, parsed back from TOML, by key.
+    fn codex_config(argv: &[String]) -> toml::Table {
+        let start = argv.iter().position(|a| a == "--no-daemon").unwrap();
+        assert_eq!(argv[start + 1..start + 3], ["--ask-for-approval", "never"]);
+        let mut table = toml::Table::new();
+        for pair in argv[start + 3..].chunks(2) {
+            if pair[0] != "-c" {
+                break;
+            }
+            let (key, value) = pair[1].split_once('=').unwrap();
+            let parsed: toml::Table = toml::from_str(&format!("x = {value}")).unwrap();
+            assert!(table.insert(key.to_owned(), parsed["x"].clone()).is_none());
+        }
+        table
+    }
+
+    #[test]
+    fn a_sandboxed_codex_plan_selects_the_permission_profile() {
+        let def = AgentDef::builtin("codex").unwrap().unwrap();
+        let config = AgentConfig {
+            args: vec!["-m".to_string(), "o3".to_string()],
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let mut rules = rules();
+        // A path in two lists: the denied write and the write win.
+        rules.read.push("/repo/.beads/config.yaml".to_owned());
+        rules.read.push("/repo/.beads".to_owned());
+        rules.deny_read.push("/repo/.git/objects".to_owned());
+        rules.env.push("CODEX_HOME".to_owned());
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.sandbox = Some(&rules);
+        let plan = LaunchPlan::build(&req).unwrap();
+
+        let argv = &plan.argv;
+        assert_eq!(argv[..5], ["codex", "-m", "o3", "-c", argv[4].as_str()]);
+        assert!(argv[4].starts_with("developer_instructions="));
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        assert_eq!(argv[argv.len() - 2..], ["--".to_string(), prompt]);
+        assert!(!argv.iter().any(|a| a == "--sandbox"));
+        let expected: toml::Table = toml::from_str(
+            r#"
+            default_permissions = "beadmux"
+            [permissions.beadmux]
+            extends = ":workspace"
+            network.enabled = false
+            [permissions.beadmux.filesystem]
+            ":root" = "read"
+            "/repo" = "write"
+            "/repo/.beads/config.yaml" = "read"
+            "/repo/.beads" = "write"
+            "/repo/.git/objects" = "write"
+            "/home/u/repo" = "read"
+            "/home/u/.cargo" = "read"
+            "/home/u" = "deny"
+            [projects."/repo"]
+            trust_level = "untrusted"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(codex_config(argv), expected);
+        // The configuration values come before the prompt, in one `-c`
+        // element each.
+        assert_eq!(argv.len(), 5 + 3 + 6 + 2);
+        assert_eq!(
+            plan.exec.as_ref().map(|exec| exec.pass.clone()),
+            Some(vec![
+                "ANTHROPIC_API_KEY".to_string(),
+                "CODEX_HOME".to_string()
+            ])
+        );
+        assert!(plan.settings.get("sandbox").is_none());
+
+        // A resume puts the sandbox arguments after `resume`, so they win
+        // over the configured arguments before it.
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
+        req.sandbox = Some(&rules);
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.argv[..5], ["codex", "-m", "o3", "resume", "--last"]);
+        assert_eq!(codex_config(&plan.argv), expected);
+        assert_eq!(plan.prompt, None);
+    }
+
+    #[test]
+    fn a_sandboxed_codex_start_refuses_the_network_proxy() {
+        let def = AgentDef::builtin("codex").unwrap().unwrap();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("T");
+        let rules = rules();
+        let cases = [
+            (vec!["--enable", "network_proxy"], "network_proxy"),
+            (vec!["--enable=network_proxy"], "--enable=network_proxy"),
+            (
+                vec!["-c", "features.network_proxy=true"],
+                "features.network_proxy=true",
+            ),
+            (
+                vec!["-c", "features={network_proxy=true}"],
+                "features={network_proxy=true}",
+            ),
+        ];
+        for (args, value) in cases {
+            let config = AgentConfig {
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                ..AgentConfig::default()
+            };
+            for mode in [LaunchMode::Start, LaunchMode::Resume] {
+                let mut req = request(&def, &config, &paths, &brief, mode);
+                req.sandbox = Some(&rules);
+                match LaunchPlan::build(&req) {
+                    Err(CoreError::SandboxRefused { key, value: v }) => {
+                        assert_eq!((key.as_str(), v.as_str()), ("agents.codex.args", value));
+                    }
+                    other => panic!("{args:?}: {other:?}"),
+                }
+                // Without the sandbox (`--no-sandbox`), the arguments stay.
+                req.sandbox = None;
+                let plan = LaunchPlan::build(&req).unwrap();
+                assert_eq!(plan.argv[1..=args.len()], args, "{args:?}");
+            }
+            assert!(matches!(
+                check_sandbox(&def, &config),
+                Err(CoreError::SandboxRefused { .. })
+            ));
         }
     }
 
@@ -866,6 +1518,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            review: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -907,6 +1560,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            review: None,
         }
     }
 
@@ -1225,6 +1879,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            review: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -1253,6 +1908,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: Some(&rules),
+            review: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

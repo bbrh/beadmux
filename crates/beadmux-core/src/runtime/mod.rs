@@ -31,6 +31,11 @@
 //! names are `bdm-root-<project directory>`, then `-2`, `-3` and so on. It has
 //! no `@bdm_bead` option.
 //!
+//! A terminal (ARCHITECTURE 8.14) is a shell session for the user, with the
+//! user option `@bdm_terminal` and without `@bdm_project`, so the
+//! reconciliation never adopts it. The monitor tick publishes the terminals
+//! of the workspace in [`Runtime::terminals`].
+//!
 //! With the setting `agent.sandbox` (the default), a bead agent session
 //! starts in the sandbox of its agent definition (ARCHITECTURE 8.13). The
 //! runtime reads the git directories of the session and gives the sandbox
@@ -41,7 +46,7 @@ mod mirror;
 mod monitor;
 mod session_ids;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,36 +54,41 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadmux_tmux::{
-    CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux,
+    CaptureOpts, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, OPTION_TERMINAL,
+    PaneInfo, Tmux, TmuxError,
 };
-pub use beadmux_tmux::{PaneCursor, PaneState};
+pub use beadmux_tmux::{OPTION_WORKDIR, PaneCursor, PaneState};
 use chrono::{DateTime, Utc};
 pub use mirror::{MirrorStats, PaneMirror};
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
 use crate::agent::hook::delete_hook_record;
-use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_sandbox};
-use crate::agent::prompt::BeadBrief;
-use crate::agent::sandbox::{SandboxInput, SandboxRules};
+use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox};
+use crate::agent::prompt::{BeadBrief, ReviewBrief};
+use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
-use crate::paths::canonical_path;
+use crate::paths::{canonical_path, workspace_hash};
+use crate::session::model::Review;
+use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
     SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
-    session_name_for_bead, session_name_for_project, tmux_conf, worktree,
+    session_name_for_bead, session_name_for_project, session_name_for_review, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdm` process
 /// reads it when it adopts a session without a record.
 pub const OPTION_AGENT_SESSION: &str = "@bdm_agent_session";
-/// The user option that holds the directory where the agent runs.
-pub const OPTION_WORKDIR: &str = "@bdm_workdir";
 /// The user option that holds the git worktree directory of the session.
 pub const OPTION_WORKTREE: &str = "@bdm_worktree";
 /// The user option that holds the branch of the git worktree.
 pub const OPTION_BRANCH: &str = "@bdm_branch";
+
+/// The most `tmux new-session` calls of one terminal start. Each call that
+/// finds its name taken tries the next name.
+const TERMINAL_TRIES: usize = 10;
 
 /// The default time between two monitor ticks.
 pub const DEFAULT_MONITOR_INTERVAL: Duration = Duration::from_secs(1);
@@ -152,6 +162,24 @@ pub struct RemovedWorktree {
     pub worktree: Worktree,
     /// What happened to the branch.
     pub branch: BranchOutcome,
+    /// The number of terminals in the worktree that the removal stopped.
+    pub terminals: usize,
+}
+
+/// The key of a review session in the name locks and in the name test:
+/// `#<number>`. A bead id never starts with `#`, so a review never holds a
+/// bead, and a record of another session never gives its name to a review.
+fn review_key(number: u64) -> String {
+    format!("#{number}")
+}
+
+/// The key of a session in the name locks: the review key of a review
+/// session, else the bead id.
+fn name_key(bead_id: &str, review: Option<&Review>) -> String {
+    match review {
+        Some(review) => review_key(review.number),
+        None => bead_id.to_owned(),
+    }
 }
 
 /// What [`Runtime::remove_worktree`] did with the branch of the worktree.
@@ -230,6 +258,9 @@ struct Inner {
     options: RuntimeOptions,
     /// The canonical workspace path as text: the value of `@bdm_project`.
     project_key: String,
+    /// The hash of the canonical workspace path: the value of
+    /// `@bdm_terminal`.
+    terminal_key: String,
     tmux: Tmux,
     store: SessionStore,
     /// The directory of the name lock files ([`locks`]).
@@ -237,6 +268,8 @@ struct Inner {
     /// The worktree lock file of the project ([`locks`]).
     worktree_lock: PathBuf,
     sessions: watch::Sender<Arc<Vec<SessionView>>>,
+    /// The terminals of the workspace, the oldest first.
+    terminals: watch::Sender<Arc<Vec<TerminalView>>>,
     state: Mutex<State>,
     /// Orders the git work of the starts of this process. The worktree lock
     /// file orders the starts of all processes, but the order of its waiters
@@ -322,6 +355,7 @@ impl Runtime {
             .to_str()
             .ok_or_else(|| CoreError::NonUtf8Path(workspace.clone()))?
             .to_owned();
+        let terminal_key = workspace_hash(&workspace);
         let options = RuntimeOptions {
             tmux_socket: tmux.socket().to_owned(),
             project_root: files.project_root,
@@ -330,6 +364,7 @@ impl Runtime {
         };
         let store = files.store;
         let (sessions, _) = watch::channel(Arc::new(Vec::new()));
+        let (terminals, _) = watch::channel(Arc::new(Vec::new()));
         let (root_state, _) = watch::channel(None);
         let runtime = Runtime {
             inner: Arc::new(Inner {
@@ -338,17 +373,19 @@ impl Runtime {
                 agents,
                 options,
                 project_key,
+                terminal_key,
                 tmux,
                 store,
                 starts_dir: files.starts_dir,
                 worktree_lock: files.worktree_lock,
                 sessions,
+                terminals,
                 state: Mutex::new(State::default()),
                 git: Mutex::new(()),
                 worktree_states: std::sync::Mutex::new(HashMap::new()),
                 worktree_wake: Notify::new(),
                 root_state,
-                home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+                home: home_dir(),
             }),
         };
         runtime.refresh().await?;
@@ -359,6 +396,12 @@ impl Runtime {
     /// changes its status.
     pub fn sessions(&self) -> watch::Receiver<Arc<Vec<SessionView>>> {
         self.inner.sessions.subscribe()
+    }
+
+    /// The current terminal list, the oldest first. It changes when a
+    /// terminal starts or ends, and when its program or its title changes.
+    pub fn terminals(&self) -> watch::Receiver<Arc<Vec<TerminalView>>> {
+        self.inner.terminals.subscribe()
     }
 
     /// The git state of the project root: its branch and the files with
@@ -477,7 +520,7 @@ impl Runtime {
             None => WorktreeMode::Off,
         };
         let base = session_name_for_bead(bead_id);
-        self.start(bead_id, bead, base, mode, &options).await
+        self.start(bead_id, bead, None, base, mode, &options).await
     }
 
     /// Checks that a bead agent session of the agent `agent` (`None`: the
@@ -492,8 +535,22 @@ impl Runtime {
         let def = inner.agents.require(id)?;
         if inner.config.agent.sandbox {
             check_sandbox(def, &inner.config.agent_config(id))?;
+            self.check_bd_server(def)?;
         }
         Ok(())
+    }
+
+    /// Checks that the sandbox of `def` can reach the Dolt server of the
+    /// workspace in the `bd` server mode.
+    fn check_bd_server(&self, def: &crate::AgentDef) -> Result<()> {
+        let inner = &self.inner;
+        let Some(server) = BdServer::of_workspace(&inner.options.workspace) else {
+            return Ok(());
+        };
+        let section = &inner.config.agent;
+        let sockets = socket_paths(section, inner.home.as_deref())?;
+        let allowed = server.allowed(&sockets, section.sandbox_local_ports);
+        check_bd_server(def, Some(&server), allowed)
     }
 
     /// Starts a project session: an agent in the project root, without a
@@ -524,17 +581,47 @@ impl Runtime {
         let base = session_name_for_project(&self.inner.options.project_root);
         let brief = BeadBrief::default();
         let started = self
-            .start("", &brief, base, WorktreeMode::Off, &options)
+            .start("", &brief, None, base, WorktreeMode::Off, &options)
             .await?;
         Ok(started.view)
     }
 
-    /// Starts an agent session. An empty `bead_id` gives a project session.
-    /// `base` is the first session name to try.
+    /// Starts a review session (ARCHITECTURE 8.17): an agent that reviews
+    /// the open pull request `review` in a new detached worktree at its
+    /// head commit. `bead_id` is the bead of the pull request, empty when it
+    /// has none. The agent writes its findings to a comment on the bead,
+    /// else to its terminal.
+    ///
+    /// Each review gets its own session and worktree, also with a live
+    /// session on the bead or on the pull request: `options.allow_more` and
+    /// `options.worktree` have no effect. The sandbox setting applies as for
+    /// a bead session.
+    pub async fn start_review(
+        &self,
+        bead_id: &str,
+        review: &ReviewBrief,
+        options: StartOptions,
+    ) -> Result<Started> {
+        let base = session_name_for_review(&self.inner.options.project_root, review.number);
+        let brief = BeadBrief::default();
+        self.start(
+            bead_id,
+            &brief,
+            Some(review),
+            base,
+            WorktreeMode::Required,
+            &options,
+        )
+        .await
+    }
+
+    /// Starts an agent session. An empty `bead_id` without `review` gives a
+    /// project session. `base` is the first session name to try.
     async fn start(
         &self,
         bead_id: &str,
         bead: &BeadBrief,
+        review: Option<&ReviewBrief>,
         base: String,
         mode: WorktreeMode,
         options: &StartOptions,
@@ -548,16 +635,24 @@ impl Runtime {
         // fails before the start takes a name or a worktree.
         let def = inner.agents.require(&agent)?;
         let agent_config = inner.config.agent_config(&agent);
-        let sandboxed = !bead_id.is_empty() && inner.config.agent.sandbox;
+        let sandboxed = (!bead_id.is_empty() || review.is_some()) && inner.config.agent.sandbox;
+        // A record of another session never gives its name to a review,
+        // because its worktree can stay.
+        let key = match review {
+            Some(review) => review_key(review.number),
+            None => bead_id.to_owned(),
+        };
+        let allow_more = options.allow_more || review.is_some();
         if sandboxed {
             check_sandbox(def, &agent_config)?;
+            self.check_bd_server(def)?;
         }
         // Outside a worktree, the git directories do not depend on the name.
         let mut git_dirs = None;
         if sandboxed && mode == WorktreeMode::Off {
             git_dirs = worktree::git_dirs(&inner.options.project_root, None).await?;
         }
-        let (size, allow_more) = (options.size, options.allow_more);
+        let size = options.size;
         let mut state = inner.state.lock().await;
         let dir = self.starts_dir();
         let selection = blocking(move || locks::lock_selection(&dir)).await?;
@@ -567,7 +662,7 @@ impl Runtime {
         if !allow_more {
             self.refuse_live_bead(bead_id, None).await?;
         }
-        let reservation = self.reserve_name(&state, &base, bead_id).await?;
+        let reservation = self.reserve_name(&state, &base, &key).await?;
         drop(selection);
         let name = reservation.name().to_owned();
         let mut warning = None;
@@ -576,7 +671,10 @@ impl Runtime {
         } else {
             // git can take seconds, so the monitor runs while git works.
             drop(state);
-            let prepared = self.prepare_worktree(&name, bead_id).await;
+            let prepared = match review {
+                Some(review) => self.prepare_review(&name, review).await,
+                None => self.prepare_worktree(&name, bead_id).await,
+            };
             if sandboxed && let Ok(prepared) = &prepared {
                 let tree = Some(prepared.worktree.path.as_path());
                 git_dirs = worktree::git_dirs(&inner.options.project_root, tree).await?;
@@ -597,8 +695,8 @@ impl Runtime {
             if !allow_more {
                 self.refuse_live_bead(bead_id, Some(&name)).await?;
             }
-            if !self.name_is_free(&state, &name, bead_id) {
-                return Err(beadmux_tmux::TmuxError::DuplicateSession(name).into());
+            if !self.name_is_free(&state, &name, &key) {
+                return Err(TmuxError::DuplicateSession(name).into());
             }
             match prepared {
                 Some(prepared) => (prepared.workdir, Some(prepared.worktree)),
@@ -626,6 +724,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Start,
             sandbox: rules.as_ref(),
+            review,
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
 
@@ -639,6 +738,11 @@ impl Runtime {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: review.map(|review| Review {
+                number: review.number,
+                url: review.url.clone(),
+                head_oid: review.head_oid.clone(),
+            }),
             worktree,
         };
         self.new_session(&record, plan, size).await?;
@@ -685,11 +789,11 @@ impl Runtime {
             _ => None,
         };
         let mut state = self.inner.state.lock().await;
-        let bead_id = self
+        let key = self
             .view(name)
-            .map(|view| view.session.bead_id)
+            .map(|view| name_key(&view.session.bead_id, view.session.review.as_ref()))
             .unwrap_or_default();
-        let hold = self.hold_name(name, locks::Purpose::Run(bead_id)).await?;
+        let hold = self.hold_name(name, locks::Purpose::Run(key)).await?;
         // The tick comes after the name lock: an operation of another
         // process on the session that ended before it is visible.
         self.tick(&mut state, false).await?;
@@ -749,6 +853,12 @@ impl Runtime {
         // The agent finds its old session only in the old working directory.
         // The plan comes before the kill of the dead pane, so a session that
         // cannot resume keeps its last output.
+        let review = record.review.as_ref().map(|review| ReviewBrief {
+            number: review.number,
+            url: review.url.clone(),
+            head_oid: review.head_oid.clone(),
+            ..ReviewBrief::default()
+        });
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -762,6 +872,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Resume,
             sandbox: rules.as_ref(),
+            review: review.as_ref(),
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;
@@ -828,8 +939,9 @@ impl Runtime {
     }
 
     /// Removes the git worktree of an exited session with
-    /// `git worktree remove`, without `--force`, then removes the record of
-    /// the session like [`Runtime::forget_session`]. With `delete_branch`,
+    /// `git worktree remove`, without `--force`, then stops the terminals in
+    /// the worktree and removes the record of the session like
+    /// [`Runtime::forget_session`]. With `delete_branch`,
     /// `git branch -d` (never `-D`) then deletes the branch of the worktree.
     ///
     /// git refuses a worktree with changes that are not committed or with
@@ -857,22 +969,32 @@ impl Runtime {
         // git can take seconds, so the monitor runs while git works. The name
         // lock stops a resume of the session in the meantime.
         drop(state);
+        // The path stops to resolve when git removes the worktree.
+        let given = tree.path.clone();
+        let real = blocking(move || Ok(canonical_path(&given))).await?;
         let branch = self.remove_tree(&tree, delete_branch).await?;
         let mut state = inner.state.lock().await;
+        let terminals = self
+            .stop_terminals_in(&[tree.path.as_path(), real.as_path()])
+            .await;
         self.forget_exited(&mut state, name).await?;
         release_name(hold).await;
         tracing::info!(
             session = name,
             ?branch,
+            terminals,
             "worktree of the agent session removed"
         );
         Ok(RemovedWorktree {
             worktree: tree,
             branch,
+            terminals,
         })
     }
 
-    /// Types a prompt into the agent and presses Enter.
+    /// Sends a prompt to the agent and presses Enter. A text with a line
+    /// break goes as one paste, so that the agent does not get each line as
+    /// a prompt. Other text goes as typed text.
     pub async fn send_prompt(&self, name: &str, text: &str) -> Result<()> {
         let view = self.live_view(name)?;
         let delay = self
@@ -880,43 +1002,48 @@ impl Runtime {
             .agents
             .get(&view.session.agent)
             .map_or(150, |def| def.launch.send_enter_delay_ms);
-        self.inner
-            .tmux
-            .send_text(name, text, Duration::from_millis(delay))
-            .await?;
+        let delay = Duration::from_millis(delay);
+        let tmux = &self.inner.tmux;
+        if text.contains(['\n', '\r']) {
+            tmux.paste(name, text).await?;
+            tokio::time::sleep(delay).await;
+            tmux.send_keys(name, &["Enter"]).await?;
+        } else {
+            tmux.send_text(name, text, delay).await?;
+        }
         Ok(())
     }
 
-    /// Sends named keys to a live agent, for example `Enter`, `BTab` or
-    /// `C-c`.
+    /// Sends named keys to a live agent or to a terminal, for example
+    /// `Enter`, `BTab` or `C-c`.
     pub async fn send_keys(&self, name: &str, keys: &[&str]) -> Result<()> {
-        self.live_view(name)?;
+        self.live_pane(name)?;
         self.inner.tmux.send_keys(name, keys).await?;
         Ok(())
     }
 
-    /// Types text into a live agent. No `Enter` follows.
+    /// Types text into a live agent or a terminal. No `Enter` follows.
     pub async fn send_literal(&self, name: &str, text: &str) -> Result<()> {
-        self.live_view(name)?;
+        self.live_pane(name)?;
         self.inner.tmux.send_literal(name, text).await?;
         Ok(())
     }
 
-    /// Pastes text into a live agent as one bracketed paste.
+    /// Pastes text into a live agent or a terminal as one bracketed paste.
     pub async fn paste(&self, name: &str, text: &str) -> Result<()> {
-        self.live_view(name)?;
+        self.live_pane(name)?;
         self.inner.tmux.paste(name, text).await?;
         Ok(())
     }
 
-    /// Captures the pane of a session.
+    /// Captures the pane of a session or of a terminal.
     pub async fn capture(&self, name: &str, request: CaptureRequest) -> Result<String> {
         let opts = self.capture_opts(name, request)?;
         Ok(self.inner.tmux.capture(name, &opts).await?)
     }
 
-    /// Captures the pane of a session, its cursor and its screen, with one
-    /// tmux call.
+    /// Captures the pane of a session or of a terminal, its cursor and its
+    /// screen, with one tmux call.
     pub async fn capture_with_state(
         &self,
         name: &str,
@@ -926,22 +1053,26 @@ impl Runtime {
         Ok(self.inner.tmux.capture_with_state(name, &opts).await?)
     }
 
-    /// Follows the screen of a live session through tmux control mode
-    /// (ARCHITECTURE 8.7). The first screen comes from a capture.
+    /// Follows the screen of a live session or of a terminal through tmux
+    /// control mode (ARCHITECTURE 8.7). The first screen comes from a
+    /// capture.
     pub async fn mirror_pane(&self, name: &str) -> Result<PaneMirror> {
-        self.live_view(name)?;
+        self.live_pane(name)?;
         let timeout = beadmux_tmux::Tmux::DEFAULT_TIMEOUT;
         let client = self.inner.tmux.control(name).await?;
         PaneMirror::open(client, timeout).await
     }
 
-    /// Sets the pane size. Does nothing when a client is attached.
+    /// Sets the pane size of a session or of a terminal. Does nothing when
+    /// a client is attached.
     pub async fn resize(&self, name: &str, width: u16, height: u16) -> Result<()> {
-        let view = self
-            .view(name)
-            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
         // An attached client sets the size. A dead pane draws nothing new.
-        if view.attached || !view.is_live() {
+        let fixed = match (self.view(name), self.terminal(name)) {
+            (Some(view), _) => view.attached || !view.is_live(),
+            (None, Some(terminal)) => terminal.attached,
+            (None, None) => return Err(CoreError::UnknownSession(name.to_owned())),
+        };
+        if fixed {
             return Ok(());
         }
         self.inner
@@ -954,6 +1085,96 @@ impl Runtime {
     /// The command that attaches the terminal of the user to a session.
     pub fn attach_command(&self, name: &str) -> Command {
         self.inner.tmux.attach_command(name)
+    }
+
+    /// Opens a window outside `bdm` in the directory `dir` in the way of
+    /// `mode` (ARCHITECTURE 8.14).
+    pub async fn open_window(&self, dir: &Path, mode: &WindowMode) -> Result<()> {
+        let checked = dir.to_path_buf();
+        if !blocking(move || Ok(checked.is_dir())).await? {
+            return Err(CoreError::TerminalDirMissing(dir.to_path_buf()));
+        }
+        match mode {
+            WindowMode::OuterTmux(outer) => {
+                Ok(outer.new_window(dir, &terminal::dir_name(dir)).await?)
+            }
+            WindowMode::Command(command) => terminal::run_command(command, dir).await,
+        }
+    }
+
+    /// Starts a terminal in the directory `dir` with the pane size `size`
+    /// (ARCHITECTURE 8.14): a shell session with the first free name of
+    /// [`terminal::shell_session_names`]. When `dir` is the worktree of an
+    /// agent session of a bead, the terminal belongs to that bead.
+    pub async fn start_terminal(&self, dir: &Path, size: (u16, u16)) -> Result<TerminalView> {
+        let trees: Vec<(String, PathBuf)> = self
+            .current()
+            .iter()
+            .filter(|view| !view.session.is_project())
+            .filter_map(|view| {
+                let tree = view.session.worktree.as_ref()?;
+                Some((view.session.bead_id.clone(), tree.path.clone()))
+            })
+            .collect();
+        let given = dir.to_path_buf();
+        let (dir, bead) = blocking(move || {
+            if !given.is_dir() {
+                return Err(CoreError::TerminalDirMissing(given));
+            }
+            let dir = canonical_path(&given);
+            let bead = trees
+                .into_iter()
+                .find(|(_, path)| canonical_path(path) == dir)
+                .map(|(bead, _)| bead);
+            Ok((dir, bead))
+        })
+        .await?;
+        let mut user_options = vec![
+            (OPTION_TERMINAL.to_owned(), self.inner.terminal_key.clone()),
+            (OPTION_WORKDIR.to_owned(), path_text(&dir)?),
+        ];
+        if let Some(bead) = bead {
+            user_options.push((OPTION_BEAD.to_owned(), bead));
+        }
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, false).await?;
+        let taken: HashSet<String> = state
+            .panes
+            .iter()
+            .map(|pane| pane.session_name.clone())
+            .collect();
+        let names = terminal::shell_session_names(&dir).filter(|name| !taken.contains(name));
+        for name in names.take(TERMINAL_TRIES) {
+            let spec = NewShell {
+                name: name.clone(),
+                cwd: dir.clone(),
+                width: size.0.max(1),
+                height: size.1.max(1),
+                user_options: user_options.clone(),
+            };
+            match self.inner.tmux.new_shell_session(&spec).await {
+                Ok(()) => {}
+                // A second process took the name since the tick.
+                Err(TmuxError::DuplicateSession(_)) => continue,
+                Err(err) => return Err(err.into()),
+            }
+            tracing::info!(terminal = %name, dir = %dir.display(), "terminal started");
+            self.tick(&mut state, false).await?;
+            return self.terminal(&name).ok_or(CoreError::UnknownSession(name));
+        }
+        Err(TmuxError::DuplicateSession(terminal::dir_name(&dir)).into())
+    }
+
+    /// Kills the terminal `name` and the programs in it.
+    pub async fn stop_terminal(&self, name: &str) -> Result<()> {
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, false).await?;
+        if self.terminal(name).is_none() {
+            return Err(CoreError::UnknownSession(name.to_owned()));
+        }
+        self.kill_terminal(name).await?;
+        tracing::info!(terminal = name, "terminal stopped");
+        self.tick(&mut state, false).await
     }
 
     /// Finds a session by its session name, else by its bead id. For a bead
@@ -987,12 +1208,13 @@ impl Runtime {
     }
 
     /// The sessions of a bead: the live sessions first, then the newest run
-    /// first.
+    /// first. The review sessions of the pull request of the bead are not
+    /// sessions of the bead.
     pub fn bead_sessions(&self, bead_id: &str) -> Vec<SessionView> {
         let mut sessions: Vec<SessionView> = self
             .current()
             .iter()
-            .filter(|view| view.session.bead_id == bead_id)
+            .filter(|view| view.session.bead_id == bead_id && !view.session.is_review())
             .cloned()
             .collect();
         sessions
@@ -1011,7 +1233,7 @@ impl Runtime {
     }
 
     fn capture_opts(&self, name: &str, request: CaptureRequest) -> Result<CaptureOpts> {
-        if self.view(name).is_none() {
+        if self.view(name).is_none() && self.terminal(name).is_none() {
             return Err(CoreError::UnknownSession(name.to_owned()));
         }
         let start = (request.scrollback > 0)
@@ -1035,6 +1257,56 @@ impl Runtime {
             .cloned()
     }
 
+    /// The terminal `name` from the last tick.
+    fn terminal(&self, name: &str) -> Option<TerminalView> {
+        self.inner
+            .terminals
+            .borrow()
+            .iter()
+            .find(|terminal| terminal.name == name)
+            .cloned()
+    }
+
+    /// Checks that `name` is a live agent session or a terminal.
+    fn live_pane(&self, name: &str) -> Result<()> {
+        if self.terminal(name).is_some() {
+            return Ok(());
+        }
+        self.live_view(name).map(drop)
+    }
+
+    /// Kills the terminal `name`. A terminal that ended is not an error.
+    async fn kill_terminal(&self, name: &str) -> Result<()> {
+        match self.inner.tmux.kill_session(name).await {
+            Ok(()) => Ok(()),
+            Err(err) if err.is_not_found() => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Kills the terminals that started in one of `dirs` or below it. A
+    /// terminal that tmux does not kill gives a warning in the log. Returns
+    /// the number of terminals that ended. The caller holds the state lock,
+    /// so no terminal starts in the meantime.
+    async fn stop_terminals_in(&self, dirs: &[&Path]) -> usize {
+        let names: Vec<String> = self
+            .inner
+            .terminals
+            .borrow()
+            .iter()
+            .filter(|terminal| dirs.iter().any(|dir| terminal.dir.starts_with(dir)))
+            .map(|terminal| terminal.name.clone())
+            .collect();
+        let mut stopped = 0;
+        for name in names {
+            match self.kill_terminal(&name).await {
+                Ok(()) => stopped += 1,
+                Err(err) => tracing::warn!(terminal = %name, %err, "cannot stop the terminal"),
+            }
+        }
+        stopped
+    }
+
     fn live_view(&self, name: &str) -> Result<SessionView> {
         let view = self
             .view(name)
@@ -1053,7 +1325,9 @@ impl Runtime {
         let live = self
             .current()
             .iter()
-            .find(|view| view.is_live() && view.session.bead_id == bead_id)
+            .find(|view| {
+                view.is_live() && view.session.bead_id == bead_id && !view.session.is_review()
+            })
             .map(|view| view.session.name.clone());
         let name = match live {
             Some(name) => Some(name),
@@ -1094,7 +1368,7 @@ impl Runtime {
                 return Ok(lock);
             }
         }
-        Err(beadmux_tmux::TmuxError::DuplicateSession(base.to_owned()).into())
+        Err(TmuxError::DuplicateSession(base.to_owned()).into())
     }
 
     /// Takes the name lock of the session `name` for `purpose`. Another
@@ -1157,7 +1431,8 @@ impl Runtime {
         let _lock = blocking(move || locks::lock(&path)).await?;
         let root = &inner.options.project_root;
         worktree::remove(root, &tree.path).await?;
-        if !delete_branch {
+        // The detached worktree of a review has no branch.
+        if !delete_branch || tree.branch.is_empty() {
             return Ok(BranchOutcome::Kept);
         }
         Ok(match worktree::delete_branch(root, &tree.branch).await {
@@ -1167,6 +1442,23 @@ impl Runtime {
                 BranchOutcome::NotDeleted(err.to_string())
             }
         })
+    }
+
+    /// Makes the detached worktree of a review session with the git lock
+    /// and the worktree lock, like [`Runtime::prepare_worktree`].
+    async fn prepare_review(&self, name: &str, review: &ReviewBrief) -> Result<worktree::Prepared> {
+        let inner = &self.inner;
+        let _git = inner.git.lock().await;
+        let path = inner.worktree_lock.clone();
+        let _lock = blocking(move || locks::lock(&path)).await?;
+        worktree::prepare_review(
+            &inner.options.project_root,
+            &inner.config.agent.worktree_dir,
+            name,
+            review.number,
+            &review.head_oid,
+        )
+        .await
     }
 
     /// Makes the worktree of a new session. The worktree lock of the project
@@ -1185,8 +1477,8 @@ impl Runtime {
         .await
     }
 
-    /// True when the session starts in a sandbox: a bead session with the
-    /// setting `agent.sandbox`.
+    /// True when the session starts in a sandbox: a bead session or a review
+    /// session with the setting `agent.sandbox`.
     fn sandboxed(&self, session: &AgentSession) -> bool {
         !session.is_project() && self.inner.config.agent.sandbox
     }
@@ -1216,6 +1508,7 @@ impl Runtime {
             git,
             section: &inner.config.agent,
             agent_domains,
+            bd_server: BdServer::of_workspace(&inner.options.workspace).as_ref(),
         })
     }
 
@@ -1269,7 +1562,7 @@ impl Runtime {
             return self.kill_own_session(state, name).await;
         }
         if state.panes.iter().any(|pane| pane.session_name == name) {
-            return Err(beadmux_tmux::TmuxError::DuplicateSession(name.to_owned()).into());
+            return Err(TmuxError::DuplicateSession(name.to_owned()).into());
         }
         Ok(())
     }

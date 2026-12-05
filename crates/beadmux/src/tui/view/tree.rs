@@ -1,9 +1,11 @@
 //! The tree panel.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use beadmux_beads::{BeadTree, MarkSummary, TreeRow};
 use beadmux_core::runtime::SessionView;
+use beadmux_core::terminal::TerminalView;
 use beadmux_core::{AgentStatus, RootState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -11,10 +13,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, Overlay, PROJECT_ID, ProjectRow};
+use crate::tui::hit::{self, TreeLine};
 use crate::tui::last_update::LastUpdate;
 use crate::tui::mark::AgentMark;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
+
+use super::prs::{self, PrRow};
 
 /// The title of the project section.
 const PROJECT_TITLE: &str = "Project root";
@@ -33,10 +38,14 @@ const MIN_BRANCH: usize = 4;
 /// Draws the project section and the tree. Returns the cursor position
 /// when the filter input is open.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let used = project_section(app, area, buf);
-    let area = Rect {
+    let rows = app.rows();
+    let lines = hit::tree_lines(app, &rows);
+    project_section(app, &lines, area, buf);
+    let used = lines.iter().take_while(|line| line.in_project()).count();
+    let used = u16::try_from(used).unwrap_or(u16::MAX);
+    let beads_area = Rect {
         y: area.y + used,
-        height: area.height - used,
+        height: area.height.saturating_sub(used),
         ..area
     };
     let Some(tree) = &app.tree else {
@@ -47,6 +56,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             )]),
             None => DocLine::new(vec![Span::styled("Loading the beads…", theme::dim())]),
         };
+        let area = beads_area;
         for (y, line) in
             (area.y..area.bottom()).zip(text::wrap(&[message], usize::from(area.width)))
         {
@@ -54,7 +64,6 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
         return None;
     };
-    let rows = app.rows();
     let height = u16::try_from(app.tree_height()).unwrap_or(u16::MAX);
     if rows.is_empty() {
         let message = if tree.is_empty() {
@@ -63,10 +72,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             "No beads match the filter."
         };
         buf.set_line(
-            area.x,
-            area.y,
+            beads_area.x,
+            beads_area.y,
             &Line::styled(message, theme::dim()),
-            area.width,
+            beads_area.width,
         );
     }
     let id_width = rows
@@ -74,11 +83,20 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(|r| text::width(r.id.as_str()))
         .max()
         .unwrap_or(0);
-    let selected = app.selected_id();
+    // A selected terminal row or pull request row takes the selection from
+    // its bead row.
+    let terminal = app.selected_terminal().map(|t| t.name.as_str());
+    let pr = app
+        .selected_pr()
+        .filter(|_| !app.header_selected())
+        .map(|pr| pr.number);
+    let selected = app
+        .selected_id()
+        .filter(|_| terminal.is_none() && pr.is_none());
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
     let work = beads_with_work(&app.sessions);
-    let parts: Vec<Option<RowParts>> = rows
+    let mut parts: Vec<Option<RowParts>> = rows
         .iter()
         .map(|row| {
             let has_work = work.contains(row.id.as_str());
@@ -86,31 +104,51 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         })
         .collect();
     let column = update_column(&parts, &updates, width);
-    // An empty line (`None`) separates the groups of the roots.
-    let lines = rows
+    let mut pr_rows: Vec<Option<PrRow>> = lines
         .iter()
-        .zip(parts)
-        .zip(&updates)
-        .flat_map(|item| {
-            let gap = item.0.0.gap_above.then_some(None);
-            gap.into_iter().chain([Some(item)])
+        .map(|line| match *line {
+            TreeLine::BeadPr(i, j) => {
+                let list = app.prs_of(&rows[i].id);
+                let view = list.get(j)?;
+                let on = pr == Some(view.number) && app.selected_id() == Some(&rows[i].id);
+                let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
+                Some(PrRow::new(app, view, indent, on))
+            }
+            _ => None,
         })
-        .skip(app.tree_offset)
-        .take(usize::from(height));
-    for (y, item) in (area.y..).zip(lines) {
-        let Some(((row, parts), update)) = item else {
-            continue;
+        .collect();
+    let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    for ((y, line), pr_row) in (area.y..area.bottom()).zip(&lines).zip(&mut pr_rows) {
+        let (line, band) = match *line {
+            TreeLine::Bead(i) => {
+                let line = parts[i].take().map_or_else(Line::default, |parts| {
+                    parts.line(updates[i].as_ref(), column, width)
+                });
+                (line, selected == Some(&rows[i].id))
+            }
+            TreeLine::Terminal(i, j) => {
+                let list = app.terminals_of(&rows[i].id);
+                let Some(view) = list.get(j) else { continue };
+                let on = terminal == Some(view.name.as_str());
+                let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
+                let dir = dir_shown(&list, view, None);
+                (terminal_line(view, indent, dir, on, width), on)
+            }
+            TreeLine::BeadPr(..) => {
+                let Some(row) = pr_row.take() else { continue };
+                let on = row.selected();
+                (row.line(pr_columns, width), on)
+            }
+            _ => continue,
         };
-        let line = parts.map_or_else(Line::default, |parts| {
-            parts.line(update.as_ref(), column, width)
-        });
-        if selected == Some(&row.id) {
+        if band {
             select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
     }
     if app.filter_line() {
-        return filter_line(app, Rect::new(area.x, area.y + height, area.width, 1), buf);
+        let y = beads_area.y + height;
+        return filter_line(app, Rect::new(area.x, y, area.width, 1), buf);
     }
     None
 }
@@ -121,6 +159,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
 fn beads_with_work(sessions: &[SessionView]) -> HashSet<&str> {
     sessions
         .iter()
+        // The commits of a review worktree are the commits of the pull
+        // request, not work of the bead.
+        .filter(|view| !view.session.is_review())
         .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()))
         .map(|view| view.session.bead_id.as_str())
         .collect()
@@ -132,51 +173,88 @@ fn select_band(x: u16, y: u16, width: u16, buf: &mut Buffer) {
     buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
 }
 
-/// Draws the project section above the beads: a title, a row for each
-/// project session, and a rule. Without a project session, one row starts
-/// a session. Returns the number of lines.
-fn project_section(app: &App, area: Rect, buf: &mut Buffer) -> u16 {
+/// Draws the lines of the project section above the beads: a title, a row
+/// for each project session in the window, and a rule. Without a project
+/// session, one row starts a session.
+fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) {
     let width = usize::from(area.width);
     let sessions = app.sessions_of(&PROJECT_ID);
     let starting = app.starting.contains(&PROJECT_ID);
-    let title = section_title(
-        width,
-        starting && !sessions.is_empty(),
-        app.root_state.as_ref(),
-    );
-    let mut lines = vec![(title, app.title_selected())];
     let session_selected = app.project_row() == Some(ProjectRow::Session);
-    if sessions.is_empty() {
-        lines.push((start_line(starting, session_selected), session_selected));
-    } else {
-        let current = app.project_index();
-        let window = app.project_window();
-        let rows: Vec<SessionRow> = sessions
-            .iter()
-            .enumerate()
-            .take(window.end)
-            .skip(window.start)
-            .map(|(i, view)| {
+    let current = app.project_index();
+    let session_rows: Vec<SessionRow> = lines
+        .iter()
+        .filter_map(|line| match *line {
+            TreeLine::ProjectSession(i) => sessions.get(i).map(|view| {
                 let selected = session_selected && current == Some(i);
                 SessionRow::new(app, view, selected)
-            })
-            .collect();
-        let columns = session_columns(&rows, width);
-        for row in rows {
-            let selected = row.selected;
-            lines.push((row.line(columns, width), selected));
-        }
-    }
-    lines.push((Line::styled("─".repeat(width), theme::border()), false));
-    let mut used = 0;
-    for ((line, selected), y) in lines.iter().zip(area.y..area.bottom()) {
-        if *selected {
+            }),
+            _ => None,
+        })
+        .collect();
+    let columns = session_columns(&session_rows, width);
+    let mut session_rows = session_rows.into_iter();
+    let terminals = app.terminals_of(&PROJECT_ID);
+    let terminal = app.selected_terminal().map(|t| t.name.as_str());
+    let home = Some(app.project.root.as_path());
+    let section = app.section_prs();
+    let selected_pr = app
+        .selected_pr()
+        .filter(|_| app.project_row() == Some(ProjectRow::Pr))
+        .map(|pr| pr.number);
+    let mut pr_rows: Vec<Option<PrRow>> = lines
+        .iter()
+        .map(|line| match *line {
+            TreeLine::PrRow(i) => section
+                .get(i)
+                .map(|pr| PrRow::new(app, pr, 2, selected_pr == Some(pr.number))),
+            _ => None,
+        })
+        .collect();
+    let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    for ((y, line), pr_row) in (area.y..area.bottom()).zip(lines).zip(&mut pr_rows) {
+        let (line, selected) = match *line {
+            TreeLine::ProjectTitle => {
+                let title = section_title(
+                    width,
+                    starting && !sessions.is_empty(),
+                    app.root_state.as_ref(),
+                );
+                (title, app.title_selected())
+            }
+            TreeLine::ProjectStart => (start_line(starting, session_selected), session_selected),
+            TreeLine::ProjectSession(_) => match session_rows.next() {
+                Some(row) => {
+                    let selected = row.selected;
+                    (row.line(columns, width), selected)
+                }
+                None => continue,
+            },
+            TreeLine::ProjectTerminal(j) => {
+                let Some(view) = terminals.get(j) else {
+                    continue;
+                };
+                let on = app.project_row() == Some(ProjectRow::Terminal)
+                    && terminal == Some(view.name.as_str());
+                let dir = dir_shown(&terminals, view, home);
+                (terminal_line(view, 2, dir, on, width), on)
+            }
+            TreeLine::PrTitle => (prs::title_line(app, width), app.pr_title_selected()),
+            TreeLine::PrRow(_) => {
+                let Some(row) = pr_row.take() else { continue };
+                let on = row.selected();
+                (row.line(pr_columns, width), on)
+            }
+            TreeLine::ProjectRule => (Line::styled("─".repeat(width), theme::border()), false),
+            TreeLine::Gap | TreeLine::Bead(_) | TreeLine::Terminal(..) | TreeLine::BeadPr(..) => {
+                continue;
+            }
+        };
+        if selected {
             select_band(area.x, y, area.width, buf);
         }
-        buf.set_line(area.x, y, line, area.width);
-        used += 1;
+        buf.set_line(area.x, y, &line, area.width);
     }
-    used
 }
 
 /// The title row: `⌂ Project root · main · 3 changed`. The git state
@@ -258,6 +336,47 @@ fn start_line(starting: bool, selected: bool) -> Line<'static> {
 /// The width of the left part of a session row: the indent and the status
 /// glyph.
 const SESSION_LEFT: usize = 4;
+
+/// The column of the `$` of a terminal row from the indent of its bead
+/// row: below the priority of the bead.
+const TERMINAL_INDENT: usize = 4;
+
+/// True when a terminal row shows its directory: the terminals of the row
+/// are in more than one directory, or the directory is not `home`.
+fn dir_shown(list: &[&TerminalView], terminal: &TerminalView, home: Option<&Path>) -> bool {
+    home.is_some_and(|home| terminal.dir != home) || list.iter().any(|t| t.dir != terminal.dir)
+}
+
+/// A terminal row: `$`, the label and, with `dir`, the directory name.
+/// `indent` is the column of the `$`. A long label hides the directory.
+fn terminal_line(
+    terminal: &TerminalView,
+    indent: usize,
+    dir: bool,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let room = width.saturating_sub(indent + 2);
+    let label = text::truncate(terminal.label(), room);
+    let style = if selected {
+        Style::new()
+            .fg(theme::ACCENT_BRIGHT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    let rest = room.saturating_sub(text::width(&label));
+    let mut spans = vec![
+        Span::raw(" ".repeat(indent)),
+        Span::styled("$ ", theme::accent()),
+        Span::styled(label, style),
+    ];
+    if dir {
+        let name = format!(" · {}", terminal.dir_name());
+        spans.push(Span::styled(text::truncate(&name, rest), theme::dim()));
+    }
+    Line::from(spans)
+}
 
 /// The parts of a project session row before the layout.
 struct SessionRow {
@@ -390,8 +509,9 @@ impl RowParts {
         } else {
             (theme::dim(), Style::new())
         };
+        let indent = hit::arrow_columns(row.depth).start;
         let left = vec![
-            Span::raw("  ".repeat(row.depth)),
+            Span::raw(" ".repeat(indent)),
             Span::styled(expand, theme::dim()),
             Span::styled(format!("{glyph} "), tone(status_style)),
             Span::styled(

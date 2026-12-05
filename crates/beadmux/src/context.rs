@@ -326,6 +326,15 @@ pub fn bd_config(config: &Config, dir: &Path) -> BdCliConfig {
     }
 }
 
+/// A `bd` CLI client for the workspace `workspace`, for the bead comment of
+/// a pull request. It runs `bd` also when the beads backend is `bd serve`.
+pub fn workspace_bd(config: &Config, workspace: &Path) -> BdCli {
+    BdCli::new(BdCliConfig {
+        beads_dir: Some(workspace.to_path_buf()),
+        ..bd_config(config, &project_root_of(workspace))
+    })
+}
+
 /// Runs `bd where` from `dir`. Returns a client for the workspace.
 pub async fn discover(config: &Config, dir: &Path) -> anyhow::Result<(BdCli, WhereInfo)> {
     let dir = std::fs::canonicalize(dir)

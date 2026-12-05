@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -11,9 +11,10 @@ use crate::control::ControlClient;
 use crate::error::{TmuxError, classify};
 use crate::escape;
 use crate::model::{
-    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_PANES_FORMAT, LIST_TITLES_FORMAT,
-    NewSession, PaneInfo, PaneState, STATE_FORMAT, TmuxVersion, is_valid_session_name,
-    parse_client_line, parse_pane_line, parse_state, parse_title_line,
+    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_COMMANDS_FORMAT, LIST_DATA_FORMAT,
+    LIST_PANES_FORMAT, LIST_TITLES_FORMAT, NewSession, NewShell, PaneInfo, PaneState, STATE_FORMAT,
+    TmuxVersion, is_valid_session_name, parse_client_line, parse_command_line, parse_data_line,
+    parse_pane_line, parse_state, parse_title_line,
 };
 
 /// Environment variables that tmux reads to find the current client.
@@ -99,22 +100,12 @@ impl Tmux {
         if spec.argv.is_empty() {
             return Err(invalid("the argv of the program is empty"));
         }
-        let cwd = spec
-            .cwd
-            .to_str()
-            .ok_or_else(|| invalid("the start directory is not valid UTF-8"))?;
-        // tmux starts the program in the home directory when the start
-        // directory does not exist.
-        match tokio::fs::metadata(&spec.cwd).await {
-            Ok(meta) if meta.is_dir() => {}
-            _ => return Err(invalid(format!("the directory {cwd} does not exist"))),
-        }
+        let cwd = start_directory(&spec.cwd).await?;
 
         let mut args = strings(&["new-session", "-d", "-s", &spec.name]);
         args.extend(strings(&["-x", &spec.width.to_string()]));
         args.extend(strings(&["-y", &spec.height.to_string()]));
-        // tmux expands formats in the start directory.
-        args.extend(["-c".to_owned(), escape::arg(&escape::format_text(cwd))]);
+        args.extend(["-c".to_owned(), cwd]);
         for (key, value) in &spec.env {
             if key.is_empty() || key.contains('=') {
                 return Err(invalid(format!(
@@ -132,26 +123,29 @@ impl Tmux {
         }
         args.extend(spec.argv.iter().map(|value| escape::arg(value)));
 
-        for (key, value) in [("remain-on-exit", "on"), ("window-size", "manual")] {
-            args.push(SEPARATOR.to_owned());
-            args.extend(strings(&["set-option", "-t", &target, key, value]));
-        }
-        for (key, value) in &spec.user_options {
-            if !key.starts_with('@') || key.len() < 2 {
-                return Err(invalid(format!(
-                    "the user option {key:?} does not start with @"
-                )));
-            }
-            args.push(SEPARATOR.to_owned());
-            args.extend(strings(&["set-option", "-t", &target, "--"]));
-            args.extend([escape::arg(key), escape::arg(value)]);
-        }
+        push_options(&mut args, &target, "on", &spec.user_options)?;
         self.run(args, Some(&spec.name)).await.map(drop)
     }
 
-    /// Lists all panes of all sessions, their titles, and the clients of
-    /// the sessions, with one tmux call (`list-panes -a`, `list-clients` and
-    /// `list-panes -a` again for the titles).
+    /// Starts a detached session that runs the default shell of tmux in
+    /// `spec.cwd`. The session gets `remain-on-exit off`, so it ends with
+    /// its shell, `window-size manual` and `spec.user_options`. A session
+    /// with the same name gives [`TmuxError::DuplicateSession`].
+    pub async fn new_shell_session(&self, spec: &NewShell) -> Result<(), TmuxError> {
+        let target = pane_target(&spec.name)?;
+        let cwd = start_directory(&spec.cwd).await?;
+        let mut args = strings(&["new-session", "-d", "-s", &spec.name]);
+        args.extend(strings(&["-x", &spec.width.to_string()]));
+        args.extend(strings(&["-y", &spec.height.to_string()]));
+        args.extend(["-c".to_owned(), cwd]);
+        push_options(&mut args, &target, "off", &spec.user_options)?;
+        self.run(args, Some(&spec.name)).await.map(drop)
+    }
+
+    /// Lists all panes of all sessions, their titles, their terminal data,
+    /// and the clients of the sessions, with one tmux call (`list-panes -a`,
+    /// `list-clients`, and `list-panes -a` again for the titles, the data
+    /// and the program names).
     ///
     /// [`PaneInfo::attached`] counts only the clients that are not in
     /// control mode, so a [`ControlClient`] does not make a session
@@ -164,7 +158,10 @@ impl Tmux {
             LIST_CLIENTS_FORMAT,
             SEPARATOR,
         ]));
-        args.extend(strings(&["list-panes", "-a", "-F", LIST_TITLES_FORMAT]));
+        for format in [LIST_TITLES_FORMAT, LIST_DATA_FORMAT] {
+            args.extend(strings(&["list-panes", "-a", "-F", format, SEPARATOR]));
+        }
+        args.extend(strings(&["list-panes", "-a", "-F", LIST_COMMANDS_FORMAT]));
         let stdout = match self.run(args, None).await {
             Ok(stdout) => stdout,
             Err(TmuxError::NoServer) => return Ok(Vec::new()),
@@ -173,6 +170,8 @@ impl Tmux {
         let mut panes = Vec::new();
         let mut attached = HashSet::new();
         let mut titles = HashMap::new();
+        let mut data = HashMap::new();
+        let mut commands = HashMap::new();
         for line in stdout.lines().filter(|line| !line.is_empty()) {
             if let Some(pane) = parse_pane_line(line) {
                 panes.push(pane);
@@ -180,17 +179,25 @@ impl Tmux {
                 attached.insert(session.to_owned());
             } else if let Some((pane_id, title)) = parse_title_line(line) {
                 titles.entry(pane_id).or_insert(title);
+            } else if let Some(pane) = parse_data_line(line) {
+                data.entry(pane.pane_id).or_insert(pane);
+            } else if let Some((pane_id, command)) = parse_command_line(line) {
+                commands.entry(pane_id).or_insert(command);
             } else if !line.starts_with("client") {
                 tracing::debug!(line, "tmux: ignore a list-panes line");
             }
         }
+        let owned = |text: Option<&str>| text.map(str::to_owned);
         for pane in &mut panes {
+            let id = pane.pane_id.as_str();
             pane.attached = attached.contains(&pane.session_name);
-            pane.title = titles
-                .get(pane.pane_id.as_str())
-                .copied()
-                .flatten()
-                .map(str::to_owned);
+            pane.title = owned(titles.get(id).copied().flatten());
+            pane.command = owned(commands.get(id).copied().flatten());
+            if let Some(data) = data.get(id) {
+                pane.terminal = owned(data.terminal);
+                pane.created = data.created;
+                pane.workdir = owned(data.workdir);
+            }
         }
         Ok(panes)
     }
@@ -479,7 +486,11 @@ impl Tmux {
 }
 
 /// Returns stdout for a successful call, or the matching error.
-fn check(args: &[String], output: Output, session: Option<&str>) -> Result<String, TmuxError> {
+pub(crate) fn check(
+    args: &[String],
+    output: Output,
+    session: Option<&str>,
+) -> Result<String, TmuxError> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -507,12 +518,51 @@ fn pane_target(name: &str) -> Result<String, TmuxError> {
     Ok(format!("={name}:"))
 }
 
+/// The value of `-c` for the directory `dir`, after a check that `dir` is a
+/// directory. tmux starts the program in the home directory when the start
+/// directory does not exist, and it expands formats in the value.
+pub(crate) async fn start_directory(dir: &Path) -> Result<String, TmuxError> {
+    let text = dir
+        .to_str()
+        .ok_or_else(|| invalid("the start directory is not valid UTF-8"))?;
+    match tokio::fs::metadata(dir).await {
+        Ok(meta) if meta.is_dir() => Ok(escape::arg(&escape::format_text(text))),
+        _ => Err(invalid(format!("the directory {text} does not exist"))),
+    }
+}
+
 fn check_name(name: &str) -> Result<(), TmuxError> {
     if is_valid_session_name(name) {
         Ok(())
     } else {
         Err(invalid(format!("the session name {name:?} is not valid")))
     }
+}
+
+/// Adds the `set-option` commands of a new session to `args`:
+/// `remain-on-exit` with the value `remain`, `window-size manual` and the
+/// user options. Each user option key must start with `@`.
+fn push_options(
+    args: &mut Vec<String>,
+    target: &str,
+    remain: &str,
+    user_options: &[(String, String)],
+) -> Result<(), TmuxError> {
+    for (key, value) in [("remain-on-exit", remain), ("window-size", "manual")] {
+        args.push(SEPARATOR.to_owned());
+        args.extend(strings(&["set-option", "-t", target, key, value]));
+    }
+    for (key, value) in user_options {
+        if !key.starts_with('@') || key.len() < 2 {
+            return Err(invalid(format!(
+                "the user option {key:?} does not start with @"
+            )));
+        }
+        args.push(SEPARATOR.to_owned());
+        args.extend(strings(&["set-option", "-t", target, "--"]));
+        args.extend([escape::arg(key), escape::arg(value)]);
+    }
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> TmuxError {
