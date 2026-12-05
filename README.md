@@ -85,7 +85,8 @@ committed, or commits that are not in the base branch.
 - Agent status (starting, running, waiting, idle, exited) from Claude Code
   hooks. Pane parsing is the fallback.
 - Type into an agent in the right panel, without a change of layout. `Enter`
-  gives the keyboard to the agent, and `Ctrl-q` gives it back to the tree.
+  or a click on the agent gives the keyboard to the agent. `Ctrl-q` or a
+  click on the tree gives it back to the tree.
 - Attach full screen to the tmux session of an agent, and detach back to
   `bdm`.
 - Send a one-line prompt to an agent without a focus or an attach.
@@ -714,13 +715,15 @@ shows an error.
 | Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal or a pull request. A click never starts an agent |
 | Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
+| Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
 | Wheel over the tree | Move the selection one row for each wheel step |
 | Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
 | Wheel while the help is open | Scroll the help |
 
-During the focus on an agent, only the wheel over the right panel has an
-effect. The exit key stays the only way to end the focus. While a dialog is
-open, `bdm` ignores the mouse.
+During the focus on an agent, the wheel over the right panel scrolls. A click
+in the tree ends the focus and selects the row under the mouse. `bdm` ignores
+the other mouse events during the focus. While a dialog is open, `bdm`
+ignores the mouse.
 
 While `bdm` reads the mouse, a plain drag does not select text. Hold the
 modifier key of your terminal while you drag:
