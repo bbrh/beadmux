@@ -2473,7 +2473,7 @@ async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
     }
     for denied in [
         env.root.join(".bdd/worktrees"),
-        env.root.join(".claude/settings.json"),
+        env.root.join(".claude"),
         env.root.join(".mcp.json"),
     ] {
         let denied = denied.display().to_string();

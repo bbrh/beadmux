@@ -233,8 +233,8 @@ the tmux panes, the `bead/<id>` branches and the review on the host.
   - For a session in the project root (`w`, `--no-worktree`): the git
     directory, but not its `config`, `commondir`, `hooks`, `worktrees`,
     `modules` and `info`. This agent commits to the current branch, so it
-    can move all branches. It cannot write the worktrees of other sessions
-    and the Claude Code settings of the project.
+    can move all branches. It cannot write the worktrees of other sessions,
+    the `.claude` directory and `.mcp.json` of the project.
 - The Bash commands cannot read the home directory. They can read the
   project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`. A
   program below the home directory, for example in `~/.local/bin` or

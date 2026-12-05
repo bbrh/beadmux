@@ -1729,7 +1729,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | --- | --- | --- |
 | Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json` and `.env` of the workspace |
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
-| In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` of the project root and the git top level |
+| In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 
 `agent.sandbox_write` comes after these paths. `<common>` is the common git
 directory. In a worktree, the agent cannot move other branches, for example
@@ -1740,7 +1740,10 @@ directory, and the files that send the bead data to another place. git
 reads its configuration and hooks from the directory in `commondir`, and
 the configuration of each submodule from `modules`. `bdd` runs `git
 worktree add` and `git rev-parse` in the project root on the host, so these
-files must stay out of reach also in a session in the project root. The worktree check (8.9) and `git worktree remove` read
+files must stay out of reach also in a session in the project root.
+Claude Code also refuses to rename an ancestor of a denied path, so the
+agent cannot move `.git` or `.bdd` and write below the new name. On Linux,
+a read-only bind of bubblewrap moves with its directory. The worktree check (8.9) and `git worktree remove` read
 `commondir` of the administrative directory. `bdd` finds the administrative
 directory in `<common>/worktrees/*/gitdir`, never in the `.git` file of the
 worktree. The sandbox also denies writes to that file, so a git command of
@@ -2470,7 +2473,11 @@ only `PATH`, `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, `TMPDIR` and the
 variables of `bdd`. Step 2: the commit on `bead/<id>` worked. The first run
 found that `bd` failed on `~/.dolt`; the Dolt root of 8.13 is the fix, and
-the second run updated the bead. Step 3: as described.
+the second run updated the bead. Step 3: as described. A third run
+checked a session in the project root: the renames of `.bdd` and `.git`,
+and the writes to the `.git` file of another worktree, to `.claude/hooks/`
+and to `.git/commondir`, failed. A write of a new file in the project root
+worked.
 
 ## 15. Risks and open questions
 

@@ -23,7 +23,7 @@
 //! `metadata.json` and `.env` of the workspace. A session in the project root can write the common git
 //! directory, but not its `config`, `config.worktree`, `commondir`, `hooks`,
 //! `worktrees`, `modules` and `info`, and not the worktrees of the other
-//! sessions and the Claude Code project settings. git reads its
+//! sessions, the `.claude` directory and `.mcp.json`. git reads its
 //! configuration from the directory in `commondir`, and the configuration
 //! of each submodule from `modules`.
 //!
@@ -152,13 +152,10 @@ impl SandboxRules {
                 // project root, which this session can write.
                 let trees = worktrees_root(&git.toplevel, &input.section.worktree_dir);
                 add(&mut rules.deny_write, &trees)?;
-                // The settings that an unsandboxed project session loads.
+                // The settings, hook scripts and MCP servers that an
+                // unsandboxed project session loads.
                 for dir in [input.project_root, git.toplevel.as_path()] {
-                    for name in [
-                        ".claude/settings.json",
-                        ".claude/settings.local.json",
-                        ".mcp.json",
-                    ] {
+                    for name in [".claude", ".mcp.json"] {
                         add(&mut rules.deny_write, &dir.join(name))?;
                     }
                 }
@@ -383,11 +380,9 @@ mod tests {
                 "/home/u/repo/.git/modules",
                 "/home/u/repo/.git/info",
                 "/home/u/repo/.bdd/worktrees",
-                "/home/u/repo/sub/.claude/settings.json",
-                "/home/u/repo/sub/.claude/settings.local.json",
+                "/home/u/repo/sub/.claude",
                 "/home/u/repo/sub/.mcp.json",
-                "/home/u/repo/.claude/settings.json",
-                "/home/u/repo/.claude/settings.local.json",
+                "/home/u/repo/.claude",
                 "/home/u/repo/.mcp.json",
             ])
         );
