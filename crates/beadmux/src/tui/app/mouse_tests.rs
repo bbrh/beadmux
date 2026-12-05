@@ -18,7 +18,7 @@ use ratatui::text::Text;
 use super::*;
 use crate::tui::layout::Panel;
 use crate::tui::testutil::{
-    self, beads, clock, grouped_beads, key, loaded, press, select, session,
+    self, beads, clock, ctrl, grouped_beads, key, loaded, press, select, session,
 };
 use crate::tui::{theme, view};
 
@@ -258,7 +258,6 @@ fn a_click_outside_the_rows_has_no_effect() {
         (tree.x + 5, tree.bottom() - 1),
         (tree.x, areas.rule),
         (tree.x, areas.status.y),
-        (right_area(&app).x + 5, 10),
     ];
     for at in places {
         app.take_dirty();
@@ -358,18 +357,23 @@ fn a_click_on_the_other_tab_changes_the_view() {
     click_title(&mut app, "Details");
     assert_eq!(app.right_view(), PanelView::Details);
     let agent = locate(&app, "Agent", title_row(&app));
-    click(&mut app, (agent.0 + 4, agent.1));
-    assert_eq!(app.right_view(), PanelView::Agent, "the last column");
-
-    app.take_dirty();
-    assert!(click(&mut app, agent).is_empty());
-    assert!(!app.take_dirty(), "the current tab");
-    click(&mut app, (agent.0 + 6, agent.1));
-    assert_eq!(app.right_view(), PanelView::Agent, "the tab separator");
+    let details = locate(&app, "Details", title_row(&app));
     let (_, y) = locate(&app, "bdtest-hkd.2 · Session store", title_row(&app));
-    let x = right_area(&app).x;
-    click(&mut app, (x, y));
-    assert_eq!(app.right_view(), PanelView::Agent, "the panel title");
+    let places = [
+        (details, "the current tab"),
+        ((agent.0 + 6, agent.1), "the tab separator"),
+        ((right_area(&app).x, y), "the panel title"),
+    ];
+    for (at, place) in places {
+        app.take_dirty();
+        assert!(click(&mut app, at).is_empty(), "{place}");
+        assert!(!app.take_dirty(), "{place}");
+        assert_eq!(app.right_view(), PanelView::Details, "{place}");
+    }
+    let cmds = click(&mut app, (agent.0 + 4, agent.1));
+    assert_eq!(app.right_view(), PanelView::Agent, "the last column");
+    assert!(app.focus.is_none(), "the other tab gives no focus");
+    assert!(inputs(&cmds).is_empty());
 
     // Without an agent, the click gives the message of Tab.
     select(&mut app, "bdtest-k2m");
@@ -403,13 +407,23 @@ fn the_narrow_layout_sends_the_mouse_to_the_visible_panel() {
     wheel(&mut app, false, row);
     assert_eq!(app.agent_scroll, 0);
 
-    assert!(click(&mut app, other).is_empty());
-    assert_eq!(selected(&app), "bdtest-hkd.1", "the tree is not visible");
     click_title(&mut app, "Details");
     assert_eq!(app.right_view(), PanelView::Details);
     assert_eq!(app.panel, Panel::Right);
+    assert!(click(&mut app, other).is_empty());
+    assert_eq!(selected(&app), "bdtest-hkd.1", "the tree is not visible");
     update(&mut app, key(KeyCode::Tab));
     assert_eq!(app.panel, Panel::Tree, "the view changed on this visit");
+
+    // A click in the Agent view of the right panel gives the live focus.
+    update(&mut app, key(KeyCode::Tab));
+    click_title(&mut app, "Agent");
+    click(&mut app, other);
+    assert_eq!(
+        app.focus.as_ref().map(|f| f.name.as_str()),
+        Some("bdm-bdtest-hkd_1")
+    );
+    assert_eq!(app.panel, Panel::Right);
 }
 
 #[tokio::test]
@@ -506,7 +520,7 @@ fn the_wheel_scrolls_the_help_and_clicks_do_nothing() {
 }
 
 #[test]
-fn the_live_focus_takes_only_the_wheel_over_the_right_panel() {
+fn the_live_focus_takes_the_wheel_over_the_right_panel_and_a_click_on_the_tree() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.1");
     update(&mut app, key(KeyCode::Enter));
@@ -514,23 +528,104 @@ fn the_live_focus_takes_only_the_wheel_over_the_right_panel() {
     let tree = tree_area(&app);
     let other = locate(&app, "bdtest-hkd.3", tree);
     assert!(find(&app, "Details", title_row(&app)).is_none(), "no tabs");
-    let tab = (right_area(&app).right() - 3, 0);
+    let right = right_area(&app);
+    let tab = (right.right() - 3, 0);
+    let at = (right.x + 10, right.y + 10);
+    let status = app.areas().status;
     app.take_dirty();
-    assert!(click(&mut app, other).is_empty());
     assert!(wheel(&mut app, true, other).is_empty());
     assert!(click(&mut app, tab).is_empty());
+    assert!(click(&mut app, at).is_empty());
+    assert!(click(&mut app, (status.x + 2, status.y)).is_empty());
     assert!(!app.take_dirty());
     assert_eq!(selected(&app), "bdtest-hkd.1");
     assert_eq!(app.right_view(), PanelView::Agent);
 
-    let right = right_area(&app);
-    let at = (right.x + 10, right.y + 10);
     wheel(&mut app, true, at);
     assert_eq!(app.agent_scroll, 3);
     assert!(app.focus.is_some());
     // Input brings the view back to the live end.
     update(&mut app, key(KeyCode::Char('x')));
     assert_eq!(app.agent_scroll, 0);
+
+    // A click on a row of the tree ends the focus and selects the row.
+    let cmds = click(&mut app, other);
+    assert!(app.focus.is_none());
+    assert!(inputs(&cmds).is_empty(), "the agent gets no input");
+    assert_eq!(selected(&app), "bdtest-hkd.3");
+    assert_eq!(flash_text(&app), "", "no message");
+
+    // A click on an empty place of the tree also ends the focus.
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.focus.is_some());
+    app.take_dirty();
+    click(&mut app, (tree.x + 5, tree.bottom() - 1));
+    assert!(app.take_dirty());
+    assert!(app.focus.is_none());
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    assert_eq!(app.right_view(), PanelView::Agent);
+}
+
+#[test]
+fn a_click_in_the_agent_view_gives_the_live_focus() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    let right = right_area(&app);
+    let at = (right.x + 10, right.y + 10);
+    let focused = |app: &App| app.focus.as_ref().map(|f| f.name.clone());
+    let tree = tree_area(&app);
+
+    let cmds = click(&mut app, at);
+    assert_eq!(focused(&app).as_deref(), Some("bdm-bdtest-hkd_2"));
+    assert!(!starts_something(&cmds));
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    update(&mut app, ctrl('q'));
+    assert!(app.focus.is_none());
+
+    // The current tab is a part of the panel.
+    click_title(&mut app, "Agent");
+    assert_eq!(focused(&app).as_deref(), Some("bdm-bdtest-hkd_2"));
+    update(&mut app, ctrl('q'));
+
+    // The Details view has no focus.
+    click_title(&mut app, "Details");
+    app.take_dirty();
+    assert!(click(&mut app, at).is_empty());
+    assert!(!app.take_dirty());
+    assert!(app.focus.is_none());
+    click_title(&mut app, "Agent");
+
+    // A terminal row gives the focus to the terminal.
+    update(&mut app, Msg::Terminals(testutil::terminals()));
+    click_on(&mut app, "$ node", tree);
+    click(&mut app, at);
+    assert_eq!(
+        focused(&app).as_deref(),
+        Some("bdmsh-bdm-bdtest-hkd_2-1a2b3c4d")
+    );
+    update(&mut app, ctrl('q'));
+
+    // A click does not start or resume an agent.
+    let exited = session("bdtest-k2m", AgentStatus::Exited { code: Some(0) });
+    let list = vec![exited, session("bdtest-hkd.2", AgentStatus::Running)];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-k2m");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    let cmds = click(&mut app, at);
+    assert!(app.focus.is_none());
+    assert!(!starts_something(&cmds));
+    assert_eq!(
+        flash_text(&app),
+        "The agent on bdtest-k2m exited. Press r to resume it."
+    );
+    click_on(&mut app, "Start an agent in the project root", tree);
+    assert_eq!(app.right_view(), PanelView::Agent);
+    app.take_dirty();
+    assert!(click(&mut app, at).is_empty());
+    assert!(!app.take_dirty());
+    assert!(app.focus.is_none());
 }
 
 #[test]

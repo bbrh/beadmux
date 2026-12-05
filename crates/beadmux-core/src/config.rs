@@ -492,8 +492,8 @@ pub struct UiConfig {
     /// or a drag of the separator wins until this value changes
     /// ([`crate::UiState`]).
     pub tree_width: u16,
-    /// Read the mouse: clicks select rows and tabs, the wheel scrolls, and
-    /// a drag of the separator changes the tree panel width.
+    /// Read the mouse: clicks select rows, tabs and panels, the wheel
+    /// scrolls, and a drag of the separator changes the tree panel width.
     /// With false, the terminal keeps its own text selection.
     pub mouse: bool,
     /// The program that opens a terminal window when `bdm` does not run
