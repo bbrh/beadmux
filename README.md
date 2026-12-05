@@ -110,7 +110,9 @@ committed, or commits that are not in the base branch.
   warning. A project session never has a worktree. The worktrees are in
   `.bdd/worktrees/` below the git top level, and git ignores this directory.
   The setting `agent.worktree_dir` selects another directory, for example a
-  directory next to the project. Stop and resume keep the worktree. The `D`
+  directory next to the project. A symbolic link in the repository cannot
+  move a relative worktree directory outside the repository or into `.git`:
+  `bdd` then refuses the start. Stop and resume keep the worktree. The `D`
   key and `bdd remove` remove the worktree and the record of an exited
   agent after a confirmation, with `git worktree remove` without `--force`.
   git keeps a worktree with changes or untracked files, and `bdd` shows the

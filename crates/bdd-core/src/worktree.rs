@@ -10,9 +10,17 @@
 //!
 //! When `bdd` makes the worktree directory inside the repository, it also
 //! writes the file `.gitignore` (content `*`) in it, so git ignores the
-//! worktrees. `bdd` removes a worktree only on a request of the user, with
-//! `git worktree remove` without `--force` ([`remove`]), and a branch only
-//! with `git branch -d`, never `-D` ([`delete_branch`]).
+//! worktrees.
+//!
+//! A repository can commit `.bdd` as a symbolic link, and `git worktree add`
+//! follows it. So for a relative setting, each link on the way to the
+//! worktree must point below the git top level and outside each `.git`
+//! directory ([`CoreError::WorktreeDirLink`]). An absolute setting can be
+//! outside the repository.
+//!
+//! `bdd` removes a worktree only on a request of the user, with `git
+//! worktree remove` without `--force` ([`remove`]), and a branch only with
+//! `git branch -d`, never `-D` ([`delete_branch`]).
 //!
 //! [`StateCheck`] reads the git state of a worktree: the files with changes
 //! that are not committed, and the commits of the branch that are not in the
@@ -160,6 +168,11 @@ pub(crate) async fn prepare(
     let toplevel = toplevel(project_root).await?;
     let root = worktrees_root(&toplevel, setting);
     let path = root.join(session_name);
+    // An absolute directory can be outside the repository.
+    if setting.is_relative() {
+        let (toplevel, relative) = (toplevel.clone(), setting.join(session_name));
+        blocking(move || check_links(&toplevel, &relative)).await?;
+    }
     let listed = list(project_root).await?;
     let found = {
         let (path, listed) = (path.clone(), listed.clone());
@@ -274,6 +287,50 @@ fn conflict(path: &Path, reason: &str) -> CoreError {
         path: path.to_path_buf(),
         reason: reason.to_owned(),
     }
+}
+
+/// Follows each symbolic link on the way from the git top level to
+/// `toplevel/relative`. A link must point to a directory below the top
+/// level and outside each `.git` directory, else the result is
+/// [`CoreError::WorktreeDirLink`]. A link to the `.git` directory makes the
+/// checkout and the administrative directory of the worktree one directory,
+/// so the files of the repository replace the files of git. It blocks the
+/// thread.
+fn check_links(toplevel: &Path, relative: &Path) -> Result<()> {
+    let top = canonical_path(toplevel);
+    let mut prefix = toplevel.to_path_buf();
+    for part in relative.components() {
+        prefix.push(part);
+        match prefix.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => {}
+            Ok(_) => continue,
+            // `bdd` and git make the missing directories as real directories.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(io_err("read", prefix)(err)),
+        }
+        let reason = match std::fs::canonicalize(&prefix) {
+            Ok(target) => match target.strip_prefix(&top) {
+                Ok(inner) if !inner.components().any(is_git_dir) => continue,
+                Ok(_) => format!("it points to {}, in a .git directory", target.display()),
+                Err(_) => format!(
+                    "it points to {}, outside the git top level {}",
+                    target.display(),
+                    top.display()
+                ),
+            },
+            Err(err) => format!("bdd cannot follow it: {err}"),
+        };
+        return Err(CoreError::WorktreeDirLink {
+            link: prefix,
+            reason,
+        });
+    }
+    Ok(())
+}
+
+/// True for `.git` in any case, because the file system can ignore the case.
+fn is_git_dir(part: std::path::Component<'_>) -> bool {
+    part.as_os_str().eq_ignore_ascii_case(".git")
 }
 
 /// Makes the worktree directory. When `bdd` makes it inside the repository,
@@ -1043,6 +1100,66 @@ prunable gitdir file points to non-existent location
         let err = remove(&root, &other).await.unwrap_err();
         assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err:?}");
         assert!(other.is_dir());
+    }
+
+    /// Commits `.bdd` in the repository `root` as a symbolic link to `target`.
+    fn commit_link(root: &Path, target: &Path) {
+        let link = root.join(".bdd");
+        if link.symlink_metadata().is_ok() {
+            run(root, &["rm", "-q", ".bdd"]);
+        }
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        run(root, &["add", ".bdd"]);
+        run(root, &["commit", "-q", "-m", "link"]);
+    }
+
+    /// Tells that `prepare` refuses the link `.bdd` with a reason that
+    /// contains `text`, and that `git worktree add` did not run.
+    async fn assert_refused(root: &Path, text: &str) {
+        let err = prepare(root, default_dir(), "bdd-x", "x")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::WorktreeDirLink { link, reason }
+                if *link == root.join(".bdd") && reason.contains(text)),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("agent.worktree_dir"), "{err}");
+        assert_eq!(list(root).await.unwrap().len(), 1);
+        assert!(branches(root).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_committed_link_cannot_move_the_worktree_dir_out_of_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let outside = dir.path().canonicalize().unwrap().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+
+        // An absolute link and a relative link to a directory outside.
+        commit_link(&root, &outside);
+        assert_refused(&root, "outside the git top level").await;
+        commit_link(&root, Path::new("../outside"));
+        assert_refused(&root, "outside the git top level").await;
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+
+        // A link to the git directory, and a link to nothing.
+        commit_link(&root, Path::new(".git"));
+        assert_refused(&root, ".git directory").await;
+        commit_link(&root, Path::new("missing"));
+        assert_refused(&root, "cannot follow").await;
+
+        // An absolute setting outside the repository stays allowed.
+        let trees = outside.join("trees");
+        let tree = prepare(&root, &trees, "bdd-x", "x").await.unwrap().worktree;
+        assert_eq!(tree.path, trees.join("bdd-x"));
+        assert!(tree.path.join("README.md").is_file());
+
+        // A link to a directory inside the repository stays allowed.
+        std::fs::create_dir(root.join("inside")).unwrap();
+        commit_link(&root, Path::new("inside"));
+        prepare(&root, default_dir(), "bdd-y", "y").await.unwrap();
+        assert!(root.join("inside/worktrees/bdd-y/README.md").is_file());
     }
 
     #[tokio::test]

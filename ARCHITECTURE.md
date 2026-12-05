@@ -1367,7 +1367,18 @@ these steps:
    `.gitignore` with the content `*` in it, so git ignores the worktrees.
    `bdd` adds no file to a directory that exists, because it can be a
    directory of the user. `bdd` does not change `.gitignore`,
-   `.git/info/exclude` or any other file of the user.
+   `.git/info/exclude` or any other file of the user. A repository can
+   commit `.bdd` or `.bdd/worktrees` as a symbolic link, and
+   `git worktree add` follows it. So for a relative setting, `bdd` first
+   follows each link on the way to `<worktree directory>/<session name>`.
+   A link must point below the git top level and outside each `.git`
+   directory. A link to `.git` makes the checkout and the administrative
+   directory of the worktree one directory, so the files of the repository
+   replace the files of git. A link outside these limits, or a link to
+   nothing, stops the start with `CoreError::WorktreeDirLink`, which names
+   the link. Then `bdd` makes no directory and does not run
+   `git worktree add`. An absolute setting gets no check, because only the
+   global file sets it.
 3. Select the branch: `bead/<id>`, else `bead/<id>-<n>`, the first name that
    no worktree has checked out. An existing branch is used again. A new
    branch starts at `HEAD` of the project root.
@@ -1489,8 +1500,10 @@ No check used a worktree directory outside the project (setting
 answers it once for each new worktree.
 
 Only the global file can set `agent.worktree_dir`, because `git worktree
-add` writes a checkout of the repository into it. A change of the setting
-does not move the worktrees that exist. Their records keep their paths.
+add` writes a checkout of the repository into it. For the same reason, a
+symbolic link in the repository cannot move a relative worktree directory
+outside the git top level (step 2). A change of the setting does not move
+the worktrees that exist. Their records keep their paths.
 
 ### 8.10 More than one agent session on a bead
 

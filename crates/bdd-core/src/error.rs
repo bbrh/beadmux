@@ -165,6 +165,21 @@ pub enum CoreError {
         /// Why `bdd` cannot use it.
         reason: String,
     },
+    /// A symbolic link on the way to the worktree directory of a relative
+    /// `agent.worktree_dir` points outside the git top level, into a `.git`
+    /// directory, or to nothing. The repository can commit such a link, and
+    /// `git worktree add` follows it, so `bdd` does not make the worktree.
+    #[error(
+        "the worktree directory goes through the symbolic link {}: {reason}. \
+         Remove the link, or set agent.worktree_dir to an absolute path in the global file",
+        link.display()
+    )]
+    WorktreeDirLink {
+        /// The symbolic link.
+        link: PathBuf,
+        /// Where the link points, or why `bdd` cannot follow it.
+        reason: String,
+    },
     /// The git state of a session worktree is not known (ARCHITECTURE 8.9).
     #[error("cannot read the git state of {}: {reason}", path.display())]
     WorktreeState {
