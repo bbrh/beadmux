@@ -196,6 +196,7 @@ sleep 30
             project_root: root,
             workspace,
             monitor_interval: Duration::from_secs(1),
+            gh: base.join("no-gh"),
         };
         let paths = Paths::new(base.join("config"), base.join("data"));
         let agents = AgentRegistry::builtin().expect("agents");

@@ -63,7 +63,7 @@ Agent markers: `◌` starting, `●` running, `◆` waiting for input, `○` idl
 `✕` exited. The marker `◌` shows at once when you start an agent. A
 collapsed parent shows the number of agents in its subtree. `±` after an
 agent marker tells that a worktree of the bead has changes that are not
-committed, or commits that are not in the base branch.
+committed, or commits that are not merged into the base branch.
 
 ## Features in version 1
 
@@ -193,16 +193,21 @@ committed, or commits that are not in the base branch.
   shows it after the branch, for example
   `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`. `changed` counts the
   changed files and the untracked files. `not in main` counts the commits of
-  the branch that are not in the base branch. A clean and merged worktree
-  shows no count. The tree shows `±` on the bead, and `bdm ls` shows the
+  the branch that are not merged into the base branch. A clean and merged
+  worktree shows no count. The tree shows `±` on the bead, and `bdm ls` shows the
   columns CHANGED and UNMERGED. The base branch is the setting
   `agent.base_branch`, else the branch of the main worktree. `bdm` checks the
   worktrees every 5 seconds, and when an agent becomes idle or exits. A
   missing worktree shows `git state unknown`. The changes in the work tree
-  of a git submodule do not count. Limit: a squash merge or a
-  rebase merge, for example on GitHub, makes new commits, so the commits of
-  the branch stay in the count. Remove the worktree and the branch after
-  such a merge.
+  of a git submodule do not count. A squash merge or a rebase merge, for
+  example on GitHub, makes new commits. So a commit also counts as merged
+  when the base branch has a commit with the same change, or when it is in
+  the head of one of the last 100 pull requests that were merged into the
+  base branch (`gh pr list --state merged`, at most one call each minute).
+  A commit after the merge counts again. Without `gh`, and with
+  `ui.pull_requests = "off"`, the commits of a squash merge stay in the
+  count. `git branch -d` also refuses the branch after a squash merge. See
+  ARCHITECTURE 8.9.
 - More than one agent session on a bead. `[` and `]` select the session.
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
@@ -651,7 +656,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
-pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no section, no call of gh)
+pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no section, no call of gh, also not for the merged pull requests of the worktree state)
 ```
 
 Examples of `ui.terminal_command`:

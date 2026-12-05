@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::fsutil::blocking;
+use crate::merged::Merged;
 use crate::paths::canonical_path;
 use crate::session::model::Worktree;
 use crate::worktree::{
@@ -177,13 +178,15 @@ pub struct ListedWorktree {
 /// `worktree_setting` is the setting `agent.worktree_dir` and `base` the
 /// setting `agent.base_branch`. `known` gives the worktree states of the
 /// sessions by session name, so that git does not check these worktrees
-/// again. Returns an error only when git cannot find the top level, for
+/// again. The commit count of the other worktrees uses the heads of
+/// `merged`. Returns an error only when git cannot find the top level, for
 /// example outside a git repository.
 pub async fn read(
     project_root: &Path,
     worktree_setting: &Path,
     base: Option<&str>,
     known: &HashMap<String, WorktreeState>,
+    merged: &Merged,
 ) -> Result<ProjectGit> {
     let toplevel = worktree::toplevel(project_root).await?;
     let worktree_dir = worktree::worktrees_root(&toplevel, worktree_setting);
@@ -192,7 +195,7 @@ pub async fn read(
         status_text(project_root),
         last_commit(project_root),
         diff_stat(project_root),
-        worktrees(project_root, &worktree_dir, base, known),
+        worktrees(project_root, &worktree_dir, base, known, merged),
     );
     let text = |err: crate::CoreError| err.to_string();
     Ok(ProjectGit {
@@ -291,6 +294,7 @@ async fn worktrees(
     dir: &Path,
     base: Option<&str>,
     known: &HashMap<String, WorktreeState>,
+    merged: &Merged,
 ) -> Result<Vec<ListedWorktree>> {
     let listed = worktree::list_for_state(project_root).await?;
     let found = {
@@ -299,7 +303,7 @@ async fn worktrees(
     };
     let unknown = found.iter().any(|(_, name, _)| !known.contains_key(name));
     let check = match unknown {
-        true => Some(StateCheck::load(project_root, base).await),
+        true => Some(load_check(project_root, base, merged).await),
         false => None,
     };
     let mut out = Vec::with_capacity(found.len());
@@ -317,6 +321,20 @@ async fn worktrees(
     }
     out.sort_by(|a, b| (!a.state.has_work(), &a.name).cmp(&(!b.state.has_work(), &b.name)));
     Ok(out)
+}
+
+/// Reads a state check that uses the heads of `merged`. When git cannot
+/// select the heads that the repository has, the count does not use them.
+async fn load_check(
+    project_root: &Path,
+    base: Option<&str>,
+    merged: &Merged,
+) -> Result<StateCheck> {
+    let mut check = StateCheck::load(project_root, base).await?;
+    if let Err(err) = check.use_merged(project_root, merged).await {
+        tracing::debug!(%err, "the summary does not use the merged pull requests");
+    }
+    Ok(check)
 }
 
 /// The listed worktrees whose directory is a child of `dir`, with their
@@ -545,7 +563,9 @@ mod tests {
 
         // The session of bdm-x has a known state: git does not check it.
         let known = HashMap::from([("bdm-x".to_owned(), WorktreeState::Unknown)]);
-        let git = read(&root, setting(), None, &known).await.unwrap();
+        let git = read(&root, setting(), None, &known, &Merged::default())
+            .await
+            .unwrap();
         assert_eq!(git.toplevel, root);
         assert_eq!(git.worktree_dir, trees);
         let remotes = git.remotes.unwrap();
@@ -582,7 +602,9 @@ mod tests {
         let root = dir.path().canonicalize().unwrap().join("empty");
         std::fs::create_dir(&root).unwrap();
         run(&root, &["init", "-q", "-b", "main"]);
-        let git = read(&root, setting(), None, &HashMap::new()).await.unwrap();
+        let git = read(&root, setting(), None, &HashMap::new(), &Merged::default())
+            .await
+            .unwrap();
         // A repository without a commit has no last commit and no `HEAD` to
         // compare.
         assert!(git.last_commit.unwrap_err().contains("log"));
@@ -596,7 +618,14 @@ mod tests {
         let outside = dir.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
         assert!(matches!(
-            read(&outside, setting(), None, &HashMap::new()).await,
+            read(
+                &outside,
+                setting(),
+                None,
+                &HashMap::new(),
+                &Merged::default()
+            )
+            .await,
             Err(crate::CoreError::NotGitRepository { .. })
         ));
     }

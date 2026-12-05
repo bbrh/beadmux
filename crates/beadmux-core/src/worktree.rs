@@ -23,10 +23,13 @@
 //! `git branch -d`, never `-D` ([`delete_branch`]).
 //!
 //! [`StateCheck`] reads the git state of a worktree: the files with changes
-//! that are not committed, and the commits of the branch that are not in the
-//! base branch. The base branch is the setting `agent.base_branch`, else the
-//! branch of the main worktree ([`main_branch`]). `git rev-list` does not see
-//! a squash merge or a rebase merge, so their commits stay in the count.
+//! that are not committed, and the commits of the branch that are not merged
+//! into the base branch. The base branch is the setting `agent.base_branch`,
+//! else the branch of the main worktree ([`main_branch`]). A commit is merged
+//! when it is in the history of the base branch, when the base branch has a
+//! commit with the same change (`--cherry-pick`, for example after a rebase
+//! merge), or when it is in the history of the head of a merged pull request
+//! ([`crate::merged`], for example after a squash merge).
 //!
 //! [`base_branches`] lists the branches that a pull request can go to: the
 //! base branch first, then the local branches, then the branches of
@@ -52,6 +55,7 @@ use tokio::process::Command;
 
 use crate::error::{CoreError, Result, io_err};
 use crate::fsutil::blocking;
+use crate::merged::Merged;
 use crate::paths::canonical_path;
 use crate::project_git::{self, GitStatus};
 use crate::session::model::Worktree;
@@ -129,7 +133,8 @@ pub struct WorktreeCounts {
     pub changed_files: u32,
     /// The files that git does not track and does not ignore.
     pub untracked_files: u32,
-    /// The commits of the session branch that are not in the base branch.
+    /// The commits of the session branch that are not merged into the base
+    /// branch (see [`StateCheck::run`]).
     pub unmerged_commits: u32,
     /// The base branch, for example `main`.
     pub base: String,
@@ -300,7 +305,7 @@ pub(crate) async fn prepare_review(
 }
 
 /// True for a full commit id: 40 or 64 hexadecimal digits.
-fn is_commit_id(oid: &str) -> bool {
+pub(crate) fn is_commit_id(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -704,6 +709,9 @@ pub(crate) struct StateCheck {
     /// The administrative directory of each linked worktree
     /// (`<common git dir>/worktrees/<id>`), by canonical worktree directory.
     admin_dirs: HashMap<PathBuf, PathBuf>,
+    /// The heads of the merged pull requests that the repository has. The
+    /// commits in their history are merged.
+    merged: Vec<String>,
 }
 
 impl StateCheck {
@@ -717,13 +725,58 @@ impl StateCheck {
         Ok(Self {
             base,
             admin_dirs: admin_dirs(project_root).await?,
+            merged: Vec::new(),
         })
     }
 
+    /// The base branch of the commit count.
+    pub(crate) fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Uses the heads of `merged` in the commit count when they are for the
+    /// base branch of the check. The heads that the repository does not have
+    /// do not stay: `git rev-list --no-walk --ignore-missing` gives the
+    /// others. A head that is not in the repository would stop the count,
+    /// and `--ignore-missing` in the count would also hide a missing branch.
+    pub(crate) async fn use_merged(&mut self, project_root: &Path, merged: &Merged) -> Result<()> {
+        let heads: Vec<&String> = merged
+            .heads
+            .iter()
+            .filter(|oid| is_commit_id(oid))
+            .collect();
+        if merged.base != self.base || heads.is_empty() {
+            self.merged.clear();
+            return Ok(());
+        }
+        let mut args: Vec<OsString> = [
+            NO_OPTIONAL_LOCKS,
+            "rev-list",
+            "--no-walk",
+            "--ignore-missing",
+            "--end-of-options",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        args.extend(heads.into_iter().map(OsString::from));
+        args.push("--".into());
+        let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+        self.merged = text
+            .lines()
+            .filter(|line| is_commit_id(line))
+            .map(str::to_owned)
+            .collect();
+        Ok(())
+    }
+
     /// Reads the git state of a worktree: `git status` for the files with
-    /// changes, and `git rev-list --count <base>..<branch>` for the commits
-    /// that are not in the base branch. Both calls use
-    /// `--no-optional-locks` and a short time limit.
+    /// changes, and `git rev-list --count --cherry-pick --right-only
+    /// <base>...<branch> ^<head>...` for the commits that are not merged.
+    /// `--cherry-pick` leaves out a commit whose change the base branch has,
+    /// and each `^<head>` the commits of a merged pull request
+    /// ([`StateCheck::use_merged`]). Both calls use `--no-optional-locks`
+    /// and a short time limit.
     pub(crate) async fn run(&self, tree: &Worktree) -> Result<WorktreeCounts> {
         let unusable = |reason: &str| CoreError::WorktreeState {
             path: tree.path.clone(),
@@ -757,10 +810,14 @@ impl StateCheck {
         count.extend([
             "rev-list".into(),
             "--count".into(),
+            "--cherry-pick".into(),
+            "--right-only".into(),
             "--end-of-options".into(),
-            format!("{}..{}", self.base, tree.branch).into(),
-            "--".into(),
+            format!("{}...{}", self.base, tree.branch).into(),
         ]);
+        // `--not` would be a revision after `--end-of-options`.
+        count.extend(self.merged.iter().map(|oid| format!("^{oid}").into()));
+        count.push("--".into());
         let count = run_git(&tree.path, &count, STATE_TIMEOUT).await?;
         let unmerged_commits = count
             .trim()
@@ -1366,12 +1423,15 @@ prunable gitdir file points to non-existent location
         run(&root, &["merge", "-q", "--ff-only", &tree.branch]);
         assert_eq!(counts(&root, &tree).await, (0, 0, 0));
 
-        // A squash merge makes new commits, so the commit stays in the count.
+        // The squash merge of two commits makes a commit with a third change,
+        // so without the merged pull requests the commits stay in the count.
         std::fs::write(tree.path.join("README.md"), "again\n").unwrap();
         run(&tree.path, &["commit", "-q", "-a", "-m", "more"]);
+        std::fs::write(tree.path.join("README.md"), "again and again\n").unwrap();
+        run(&tree.path, &["commit", "-q", "-a", "-m", "most"]);
         run(&root, &["merge", "-q", "--squash", &tree.branch]);
         run(&root, &["commit", "-q", "-m", "squash"]);
-        assert_eq!(counts(&root, &tree).await, (0, 0, 1));
+        assert_eq!(counts(&root, &tree).await, (0, 0, 2));
 
         // A base branch that does not exist.
         let err = check(&root, &tree, Some("no-such-branch"))
@@ -1407,6 +1467,88 @@ prunable gitdir file points to non-existent location
         run(&root, &["checkout", "-q", "--detach"]);
         let err = main_branch(&root).await.unwrap_err();
         assert!(err.to_string().contains("agent.base_branch"), "{err}");
+    }
+
+    /// The commit count of a check that uses `merged`.
+    async fn count_with(root: &Path, tree: &Worktree, merged: &Merged) -> Result<u32> {
+        let mut check = StateCheck::load(root, None).await?;
+        check.use_merged(root, merged).await?;
+        Ok(check.run(tree).await?.unmerged_commits)
+    }
+
+    /// The commit count with the heads `heads` of pull requests that were
+    /// merged into `main`.
+    async fn count_merged(root: &Path, tree: &Worktree, heads: &[&str]) -> u32 {
+        let merged = Merged {
+            base: "main".to_owned(),
+            heads: heads.iter().map(|oid| (*oid).to_owned()).collect(),
+        };
+        count_with(root, tree, &merged).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_check_does_not_count_the_commits_of_a_merged_pull_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+            .await
+            .unwrap()
+            .worktree;
+        // Two commits, then a squash merge of the pull request.
+        for text in ["one", "two"] {
+            std::fs::write(tree.path.join("README.md"), format!("{text}\n")).unwrap();
+            run(&tree.path, &["commit", "-q", "-a", "-m", text]);
+        }
+        let head = stdout(&tree.path, &["rev-parse", "HEAD"]).await;
+        run(&root, &["merge", "-q", "--squash", &tree.branch]);
+        run(&root, &["commit", "-q", "-m", "squash"]);
+        assert_eq!(count_merged(&root, &tree, &[]).await, 2);
+        assert_eq!(count_merged(&root, &tree, &[&head]).await, 0);
+
+        // A head that the repository does not have, a head for another base
+        // and a value that is not a commit id do not change the count.
+        let missing = "1".repeat(40);
+        assert_eq!(count_merged(&root, &tree, &[&missing, &head]).await, 0);
+        assert_eq!(count_merged(&root, &tree, &[&missing]).await, 2);
+        assert_eq!(count_merged(&root, &tree, &["--all", "HEAD"]).await, 2);
+        let other = Merged {
+            base: "release".to_owned(),
+            heads: vec![head.clone()],
+        };
+        assert_eq!(count_with(&root, &tree, &other).await.unwrap(), 2);
+
+        // A commit after the merge counts again.
+        std::fs::write(tree.path.join("README.md"), "three\n").unwrap();
+        run(&tree.path, &["commit", "-q", "-a", "-m", "three"]);
+        assert_eq!(count_merged(&root, &tree, &[&head]).await, 1);
+
+        // A branch that does not exist still gives an error.
+        let gone = Worktree {
+            path: tree.path.clone(),
+            branch: "bead/gone".to_owned(),
+        };
+        let merged = Merged {
+            base: "main".to_owned(),
+            heads: vec![head.clone()],
+        };
+        let err = count_with(&root, &gone, &merged).await.unwrap_err();
+        assert!(matches!(err, CoreError::Git { .. }), "{err:?}");
+
+        // A rebase merge copies the commits to the base branch. git sees
+        // their changes in the base branch without the heads.
+        let rebased = prepare(&root, default_dir(), "bdm-y", "y")
+            .await
+            .unwrap()
+            .worktree;
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(rebased.path.join(name), "new\n").unwrap();
+            run(&rebased.path, &["add", name]);
+            run(&rebased.path, &["commit", "-q", "-m", name]);
+        }
+        assert_eq!(count_merged(&root, &rebased, &[]).await, 2);
+        let range = format!("main..{}", rebased.branch);
+        run(&root, &["cherry-pick", &range]);
+        assert_eq!(count_merged(&root, &rebased, &[]).await, 0);
     }
 
     /// Makes a repository in `dir` whose `core.fsmonitor` hook writes the

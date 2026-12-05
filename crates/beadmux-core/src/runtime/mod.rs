@@ -69,7 +69,9 @@ use crate::agent::prompt::{BeadBrief, ReviewBrief};
 use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
+use crate::merged::MergedHeads;
 use crate::paths::{canonical_path, workspace_hash};
+use crate::pull_request::SystemRunner;
 use crate::session::model::Review;
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
@@ -110,6 +112,9 @@ pub struct RuntimeOptions {
     pub workspace: PathBuf,
     /// The time between two monitor ticks. The default is 1 second.
     pub monitor_interval: Duration,
+    /// The `gh` program for the heads of the merged pull requests
+    /// ([`crate::merged`]): a name on the `PATH` or a path.
+    pub gh: PathBuf,
 }
 
 /// The options of [`Runtime::start_agent_with`] and
@@ -282,6 +287,10 @@ struct Inner {
     worktree_wake: Notify,
     /// The git state of the project root from the last check.
     root_state: watch::Sender<Option<RootState>>,
+    /// The runner of `gh` for the heads of the merged pull requests.
+    gh: SystemRunner,
+    /// The heads of the merged pull requests for the worktree checks.
+    merged: MergedHeads,
     /// The home directory, for the read rules of the sandbox.
     home: Option<PathBuf>,
 }
@@ -366,6 +375,7 @@ impl Runtime {
         let (sessions, _) = watch::channel(Arc::new(Vec::new()));
         let (terminals, _) = watch::channel(Arc::new(Vec::new()));
         let (root_state, _) = watch::channel(None);
+        let gh = SystemRunner::with_gh(options.gh.clone());
         let runtime = Runtime {
             inner: Arc::new(Inner {
                 paths,
@@ -385,6 +395,8 @@ impl Runtime {
                 worktree_states: std::sync::Mutex::new(HashMap::new()),
                 worktree_wake: Notify::new(),
                 root_state,
+                gh,
+                merged: MergedHeads::default(),
                 home: home_dir(),
             }),
         };
@@ -439,9 +451,11 @@ impl Runtime {
 
     /// Reads the git state of the project root and of the worktree of each
     /// session now. Publishes them in [`Runtime::root_state`] and in
-    /// [`SessionView::worktree_state`] (ARCHITECTURE 8.9). git runs without
-    /// the lock of the monitor. A missing worktree or a git error gives
-    /// [`WorktreeState::Unknown`] and a log entry, not an error.
+    /// [`SessionView::worktree_state`] (ARCHITECTURE 8.9). The commit count
+    /// uses the heads of the merged pull requests ([`crate::merged`]), so it
+    /// can run `gh`. git runs without the lock of the monitor. A missing
+    /// worktree or a git error gives [`WorktreeState::Unknown`] and a log
+    /// entry, not an error.
     pub async fn refresh_worktrees(&self) {
         self.check_worktrees().await;
     }
@@ -467,6 +481,7 @@ impl Runtime {
             &agent.worktree_dir,
             agent.base_branch.as_deref(),
             &known,
+            &self.inner.merged.last(),
         )
         .await
     }

@@ -11,6 +11,7 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
 };
+use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{
@@ -927,8 +928,15 @@ impl SummarySource {
             Some(runtime) => runtime.project_git().await,
             None => {
                 let base = self.base_branch.as_deref();
-                let known = HashMap::new();
-                project_git::read(&self.project_root, &self.worktree_dir, base, &known).await
+                let (known, merged) = (HashMap::new(), Merged::default());
+                project_git::read(
+                    &self.project_root,
+                    &self.worktree_dir,
+                    base,
+                    &known,
+                    &merged,
+                )
+                .await
             }
         };
         result.map(Arc::new).map_err(|e| e.to_string())
@@ -1355,6 +1363,7 @@ mod tests {
             project_root: root,
             workspace: workspace.clone(),
             monitor_interval: Duration::from_secs(1),
+            gh: base.join("no-gh"),
         };
         let paths = beadmux_core::Paths::new(base.join("config"), base.join("data"));
         let agents = beadmux_core::AgentRegistry::builtin().unwrap();
@@ -1450,6 +1459,7 @@ mod tests {
             project_root: root,
             workspace: workspace.clone(),
             monitor_interval: Duration::from_secs(1),
+            gh: base.join("no-gh"),
         };
         let paths = beadmux_core::Paths::new(base.join("config"), base.join("data"));
         let agents = beadmux_core::AgentRegistry::builtin().unwrap();
