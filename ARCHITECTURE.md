@@ -983,6 +983,14 @@ TUI          exec            session store      tmux                 claude
  │◀──────────│ Msg::AgentStarted(name)                                 │
 ```
 
+Before step 0, the executor runs `<command> --version` of the agent of the
+start, the default agent or the agent of the agent menu (9.5). `bdd start`
+uses the result of the same check at start-up (10.2). A CLI that is missing
+or does not work stops the start before the claim. The error names the
+agent and gives the install hint, for example `the Codex CLI is not
+installed: npm install -g @openai/codex, or brew install --cask codex`. The
+check of each start finds a CLI that the user installs while the TUI runs.
+
 The argv of the agent, for Claude Code:
 
 ```
@@ -1072,7 +1080,8 @@ A failure of `bd` does not stop the start. The prompt then tells the agent to
 read or claim the bead itself, and the TUI or `bdd start` shows a warning. For
 example, `bd` refuses a claim of a closed bead and of a bead with a different
 assignee (7.5). `bdd` claims before the start, so a start that fails later
-leaves the bead claimed.
+leaves the bead claimed. A missing agent CLI stops the start before the
+claim (8.3).
 
 The claim uses the `bd` actor of `bdd`, not `agents.<id>.actor`: the session
 name is not known before the start. The agent still closes the bead itself,
@@ -1769,7 +1778,8 @@ layout does not change.
   the project section, all three keys start a project session
   (`Cmd::StartProject` with the agent). On a row with a live agent, the
   start confirmation follows and keeps the agent. `Esc` and `q` close the
-  menu.
+  menu. The executor checks the CLI of the selected agent before the start
+  (8.3). A missing CLI gives an error dialog with the install hint.
 
 ### 9.6 Bead actions
 
@@ -1899,8 +1909,12 @@ threads of tokio, so a lock wait never holds an async worker thread.
 1. Load the configuration.
 2. Run `bd where --json` to find the workspace. Stop with a clear message if
    there is no workspace.
-3. Check the versions of `bd`, `tmux` and `claude`. Show missing tools in the
-   status bar. `bdd` can show beads without tmux or `claude`.
+3. Check the versions of `bd`, `tmux` and the default agent CLI. Show missing
+   tools in the status bar. `bdd` can show beads without tmux or the agent
+   CLI. Each start checks the CLI of its agent again (8.3). `bdd doctor`
+   checks the CLI of each agent definition and shows one line for each
+   (`agent <id>`) and the line `default agent`. Only the CLI of the default
+   agent changes the exit code of `bdd doctor`.
 4. Load `sessions.json`.
 5. Read the tmux sessions on the socket. Keep only sessions whose
    `@bdd_project` is this workspace.

@@ -13,7 +13,7 @@ use bdd_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, Sta
 use bdd_core::{CoreError, session_name_for_bead};
 
 use crate::brief;
-use crate::context::{AppContext, ToolState};
+use crate::context::{AgentCli, AppContext};
 
 /// The pane size when the terminal size is not known.
 const FALLBACK_SIZE: PaneSize = PaneSize {
@@ -94,10 +94,13 @@ pub struct StartArgs {
 /// [`crate::brief`]). `bdd start --project` starts a project session.
 pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    match &ctx.tools.claude {
-        ToolState::Ok(_) => {}
-        ToolState::Missing(hint) => bail!("the agent CLI is not installed: {hint}"),
-        ToolState::Error(err) => bail!("the agent CLI does not work: {err}"),
+    // `--agent` sets `agent.default`, so `tools.claude` is the state of
+    // this agent.
+    let id = &ctx.config.agent.default;
+    let cli = AgentCli::of(&ctx.config, runtime.agents(), id)
+        .ok_or_else(|| CoreError::UnknownAgent(id.clone()))?;
+    if let Some(error) = cli.start_error(&ctx.tools.claude) {
+        bail!(error);
     }
     let beads = ctx.beads.as_ref();
     let (id, prepared) = match &args.target {

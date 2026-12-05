@@ -397,6 +397,46 @@ fn start_takes_the_agent_from_the_command_line() {
     );
 }
 
+#[test]
+fn doctor_and_start_check_the_cli_of_each_agent() {
+    let fx = Fixture::new();
+    let agent = fx.base.join("agent.sh");
+    let config = format!(
+        "[agents.claude]\ncommand = \"{}\"\n[agents.codex]\ncommand = \"{}\"\n",
+        agent.display(),
+        fx.base.join("no-codex").display()
+    );
+    std::fs::write(fx.base.join("config/config.toml"), config).expect("config file");
+    let codex_missing = "npm install -g @openai/codex, or brew install --cask codex";
+
+    // Only the CLI of the default agent changes the exit code.
+    let doctor = fx.bdd_ok(&["doctor"]);
+    let has_line = |key: &str, value: &str| {
+        doctor.lines().any(|line| {
+            line.strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start() == value)
+        })
+    };
+    assert!(
+        has_line("agent claude", "ok       9.9.9 (Fake Agent)"),
+        "{doctor}"
+    );
+    assert!(
+        has_line("agent codex", &format!("missing  {codex_missing}")),
+        "{doctor}"
+    );
+    assert!(has_line("default agent", "claude"), "{doctor}");
+
+    let refused = fx.bdd(&["start", "t-1.3", "--agent", "codex"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!("bdd: the Codex CLI is not installed: {codex_missing}\n")
+    );
+    // The check comes before the claim.
+    assert!(!fx.base.join("bd-updates.log").exists());
+}
+
 /// Runs git in `dir`. The test fails when git fails.
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")

@@ -1,5 +1,7 @@
 //! `bdd doctor`: checks the tools and shows the paths of `bdd`. The exit
-//! code is 1 when a tool or the workspace is missing.
+//! code is 1 when `bd`, tmux, the CLI of the default agent or the workspace
+//! is missing. The command shows the CLI of each agent definition, but only
+//! the default agent changes the exit code.
 //!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
@@ -40,9 +42,11 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         .map(ToString::to_string)
         .chain(agent_warnings.iter().map(ToString::to_string))
         .collect();
+    let (tools, agent_clis) = ToolReport::check_all(&bd, &config, &agents).await;
     let report = Report {
-        tools: ToolReport::check(&bd, &config, &agents).await,
-        agent: config.agent.default.clone(),
+        tools,
+        agents: agent_clis,
+        default_agent: config.agent.default.clone(),
         workspace,
         tmux_conf: tmux_conf::config_file(&paths, &config),
         paths,
@@ -60,8 +64,10 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
 
 struct Report {
     tools: ToolReport,
+    /// The id and the CLI state of each agent definition.
+    agents: Vec<(String, ToolState)>,
     /// The id of the default agent.
-    agent: String,
+    default_agent: String,
     /// The workspace and the project root, or the discovery error.
     workspace: Result<(PathBuf, PathBuf), String>,
     paths: Paths,
@@ -84,8 +90,13 @@ impl Report {
         let mut lines: Vec<(String, String)> = vec![
             ("bd".to_owned(), tool(&self.tools.bd)),
             ("tmux".to_owned(), tool(&self.tools.tmux)),
-            (self.agent.clone(), tool(&self.tools.claude)),
         ];
+        lines.extend(
+            self.agents
+                .iter()
+                .map(|(id, state)| (format!("agent {id}"), tool(state))),
+        );
+        lines.push(("default agent".to_owned(), self.default_agent_text()));
         match &self.workspace {
             Ok((workspace, root)) => {
                 lines.push(("workspace".to_owned(), path(workspace)));
@@ -127,6 +138,17 @@ impl Report {
 }
 
 impl Report {
+    /// The id of the default agent, or the error when no agent definition
+    /// has this id.
+    fn default_agent_text(&self) -> String {
+        let id = &self.default_agent;
+        if self.agents.iter().any(|(agent, _)| agent == id) {
+            id.clone()
+        } else {
+            tool(&self.tools.claude)
+        }
+    }
+
     fn agent_view_text(&self) -> &'static str {
         if self.control_mode {
             "tmux control mode"
@@ -160,14 +182,24 @@ fn path(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    /// A report with three agents. `claude` is the state of the default
+    /// agent `claude`. The CLI of `codex` is missing.
     fn report(claude: ToolState, workspace: Result<(PathBuf, PathBuf), String>) -> Report {
         Report {
+            agents: vec![
+                ("claude".into(), claude.clone()),
+                (
+                    "codex".into(),
+                    ToolState::Missing("brew install codex".into()),
+                ),
+                ("opencode".into(), ToolState::Ok("1.18.3".into())),
+            ],
             tools: ToolReport {
                 bd: ToolState::Ok("1.0.5".into()),
                 tmux: ToolState::Ok("3.8".into()),
                 claude,
             },
-            agent: "claude".into(),
+            default_agent: "claude".into(),
             workspace,
             paths: Paths::new("/nonexistent/c", "/nonexistent/d"),
             socket: "bdd".into(),
@@ -178,24 +210,28 @@ mod tests {
     }
 
     #[test]
-    fn a_healthy_report_lists_tools_and_paths() {
+    fn a_healthy_report_lists_tools_agents_and_paths() {
         let report = report(
             ToolState::Ok("2.1.0 (Claude Code)".into()),
             Ok((PathBuf::from("/repo/.beads"), PathBuf::from("/repo"))),
         );
+        // A missing CLI of an agent that is not the default is healthy.
         assert!(report.is_healthy());
         let expected = "\
-bd            ok       1.0.5
-tmux          ok       3.8
-claude        ok       2.1.0 (Claude Code)
-workspace     /repo/.beads
-project root  /repo
-config file   /nonexistent/c/config.toml (not found)
-data dir      /nonexistent/d
-log file      /nonexistent/d/logs/bdd.log
-tmux socket   bdd
-tmux config   /nonexistent/d/tmux.conf, read only when the tmux server starts
-agent view    tmux control mode
+bd              ok       1.0.5
+tmux            ok       3.8
+agent claude    ok       2.1.0 (Claude Code)
+agent codex     missing  brew install codex
+agent opencode  ok       1.18.3
+default agent   claude
+workspace       /repo/.beads
+project root    /repo
+config file     /nonexistent/c/config.toml (not found)
+data dir        /nonexistent/d
+log file        /nonexistent/d/logs/bdd.log
+tmux socket     bdd
+tmux config     /nonexistent/d/tmux.conf, read only when the tmux server starts
+agent view      tmux control mode
 warning: a warning
 ";
         assert_eq!(report.render(), expected);
@@ -238,7 +274,7 @@ warning: a warning
         assert!(!missing.is_healthy());
         assert!(has_line(
             &missing.render(),
-            "claude",
+            "agent claude",
             "missing  npm install"
         ));
         let no_workspace = report(ToolState::Ok("1".into()), Err("no workspace".into()));
@@ -249,6 +285,23 @@ warning: a warning
             "{text}"
         );
         assert!(!text.contains("project root"));
+    }
+
+    #[test]
+    fn an_unknown_default_agent_is_not_healthy() {
+        let mut report = report(
+            ToolState::Error("unknown agent \"nope\"".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        report.default_agent = "nope".into();
+        report.agents[0].1 = ToolState::Ok("2.1.0".into());
+        assert!(!report.is_healthy());
+        let text = report.render();
+        assert!(
+            has_line(&text, "default agent", "error    unknown agent \"nope\""),
+            "{text}"
+        );
+        assert!(has_line(&text, "agent claude", "ok       2.1.0"), "{text}");
     }
 
     fn has_line(text: &str, key: &str, value: &str) -> bool {

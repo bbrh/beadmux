@@ -234,7 +234,7 @@ bdd stop <bead-id|session>      # Stop an agent
 bdd resume <bead-id|session>    # Resume an agent that exited
 bdd remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
 bdd remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
-bdd doctor                      # Check the versions of bd, tmux and the default agent
+bdd doctor                      # Check bd, tmux and the CLI of each agent definition
 ```
 
 When a bead has more than one live agent, give the session name. `bdd ls`
@@ -277,7 +277,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first |
+| `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdd again (setting `ui.focus_exit_key`) |

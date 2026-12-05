@@ -14,7 +14,7 @@ use bdd_beads::{
 use bdd_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
-use bdd_core::{Config, JournalMarkFile, UiStateFile};
+use bdd_core::{Config, CoreError, JournalMarkFile, UiStateFile};
 use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -23,6 +23,7 @@ use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
+use crate::context::AgentCli;
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -54,6 +55,10 @@ pub struct Executor {
     capture_now: Arc<Notify>,
     /// One input queue per session, for the live focus.
     inputs: HashMap<String, InputQueue>,
+    /// The CLI of each agent definition, for the check before a start.
+    agent_clis: Vec<AgentCli>,
+    /// The id of the default agent (`agent.default`).
+    default_agent: String,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -115,6 +120,10 @@ impl Executor {
                 tx.clone(),
             )));
         }
+        let agent_clis = runtime
+            .as_ref()
+            .map(|rt| AgentCli::all(config, rt.agents()))
+            .unwrap_or_default();
         Self {
             beads,
             runtime,
@@ -125,6 +134,8 @@ impl Executor {
             stream,
             capture_now,
             inputs: HashMap::new(),
+            agent_clis,
+            default_agent: config.agent.default.clone(),
             tasks,
         }
     }
@@ -162,7 +173,14 @@ impl Executor {
                     return;
                 }
                 let beads = Arc::clone(&self.beads);
+                let cli = self.agent_cli(options.agent.as_deref());
                 self.spawn_agent_job(move |rt, tx| async move {
+                    // The check comes before the claim, so a missing CLI
+                    // does not claim the bead.
+                    if let Err(error) = check_cli(cli).await {
+                        let _ = tx.send(Msg::AgentFailed { bead, error });
+                        return;
+                    }
                     let prepared = brief::prepare(beads.as_ref(), &bead, &title).await;
                     let started = rt.start_agent_with(bead.as_str(), &prepared.brief, options);
                     let msg = match started.await {
@@ -195,6 +213,7 @@ impl Executor {
                     });
                     return;
                 }
+                let cli = self.agent_cli(agent.as_deref());
                 let options = StartOptions {
                     size,
                     worktree: None,
@@ -202,6 +221,13 @@ impl Executor {
                     agent,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
+                    if let Err(error) = check_cli(cli).await {
+                        let _ = tx.send(Msg::AgentFailed {
+                            bead: PROJECT_ID.clone(),
+                            error,
+                        });
+                        return;
+                    }
                     let msg = match rt.start_project_session_with(options).await {
                         Ok(view) => Msg::AgentStarted {
                             view,
@@ -326,6 +352,17 @@ impl Executor {
         }
     }
 
+    /// The CLI of the agent of a start: `agent`, else the default agent.
+    /// `Err` is the error of the start when no agent definition has the id.
+    fn agent_cli(&self, agent: Option<&str>) -> Result<AgentCli, String> {
+        let id = agent.unwrap_or(&self.default_agent);
+        self.agent_clis
+            .iter()
+            .find(|cli| cli.id == id)
+            .cloned()
+            .ok_or_else(|| CoreError::UnknownAgent(id.to_owned()).to_string())
+    }
+
     fn spawn_agent_job<F, Fut>(&self, job: F)
     where
         F: FnOnce(Runtime, MsgSender) -> Fut,
@@ -342,6 +379,12 @@ impl Executor {
             }
         }
     }
+}
+
+/// Runs the version check of the agent CLI before a start (ARCHITECTURE
+/// 8.3), as `bdd start` does. `Err` is the error of the start.
+async fn check_cli(cli: Result<AgentCli, String>) -> Result<(), String> {
+    cli?.check_start().await
 }
 
 impl Drop for Executor {
@@ -1033,6 +1076,110 @@ mod tests {
             .await
             .expect("a message in time")
             .expect("an open channel")
+    }
+
+    /// The bead and the error of the next failed start. Other messages do
+    /// not count.
+    async fn next_failure(rx: &mut mpsc::UnboundedReceiver<Msg>) -> (String, String) {
+        loop {
+            match next(rx).await {
+                Msg::AgentFailed { bead, error } => return (bead.as_str().to_owned(), error),
+                Msg::AgentStarted { view, .. } => panic!("started {}", view.session.name),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_with_a_missing_agent_cli_fails_before_the_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("project");
+        let workspace = root.join(".beads");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut config = Config::default();
+        for id in ["claude", "codex"] {
+            config.agents.entry(id.to_owned()).or_default().command =
+                Some(base.join(format!("no-{id}")).display().to_string());
+        }
+        let socket = format!("bdd-test-{}-exec", std::process::id());
+        let tmux = bdd_tmux::Tmux::new(socket.clone()).with_config_file("/dev/null");
+        let options = bdd_core::runtime::RuntimeOptions {
+            tmux_socket: socket,
+            bdd_exe: PathBuf::from("/usr/local/bin/bdd"),
+            project_root: root,
+            workspace: workspace.clone(),
+            monitor_interval: Duration::from_secs(1),
+        };
+        let paths = bdd_core::Paths::new(base.join("config"), base.join("data"));
+        let agents = bdd_core::AgentRegistry::builtin().unwrap();
+        let runtime =
+            Runtime::open_with_tmux(paths.clone(), config.clone(), agents, options, tmux.clone())
+                .await
+                .unwrap();
+        let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ui_state = UiStateFile::for_workspace(&paths, &workspace);
+        let journal_mark = JournalMarkFile::for_workspace(&paths, &workspace);
+        let beads: Arc<dyn BeadsClient> = client.clone();
+        let mut exec = Executor::start(
+            beads,
+            workspace,
+            Some(runtime),
+            &config,
+            ui_state,
+            journal_mark,
+            tx,
+        );
+        let start = |agent: Option<&str>| Cmd::StartAgent {
+            bead: BeadId::from("x-1"),
+            title: "One".to_owned(),
+            options: StartOptions {
+                size: (80, 24),
+                worktree: Some(false),
+                allow_more: false,
+                agent: agent.map(str::to_owned),
+            },
+        };
+        let codex_missing = "the Codex CLI is not installed: \
+                             npm install -g @openai/codex, or brew install --cask codex";
+
+        exec.run(start(None));
+        assert_eq!(
+            next_failure(&mut rx).await,
+            (
+                "x-1".to_owned(),
+                "the Claude Code CLI is not installed: \
+                 npm install -g @anthropic-ai/claude-code"
+                    .to_owned()
+            )
+        );
+        exec.run(start(Some("codex")));
+        assert_eq!(
+            next_failure(&mut rx).await,
+            ("x-1".to_owned(), codex_missing.to_owned())
+        );
+        exec.run(start(Some("nope")));
+        assert_eq!(
+            next_failure(&mut rx).await,
+            ("x-1".to_owned(), "unknown agent \"nope\"".to_owned())
+        );
+        exec.run(Cmd::StartProject {
+            size: (80, 24),
+            allow_more: false,
+            agent: Some("codex".to_owned()),
+        });
+        assert_eq!(
+            next_failure(&mut rx).await,
+            (PROJECT_ID.as_str().to_owned(), codex_missing.to_owned())
+        );
+        assert_eq!(client.calls(FakeOp::Show), 0);
+        assert_eq!(client.calls(FakeOp::Claim), 0);
+
+        drop(exec);
+        // The checks fail before a start, so the server normally does not
+        // exist.
+        let _ = tmux.kill_server().await;
     }
 
     #[tokio::test]

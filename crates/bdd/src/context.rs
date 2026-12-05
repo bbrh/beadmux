@@ -62,6 +62,122 @@ impl ToolReport {
         );
         ToolReport { bd, tmux, claude }
     }
+
+    /// Checks `bd`, `tmux` and the CLI of each agent definition at the same
+    /// time. Also gives the state of each agent CLI, in the order of the ids.
+    pub async fn check_all(
+        bd: &BdCli,
+        config: &Config,
+        agents: &AgentRegistry,
+    ) -> (ToolReport, Vec<(String, ToolState)>) {
+        let clis = AgentCli::all(config, agents);
+        let (bd, tmux, states) = tokio::join!(
+            check_bd(bd),
+            check_tmux(&config.tmux.socket),
+            futures::future::join_all(clis.iter().map(AgentCli::check))
+        );
+        let states: Vec<(String, ToolState)> =
+            clis.into_iter().map(|cli| cli.id).zip(states).collect();
+        let default = &config.agent.default;
+        let claude = states
+            .iter()
+            .find(|(id, _)| id == default)
+            .map_or_else(|| unknown_agent(default), |(_, state)| state.clone());
+        (ToolReport { bd, tmux, claude }, states)
+    }
+}
+
+/// The CLI of one agent definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCli {
+    /// The id of the agent definition, for example `codex`.
+    pub id: String,
+    /// The display name, for example `Codex`.
+    pub name: String,
+    /// The program: the setting `agents.<id>.command`, else the command of
+    /// the definition.
+    pub command: String,
+    /// The text that tells the user how to install the CLI.
+    pub install_hint: String,
+}
+
+impl AgentCli {
+    /// The CLI of the agent definition `id`, or `None` when no definition
+    /// has this id.
+    pub fn of(config: &Config, agents: &AgentRegistry, id: &str) -> Option<AgentCli> {
+        let def = agents.get(id)?;
+        let command = config
+            .agent_config(id)
+            .command
+            .unwrap_or_else(|| def.command.clone());
+        let install_hint = def
+            .install_hint
+            .clone()
+            .unwrap_or_else(|| format!("install {} and put `{command}` on the PATH", def.name));
+        Some(AgentCli {
+            id: def.id.clone(),
+            name: def.name.clone(),
+            command,
+            install_hint,
+        })
+    }
+
+    /// The CLIs of all agent definitions, in the order of their ids.
+    pub fn all(config: &Config, agents: &AgentRegistry) -> Vec<AgentCli> {
+        agents
+            .ids()
+            .filter_map(|id| AgentCli::of(config, agents, id))
+            .collect()
+    }
+
+    /// Runs `<command> --version` with a short timeout.
+    pub async fn check(&self) -> ToolState {
+        let command = &self.command;
+        let mut child = tokio::process::Command::new(command);
+        child
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        match tokio::time::timeout(AGENT_VERSION_TIMEOUT, child.output()).await {
+            Err(_) => ToolState::Error(format!(
+                "`{command} --version` did not finish in {}s",
+                AGENT_VERSION_TIMEOUT.as_secs()
+            )),
+            Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                ToolState::Missing(self.install_hint.clone())
+            }
+            Ok(Err(err)) => ToolState::Error(format!("cannot run `{command}`: {err}")),
+            Ok(Ok(output)) if output.status.success() => {
+                ToolState::Ok(first_line(&output.stdout).unwrap_or_else(|| "unknown".to_owned()))
+            }
+            Ok(Ok(output)) => ToolState::Error(format!(
+                "`{command} --version` failed: {}",
+                first_line(&output.stderr).unwrap_or_else(|| output.status.to_string())
+            )),
+        }
+    }
+
+    /// The error of a start when `state`, the state of this CLI, is not ok.
+    pub fn start_error(&self, state: &ToolState) -> Option<String> {
+        match state {
+            ToolState::Ok(_) => None,
+            ToolState::Missing(hint) => {
+                Some(format!("the {} CLI is not installed: {hint}", self.name))
+            }
+            ToolState::Error(err) => Some(format!("the {} CLI does not work: {err}", self.name)),
+        }
+    }
+
+    /// Checks the CLI before a start. Returns the error of the start when
+    /// the CLI is missing or does not work.
+    pub async fn check_start(&self) -> Result<(), String> {
+        match self.start_error(&self.check().await) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Everything that the TUI and the CLI commands need.
@@ -298,42 +414,17 @@ async fn check_tmux(socket: &str) -> ToolState {
     }
 }
 
-/// Runs `<agent command> --version`.
+/// Runs `<command> --version` of the default agent.
 async fn check_agent(config: &Config, agents: &AgentRegistry) -> ToolState {
     let id = &config.agent.default;
-    let Some(def) = agents.get(id) else {
-        return ToolState::Error(format!("unknown agent {id:?}"));
-    };
-    let command = config
-        .agent_config(id)
-        .command
-        .unwrap_or_else(|| def.command.clone());
-    let hint = def
-        .install_hint
-        .clone()
-        .unwrap_or_else(|| format!("install {} and put `{command}` on the PATH", def.name));
-    let mut child = tokio::process::Command::new(&command);
-    child
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    match tokio::time::timeout(AGENT_VERSION_TIMEOUT, child.output()).await {
-        Err(_) => ToolState::Error(format!(
-            "`{command} --version` did not finish in {}s",
-            AGENT_VERSION_TIMEOUT.as_secs()
-        )),
-        Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => ToolState::Missing(hint),
-        Ok(Err(err)) => ToolState::Error(format!("cannot run `{command}`: {err}")),
-        Ok(Ok(output)) if output.status.success() => {
-            ToolState::Ok(first_line(&output.stdout).unwrap_or_else(|| "unknown".to_owned()))
-        }
-        Ok(Ok(output)) => ToolState::Error(format!(
-            "`{command} --version` failed: {}",
-            first_line(&output.stderr).unwrap_or_else(|| output.status.to_string())
-        )),
+    match AgentCli::of(config, agents, id) {
+        Some(cli) => cli.check().await,
+        None => unknown_agent(id),
     }
+}
+
+fn unknown_agent(id: &str) -> ToolState {
+    ToolState::Error(format!("unknown agent {id:?}"))
 }
 
 fn first_line(bytes: &[u8]) -> Option<String> {
@@ -393,5 +484,98 @@ mod tests {
             ToolState::Missing(hint) => assert!(hint.contains("claude-code"), "{hint}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Sets the command of agent `id` in `config`.
+    fn set_command(config: &mut Config, id: &str, command: &Path) {
+        config.agents.entry(id.to_owned()).or_default().command =
+            Some(command.display().to_string());
+    }
+
+    fn write_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn agent_clis_take_the_command_of_the_configuration() {
+        let mut config = Config::default();
+        set_command(&mut config, "codex", Path::new("/opt/codex"));
+        let agents = AgentRegistry::builtin().unwrap();
+        let clis = AgentCli::all(&config, &agents);
+        let ids: Vec<&str> = clis.iter().map(|cli| cli.id.as_str()).collect();
+        assert_eq!(ids, ["claude", "codex", "opencode"]);
+        assert_eq!(clis[0].command, "claude");
+        assert_eq!(clis[1].command, "/opt/codex");
+        assert_eq!(clis[1].name, "Codex");
+        assert!(clis[1].install_hint.contains("@openai/codex"));
+        assert_eq!(AgentCli::of(&config, &agents, "nope"), None);
+    }
+
+    #[test]
+    fn a_start_error_names_the_agent() {
+        let config = Config::default();
+        let agents = AgentRegistry::builtin().unwrap();
+        let cli = AgentCli::of(&config, &agents, "codex").unwrap();
+        assert_eq!(cli.start_error(&ToolState::Ok("1".into())), None);
+        assert_eq!(
+            cli.start_error(&ToolState::Missing("brew install codex".into()))
+                .as_deref(),
+            Some("the Codex CLI is not installed: brew install codex")
+        );
+        assert_eq!(
+            cli.start_error(&ToolState::Error("no login".into()))
+                .as_deref(),
+            Some("the Codex CLI does not work: no login")
+        );
+    }
+
+    #[tokio::test]
+    async fn check_all_gives_the_state_of_each_agent_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("ok.sh");
+        write_script(&ok, "echo '9.9.9 (Fake)'");
+        let broken = dir.path().join("broken.sh");
+        write_script(&broken, "echo 'no login' >&2\nexit 3");
+        let mut config = Config::default();
+        config.tmux.socket = format!("bdd-test-{}-context", std::process::id());
+        set_command(&mut config, "claude", &dir.path().join("missing"));
+        set_command(&mut config, "codex", &ok);
+        set_command(&mut config, "opencode", &broken);
+        config.agent.default = "codex".to_owned();
+        let agents = AgentRegistry::builtin().unwrap();
+        let bd = BdCli::new(BdCliConfig {
+            program: dir.path().join("no-bd"),
+            ..BdCliConfig::default()
+        });
+
+        let (tools, states) = ToolReport::check_all(&bd, &config, &agents).await;
+        assert_eq!(tools.claude, ToolState::Ok("9.9.9 (Fake)".into()));
+        assert!(matches!(tools.bd, ToolState::Missing(_)), "{:?}", tools.bd);
+        assert_eq!(states.len(), 3);
+        assert_eq!(states[0].0, "claude");
+        assert!(matches!(&states[0].1, ToolState::Missing(hint) if hint.contains("claude-code")));
+        assert_eq!(states[1], ("codex".into(), tools.claude.clone()));
+        let expected = format!("`{} --version` failed: no login", broken.display());
+        assert_eq!(
+            states[2],
+            ("opencode".into(), ToolState::Error(expected.clone()))
+        );
+        let cli = AgentCli::of(&config, &agents, "opencode").unwrap();
+        assert_eq!(
+            cli.check_start().await,
+            Err(format!("the OpenCode CLI does not work: {expected}"))
+        );
+        let cli = AgentCli::of(&config, &agents, "codex").unwrap();
+        assert_eq!(cli.check_start().await, Ok(()));
+
+        config.agent.default = "nope".to_owned();
+        let (tools, states) = ToolReport::check_all(&bd, &config, &agents).await;
+        assert_eq!(
+            tools.claude,
+            ToolState::Error("unknown agent \"nope\"".into())
+        );
+        assert_eq!(states.len(), 3);
     }
 }
