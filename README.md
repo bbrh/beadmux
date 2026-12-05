@@ -280,6 +280,31 @@ committed, or commits that are not in the base branch.
   description of the bead and the commit subjects. `bdm` shows the URL and
   adds the comment `PR: <url>` to the bead with `bd comments add`. See
   ARCHITECTURE 8.15.
+- The section `Pull requests` below `⌂ Project root` lists the open pull
+  requests of the repository: by default your pull requests (`gh pr list
+  --author @me`), and with `M` the pull requests of all authors. Each row
+  shows the checks (`✓` passing, `✕` failing, `◌` pending), the number, the
+  title, `draft` or the review decision, and the age of the last change.
+  A pull request of a session branch (`bead/<id>` or `bead/<id>-<n>`) also
+  has a row below its bead. A closed bead with an open pull request stays
+  in the tree. Select a row to see the branches, the author, the checks
+  and the URL in the right panel. `h` `l` and space on the section hide or
+  show its rows. `bdm` loads the list at the start, every 60 seconds, after
+  `u` and on `R`. Without `gh`, and in a repository without a GitHub
+  remote, the section does not show. Set `ui.pull_requests = "off"` to
+  remove the section. See ARCHITECTURE 8.16.
+- Review agents on a pull request: `s` on a pull request row starts an
+  agent that reviews the pull request, and `t` selects the agent first.
+  Each review agent runs in its own new worktree with the head commit of
+  the pull request checked out, without a branch. `bdm` fetches
+  `refs/pull/<n>/head` from `origin` when the repository does not have the
+  commit. The agent writes its findings to a comment on the bead of the
+  pull request, or to its terminal when the pull request has no bead. It
+  does not change the files, commit, push or write to the pull request.
+  The review agents of a pull request have a mark on its row, and the
+  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. The setting
+  `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
+  8.17.
 
 ## Supported agents
 
@@ -626,6 +651,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
+pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no section, no call of gh)
 ```
 
 Examples of `ui.terminal_command`:
@@ -646,19 +672,20 @@ shows an error.
 | `j` `k` or `↓` `↑` | Move the selection |
 | `g` `G` or `Home` `End` | Go to the title row `⌂ Project root` or to the last bead |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the selection 13 rows down or up |
-| `h` `l` or `←` `→` | Collapse or expand a bead |
+| `h` `l` or `←` `→` | Collapse or expand a bead. On the section `Pull requests`, hide or show its rows (also space) |
 | `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
 | `/` | Filter the tree by id and title |
 | `a` | Show or hide closed beads |
+| `M` | Show your open pull requests or the open pull requests of all authors in the section `Pull requests` |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
-| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent |
+| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent. On a pull request row, start a review agent in a new detached worktree (ARCHITECTURE 8.17) |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
+| `t` | Select the agent in a menu, then start it on the selected bead, in the project root, or as a review agent on the selected pull request. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |
@@ -685,8 +712,8 @@ shows an error.
 
 | Mouse | Action |
 | --- | --- |
-| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session or the start row. A click never starts an agent |
-| Click on `▸` `▾` | Collapse or expand the bead |
+| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal or a pull request. A click never starts an agent |
+| Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
 | Wheel over the tree | Move the selection one row for each wheel step |

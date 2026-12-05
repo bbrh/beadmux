@@ -157,6 +157,7 @@ pub fn reconcile(
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: None,
             worktree: row.worktree.clone(),
         };
         if let TmuxState::Dead { code } = tmux {
@@ -204,6 +205,7 @@ mod tests {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: None,
             worktree: None,
         }
     }

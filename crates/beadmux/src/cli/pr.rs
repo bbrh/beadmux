@@ -24,6 +24,12 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
         .worktree
         .clone()
         .ok_or_else(|| CoreError::NoWorktree(name.clone()))?;
+    if tree.branch.is_empty() {
+        anyhow::bail!(
+            "the agent session {name} reviews a pull request in a worktree without a branch, \
+             so it has no branch for a pull request"
+        );
+    }
     let base = match base {
         Some(base) => base,
         None => {
@@ -124,6 +130,7 @@ mod tests {
                 resumed_at: None,
                 ended_at: None,
                 exit_code: None,
+                review: None,
                 worktree: worktree.then(|| Worktree {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: format!("bead/{name}"),

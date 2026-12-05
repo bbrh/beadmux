@@ -3,6 +3,7 @@
 mod agent;
 mod form;
 mod overlay;
+mod prs;
 mod status;
 mod tree;
 
@@ -16,6 +17,7 @@ use ratatui::widgets::{Block, BorderType, Widget};
 
 use super::app::App;
 use super::layout::{self, Areas};
+use super::pr_details::open_count;
 use super::text;
 use super::{details, hit, theme};
 
@@ -185,9 +187,16 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
     let Some(tabs) = hit::title_tabs(app, left, right) else {
         return;
     };
-    let (id, title) = match app.selected_bead() {
-        Some(bead) => (bead.id.to_string(), bead.title.clone()),
-        None => ("Project root".to_owned(), app.workspace.clone()),
+    let (id, title) = if app.pr_title_selected() {
+        let count = app.prs.list.as_ref().map(|l| l.len()).unwrap_or(0);
+        (prs::PR_TITLE.to_owned(), open_count(count))
+    } else if let Some(pr) = app.selected_pr() {
+        (format!("#{}", pr.number), pr.title.clone())
+    } else {
+        match app.selected_bead() {
+            Some(bead) => (bead.id.to_string(), bead.title.clone()),
+            None => ("Project root".to_owned(), app.workspace.clone()),
+        }
     };
     if let Some(line) = &tabs.line {
         let width = u16::try_from(line.width()).unwrap_or(0);
@@ -212,7 +221,7 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
 /// Draws the right panel. Returns the cursor of the agent pane while the
 /// agent has the live focus.
 fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let Some(id) = app.selected_id() else {
+    if app.selected_id().is_none() && !app.pr_section_selected() {
         let text = if app.tree.is_some() {
             "No bead is selected."
         } else {
@@ -225,11 +234,11 @@ fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             area.width,
         );
         return None;
-    };
+    }
     match app.right_view() {
         PanelView::Agent => agent::render(app, area, buf),
         PanelView::Details => {
-            let lines = details::lines(app, id, area.width);
+            let lines = details::selected_lines(app, area.width);
             let rows = lines
                 .iter()
                 .skip(app.detail_scroll)

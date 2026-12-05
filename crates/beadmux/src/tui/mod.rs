@@ -14,6 +14,7 @@ mod last_update;
 mod layout;
 mod mark;
 mod markdown;
+mod pr_details;
 mod screen;
 mod summary;
 mod terminal;

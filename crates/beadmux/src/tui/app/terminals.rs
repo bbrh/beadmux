@@ -10,7 +10,7 @@ use beadmux_core::config::PanelView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
 use crossterm::event::KeyCode;
 
-use super::{App, Cmd, Focus, Level, Overlay, PROJECT_ID, PROJECT_LABEL, ProjectRow};
+use super::{App, Cmd, Focus, Level, Overlay, PROJECT_ID, PROJECT_LABEL, ProjectRow, SubRow};
 use crate::tui::layout::Panel;
 
 /// The name of a terminal directory in a message: `the project root`, else
@@ -36,11 +36,13 @@ impl App {
 
     /// The selected terminal row, if any.
     pub fn selected_terminal(&self) -> Option<&TerminalView> {
-        let name = self.terminal_row.as_deref()?;
-        let id = self.terminal_parent()?;
+        let Some(SubRow::Terminal(name)) = &self.sub_row else {
+            return None;
+        };
+        let id = self.sub_parent()?;
         self.terminals
             .iter()
-            .find(|terminal| terminal.name == name && self.terminal_owner(terminal) == id)
+            .find(|terminal| terminal.name == *name && self.terminal_owner(terminal) == id)
     }
 
     /// The row that a terminal belongs to: its bead, or [`PROJECT_ID`].
@@ -52,9 +54,9 @@ impl App {
         }
     }
 
-    /// The row whose terminal rows the selection can move through: the
+    /// The row whose rows below it the selection can move through: the
     /// selected bead, or the project section on one of its terminal rows.
-    fn terminal_parent(&self) -> Option<BeadId> {
+    pub(super) fn sub_parent(&self) -> Option<BeadId> {
         match self.project_row {
             None => self.tree_state.selected().cloned(),
             Some(ProjectRow::Terminal) => Some(PROJECT_ID.clone()),
@@ -72,57 +74,63 @@ impl App {
         Some(&view.session.name)
     }
 
-    /// Selects the terminal row `name` of the selected row, or the row
-    /// itself with `None`.
-    pub(super) fn select_terminal(&mut self, name: Option<String>) {
-        if self.terminal_row != name {
+    /// Selects the row `row` below the selected row, or the row itself
+    /// with `None`.
+    pub(super) fn select_sub(&mut self, row: Option<SubRow>) {
+        if self.sub_row != row {
             self.agent_scroll = 0;
         }
-        self.terminal_row = name;
+        self.sub_row = row;
     }
 
-    /// The names of the terminal rows of the selected row.
-    fn sibling_terminals(&self) -> Vec<String> {
-        self.terminal_parent()
-            .map(|id| {
-                self.terminals_of(&id)
-                    .iter()
-                    .map(|t| t.name.clone())
-                    .collect()
-            })
+    /// The rows below a row: the terminal rows, then the pull request rows
+    /// of a bead. The project section has only terminal rows here.
+    pub(super) fn sub_rows_of(&self, id: &BeadId) -> Vec<SubRow> {
+        let terminals = self
+            .terminals_of(id)
+            .into_iter()
+            .map(|t| SubRow::Terminal(t.name.clone()));
+        let prs = self.prs_of(id).into_iter().map(|pr| SubRow::Pr(pr.number));
+        terminals.chain(prs).collect()
+    }
+
+    /// The rows below the selected row.
+    fn sibling_rows(&self) -> Vec<SubRow> {
+        self.sub_parent()
+            .map(|id| self.sub_rows_of(&id))
             .unwrap_or_default()
     }
 
-    /// Selects the terminal row below: the first terminal row below a bead
-    /// row, or the next one. Returns false when no terminal row follows.
-    pub(super) fn terminal_down(&mut self) -> bool {
-        let names = self.sibling_terminals();
-        let next = match &self.terminal_row {
-            None => names.first(),
-            Some(name) => names
+    /// Selects the row below: the first row below a bead row, or the next
+    /// one. Returns false when no such row follows.
+    pub(super) fn sub_down(&mut self) -> bool {
+        let rows = self.sibling_rows();
+        let next = match &self.sub_row {
+            None => rows.first(),
+            Some(row) => rows
                 .iter()
-                .position(|n| n == name)
-                .and_then(|i| names.get(i + 1)),
+                .position(|r| r == row)
+                .and_then(|i| rows.get(i + 1)),
         };
         match next.cloned() {
-            Some(name) => {
-                self.select_terminal(Some(name));
+            Some(row) => {
+                self.select_sub(Some(row));
                 true
             }
             None => false,
         }
     }
 
-    /// Selects the terminal row above. Returns false on the first terminal
-    /// row and on a row that is not a terminal row.
-    pub(super) fn terminal_up(&mut self) -> bool {
-        let Some(name) = self.terminal_row.clone() else {
+    /// Selects the row above. Returns false on the first row below a bead
+    /// and on a bead row.
+    pub(super) fn sub_up(&mut self) -> bool {
+        let Some(row) = self.sub_row.clone() else {
             return false;
         };
-        let names = self.sibling_terminals();
-        match names.iter().position(|n| *n == name).filter(|&i| i > 0) {
+        let rows = self.sibling_rows();
+        match rows.iter().position(|r| *r == row).filter(|&i| i > 0) {
             Some(i) => {
-                self.select_terminal(Some(names[i - 1].clone()));
+                self.select_sub(Some(rows[i - 1].clone()));
                 true
             }
             None => false,
@@ -137,16 +145,21 @@ impl App {
             self.project_row = None;
             self.tree_state.select(bead);
         }
-        self.select_terminal(Some(name));
+        self.select_sub(Some(SubRow::Terminal(name)));
     }
 
-    /// Clears a terminal selection whose terminal ended or is not a row of
-    /// the selected row.
-    pub(super) fn sync_terminal_row(&mut self) {
-        if self.terminal_row.is_some() && self.selected_terminal().is_none() {
-            self.select_terminal(None);
+    /// Clears the selection of a row below a bead or of a terminal row of
+    /// the project section when the row is gone.
+    pub(super) fn sync_sub_row(&mut self) {
+        let gone = match &self.sub_row {
+            Some(SubRow::Terminal(_)) => self.selected_terminal().is_none(),
+            Some(SubRow::Pr(_)) => self.project_row.is_none() && self.selected_pr().is_none(),
+            None => false,
+        };
+        if gone {
+            self.select_sub(None);
         }
-        if self.project_row == Some(ProjectRow::Terminal) && self.terminal_row.is_none() {
+        if self.project_row == Some(ProjectRow::Terminal) && self.sub_row.is_none() {
             self.project_row = Some(ProjectRow::Session);
         }
     }
@@ -254,7 +267,7 @@ impl App {
         if owner == PROJECT_ID {
             self.project_row = Some(ProjectRow::Terminal);
         }
-        self.select_terminal(Some(name));
+        self.select_sub(Some(SubRow::Terminal(name)));
         self.flash(Level::Info, text);
         self.focus_terminal(cmds);
     }

@@ -10,13 +10,15 @@ use beadmux_beads::{
     Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
     Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeState,
 };
-use beadmux_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
+use beadmux_core::config::{PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig};
+use beadmux_core::pr_list::OpenPullRequest;
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
 use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
 use beadmux_core::{
-    AgentRegistry, AgentStatus, BaseBranch, ProjectGit, RootState, UiState, Worktree, WorktreeState,
+    AgentRegistry, AgentSession, AgentStatus, BaseBranch, ProjectGit, ReviewBrief, RootState,
+    UiState, Worktree, WorktreeState,
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{
@@ -75,12 +77,45 @@ const PROJECT_LABEL: &str = "the project root";
 /// The name of the project section at the start of a sentence.
 const PROJECT_LABEL_FIRST: &str = "The project root";
 
-/// The name of a tree row in a message: the bead id, or `the project root`.
+/// The name of a tree row in a message: the bead id, `the project root`,
+/// or `the pull request #7` for the review sessions of a pull request.
 pub fn label(id: &BeadId) -> String {
     if *id == PROJECT_ID {
         PROJECT_LABEL.to_owned()
+    } else if let Some(number) = review_number(id) {
+        format!("the pull request #{number}")
     } else {
         id.to_string()
+    }
+}
+
+/// The row key of the review sessions of the pull request `number`
+/// (ARCHITECTURE 8.17): `#<number>`. A bead id never starts with `#`. The
+/// keys of the sessions, the starts and the selected session use it like
+/// a bead id.
+pub fn review_key(number: u64) -> BeadId {
+    BeadId::new(format!("#{number}"))
+}
+
+/// The pull request number of a review key.
+pub fn review_number(id: &BeadId) -> Option<u64> {
+    id.as_str().strip_prefix('#')?.parse().ok()
+}
+
+/// The row key of a session: the review key of a review session, else the
+/// bead id. The bead of a review session does not own it.
+pub fn owner_of(session: &AgentSession) -> BeadId {
+    match &session.review {
+        Some(review) => review_key(review.number),
+        None => BeadId::new(session.bead_id.clone()),
+    }
+}
+
+/// True when the row key `id` owns `session` ([`owner_of`]).
+fn owned_by(session: &AgentSession, id: &BeadId) -> bool {
+    match &session.review {
+        Some(review) => review_number(id) == Some(review.number),
+        None => session.bead_id == id.as_str(),
     }
 }
 
@@ -93,6 +128,9 @@ fn labels_first(ids: &[BeadId]) -> String {
         .map(|(i, id)| {
             if i == 0 && *id == PROJECT_ID {
                 PROJECT_LABEL_FIRST.to_owned()
+            } else if i == 0 && review_number(id).is_some() {
+                let name = label(id);
+                name.replacen("the", "The", 1)
             } else {
                 label(id)
             }
@@ -196,6 +234,11 @@ pub enum Msg {
         branch: String,
         result: Result<pull_request::Done, String>,
     },
+    /// The open pull requests of `scope` (ARCHITECTURE 8.16), or the error.
+    PullRequests {
+        scope: PrScope,
+        result: Result<Vec<OpenPullRequest>, PrListError>,
+    },
 }
 
 /// A command for the executor.
@@ -210,6 +253,14 @@ pub enum Cmd {
     StartAgent {
         bead: BeadId,
         title: String,
+        options: StartOptions,
+    },
+    /// Starts a review agent on an open pull request (ARCHITECTURE 8.17).
+    /// `key` is the review key of the pull request, `bead` its bead.
+    StartReview {
+        key: BeadId,
+        bead: Option<BeadId>,
+        review: ReviewBrief,
         options: StartOptions,
     },
     /// Starts a project session: an agent in the project root, without a
@@ -299,6 +350,8 @@ pub enum Cmd {
         branch: String,
         base: String,
     },
+    /// Lists the open pull requests of `scope` with `gh pr list`.
+    LoadPullRequests(PrScope),
 }
 
 /// The text field that the editor changes (`Ctrl-g`).
@@ -460,7 +513,8 @@ pub struct ProjectInfo {
     pub home: Option<PathBuf>,
 }
 
-/// The selected row of the project section.
+/// The selected row of a section above the beads: the project section or
+/// the pull request section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectRow {
     /// The title row `⌂ Project root`. The right panel shows the project
@@ -471,6 +525,27 @@ pub enum ProjectRow {
     Session,
     /// A terminal row of the project section: [`App::selected_terminal`].
     Terminal,
+    /// The title row of the pull request section.
+    PrTitle,
+    /// A row of the pull request section: [`App::selected_pr`].
+    Pr,
+}
+
+impl ProjectRow {
+    /// True for a row of the pull request section.
+    pub fn in_pr_section(self) -> bool {
+        matches!(self, Self::PrTitle | Self::Pr)
+    }
+}
+
+/// A row below a bead row, or a row of a section other than its title and
+/// its session rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubRow {
+    /// A terminal, by its session name.
+    Terminal(String),
+    /// A pull request, by its number.
+    Pr(u64),
 }
 
 /// The last pane capture of a session.
@@ -683,9 +758,16 @@ pub struct App {
     pub sessions: Arc<Vec<SessionView>>,
     /// The terminals of the workspace, the oldest first.
     pub terminals: Arc<Vec<TerminalView>>,
-    /// The selected terminal row, by session name: a row below the selected
-    /// bead, or a row of the project section with [`ProjectRow::Terminal`].
-    terminal_row: Option<String>,
+    /// The selected row below the selected bead: a terminal or a pull
+    /// request. Also a terminal row of the project section with
+    /// [`ProjectRow::Terminal`], and a row of the pull request section with
+    /// [`ProjectRow::Pr`].
+    sub_row: Option<SubRow>,
+    /// The open pull requests (ARCHITECTURE 8.16).
+    pub prs: PrEntry,
+    /// The pull request section shows its rows. `h` and `l` on the section
+    /// change it.
+    pub prs_open: bool,
     /// The git state of the project root, for the project section.
     pub root_state: Option<RootState>,
     /// The git data of the project summary.
@@ -725,7 +807,7 @@ pub struct App {
     /// How the terminal menu opens a window outside bdm.
     pub window: Option<WindowMode>,
     /// The branches with a pull request job that runs.
-    pull_requests: HashSet<String>,
+    pr_jobs: HashSet<String>,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
     /// The last change of a bead that failed, for the next form of the bead.
@@ -733,6 +815,8 @@ pub struct App {
     /// The new bead to select when the tree has it.
     created: Option<BeadId>,
     selected: Option<BeadId>,
+    /// The pull request of the selected row at the last sync.
+    selected_pr_number: Option<u64>,
     stream: Option<StreamTarget>,
     dirty: bool,
 }
@@ -741,6 +825,7 @@ impl App {
     pub fn new(init: AppInit) -> Self {
         let exit_key = ExitKey::parse(&init.ui.focus_exit_key);
         let tree_percent = UiState::start_tree_width(init.ui_state.as_ref(), init.ui.tree_width);
+        let pr_scope = init.ui.pull_requests;
         let mut app = Self {
             workspace: init.workspace,
             project: init.project,
@@ -766,7 +851,9 @@ impl App {
             beads_error: None,
             sessions: Arc::new(Vec::new()),
             terminals: Arc::new(Vec::new()),
-            terminal_row: None,
+            sub_row: None,
+            prs: PrEntry::new(pr_scope),
+            prs_open: true,
             root_state: None,
             summary: SummaryEntry::default(),
             summary_open: false,
@@ -789,11 +876,12 @@ impl App {
             agents: init.agents,
             default_agent: init.default_agent,
             window: init.window,
-            pull_requests: HashSet::new(),
+            pr_jobs: HashSet::new(),
             draft: None,
             edit_draft: None,
             created: None,
             selected: None,
+            selected_pr_number: None,
             stream: None,
             dirty: true,
         };
@@ -829,18 +917,23 @@ impl App {
     }
 
     /// The selected row: [`PROJECT_ID`] for a row of the project section,
-    /// else the selected bead.
+    /// else the selected bead. `None` for a row of the pull request section.
     pub fn selected_id(&self) -> Option<&BeadId> {
-        if self.project_row.is_some() {
-            Some(&PROJECT_ID)
-        } else {
-            self.tree_state.selected()
+        match self.project_row {
+            Some(row) if row.in_pr_section() => None,
+            Some(_) => Some(&PROJECT_ID),
+            None => self.tree_state.selected(),
         }
     }
 
     /// True when a row of the project section is selected: the title row,
-    /// a session row or the start row.
+    /// a session row, the start row or a terminal row.
     pub fn project_selected(&self) -> bool {
+        self.project_row.is_some_and(|row| !row.in_pr_section())
+    }
+
+    /// True when a row of a section above the beads is selected.
+    pub fn header_selected(&self) -> bool {
         self.project_row.is_some()
     }
 
@@ -869,16 +962,14 @@ impl App {
     }
 
     /// The project rows on the screen: the session rows, or one row that
-    /// starts a session, then the terminal rows. The section uses at most
-    /// half of the tree panel, and the window keeps the selected terminal
-    /// row, else the current project session, on the screen.
+    /// starts a session, then the terminal rows. The sections above the
+    /// beads use at most half of the tree panel, and the window keeps the
+    /// selected terminal row, else the current project session, on the
+    /// screen.
     pub fn project_window(&self) -> Range<usize> {
         let sessions = self.sessions_of(&PROJECT_ID).len().max(1);
         let terminals = self.terminals_of(&PROJECT_ID);
-        let rows = sessions + terminals.len();
-        let height = self.areas().tree.map_or(0, |r| usize::from(r.height));
-        let room = (height / 2).saturating_sub(PROJECT_CHROME).max(1);
-        let shown = rows.min(room);
+        let shown = self.header_rows().0;
         let selected = self
             .selected_terminal()
             .filter(|_| self.project_row == Some(ProjectRow::Terminal))
@@ -889,9 +980,10 @@ impl App {
         first..first + shown
     }
 
-    /// The number of lines of the project section.
+    /// The number of lines of the sections above the beads.
     fn project_height(&self) -> usize {
-        PROJECT_CHROME + self.project_window().len()
+        let (project, prs) = self.header_rows();
+        PROJECT_CHROME + usize::from(self.pr_section_shown()) + project + prs
     }
 
     pub fn selected_bead(&self) -> Option<&Bead> {
@@ -903,7 +995,7 @@ impl App {
         let mut list: Vec<&SessionView> = self
             .sessions
             .iter()
-            .filter(|s| s.session.bead_id == id.as_str())
+            .filter(|s| owned_by(&s.session, id))
             .collect();
         list.sort_by(|a, b| {
             (a.session.created_at, &a.session.name).cmp(&(b.session.created_at, &b.session.name))
@@ -931,20 +1023,33 @@ impl App {
     }
 
     /// The session of the selected row. The title row of the project
-    /// section and a terminal row have no session.
+    /// section and a terminal row have no session. A pull request row has
+    /// its review sessions.
     pub fn selected_session(&self) -> Option<&SessionView> {
-        if self.title_selected() || self.terminal_row.is_some() {
+        if let Some(pr) = self.selected_pr() {
+            return self.session_for(&review_key(pr.number));
+        }
+        if self.title_selected() || self.sub_row.is_some() {
             return None;
         }
         self.session_for(self.selected_id()?)
     }
 
+    /// The row key of the agent keys: the review key on a pull request row,
+    /// else the selected bead or the project.
+    pub fn agent_owner(&self) -> Option<BeadId> {
+        match self.selected_pr() {
+            Some(pr) => Some(review_key(pr.number)),
+            None => self.selected_id().cloned(),
+        }
+    }
+
     /// The position of the selected session in the sessions of its bead,
     /// counted from 1, and the number of sessions.
     pub fn session_position(&self) -> Option<(usize, usize)> {
-        let id = self.selected_id()?;
+        let id = self.agent_owner()?;
         let name = &self.selected_session()?.session.name;
-        let list = self.sessions_of(id);
+        let list = self.sessions_of(&id);
         let index = list.iter().position(|s| &s.session.name == name)?;
         Some((index + 1, list.len()))
     }
@@ -952,7 +1057,7 @@ impl App {
     fn has_live_session(&self, id: &BeadId) -> bool {
         self.sessions
             .iter()
-            .any(|s| s.session.bead_id == id.as_str() && s.is_live())
+            .any(|s| owned_by(&s.session, id) && s.is_live())
     }
 
     /// The view of the right panel: the selected view when the row has an
@@ -1040,7 +1145,7 @@ impl App {
         let mut marks: Marks<AgentMark> = HashMap::new();
         for view in self.sessions.iter() {
             marks
-                .entry(BeadId::new(view.session.bead_id.clone()))
+                .entry(owner_of(&view.session))
                 .or_default()
                 .push(AgentMark(view.status));
         }
@@ -1060,7 +1165,7 @@ impl App {
         for view in self.sessions.iter() {
             let at = view.session.run_started_at();
             starts
-                .entry(BeadId::new(view.session.bead_id.clone()))
+                .entry(owner_of(&view.session))
                 .and_modify(|t| *t = (*t).max(at))
                 .or_insert(at);
         }
@@ -1125,9 +1230,9 @@ impl App {
     }
 
     /// Applies a tree action to the selected bead. It does nothing while
-    /// the project section is selected.
+    /// a section above the beads is selected.
     fn with_tree(&mut self, f: impl FnOnce(&mut TreeState, &BeadTree<AgentMark>)) {
-        if self.project_selected() {
+        if self.header_selected() {
             return;
         }
         if let Some(tree) = &self.tree {
@@ -1148,9 +1253,10 @@ impl App {
         }
     }
 
-    /// Selects the row above. The project section is above the first
-    /// bead, and its title row is above its session rows and its terminal
-    /// rows. The terminal rows of a bead are below the bead.
+    /// Selects the row above. The project section is above the pull request
+    /// section, and both are above the first bead. A title row is above the
+    /// other rows of its section. The terminal rows and the pull request rows
+    /// of a bead are below the bead.
     fn select_up(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {}
@@ -1159,16 +1265,22 @@ impl App {
                 None => self.project_row = Some(ProjectRow::Title),
             },
             Some(ProjectRow::Terminal) => {
-                if !self.terminal_up() {
+                if !self.sub_up() {
                     self.project_row = Some(ProjectRow::Session);
-                    self.terminal_row = None;
+                    self.sub_row = None;
                     let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
                     self.choose_project(last);
                 }
             }
-            None if self.terminal_row.is_some() => {
-                if !self.terminal_up() {
-                    self.select_terminal(None);
+            Some(ProjectRow::PrTitle) => self.select_last_project_row(),
+            Some(ProjectRow::Pr) => {
+                if !self.pr_up() {
+                    self.select_pr_title();
+                }
+            }
+            None if self.sub_row.is_some() => {
+                if !self.sub_up() {
+                    self.select_sub(None);
                 }
             }
             None => {
@@ -1177,36 +1289,58 @@ impl App {
                     None => None,
                 };
                 if index.unwrap_or(0) == 0 {
-                    let last = self
-                        .terminals_of(&PROJECT_ID)
-                        .last()
-                        .map(|t| t.name.clone());
-                    match last {
-                        Some(name) => {
-                            self.project_row = Some(ProjectRow::Terminal);
-                            self.select_terminal(Some(name));
-                        }
-                        None => {
-                            self.project_row = Some(ProjectRow::Session);
-                            let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
-                            self.choose_project(last);
-                        }
-                    }
+                    self.select_last_header_row();
                 } else {
                     self.with_tree(TreeState::up);
                     let id = self.tree_state.selected().cloned();
-                    let last =
-                        id.and_then(|id| self.terminals_of(&id).last().map(|t| t.name.clone()));
-                    self.select_terminal(last);
+                    let last = id.and_then(|id| self.sub_rows_of(&id).pop());
+                    self.select_sub(last);
                 }
             }
         }
     }
 
+    /// Selects the last row of the project section: its last terminal row,
+    /// else its last session row or the start row.
+    fn select_last_project_row(&mut self) {
+        let last = self
+            .terminals_of(&PROJECT_ID)
+            .last()
+            .map(|t| t.name.clone());
+        match last {
+            Some(name) => {
+                self.project_row = Some(ProjectRow::Terminal);
+                self.select_sub(Some(SubRow::Terminal(name)));
+            }
+            None => {
+                self.project_row = Some(ProjectRow::Session);
+                let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
+                self.choose_project(last);
+            }
+        }
+    }
+
+    /// Selects the last row above the beads: the last row of the pull
+    /// request section, else the last row of the project section.
+    fn select_last_header_row(&mut self) {
+        if !self.pr_section_shown() {
+            self.select_last_project_row();
+            return;
+        }
+        let last = self.section_prs().last().map(|pr| pr.number);
+        match last {
+            Some(number) => {
+                self.project_row = Some(ProjectRow::Pr);
+                self.select_sub(Some(SubRow::Pr(number)));
+            }
+            None => self.select_pr_title(),
+        }
+    }
+
     /// Selects the row below. The first session row, or the start row,
     /// is below the title row, the terminal rows of the project section
-    /// follow, and the first bead is below the project section. The
-    /// terminal rows of a bead are below the bead.
+    /// follow, then the pull request section, then the first bead. The
+    /// terminal rows and the pull request rows of a bead are below the bead.
     fn select_down(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {
@@ -1223,18 +1357,23 @@ impl App {
                     self.choose_project(next);
                 } else if let Some(name) = terminal {
                     self.project_row = Some(ProjectRow::Terminal);
-                    self.select_terminal(Some(name));
+                    self.select_sub(Some(SubRow::Terminal(name)));
                 } else {
-                    self.first_bead();
+                    self.select_after_project();
                 }
             }
             Some(ProjectRow::Terminal) => {
-                if !self.terminal_down() {
+                if !self.sub_down() {
+                    self.select_after_project();
+                }
+            }
+            Some(ProjectRow::PrTitle | ProjectRow::Pr) => {
+                if !self.pr_down() {
                     self.first_bead();
                 }
             }
             None => {
-                if self.terminal_down() {
+                if self.sub_down() {
                     return;
                 }
                 let index = match &self.tree {
@@ -1242,10 +1381,20 @@ impl App {
                     None => None,
                 };
                 if index.is_some_and(|i| i + 1 < self.rows().len()) {
-                    self.select_terminal(None);
+                    self.select_sub(None);
                     self.with_tree(TreeState::down);
                 }
             }
+        }
+    }
+
+    /// Selects the row below the project section: the title row of the pull
+    /// request section, else the first bead.
+    fn select_after_project(&mut self) {
+        if self.pr_section_shown() {
+            self.select_pr_title();
+        } else {
+            self.first_bead();
         }
     }
 
@@ -1253,7 +1402,7 @@ impl App {
     fn first_bead(&mut self) {
         if !self.rows().is_empty() {
             self.project_row = None;
-            self.terminal_row = None;
+            self.sub_row = None;
             self.with_tree(TreeState::top);
         }
     }
@@ -1283,7 +1432,7 @@ impl App {
     /// Selects the title row of the project section.
     fn select_top(&mut self) {
         self.project_row = Some(ProjectRow::Title);
-        self.terminal_row = None;
+        self.sub_row = None;
     }
 
     /// Makes a project session the current one, by its position.
@@ -1296,14 +1445,14 @@ impl App {
             self.chosen.insert(PROJECT_ID.clone(), name);
             self.agent_scroll = 0;
         }
-        self.terminal_row = None;
+        self.sub_row = None;
     }
 
     /// Selects the last bead.
     fn select_bottom(&mut self) {
         if !self.rows().is_empty() {
             self.project_row = None;
-            self.terminal_row = None;
+            self.sub_row = None;
             self.with_tree(TreeState::bottom);
         }
     }
@@ -1311,7 +1460,7 @@ impl App {
     /// Selects a row: the session row of the project section, or a bead
     /// with its ancestors expanded.
     fn select_row(&mut self, id: &BeadId) {
-        self.terminal_row = None;
+        self.sub_row = None;
         if *id == PROJECT_ID {
             self.project_row = Some(ProjectRow::Session);
             return;
@@ -1397,11 +1546,8 @@ impl App {
     }
 
     fn detail_max_scroll(&self) -> usize {
-        let Some(id) = self.selected_id() else {
-            return 0;
-        };
         let (w, h) = self.areas().right_size();
-        let lines = details::lines(self, id, w).len();
+        let lines = details::selected_lines(self, w).len();
         lines.saturating_sub(usize::from(h))
     }
 
@@ -1515,12 +1661,19 @@ impl App {
             }
             Target::ProjectStart => {
                 self.project_row = Some(ProjectRow::Session);
-                self.terminal_row = None;
+                self.sub_row = None;
             }
             Target::Terminal { bead, name } => self.click_terminal(bead, name),
+            Target::PrTitle { arrow } => {
+                self.select_pr_title();
+                if arrow {
+                    self.toggle_prs();
+                }
+            }
+            Target::Pr { bead, number } => self.click_pr(bead, number),
             Target::Bead { id, arrow } => {
                 self.project_row = None;
-                self.terminal_row = None;
+                self.sub_row = None;
                 self.tree_state.select(id);
                 if arrow {
                     self.with_tree(TreeState::toggle);
@@ -1813,6 +1966,9 @@ impl App {
             KeyCode::Char('L') => self.expand_all(),
             KeyCode::Left if shift => self.collapse_all(),
             KeyCode::Right if shift => self.expand_all(),
+            KeyCode::Char('h') | KeyCode::Left if self.pr_section_selected() => self.collapse_prs(),
+            KeyCode::Char('l') | KeyCode::Right if self.pr_section_selected() => self.expand_prs(),
+            KeyCode::Char(' ') if self.pr_section_selected() => self.toggle_prs(),
             KeyCode::Char('h') | KeyCode::Left => self.with_tree(TreeState::collapse_or_parent),
             KeyCode::Char('l') | KeyCode::Right => self.with_tree(TreeState::expand),
             KeyCode::Char(' ') => self.with_tree(TreeState::toggle),
@@ -1844,13 +2000,16 @@ impl App {
                 };
                 self.flash(Level::Info, text);
             }
+            KeyCode::Char('M') => self.change_pr_scope(),
             KeyCode::Char('n') => self.jump_waiting(true),
             KeyCode::Char('N') => self.jump_waiting(false),
             KeyCode::Char('<') => self.change_tree_width(false),
             KeyCode::Char('>') => self.change_tree_width(true),
             KeyCode::Tab | KeyCode::BackTab => self.tab(),
-            // A project session always runs in the project root, so `w`
-            // starts one as `s` does.
+            // A review always runs in its own worktree, and a project
+            // session always runs in the project root, so `w` starts one as
+            // `s` does.
+            KeyCode::Char('s' | 'w') if self.selected_pr().is_some() => self.start_review(cmds),
             KeyCode::Char('s' | 'w') if self.project_selected() => self.start_project(cmds),
             KeyCode::Enter
                 if self.project_row == Some(ProjectRow::Session)
@@ -1885,6 +2044,7 @@ impl App {
                 }
                 self.flash(Level::Info, "Reloading the beads…");
                 cmds.push(Cmd::ReloadBeads);
+                self.reload_prs();
             }
             KeyCode::Char('?') => {
                 self.overlay = Some(Overlay::Help {
@@ -2018,8 +2178,12 @@ impl App {
 
     /// The message for an agent key on a row without an agent session.
     fn no_agent_text(&self, id: &BeadId) -> String {
-        if self.terminal_row.is_some() {
-            return "A terminal row has no agent. Select the row of the agent above it.".to_owned();
+        match self.sub_row {
+            Some(SubRow::Terminal(_)) => {
+                return "A terminal row has no agent. Select the row of the agent above it."
+                    .to_owned();
+            }
+            Some(SubRow::Pr(_)) | None => {}
         }
         if self.title_selected() && !self.sessions_of(&PROJECT_ID).is_empty() {
             return "The title row has no agent. Select a project session below it.".to_owned();
@@ -2134,19 +2298,35 @@ impl App {
         }
     }
 
-    /// `t`: opens the agent menu for the selected row, a bead or the project
-    /// section. The default agent is selected first.
+    /// `s` and `w` on a pull request row: starts a review agent
+    /// (ARCHITECTURE 8.17).
+    fn start_review(&mut self, cmds: &mut Vec<Cmd>) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(pr) = self.selected_pr() else {
+            return;
+        };
+        let (id, title) = (review_key(pr.number), pr.title.clone());
+        self.start_or_ask(id, title, None, None, cmds);
+    }
+
+    /// `t`: opens the agent menu for the selected row: a bead, the project
+    /// section or a pull request. The default agent is selected first.
     fn open_agent_menu(&mut self) {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
-        let title = self
-            .selected_bead()
-            .map(|b| b.title.clone())
-            .unwrap_or_default();
+        let title = match self.selected_pr() {
+            Some(pr) => pr.title.clone(),
+            None => self
+                .selected_bead()
+                .map(|b| b.title.clone())
+                .unwrap_or_default(),
+        };
         let index = self
             .agents
             .iter()
@@ -2181,8 +2361,11 @@ impl App {
                 return Some(Overlay::AgentMenu { bead, title, index });
             }
             KeyCode::Enter | KeyCode::Char('s') => None,
-            // A project session always runs in the project root.
-            KeyCode::Char('w') if bead != PROJECT_ID => Some(false),
+            // A project session always runs in the project root, and a
+            // review in its own worktree.
+            KeyCode::Char('w') if bead != PROJECT_ID && review_number(&bead).is_none() => {
+                Some(false)
+            }
             KeyCode::Char('w') => None,
             _ => return Some(Overlay::AgentMenu { bead, title, index }),
         };
@@ -2240,6 +2423,17 @@ impl App {
         options: StartOptions,
         cmds: &mut Vec<Cmd>,
     ) {
+        let review = match review_number(&id) {
+            Some(number) => match self.prs.all().iter().find(|pr| pr.number == number) {
+                Some(pr) => Some((self.prs.bead_of(number).cloned(), review_brief(pr))),
+                None => {
+                    let text = format!("The pull request #{number} is not open now.");
+                    self.flash(Level::Error, text);
+                    return;
+                }
+            },
+            None => None,
+        };
         self.starting.insert(id.clone());
         self.apply_marks();
         self.show_agent();
@@ -2248,13 +2442,22 @@ impl App {
             .agent
             .as_deref()
             .map_or("an agent", |agent| self.agent_name(agent));
-        let text = if options.worktree == Some(false) {
+        let text = if review.is_some() {
+            format!("Starting {who} to review {name}…")
+        } else if options.worktree == Some(false) {
             format!("Starting {who} on {name} in the project root…")
         } else {
             format!("Starting {who} on {name}…")
         };
         self.flash(Level::Info, text);
-        if id == PROJECT_ID {
+        if let Some((bead, review)) = review {
+            cmds.push(Cmd::StartReview {
+                key: id,
+                bead,
+                review,
+                options,
+            });
+        } else if id == PROJECT_ID {
             cmds.push(Cmd::StartProject {
                 size: options.size,
                 allow_more: options.allow_more,
@@ -2314,7 +2517,7 @@ impl App {
     /// `[` and `]`: selects the previous or the next agent session of the
     /// selected bead.
     fn cycle_session(&mut self, forward: bool) {
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
         let current = self.selected_session().map(|s| s.session.name.clone());
@@ -2361,7 +2564,16 @@ impl App {
     /// bead without a live agent, Enter expands or collapses the children,
     /// or shows how to start or resume an agent.
     fn enter(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some(id) = self.selected_id().cloned() else {
+        let pr_row = self.pr_section_selected() || self.selected_pr().is_some();
+        if pr_row && !self.selected_session().is_some_and(SessionView::is_live) {
+            // The right panel shows the pull request, or its review agent.
+            if self.is_narrow() {
+                self.panel = Panel::Right;
+                self.narrow_toggled = false;
+            }
+            return;
+        }
+        let Some(id) = self.agent_owner() else {
             return;
         };
         if self.focus_terminal(cmds) {
@@ -2403,7 +2615,7 @@ impl App {
 
     /// `f`: the full-screen attach to the agent of the selected bead.
     fn attach(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
         if let Some(name) = self.selected_terminal().map(|t| t.name.clone()) {
@@ -2440,7 +2652,7 @@ impl App {
         if !self.require_tmux() {
             return None;
         }
-        let id = self.selected_id()?.clone();
+        let id = self.agent_owner()?;
         let name = label(&id);
         let text = match self.selected_session() {
             Some(s) if s.is_live() => return Some((id, s.session.name.clone())),
@@ -2521,7 +2733,7 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
         let session = self.selected_session().map(|s| {
@@ -2573,6 +2785,10 @@ impl App {
             Some((name, None)) => format!(
                 "The agent {name} on {} has no worktree, so it has no branch for a pull request.",
                 label(&id)
+            ),
+            Some((name, Some(tree))) if tree.branch.is_empty() => format!(
+                "The review agent {name} has a worktree without a branch, so it has no branch \
+                 for a pull request."
             ),
             Some((_, Some(tree))) if self.pushing(&tree.branch) => {
                 format!("bdm pushes {} and opens its pull request now.", tree.branch)
@@ -2673,7 +2889,7 @@ impl App {
 
     /// True when the pull request job of `branch` runs.
     pub fn pushing(&self, branch: &str) -> bool {
-        self.pull_requests.contains(branch)
+        self.pr_jobs.contains(branch)
     }
 
     fn push_pull_request(
@@ -2685,7 +2901,7 @@ impl App {
     ) {
         let text = format!("Pushing {branch} and opening a pull request to {base}…");
         self.flash(Level::Info, text);
-        self.pull_requests.insert(branch.clone());
+        self.pr_jobs.insert(branch.clone());
         cmds.push(Cmd::OpenPullRequest { bead, branch, base });
     }
 
@@ -2695,7 +2911,7 @@ impl App {
         branch: &str,
         result: Result<pull_request::Done, String>,
     ) {
-        self.pull_requests.remove(branch);
+        self.pr_jobs.remove(branch);
         let done = match result {
             Ok(done) => done,
             Err(error) => {
@@ -2719,6 +2935,8 @@ impl App {
             );
             self.notice(Level::Warn, text);
         }
+        // The new pull request, or the new head of the open one.
+        self.reload_prs();
     }
 
     fn on_worktree_removed(&mut self, name: &str, result: Result<RemovedWorktree, String>) {
@@ -2738,6 +2956,11 @@ impl App {
             n => format!("{sep}stopped its {n} terminals"),
         };
         let (level, text) = match &removed.branch {
+            // The detached worktree of a review has no branch.
+            BranchOutcome::Kept if branch.is_empty() => (
+                Level::Info,
+                format!("Removed the worktree of {name}{}.", stopped(" and ")),
+            ),
             BranchOutcome::Kept => (
                 Level::Info,
                 format!(
@@ -2767,7 +2990,7 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.selected_id().cloned() else {
+        let Some(id) = self.agent_owner() else {
             return;
         };
         let session = self
@@ -2807,6 +3030,7 @@ impl App {
                     }
                 }
                 self.tree = Some(tree);
+                self.relink_prs();
                 self.select_created();
                 if self.beads_error.take().is_some() {
                     self.flash(Level::Info, "The beads loaded again.");
@@ -2851,8 +3075,9 @@ impl App {
                 .sessions
                 .iter()
                 .any(|o| o.session.name == view.session.name && o.status == AgentStatus::Waiting);
-            if !was_waiting && !newly_waiting.contains(&view.session.bead_id) {
-                newly_waiting.push(view.session.bead_id.clone());
+            let owner = owner_of(&view.session).0;
+            if !was_waiting && !newly_waiting.contains(&owner) {
+                newly_waiting.push(owner);
             }
         }
         if self.sessions_seen && !newly_waiting.is_empty() {
@@ -2881,6 +3106,7 @@ impl App {
         self.sessions = list;
         self.sessions_seen = true;
         self.apply_marks();
+        self.relink_prs();
     }
 
     /// The desktop notification for agents that changed to `Waiting`.
@@ -2902,12 +3128,17 @@ impl App {
     }
 
     fn on_started(&mut self, view: SessionView, warnings: Vec<String>) {
-        let bead = BeadId::new(view.session.bead_id.clone());
+        let bead = owner_of(&view.session);
         self.starting.remove(&bead);
         let name = view.session.name.clone();
         let mut text = format!("The agent on {} started in {name}", label(&bead));
-        if let Some(tree) = &view.session.worktree {
-            text.push_str(&format!(" on the branch {}", tree.branch));
+        match (&view.session.review, &view.session.worktree) {
+            (Some(review), _) => {
+                let commit: String = review.head_oid.chars().take(7).collect();
+                text.push_str(&format!(" at the commit {commit}"));
+            }
+            (None, Some(tree)) => text.push_str(&format!(" on the branch {}", tree.branch)),
+            (None, None) => {}
         }
         // The Agent view shows the new session.
         self.chosen.insert(bead.clone(), name.clone());
@@ -2931,9 +3162,12 @@ impl App {
             Some(tree) => self.tree_state.sync(tree),
             None => None,
         };
-        self.sync_terminal_row();
+        self.sync_sub_row();
+        self.sync_pr_row();
         let selected = self.selected_id().cloned();
-        if selected != self.selected {
+        let selected_pr = self.selected_pr().map(|pr| pr.number);
+        if selected != self.selected || selected_pr != self.selected_pr_number {
+            self.selected_pr_number = selected_pr;
             self.detail_scroll = 0;
             self.agent_scroll = 0;
             self.pane_wheel = 0;
@@ -2954,6 +3188,7 @@ impl App {
         self.sync_focus();
         self.sync_detail(cmds);
         self.sync_summary(cmds);
+        self.sync_prs(cmds);
         self.sync_stream(cmds);
     }
 
@@ -2972,8 +3207,9 @@ impl App {
         let text = match session {
             None => format!("The session {} is gone.", focus.name),
             Some(s) if !s.is_live() => format!("The agent on {} exited.", label(&focus.bead)),
-            Some(_) if self.selected_id() != Some(&focus.bead) => {
-                format!("{} is not in the tree.", focus.bead)
+            Some(_) if self.agent_owner().as_ref() != Some(&focus.bead) => {
+                let name = labels_first(std::slice::from_ref(&focus.bead));
+                format!("{name} is not in the tree.")
             }
             Some(_) => {
                 self.view = PanelView::Agent;
@@ -2993,18 +3229,24 @@ impl App {
         let height = self.tree_height().max(1);
         let rows = self.rows();
         let lines = hit::bead_lines(self, &rows);
-        let terminal = match self.project_row {
-            None => self.selected_terminal().map(|t| t.name.clone()),
+        let sub = match self.project_row {
+            None => self.sub_row.clone(),
             Some(_) => None,
         };
-        let terminals = rows
-            .get(index)
-            .map(|row| self.terminals_of(&row.id))
-            .unwrap_or_default();
-        let target = match terminal.and_then(|name| terminals.iter().position(|t| t.name == name)) {
-            Some(j) => TreeLine::Terminal(index, j),
-            None => TreeLine::Bead(index),
-        };
+        let target = match (sub, rows.get(index)) {
+            (Some(SubRow::Terminal(name)), Some(row)) => self
+                .terminals_of(&row.id)
+                .iter()
+                .position(|t| t.name == name)
+                .map(|j| TreeLine::Terminal(index, j)),
+            (Some(SubRow::Pr(number)), Some(row)) => self
+                .prs_of(&row.id)
+                .iter()
+                .position(|pr| pr.number == number)
+                .map(|j| TreeLine::BeadPr(index, j)),
+            _ => None,
+        }
+        .unwrap_or(TreeLine::Bead(index));
         let line = lines.iter().position(|l| *l == target).unwrap_or(0);
         if line < self.tree_offset {
             self.tree_offset = line;
@@ -3202,6 +3444,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             branch,
             result,
         } => app.on_pull_request(&bead, &branch, result),
+        Msg::PullRequests { scope, result } => app.on_prs(scope, result),
     }
     app.sync(&mut cmds);
     app.dirty |= changed;
@@ -3210,12 +3453,17 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 
 mod actions;
 mod form;
+mod prs;
 mod terminals;
 
 pub use form::{BeadForm, FormField};
+use prs::review_brief;
+pub use prs::{PrEntry, PrListError};
 
 #[cfg(test)]
 mod mouse_tests;
+#[cfg(test)]
+mod pr_tests;
 #[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]

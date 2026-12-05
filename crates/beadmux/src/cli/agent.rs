@@ -182,13 +182,14 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
     Ok(ExitCode::SUCCESS)
 }
 
-/// Where a session works, for a message: `on bead <id>`, or `in the project
-/// root` for a project session.
+/// Where a session works, for a message: `on bead <id>`, `in the project
+/// root` for a project session, or `on the pull request #<n>` for a review
+/// session.
 fn place(view: &SessionView) -> String {
-    if view.session.is_project() {
-        "in the project root".to_owned()
-    } else {
-        format!("on bead {}", view.session.bead_id)
+    match &view.session.review {
+        Some(review) => format!("on the pull request #{}", review.number),
+        None if view.session.is_project() => "in the project root".to_owned(),
+        None => format!("on bead {}", view.session.bead_id),
     }
 }
 
@@ -289,7 +290,9 @@ pub async fn remove(
     };
     println!("Agent session: {name} {}", place(&view));
     println!("Worktree: {}", tree.path.display());
-    if delete_branch {
+    if tree.branch.is_empty() {
+        println!("Branch: none (the worktree of a review is detached)");
+    } else if delete_branch {
         println!("Branch: {} (git branch -d deletes it)", tree.branch);
     } else {
         println!("Branch: {} (stays)", tree.branch);
@@ -465,6 +468,7 @@ mod tests {
                 resumed_at: None,
                 ended_at: None,
                 exit_code: None,
+                review: None,
                 worktree: None,
             },
             status,
