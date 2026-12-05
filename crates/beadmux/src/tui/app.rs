@@ -1436,8 +1436,8 @@ impl App {
 
     /// A click or a wheel event. Returns false when the event has no effect.
     /// The help takes the wheel at each position. Other dialogs take no
-    /// mouse events. The live focus takes only the wheel over the right
-    /// panel.
+    /// mouse events. The live focus takes the wheel over the right panel,
+    /// and a click in the tree panel ends the focus.
     fn on_mouse(&mut self, mouse: MouseEvent, cmds: &mut Vec<Cmd>) -> bool {
         let up = match mouse.kind {
             MouseEventKind::ScrollUp => Some(true),
@@ -1464,10 +1464,14 @@ impl App {
         let target = hit::target(self, mouse.column, mouse.row);
         match (up, target.panel()) {
             (Some(up), Some(Panel::Right)) => self.wheel_right(up, cmds),
+            (None, Some(Panel::Tree)) if self.focus.is_some() => {
+                self.focus = None;
+                self.click(target, cmds);
+            }
             _ if self.focus.is_some() => return false,
             (Some(up), Some(Panel::Tree)) => self.select_by(if up { -1 } else { 1 }),
             (Some(_), None) => return false,
-            (None, _) => return self.click(target),
+            (None, _) => return self.click(target, cmds),
         }
         true
     }
@@ -1498,9 +1502,11 @@ impl App {
 
     /// A left click. It selects a row of the tree panel, or changes the
     /// view with a tab of the right panel title. A click on the expand
-    /// arrow of a bead also expands or collapses the bead. A click never
-    /// starts an agent. Returns false when the click has no effect.
-    fn click(&mut self, target: Target) -> bool {
+    /// arrow of a bead also expands or collapses the bead. Another click in
+    /// the right panel gives the live focus to its agent or terminal. A
+    /// click never starts an agent. Returns false when the click has no
+    /// effect.
+    fn click(&mut self, target: Target, cmds: &mut Vec<Cmd>) -> bool {
         match target {
             Target::ProjectTitle => self.select_top(),
             Target::ProjectSession(index) => {
@@ -1526,7 +1532,33 @@ impl App {
                     self.narrow_toggled = true;
                 }
             }
-            Target::Tab(_) | Target::Panel(_) | Target::Outside => return false,
+            Target::Tab(_) | Target::Panel(Panel::Right) => return self.click_right(cmds),
+            Target::Panel(Panel::Tree) | Target::Outside => return false,
+        }
+        true
+    }
+
+    /// A click in the right panel. In the Agent view, it gives the live
+    /// focus to the live agent or the terminal, as Enter does. On an exited
+    /// agent, it shows the message of Enter. Returns false when the click
+    /// has no effect.
+    fn click_right(&mut self, cmds: &mut Vec<Cmd>) -> bool {
+        if self.right_view() != PanelView::Agent {
+            return false;
+        }
+        if self.focus_terminal(cmds) {
+            return true;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return false;
+        };
+        match self
+            .selected_session()
+            .map(|s| (s.session.name.clone(), s.is_live()))
+        {
+            Some((name, true)) => self.focus_session(id, name, cmds),
+            Some((_, false)) => self.no_live_agent(&id, true),
+            None => return false,
         }
         true
     }
@@ -2347,14 +2379,7 @@ impl App {
             .selected_session()
             .map(|s| (s.session.name.clone(), s.is_live()));
         if let Some((name, true)) = session {
-            if self.require_tmux() {
-                self.agent_scroll = 0;
-                self.pane_to_live_end(name.clone(), cmds);
-                self.show_agent();
-                // The Agent view must keep this session during the focus.
-                self.chosen.insert(id.clone(), name.clone());
-                self.focus = Some(Focus { bead: id, name });
-            }
+            self.focus_session(id, name, cmds);
             return;
         }
         if self.current_row().is_some_and(|r| r.has_children) {
@@ -2362,6 +2387,18 @@ impl App {
             return;
         }
         self.no_live_agent(&id, session.is_some());
+    }
+
+    /// Gives the live focus to the live agent session `name` of `id`.
+    fn focus_session(&mut self, id: BeadId, name: String, cmds: &mut Vec<Cmd>) {
+        if self.require_tmux() {
+            self.agent_scroll = 0;
+            self.pane_to_live_end(name.clone(), cmds);
+            self.show_agent();
+            // The Agent view must keep this session during the focus.
+            self.chosen.insert(id.clone(), name.clone());
+            self.focus = Some(Focus { bead: id, name });
+        }
     }
 
     /// `f`: the full-screen attach to the agent of the selected bead.
