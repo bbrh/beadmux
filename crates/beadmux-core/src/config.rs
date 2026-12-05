@@ -427,6 +427,9 @@ pub struct UiConfig {
     /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<` and
     /// `>` wins until this value changes ([`crate::UiState`]).
     pub tree_width: u16,
+    /// Read the mouse: clicks select rows and tabs, and the wheel scrolls.
+    /// With false, the terminal keeps its own text selection.
+    pub mouse: bool,
 }
 
 impl Default for UiConfig {
@@ -439,6 +442,7 @@ impl Default for UiConfig {
             focus_capture_interval_ms: 33,
             desktop_notify: false,
             tree_width: 40,
+            mouse: true,
         }
     }
 }
@@ -573,6 +577,7 @@ const UI_KEYS: &[&str] = &[
     "focus_capture_interval_ms",
     "desktop_notify",
     "tree_width",
+    "mouse",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -829,6 +834,7 @@ mod tests {
         assert_eq!(config.agent.worktree_dir, Path::new(".bdm/worktrees"));
         assert!(!config.ui.desktop_notify);
         assert_eq!(config.ui.tree_width, 40);
+        assert!(config.ui.mouse);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, DEFAULT_PROMPT);
         assert_eq!(claude.epic_prompt, None);
@@ -870,6 +876,7 @@ mod tests {
             default_view = "details"
             focus_exit_key = "ctrl-g"
             focus_capture_interval_ms = 50
+            mouse = false
             [agents.claude]
             prompt = "project {id}"
         "#;
@@ -890,6 +897,7 @@ mod tests {
         assert_eq!(config.ui.default_view, PanelView::Details);
         assert_eq!(config.ui.focus_exit_key, "ctrl-g");
         assert_eq!(config.ui.focus_capture_interval_ms, 50);
+        assert!(!config.ui.mouse);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, "project {id}");
         assert_eq!(claude.permission_mode.as_deref(), Some("acceptEdits"));

@@ -6,6 +6,7 @@ mod app;
 mod details;
 mod exec;
 mod help;
+mod hit;
 mod input;
 mod keymap;
 mod last_update;
@@ -30,7 +31,7 @@ use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::{JournalMarkFile, UiStateFile};
 use chrono::Utc;
-use crossterm::event::{Event, EventStream};
+use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -101,7 +102,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         journal_mark,
         tx,
     );
-    let result = match Term::enter().context("cannot set up the terminal") {
+    let result = match Term::enter(config.ui.mouse).context("cannot set up the terminal") {
         Ok(mut term) => main_loop(&mut app, &mut term, &mut exec, runtime.as_ref(), &mut rx).await,
         Err(e) => Err(e),
     };
@@ -166,6 +167,10 @@ async fn main_loop(
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
                 Some(Ok(Event::Resize(w, h))) => Msg::Resize(w, h),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
+                // The capture reports each move of the mouse.
+                Some(Ok(Event::Mouse(mouse))) if mouse.kind != MouseEventKind::Moved => {
+                    Msg::Mouse(mouse)
+                }
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => return Err(e).context("cannot read the terminal input"),
                 None => return Ok(()),

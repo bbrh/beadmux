@@ -459,6 +459,7 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
 tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
+mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
 ```
 
 | Key | Action |
@@ -496,6 +497,40 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `?` | Show all key bindings |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
+
+### The mouse
+
+`bdm` reads the mouse (setting `ui.mouse`, default `true`):
+
+| Mouse | Action |
+| --- | --- |
+| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session or the start row. A click never starts an agent |
+| Click on `▸` `▾` | Collapse or expand the bead |
+| Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
+| Wheel over the tree | Move the selection one row for each wheel step |
+| Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
+| Wheel while the help is open | Scroll the help |
+
+During the focus on an agent, only the wheel over the right panel has an
+effect. The exit key stays the only way to end the focus. While a dialog is
+open, `bdm` ignores the mouse.
+
+While `bdm` reads the mouse, a plain drag does not select text. Hold the
+modifier key of your terminal while you drag:
+
+| Terminal | Modifier |
+| --- | --- |
+| iTerm2 | `Option` |
+| macOS Terminal | `Cmd-R` (View > Allow Mouse Reporting) turns the mouse reporting off. Drag to select, then press `Cmd-R` again |
+| kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Konsole, Windows Terminal, xterm, foot | `Shift` |
+
+The setting `ui.mouse = false` stops the mouse in `bdm`. Then the
+terminal keeps its own text selection.
+
+Inside an outer tmux, `bdm` gets the mouse events when its pane is the
+active pane. With `set -g mouse on` in the outer tmux, the default tmux key
+bindings also send the clicks and the wheel to `bdm`. The modifier key of
+the terminal selects text also through tmux.
 
 ### The events journal and the `bd serve` backend
 

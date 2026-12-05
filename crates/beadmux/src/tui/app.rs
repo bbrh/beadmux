@@ -18,12 +18,15 @@ use beadmux_core::{
     AgentRegistry, AgentStatus, ProjectGit, RootState, UiState, Worktree, WorktreeState,
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use ratatui::text::Text;
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
+use super::hit::{self, Target};
 use super::input::{self, AgentInput, ExitKey};
 use super::last_update::{self, LastUpdate};
 use super::layout::{self, Areas, Panel};
@@ -41,6 +44,15 @@ const LIVE_END_KEY: &str = "C-End";
 
 /// The number of rows that `J` `K` and `Shift-↓` `Shift-↑` move.
 const JUMP_ROWS: isize = 13;
+
+/// The lines that one wheel event scrolls in the Details view, in the pane
+/// history and in the help.
+const WHEEL_LINES: isize = 3;
+
+/// The wheel events in one direction that send one `PgUp` or `PgDn` to a
+/// pane in the alternate screen. One key scrolls a half screen in Claude
+/// Code.
+const WHEEL_EVENTS_PER_KEY: i8 = 3;
 
 /// The wait after the last `<` or `>` before bdm saves the tree panel
 /// width. The tick is one second, so the save comes one to two seconds
@@ -90,6 +102,9 @@ fn labels_first(ids: &[BeadId]) -> String {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Key(KeyEvent),
+    /// A click or a wheel event (ARCHITECTURE 9.9). The main loop does not
+    /// send the mouse moves.
+    Mouse(MouseEvent),
     /// Text from a bracketed paste.
     Paste(String),
     Resize(u16, u16),
@@ -551,6 +566,9 @@ pub struct App {
     /// The sessions with an alternate screen pane that a scroll key of bdm
     /// scrolled. `Esc` and the live focus send them back to the live end.
     pub pane_scrolled: HashSet<String>,
+    /// The wheel events in one direction since the last scroll key to a
+    /// pane in the alternate screen: positive down, negative up.
+    pane_wheel: i8,
     pub frames: HashMap<String, PaneView>,
     pub pane_errors: HashMap<String, String>,
     pub starting: HashSet<BeadId>,
@@ -615,6 +633,7 @@ impl App {
             detail_scroll: 0,
             agent_scroll: 0,
             pane_scrolled: HashSet::new(),
+            pane_wheel: 0,
             frames: HashMap::new(),
             pane_errors: HashMap::new(),
             starting: HashSet::new(),
@@ -1191,6 +1210,95 @@ impl App {
         }
     }
 
+    /// A click or a wheel event. Returns false when the event has no effect.
+    /// The help takes the wheel at each position. Other dialogs take no
+    /// mouse events. The live focus takes only the wheel over the right
+    /// panel.
+    fn on_mouse(&mut self, mouse: MouseEvent, cmds: &mut Vec<Cmd>) -> bool {
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => Some(true),
+            MouseEventKind::ScrollDown => Some(false),
+            MouseEventKind::Down(MouseButton::Left) => None,
+            _ => return false,
+        };
+        if !layout::fits(self.screen) {
+            return false;
+        }
+        if let Some(Overlay::Help { scroll }) = self.overlay {
+            let Some(up) = up else { return false };
+            let next = scroll.saturating_add_signed(if up { -WHEEL_LINES } else { WHEEL_LINES });
+            let scroll = next.min(help::max_scroll(self));
+            self.overlay = Some(Overlay::Help { scroll });
+            return true;
+        }
+        if self.overlay.is_some() {
+            return false;
+        }
+        let target = hit::target(self, mouse.column, mouse.row);
+        match (up, target.panel()) {
+            (Some(up), Some(Panel::Right)) => self.wheel_right(up, cmds),
+            _ if self.focus.is_some() => return false,
+            (Some(up), Some(Panel::Tree)) => self.select_by(if up { -1 } else { 1 }),
+            (Some(_), None) => return false,
+            (None, _) => return self.click(target),
+        }
+        true
+    }
+
+    /// A wheel event over the right panel: it scrolls as the scroll keys.
+    /// A pane in the alternate screen gets one `PgUp` or `PgDn` for each
+    /// [`WHEEL_EVENTS_PER_KEY`] wheel events in one direction.
+    fn wheel_right(&mut self, up: bool, cmds: &mut Vec<Cmd>) {
+        let alternate = match self.right_view() {
+            PanelView::Agent => self.alternate_session().map(str::to_owned),
+            PanelView::Details => None,
+        };
+        let Some(name) = alternate else {
+            self.scroll(if up { -WHEEL_LINES } else { WHEEL_LINES }, cmds);
+            return;
+        };
+        let step = if up { -1 } else { 1 };
+        self.pane_wheel = if self.pane_wheel.signum() == step {
+            self.pane_wheel + step
+        } else {
+            step
+        };
+        if self.pane_wheel.abs() >= WHEEL_EVENTS_PER_KEY {
+            self.pane_wheel = 0;
+            self.scroll_pane(name, up, cmds);
+        }
+    }
+
+    /// A left click. It selects a row of the tree panel, or changes the
+    /// view with a tab of the right panel title. A click on the expand
+    /// arrow of a bead also expands or collapses the bead. A click never
+    /// starts an agent. Returns false when the click has no effect.
+    fn click(&mut self, target: Target) -> bool {
+        match target {
+            Target::ProjectTitle => self.select_top(),
+            Target::ProjectSession(index) => {
+                self.project_row = Some(ProjectRow::Session);
+                self.choose_project(index);
+            }
+            Target::ProjectStart => self.project_row = Some(ProjectRow::Session),
+            Target::Bead { id, arrow } => {
+                self.project_row = None;
+                self.tree_state.select(id);
+                if arrow {
+                    self.with_tree(TreeState::toggle);
+                }
+            }
+            Target::Tab(view) if view != self.right_view() => {
+                self.change_view();
+                if self.is_narrow() {
+                    self.narrow_toggled = true;
+                }
+            }
+            Target::Tab(_) | Target::Panel(_) | Target::Outside => return false,
+        }
+        true
+    }
+
     /// Sends an input to the focused agent. Input brings the Agent view
     /// back to the live end.
     fn send_input(&mut self, name: String, input: AgentInput, cmds: &mut Vec<Cmd>) {
@@ -1552,20 +1660,27 @@ impl App {
     }
 
     fn tab(&mut self) {
-        let has_session = self.has_views();
         if self.is_narrow() {
             match self.panel {
                 Panel::Tree => {
                     self.panel = Panel::Right;
                     self.narrow_toggled = false;
                 }
-                Panel::Right if has_session && !self.narrow_toggled => {
+                Panel::Right if self.has_views() && !self.narrow_toggled => {
                     self.toggle_view();
                     self.narrow_toggled = true;
                 }
                 Panel::Right => self.panel = Panel::Tree,
             }
-        } else if has_session {
+        } else {
+            self.change_view();
+        }
+    }
+
+    /// Changes the right panel between the Agent view and the Details view.
+    /// A row without an agent session gets a message.
+    fn change_view(&mut self) {
+        if self.has_views() {
             self.toggle_view();
         } else if let Some(id) = self.selected_id() {
             let text = self.no_agent_text(id);
@@ -2247,6 +2362,7 @@ impl App {
         if selected != self.selected {
             self.detail_scroll = 0;
             self.agent_scroll = 0;
+            self.pane_wheel = 0;
             self.details
                 .retain(|id, e| Some(id) == selected.as_ref() || e.data.is_some());
             for (id, entry) in &mut self.details {
@@ -2389,6 +2505,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     let mut changed = true;
     match msg {
         Msg::Key(key) => app.on_key(key, &mut cmds),
+        Msg::Mouse(mouse) => changed = app.on_mouse(mouse, &mut cmds),
         Msg::Paste(text) => app.on_paste(text, &mut cmds),
         Msg::Resize(w, h) => app.screen = Rect::new(0, 0, w, h),
         Msg::Tick(now) => {
@@ -2470,5 +2587,7 @@ mod form;
 
 pub use form::{BeadForm, FormField};
 
+#[cfg(test)]
+mod mouse_tests;
 #[cfg(test)]
 mod tests;

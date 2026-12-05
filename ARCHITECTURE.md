@@ -171,13 +171,14 @@ beadmux/
 │           ├── cli/            # clap: start, ls, attach, stop, hook, doctor, agent-exec
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
-│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs
+│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs, mouse_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
+│               ├── hit.rs      # the mouse targets: the tree lines and the view tabs (9.9)
 │               ├── keymap.rs
 │               ├── theme.rs
 │               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs
@@ -1937,6 +1938,7 @@ The TUI uses one state value and a pure update function.
 ```rust
 enum Msg {                               // extract
     Key(KeyEvent),
+    Mouse(MouseEvent),                   // a click or a wheel event (9.9)
     Paste(String),
     Resize(u16, u16),
     Tick(DateTime<Utc>),
@@ -2282,6 +2284,70 @@ layout does not change.
   all rows, so the column does not come and go when the tree scrolls.
 - A tick draws the screen again only when a label changed.
 
+### 9.9 Mouse
+
+- With `ui.mouse = true` (the default), `terminal.rs` turns on the mouse
+  capture of crossterm when it takes the terminal: the xterm modes 1000,
+  1002 and 1003 and the SGR mode 1006. It turns the capture off when it
+  gives the terminal back: before an attach, at the exit and in the panic
+  hook. The resume after an attach turns the capture on again. With
+  `ui.mouse = false`, the TUI does not turn on the capture, and the
+  terminal keeps its own text selection.
+- The main loop sends `Msg::Mouse(MouseEvent)` to `update`. It drops
+  `MouseEventKind::Moved`, because the capture reports each move of the
+  mouse. `update` uses only the press of the left button and the vertical
+  wheel. It ignores the drags, the releases, the other buttons and the
+  horizontal wheel.
+- A left click in the tree panel:
+  - on a bead row selects the bead, as the keys do. A click on the expand
+    arrow (`▸` `▾`) of a bead with children also collapses or expands the
+    bead, as space does. The arrow has two columns: the glyph and the space
+    after it.
+  - on the title row `⌂ Project root`, on a project session row or on the
+    start row selects that row. A click never starts an agent.
+  - on the panel title, the rule of the project section, an empty line
+    between root groups, the filter line or an empty area has no effect.
+- A left click on the view tab that is not the current view, in the right
+  panel title, does the same as `Tab` in the wide layout, with the same
+  messages. In the narrow layout, the right panel stays on the screen, and
+  the next `Tab` goes back to the tree. Other clicks in the right panel have
+  no effect.
+- The wheel:
+  - over the tree panel moves the selection one row for each wheel event,
+    as `j` and `k` do.
+  - over the right panel scrolls as the scroll keys do (9.3). The Details
+    view and the pane history move 3 lines for each wheel event. For a
+    pane in the alternate screen (`App::alternate_session`), the TUI sends
+    one `PPage` or `NPage` for each 3 wheel events in the same direction,
+    because one key scrolls a half screen in Claude Code. A change of the
+    direction starts the count again.
+  - while the help is open, at each position, scrolls the help 3 lines.
+- During the live focus, the wheel over the right panel scrolls as above.
+  The TUI ignores all other mouse events. The exit key stays the only way
+  to end the focus.
+- While a dialog or an input other than the help is open, the TUI ignores
+  mouse events. It also ignores them when the screen is too small to draw.
+- A panel has the columns from the outer border to the separator, and the
+  rows from the top border to the rule above the status bar. The
+  separator, the rule and the status bar are in no panel. In the narrow
+  layout, an event goes to the visible panel.
+- The function `hit::target` maps a screen position to a target. It uses
+  the same functions as the view: `layout::compute` for the panels,
+  `hit::tree_lines` for the lines of the tree panel (the project section
+  with `project_window`, the beads from `tree_offset`, and the empty lines
+  between root groups), and `hit::title_tabs` for the positions of the
+  view tabs. Thus a click hits the row or the tab that the screen shows.
+- Mouse events change the state only through `update`. Tests call `update`
+  with `Msg::Mouse` and need no terminal. The tests draw the screen with
+  the view and click at the drawn text.
+- The mouse capture stops the plain text selection of the terminal. Most
+  terminals select text with a modifier key and a drag while a program
+  reads the mouse (README). Inside an outer tmux, the program in the
+  active pane gets the mouse events also with the tmux option `mouse` off.
+  With `mouse` on, the default bindings of tmux send the clicks and the
+  wheel to a pane that reads the mouse. The TUI does not change the
+  `tmux.conf` of its own tmux server (8.2).
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -2400,6 +2466,7 @@ focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt,
 focus_capture_interval_ms = 33 # the same while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
 tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > wins until this value changes
+mouse = true                   # read the mouse: clicks select rows and tabs, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 ```
 
 **Security rule**: a project file comes from the repository, and a repository

@@ -45,6 +45,32 @@ impl Areas {
         let full = compute(self.frame, Panel::Right, self.tree_percent);
         full.right.map_or((0, 0), |r| (r.width, r.height))
     }
+
+    /// The panel at a screen position. A panel has its columns from the
+    /// outer border to the separator, and the rows from the top border to
+    /// the rule above the status bar. The separator is in no panel.
+    pub fn panel_at(&self, column: u16, row: u16) -> Option<Panel> {
+        let frame = self.frame;
+        if row < frame.y || row >= self.rule || column < frame.x || column >= frame.right() {
+            return None;
+        }
+        match self.separator {
+            Some(separator) if column < separator => Some(Panel::Tree),
+            Some(separator) if column > separator => Some(Panel::Right),
+            Some(_) => None,
+            None if self.tree.is_some() => Some(Panel::Tree),
+            None => Some(Panel::Right),
+        }
+    }
+
+    /// The columns of the right panel title in the top border: the first
+    /// column after the corner or the separator, and the column of the
+    /// right corner. `None` when the right panel is not on the screen.
+    pub fn right_title(&self) -> Option<(u16, u16)> {
+        self.right?;
+        let left = self.separator.unwrap_or(self.frame.x) + 1;
+        Some((left, self.frame.right().saturating_sub(1)))
+    }
 }
 
 /// Returns false when the screen is too small to draw.
@@ -158,6 +184,27 @@ mod tests {
         let areas = compute(Rect::new(0, 0, 100, 30), Panel::Tree, 90);
         assert_eq!(areas.separator, Some(60));
         assert_eq!(areas.right_size().0, MIN_RIGHT_WIDTH - 4);
+    }
+
+    #[test]
+    fn panel_at_follows_the_separator_and_the_narrow_panel() {
+        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40);
+        assert_eq!(areas.panel_at(0, 0), Some(Panel::Tree));
+        assert_eq!(areas.panel_at(63, 41), Some(Panel::Tree));
+        assert_eq!(areas.panel_at(64, 10), None, "the separator");
+        assert_eq!(areas.panel_at(65, 10), Some(Panel::Right));
+        assert_eq!(areas.panel_at(159, 0), Some(Panel::Right));
+        assert_eq!(areas.panel_at(160, 10), None);
+        assert_eq!(areas.panel_at(10, 42), None, "the rule");
+        assert_eq!(areas.panel_at(10, 43), None, "the status bar");
+        assert_eq!(areas.right_title(), Some((65, 159)));
+        for (panel, title) in [(Panel::Tree, None), (Panel::Right, Some((1, 79)))] {
+            let areas = compute(Rect::new(0, 0, 80, 24), panel, 40);
+            assert_eq!(areas.panel_at(0, 0), Some(panel));
+            assert_eq!(areas.panel_at(79, 20), Some(panel));
+            assert_eq!(areas.panel_at(40, 21), None);
+            assert_eq!(areas.right_title(), title);
+        }
     }
 
     #[test]
