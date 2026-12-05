@@ -182,7 +182,6 @@ fn usable(app: &App, when: When) -> bool {
                 .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
         }
         When::Tmux => tmux,
-        When::Live => tmux && session.is_some_and(|s| s.is_live()),
         When::Pane => {
             tmux && (app.selected_terminal().is_some() || session.is_some_and(|s| s.is_live()))
         }
@@ -453,11 +452,6 @@ mod tests {
         assert_eq!(color(&app, "Stop the agent"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Change the panel view"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Start a terminal"), Some(theme::ACCENT));
-        assert_eq!(
-            color(&app, "Send a prompt"),
-            Some(theme::DIM),
-            "a terminal row has no agent"
-        );
         assert_eq!(color(&app, "Push the branch"), Some(theme::DIM));
 
         let mut list = (*sessions()).clone();

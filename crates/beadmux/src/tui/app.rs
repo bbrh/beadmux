@@ -179,7 +179,7 @@ pub enum Msg {
     BeadActionDone(BeadAction, Result<(), String>),
     /// `bd create` is complete: the id of the new bead, or the error text.
     BeadCreated(NewBead, Result<BeadId, String>),
-    /// An agent action (stop, resume, prompt, attach) is complete.
+    /// An agent action (stop, resume, attach) is complete.
     ActionDone(String),
     ActionFailed(String),
     /// The editor of `Cmd::OpenEditor` closed.
@@ -288,14 +288,10 @@ pub enum Cmd {
         name: String,
         delete_branch: bool,
     },
-    SendPrompt {
-        name: String,
-        text: String,
-    },
     /// Gives the terminal to `tmux attach` (the full-screen attach).
     Attach(String),
-    /// Gives the terminal to the editor with `text` (`Ctrl-g`). `label`, a
-    /// bead id or a session name, is a part of the file name.
+    /// Gives the terminal to the editor with `text` (`Ctrl-g`). `label`, the
+    /// bead id and the field, is a part of the file name.
     OpenEditor {
         target: EditorTarget,
         label: String,
@@ -365,8 +361,6 @@ pub enum Cmd {
 pub enum EditorTarget {
     /// A multi-line field of the bead form.
     Form(FormField),
-    /// The input of the prompt dialog.
-    Prompt,
 }
 
 /// `Ctrl-g`: opens the text of the field in the editor.
@@ -590,11 +584,6 @@ pub enum Overlay {
         query: Input,
     },
     Filter(Input),
-    Prompt {
-        bead: BeadId,
-        name: String,
-        input: Input,
-    },
     ConfirmStop {
         bead: BeadId,
         name: String,
@@ -1827,8 +1816,8 @@ impl App {
     }
 
     /// Inserts pasted text into the open input. A line break becomes a
-    /// space, so a paste cannot send a prompt. With the live focus, the
-    /// text goes to the agent as one paste.
+    /// space, because the input has one line. With the live focus, the text
+    /// goes to the agent as one paste.
     fn on_paste(&mut self, pasted: String, cmds: &mut Vec<Cmd>) {
         if let Some(focus) = &self.focus {
             let name = focus.name.clone();
@@ -1848,9 +1837,7 @@ impl App {
                 self.filter.query = input.value().to_owned();
                 self.apply_filter();
             }
-            Some(Overlay::Prompt { input, .. } | Overlay::CloseReason { input, .. }) => {
-                insert(input);
-            }
+            Some(Overlay::CloseReason { input, .. }) => insert(input),
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
@@ -1972,33 +1959,6 @@ impl App {
                         self.apply_filter();
                     }
                     Some(Overlay::Filter(input))
-                }
-            },
-            Overlay::Prompt {
-                bead,
-                name,
-                mut input,
-            } => match key.code {
-                KeyCode::Esc => None,
-                _ if is_editor_key(key) => {
-                    cmds.push(Cmd::OpenEditor {
-                        target: EditorTarget::Prompt,
-                        label: format!("{name}-prompt"),
-                        text: input.value().to_owned(),
-                    });
-                    Some(Overlay::Prompt { bead, name, input })
-                }
-                KeyCode::Enter => {
-                    let text = input.value().trim().to_owned();
-                    if text.is_empty() {
-                        return Some(Overlay::Prompt { bead, name, input });
-                    }
-                    self.send_prompt(&bead, name, text, cmds);
-                    None
-                }
-                _ => {
-                    input.handle_event(&Event::Key(key));
-                    Some(Overlay::Prompt { bead, name, input })
                 }
             },
             Overlay::ConfirmStop { bead, name } => match key.code {
@@ -2136,7 +2096,6 @@ impl App {
             KeyCode::Char('e') => self.open_edit_bead(),
             KeyCode::Enter => self.enter(cmds),
             KeyCode::Char('f') => self.attach(cmds),
-            KeyCode::Char('p') => self.open_prompt(),
             KeyCode::Char('x') => self.confirm_stop(),
             KeyCode::Char('D') => self.confirm_remove(),
             KeyCode::Char('u') => self.load_pr_bases(cmds),
@@ -2803,27 +2762,9 @@ impl App {
         None
     }
 
-    fn open_prompt(&mut self) {
-        if let Some((bead, name)) = self.live_session() {
-            self.overlay = Some(Overlay::Prompt {
-                bead,
-                name,
-                input: Input::default(),
-            });
-        }
-    }
-
-    /// Sends `text` to the agent session `name` on `bead`.
-    fn send_prompt(&mut self, bead: &BeadId, name: String, text: String, cmds: &mut Vec<Cmd>) {
-        let message = format!("Sending the prompt to {}…", label(bead));
-        self.flash(Level::Info, message);
-        cmds.push(Cmd::SendPrompt { name, text });
-    }
-
-    /// Puts the text of the editor into its field. In the prompt dialog,
-    /// sends the text, or cancels the prompt when the text is empty. After
-    /// a failure, the field keeps its text.
-    fn on_editor_closed(&mut self, target: EditorTarget, result: EditResult, cmds: &mut Vec<Cmd>) {
+    /// Puts the text of the editor into its field. After a failure, the
+    /// field keeps its text.
+    fn on_editor_closed(&mut self, target: EditorTarget, result: EditResult) {
         let text = match result {
             EditResult::Text(text) => text,
             EditResult::AtOnce => {
@@ -2839,14 +2780,6 @@ impl App {
             (EditorTarget::Form(field), Some(Overlay::BeadForm(mut form))) => {
                 form.set_text(field, &text);
                 self.overlay = Some(Overlay::BeadForm(form));
-            }
-            (EditorTarget::Prompt, Some(Overlay::Prompt { bead, name, .. })) => {
-                let text = text.trim();
-                if text.is_empty() {
-                    self.flash(Level::Info, "The prompt is empty. bdm sent nothing.");
-                } else {
-                    self.send_prompt(&bead, name, text.to_owned(), cmds);
-                }
             }
             (_, overlay) => {
                 self.overlay = overlay;
@@ -3529,7 +3462,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
-        Msg::EditorClosed { target, result } => app.on_editor_closed(target, result, &mut cmds),
+        Msg::EditorClosed { target, result } => app.on_editor_closed(target, result),
         Msg::WorktreeRemoved { name, result } => app.on_worktree_removed(&name, result),
         Msg::PaneFrame {
             name,

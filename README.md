@@ -54,7 +54,7 @@ agent.
 │                                             │   ⎿ Updated src/session/store.rs with 42 additions │
 │                                             │                                                    │
 ├─────────────────────────────────────────────┴────────────────────────────────────────────────────┤
-│ s start  ⏎ focus  p prompt  x stop  c claim  C close  tab view  ? help              bd ✓  tmux ✓ │
+│ s start  ⏎ focus  x stop  c claim  C close  tab view  ? help                        bd ✓  tmux ✓ │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -89,7 +89,6 @@ committed, or commits that are not in the base branch.
   click on the tree gives it back to the tree.
 - Attach full screen to the tmux session of an agent, and detach back to
   `bdm`.
-- Send a one-line prompt to an agent without a focus or an attach.
 - Agents continue to run when `bdm` exits. `bdm` finds them again at the next
   start.
 - The tree updates when an agent or a person changes beads.
@@ -112,11 +111,9 @@ committed, or commits that are not in the base branch.
 - A long text in the editor (`Ctrl-g`). In a text field of the left column
   of the bead form, `Ctrl-g` opens the text in the editor. When the editor
   closes, the text of the file replaces the text of the field, and the form
-  stays open. In the prompt dialog (`p`), `Ctrl-g` opens the prompt in the
-  editor. When the editor closes, `bdm` sends the text to the agent as one
-  paste. An empty file cancels the prompt, as in `git commit`. The editor is `$VISUAL`, else
-  `$EDITOR`, else the setting `ui.editor`, else `vi`. `bdm` runs it as git
-  does, with `sh -c '<editor> "$1"'`, so a value with arguments, for example
+  stays open. The editor is `$VISUAL`, else `$EDITOR`, else the setting
+  `ui.editor`, else `vi`. `bdm` runs it as git does, with
+  `sh -c '<editor> "$1"'`, so a value with arguments, for example
   `code --wait`, works. The editor must wait until you close the file. Only
   the global configuration file can set `ui.editor`.
 - A project session: a Claude Code session in the project root, without a
@@ -696,7 +693,6 @@ shows an error.
 | `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
 | `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`) |
-| `p` | Send a prompt to the selected agent. In the dialog, `Ctrl-g` opens the prompt in the editor |
 | `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
 | `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
@@ -824,7 +820,7 @@ terminal UI. `bdm` does not try to match the aoe feature set.
 1. **Phase 0, beads browser**: tree, details panel, search and live reload.
    No agents.
 2. **Phase 1, version 1**: Claude Code agents in tmux, live output, status
-   detection, attach, prompt, persistence.
+   detection, attach, persistence.
 3. **Phase 2, isolation and flow**: a git worktree per agent session, bead
    actions (claim, status, close, reopen), more agents per bead,
    notifications, start an agent on the next ready bead.

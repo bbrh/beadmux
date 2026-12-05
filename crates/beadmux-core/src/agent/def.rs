@@ -43,7 +43,6 @@ const BUILTIN: &[(&str, &str)] = &[
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
 /// project_permission_mode = "default"                        # optional
 /// prompt_args = ["{prompt}"]                                 # default ["{prompt}"]
-/// send_enter_delay_ms = 150                                  # default 150
 ///
 /// [[hooks]]                         # one entry per matcher group
 /// event = "PreToolUse"              # the hook event name of the agent
@@ -533,9 +532,6 @@ pub struct LaunchDef {
     /// Arguments that give the prompt, with `{prompt}`. They come last.
     #[serde(default = "default_prompt_args")]
     pub prompt_args: Vec<String>,
-    /// The delay between the prompt text and the Enter key.
-    #[serde(default = "default_send_enter_delay_ms")]
-    pub send_enter_delay_ms: u64,
 }
 
 impl LaunchDef {
@@ -568,10 +564,6 @@ pub const SESSION_ID_PLACEHOLDERS: [&str; 2] = ["{session_id}", "{uuid}"];
 
 fn default_prompt_args() -> Vec<String> {
     vec!["{prompt}".to_string()]
-}
-
-fn default_send_enter_delay_ms() -> u64 {
-    150
 }
 
 /// The `[pane]` table of an agent definition.
@@ -937,7 +929,6 @@ mod tests {
         let def = claude();
         assert_eq!(def.id, "claude");
         assert_eq!(def.command, "claude");
-        assert_eq!(def.launch.send_enter_delay_ms, 150);
         assert_eq!(def.pane.last_lines, 15);
         assert_eq!(
             def.launch.project_permission_mode.as_deref(),

@@ -260,22 +260,6 @@ impl Tmux {
         self.run(args, Some(name)).await.map(drop)
     }
 
-    /// Types `text` literally into the pane, waits `enter_delay`, then sends
-    /// `Enter`.
-    pub async fn send_text(
-        &self,
-        name: &str,
-        text: &str,
-        enter_delay: Duration,
-    ) -> Result<(), TmuxError> {
-        let target = pane_target(name)?;
-        self.send_literal(name, text).await?;
-        tokio::time::sleep(enter_delay).await;
-        self.run(strings(&["send-keys", "-t", &target, "Enter"]), Some(name))
-            .await
-            .map(drop)
-    }
-
     /// Types `text` literally into the pane (`send-keys -l`). No `Enter`
     /// follows.
     pub async fn send_literal(&self, name: &str, text: &str) -> Result<(), TmuxError> {
