@@ -327,6 +327,23 @@ the differences for Codex.
   paths of the sandbox with Bash commands. A Bash command cannot write the
   Claude Code settings files `.claude/settings.json` and
   `.claude/settings.local.json`, also not in the worktree.
+- Claude Code starts with `--setting-sources user --strict-mcp-config`.
+  Thus a `.claude/settings.json` in the repository cannot widen the
+  sandbox, and a hook of the project cannot run a script that the agent
+  changed. The agent does not get these parts of the project:
+  - the settings, the permission rules, the hooks and the plugins of
+    `.claude/settings.json` and `.claude/settings.local.json`;
+  - the MCP servers of `.mcp.json`, and also the MCP servers of your user,
+    of the plugins and of claude.ai;
+  - the instructions of `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`
+    and `.claude/rules/`;
+  - the skills, the commands and the subagents of `.claude/`.
+
+  The agent still gets your user settings, `~/.claude/CLAUDE.md`, your
+  skills and plugins, and the hooks of `bdm`. When the agent needs the
+  project instructions, add a line such as "Read CLAUDE.md first." to
+  `agents.claude.prompt`. A project session and `--no-sandbox` load all of
+  these parts.
 - The Bash commands can connect without a question only to the network
   domains of the setting `agent.sandbox_domains`. The default is no domain.
   A connection to another domain shows a question in the pane, and the
@@ -343,7 +360,9 @@ the differences for Codex.
   "bypassPermissions"` and the arguments `--dangerously-skip-permissions`
   and `--allow-dangerously-skip-permissions`. These settings turn off the
   permission checks, for example the network question. Claude Code also
-  turns off the bypass mode in the session.
+  turns off the bypass mode in the session. A sandboxed start also refuses
+  `--setting-sources` in `agents.claude.args`, because the sandbox gives
+  this argument.
 - OpenCode has no sandbox in `bdm`. A bead start of OpenCode fails before
   the claim, with a message. Start it with `--no-sandbox`, or set
   `agent.sandbox = false`.
@@ -353,7 +372,8 @@ the differences for Codex.
   sandbox. A project file `.bdm.toml` can turn on the sandbox, but cannot
   turn it off, and cannot set the other `agent.sandbox_*` keys.
 - `bdm doctor` shows the sandbox program, and `(no sandbox)` for an agent
-  without a sandbox.
+  without a sandbox. A note names the files of the project that a
+  sandboxed session of Claude Code does not load.
 
 The sandbox settings are in the global file only:
 
@@ -372,14 +392,14 @@ Limits:
 
 - The sandbox of Claude Code fences only the Bash tool and its child
   processes. The permission rules of Claude Code fence the file tools.
-- Claude Code merges the lists of all its settings files. Thus a
-  `.claude/settings.json` in the repository can add paths and domains to
-  the sandbox. Examine this file before you start agents on a repository
-  that you do not trust.
-- Claude Code runs hooks, the status line command and MCP servers outside
-  the sandbox. When the project settings call a script in the repository,
-  the agent can change that script in its worktree, and the next hook runs
-  the changed script on the host.
+- Claude Code still loads your user settings. They can widen the sandbox,
+  and their hooks, status line command and plugins run outside the
+  sandbox. When a command there runs a script of the repository, the agent
+  can change that script in its worktree, and the next hook runs the
+  changed script on the host.
+- An MCP server of `--mcp-config` in `agents.claude.args` runs outside the
+  sandbox. Give `--mcp-config` an absolute path to a file that the agent
+  cannot write. A relative path points into the worktree.
 - The worktree contains what the agent wrote. A git command, a build or a
   test that you run there on the host can run code of the agent, for
   example a `build.rs`, or a git configuration that a `.git` file of the

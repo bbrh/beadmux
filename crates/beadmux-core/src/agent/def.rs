@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +58,7 @@ const BUILTIN: &[(&str, &str)] = &[
 /// domains = []                      # network domains of each sandboxed session
 /// env = []                          # more variables that pass `bdm agent-exec`
 /// args = []                         # more arguments of a sandboxed start
+/// ignored_files = [".mcp.json"]     # project files that a sandboxed session does not load
 /// config_args = ["-c", "{key}={value}"]  # needed with [sandbox.config]
 /// unix_socket_systems = ["macos"]   # needed with {unix_sockets}
 /// local_port_systems = ["macos"]    # needed with [sandbox.local_port_settings]
@@ -187,6 +188,12 @@ pub struct SandboxDef {
     /// The arguments of a sandboxed start, before the `config` arguments.
     #[serde(default)]
     pub args: Vec<String>,
+    /// The files and directories of the project, relative to the project
+    /// root, that a sandboxed session of the agent does not load, for
+    /// example because `args` turn them off. `bdm doctor` names the ones
+    /// that exist.
+    #[serde(default)]
+    pub ignored_files: Vec<String>,
     /// Network domains that each sandboxed session of the agent can reach.
     #[serde(default)]
     pub domains: Vec<String>,
@@ -308,6 +315,7 @@ impl SandboxDef {
         }
         let lists = [
             ("args", &self.args),
+            ("ignored_files", &self.ignored_files),
             ("domains", &self.domains),
             ("env", &self.env),
             ("refused_permission_modes", &self.refused_permission_modes),
@@ -324,6 +332,16 @@ impl SandboxDef {
         if let Some(name) = self.env.iter().find(|name| !is_env_name(name)) {
             return Err(format!(
                 "sandbox.env has {name:?}, which is not a variable name"
+            ));
+        }
+        let plain_relative = |path: &String| {
+            Path::new(path)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        };
+        if let Some(path) = self.ignored_files.iter().find(|p| !plain_relative(p)) {
+            return Err(format!(
+                "sandbox.ignored_files has {path:?}, which is not a relative path without . and .."
             ));
         }
         let tables = [
@@ -1128,8 +1146,23 @@ mod tests {
             serde_json::Value::Object(sandbox.settings),
             serde_json::json!({ "box": { "on": true, "paths": ["/fixed", "{write_paths}"] } })
         );
+        assert!(sandbox.ignored_files.is_empty());
         let claude = claude().sandbox.unwrap();
         assert_eq!(claude.refused_permission_modes, vec!["bypassPermissions"]);
+        // A sandboxed session loads no settings file and no MCP server of
+        // the repository.
+        assert_eq!(
+            claude.args,
+            vec!["--setting-sources", "user", "--strict-mcp-config"]
+        );
+        assert!(
+            claude
+                .refused_args
+                .contains(&"--setting-sources".to_owned())
+        );
+        for file in [".claude/settings.json", ".mcp.json", "CLAUDE.md"] {
+            assert!(claude.ignored_files.contains(&file.to_owned()), "{file}");
+        }
         assert_eq!(claude.settings["sandbox"]["enabled"], true);
         assert_eq!(
             claude.settings["sandbox"]["network"]["allowUnixSockets"],
@@ -1153,6 +1186,7 @@ mod tests {
             false
         );
         assert_eq!(codex.env, vec!["CODEX_HOME"]);
+        assert!(codex.ignored_files.is_empty());
         assert!(codex.unix_socket_systems.is_empty());
         assert!(codex.local_port_settings.is_empty());
         let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
@@ -1193,6 +1227,21 @@ mod tests {
             (
                 SANDBOXED.replace("[sandbox]\n", "[sandbox]\nrefused_config = [\"\"]\n"),
                 "sandbox.refused_config has an empty element",
+            ),
+            (
+                SANDBOXED.replace("[sandbox]\n", "[sandbox]\nignored_files = [\" \"]\n"),
+                "sandbox.ignored_files has an empty element",
+            ),
+            (
+                SANDBOXED.replace("[sandbox]\n", "[sandbox]\nignored_files = [\"/etc/x\"]\n"),
+                "sandbox.ignored_files has \"/etc/x\", which is not a relative path",
+            ),
+            (
+                SANDBOXED.replace(
+                    "[sandbox]\n",
+                    "[sandbox]\nignored_files = [\"a/../../x\"]\n",
+                ),
+                "sandbox.ignored_files has \"a/../../x\", which is not a relative path",
             ),
             (
                 SANDBOXED.replace("[sandbox.settings.box]", "[sandbox.settings.\"{workdir}\"]"),
@@ -1312,10 +1361,31 @@ mod tests {
                 list.last().map(String::as_str)
             );
         }
+        // The sandbox gives --setting-sources, so the configured arguments
+        // cannot add the project or local settings.
+        for (list, value) in [
+            (
+                args(&["--setting-sources", "user,project,local"]),
+                "--setting-sources",
+            ),
+            (
+                args(&["--setting-sources=local"]),
+                "--setting-sources=local",
+            ),
+            (args(&["--setting-sources", "user"]), "--setting-sources"),
+        ] {
+            assert_eq!(
+                sandbox.refused(&list, None),
+                Some(("args", value)),
+                "{list:?}"
+            );
+        }
         let accepted = [
             args(&["--model", "opus"]),
             args(&["--dangerously-skip-permissionsX"]),
             args(&["--permission-mode", "plan"]),
+            args(&["--strict-mcp-config"]),
+            args(&["--mcp-config", "/etc/bdm/mcp.json"]),
         ];
         for list in &accepted {
             assert_eq!(sandbox.refused(list, None), None, "{list:?}");

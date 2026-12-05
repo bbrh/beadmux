@@ -9,7 +9,9 @@
 //! and a setting that a sandboxed start refuses gives a warning. In a
 //! workspace in the `bd` server mode, an agent whose sandbox cannot reach
 //! the Dolt server gives a warning. `agent.sandbox_local_ports` also gives
-//! a warning when it opens all local ports for an agent.
+//! a warning when it opens all local ports for an agent. A sandboxed agent
+//! gives a note that names the files of its `sandbox.ignored_files` that
+//! exist in the project root, for example `.claude/settings.json`.
 //!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
@@ -53,6 +55,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         .chain(agent_warnings.iter().map(ToString::to_string))
         .collect();
     let mut unsandboxed = Vec::new();
+    let mut notes = Vec::new();
     if config.agent.sandbox {
         let mut sandboxed = Vec::new();
         for def in agents.defs() {
@@ -61,6 +64,13 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
                 Err(CoreError::NoSandbox { .. }) => unsandboxed.push(def.id.clone()),
                 Err(err) => warnings.push(err.to_string()),
             }
+        }
+        if let Some(root) = root {
+            notes.extend(
+                sandboxed
+                    .iter()
+                    .filter_map(|def| ignored_files_note(def, root)),
+            );
         }
         if unsandboxed.contains(&config.agent.default) {
             warnings.push(format!(
@@ -94,6 +104,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         socket: config.tmux.socket.clone(),
         control_mode: config.tmux.control_mode,
         warnings,
+        notes,
     };
     print!("{}", report.render());
     Ok(if report.is_healthy() {
@@ -125,6 +136,25 @@ fn server_warnings(defs: &[&AgentDef], server: &BdServer, allowed: bool) -> Vec<
         ));
     }
     warnings
+}
+
+/// The note that names the files of `sandbox.ignored_files` of `def` that
+/// exist in the project root `root`, or `None` when no file exists.
+fn ignored_files_note(def: &AgentDef, root: &Path) -> Option<String> {
+    let files: Vec<&str> = def
+        .sandbox
+        .iter()
+        .flat_map(|sandbox| &sandbox.ignored_files)
+        .filter(|file| root.join(file).exists())
+        .map(String::as_str)
+        .collect();
+    (!files.is_empty()).then(|| {
+        format!(
+            "a sandboxed bead session of {} does not load these files of the project: {}",
+            def.name,
+            files.join(", ")
+        )
+    })
 }
 
 /// The state of the sandbox program of this system.
@@ -195,6 +225,8 @@ struct Report {
     /// The setting `tmux.control_mode`.
     control_mode: bool,
     warnings: Vec<String>,
+    /// Facts for the operator that do not change the exit code.
+    notes: Vec<String>,
 }
 
 impl Report {
@@ -254,6 +286,9 @@ impl Report {
         }
         for warning in &self.warnings {
             out.push_str(&format!("warning: {warning}\n"));
+        }
+        for note in &self.notes {
+            out.push_str(&format!("note: {note}\n"));
         }
         out
     }
@@ -338,6 +373,7 @@ mod tests {
             tmux_conf: Some(PathBuf::from("/nonexistent/d/tmux.conf")),
             control_mode: true,
             warnings: vec!["a warning".into()],
+            notes: vec!["a note".into()],
         }
     }
 
@@ -366,8 +402,29 @@ tmux socket     bdm
 tmux config     /nonexistent/d/tmux.conf, read only when the tmux server starts
 agent view      tmux control mode
 warning: a warning
+note: a note
 ";
         assert_eq!(report.render(), expected);
+    }
+
+    #[test]
+    fn a_note_names_the_project_files_that_a_sandboxed_session_ignores() {
+        let claude = AgentDef::builtin("claude").unwrap().unwrap();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(ignored_files_note(&claude, root.path()), None);
+        std::fs::create_dir_all(root.path().join(".claude/skills")).unwrap();
+        for file in [".claude/settings.json", ".mcp.json", "CLAUDE.md"] {
+            std::fs::write(root.path().join(file), "{}").unwrap();
+        }
+        assert_eq!(
+            ignored_files_note(&claude, root.path()).as_deref(),
+            Some(
+                "a sandboxed bead session of Claude Code does not load these files of the \
+                 project: .claude/settings.json, .mcp.json, CLAUDE.md, .claude/skills"
+            )
+        );
+        assert_eq!(ignored_files_note(&codex, root.path()), None);
     }
 
     #[test]

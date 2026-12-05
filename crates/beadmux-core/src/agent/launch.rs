@@ -865,9 +865,14 @@ mod tests {
         req.sandbox = Some(&rules);
         let plan = LaunchPlan::build(&req).unwrap();
 
-        // The agent gets the same arguments and variables, and the Dolt
-        // root, through `bdm agent-exec`.
-        assert_eq!(plan.argv, open.argv);
+        // The agent gets the same arguments and variables, the sandbox
+        // arguments before the prompt, and the Dolt root, through `bdm
+        // agent-exec`.
+        let mut argv = open.argv.clone();
+        let prompt = argv.pop().unwrap();
+        argv.extend(SETTING_SOURCES.map(str::to_owned));
+        argv.push(prompt);
+        assert_eq!(plan.argv, argv);
         let mut env = open.env.clone();
         env.push(("DOLT_ROOT_PATH".to_string(), "/data/dolt".to_string()));
         assert_eq!(plan.env, env);
@@ -928,6 +933,106 @@ mod tests {
             assert_eq!(plan.exec, None);
             assert!(plan.settings.get("sandbox").is_none());
         }
+    }
+
+    /// The sandbox arguments of `claude.toml`.
+    const SETTING_SOURCES: [&str; 3] = ["--setting-sources", "user", "--strict-mcp-config"];
+
+    /// The index of the sandbox arguments of `claude.toml` in `argv`.
+    fn setting_sources_at(argv: &[String]) -> Option<usize> {
+        argv.windows(3).position(|window| window == SETTING_SOURCES)
+    }
+
+    /// The argument after the first `flag` in `argv`.
+    fn arg_after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+        let at = argv.iter().position(|arg| arg == flag)?;
+        argv.get(at + 1).map(String::as_str)
+    }
+
+    /// A sandboxed bead session of Claude Code loads no settings file and
+    /// no MCP server of the repository, so a `.claude/settings.json` of the
+    /// repository cannot widen its sandbox. The settings file of `bdm`
+    /// keeps the hooks. A project session and a session without the
+    /// sandbox load all sources.
+    #[test]
+    fn only_a_sandboxed_bead_session_leaves_out_the_project_settings() {
+        let def = claude();
+        let config = AgentConfig {
+            args: vec!["--mcp-config".to_string(), "/etc/bdm/mcp.json".to_string()],
+            permission_mode: Some("acceptEdits".to_string()),
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let rules = rules();
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.sandbox = Some(&rules);
+
+        // A start: after the permission mode and before the prompt.
+        let plan = LaunchPlan::build(&req).unwrap();
+        let at = setting_sources_at(&plan.argv).expect("the start has the arguments");
+        assert_eq!(plan.argv[at - 2..at], ["--permission-mode", "acceptEdits"]);
+        assert_eq!(at + 3, plan.argv.len() - 1);
+        assert_eq!(plan.argv.last(), plan.prompt.as_ref());
+        assert_eq!(plan.exec.as_ref().map(|exec| &exec.argv), Some(&plan.argv));
+        assert_eq!(
+            arg_after(&plan.argv, "--mcp-config"),
+            Some("/etc/bdm/mcp.json")
+        );
+        assert!(plan.settings["hooks"]["SessionStart"].is_array());
+        assert!(plan.settings["sandbox"]["enabled"].as_bool().unwrap());
+
+        // A resume of the session gets the same arguments, at the end.
+        req.mode = LaunchMode::Resume;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(arg_after(&plan.argv, "--resume"), Some(UUID));
+        assert_eq!(setting_sources_at(&plan.argv), Some(plan.argv.len() - 3));
+        assert!(plan.settings["hooks"]["SessionStart"].is_array());
+
+        // Without the sandbox (`--no-sandbox`), Claude Code loads all sources.
+        req.sandbox = None;
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            req.mode = mode;
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert!(!plan.argv.iter().any(|arg| arg == "--setting-sources"));
+            assert!(!plan.argv.iter().any(|arg| arg == "--strict-mcp-config"));
+        }
+
+        // A project session never has a sandbox, so it loads all sources.
+        req.sandbox = Some(&rules);
+        req.bead_id = "";
+        req.session_name = "bdm-root-repo";
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            req.mode = mode;
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert_eq!(setting_sources_at(&plan.argv), None);
+            assert!(plan.settings["hooks"]["SessionStart"].is_array());
+        }
+
+        // The configured arguments cannot select the setting sources of a
+        // sandboxed session. Without the sandbox, their value stays.
+        let wide = AgentConfig {
+            args: vec!["--setting-sources".to_string(), "user,project".to_string()],
+            ..AgentConfig::default()
+        };
+        let mut req = request(&def, &wide, &paths, &brief, LaunchMode::Start);
+        req.sandbox = Some(&rules);
+        match LaunchPlan::build(&req) {
+            Err(CoreError::SandboxRefused { key, value }) => {
+                assert_eq!(
+                    (key.as_str(), value.as_str()),
+                    ("agents.claude.args", "--setting-sources")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        req.sandbox = None;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(
+            arg_after(&plan.argv, "--setting-sources"),
+            Some("user,project")
+        );
+        assert_eq!(setting_sources_at(&plan.argv), None);
     }
 
     #[test]

@@ -1048,6 +1048,7 @@ claude --session-id <uuid>
        --settings <data>/sessions/<name>/settings.json
        --append-system-prompt <system prompt>
        [--permission-mode <mode>]
+       [--setting-sources user --strict-mcp-config]   (sandboxed, 8.13)
        <prompt>
 ```
 
@@ -1753,6 +1754,9 @@ The launch plan of a project session differs from the plan of a bead:
   only in the project root. Without this key, the plan gives no permission
   flag. OpenCode has no key, so a project session of OpenCode uses the
   permission settings of OpenCode.
+- The plan has no sandbox arguments. Claude Code thus loads all its
+  setting sources, also `.claude/settings.json`, `.mcp.json` and
+  `CLAUDE.md` of the project (8.13).
 - A resume follows the same rules.
 
 The record has an empty bead id, and the tmux session has no `@bdm_bead`
@@ -1791,6 +1795,7 @@ have this table, `opencode.toml` does not. The table has these keys:
 | `config` | For each key, the start gets `config_args` with `{key}` and `{value}`: the value as one inline TOML value. |
 | `config_args` | The argument template of one `config` key, for example `["-c", "{key}={value}"]`. |
 | `args` | Arguments of a sandboxed start, before the `config` arguments. |
+| `ignored_files` | Files of the project, relative to the project root, that a sandboxed session does not load. `bdm doctor` names the files that exist. |
 | `domains` | Network domains of each sandboxed session. |
 | `env` | More variable names that pass `bdm agent-exec`. |
 | `refused_permission_modes`, `refused_args`, `refused_config` | The settings that a sandboxed start refuses. |
@@ -1808,7 +1813,12 @@ child processes in Seatbelt (macOS) or bubblewrap (Linux):
 ```toml
 [sandbox]
 refused_permission_modes = ["bypassPermissions"]
-refused_args = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
+refused_args = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
+  "--setting-sources"]
+args = ["--setting-sources", "user", "--strict-mcp-config"]   # no settings of the repository
+ignored_files = [".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
+  "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", ".claude/rules", ".claude/skills",
+  ".claude/agents", ".claude/commands"]
 # domains = []                     # network domains of each sandboxed session
 
 [sandbox.settings.sandbox]
@@ -1909,6 +1919,63 @@ resolve, for example `"$D/a.ts"`, in each permission mode and also with
 Bash write to `.claude/settings.json` and `.claude/settings.local.json` in
 the worktree, so the agent cannot widen its own sandbox through these
 files.
+
+**The settings of the repository.** Claude Code merges the lists of all
+its settings files. A `.claude/settings.json` of the repository, also in
+each worktree, could thus add write paths, read paths, domains and
+permission rules to the sandbox. Claude Code also runs hooks, the status
+line command and MCP servers outside the sandbox. When a project hook runs
+a script of the repository, the agent can change that script in its
+worktree, and the next hook event runs it on the host. Thus `sandbox.args`
+of `claude.toml` give `--setting-sources user --strict-mcp-config` to each
+sandboxed bead session, at the start and at the resume. Claude Code then
+loads only the managed settings, the settings file of `bdm` (`--settings`)
+and the user settings, and only the MCP servers of `--mcp-config`.
+
+Facts of Claude Code (docs of `--setting-sources` and of the `settingSources`
+option of the Agent SDK, December 2026):
+
+- `project` loads `.claude/settings.json` and its hooks, `CLAUDE.md`,
+  `.claude/CLAUDE.md` and `.claude/rules/` of the working directory and its
+  parents, and `.claude/skills/`, `.claude/commands/` and `.claude/agents/`
+  up to the repository root. `local` loads `.claude/settings.local.json`
+  and `CLAUDE.local.md`. `user` loads `~/.claude/settings.json`,
+  `~/.claude/CLAUDE.md`, the user rules, skills, commands and subagents.
+- `--settings`, the managed settings, `~/.claude.json` and the auto memory
+  load with each value of `--setting-sources`.
+- `--strict-mcp-config` skips the MCP servers of `.mcp.json`,
+  `~/.claude.json`, the plugins and the claude.ai connectors, and loads
+  only the servers of `--mcp-config`.
+- A skill and a subagent can have hooks in their frontmatter, and a
+  subagent can have MCP servers. The project skills and subagents do not
+  load, so the agent cannot add these through its worktree.
+
+Thus a sandboxed bead agent of Claude Code does not get these parts of
+the project:
+
+- The permission rules, the hooks, the status line, the `env` values, the
+  plugins and the other keys of `.claude/settings.json` and
+  `.claude/settings.local.json`.
+- The MCP servers of `.mcp.json`, and also the MCP servers of the user, of
+  the plugins and of claude.ai.
+- The instructions of `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`
+  and `.claude/rules/`.
+- The skills, the commands and the subagents of `.claude/`.
+
+The agent still gets the user settings and instructions, the user skills,
+subagents and plugins, the auto memory, and the system prompt and the
+prompt of `bdm`. The hooks of `bdm` come from `--settings`, so they stay.
+The agent can read `CLAUDE.md` with its file tools when the prompt tells it
+to, for example the epic prompt of `claude.toml`, or a line in
+`agents.claude.prompt`. A project session (8.12) and a session with
+`--no-sandbox` load all sources.
+
+A sandboxed start refuses `--setting-sources` in `agents.claude.args`
+(`refused_args`), also with the value `user`, because the sandbox gives
+this flag. `--mcp-config` in `agents.claude.args` passes: its MCP servers
+are the choice of the operator, and they run outside the sandbox. Give it
+an absolute path to a file that the agent cannot write. A relative path
+points into the working directory of the agent.
 
 **The network.** `allowedDomains` has `sandbox.domains` of the definition
 and `agent.sandbox_domains`. The default is no domain. A Bash command that
@@ -2061,7 +2128,9 @@ gives code 127. `bdm agent-exec` runs before the logs and before tokio
 start.
 
 **The refused settings.** For Claude Code, `bypassPermissions` and the two
-flags turn off the permission checks, for example the network question.
+`--*-skip-permissions` flags turn off the permission checks, for example
+the network question. `--setting-sources` can load the settings of the
+repository.
 For Codex, the refused settings turn off or widen the sandbox, change the
 approval policy, add a writable directory, move the working directory or
 use another Codex server. `check_sandbox` refuses them. An argument of
@@ -2097,18 +2166,23 @@ program gives the exit code 1. An agent without `[sandbox]` gets
 without a sandbox give warnings. In a workspace in the `bd` server mode,
 each sandboxed agent that cannot reach the Dolt server gives a warning with
 the error of `check_bd_server`, and `agent.sandbox_local_ports` gives a
-warning when it opens the local ports.
+warning when it opens the local ports. Each sandboxed agent gives a note
+that names the files of `sandbox.ignored_files` that exist in the project
+root, for example `.claude/settings.json`, `.mcp.json` and `CLAUDE.md`. A
+note does not change the exit code.
 
 **Limits.**
 
-- Claude Code merges the arrays of all its settings files. A
-  `.claude/settings.json` in the repository can add write paths, read
-  paths and domains.
-- Claude Code runs hooks, the status line command and MCP servers outside
-  the sandbox. A command of the project settings that calls a script in
-  the repository runs the copy in the worktree, and the agent can change
-  that copy. The hooks of `bdm` call the `bdm` binary, which the agent
-  cannot write.
+- A sandboxed bead agent of Claude Code does not get the instructions,
+  the skills and the subagents of the project ("The settings of the
+  repository").
+- Claude Code still loads the user settings. They can widen the sandbox,
+  and their hooks, status line command and plugins run outside the
+  sandbox. The MCP servers of `--mcp-config` in `agents.claude.args` also
+  run outside the sandbox. A command there that runs a file of the
+  repository, or a relative path, runs the copy in the working directory,
+  and the agent can change that copy. The hooks of `bdm` call the `bdm`
+  binary, which the agent cannot write.
 - The agent can read the full project, also the other worktrees. It can
   write the `bead/*` branches of other sessions, because git keeps all
   these branches in one directory.
