@@ -46,7 +46,13 @@ You work on bead {id}: \"{title}\".
 
 {content}
 
-When the work is complete, run `bd close {id}` with a short reason.
+Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
+Check the branch with `git branch --show-current` before the first commit. \
+On another branch, for example in a session in the project root, ask the operator before a commit. \
+Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). \
+Add only the files of the work (`git add <file>...`). Do not push. Do not merge into another branch.
+
+When the work is complete, commit the changes, then run `bd close {id}` with a short reason.
 ";
 
 /// The epic prompt template for an agent whose definition has no
@@ -65,7 +71,7 @@ Follow these steps:
 2. Select one ready child. Read it with `bd show <child>`. If the description and the acceptance criteria are not sufficient for the work, ask the operator.
 3. Run `bd update <child> --claim`. Then do the work of this child only.
 4. Run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md).
-5. Make one commit with the child id in the message. Close the child with `bd close <child> --reason \"<short reason>\"`. Then run `bd comments add {id} \"<child id> <child title>: committed <hash>\"`.
+5. Make one commit with the child id in the message. Add only the files of the child (`git add <file>...`). Close the child with `bd close <child> --reason \"<short reason>\"`. Then run `bd comments add {id} \"<child id> <child title>: committed <hash>\"`.
 6. When you cannot complete a child, release it with `bd unclaim <child>`. Add a comment with the reason to the epic with `bd comments add {id} \"<reason>\"`. Then ask the operator.
 7. After each close, run `bd ready --parent {id} --json` again, because a close can unblock other children. Do not start a child that is an epic. Tell the operator about it.
 8. When all children are closed, run the quality gates again. Then close the epic with `bd close {id} --reason \"<short reason>\"`.
@@ -73,7 +79,8 @@ Follow these steps:
 
 Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
 Check the branch with `git branch --show-current` before the first commit. \
-On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+On another branch, for example in a session in the project root, ask the operator before a commit. \
+Do not push. Do not merge into another branch.
 ";
 
 /// The default system prompt template. `{id}` and `{title}` are placeholders.

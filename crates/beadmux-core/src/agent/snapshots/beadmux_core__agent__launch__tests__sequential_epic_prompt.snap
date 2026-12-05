@@ -23,10 +23,10 @@ Follow these steps:
 2. Select one ready child. Read it with `bd show <child>`. If the description and the acceptance criteria are not sufficient for the work, ask the operator.
 3. Run `bd update <child> --claim`. Then do the work of this child only.
 4. Run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md).
-5. Make one commit with the child id in the message. Close the child with `bd close <child> --reason "<short reason>"`. Then run `bd comments add bdtest-hkd.2 "<child id> <child title>: committed <hash>"`.
+5. Make one commit with the child id in the message. Add only the files of the child (`git add <file>...`). Close the child with `bd close <child> --reason "<short reason>"`. Then run `bd comments add bdtest-hkd.2 "<child id> <child title>: committed <hash>"`.
 6. When you cannot complete a child, release it with `bd unclaim <child>`. Add a comment with the reason to the epic with `bd comments add bdtest-hkd.2 "<reason>"`. Then ask the operator.
 7. After each close, run `bd ready --parent bdtest-hkd.2 --json` again, because a close can unblock other children. Do not start a child that is an epic. Tell the operator about it.
 8. When all children are closed, run the quality gates again. Then close the epic with `bd close bdtest-hkd.2 --reason "<short reason>"`.
 9. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2` (or `bead/bdtest-hkd.2-<n>`). Check the branch with `git branch --show-current` before the first commit. On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2` (or `bead/bdtest-hkd.2-<n>`). Check the branch with `git branch --show-current` before the first commit. On another branch, for example in a session in the project root, ask the operator before a commit. Do not push. Do not merge into another branch.

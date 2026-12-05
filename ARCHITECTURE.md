@@ -1113,10 +1113,13 @@ You work on bead {id}: "{title}".
 
 {content}
 
-When the work is complete, run `bd close {id}` with a short reason.
+Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). Check the branch with `git branch --show-current` before the first commit. On another branch, for example in a session in the project root, ask the operator before a commit. Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). Add only the files of the work (`git add <file>...`). Do not push. Do not merge into another branch.
+
+When the work is complete, commit the changes, then run `bd close {id}` with a short reason.
 ```
 
-The placeholders:
+The setting `agents.<id>.prompt` replaces this template, also in
+`.bdm.toml`. The placeholders:
 
 | Placeholder | Value |
 | --- | --- |
@@ -1129,6 +1132,21 @@ one tmux command starts the agent with its whole argv, and tmux refuses a
 command of more than about 16 KiB. Above the limit, the text stops at a line
 break and a note tells the agent to run `bd show {id}`. The bead text keeps
 its line breaks and tabs. Other control characters become spaces.
+
+**Commits.** Agent instructions often permit a commit only when the
+operator asks. Examples are Claude Code itself and the Conservative profile
+in the `CLAUDE.md` of this repository. Without a permission in the prompt,
+the agent stopped at the end of the work and asked the operator for the
+commit. The `Commits:` paragraph of the prompt is that permission, only for
+the session branch `bead/<id>` (or `bead/<id>-<n>`, 8.9). The agent checks
+the branch with `git branch --show-current` before the first commit. On
+another branch, for example in a session in the project root (`w`), the
+agent asks the operator before a commit. Before a commit, the agent runs the
+quality gates of the repository, and it adds only the files of the work.
+The prompt forbids a push and a merge into another branch. When the work is
+complete, the agent commits, then closes the bead. The sandbox (8.13) lets
+`git commit` write the `bead/*` branches. It has no network domain by
+default, so a push to the git remote needs the operator.
 
 **Epic prompt.** A bead of the type `epic` gets the epic prompt template,
 with the same placeholders. `BeadBrief.issue_type` has the type from
@@ -1184,11 +1202,10 @@ get `DEFAULT_EPIC_PROMPT`: the agent does the children one at a time, each
 with a claim, a commit, a close and a comment on the epic. The other rules
 are the same.
 
-Agent instructions often permit a commit only when the operator asks, for
-example the Conservative profile in the `CLAUDE.md` of this repository. The
-epic prompt is that request, only for the session branch `bead/<epic id>`
-(or `bead/<epic id>-<n>`). On another branch, the agent asks the operator
-before a commit. The prompt forbids a push and a merge into another branch.
+The epic prompts give the same commit permission as the prompt of a task,
+only for the session branch `bead/<epic id>` (or `bead/<epic id>-<n>`). On
+another branch, the agent asks the operator before a commit. The prompts
+forbid a push and a merge into another branch.
 
 Limits: a child has no agent session of its own. The tree shows the claim of
 a child (in progress, with the actor of the epic session as assignee), but
@@ -2562,14 +2579,7 @@ sandbox_env = []               # more variables that pass bdm agent-exec; only t
 command = "claude"
 args = []
 permission_mode = "default"    # Codex: the sandbox mode; OpenCode: no effect
-prompt = """
-You work on bead {id}: "{title}".
-{claim}
-
-{content}
-
-When the work is complete, run `bd close {id}` with a short reason.
-"""
+# prompt = """..."""           # the prompt of a task (8.4); default: DEFAULT_PROMPT
 # epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
 
 [ui]

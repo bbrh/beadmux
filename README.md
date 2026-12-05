@@ -225,6 +225,15 @@ committed, or commits that are not in the base branch.
   after a change. See "The events journal and the `bd serve` backend".
 - An optional backend that sends HTTP requests to `bd serve` instead of
   running the `bd` CLI.
+- A commit permission in the prompt of a task. The agent commits its work
+  on the session branch `bead/<id>` without a question, then closes the
+  bead. Before the first commit, the agent checks the branch. On another
+  branch, for example in a session in the project root (`w`), the agent asks
+  you before a commit. Before a commit, the agent runs the quality gates of
+  the repository, and it adds only the files of the work. The agent does not
+  push and does not merge into another branch. The setting
+  `agents.<id>.prompt` replaces the prompt, also in `.bdm.toml`. See
+  ARCHITECTURE 8.4.
 - An epic prompt. A start on an epic (`s` in the TUI, or `bdm start <epic
   id>`) gives the agent the epic prompt instead of the prompt of a task.
   Claude Code then works as a coordinator: it claims each child, starts one

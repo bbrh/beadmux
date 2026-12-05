@@ -252,7 +252,13 @@ The file is  [31mJSON.
 
 The bead has 2 comments. Run `bd comments bdtest-hkd.2` to read them.
 
-When the work is complete, run `bd close bdtest-hkd.2` with a short reason."
+Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2` (or `bead/bdtest-hkd.2-<n>`). \
+Check the branch with `git branch --show-current` before the first commit. \
+On another branch, for example in a session in the project root, ask the operator before a commit. \
+Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). \
+Add only the files of the work (`git add <file>...`). Do not push. Do not merge into another branch.
+
+When the work is complete, commit the changes, then run `bd close bdtest-hkd.2` with a short reason."
         );
     }
 
@@ -267,7 +273,13 @@ Run `bd update x.1 --claim` before you start.
 
 Run `bd show x.1` to read the full description and the acceptance criteria.
 
-When the work is complete, run `bd close x.1` with a short reason."
+Commits: with this prompt, the operator permits commits on the session branch `bead/x.1` (or `bead/x.1-<n>`). \
+Check the branch with `git branch --show-current` before the first commit. \
+On another branch, for example in a session in the project root, ask the operator before a commit. \
+Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). \
+Add only the files of the work (`git add <file>...`). Do not push. Do not merge into another branch.
+
+When the work is complete, commit the changes, then run `bd close x.1` with a short reason."
         );
     }
 
