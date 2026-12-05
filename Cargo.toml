@@ -6,7 +6,8 @@ members = ["crates/bdd-beads", "crates/bdd-tmux", "crates/bdd-core", "crates/bdd
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
-license = "UNLICENSED"
+license = "MIT OR Apache-2.0"
+description = "A terminal UI for beads that runs AI coding agents in tmux, one agent for each bead."
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

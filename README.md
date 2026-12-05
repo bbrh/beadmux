@@ -503,4 +503,10 @@ the design and the exit criteria of each phase.
 
 ## License
 
-To be decided.
+`bdd` is licensed under the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the
+Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your
+option.
+
+Unless you state otherwise, any contribution that you intentionally submit
+for inclusion in `bdd`, as defined in the Apache-2.0 license, is dual
+licensed as above, without any additional terms or conditions.

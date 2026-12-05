@@ -10,3 +10,6 @@
 
 # Beads / Dolt files (added by bd init)
 *.gate.lock*
+
+# beads writes this export (export.auto). It holds the text of all beads.
+.beads/issues.jsonl
