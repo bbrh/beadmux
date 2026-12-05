@@ -3121,3 +3121,104 @@ fn the_agent_menu_needs_tmux() {
     assert!(app.overlay.is_none());
     assert_eq!(flash_text(&app), "tmux is not installed.");
 }
+
+fn terminal_menu_index(app: &App) -> Option<usize> {
+    match &app.overlay {
+        Some(Overlay::TerminalMenu { index, .. }) => Some(*index),
+        _ => None,
+    }
+}
+
+fn terminal_dirs_msg() -> Msg {
+    Msg::TerminalDirs {
+        dirs: testutil::terminal_dirs(),
+        error: None,
+    }
+}
+
+#[test]
+fn shift_t_opens_a_terminal_in_the_selected_directory() {
+    let mut app = loaded(120, 30);
+    let mut list = (*sessions()).clone();
+    list.push(testutil::extra_session(
+        "bdtest-hkd.2",
+        AgentStatus::Waiting,
+        2,
+    ));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'T').contains(&Cmd::LoadTerminalDirs));
+    assert!(app.overlay.is_none(), "the menu waits for the list");
+    update(&mut app, terminal_dirs_msg());
+    assert_eq!(
+        terminal_menu_index(&app),
+        Some(1),
+        "the worktree of the selected session"
+    );
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(terminal_menu_index(&app), Some(2), "the last directory");
+    press(&mut app, 'k');
+    assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+    assert!(cmds.contains(&Cmd::OpenTerminal {
+        dir: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2-2".into(),
+        label: "bdm-bdtest-hkd_2-2".to_owned(),
+        mode: TerminalMode::Shell,
+    }));
+    assert_eq!(
+        flash_text(&app),
+        "Opening a terminal in bdm-bdtest-hkd_2-2…"
+    );
+    // A shell session of bdm gets the full-screen attach.
+    let cmds = update(&mut app, Msg::ShellReady("bdmsh-x".to_owned()));
+    assert!(cmds.contains(&Cmd::Attach("bdmsh-x".to_owned())));
+
+    // A bead without a worktree selects the project root. Esc opens nothing.
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 'T');
+    update(&mut app, terminal_dirs_msg());
+    assert_eq!(terminal_menu_index(&app), Some(0));
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+    assert!(!cmds.iter().any(|c| matches!(c, Cmd::OpenTerminal { .. })));
+    press(&mut app, 'T');
+    update(&mut app, terminal_dirs_msg());
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(cmds.contains(&Cmd::OpenTerminal {
+        dir: "/work/demo".into(),
+        label: "the project root".to_owned(),
+        mode: TerminalMode::Shell,
+    }));
+    assert_eq!(flash_text(&app), "Opening a terminal in the project root…");
+}
+
+#[test]
+fn the_terminal_menu_keeps_a_later_dialog_and_shows_a_git_error() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'T');
+    press(&mut app, '?');
+    update(&mut app, terminal_dirs_msg());
+    assert!(matches!(app.overlay, Some(Overlay::Help { .. })));
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+    let error = Some("git worktree list failed".to_owned());
+    let dirs = vec![TerminalDir::root(std::path::Path::new("/work/demo"))];
+    update(&mut app, Msg::TerminalDirs { dirs, error });
+    assert_eq!(terminal_menu_index(&app), Some(0));
+    assert_eq!(
+        flash_text(&app),
+        "Cannot list the worktrees: git worktree list failed"
+    );
+}
+
+#[test]
+fn the_terminal_menu_needs_tmux() {
+    let mut init = testutil::init(120, 30);
+    init.tmux = Err("tmux is not installed.".to_owned());
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert!(!press(&mut app, 'T').contains(&Cmd::LoadTerminalDirs));
+    assert_eq!(flash_text(&app), "tmux is not installed.");
+}

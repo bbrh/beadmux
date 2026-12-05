@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use beadmux_tmux::{
     CaptureOpts, ControlClient, ControlEvent, NewSession, OPTION_AGENT, OPTION_BEAD,
-    OPTION_PROJECT, PaneInfo, ScreenCapture, Tmux, TmuxError,
+    OPTION_PROJECT, OuterTmux, PaneInfo, ScreenCapture, Tmux, TmuxError,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -1101,4 +1101,91 @@ async fn attached_counts_only_clients_that_are_not_in_control_mode() {
         .await
         .expect("display");
     assert_eq!(count, "2");
+}
+
+/// Expands `format` for the current pane of `name` until `check` accepts it.
+async fn wait_for_display(
+    tmux: &Tmux,
+    name: &str,
+    format: &str,
+    check: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let value = tmux.display(name, format).await.expect("display");
+        if check(&value) {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timeout, last value: {value}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[tokio::test]
+async fn shell_session_runs_in_its_directory_and_ends_with_its_shell() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    let real = dir.path().canonicalize().expect("canonical path");
+    tmux.new_shell_session("bdmsh-x", dir.path())
+        .await
+        .expect("new shell session");
+    let path = real.to_str().expect("UTF-8 path");
+    wait_for_display(tmux, "bdmsh-x", "#{pane_current_path}", |value| {
+        value == path
+    })
+    .await;
+    let err = tmux
+        .new_shell_session("bdmsh-x", dir.path())
+        .await
+        .expect_err("the session exists");
+    assert!(matches!(err, TmuxError::DuplicateSession(_)), "{err:?}");
+    let err = tmux
+        .new_shell_session("bdmsh-y", &dir.path().join("missing"))
+        .await
+        .expect_err("no directory");
+    assert!(matches!(err, TmuxError::InvalidArgument(_)), "{err:?}");
+
+    tmux.send_text("bdmsh-x", "exit", Duration::from_millis(50))
+        .await
+        .expect("send exit");
+    wait_for_panes(tmux, |panes| {
+        panes.iter().all(|pane| pane.session_name != "bdmsh-x")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn outer_tmux_opens_a_window_in_the_session_of_its_pane() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    for name in ["one", "two"] {
+        tmux.new_session(&spec(name, dir.path(), &["sleep", "30"]))
+            .await
+            .expect("new session");
+    }
+    let socket = tmux.display("one", "#{socket_path}").await.expect("socket");
+    let pane = tmux.display("one", "#{pane_id}").await.expect("pane id");
+    let outer = OuterTmux::new(format!("{socket},1,0").into(), Some(pane.into()));
+    let work = temp_dir();
+    let real = work.path().canonicalize().expect("canonical path");
+    outer
+        .new_window(work.path(), "w#{pane_id}")
+        .await
+        .expect("new window");
+
+    let expected = format!("2|w__pane_id_|{}", real.display());
+    let format = "#{session_windows}|#{window_name}|#{pane_current_path}";
+    wait_for_display(tmux, "one", format, |value| value == expected).await;
+    let windows = tmux
+        .display("two", "#{session_windows}")
+        .await
+        .expect("display");
+    assert_eq!(windows, "1");
+    let err = outer
+        .new_window(&work.path().join("missing"), "x")
+        .await
+        .expect_err("no directory");
+    assert!(matches!(err, TmuxError::InvalidArgument(_)), "{err:?}");
 }

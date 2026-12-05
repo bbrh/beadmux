@@ -7,6 +7,7 @@ use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
 use beadmux_core::config::{PanelView, UiConfig};
 use beadmux_core::runtime::SessionView;
+use beadmux_core::terminal::{TerminalDir, TerminalMode};
 use beadmux_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_for_bead};
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -169,7 +170,28 @@ pub fn init(width: u16, height: u16) -> AppInit {
         screen: (width, height),
         agents: AgentChoice::all(&AgentRegistry::builtin().expect("built-in agents")),
         default_agent: "claude".to_owned(),
+        terminal: TerminalMode::Shell,
     }
+}
+
+/// The directories of the terminal menu: the project root, the worktree
+/// of `extra_session("bdtest-hkd.2", _, 2)` and a worktree outside the
+/// project.
+pub fn terminal_dirs() -> Vec<TerminalDir> {
+    let dir = |path: &str, branch: Option<&str>, root: bool| TerminalDir {
+        path: PathBuf::from(path),
+        branch: branch.map(str::to_owned),
+        root,
+    };
+    vec![
+        dir("/work/demo", Some("main"), true),
+        dir(
+            "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2-2",
+            Some("bead/bdtest-hkd.2-2"),
+            false,
+        ),
+        dir("/work/other", None, false),
+    ]
 }
 
 /// An app with the snapshot and the sessions loaded.

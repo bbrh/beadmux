@@ -15,6 +15,7 @@ use beadmux_core::runtime::{
     BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
     OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
 };
+use beadmux_core::terminal::{self, OpenedTerminal, TerminalMode};
 use beadmux_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
     CoreError, HookRecord, HookStatus, Paths, RootState, SessionStore, WorktreeCounts,
@@ -1457,6 +1458,44 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
             .iter()
             .all(|v| v.is_live() && v.session.is_project())
     );
+}
+
+#[tokio::test]
+async fn a_shell_terminal_is_a_tmux_session_but_not_an_agent_session() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let shell = TerminalMode::Shell;
+    let name = terminal::shell_session_name(&env.root);
+    for _ in 0..2 {
+        // The second terminal of the directory is the same shell.
+        let opened = runtime
+            .open_terminal(&env.root, &shell)
+            .await
+            .expect("open terminal");
+        assert_eq!(opened, OpenedTerminal::Shell(name.clone()));
+    }
+    let panes = env.tmux.list_panes().await.expect("list panes");
+    let shells: Vec<_> = panes.iter().filter(|p| p.session_name == name).collect();
+    assert_eq!(shells.len(), 1, "{panes:?}");
+    assert_eq!(shells[0].project, None);
+    runtime.refresh().await.expect("refresh");
+    assert!(runtime.find_session(&name).is_none());
+    assert!(runtime.bead_sessions("").is_empty());
+
+    let command = TerminalMode::Command(vec!["true".to_owned()]);
+    let opened = runtime
+        .open_terminal(&env.root, &command)
+        .await
+        .expect("terminal command");
+    assert_eq!(opened, OpenedTerminal::Window);
+    let missing = env.root.join("missing");
+    for mode in [shell, command] {
+        let err = runtime
+            .open_terminal(&missing, &mode)
+            .await
+            .expect_err("no directory");
+        assert!(matches!(err, CoreError::TerminalDirMissing(_)), "{err:?}");
+    }
 }
 
 #[tokio::test]

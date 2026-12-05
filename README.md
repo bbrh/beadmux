@@ -227,6 +227,15 @@ committed, or commits that are not in the base branch.
   do the children one at a time, each with a claim, a commit and a close.
   The setting `agents.<id>.epic_prompt` replaces the epic prompt, also in
   `.bdm.toml`. See ARCHITECTURE 8.4.
+- A terminal in the project root or in a worktree (`T`). A menu shows the
+  project root and each worktree from `git worktree list`, with its branch.
+  The menu selects the worktree of the selected agent session first. When
+  `bdm` runs inside tmux, the terminal is a new window in your tmux, and
+  `bdm` stays in its own window. Outside tmux, `bdm` runs the program of
+  the setting `ui.terminal_command`. Without this setting, `bdm` starts a
+  shell in its own tmux server and attaches to it full screen: `Ctrl-b d`
+  goes back to `bdm`, and the next `T` on the same directory goes back to
+  the same shell. See ARCHITECTURE 8.14.
 
 ## Supported agents
 
@@ -352,7 +361,8 @@ Limits:
   agent points to, in a directory that the agent made. Review the work
   without such commands, or run them in a sandbox. A session in the project
   root gives the agent the main checkout and its git directory, so use a
-  worktree for work that you do not trust.
+  worktree for work that you do not trust. A terminal of `T` runs on the
+  host without a sandbox, so this limit also applies to it.
 - The agent can read the full project, also the other worktrees in
   `.bdm/worktrees/`. It can write to the `bead/*` branches of other
   sessions.
@@ -460,7 +470,21 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 desktop_notify = false  # true: a desktop notification when an agent waits for input
 tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
+terminal_command = []   # the program of T outside tmux, "{dir}" is the directory; only the global file sets it
 ```
+
+Examples of `ui.terminal_command`:
+
+```toml
+[ui]
+terminal_command = ["open", "-a", "Terminal", "{dir}"]     # macOS Terminal
+# terminal_command = ["wezterm", "start", "--cwd", "{dir}"]
+# terminal_command = ["kitty", "--directory", "{dir}"]
+```
+
+`bdm` runs the program in the directory, without a shell. The program gets
+no stdin and no output. An exit with an error status in the first 2 seconds
+shows an error.
 
 | Key | Action |
 | --- | --- |
@@ -480,6 +504,7 @@ mouse = true            # false: bdm does not read the mouse, and the terminal k
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
+| `T` | Open a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` opens the terminal, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |

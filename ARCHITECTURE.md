@@ -138,7 +138,7 @@ beadmux/
 │   │       ├── journal.rs      # the follow of `bd events tail --follow`
 │   │       ├── tree.rs         # BeadTree: build, sort, filter, roll-up
 │   │       └── watch.rs        # change detection for the workspace
-│   ├── beadmux-tmux/           # async wrapper over the tmux CLI, and a control mode client (control.rs)
+│   ├── beadmux-tmux/           # async wrapper over the tmux CLI, a control mode client (control.rs), the tmux of the user (outer.rs)
 │   ├── beadmux-core/           # agents, sessions, config, runtime
 │   │   ├── agents/
 │   │   │   ├── claude.toml     # built-in agent definitions, embedded with include_str!
@@ -162,6 +162,7 @@ beadmux/
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
 │   │       ├── project_git.rs  # the git data of the project summary
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
+│   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
@@ -1929,6 +1930,67 @@ without a sandbox and a workspace in the `bd` server mode give warnings.
   `/tmp/claude-<uid>` (on macOS `/private/tmp/claude-<uid>`). A project in
   this directory has no write protection.
 
+### 8.14 Terminals
+
+`T` in the TUI opens a terminal in the project root or in a worktree. The
+terminal is for the operator, for example to review the work of an agent,
+to run the tests or to merge a branch. It is not an agent session: it has
+no record, no status and no row in the tree.
+
+1. `T` sends `Cmd::LoadTerminalDirs`. The executor runs
+   `terminal::list_dirs`: `git worktree list --porcelain` in the project
+   root, with `--no-optional-locks` and the time limit of a state check
+   (8.9). The list has the project root first, with the branch of the
+   worktree that contains it. The other worktrees of the repository follow
+   by directory name. A worktree that git lists but that does not exist is
+   not in the list. Outside a git repository, the list has only the
+   project root. When git fails, the list has only the project root, and
+   the status bar shows the error.
+2. The TUI opens the terminal menu. Each row shows the directory name (the
+   session name for a worktree of `bdm`) and the branch. The menu selects
+   the worktree of the selected agent session first, else the project
+   root. `j` `k` select a row, `Enter` opens the terminal, and `Esc` and
+   `q` close the menu. When a dialog or the live focus started after `T`,
+   the menu does not open. A long list shows a window of rows around the
+   selected row.
+3. `Enter` sends `Cmd::OpenTerminal` with the directory and the
+   `TerminalMode`. The executor runs `Runtime::open_terminal`. It refuses a
+   directory that does not exist.
+
+`TerminalMode::detect` selects the mode once, at the start of the TUI. The
+title of the menu shows the mode.
+
+- **Inside tmux** (`TMUX` is set and not empty): `OuterTmux::new_window`
+  runs `tmux new-window -c <dir> -n <name>` with the `TMUX` and `TMUX_PANE`
+  values of `bdm`, so the window opens in the session of the pane of `bdm`
+  and becomes its current window. The window name is the directory name,
+  with each character other than an ASCII letter, a digit, `-`, `_` and `.`
+  changed to `_`, because tmux expands `#` in a window name. `bdm` stays on
+  the screen in its own window.
+- **The setting `ui.terminal_command`**, when `bdm` does not run inside
+  tmux: `bdm` runs the program of the setting in the directory, without a
+  shell. Each `{dir}` in an element becomes the directory. The program
+  gets the environment of `bdm`, no stdin and no output, and its own
+  process group, so it stays when `bdm` exits. An exit with an error
+  status in the first 2 seconds is an error. A program that runs longer is
+  the terminal window: `bdm` does not wait for it. Only the global file
+  sets this key (11).
+- **A shell session** in the tmux server of `bdm`, without the setting:
+  `Tmux::new_shell_session` starts the default shell of tmux in the
+  directory, with `remain-on-exit off`, so the session ends with its
+  shell. The session name is `bdmsh-`, the directory name and the first 8
+  hex characters of the FNV-1a hash of the path, for example
+  `bdmsh-bdm-x_1-3f9a0c12`. The prefix is not `bdm-`, so a shell session
+  never gets the name of an agent session, and the hash keeps two
+  directories with the same name apart. When the session exists, `bdm`
+  uses it again. The TUI then attaches full screen, as `f` does (8.8):
+  `Ctrl-b d` goes back to `bdm`. The shell session has no `@bdm_project`
+  option, so the reconciliation (10.2) does not adopt it.
+
+The terminal runs on the host without a sandbox, in the environment of the
+tmux server or of `bdm`. The limit of 8.13 applies: a git command, a build
+or a test in a worktree can run code of the agent.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -1954,6 +2016,8 @@ enum Msg {                               // extract
     BeadCreated(NewBead, Result<BeadId, String>),
     PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor> },
     InputFailed { name: String, error: String },
+    TerminalDirs { dirs: Vec<TerminalDir>, error: Option<String> },
+    ShellReady(String),
 }
 
 enum Cmd {                               // extract
@@ -1974,6 +2038,8 @@ enum Cmd {                               // extract
     LoadReady,
     Notify { title: String, body: String },
     Bell,
+    LoadTerminalDirs,
+    OpenTerminal { dir: PathBuf, label: String, mode: TerminalMode },
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -2410,10 +2476,11 @@ file overrides the global file. Command-line flags override all files. An
 unknown key gives a warning. A value of the wrong type, or a value out of its
 range (for example `ui.tree_width = 95`), stops `bdm` with an error that
 names the file. An empty `agent.base_branch`, or one that starts with `-`,
-is also an error. An empty `agent.worktree_dir`, one that starts with `~`,
-and a relative one with a `.` or `..` part are errors too. A path of
-`agent.sandbox_write` or `agent.sandbox_read` must be absolute, or `~/` and
-a relative path without `.` and `..`. A domain cannot be empty or have a
+is also an error, and so is an empty program in `ui.terminal_command`. An
+empty `agent.worktree_dir`, one that starts with `~`, and a relative one
+with a `.` or `..` part are errors too. A path of `agent.sandbox_write` or
+`agent.sandbox_read` must be absolute, or `~/` and a relative path without
+`.` and `..`. A domain cannot be empty or have a
 space, a control character or `/`. A name of `agent.sandbox_env` must have
 only letters, digits and `_`, and cannot start with a digit.
 
@@ -2467,14 +2534,16 @@ focus_capture_interval_ms = 33 # the same while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
 tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > wins until this value changes
 mouse = true                   # read the mouse: clicks select rows and tabs, the wheel scrolls (9.9); false: the terminal keeps its own text selection
+terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
 can come from anybody. `bdm` ignores the keys `bd_path`, `agents.*.command`,
-`agents.*.args`, `agents.*.permission_mode` and `agent.worktree_dir` in
-`.bdm.toml`, and shows a warning. The first three start programs. The
-fourth one can turn off the permission prompts of the agent. The last one
-selects where `git worktree add` writes the files of the repository. Thus
+`agents.*.args`, `ui.terminal_command`, `agents.*.permission_mode` and
+`agent.worktree_dir` in `.bdm.toml`, and shows a warning. The first four
+start programs. The fifth one can turn off the permission prompts of the
+agent. The last one selects where `git worktree add` writes the files of
+the repository. Thus
 only the global file can set them. For the same reason, `bdm` ignores
 `beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they select
 the server that gets the bead data and the file that `bdm` sends as a token

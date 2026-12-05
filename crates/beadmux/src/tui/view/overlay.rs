@@ -1,7 +1,9 @@
 //! Dialogs over the main screen: help, prompt and close reason inputs, the
-//! status menu, the agent menu, the bead form, confirmations and errors.
+//! status menu, the agent menu, the terminal menu, the bead form,
+//! confirmations and errors.
 
 use beadmux_beads::{BeadId, NewBead};
+use beadmux_core::terminal::TerminalDir;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
@@ -38,6 +40,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
         Overlay::AgentMenu { bead, index, .. } => {
             agent_menu(app, bead, *index, area, buf);
+            None
+        }
+        Overlay::TerminalMenu { dirs, index } => {
+            terminal_menu(app, dirs, *index, area, buf);
             None
         }
         Overlay::BeadForm(form) => bead_form(form, area, buf),
@@ -304,6 +310,62 @@ fn agent_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buff
         format!(" Start an agent on {bead} ")
     };
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 48, &lines);
+}
+
+/// The width of the terminal menu.
+const TERMINAL_MENU_WIDTH: u16 = 64;
+
+/// The terminal menu: the project root and the worktrees, each with its
+/// branch. A long list shows a window of rows around the selected row.
+fn terminal_menu(app: &App, dirs: &[TerminalDir], index: usize, area: Rect, buf: &mut Buffer) {
+    // The border, the padding and the pointer of the dialog.
+    let room = usize::from(TERMINAL_MENU_WIDTH.min(area.width.saturating_sub(4))).saturating_sub(6);
+    let names: Vec<String> = dirs
+        .iter()
+        .map(|dir| {
+            let name = if dir.root {
+                "Project root".to_owned()
+            } else {
+                dir.name()
+            };
+            text::truncate(&name, room / 2)
+        })
+        .collect();
+    let name_width = names.iter().map(|n| text::width(n)).max().unwrap_or(0) + 2;
+    let rows = usize::from(area.height.saturating_sub(4)).max(1);
+    let first = (index + 1).saturating_sub(rows);
+    let lines: Vec<Line<'static>> = dirs
+        .iter()
+        .zip(names)
+        .enumerate()
+        .skip(first)
+        .take(rows)
+        .map(|(i, (dir, name))| {
+            let selected = i == index;
+            let pointer = if selected { "› " } else { "  " };
+            let name_style = if selected {
+                theme::accent_bold()
+            } else {
+                Style::new()
+            };
+            let branch = dir.branch.as_deref().unwrap_or_default();
+            let branch = text::truncate(branch, room.saturating_sub(name_width));
+            Line::from(vec![
+                Span::styled(pointer, theme::accent_bold()),
+                Span::styled(text::pad(&name, name_width), name_style),
+                Span::styled(branch, theme::dim()),
+            ])
+        })
+        .collect();
+    let title = format!(" Open a terminal {} ", app.terminal.label());
+    dialog(
+        area,
+        buf,
+        &title,
+        theme::ACCENT_BRIGHT,
+        TERMINAL_MENU_WIDTH,
+        &lines,
+    );
 }
 
 /// The most rows that the description in the bead form shows.

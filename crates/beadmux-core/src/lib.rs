@@ -1,6 +1,7 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
-//! last events journal record and the git data of the project summary.
+//! last events journal record, the git data of the project summary and the
+//! terminals in the project root and the worktrees.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -14,6 +15,7 @@ pub mod paths;
 pub mod project_git;
 pub mod runtime;
 pub mod session;
+pub mod terminal;
 pub mod tmux_conf;
 pub mod ui_state;
 pub mod worktree;

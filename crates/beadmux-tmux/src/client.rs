@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -99,22 +99,12 @@ impl Tmux {
         if spec.argv.is_empty() {
             return Err(invalid("the argv of the program is empty"));
         }
-        let cwd = spec
-            .cwd
-            .to_str()
-            .ok_or_else(|| invalid("the start directory is not valid UTF-8"))?;
-        // tmux starts the program in the home directory when the start
-        // directory does not exist.
-        match tokio::fs::metadata(&spec.cwd).await {
-            Ok(meta) if meta.is_dir() => {}
-            _ => return Err(invalid(format!("the directory {cwd} does not exist"))),
-        }
+        let cwd = start_directory(&spec.cwd).await?;
 
         let mut args = strings(&["new-session", "-d", "-s", &spec.name]);
         args.extend(strings(&["-x", &spec.width.to_string()]));
         args.extend(strings(&["-y", &spec.height.to_string()]));
-        // tmux expands formats in the start directory.
-        args.extend(["-c".to_owned(), escape::arg(&escape::format_text(cwd))]);
+        args.extend(["-c".to_owned(), cwd]);
         for (key, value) in &spec.env {
             if key.is_empty() || key.contains('=') {
                 return Err(invalid(format!(
@@ -147,6 +137,25 @@ impl Tmux {
             args.extend([escape::arg(key), escape::arg(value)]);
         }
         self.run(args, Some(&spec.name)).await.map(drop)
+    }
+
+    /// Starts a detached session that runs the default shell of tmux in
+    /// `cwd`. The session gets `remain-on-exit off`, so it ends with its
+    /// shell. A session with the same name gives
+    /// [`TmuxError::DuplicateSession`].
+    pub async fn new_shell_session(&self, name: &str, cwd: &Path) -> Result<(), TmuxError> {
+        let target = pane_target(name)?;
+        let cwd = start_directory(cwd).await?;
+        let mut args = strings(&["new-session", "-d", "-s", name]);
+        args.extend(["-c".to_owned(), cwd, SEPARATOR.to_owned()]);
+        args.extend(strings(&[
+            "set-option",
+            "-t",
+            &target,
+            "remain-on-exit",
+            "off",
+        ]));
+        self.run(args, Some(name)).await.map(drop)
     }
 
     /// Lists all panes of all sessions, their titles, and the clients of
@@ -479,7 +488,11 @@ impl Tmux {
 }
 
 /// Returns stdout for a successful call, or the matching error.
-fn check(args: &[String], output: Output, session: Option<&str>) -> Result<String, TmuxError> {
+pub(crate) fn check(
+    args: &[String],
+    output: Output,
+    session: Option<&str>,
+) -> Result<String, TmuxError> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -505,6 +518,19 @@ fn session_target(name: &str) -> Result<String, TmuxError> {
 fn pane_target(name: &str) -> Result<String, TmuxError> {
     check_name(name)?;
     Ok(format!("={name}:"))
+}
+
+/// The value of `-c` for the directory `dir`, after a check that `dir` is a
+/// directory. tmux starts the program in the home directory when the start
+/// directory does not exist, and it expands formats in the value.
+pub(crate) async fn start_directory(dir: &Path) -> Result<String, TmuxError> {
+    let text = dir
+        .to_str()
+        .ok_or_else(|| invalid("the start directory is not valid UTF-8"))?;
+    match tokio::fs::metadata(dir).await {
+        Ok(meta) if meta.is_dir() => Ok(escape::arg(&escape::format_text(text))),
+        _ => Err(invalid(format!("the directory {text} does not exist"))),
+    }
 }
 
 fn check_name(name: &str) -> Result<(), TmuxError> {

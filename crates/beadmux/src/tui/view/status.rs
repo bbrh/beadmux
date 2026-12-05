@@ -90,6 +90,7 @@ fn hint_set(app: &App) -> Hints {
             keymap::AGENT_MENU_PROJECT_HINTS
         }
         Some(Overlay::AgentMenu { .. }) => keymap::AGENT_MENU_HINTS,
+        Some(Overlay::TerminalMenu { .. }) => keymap::TERMINAL_MENU_HINTS,
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
         Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,

@@ -14,6 +14,7 @@ use beadmux_beads::{
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
+use beadmux_core::terminal::{self, OpenedTerminal, TerminalDir};
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, ProjectGit, RootState, UiStateFile, project_git,
 };
@@ -62,6 +63,8 @@ pub struct Executor {
     agent_clis: Vec<AgentCli>,
     /// The id of the default agent (`agent.default`).
     default_agent: String,
+    /// The directory that contains the workspace, for the terminal menu.
+    project_root: PathBuf,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -86,9 +89,10 @@ impl Executor {
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
         let (summary, summary_rx) = mpsc::channel(1);
+        let project_root = project_root_of(&workspace);
         let source = SummarySource {
             runtime: runtime.clone(),
-            project_root: project_root_of(&workspace),
+            project_root: project_root.clone(),
             worktree_dir: config.agent.worktree_dir.clone(),
             base_branch: config.agent.base_branch.clone(),
         };
@@ -153,6 +157,7 @@ impl Executor {
             inputs: HashMap::new(),
             agent_clis,
             default_agent: config.agent.default.clone(),
+            project_root,
             tasks,
         }
     }
@@ -332,6 +337,33 @@ impl Executor {
                         .await
                         .map_err(|e| e.to_string());
                     let _ = tx.send(Msg::WorktreeRemoved { name, result });
+                });
+            }
+            Cmd::LoadTerminalDirs => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let msg = match terminal::list_dirs(&root).await {
+                        Ok(dirs) => Msg::TerminalDirs { dirs, error: None },
+                        Err(e) => Msg::TerminalDirs {
+                            dirs: vec![TerminalDir::root(&root)],
+                            error: Some(e.to_string()),
+                        },
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::OpenTerminal { dir, label, mode } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.open_terminal(&dir, &mode).await {
+                        Ok(OpenedTerminal::Window) => {
+                            Msg::ActionDone(format!("Opened a terminal in {label}."))
+                        }
+                        Ok(OpenedTerminal::Shell(name)) => Msg::ShellReady(name),
+                        Err(e) => {
+                            Msg::ActionFailed(format!("Cannot open a terminal in {label}: {e}"))
+                        }
+                    };
+                    let _ = tx.send(msg);
                 });
             }
             Cmd::SendPrompt { name, text } => {

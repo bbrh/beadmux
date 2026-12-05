@@ -14,6 +14,7 @@ use beadmux_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
+use beadmux_core::terminal::{TerminalDir, TerminalMode};
 use beadmux_core::{
     AgentRegistry, AgentStatus, ProjectGit, RootState, UiState, Worktree, WorktreeState,
 };
@@ -163,6 +164,15 @@ pub enum Msg {
     },
     /// A warning from a background task.
     Notice(String),
+    /// The directories for a terminal (`T`). `error` is the error text
+    /// when git cannot list the worktrees: `dirs` then has only the
+    /// project root.
+    TerminalDirs {
+        dirs: Vec<TerminalDir>,
+        error: Option<String>,
+    },
+    /// The shell session of a terminal runs in the tmux server of bdm.
+    ShellReady(String),
 }
 
 /// A command for the executor.
@@ -227,6 +237,16 @@ pub enum Cmd {
     },
     /// Writes the TUI state file for the next start.
     SaveUiState(UiState),
+    /// Lists the directories for a terminal: the project root and the
+    /// worktrees.
+    LoadTerminalDirs,
+    /// Opens a terminal in `dir` in the way of `mode`. `label` names the
+    /// directory in the messages.
+    OpenTerminal {
+        dir: PathBuf,
+        label: String,
+        mode: TerminalMode,
+    },
 }
 
 /// A change of a bead through `bd`.
@@ -465,6 +485,12 @@ pub enum Overlay {
     },
     /// The bead form: a new bead (`+`) or a change of a bead (`e`).
     BeadForm(Box<BeadForm>),
+    /// The terminal menu (`T`): selects the directory of a new terminal.
+    /// `index` is the selected entry of `dirs`.
+    TerminalMenu {
+        dirs: Vec<TerminalDir>,
+        index: usize,
+    },
     Error {
         title: String,
         body: String,
@@ -494,6 +520,8 @@ pub struct AppInit {
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent (`agent.default`).
     pub default_agent: String,
+    /// How `T` opens a terminal.
+    pub terminal: TerminalMode,
 }
 
 /// An agent definition in the agent menu.
@@ -582,6 +610,8 @@ pub struct App {
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent.
     pub default_agent: String,
+    /// How `T` opens a terminal.
+    pub terminal: TerminalMode,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
     /// The last change of a bead that failed, for the next form of the bead.
@@ -642,6 +672,7 @@ impl App {
             project_row: None,
             agents: init.agents,
             default_agent: init.default_agent,
+            terminal: init.terminal,
             draft: None,
             edit_draft: None,
             created: None,
@@ -1376,6 +1407,9 @@ impl App {
                 self.on_agent_menu_key(bead, title, index, key.code, cmds)
             }
             Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
+            Overlay::TerminalMenu { dirs, index } => {
+                self.on_terminal_menu_key(dirs, index, key.code, cmds)
+            }
             Overlay::BeadForm(form) => self.on_form_key(form, key, cmds),
             Overlay::CloseReason { bead, mut input } => match key.code {
                 KeyCode::Esc => None,
@@ -1541,6 +1575,7 @@ impl App {
             KeyCode::Char('w') => self.start_agent(Some(false), cmds),
             KeyCode::Char('P') => self.start_project(cmds),
             KeyCode::Char('t') => self.open_agent_menu(),
+            KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
             KeyCode::Char('[') => self.cycle_session(false),
             KeyCode::Char(']') => self.cycle_session(true),
@@ -1859,6 +1894,62 @@ impl App {
         self.start_or_ask(bead, title, worktree, Some(agent), cmds);
         // A row with a live agent gets the start confirmation.
         self.overlay.take()
+    }
+
+    /// `T`: lists the directories for a terminal. The terminal menu opens
+    /// when the list comes.
+    fn load_terminal_dirs(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.require_tmux() {
+            cmds.push(Cmd::LoadTerminalDirs);
+        }
+    }
+
+    /// Opens the terminal menu with `dirs`. The menu selects the worktree
+    /// of the selected session, else the project root.
+    fn open_terminal_menu(&mut self, dirs: Vec<TerminalDir>, error: Option<String>) {
+        if let Some(error) = error {
+            self.flash(Level::Error, format!("Cannot list the worktrees: {error}"));
+        }
+        // A dialog or the live focus that came after `T` keeps the keys.
+        if dirs.is_empty() || self.overlay.is_some() || self.focus.is_some() {
+            return;
+        }
+        let index = self
+            .selected_session()
+            .and_then(|s| s.session.worktree.as_ref())
+            .and_then(|tree| dirs.iter().position(|dir| dir.path == tree.path))
+            .unwrap_or(0);
+        self.overlay = Some(Overlay::TerminalMenu { dirs, index });
+    }
+
+    /// The keys of the terminal menu. `⏎` opens a terminal in the selected
+    /// directory.
+    fn on_terminal_menu_key(
+        &mut self,
+        dirs: Vec<TerminalDir>,
+        index: usize,
+        code: KeyCode,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let last = dirs.len().saturating_sub(1);
+        let index = match code {
+            KeyCode::Esc | KeyCode::Char('q') => return None,
+            KeyCode::Char('j') | KeyCode::Down => (index + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => index.saturating_sub(1),
+            KeyCode::Enter => {
+                let dir = dirs.into_iter().nth(index)?;
+                let label = terminal_label(&dir);
+                self.flash(Level::Info, format!("Opening a terminal in {label}…"));
+                cmds.push(Cmd::OpenTerminal {
+                    dir: dir.path,
+                    label,
+                    mode: self.terminal.clone(),
+                });
+                return None;
+            }
+            _ => index,
+        };
+        Some(Overlay::TerminalMenu { dirs, index })
     }
 
     /// The display name of an agent id, or the id when no definition has it.
@@ -2499,6 +2590,16 @@ fn flash_time(level: Level) -> TimeDelta {
     }
 }
 
+/// The name of a terminal directory in a message: `the project root`, else
+/// the directory name.
+pub fn terminal_label(dir: &TerminalDir) -> String {
+    if dir.root {
+        PROJECT_LABEL.to_owned()
+    } else {
+        dir.name()
+    }
+}
+
 /// Applies one message to the state and returns the commands to run.
 pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     let mut cmds = Vec::new();
@@ -2576,6 +2677,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             );
         }
         Msg::Notice(text) => app.notice(Level::Warn, text),
+        Msg::TerminalDirs { dirs, error } => app.open_terminal_menu(dirs, error),
+        Msg::ShellReady(name) => cmds.push(Cmd::Attach(name)),
     }
     app.sync(&mut cmds);
     app.dirty |= changed;

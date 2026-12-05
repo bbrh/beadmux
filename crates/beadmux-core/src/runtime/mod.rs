@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadmux_tmux::{
-    CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux,
+    CaptureOpts, NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, PaneInfo, Tmux, TmuxError,
 };
 pub use beadmux_tmux::{PaneCursor, PaneState};
 use chrono::{DateTime, Utc};
@@ -64,6 +64,7 @@ use crate::agent::sandbox::{SandboxInput, SandboxRules};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::paths::canonical_path;
+use crate::terminal::{self, OpenedTerminal, TerminalMode};
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
     SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
@@ -598,7 +599,7 @@ impl Runtime {
                 self.refuse_live_bead(bead_id, Some(&name)).await?;
             }
             if !self.name_is_free(&state, &name, bead_id) {
-                return Err(beadmux_tmux::TmuxError::DuplicateSession(name).into());
+                return Err(TmuxError::DuplicateSession(name).into());
             }
             match prepared {
                 Some(prepared) => (prepared.workdir, Some(prepared.worktree)),
@@ -956,6 +957,34 @@ impl Runtime {
         self.inner.tmux.attach_command(name)
     }
 
+    /// Opens a terminal in the directory `dir` in the way of `mode`
+    /// (ARCHITECTURE 8.14). A shell session stays after a detach, so the
+    /// next call for the same directory gives the same session. A shell
+    /// session has no `@bdm_project` option, so it is not an agent session.
+    pub async fn open_terminal(&self, dir: &Path, mode: &TerminalMode) -> Result<OpenedTerminal> {
+        let checked = dir.to_path_buf();
+        if !blocking(move || Ok(checked.is_dir())).await? {
+            return Err(CoreError::TerminalDirMissing(dir.to_path_buf()));
+        }
+        match mode {
+            TerminalMode::OuterTmux(outer) => {
+                outer.new_window(dir, &terminal::dir_name(dir)).await?;
+                Ok(OpenedTerminal::Window)
+            }
+            TerminalMode::Command(command) => {
+                terminal::run_command(command, dir).await?;
+                Ok(OpenedTerminal::Window)
+            }
+            TerminalMode::Shell => {
+                let name = terminal::shell_session_name(dir);
+                match self.inner.tmux.new_shell_session(&name, dir).await {
+                    Ok(()) | Err(TmuxError::DuplicateSession(_)) => Ok(OpenedTerminal::Shell(name)),
+                    Err(err) => Err(err.into()),
+                }
+            }
+        }
+    }
+
     /// Finds a session by its session name, else by its bead id. For a bead
     /// id, the live session comes first, then the last record. Returns
     /// `None` when nothing matches, or when the bead has more than one live
@@ -1094,7 +1123,7 @@ impl Runtime {
                 return Ok(lock);
             }
         }
-        Err(beadmux_tmux::TmuxError::DuplicateSession(base.to_owned()).into())
+        Err(TmuxError::DuplicateSession(base.to_owned()).into())
     }
 
     /// Takes the name lock of the session `name` for `purpose`. Another
@@ -1269,7 +1298,7 @@ impl Runtime {
             return self.kill_own_session(state, name).await;
         }
         if state.panes.iter().any(|pane| pane.session_name == name) {
-            return Err(beadmux_tmux::TmuxError::DuplicateSession(name.to_owned()).into());
+            return Err(TmuxError::DuplicateSession(name.to_owned()).into());
         }
         Ok(())
     }

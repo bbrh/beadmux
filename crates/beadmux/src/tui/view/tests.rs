@@ -342,6 +342,28 @@ fn agent_menu_of_a_bead_and_of_the_project_section() {
 }
 
 #[test]
+fn terminal_menu_with_the_branches_and_a_window_of_a_long_list() {
+    let mut app = loaded(110, 12);
+    let dirs = testutil::terminal_dirs();
+    update(&mut app, Msg::TerminalDirs { dirs, error: None });
+    press(&mut app, 'j');
+    let short = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    let mut dirs = testutil::terminal_dirs();
+    dirs.extend((1..=8).map(|n| beadmux_core::terminal::TerminalDir {
+        path: format!("/work/demo/.bdm/worktrees/bdm-x_{n}").into(),
+        branch: Some(format!("bead/x.{n}")),
+        root: false,
+    }));
+    update(&mut app, Msg::TerminalDirs { dirs, error: None });
+    for _ in 0..9 {
+        press(&mut app, 'j');
+    }
+    let long = draw(&app);
+    assert_snapshot!(format!("{short}\n{long}"));
+}
+
+#[test]
 fn start_confirmation_dialog() {
     let mut app = loaded(110, 12);
     select(&mut app, "bdtest-hkd.2");

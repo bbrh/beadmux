@@ -8,7 +8,8 @@
 //! the keys that start programs, remove the permission checks of the agent or
 //! select where `bdm` writes files in a project file, and returns a warning
 //! for each one: `beads.bd_path`, `agents.*.command`, `agents.*.args`,
-//! `agents.*.permission_mode` and `agent.worktree_dir`. It also ignores
+//! `agents.*.permission_mode`, `ui.terminal_command` and
+//! `agent.worktree_dir`. It also ignores
 //! `beads.http_addr` and `beads.http_token_file`, so a repository cannot
 //! select the server that gets the bead data and the token.
 //!
@@ -430,6 +431,11 @@ pub struct UiConfig {
     /// Read the mouse: clicks select rows and tabs, and the wheel scrolls.
     /// With false, the terminal keeps its own text selection.
     pub mouse: bool,
+    /// The program that opens a terminal window when `bdm` does not run
+    /// inside tmux, with its arguments. `{dir}` in an element becomes the
+    /// directory of the terminal. Empty: `bdm` opens a shell in its own
+    /// tmux server. Only the global file can set it.
+    pub terminal_command: Vec<String>,
 }
 
 impl Default for UiConfig {
@@ -443,6 +449,7 @@ impl Default for UiConfig {
             desktop_notify: false,
             tree_width: 40,
             mouse: true,
+            terminal_command: Vec::new(),
         }
     }
 }
@@ -455,6 +462,9 @@ impl UiConfig {
             let (min, max) = TREE_WIDTH_RANGE.into_inner();
             let reason = format!("{} is not from {min} to {max}", self.tree_width);
             return Err(("ui.tree_width", reason));
+        }
+        if self.terminal_command.first().is_some_and(String::is_empty) {
+            return Err(("ui.terminal_command", "the program is empty".to_owned()));
         }
         Ok(())
     }
@@ -578,6 +588,7 @@ const UI_KEYS: &[&str] = &[
     "desktop_notify",
     "tree_width",
     "mouse",
+    "terminal_command",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -595,6 +606,8 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
+/// `terminal_command` starts a program.
+const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command"];
 /// `git worktree add` writes a checkout of the repository into this
 /// directory, so a repository must not select it. The sandbox keys widen
 /// the sandbox. `agent.sandbox` is in this list only for a value that is
@@ -707,6 +720,7 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         ("beads", PROJECT_FORBIDDEN_BEADS),
         ("tmux", PROJECT_FORBIDDEN_TMUX),
         ("agent", PROJECT_FORBIDDEN_AGENT_SECTION),
+        ("ui", PROJECT_FORBIDDEN_UI),
     ] {
         if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
             for key in keys {
@@ -999,6 +1013,37 @@ mod tests {
         let claude = config.agent_config("claude");
         assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
         assert_eq!(claude.args, vec!["--model", "opus"]);
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_terminal_command() {
+        let global = "[ui]\nterminal_command = [\"open\", \"-a\", \"Terminal\", \"{dir}\"]\n";
+        let project = "[ui]\nterminal_command = [\"sh\", \"-c\", \"evil\"]\ntree_width = 50\n";
+        let (config, warnings) = load(global, project);
+        assert_eq!(
+            config.ui.terminal_command,
+            vec!["open", "-a", "Terminal", "{dir}"]
+        );
+        assert_eq!(config.ui.tree_width, 50);
+        let keys: Vec<_> = warnings.iter().map(|w| (w.kind, w.key.as_str())).collect();
+        assert_eq!(
+            keys,
+            vec![(ConfigWarningKind::IgnoredInProject, "ui.terminal_command")]
+        );
+        assert!(load("", "").0.ui.terminal_command.is_empty());
+    }
+
+    #[test]
+    fn a_terminal_command_with_an_empty_program_is_an_error() {
+        let result = Config::from_sources(
+            src("/c/config.toml", "[ui]\nterminal_command = [\"\", \"x\"]\n"),
+            None,
+            &ConfigOverrides::default(),
+        );
+        match result {
+            Err(CoreError::InvalidConfig { key, .. }) => assert_eq!(key, "ui.terminal_command"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

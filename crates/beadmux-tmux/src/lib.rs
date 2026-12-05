@@ -5,12 +5,15 @@
 //! stops these sessions. It runs tmux with argv elements, never with a shell,
 //! and it finds sessions by exact name. A control mode client
 //! ([`ControlClient`]) streams the output of the panes of one session.
+//! [`OuterTmux`] opens windows in the tmux server of the user, when `bdm`
+//! runs inside tmux.
 
 mod client;
 mod control;
 mod error;
 mod escape;
 mod model;
+mod outer;
 
 pub use client::Tmux;
 pub use control::{ControlClient, ControlEvent, ScreenCapture};
@@ -20,3 +23,4 @@ pub use model::{
     PaneCursor, PaneInfo, PaneState, ScreenState, TmuxVersion, is_valid_session_name,
     session_name_for,
 };
+pub use outer::OuterTmux;

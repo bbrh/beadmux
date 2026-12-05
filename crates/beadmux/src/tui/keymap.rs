@@ -29,6 +29,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("S", "Start an agent on the next ready bead"),
     ("P", "Start an agent in the project root, without a bead"),
     ("t", "Select the agent, then start it on the bead"),
+    ("T", "Open a terminal in the project root or a worktree"),
     ("[ ]", "Previous or next agent of the bead"),
     ("⏎", "Focus the agent: keys go to the agent"),
     (EXIT_KEY, "End the focus: keys go to bdm again"),
@@ -83,6 +84,7 @@ pub const PROJECT_START_HINTS: &[(&str, &str)] = &[
 /// shows the project summary.
 pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
     ("s", "start an agent"),
+    ("T", "terminal"),
     ("PgDn", "scroll"),
     ("+", "new"),
     ("/", "filter"),
@@ -176,6 +178,10 @@ pub const AGENT_MENU_HINTS: &[(&str, &str)] = &[
     ("w", "no worktree"),
     ("esc", "cancel"),
 ];
+
+/// The hints while the terminal menu is open.
+pub const TERMINAL_MENU_HINTS: &[(&str, &str)] =
+    &[("j k", "move"), ("⏎", "open"), ("esc", "cancel")];
 
 /// The hints while the agent menu of the project section is open.
 pub const AGENT_MENU_PROJECT_HINTS: &[(&str, &str)] =

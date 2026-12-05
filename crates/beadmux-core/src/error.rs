@@ -159,6 +159,18 @@ pub enum CoreError {
         /// The project root.
         dir: PathBuf,
     },
+    /// The directory of a new terminal does not exist.
+    #[error("the directory {} does not exist", .0.display())]
+    TerminalDirMissing(PathBuf),
+    /// The program of the setting `ui.terminal_command` did not start, or
+    /// it exited with an error.
+    #[error("the terminal command {program:?} {reason}")]
+    TerminalCommand {
+        /// The program: the first element of the setting.
+        program: String,
+        /// What went wrong, for example `exited with status 1`.
+        reason: String,
+    },
     /// A git command failed.
     #[error("git {}: {message}", args.join(" "))]
     Git {
