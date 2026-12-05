@@ -1,0 +1,2474 @@
+//! The TUI state, the messages, the commands and the pure update function
+//! (ARCHITECTURE 9.1). `update` does no I/O. The executor runs the commands.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use beadmux_beads::{
+    Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
+    Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeState,
+};
+use beadmux_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
+use beadmux_core::runtime::{
+    BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
+};
+use beadmux_core::{
+    AgentRegistry, AgentStatus, ProjectGit, RootState, UiState, Worktree, WorktreeState,
+};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::text::Text;
+use tui_input::backend::crossterm::EventHandler;
+use tui_input::{Input, InputRequest};
+
+use super::input::{self, AgentInput, ExitKey};
+use super::last_update::{self, LastUpdate};
+use super::layout::{self, Areas, Panel};
+use super::mark::AgentMark;
+use super::text;
+use super::{details, help, theme};
+use crate::context::ToolReport;
+
+/// The largest scroll back in the Agent view, in lines.
+pub const MAX_SCROLLBACK: u32 = 10_000;
+
+/// The tmux key that sends a scrolled Claude Code pane in the alternate
+/// screen back to the latest output.
+const LIVE_END_KEY: &str = "C-End";
+
+/// The number of rows that `J` `K` and `Shift-↓` `Shift-↑` move.
+const JUMP_ROWS: isize = 13;
+
+/// The wait after the last `<` or `>` before bdm saves the tree panel
+/// width. The tick is one second, so the save comes one to two seconds
+/// after the last key.
+const TREE_WIDTH_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
+
+/// The id of the project section: the section of the project sessions
+/// above the beads. A project session has this empty bead id.
+pub static PROJECT_ID: BeadId = BeadId(String::new());
+
+/// The lines of the project section other than its rows: the title and
+/// the rule below the rows.
+pub const PROJECT_CHROME: usize = 2;
+
+/// The name of the project section in a message.
+const PROJECT_LABEL: &str = "the project root";
+/// The name of the project section at the start of a sentence.
+const PROJECT_LABEL_FIRST: &str = "The project root";
+
+/// The name of a tree row in a message: the bead id, or `the project root`.
+pub fn label(id: &BeadId) -> String {
+    if *id == PROJECT_ID {
+        PROJECT_LABEL.to_owned()
+    } else {
+        id.to_string()
+    }
+}
+
+/// The names of tree rows at the start of a sentence, for example
+/// `The project root, x.1`. A bead id stays as it is.
+fn labels_first(ids: &[BeadId]) -> String {
+    let names: Vec<String> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            if i == 0 && *id == PROJECT_ID {
+                PROJECT_LABEL_FIRST.to_owned()
+            } else {
+                label(id)
+            }
+        })
+        .collect();
+    names.join(", ")
+}
+
+/// A message to the update function.
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Key(KeyEvent),
+    /// Text from a bracketed paste.
+    Paste(String),
+    Resize(u16, u16),
+    /// The clock. It expires messages and updates the agent ages.
+    Tick(DateTime<Utc>),
+    BeadsLoaded(Result<Vec<Bead>, BeadsError>),
+    /// Some beads loaded again after a journal record (ARCHITECTURE 7.3).
+    BeadsChanged(BeadChanges),
+    DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
+    Sessions(Arc<Vec<SessionView>>),
+    /// The git state of the project root. `None` when it is not known.
+    RootState(Option<RootState>),
+    /// The git data of the project summary, or the error text.
+    SummaryLoaded(Result<Arc<ProjectGit>, String>),
+    /// A start or a resume is complete. `warnings` are the problems that did
+    /// not stop the start.
+    AgentStarted {
+        view: SessionView,
+        warnings: Vec<String>,
+    },
+    AgentFailed {
+        bead: BeadId,
+        error: String,
+    },
+    /// The result of `bd ready`, for `S`.
+    ReadyLoaded(Result<Vec<Bead>, BeadsError>),
+    /// A bead action is complete. `Err` holds the error text.
+    BeadActionDone(BeadAction, Result<(), String>),
+    /// `bd create` is complete: the id of the new bead, or the error text.
+    BeadCreated(NewBead, Result<BeadId, String>),
+    /// An agent action (stop, resume, prompt, attach) is complete.
+    ActionDone(String),
+    ActionFailed(String),
+    /// A worktree removal is complete. `Err` holds the error text.
+    WorktreeRemoved {
+        name: String,
+        result: Result<RemovedWorktree, String>,
+    },
+    PaneFrame {
+        name: String,
+        scrollback: u32,
+        text: Text<'static>,
+        /// The pane cursor. The stream reads it only for the live focus.
+        cursor: Option<PaneCursor>,
+        /// The program in the pane uses the alternate screen.
+        alternate: bool,
+    },
+    PaneError {
+        name: String,
+        error: String,
+    },
+    /// The input queue of a session cannot send keys.
+    InputFailed {
+        name: String,
+        error: String,
+    },
+    /// A warning from a background task.
+    Notice(String),
+}
+
+/// A command for the executor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    Quit,
+    Bell,
+    ReloadBeads,
+    LoadDetail(BeadId),
+    /// Reads the git data of the project summary.
+    LoadSummary,
+    StartAgent {
+        bead: BeadId,
+        title: String,
+        options: StartOptions,
+    },
+    /// Starts a project session: an agent in the project root, without a
+    /// bead.
+    StartProject {
+        size: (u16, u16),
+        allow_more: bool,
+        /// The agent id. `None`: the setting `agent.default`.
+        agent: Option<String>,
+    },
+    ResumeAgent {
+        name: String,
+        size: (u16, u16),
+    },
+    StopAgent(String),
+    /// Removes the worktree and the record of an exited session. With
+    /// `delete_branch`, `git branch -d` also deletes its branch.
+    RemoveWorktree {
+        name: String,
+        delete_branch: bool,
+    },
+    SendPrompt {
+        name: String,
+        text: String,
+    },
+    /// Gives the terminal to `tmux attach` (the full-screen attach).
+    Attach(String),
+    /// Adds an input to the input queue of a session (the live focus).
+    SendInput {
+        name: String,
+        input: AgentInput,
+    },
+    /// Captures the pane of a session for the Agent view, or stops the
+    /// capture with `None`.
+    StreamPane(Option<StreamTarget>),
+    /// Removes the input queue of a session that is not live.
+    DropInputQueue(String),
+    /// Changes a bead through the beads client.
+    Bead(BeadAction),
+    /// Creates a bead through the beads client.
+    CreateBead(NewBead),
+    /// Gets the ready beads (`bd ready`), for `S`.
+    LoadReady,
+    /// Shows a desktop notification.
+    Notify {
+        title: String,
+        body: String,
+    },
+    /// Writes the TUI state file for the next start.
+    SaveUiState(UiState),
+}
+
+/// A change of a bead through `bd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeadAction {
+    Claim(BeadId),
+    /// A status other than `closed`.
+    SetStatus(BeadId, BeadStatus),
+    Close {
+        bead: BeadId,
+        reason: String,
+    },
+    Reopen(BeadId),
+    /// A change of the fields of a bead (`e`).
+    Edit {
+        bead: BeadId,
+        edit: BeadEdit,
+    },
+}
+
+impl BeadAction {
+    pub fn bead(&self) -> &BeadId {
+        match self {
+            Self::Claim(id) | Self::SetStatus(id, _) | Self::Reopen(id) => id,
+            Self::Close { bead, .. } | Self::Edit { bead, .. } => bead,
+        }
+    }
+
+    /// The status bar message while the action runs.
+    fn progress_text(&self) -> String {
+        let id = self.bead();
+        match self {
+            Self::Claim(_) => format!("Claiming {id}…"),
+            Self::SetStatus(_, status) => {
+                format!("Changing the status of {id} to {}…", status_label(*status))
+            }
+            Self::Close { .. } => format!("Closing {id}…"),
+            Self::Reopen(_) => format!("Reopening {id}…"),
+            Self::Edit { .. } => format!("Changing {id}…"),
+        }
+    }
+
+    /// The status bar message after a success.
+    fn done_text(&self) -> String {
+        let id = self.bead();
+        match self {
+            Self::Claim(_) => format!("You claimed {id}."),
+            Self::SetStatus(_, status) => {
+                format!("The status of {id} is now {}.", status_label(*status))
+            }
+            Self::Close { .. } => format!("Closed {id}."),
+            Self::Reopen(_) => format!("Reopened {id}."),
+            Self::Edit { .. } => format!("Changed {id}."),
+        }
+    }
+
+    /// The title of the error after a failure.
+    fn failed_title(&self) -> String {
+        let id = self.bead();
+        match self {
+            Self::Claim(_) => format!("Cannot claim {id}"),
+            Self::SetStatus(..) => format!("Cannot change the status of {id}"),
+            Self::Close { .. } => format!("Cannot close {id}"),
+            Self::Reopen(_) => format!("Cannot reopen {id}"),
+            Self::Edit { .. } => format!("Cannot change {id}"),
+        }
+    }
+}
+
+/// The choices of the status menu (`m`) and their keys.
+pub const STATUS_CHOICES: [(BeadStatus, char); 4] = [
+    (BeadStatus::Open, 'o'),
+    (BeadStatus::InProgress, 'i'),
+    (BeadStatus::Blocked, 'b'),
+    (BeadStatus::Deferred, 'd'),
+];
+
+/// The display name of a bead status, for example `in progress`.
+pub fn status_label(status: BeadStatus) -> &'static str {
+    theme::bead_status_label(status, false)
+}
+
+/// The session that the Agent view shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamTarget {
+    pub name: String,
+    /// The pane size: columns and rows.
+    pub size: (u16, u16),
+    pub scrollback: u32,
+    /// False for an exited session: one capture is enough.
+    pub live: bool,
+    /// A tmux client is attached. When it detaches, the target changes, and
+    /// the stream sets the pane size again.
+    pub attached: bool,
+    /// The session has the live focus: the stream captures more often and
+    /// reads the cursor.
+    pub focused: bool,
+}
+
+/// The live focus: all keys except the exit key go to the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Focus {
+    pub bead: BeadId,
+    pub name: String,
+}
+
+/// The result of `bd show` and `bd comments` for one bead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedDetail {
+    pub detail: BeadDetail,
+    pub comments: Result<Vec<Comment>, String>,
+}
+
+/// The `updated_at` and the comment count of a bead in the snapshot. A
+/// loaded detail is fresh while this key does not change.
+type DetailKey = (DateTime<Utc>, u32);
+
+/// The cached detail of one bead.
+#[derive(Debug, Clone, Default)]
+pub struct DetailEntry {
+    key: Option<DetailKey>,
+    pub loading: bool,
+    pub data: Option<Result<Arc<LoadedDetail>, String>>,
+}
+
+/// The git data of the project summary.
+#[derive(Debug, Clone, Default)]
+pub struct SummaryEntry {
+    pub loading: bool,
+    /// The clock when the last data came.
+    loaded_at: Option<DateTime<Utc>>,
+    pub data: Option<Result<Arc<ProjectGit>, String>>,
+}
+
+/// The paths and the beads backend of the project, for the project summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectInfo {
+    /// The project root: the directory that contains the workspace.
+    pub root: PathBuf,
+    /// The beads workspace directory, for example `<root>/.beads`.
+    pub workspace: PathBuf,
+    /// The beads backend, for example `bd CLI`.
+    pub backend: String,
+    /// The home directory. The summary shows the paths in it with `~`.
+    pub home: Option<PathBuf>,
+}
+
+/// The selected row of the project section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectRow {
+    /// The title row `⌂ Project root`. The right panel shows the project
+    /// summary.
+    Title,
+    /// The row of the current project session, or the start row when the
+    /// project has no session.
+    Session,
+}
+
+/// The last pane capture of a session.
+#[derive(Debug, Clone)]
+pub struct PaneView {
+    pub text: Text<'static>,
+    pub cursor: Option<PaneCursor>,
+    /// The program in the pane uses the alternate screen, for example
+    /// Claude Code with the setting `"tui": "fullscreen"`. The pane then has
+    /// no history, and the scroll keys go to the program.
+    pub alternate: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warn,
+    Error,
+}
+
+/// A message in the status bar. It replaces the key hints for a few seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flash {
+    pub level: Level,
+    pub text: String,
+    until: DateTime<Utc>,
+}
+
+/// A dialog or an input over the main screen.
+#[derive(Debug, Clone)]
+pub enum Overlay {
+    /// The help. `scroll` is the first visible help line.
+    Help {
+        scroll: usize,
+    },
+    Filter(Input),
+    Prompt {
+        bead: BeadId,
+        name: String,
+        input: Input,
+    },
+    ConfirmStop {
+        bead: BeadId,
+        name: String,
+    },
+    /// Asks before `D` removes the worktree of an exited session. `state` is
+    /// the last git state of the worktree.
+    ConfirmRemove {
+        name: String,
+        worktree: Worktree,
+        state: Option<WorktreeState>,
+    },
+    /// Asks before `q` quits bdm.
+    ConfirmQuit,
+    /// Asks before one more agent starts on a bead with a live agent.
+    ConfirmStart {
+        bead: BeadId,
+        title: String,
+        worktree: Option<bool>,
+        agent: Option<String>,
+    },
+    /// The agent menu (`t`): selects the agent of a new start on a bead or
+    /// on the project root. `index` is the selected entry of
+    /// [`App::agents`].
+    AgentMenu {
+        bead: BeadId,
+        title: String,
+        index: usize,
+    },
+    /// The status menu (`m`). `index` is the selected choice of
+    /// [`STATUS_CHOICES`].
+    StatusMenu {
+        bead: BeadId,
+        index: usize,
+    },
+    /// The input of the close reason (`C`). The reason is optional.
+    CloseReason {
+        bead: BeadId,
+        input: Input,
+    },
+    /// The bead form: a new bead (`+`) or a change of a bead (`e`).
+    BeadForm(Box<BeadForm>),
+    Error {
+        title: String,
+        body: String,
+    },
+}
+
+/// The inputs of a new [`App`].
+#[derive(Debug, Clone)]
+pub struct AppInit {
+    /// The workspace label in the tree title.
+    pub workspace: String,
+    /// The paths and the beads backend, for the project summary.
+    pub project: ProjectInfo,
+    pub tools: ToolReport,
+    /// `Err` with the reason when tmux does not work.
+    pub tmux: Result<(), String>,
+    pub ui: UiConfig,
+    /// The content of the TUI state file, if it has a valid one.
+    pub ui_state: Option<UiState>,
+    pub show_closed: bool,
+    pub warnings: Vec<String>,
+    pub clock: DateTime<Utc>,
+    /// The offset of the local time zone, for the clock times in the tree.
+    pub local_offset: FixedOffset,
+    pub screen: (u16, u16),
+    /// The agent definitions, for the agent menu.
+    pub agents: Vec<AgentChoice>,
+    /// The id of the default agent (`agent.default`).
+    pub default_agent: String,
+}
+
+/// An agent definition in the agent menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChoice {
+    /// The id of the agent definition, for example `codex`.
+    pub id: String,
+    /// The display name, for example `Codex`.
+    pub name: String,
+}
+
+impl AgentChoice {
+    /// The definitions of `agents`, in the order of their ids.
+    pub fn all(agents: &AgentRegistry) -> Vec<AgentChoice> {
+        agents
+            .defs()
+            .map(|def| AgentChoice {
+                id: def.id.clone(),
+                name: def.name.clone(),
+            })
+            .collect()
+    }
+}
+
+/// The complete TUI state.
+#[derive(Debug)]
+pub struct App {
+    pub workspace: String,
+    pub project: ProjectInfo,
+    pub tools: ToolReport,
+    pub tmux: Result<(), String>,
+    ui: UiConfig,
+    pub clock: DateTime<Utc>,
+    pub local_offset: FixedOffset,
+    pub screen: Rect,
+    /// The visible panel of the narrow layout.
+    pub panel: Panel,
+    /// The width of the tree panel in the wide layout, in percent of the
+    /// screen width. [`UiState::start_tree_width`] gives the start value.
+    pub tree_percent: u16,
+    /// The tree panel width in the TUI state file, or the start value.
+    saved_tree_percent: u16,
+    /// The clock at the last `<` or `>` that changed the width, until bdm
+    /// saves the width.
+    tree_percent_changed: Option<DateTime<Utc>>,
+    narrow_toggled: bool,
+    pub tree: Option<BeadTree<AgentMark>>,
+    pub tree_state: TreeState,
+    pub tree_offset: usize,
+    pub filter: TreeFilter,
+    pub beads_error: Option<String>,
+    pub sessions: Arc<Vec<SessionView>>,
+    /// The git state of the project root, for the project section.
+    pub root_state: Option<RootState>,
+    /// The git data of the project summary.
+    pub summary: SummaryEntry,
+    /// The right panel showed the project summary at the last sync.
+    summary_open: bool,
+    sessions_seen: bool,
+    /// The agent session that the user selected for a bead, by name.
+    chosen: HashMap<BeadId, String>,
+    pub details: HashMap<BeadId, DetailEntry>,
+    /// The right panel view that the user selected last.
+    pub view: PanelView,
+    pub overlay: Option<Overlay>,
+    pub flash: Option<Flash>,
+    notices: VecDeque<(Level, String)>,
+    pub detail_scroll: usize,
+    pub agent_scroll: u32,
+    /// The sessions with an alternate screen pane that a scroll key of bdm
+    /// scrolled. `Esc` and the live focus send them back to the live end.
+    pub pane_scrolled: HashSet<String>,
+    pub frames: HashMap<String, PaneView>,
+    pub pane_errors: HashMap<String, String>,
+    pub starting: HashSet<BeadId>,
+    /// The live focus on an agent, if any.
+    pub focus: Option<Focus>,
+    pub exit_key: ExitKey,
+    /// The selected row of the project section, if any. The tree keeps its
+    /// own selection.
+    project_row: Option<ProjectRow>,
+    /// The agent definitions, for the agent menu.
+    pub agents: Vec<AgentChoice>,
+    /// The id of the default agent.
+    pub default_agent: String,
+    /// The values of the last create that failed, for the next form.
+    draft: Option<NewBead>,
+    /// The last change of a bead that failed, for the next form of the bead.
+    edit_draft: Option<(BeadId, BeadEdit)>,
+    /// The new bead to select when the tree has it.
+    created: Option<BeadId>,
+    selected: Option<BeadId>,
+    stream: Option<StreamTarget>,
+    dirty: bool,
+}
+
+impl App {
+    pub fn new(init: AppInit) -> Self {
+        let exit_key = ExitKey::parse(&init.ui.focus_exit_key);
+        let tree_percent = UiState::start_tree_width(init.ui_state.as_ref(), init.ui.tree_width);
+        let mut app = Self {
+            workspace: init.workspace,
+            project: init.project,
+            tools: init.tools,
+            tmux: init.tmux,
+            view: init.ui.default_view,
+            tree_percent,
+            saved_tree_percent: tree_percent,
+            tree_percent_changed: None,
+            ui: init.ui,
+            clock: init.clock,
+            local_offset: init.local_offset,
+            screen: Rect::new(0, 0, init.screen.0, init.screen.1),
+            panel: Panel::Tree,
+            narrow_toggled: false,
+            tree: None,
+            tree_state: TreeState::new(),
+            tree_offset: 0,
+            filter: TreeFilter {
+                show_closed: init.show_closed,
+                ..TreeFilter::default()
+            },
+            beads_error: None,
+            sessions: Arc::new(Vec::new()),
+            root_state: None,
+            summary: SummaryEntry::default(),
+            summary_open: false,
+            sessions_seen: false,
+            chosen: HashMap::new(),
+            details: HashMap::new(),
+            overlay: None,
+            flash: None,
+            notices: VecDeque::new(),
+            detail_scroll: 0,
+            agent_scroll: 0,
+            pane_scrolled: HashSet::new(),
+            frames: HashMap::new(),
+            pane_errors: HashMap::new(),
+            starting: HashSet::new(),
+            focus: None,
+            exit_key: exit_key.as_ref().copied().unwrap_or_default(),
+            project_row: None,
+            agents: init.agents,
+            default_agent: init.default_agent,
+            draft: None,
+            edit_draft: None,
+            created: None,
+            selected: None,
+            stream: None,
+            dirty: true,
+        };
+        for warning in init.warnings {
+            app.notice(Level::Warn, warning);
+        }
+        if let Err(e) = exit_key {
+            let label = app.exit_key.label();
+            app.notice(
+                Level::Warn,
+                format!("ui.focus_exit_key: {e}. bdm uses {label}."),
+            );
+        }
+        app
+    }
+
+    /// Returns true once after each change of the state that needs a draw.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    pub fn areas(&self) -> Areas {
+        layout::compute(self.screen, self.panel, self.tree_percent)
+    }
+
+    pub fn is_narrow(&self) -> bool {
+        layout::is_narrow(self.screen)
+    }
+
+    /// True when the right panel is on the screen.
+    pub fn right_visible(&self) -> bool {
+        !self.is_narrow() || self.panel == Panel::Right
+    }
+
+    /// The selected row: [`PROJECT_ID`] for a row of the project section,
+    /// else the selected bead.
+    pub fn selected_id(&self) -> Option<&BeadId> {
+        if self.project_row.is_some() {
+            Some(&PROJECT_ID)
+        } else {
+            self.tree_state.selected()
+        }
+    }
+
+    /// True when a row of the project section is selected: the title row,
+    /// a session row or the start row.
+    pub fn project_selected(&self) -> bool {
+        self.project_row.is_some()
+    }
+
+    /// The selected row of the project section, if any.
+    pub fn project_row(&self) -> Option<ProjectRow> {
+        self.project_row
+    }
+
+    /// True when the title row of the project section is selected.
+    pub fn title_selected(&self) -> bool {
+        self.project_row == Some(ProjectRow::Title)
+    }
+
+    /// True when the right panel shows the project summary.
+    pub fn summary_visible(&self) -> bool {
+        self.project_selected() && self.right_visible() && self.right_view() == PanelView::Details
+    }
+
+    /// The position of the current project session in the project
+    /// sessions. The project section selects this row.
+    pub fn project_index(&self) -> Option<usize> {
+        let name = &self.session_for(&PROJECT_ID)?.session.name;
+        self.sessions_of(&PROJECT_ID)
+            .iter()
+            .position(|s| &s.session.name == name)
+    }
+
+    /// The project rows on the screen. Without a project session, the
+    /// section has one row that starts a session. The section uses at
+    /// most half of the tree panel, and the window keeps the current
+    /// project session on the screen.
+    pub fn project_window(&self) -> Range<usize> {
+        let rows = self.sessions_of(&PROJECT_ID).len().max(1);
+        let height = self.areas().tree.map_or(0, |r| usize::from(r.height));
+        let room = (height / 2).saturating_sub(PROJECT_CHROME).max(1);
+        let shown = rows.min(room);
+        let first = (self.project_index().unwrap_or(0) + 1).saturating_sub(shown);
+        first..first + shown
+    }
+
+    /// The number of lines of the project section.
+    fn project_height(&self) -> usize {
+        PROJECT_CHROME + self.project_window().len()
+    }
+
+    pub fn selected_bead(&self) -> Option<&Bead> {
+        self.tree.as_ref()?.bead(self.selected_id()?)
+    }
+
+    /// The agent sessions of a bead, the oldest first.
+    pub fn sessions_of(&self, id: &BeadId) -> Vec<&SessionView> {
+        let mut list: Vec<&SessionView> = self
+            .sessions
+            .iter()
+            .filter(|s| s.session.bead_id == id.as_str())
+            .collect();
+        list.sort_by(|a, b| {
+            (a.session.created_at, &a.session.name).cmp(&(b.session.created_at, &b.session.name))
+        });
+        list
+    }
+
+    /// The selected session of a bead: the session that the user selected,
+    /// else the most urgent live session, else the newest session.
+    pub fn session_for(&self, id: &BeadId) -> Option<&SessionView> {
+        let list = self.sessions_of(id);
+        let chosen = self
+            .chosen
+            .get(id)
+            .and_then(|name| list.iter().find(|s| &s.session.name == name));
+        if let Some(view) = chosen {
+            return Some(view);
+        }
+        // `max_by_key` gives the last of equal items: the newest.
+        let live = list
+            .iter()
+            .filter(|s| s.is_live())
+            .max_by_key(|s| AgentMark(s.status));
+        live.or(list.last()).copied()
+    }
+
+    /// The session of the selected row. The title row of the project
+    /// section has no session.
+    pub fn selected_session(&self) -> Option<&SessionView> {
+        if self.title_selected() {
+            return None;
+        }
+        self.session_for(self.selected_id()?)
+    }
+
+    /// The position of the selected session in the sessions of its bead,
+    /// counted from 1, and the number of sessions.
+    pub fn session_position(&self) -> Option<(usize, usize)> {
+        let id = self.selected_id()?;
+        let name = &self.selected_session()?.session.name;
+        let list = self.sessions_of(id);
+        let index = list.iter().position(|s| &s.session.name == name)?;
+        Some((index + 1, list.len()))
+    }
+
+    fn has_live_session(&self, id: &BeadId) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.session.bead_id == id.as_str() && s.is_live())
+    }
+
+    /// The view of the right panel: the selected view when the row has an
+    /// agent session, else Details (ARCHITECTURE 9.3). The session row of
+    /// the project section has both views also without a session: the
+    /// Agent view then tells how to start one. The Details view of the
+    /// project section is the project summary.
+    pub fn right_view(&self) -> PanelView {
+        if self.has_views() {
+            self.view
+        } else {
+            PanelView::Details
+        }
+    }
+
+    /// True when `Tab` changes the view of the right panel.
+    fn has_views(&self) -> bool {
+        self.project_row == Some(ProjectRow::Session) || self.selected_session().is_some()
+    }
+
+    /// The pane size of the Agent view: the right panel without its status
+    /// line.
+    pub fn pane_size(&self) -> (u16, u16) {
+        let (w, h) = self.areas().right_size();
+        (w.max(1), h.saturating_sub(1).max(1))
+    }
+
+    /// The number of live agent sessions.
+    pub fn live_agents(&self) -> usize {
+        self.sessions.iter().filter(|s| s.is_live()).count()
+    }
+
+    /// True when the tree panel shows the filter line.
+    pub fn filter_line(&self) -> bool {
+        matches!(self.overlay, Some(Overlay::Filter(_))) || !self.filter.query.trim().is_empty()
+    }
+
+    /// The number of bead rows on the screen.
+    pub fn tree_height(&self) -> usize {
+        let height = self.areas().tree.map_or(0, |r| usize::from(r.height));
+        height.saturating_sub(usize::from(self.filter_line()) + self.project_height())
+    }
+
+    pub fn rows(&self) -> Vec<TreeRow<AgentMark>> {
+        self.tree
+            .as_ref()
+            .map(|tree| tree.rows(&self.tree_state))
+            .unwrap_or_default()
+    }
+
+    /// The age of the selected session, as shown in the Agent view.
+    pub fn age_label(&self) -> Option<String> {
+        let session = self.selected_session()?;
+        Some(text::age(self.clock - session.session.run_started_at()))
+    }
+
+    /// The time since the last activity of a session, as the project
+    /// section shows it, for example `4m`.
+    pub fn activity_age(&self, view: &SessionView) -> String {
+        text::coarse_age(self.clock - view.last_activity)
+    }
+
+    /// The activity ages of the project sessions.
+    fn project_ages(&self) -> Vec<String> {
+        self.sessions_of(&PROJECT_ID)
+            .into_iter()
+            .map(|view| self.activity_age(view))
+            .collect()
+    }
+
+    /// The last change of the bead of each row, as shown in the tree.
+    pub fn last_updates(&self, rows: &[TreeRow<AgentMark>]) -> Vec<Option<LastUpdate>> {
+        match &self.tree {
+            Some(tree) => last_update::last_updates(tree, rows, &self.sessions, self.clock),
+            None => Vec::new(),
+        }
+    }
+
+    /// The agent marks of each bead. A start that is not complete gives a
+    /// `Starting` mark, because the session comes only after the claim and
+    /// the tmux start.
+    fn marks(&self) -> Marks<AgentMark> {
+        let mut marks: Marks<AgentMark> = HashMap::new();
+        for view in self.sessions.iter() {
+            marks
+                .entry(BeadId::new(view.session.bead_id.clone()))
+                .or_default()
+                .push(AgentMark(view.status));
+        }
+        for id in &self.starting {
+            marks
+                .entry(id.clone())
+                .or_default()
+                .push(AgentMark(AgentStatus::Starting));
+        }
+        marks
+    }
+
+    /// The start time of the newest agent run on each bead. It sorts the
+    /// beads in progress.
+    fn start_times(&self) -> StartTimes {
+        let mut starts = StartTimes::new();
+        for view in self.sessions.iter() {
+            let at = view.session.run_started_at();
+            starts
+                .entry(BeadId::new(view.session.bead_id.clone()))
+                .and_modify(|t| *t = (*t).max(at))
+                .or_insert(at);
+        }
+        starts
+    }
+
+    /// Gives the agent marks and the agent start times to the tree.
+    fn apply_marks(&mut self) {
+        let marks = self.marks();
+        let starts = self.start_times();
+        if let Some(tree) = &mut self.tree {
+            tree.set_marks(&marks);
+            tree.set_start_times(&starts);
+        }
+    }
+
+    fn apply_filter(&mut self) {
+        if let Some(tree) = &mut self.tree {
+            tree.set_filter(&self.filter);
+        }
+    }
+
+    fn flash(&mut self, level: Level, text: impl Into<String>) {
+        self.flash = Some(Flash {
+            level,
+            text: text.into(),
+            until: self.clock + flash_time(level),
+        });
+    }
+
+    /// Queues a message that shows after the current one.
+    fn notice(&mut self, level: Level, text: String) {
+        if self.flash.is_none() {
+            self.flash(level, text);
+        } else {
+            self.notices.push_back((level, text));
+        }
+    }
+
+    fn expire_flash(&mut self) -> bool {
+        match &self.flash {
+            Some(flash) if flash.until <= self.clock => {
+                self.flash = None;
+                if let Some((level, text)) = self.notices.pop_front() {
+                    self.flash(level, text);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn require_tmux(&mut self) -> bool {
+        match &self.tmux {
+            Ok(()) => true,
+            Err(reason) => {
+                let text = reason.clone();
+                self.flash(Level::Error, text);
+                false
+            }
+        }
+    }
+
+    /// Applies a tree action to the selected bead. It does nothing while
+    /// the project section is selected.
+    fn with_tree(&mut self, f: impl FnOnce(&mut TreeState, &BeadTree<AgentMark>)) {
+        if self.project_selected() {
+            return;
+        }
+        if let Some(tree) = &self.tree {
+            f(&mut self.tree_state, tree);
+        }
+    }
+
+    /// `H` or `Shift-←`: collapses all beads. A selected bead that becomes
+    /// hidden gives the selection to its visible ancestor.
+    fn collapse_all(&mut self) {
+        self.tree_state.collapse_all();
+    }
+
+    /// `L` or `Shift-→`: expands all beads that have children.
+    fn expand_all(&mut self) {
+        if let Some(tree) = &self.tree {
+            self.tree_state.expand_all(tree);
+        }
+    }
+
+    /// Selects the row above. The project section is above the first
+    /// bead, and its title row is above its session rows.
+    fn select_up(&mut self) {
+        match self.project_row {
+            Some(ProjectRow::Title) => {}
+            Some(ProjectRow::Session) => match self.project_index().filter(|&i| i > 0) {
+                Some(index) => self.choose_project(index - 1),
+                None => self.project_row = Some(ProjectRow::Title),
+            },
+            None => {
+                let index = match &self.tree {
+                    Some(tree) => self.tree_state.sync(tree),
+                    None => None,
+                };
+                if index.unwrap_or(0) == 0 {
+                    self.project_row = Some(ProjectRow::Session);
+                    let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
+                    self.choose_project(last);
+                } else {
+                    self.with_tree(TreeState::up);
+                }
+            }
+        }
+    }
+
+    /// Selects the row below. The first session row, or the start row,
+    /// is below the title row, and the first bead is below the project
+    /// section.
+    fn select_down(&mut self) {
+        match self.project_row {
+            Some(ProjectRow::Title) => {
+                self.project_row = Some(ProjectRow::Session);
+                self.choose_project(0);
+            }
+            Some(ProjectRow::Session) => {
+                let next = self.project_index().map_or(usize::MAX, |i| i + 1);
+                if next < self.sessions_of(&PROJECT_ID).len() {
+                    self.choose_project(next);
+                } else if !self.rows().is_empty() {
+                    self.project_row = None;
+                    self.with_tree(TreeState::top);
+                }
+            }
+            None => self.with_tree(TreeState::down),
+        }
+    }
+
+    /// Moves the selection by `delta` rows, as `delta` presses of `↓`, or of
+    /// `↑` for a negative value.
+    fn select_by(&mut self, delta: isize) {
+        for _ in 0..delta.unsigned_abs() {
+            if delta < 0 {
+                self.select_up();
+            } else {
+                self.select_down();
+            }
+        }
+    }
+
+    /// `j` `k`, `J` `K` and the arrows: move the selection by `delta` rows.
+    /// In the right panel of a narrow screen, they scroll the panel.
+    fn move_rows(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
+        if self.is_narrow() && self.panel == Panel::Right {
+            self.scroll(delta, cmds);
+        } else {
+            self.select_by(delta);
+        }
+    }
+
+    /// Selects the title row of the project section.
+    fn select_top(&mut self) {
+        self.project_row = Some(ProjectRow::Title);
+    }
+
+    /// Makes a project session the current one, by its position.
+    fn choose_project(&mut self, index: usize) {
+        let name = self
+            .sessions_of(&PROJECT_ID)
+            .get(index)
+            .map(|s| s.session.name.clone());
+        if let Some(name) = name {
+            self.chosen.insert(PROJECT_ID.clone(), name);
+            self.agent_scroll = 0;
+        }
+    }
+
+    /// Selects the last bead.
+    fn select_bottom(&mut self) {
+        if !self.rows().is_empty() {
+            self.project_row = None;
+            self.with_tree(TreeState::bottom);
+        }
+    }
+
+    /// Selects a row: the session row of the project section, or a bead
+    /// with its ancestors expanded.
+    fn select_row(&mut self, id: &BeadId) {
+        if *id == PROJECT_ID {
+            self.project_row = Some(ProjectRow::Session);
+            return;
+        }
+        self.project_row = None;
+        if let Some(tree) = &self.tree {
+            self.tree_state.reveal(tree, id);
+        }
+    }
+
+    fn current_row(&self) -> Option<TreeRow<AgentMark>> {
+        let id = self.selected_id()?;
+        self.rows().into_iter().find(|r| &r.id == id)
+    }
+
+    /// The number of lines that one page scroll moves.
+    fn page(&self) -> isize {
+        let (_, h) = self.areas().right_size();
+        isize::try_from(h.saturating_sub(2).max(1)).unwrap_or(1)
+    }
+
+    /// Scrolls the right panel. A negative value scrolls up.
+    fn scroll(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
+        match self.right_view() {
+            PanelView::Details => {
+                let max = self.detail_max_scroll();
+                let next = self.detail_scroll.saturating_add_signed(delta);
+                self.detail_scroll = next.min(max);
+            }
+            PanelView::Agent => match self.alternate_session().map(str::to_owned) {
+                Some(name) => self.scroll_pane(name, delta < 0, cmds),
+                None => {
+                    let lines = u32::try_from(delta.unsigned_abs()).unwrap_or(MAX_SCROLLBACK);
+                    self.agent_scroll = if delta < 0 {
+                        self.agent_scroll.saturating_add(lines).min(MAX_SCROLLBACK)
+                    } else {
+                        self.agent_scroll.saturating_sub(lines)
+                    };
+                }
+            },
+        }
+    }
+
+    /// The selected session when it is live and its pane uses the
+    /// alternate screen.
+    fn alternate_session(&self) -> Option<&str> {
+        let view = self.selected_session().filter(|s| s.is_live())?;
+        let name = view.session.name.as_str();
+        self.frames
+            .get(name)
+            .is_some_and(|f| f.alternate)
+            .then_some(name)
+    }
+
+    /// Scrolls the pane of a session in the alternate screen. The program
+    /// in the pane keeps the scroll position, so the key goes to the
+    /// program: one `PgUp` or `PgDn` for each scroll. In Claude Code, one key
+    /// scrolls a half screen.
+    fn scroll_pane(&mut self, name: String, up: bool, cmds: &mut Vec<Cmd>) {
+        if !self.right_visible() {
+            return;
+        }
+        let key = if up { "PPage" } else { "NPage" };
+        self.pane_scrolled.insert(name.clone());
+        self.send_input(name, AgentInput::Key(key.to_owned()), cmds);
+    }
+
+    /// The selected session when a scroll key of bdm scrolled its pane and
+    /// the Agent view shows it.
+    fn scrolled_session(&self) -> Option<String> {
+        if !self.right_visible() || self.right_view() != PanelView::Agent {
+            return None;
+        }
+        let name = &self.selected_session()?.session.name;
+        self.pane_scrolled.contains(name).then(|| name.clone())
+    }
+
+    /// Sends the pane of a session that bdm scrolled back to the live end:
+    /// `Ctrl+End` in Claude Code.
+    fn pane_to_live_end(&mut self, name: String, cmds: &mut Vec<Cmd>) {
+        if self.pane_scrolled.remove(&name) {
+            self.send_input(name, AgentInput::Key(LIVE_END_KEY.to_owned()), cmds);
+        }
+    }
+
+    fn detail_max_scroll(&self) -> usize {
+        let Some(id) = self.selected_id() else {
+            return 0;
+        };
+        let (w, h) = self.areas().right_size();
+        let lines = details::lines(self, id, w).len();
+        lines.saturating_sub(usize::from(h))
+    }
+
+    fn on_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if let Some(focus) = &self.focus {
+            if self.exit_key.matches(&key) {
+                self.focus = None;
+            } else if let Some(input) = input::agent_input(&key) {
+                let name = focus.name.clone();
+                self.send_input(name, input, cmds);
+            }
+            return;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
+            self.quit(cmds);
+            return;
+        }
+        match self.overlay.take() {
+            Some(overlay) => self.overlay = self.on_overlay_key(overlay, key, cmds),
+            None if ctrl => match key.code {
+                KeyCode::Char('u') => self.scroll(-self.page() / 2, cmds),
+                KeyCode::Char('d') => self.scroll(self.page() / 2, cmds),
+                _ => {}
+            },
+            None => self.on_normal_key(key, cmds),
+        }
+    }
+
+    /// Sends an input to the focused agent. Input brings the Agent view
+    /// back to the live end.
+    fn send_input(&mut self, name: String, input: AgentInput, cmds: &mut Vec<Cmd>) {
+        self.agent_scroll = 0;
+        cmds.push(Cmd::SendInput { name, input });
+    }
+
+    /// Inserts pasted text into the open input. A line break becomes a
+    /// space, so a paste cannot send a prompt. With the live focus, the
+    /// text goes to the agent as one paste.
+    fn on_paste(&mut self, pasted: String, cmds: &mut Vec<Cmd>) {
+        if let Some(focus) = &self.focus {
+            let name = focus.name.clone();
+            self.send_input(name, AgentInput::Paste(pasted), cmds);
+            return;
+        }
+        let pasted = pasted.as_str();
+        let insert = |input: &mut Input| {
+            for c in pasted.chars() {
+                let c = if c.is_control() { ' ' } else { c };
+                input.handle(InputRequest::InsertChar(c));
+            }
+        };
+        match &mut self.overlay {
+            Some(Overlay::Filter(input)) => {
+                insert(input);
+                self.filter.query = input.value().to_owned();
+                self.apply_filter();
+            }
+            Some(Overlay::Prompt { input, .. } | Overlay::CloseReason { input, .. }) => {
+                insert(input);
+            }
+            Some(Overlay::BeadForm(form)) => form.paste(pasted),
+            _ => {}
+        }
+    }
+
+    fn on_overlay_key(
+        &mut self,
+        overlay: Overlay,
+        key: KeyEvent,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        match overlay {
+            Overlay::Help { scroll } => self.on_help_key(scroll, key.code),
+            Overlay::Error { .. } => match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => None,
+                _ => Some(overlay),
+            },
+            Overlay::ConfirmStart {
+                bead,
+                title,
+                worktree,
+                agent,
+            } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    let options = StartOptions {
+                        size: self.pane_size(),
+                        worktree,
+                        allow_more: true,
+                        agent,
+                    };
+                    self.push_start(bead, title, options, cmds);
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmStart {
+                    bead,
+                    title,
+                    worktree,
+                    agent,
+                }),
+            },
+            Overlay::AgentMenu { bead, title, index } => {
+                self.on_agent_menu_key(bead, title, index, key.code, cmds)
+            }
+            Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
+            Overlay::BeadForm(form) => self.on_form_key(form, key, cmds),
+            Overlay::CloseReason { bead, mut input } => match key.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    // `bd` sets the reason `Closed` for an empty reason.
+                    let reason = input.value().trim().to_owned();
+                    self.bead_action(BeadAction::Close { bead, reason }, cmds);
+                    None
+                }
+                _ => {
+                    input.handle_event(&Event::Key(key));
+                    Some(Overlay::CloseReason { bead, input })
+                }
+            },
+            Overlay::Filter(mut input) => match key.code {
+                KeyCode::Esc => {
+                    self.filter.query.clear();
+                    self.apply_filter();
+                    None
+                }
+                KeyCode::Enter => None,
+                KeyCode::Up | KeyCode::Down => {
+                    let rows = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        JUMP_ROWS
+                    } else {
+                        1
+                    };
+                    self.select_by(if key.code == KeyCode::Up { -rows } else { rows });
+                    Some(Overlay::Filter(input))
+                }
+                _ => {
+                    if input.handle_event(&Event::Key(key)).is_some() {
+                        self.filter.query = input.value().to_owned();
+                        self.apply_filter();
+                    }
+                    Some(Overlay::Filter(input))
+                }
+            },
+            Overlay::Prompt {
+                bead,
+                name,
+                mut input,
+            } => match key.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    let text = input.value().trim().to_owned();
+                    if text.is_empty() {
+                        return Some(Overlay::Prompt { bead, name, input });
+                    }
+                    let message = format!("Sending the prompt to {}…", label(&bead));
+                    self.flash(Level::Info, message);
+                    cmds.push(Cmd::SendPrompt { name, text });
+                    None
+                }
+                _ => {
+                    input.handle_event(&Event::Key(key));
+                    Some(Overlay::Prompt { bead, name, input })
+                }
+            },
+            Overlay::ConfirmStop { bead, name } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    let text = format!("Stopping the agent on {}…", label(&bead));
+                    self.flash(Level::Info, text);
+                    cmds.push(Cmd::StopAgent(name));
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmStop { bead, name }),
+            },
+            Overlay::ConfirmRemove {
+                name,
+                worktree,
+                state,
+            } => match key.code {
+                KeyCode::Char('y' | 'Y' | 'b' | 'B') | KeyCode::Enter => {
+                    let delete_branch = matches!(key.code, KeyCode::Char('b' | 'B'));
+                    self.flash(Level::Info, format!("Removing the worktree of {name}…"));
+                    cmds.push(Cmd::RemoveWorktree {
+                        name,
+                        delete_branch,
+                    });
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmRemove {
+                    name,
+                    worktree,
+                    state,
+                }),
+            },
+            Overlay::ConfirmQuit => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.quit(cmds);
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmQuit),
+            },
+        }
+    }
+
+    fn on_normal_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            KeyCode::Char('q') => self.overlay = Some(Overlay::ConfirmQuit),
+            KeyCode::Esc => self.escape(cmds),
+            KeyCode::Char('J') => self.move_rows(JUMP_ROWS, cmds),
+            KeyCode::Char('K') => self.move_rows(-JUMP_ROWS, cmds),
+            KeyCode::Down if shift => self.move_rows(JUMP_ROWS, cmds),
+            KeyCode::Up if shift => self.move_rows(-JUMP_ROWS, cmds),
+            KeyCode::Char('j') | KeyCode::Down => self.move_rows(1, cmds),
+            KeyCode::Char('k') | KeyCode::Up => self.move_rows(-1, cmds),
+            KeyCode::Char('H') => self.collapse_all(),
+            KeyCode::Char('L') => self.expand_all(),
+            KeyCode::Left if shift => self.collapse_all(),
+            KeyCode::Right if shift => self.expand_all(),
+            KeyCode::Char('h') | KeyCode::Left => self.with_tree(TreeState::collapse_or_parent),
+            KeyCode::Char('l') | KeyCode::Right => self.with_tree(TreeState::expand),
+            KeyCode::Char(' ') => self.with_tree(TreeState::toggle),
+            KeyCode::Char('g') | KeyCode::Home => self.select_top(),
+            KeyCode::Char('G') | KeyCode::End => self.select_bottom(),
+            KeyCode::PageUp => self.scroll(-self.page(), cmds),
+            KeyCode::PageDown => self.scroll(self.page(), cmds),
+            KeyCode::Char('/') => {
+                let input = Input::new(self.filter.query.clone());
+                self.overlay = Some(Overlay::Filter(input));
+            }
+            KeyCode::Char('a') => {
+                self.filter.show_closed = !self.filter.show_closed;
+                self.apply_filter();
+                let state = if self.filter.show_closed {
+                    "shown"
+                } else {
+                    "hidden"
+                };
+                self.flash(Level::Info, format!("Closed beads are {state}."));
+            }
+            KeyCode::Char('A') => {
+                self.filter.agents_only = !self.filter.agents_only;
+                self.apply_filter();
+                let text = if self.filter.agents_only {
+                    "Only beads with an agent are shown."
+                } else {
+                    "All beads are shown."
+                };
+                self.flash(Level::Info, text);
+            }
+            KeyCode::Char('n') => self.jump_waiting(true),
+            KeyCode::Char('N') => self.jump_waiting(false),
+            KeyCode::Char('<') => self.change_tree_width(false),
+            KeyCode::Char('>') => self.change_tree_width(true),
+            KeyCode::Tab | KeyCode::BackTab => self.tab(),
+            // A project session always runs in the project root, so `w`
+            // starts one as `s` does.
+            KeyCode::Char('s' | 'w') if self.project_selected() => self.start_project(cmds),
+            KeyCode::Enter
+                if self.project_row == Some(ProjectRow::Session)
+                    && self.selected_session().is_none() =>
+            {
+                self.start_project(cmds);
+            }
+            KeyCode::Char('s') => self.start_agent(None, cmds),
+            KeyCode::Char('w') => self.start_agent(Some(false), cmds),
+            KeyCode::Char('P') => self.start_project(cmds),
+            KeyCode::Char('t') => self.open_agent_menu(),
+            KeyCode::Char('S') => self.start_next_ready(cmds),
+            KeyCode::Char('[') => self.cycle_session(false),
+            KeyCode::Char(']') => self.cycle_session(true),
+            KeyCode::Char('c') => self.claim(cmds),
+            KeyCode::Char('m') => self.open_status_menu(),
+            KeyCode::Char('C') => self.open_close_reason(),
+            KeyCode::Char('o') => self.reopen(cmds),
+            KeyCode::Char('+') => self.open_new_bead(),
+            KeyCode::Char('e') => self.open_edit_bead(),
+            KeyCode::Enter => self.enter(cmds),
+            KeyCode::Char('f') => self.attach(cmds),
+            KeyCode::Char('p') => self.open_prompt(),
+            KeyCode::Char('x') => self.confirm_stop(),
+            KeyCode::Char('D') => self.confirm_remove(),
+            KeyCode::Char('r') => self.resume(cmds),
+            KeyCode::Char('R') => {
+                for entry in self.details.values_mut() {
+                    entry.key = None;
+                }
+                self.flash(Level::Info, "Reloading the beads…");
+                cmds.push(Cmd::ReloadBeads);
+            }
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help { scroll: 0 }),
+            _ => {}
+        }
+    }
+
+    fn escape(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.right_visible() && self.right_view() == PanelView::Agent && self.agent_scroll > 0 {
+            self.agent_scroll = 0;
+        } else if let Some(name) = self.scrolled_session() {
+            self.pane_to_live_end(name, cmds);
+        } else if self.is_narrow() && self.panel == Panel::Right {
+            self.panel = Panel::Tree;
+        } else if !self.filter.query.is_empty() {
+            self.filter.query.clear();
+            self.apply_filter();
+        }
+    }
+
+    /// `n` and `N`: selects the next or the previous waiting agent session.
+    /// The sessions of the selected bead come before the next bead.
+    fn jump_waiting(&mut self, forward: bool) {
+        let waiting_of = |app: &Self, id: &BeadId| -> Vec<String> {
+            app.sessions_of(id)
+                .iter()
+                .filter(|s| s.status == AgentStatus::Waiting)
+                .map(|s| s.session.name.clone())
+                .collect()
+        };
+        if let Some(id) = self.selected_id().cloned() {
+            let names: Vec<String> = self
+                .sessions_of(&id)
+                .iter()
+                .map(|s| s.session.name.clone())
+                .collect();
+            let current = self.selected_session().map(|s| s.session.name.clone());
+            let index = names.iter().position(|n| Some(n) == current.as_ref());
+            let waiting = waiting_of(self, &id);
+            let position = |name: &String| names.iter().position(|n| n == name);
+            let next = if self.title_selected() {
+                // The session rows are below the title row.
+                waiting.first().filter(|_| forward)
+            } else {
+                index.and_then(|i| {
+                    if forward {
+                        waiting.iter().find(|n| position(n).is_some_and(|p| p > i))
+                    } else {
+                        waiting
+                            .iter()
+                            .rev()
+                            .find(|n| position(n).is_some_and(|p| p < i))
+                    }
+                })
+            };
+            if let Some(name) = next.cloned() {
+                self.select_row(&id);
+                self.chosen.insert(id, name);
+                self.agent_scroll = 0;
+                return;
+            }
+        }
+        // All rows in display order, with all beads expanded. The search
+        // wraps at the end.
+        let mut order: Vec<BeadId> = vec![PROJECT_ID.clone()];
+        if let Some(tree) = &self.tree {
+            let mut all = TreeState::new();
+            all.expand_all(tree);
+            order.extend(tree.rows(&all).into_iter().map(|row| row.id));
+        }
+        if !forward {
+            order.reverse();
+        }
+        let len = order.len();
+        let first = self
+            .selected_id()
+            .and_then(|id| order.iter().position(|o| o == id))
+            .map_or(0, |i| i + 1);
+        let found = (0..len)
+            .map(|k| &order[(first + k) % len])
+            .find(|id| !waiting_of(self, id).is_empty())
+            .cloned();
+        let Some(id) = found else {
+            self.flash(Level::Info, "No agent waits for input.");
+            return;
+        };
+        self.select_row(&id);
+        let waiting = waiting_of(self, &id);
+        let name = if forward {
+            waiting.first()
+        } else {
+            waiting.last()
+        };
+        if let Some(name) = name {
+            self.chosen.insert(id, name.clone());
+        }
+    }
+
+    fn tab(&mut self) {
+        let has_session = self.has_views();
+        if self.is_narrow() {
+            match self.panel {
+                Panel::Tree => {
+                    self.panel = Panel::Right;
+                    self.narrow_toggled = false;
+                }
+                Panel::Right if has_session && !self.narrow_toggled => {
+                    self.toggle_view();
+                    self.narrow_toggled = true;
+                }
+                Panel::Right => self.panel = Panel::Tree,
+            }
+        } else if has_session {
+            self.toggle_view();
+        } else if let Some(id) = self.selected_id() {
+            let text = self.no_agent_text(id);
+            self.flash(Level::Info, text);
+        }
+    }
+
+    /// The message for an agent key on a row without an agent session.
+    fn no_agent_text(&self, id: &BeadId) -> String {
+        if self.title_selected() && !self.sessions_of(&PROJECT_ID).is_empty() {
+            return "The title row has no agent. Select a project session below it.".to_owned();
+        }
+        format!("No agent on {}. Press s to start one.", label(id))
+    }
+
+    /// `<` and `>`: makes the tree panel narrower or wider. The percent
+    /// moves in steps until the panel width changes, because the minimum
+    /// widths of the panels can hide a step. The percent stays in the range
+    /// of `ui.tree_width`.
+    fn change_tree_width(&mut self, wider: bool) {
+        if self.is_narrow() {
+            let text = format!(
+                "The tree panel width changes only on a screen of {} columns or more.",
+                layout::NARROW_WIDTH
+            );
+            self.flash(Level::Info, text);
+            return;
+        }
+        let width = |percent| layout::tree_width(self.screen.width, percent);
+        let start = width(self.tree_percent);
+        let mut percent = self.tree_percent;
+        loop {
+            let next = if wider {
+                percent.saturating_add(layout::TREE_WIDTH_STEP)
+            } else {
+                percent.saturating_sub(layout::TREE_WIDTH_STEP)
+            };
+            let next = next.clamp(*TREE_WIDTH_RANGE.start(), *TREE_WIDTH_RANGE.end());
+            if next == percent {
+                let text = if wider {
+                    "The tree panel has its maximum width."
+                } else {
+                    "The tree panel has its minimum width."
+                };
+                self.flash(Level::Info, text);
+                return;
+            }
+            percent = next;
+            if width(percent) != start {
+                self.tree_percent = percent;
+                self.tree_percent_changed = Some(self.clock);
+                return;
+            }
+        }
+    }
+
+    /// Asks for a write of the tree panel width when the last change is
+    /// older than [`TREE_WIDTH_SAVE_DELAY`], or at once with `now`. A series
+    /// of `<` and `>` gives one write.
+    fn save_tree_width(&mut self, now: bool, cmds: &mut Vec<Cmd>) {
+        let Some(changed) = self.tree_percent_changed else {
+            return;
+        };
+        if !now && self.clock - changed < TREE_WIDTH_SAVE_DELAY {
+            return;
+        }
+        self.tree_percent_changed = None;
+        if self.tree_percent == self.saved_tree_percent {
+            return;
+        }
+        self.saved_tree_percent = self.tree_percent;
+        cmds.push(Cmd::SaveUiState(UiState {
+            tree_width: self.tree_percent,
+            tree_width_setting: self.ui.tree_width,
+        }));
+    }
+
+    /// Saves a changed tree panel width, then quits.
+    fn quit(&mut self, cmds: &mut Vec<Cmd>) {
+        self.save_tree_width(true, cmds);
+        cmds.push(Cmd::Quit);
+    }
+
+    fn toggle_view(&mut self) {
+        self.view = match self.view {
+            PanelView::Agent => PanelView::Details,
+            PanelView::Details => PanelView::Agent,
+        };
+    }
+
+    fn show_agent(&mut self) {
+        self.view = PanelView::Agent;
+        if self.is_narrow() {
+            self.panel = Panel::Right;
+            self.narrow_toggled = true;
+        }
+    }
+
+    /// `s` and `w`: starts an agent on the selected bead. On a bead with a
+    /// live agent, asks first. `worktree` goes to [`StartOptions`]: `s` gives
+    /// `None` (the setting `agent.worktree`), `w` gives `Some(false)`.
+    fn start_agent(&mut self, worktree: Option<bool>, cmds: &mut Vec<Cmd>) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(bead) = self.selected_bead() else {
+            return;
+        };
+        let (id, title) = (bead.id.clone(), bead.title.clone());
+        self.start_or_ask(id, title, worktree, None, cmds);
+    }
+
+    /// `P`, and `s`, `w` and Enter on the project section: starts a project
+    /// session, an agent in the project root without a bead, and selects
+    /// the project section.
+    fn start_project(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.require_tmux() {
+            self.project_row = Some(ProjectRow::Session);
+            self.start_or_ask(PROJECT_ID.clone(), String::new(), None, None, cmds);
+        }
+    }
+
+    /// `t`: opens the agent menu for the selected row, a bead or the project
+    /// section. The default agent is selected first.
+    fn open_agent_menu(&mut self) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let title = self
+            .selected_bead()
+            .map(|b| b.title.clone())
+            .unwrap_or_default();
+        let index = self
+            .agents
+            .iter()
+            .position(|a| a.id == self.default_agent)
+            .unwrap_or(0);
+        self.overlay = Some(Overlay::AgentMenu {
+            bead: id,
+            title,
+            index,
+        });
+    }
+
+    /// The keys of the agent menu. `⏎` and `s` start the selected agent as
+    /// `s` does, `w` starts it in the project root.
+    fn on_agent_menu_key(
+        &mut self,
+        bead: BeadId,
+        title: String,
+        index: usize,
+        code: KeyCode,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let last = self.agents.len().saturating_sub(1);
+        let worktree = match code {
+            KeyCode::Esc | KeyCode::Char('q') => return None,
+            KeyCode::Char('j') | KeyCode::Down => {
+                let index = (index + 1).min(last);
+                return Some(Overlay::AgentMenu { bead, title, index });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let index = index.saturating_sub(1);
+                return Some(Overlay::AgentMenu { bead, title, index });
+            }
+            KeyCode::Enter | KeyCode::Char('s') => None,
+            // A project session always runs in the project root.
+            KeyCode::Char('w') if bead != PROJECT_ID => Some(false),
+            KeyCode::Char('w') => None,
+            _ => return Some(Overlay::AgentMenu { bead, title, index }),
+        };
+        let agent = self.agents.get(index)?.id.clone();
+        self.start_or_ask(bead, title, worktree, Some(agent), cmds);
+        // A row with a live agent gets the start confirmation.
+        self.overlay.take()
+    }
+
+    /// The display name of an agent id, or the id when no definition has it.
+    pub fn agent_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.agents
+            .iter()
+            .find(|a| a.id == id)
+            .map_or(id, |a| a.name.as_str())
+    }
+
+    /// Starts an agent on a row. With a live agent on the row, asks first.
+    /// `agent` is the agent id, `None` for the setting `agent.default`.
+    fn start_or_ask(
+        &mut self,
+        id: BeadId,
+        title: String,
+        worktree: Option<bool>,
+        agent: Option<String>,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        if self.starting.contains(&id) {
+            let text = format!("The agent on {} is starting.", label(&id));
+            self.flash(Level::Info, text);
+            return;
+        }
+        if self.has_live_session(&id) {
+            self.overlay = Some(Overlay::ConfirmStart {
+                bead: id,
+                title,
+                worktree,
+                agent,
+            });
+            return;
+        }
+        let options = StartOptions {
+            size: self.pane_size(),
+            worktree,
+            allow_more: false,
+            agent,
+        };
+        self.push_start(id, title, options, cmds);
+    }
+
+    fn push_start(
+        &mut self,
+        id: BeadId,
+        title: String,
+        options: StartOptions,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        self.starting.insert(id.clone());
+        self.apply_marks();
+        self.show_agent();
+        let name = label(&id);
+        let who = options
+            .agent
+            .as_deref()
+            .map_or("an agent", |agent| self.agent_name(agent));
+        let text = if options.worktree == Some(false) {
+            format!("Starting {who} on {name} in the project root…")
+        } else {
+            format!("Starting {who} on {name}…")
+        };
+        self.flash(Level::Info, text);
+        if id == PROJECT_ID {
+            cmds.push(Cmd::StartProject {
+                size: options.size,
+                allow_more: options.allow_more,
+                agent: options.agent,
+            });
+        } else {
+            cmds.push(Cmd::StartAgent {
+                bead: id,
+                title,
+                options,
+            });
+        }
+    }
+
+    /// `S`: asks for the ready beads. [`App::on_ready`] starts the agent.
+    fn start_next_ready(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.require_tmux() {
+            self.flash(Level::Info, "Looking for the next ready bead…");
+            cmds.push(Cmd::LoadReady);
+        }
+    }
+
+    /// Starts an agent on the first ready bead without a live agent, and
+    /// selects the bead. `bd ready` also gives epics and beads with an
+    /// assignee: `S` skips them, because the claim of the agent fails on a
+    /// bead with a different assignee.
+    fn on_ready(&mut self, result: Result<Vec<Bead>, BeadsError>, cmds: &mut Vec<Cmd>) {
+        let beads = match result {
+            Ok(beads) => beads,
+            Err(e) => {
+                self.report_error("Cannot get the ready beads".to_owned(), e.to_string());
+                return;
+            }
+        };
+        let next = beads.into_iter().find(|b| {
+            let assigned = b.assignee.as_deref().is_some_and(|a| !a.trim().is_empty());
+            b.issue_type != "epic"
+                && !assigned
+                && !self.has_live_session(&b.id)
+                && !self.starting.contains(&b.id)
+        });
+        let Some(bead) = next else {
+            self.flash(Level::Info, "No ready bead without an agent.");
+            return;
+        };
+        // A new selection would end the live focus.
+        if self.focus.is_none() {
+            self.select_row(&bead.id);
+        }
+        let options = StartOptions {
+            size: self.pane_size(),
+            ..StartOptions::default()
+        };
+        self.push_start(bead.id, bead.title, options, cmds);
+    }
+
+    /// `[` and `]`: selects the previous or the next agent session of the
+    /// selected bead.
+    fn cycle_session(&mut self, forward: bool) {
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let current = self.selected_session().map(|s| s.session.name.clone());
+        let names: Vec<String> = self
+            .sessions_of(&id)
+            .iter()
+            .map(|s| s.session.name.clone())
+            .collect();
+        if current.is_none() || names.len() < 2 {
+            let text = if current.is_none() {
+                self.no_agent_text(&id)
+            } else {
+                let name = labels_first(std::slice::from_ref(&id));
+                format!("{name} has one agent. Press s to start one more.")
+            };
+            self.flash(Level::Info, text);
+            return;
+        }
+        let index = names
+            .iter()
+            .position(|n| Some(n) == current.as_ref())
+            .unwrap_or(0);
+        let next = if forward {
+            (index + 1) % names.len()
+        } else {
+            (index + names.len() - 1) % names.len()
+        };
+        self.chosen.insert(id, names[next].clone());
+        self.agent_scroll = 0;
+        self.show_agent();
+    }
+
+    /// Shows an error in a dialog. With the live focus or another dialog
+    /// open, the status bar shows the error.
+    fn report_error(&mut self, title: String, body: String) {
+        if self.focus.is_some() || self.overlay.is_some() {
+            self.flash(Level::Error, format!("{title}: {body}"));
+        } else {
+            self.overlay = Some(Overlay::Error { title, body });
+        }
+    }
+
+    /// Enter: gives the live focus to the agent of the selected bead. For a
+    /// bead without a live agent, Enter expands or collapses the children,
+    /// or shows how to start or resume an agent.
+    fn enter(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        if self.title_selected() {
+            // The right panel shows the project summary.
+            if self.is_narrow() {
+                self.panel = Panel::Right;
+                self.narrow_toggled = false;
+            }
+            return;
+        }
+        let session = self
+            .selected_session()
+            .map(|s| (s.session.name.clone(), s.is_live()));
+        if let Some((name, true)) = session {
+            if self.require_tmux() {
+                self.agent_scroll = 0;
+                self.pane_to_live_end(name.clone(), cmds);
+                self.show_agent();
+                // The Agent view must keep this session during the focus.
+                self.chosen.insert(id.clone(), name.clone());
+                self.focus = Some(Focus { bead: id, name });
+            }
+            return;
+        }
+        if self.current_row().is_some_and(|r| r.has_children) {
+            self.with_tree(TreeState::toggle);
+            return;
+        }
+        self.no_live_agent(&id, session.is_some());
+    }
+
+    /// `f`: the full-screen attach to the agent of the selected bead.
+    fn attach(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        match self
+            .selected_session()
+            .map(|s| (s.session.name.clone(), s.is_live()))
+        {
+            Some((name, true)) => {
+                if self.require_tmux() {
+                    cmds.push(Cmd::Attach(name));
+                }
+            }
+            session => self.no_live_agent(&id, session.is_some()),
+        }
+    }
+
+    fn no_live_agent(&mut self, id: &BeadId, exited: bool) {
+        if exited {
+            let text = format!("The agent on {} exited. Press r to resume it.", label(id));
+            self.flash(Level::Info, text);
+        } else if self.require_tmux() {
+            let text = self.no_agent_text(id);
+            self.flash(Level::Info, text);
+        }
+    }
+
+    /// The selected bead and its live session name, or a message.
+    fn live_session(&mut self) -> Option<(BeadId, String)> {
+        if !self.require_tmux() {
+            return None;
+        }
+        let id = self.selected_id()?.clone();
+        let name = label(&id);
+        let text = match self.selected_session() {
+            Some(s) if s.is_live() => return Some((id, s.session.name.clone())),
+            Some(_) => format!("The agent on {name} exited. Press r to resume it."),
+            None => self.no_agent_text(&id),
+        };
+        self.flash(Level::Info, text);
+        None
+    }
+
+    fn open_prompt(&mut self) {
+        if let Some((bead, name)) = self.live_session() {
+            self.overlay = Some(Overlay::Prompt {
+                bead,
+                name,
+                input: Input::default(),
+            });
+        }
+    }
+
+    fn confirm_stop(&mut self) {
+        if let Some((bead, name)) = self.live_session() {
+            self.overlay = Some(Overlay::ConfirmStop { bead, name });
+        }
+    }
+
+    /// `D`: asks before it removes the worktree of the selected session.
+    /// Only an exited session with a worktree has one to remove.
+    fn confirm_remove(&mut self) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let session = self.selected_session().map(|s| {
+            let tree = s.session.worktree.clone();
+            (
+                s.session.name.clone(),
+                s.is_live(),
+                tree,
+                s.worktree_state.clone(),
+            )
+        });
+        let missing = match self.title_selected() {
+            true => self.no_agent_text(&id),
+            false => format!("No agent on {}.", label(&id)),
+        };
+        let id = label(&id);
+        let text = match session {
+            None => missing,
+            Some((_, true, ..)) => {
+                format!("The agent on {id} runs. Stop it with x before you remove its worktree.")
+            }
+            Some((name, false, None, _)) => format!("The agent {name} on {id} has no worktree."),
+            Some((name, false, Some(worktree), state)) => {
+                self.overlay = Some(Overlay::ConfirmRemove {
+                    name,
+                    worktree,
+                    state,
+                });
+                return;
+            }
+        };
+        self.flash(Level::Info, text);
+    }
+
+    fn on_worktree_removed(&mut self, name: &str, result: Result<RemovedWorktree, String>) {
+        let removed = match result {
+            Ok(removed) => removed,
+            Err(error) => {
+                let title = format!("Cannot remove the worktree of {name}");
+                self.report_error(title, error);
+                return;
+            }
+        };
+        let branch = &removed.worktree.branch;
+        let (level, text) = match &removed.branch {
+            BranchOutcome::Kept => (
+                Level::Info,
+                format!("Removed the worktree of {name}. The branch {branch} stays."),
+            ),
+            BranchOutcome::Deleted => (
+                Level::Info,
+                format!("Removed the worktree of {name} and deleted the branch {branch}."),
+            ),
+            BranchOutcome::NotDeleted(error) => (
+                Level::Warn,
+                format!("Removed the worktree of {name}. The branch {branch} stays: {error}"),
+            ),
+        };
+        self.flash(level, text);
+    }
+
+    fn resume(&mut self, cmds: &mut Vec<Cmd>) {
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let session = self
+            .selected_session()
+            .map(|s| (s.session.name.clone(), s.is_live()));
+        let missing = self.no_agent_text(&id);
+        let id = label(&id);
+        match session {
+            Some((name, false)) => {
+                self.show_agent();
+                self.flash(Level::Info, format!("Resuming the agent on {id}…"));
+                cmds.push(Cmd::ResumeAgent {
+                    name,
+                    size: self.pane_size(),
+                });
+            }
+            Some((_, true)) => self.flash(
+                Level::Info,
+                format!("The agent on {id} runs. Press ⏎ to focus it."),
+            ),
+            None => self.flash(Level::Info, missing),
+        }
+    }
+
+    fn on_beads(&mut self, result: Result<Vec<Bead>, BeadsError>) {
+        match result {
+            Ok(beads) => {
+                let first = self.tree.is_none();
+                let mut tree = BeadTree::build(beads, &self.filter, &self.marks());
+                tree.set_start_times(&self.start_times());
+                if first {
+                    for bead in tree.beads() {
+                        let open = bead.status != BeadStatus::Closed;
+                        if open && tree.children(&bead.id).next().is_some() {
+                            self.tree_state.set_expanded(bead.id.clone(), true);
+                        }
+                    }
+                }
+                self.tree = Some(tree);
+                self.select_created();
+                if self.beads_error.take().is_some() {
+                    self.flash(Level::Info, "The beads loaded again.");
+                }
+            }
+            Err(error) => {
+                let text = error.to_string();
+                if self.beads_error.as_deref() != Some(text.as_str()) {
+                    self.flash(Level::Error, format!("Cannot load the beads: {text}"));
+                }
+                self.beads_error = Some(text);
+            }
+        }
+    }
+
+    /// Replaces the changed beads in the snapshot and builds the tree again.
+    /// Without a snapshot, the next full load gives the beads.
+    fn on_bead_changes(&mut self, changes: BeadChanges) {
+        let Some(tree) = &self.tree else { return };
+        let beads = changes.apply(tree.beads().cloned().collect());
+        self.on_beads(Ok(beads));
+    }
+
+    fn on_detail(&mut self, id: BeadId, result: Result<Box<LoadedDetail>, BeadsError>) {
+        let key = self
+            .tree
+            .as_ref()
+            .and_then(|t| t.bead(&id))
+            .map(|b| (b.updated_at, b.comment_count));
+        let entry = self.details.entry(id).or_default();
+        if entry.key.is_none() {
+            entry.key = key;
+        }
+        entry.loading = false;
+        entry.data = Some(result.map(Arc::from).map_err(|e| e.to_string()));
+    }
+
+    fn on_sessions(&mut self, list: Arc<Vec<SessionView>>, cmds: &mut Vec<Cmd>) {
+        let mut newly_waiting: Vec<String> = Vec::new();
+        for view in list.iter().filter(|s| s.status == AgentStatus::Waiting) {
+            let was_waiting = self
+                .sessions
+                .iter()
+                .any(|o| o.session.name == view.session.name && o.status == AgentStatus::Waiting);
+            if !was_waiting && !newly_waiting.contains(&view.session.bead_id) {
+                newly_waiting.push(view.session.bead_id.clone());
+            }
+        }
+        if self.sessions_seen && !newly_waiting.is_empty() {
+            if self.ui.bell_on_waiting {
+                cmds.push(Cmd::Bell);
+            }
+            if self.ui.desktop_notify {
+                cmds.push(self.waiting_notification(&newly_waiting));
+            }
+            let ids: Vec<BeadId> = newly_waiting.iter().cloned().map(BeadId::new).collect();
+            let names = labels_first(&ids);
+            let text = format!("{names} waits for input. Press n to go there.");
+            self.flash(Level::Warn, text);
+        }
+        for old in self.sessions.iter().filter(|s| s.is_live()) {
+            let live = list
+                .iter()
+                .any(|s| s.session.name == old.session.name && s.is_live());
+            if !live {
+                cmds.push(Cmd::DropInputQueue(old.session.name.clone()));
+                self.pane_scrolled.remove(&old.session.name);
+            }
+        }
+        self.chosen
+            .retain(|_, name| list.iter().any(|s| &s.session.name == name));
+        self.sessions = list;
+        self.sessions_seen = true;
+        self.apply_marks();
+    }
+
+    /// The desktop notification for agents that changed to `Waiting`.
+    fn waiting_notification(&self, beads: &[String]) -> Cmd {
+        let title = if self.workspace.is_empty() {
+            "bdm".to_owned()
+        } else {
+            format!("bdm · {}", self.workspace)
+        };
+        let ids: Vec<BeadId> = beads.iter().map(|id| BeadId::new(id.clone())).collect();
+        let body = match ids.as_slice() {
+            [id] => match self.tree.as_ref().and_then(|t| t.bead(id)) {
+                Some(bead) => format!("{id} waits for input: {}", bead.title),
+                None => format!("{} waits for input.", labels_first(&ids)),
+            },
+            more => format!("{} wait for input.", labels_first(more)),
+        };
+        Cmd::Notify { title, body }
+    }
+
+    fn on_started(&mut self, view: SessionView, warnings: Vec<String>) {
+        let bead = BeadId::new(view.session.bead_id.clone());
+        self.starting.remove(&bead);
+        let name = view.session.name.clone();
+        let mut text = format!("The agent on {} started in {name}", label(&bead));
+        if let Some(tree) = &view.session.worktree {
+            text.push_str(&format!(" on the branch {}", tree.branch));
+        }
+        // The Agent view shows the new session.
+        self.chosen.insert(bead.clone(), name.clone());
+        let mut list: Vec<SessionView> = self.sessions.as_ref().clone();
+        list.retain(|s| s.session.name != name);
+        list.push(view);
+        self.sessions = Arc::new(list);
+        self.apply_marks();
+        if warnings.is_empty() {
+            self.flash(Level::Info, format!("{text}."));
+        } else {
+            let warnings = warnings.join("; ");
+            self.flash(Level::Warn, format!("{text}: {warnings}."));
+        }
+    }
+
+    /// Makes the derived state agree with the state: the selection, the
+    /// detail load and the pane stream.
+    fn sync(&mut self, cmds: &mut Vec<Cmd>) {
+        let index = match &self.tree {
+            Some(tree) => self.tree_state.sync(tree),
+            None => None,
+        };
+        let selected = self.selected_id().cloned();
+        if selected != self.selected {
+            self.detail_scroll = 0;
+            self.agent_scroll = 0;
+            self.details
+                .retain(|id, e| Some(id) == selected.as_ref() || e.data.is_some());
+            for (id, entry) in &mut self.details {
+                let failed = matches!(entry.data, Some(Err(_)));
+                if Some(id) != selected.as_ref() && (entry.loading || failed) {
+                    entry.loading = false;
+                    entry.key = None;
+                }
+            }
+            self.selected = selected;
+        }
+        if let Some(index) = index {
+            self.scroll_tree_to(index);
+        }
+        self.sync_focus();
+        self.sync_detail(cmds);
+        self.sync_summary(cmds);
+        self.sync_stream(cmds);
+    }
+
+    /// Keeps the live focus on a live agent of the selected bead, with the
+    /// Agent view on the screen. Ends the focus with a message when the
+    /// agent exits or goes away.
+    fn sync_focus(&mut self) {
+        let Some(focus) = &self.focus else {
+            return;
+        };
+        let session = self.sessions.iter().find(|s| s.session.name == focus.name);
+        let text = match session {
+            None => format!("The session {} is gone.", focus.name),
+            Some(s) if !s.is_live() => format!("The agent on {} exited.", label(&focus.bead)),
+            Some(_) if self.selected_id() != Some(&focus.bead) => {
+                format!("{} is not in the tree.", focus.bead)
+            }
+            Some(_) => {
+                self.view = PanelView::Agent;
+                if self.is_narrow() {
+                    self.panel = Panel::Right;
+                }
+                return;
+            }
+        };
+        self.focus = None;
+        self.flash(Level::Warn, format!("{text} The keys go to bdm again."));
+    }
+
+    /// Scrolls the tree so that the row at `index` is on the screen. The
+    /// offset counts lines: a row and the empty line above it are two lines.
+    fn scroll_tree_to(&mut self, index: usize) {
+        let height = self.tree_height().max(1);
+        let rows = self.rows();
+        let gaps = |n: usize| rows.iter().take(n).filter(|r| r.gap_above).count();
+        let line = index + gaps(index + 1);
+        if line < self.tree_offset {
+            self.tree_offset = line;
+        } else if line >= self.tree_offset + height {
+            self.tree_offset = line + 1 - height;
+        }
+        let lines = rows.len() + gaps(rows.len());
+        self.tree_offset = self.tree_offset.min(lines.saturating_sub(height));
+    }
+
+    fn sync_detail(&mut self, cmds: &mut Vec<Cmd>) {
+        if !self.right_visible() || self.right_view() != PanelView::Details {
+            return;
+        }
+        let Some(bead) = self.selected_bead() else {
+            return;
+        };
+        let (id, key) = (bead.id.clone(), (bead.updated_at, bead.comment_count));
+        let entry = self.details.entry(id.clone()).or_default();
+        if entry.key != Some(key) {
+            entry.key = Some(key);
+            entry.loading = true;
+            cmds.push(Cmd::LoadDetail(id));
+        }
+    }
+
+    /// Asks for the git data of the project summary when the summary opens,
+    /// and again [`WORKTREE_INTERVAL`] after the last data while it stays
+    /// open. One request at a time.
+    fn sync_summary(&mut self, cmds: &mut Vec<Cmd>) {
+        let open = self.summary_visible();
+        let opened = open && !self.summary_open;
+        self.summary_open = open;
+        if !open || self.summary.loading {
+            return;
+        }
+        let due = self.summary.loaded_at.is_none_or(|at| {
+            (self.clock - at)
+                .to_std()
+                .is_ok_and(|age| age >= WORKTREE_INTERVAL)
+        });
+        if opened || due {
+            self.summary.loading = true;
+            cmds.push(Cmd::LoadSummary);
+        }
+    }
+
+    fn on_summary(&mut self, result: Result<Arc<ProjectGit>, String>) {
+        self.summary.loading = false;
+        self.summary.loaded_at = Some(self.clock);
+        self.summary.data = Some(result);
+    }
+
+    fn sync_stream(&mut self, cmds: &mut Vec<Cmd>) {
+        let target = if self.right_visible() && self.right_view() == PanelView::Agent {
+            self.selected_session().map(|s| StreamTarget {
+                name: s.session.name.clone(),
+                size: self.pane_size(),
+                scrollback: self.agent_scroll,
+                live: s.is_live(),
+                attached: s.attached,
+                focused: self
+                    .focus
+                    .as_ref()
+                    .is_some_and(|f| f.name == s.session.name),
+            })
+        } else {
+            None
+        };
+        if target != self.stream {
+            self.stream = target.clone();
+            cmds.push(Cmd::StreamPane(target));
+        }
+    }
+}
+
+fn flash_time(level: Level) -> TimeDelta {
+    match level {
+        Level::Info => TimeDelta::seconds(4),
+        Level::Warn => TimeDelta::seconds(6),
+        Level::Error => TimeDelta::seconds(8),
+    }
+}
+
+/// Applies one message to the state and returns the commands to run.
+pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    let mut changed = true;
+    match msg {
+        Msg::Key(key) => app.on_key(key, &mut cmds),
+        Msg::Paste(text) => app.on_paste(text, &mut cmds),
+        Msg::Resize(w, h) => app.screen = Rect::new(0, 0, w, h),
+        Msg::Tick(now) => {
+            let rows = app.rows();
+            let ages = |app: &App| (app.age_label(), app.last_updates(&rows), app.project_ages());
+            let before = ages(app);
+            app.clock = now;
+            app.save_tree_width(false, &mut cmds);
+            let expired = app.expire_flash();
+            changed = expired || ages(app) != before;
+        }
+        Msg::BeadsLoaded(result) => app.on_beads(result),
+        Msg::BeadsChanged(changes) => app.on_bead_changes(changes),
+        Msg::DetailLoaded(id, result) => app.on_detail(id, result),
+        Msg::Sessions(list) => app.on_sessions(list, &mut cmds),
+        Msg::RootState(state) => app.root_state = state,
+        Msg::SummaryLoaded(result) => app.on_summary(result),
+        Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
+        Msg::AgentFailed { bead, error } => {
+            app.starting.remove(&bead);
+            app.apply_marks();
+            let title = format!("Cannot start an agent on {}", label(&bead));
+            if app.focus.is_some() {
+                // A dialog would take keys from the agent.
+                app.flash(Level::Error, format!("{title}: {error}"));
+            } else {
+                app.overlay = Some(Overlay::Error { title, body: error });
+            }
+        }
+        Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
+        Msg::BeadActionDone(action, result) => app.on_bead_action(&action, result, &mut cmds),
+        Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
+        Msg::ActionDone(text) => app.flash(Level::Info, text),
+        Msg::ActionFailed(text) => app.flash(Level::Error, text),
+        Msg::WorktreeRemoved { name, result } => app.on_worktree_removed(&name, result),
+        Msg::PaneFrame {
+            name,
+            scrollback,
+            text,
+            cursor,
+            alternate,
+        } => {
+            let current = app
+                .stream
+                .as_ref()
+                .is_some_and(|t| t.name == name && t.scrollback == scrollback);
+            if current {
+                app.pane_errors.remove(&name);
+                // An alternate screen has no history: go to the live end.
+                if alternate {
+                    app.agent_scroll = 0;
+                }
+                let frame = PaneView {
+                    text,
+                    cursor,
+                    alternate,
+                };
+                app.frames.insert(name, frame);
+            }
+        }
+        Msg::PaneError { name, error } => {
+            app.pane_errors.insert(name, error);
+        }
+        Msg::InputFailed { name, error } => {
+            app.flash(
+                Level::Error,
+                format!("Cannot send the keys to {name}: {error}"),
+            );
+        }
+        Msg::Notice(text) => app.notice(Level::Warn, text),
+    }
+    app.sync(&mut cmds);
+    app.dirty |= changed;
+    cmds
+}
+
+mod actions;
+mod form;
+
+pub use form::{BeadForm, FormField};
+
+#[cfg(test)]
+mod tests;

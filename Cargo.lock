@@ -149,14 +149,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "bdd"
+name = "beadmux"
 version = "0.1.0"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
- "bdd-beads",
- "bdd-core",
- "bdd-tmux",
+ "beadmux-beads",
+ "beadmux-core",
+ "beadmux-tmux",
  "chrono",
  "clap",
  "crossterm",
@@ -176,7 +176,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "bdd-beads"
+name = "beadmux-beads"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -197,11 +197,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "bdd-core"
+name = "beadmux-core"
 version = "0.1.0"
 dependencies = [
- "bdd-beads",
- "bdd-tmux",
+ "beadmux-beads",
+ "beadmux-tmux",
  "chrono",
  "directories",
  "fd-lock",
@@ -220,7 +220,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "bdd-tmux"
+name = "beadmux-tmux"
 version = "0.1.0"
 dependencies = [
  "tempfile",

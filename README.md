@@ -1,10 +1,11 @@
-# bdd
+# beadmux
 
-`bdd` is a terminal UI for [beads](https://github.com/gastownhall/beads). It
-shows the beads of a project as a tree, starts AI coding agents on beads, and
-shows the live output of each agent next to the bead that it works on.
+beadmux is a terminal UI for [beads](https://github.com/gastownhall/beads).
+Its command is `bdm`. It shows the beads of a project as a tree, starts AI
+coding agents on beads, and shows the live output of each agent next to the
+bead that it works on.
 
-`bdd` is written in Rust and is inspired by
+beadmux is written in Rust and is inspired by
 [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires)
 (aoe). It is not a clone. It takes the aoe model of agents in tmux sessions
 with status detection, and builds it around one different idea: the unit of
@@ -12,8 +13,6 @@ work is a bead, not a free session. Every agent session belongs to one bead.
 The one exception is a project session: an agent session in the project
 root, without a bead, for work that you do with the agent directly. The
 agent is Claude Code, Codex or OpenCode.
-
-> `bdd` is a working name. Change it before the first release.
 
 ## The problem
 
@@ -27,7 +26,7 @@ know about each other:
 
 ## The solution
 
-`bdd` puts the work graph and the agents on one screen. The left panel shows
+`bdm` puts the work graph and the agents on one screen. The left panel shows
 the tree of beads. A bead with an agent has a status marker. The right panel
 shows the description of the selected bead, or the live terminal output of its
 agent.
@@ -69,16 +68,16 @@ committed, or commits that are not in the base branch.
     dependencies and comments of the bead.
   - **Agent**: the live terminal output of the agent on the bead.
 - Start a Claude Code agent on a bead with one key. The agent runs in its own
-  tmux session. Before the start, `bdd` claims the bead. The first prompt
+  tmux session. Before the start, `bdm` claims the bead. The first prompt
   gives the bead content, so the agent does not need to read the bead first.
 - Agent status (starting, running, waiting, idle, exited) from Claude Code
   hooks. Pane parsing is the fallback.
 - Type into an agent in the right panel, without a change of layout. `Enter`
   gives the keyboard to the agent, and `Ctrl-q` gives it back to the tree.
 - Attach full screen to the tmux session of an agent, and detach back to
-  `bdd`.
+  `bdm`.
 - Send a one-line prompt to an agent without a focus or an attach.
-- Agents continue to run when `bdd` exits. `bdd` finds them again at the next
+- Agents continue to run when `bdm` exits. `bdm` finds them again at the next
   start.
 - The tree updates when an agent or a person changes beads.
 
@@ -88,14 +87,14 @@ committed, or commits that are not in the base branch.
   reopen.
 - Create a bead in the UI (`+`). A form asks for the title, the type, the
   priority, the parent and a description. The parent is the selected
-  bead when it is an epic, else the parent of the selected bead. `bdd` selects
+  bead when it is an epic, else the parent of the selected bead. `bdm` selects
   the new bead in the tree.
 - Edit a bead in the UI (`e`). The same form shows the title, the type, the
   priority, the parent and the description of the selected bead. The parent
   choices are no parent, the current parent, and the parents of the current
-  parent up to the root. `bdd` sends only the changed fields to `bd update`.
+  parent up to the root. `bdm` sends only the changed fields to `bd update`.
 - A project session: a Claude Code session in the project root, without a
-  bead (`P`, or `bdd start --project`). It gets no prompt and never has a
+  bead (`P`, or `bdm start --project`). It gets no prompt and never has a
   worktree. It does not use the settings `agents.<id>.args` and
   `agents.<id>.permission_mode`, and it starts with the permission mode
   `default`. Thus the agent always asks for permissions. The section
@@ -140,7 +139,7 @@ committed, or commits that are not in the base branch.
              live, exited or no session, and the git state
   ```
 
-  `bdd` reads the git data when the summary opens, and again each 5
+  `bdm` reads the git data when the summary opens, and again each 5
   seconds while it is open. git runs without optional locks and with a time
   limit. A git error shows as a line in its section, and the other sections
   stay. The remote URLs show without the user name and the password or
@@ -149,28 +148,28 @@ committed, or commits that are not in the base branch.
   first.
 - A git worktree for each new bead agent session, with its own branch
   `bead/<id>`. Thus two agents do not change the same files. The `w` key and
-  `bdd start --no-worktree` start an agent in the project root. The setting
+  `bdm start --no-worktree` start an agent in the project root. The setting
   `agent.worktree = false` stops the worktrees. When the project is not in a
-  git repository, the agent runs in the project root and `bdd` shows a
+  git repository, the agent runs in the project root and `bdm` shows a
   warning. A project session never has a worktree. The worktrees are in
-  `.bdd/worktrees/` below the git top level, and git ignores this directory.
+  `.bdm/worktrees/` below the git top level, and git ignores this directory.
   The setting `agent.worktree_dir` selects another directory, for example a
   directory next to the project. A symbolic link in the repository cannot
   move a relative worktree directory outside the repository or into `.git`:
-  `bdd` then refuses the start. Stop and resume keep the worktree. The `D`
-  key and `bdd remove` remove the worktree and the record of an exited
+  `bdm` then refuses the start. Stop and resume keep the worktree. The `D`
+  key and `bdm remove` remove the worktree and the record of an exited
   agent after a confirmation, with `git worktree remove` without `--force`.
-  git keeps a worktree with changes or untracked files, and `bdd` shows the
-  message of git. The branch stays, unless you ask `bdd` to delete it with
-  `git branch -d` (never `-D`). `bdd` never removes a worktree on its own.
+  git keeps a worktree with changes or untracked files, and `bdm` shows the
+  message of git. The branch stays, unless you ask `bdm` to delete it with
+  `git branch -d` (never `-D`). `bdm` never removes a worktree on its own.
 - The git state of each worktree, also after the agent exits. The Agent view
   shows it after the branch, for example
-  `bead/x.1 · 3 changed · 2 not in main · bdd-x_1`. `changed` counts the
+  `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`. `changed` counts the
   changed files and the untracked files. `not in main` counts the commits of
   the branch that are not in the base branch. A clean and merged worktree
-  shows no count. The tree shows `±` on the bead, and `bdd ls` shows the
+  shows no count. The tree shows `±` on the bead, and `bdm ls` shows the
   columns CHANGED and UNMERGED. The base branch is the setting
-  `agent.base_branch`, else the branch of the main worktree. `bdd` checks the
+  `agent.base_branch`, else the branch of the main worktree. `bdm` checks the
   worktrees every 5 seconds, and when an agent becomes idle or exits. A
   missing worktree shows `git state unknown`. The changes in the work tree
   of a git submodule do not count. Limit: a squash merge or a
@@ -178,11 +177,11 @@ committed, or commits that are not in the base branch.
   the branch stay in the count. Remove the worktree and the branch after
   such a merge.
 - More than one agent session on a bead. `[` and `]` select the session.
-- Start an agent on the next ready bead (`S`, or `bdd start --next`). `bdd`
+- Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting
   `ui.desktop_notify`, macOS and Linux).
-- A separate configuration for the tmux server of `bdd`, so your
+- A separate configuration for the tmux server of `bdm`, so your
   `~/.tmux.conf` cannot change the agent panes (setting `tmux.user_config`).
 - The time of the last change of each bead, at the right side of its row.
   `bd 5m` shows a change of the bead record. `ag 2h` shows the last hook
@@ -193,18 +192,18 @@ committed, or commits that are not in the base branch.
 ## Features in phase 3
 
 - The Agent view follows the agent through tmux control mode and a copy of
-  its screen. The output of the agent shows at once, and `bdd` runs no
+  its screen. The output of the agent shows at once, and `bdm` runs no
   tmux command for the Agent view while the agent writes nothing. The
   setting `tmux.control_mode = false` goes back to a capture of the pane
   every 100 ms.
-- Codex and OpenCode agents, next to Claude Code. `bdd start <id> --agent
+- Codex and OpenCode agents, next to Claude Code. `bdm start <id> --agent
   <id>` and the `t` key select the agent of one start. See "Supported
   agents".
-- When the `bd` events journal is on, `bdd` loads only the changed beads
+- When the `bd` events journal is on, `bdm` loads only the changed beads
   after a change. See "The events journal and the `bd serve` backend".
 - An optional backend that sends HTTP requests to `bd serve` instead of
   running the `bd` CLI.
-- An epic prompt. A start on an epic (`s` in the TUI, or `bdd start <epic
+- An epic prompt. A start on an epic (`s` in the TUI, or `bdm start <epic
   id>`) gives the agent the epic prompt instead of the prompt of a task.
   Claude Code then works as a coordinator: it claims each child, starts one
   subagent for each child, and closes the epic after the last child. Each
@@ -215,41 +214,41 @@ committed, or commits that are not in the base branch.
   is not clear, the coordinator asks you in its session. Codex and OpenCode
   do the children one at a time, each with a claim, a commit and a close.
   The setting `agents.<id>.epic_prompt` replaces the epic prompt, also in
-  `.bdd.toml`. See ARCHITECTURE 8.4.
+  `.bdm.toml`. See ARCHITECTURE 8.4.
 
 ## Supported agents
 
-| Agent | Id | Checked version | Status from | Resume (`r`, `bdd resume`) |
+| Agent | Id | Checked version | Status from | Resume (`r`, `bdm resume`) |
 | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | 2.1.336 | Hooks, then pane parsing | The same conversation (`claude --resume <id>`) |
 | Codex | `codex` | codex-cli 0.170.0 | Pane parsing | The newest Codex session of the working directory (`codex resume --last`) |
 | OpenCode | `opencode` | 1.18.3 | Pane parsing | The same conversation (`opencode --session <id>`) |
 
 - The setting `agent.default` selects the agent of `s`, `w`, `S`, `P` and
-  `bdd start`. The default is `claude`. `bdd start --agent <id>` and the `t`
+  `bdm start`. The default is `claude`. `bdm start --agent <id>` and the `t`
   key in the TUI select the agent of one start.
-- Codex gets the system prompt of `bdd` as `developer_instructions`. The
+- Codex gets the system prompt of `bdm` as `developer_instructions`. The
   setting `agents.codex.permission_mode` is the Codex sandbox mode
   (`read-only`, `workspace-write` or `danger-full-access`). A project session
   of Codex gets `workspace-write`.
 - OpenCode gets the bead prompt with `--prompt`. OpenCode has no flag for a
-  system prompt or a permission mode, so `bdd` gives none.
-- Only Claude Code has a sandbox in `bdd`. A bead start of Codex or OpenCode
+  system prompt or a permission mode, so `bdm` gives none.
+- Only Claude Code has a sandbox in `bdm`. A bead start of Codex or OpenCode
   needs `--no-sandbox` or `agent.sandbox = false`. See "The sandbox of the
   bead agents".
-- Codex and OpenCode make their own session id after the start, so `bdd`
+- Codex and OpenCode make their own session id after the start, so `bdm`
   cannot give a session id. Two Codex sessions in the same directory, for
   example two project sessions, share `resume --last`: a resume can open the
   conversation of the other session.
-- `bdd` finds the OpenCode session id with
+- `bdm` finds the OpenCode session id with
   `opencode session list --format json`: the session that OpenCode made in
   the working directory of the agent session during its run. The TUI looks
   for it while the agent runs. A resume looks for it again when the record
-  does not have it. `bdd ls --json` shows it as `agent_session_id`. OpenCode
+  does not have it. `bdm ls --json` shows it as `agent_session_id`. OpenCode
   makes a session only when it gets the first prompt, so a project session
   that got no prompt cannot resume.
 - Codex has hooks, but each new hook needs a review in the Codex screen, and
-  the review writes to `~/.codex/config.toml`. Thus `bdd` uses no Codex
+  the review writes to `~/.codex/config.toml`. Thus `bdm` uses no Codex
   hooks. The status of Codex and OpenCode comes from pane parsing only, so a
   status change can take up to one second longer.
 
@@ -292,24 +291,24 @@ the tmux panes, the `bead/<id>` branches and the review on the host.
   reaches its API.
 - The agent gets a reduced environment: `PATH`, `HOME`, `USER`, `LOGNAME`,
   `SHELL`, `TERM`, `COLORTERM`, `LANG`, `TMPDIR`, `TZ`, the `LC_*` variables,
-  the variables of `bdd`, and the names of the setting `agent.sandbox_env`.
+  the variables of `bdm`, and the names of the setting `agent.sandbox_env`.
   Thus the API keys and the tokens in the environment of the tmux server do
-  not reach the agent. The tmux pane runs `bdd agent-exec`, and this command
+  not reach the agent. The tmux pane runs `bdm agent-exec`, and this command
   sets the environment and starts the agent.
 - A sandboxed start refuses `agents.claude.permission_mode =
   "bypassPermissions"` and the arguments `--dangerously-skip-permissions`
   and `--allow-dangerously-skip-permissions`. These settings turn off the
   permission checks, for example the network question. Claude Code also
   turns off the bypass mode in the session.
-- Codex and OpenCode have no sandbox in `bdd`. A bead start of these agents
+- Codex and OpenCode have no sandbox in `bdm`. A bead start of these agents
   fails before the claim, with a message. Start them with `--no-sandbox`,
   or set `agent.sandbox = false`.
 - A project session never has a sandbox. It always asks for permissions.
-- `--no-sandbox` (for example `bdd --no-sandbox` for the TUI, or `bdd start
+- `--no-sandbox` (for example `bdm --no-sandbox` for the TUI, or `bdm start
   <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
-  sandbox. A project file `.bdd.toml` can turn on the sandbox, but cannot
+  sandbox. A project file `.bdm.toml` can turn on the sandbox, but cannot
   turn it off, and cannot set the `agent.sandbox_*` lists.
-- `bdd doctor` shows the sandbox program, and `(no sandbox)` for an agent
+- `bdm doctor` shows the sandbox program, and `(no sandbox)` for an agent
   without a sandbox.
 
 The sandbox settings are in the global file only:
@@ -343,24 +342,24 @@ Limits:
   root gives the agent the main checkout and its git directory, so use a
   worktree for work that you do not trust.
 - The agent can read the full project, also the other worktrees in
-  `.bdd/worktrees/`. It can write to the `bead/*` branches of other
+  `.bdm/worktrees/`. It can write to the `bead/*` branches of other
   sessions.
 - In the `bd` server mode, `bd` connects to its Dolt server on a local
-  port, and the sandbox blocks this connection. `bdd doctor` shows a
+  port, and the sandbox blocks this connection. `bdm doctor` shows a
   warning. Start with `--no-sandbox`, or copy `claude.toml` from
-  `crates/bdd-core/agents/` to `<config>/agents/` and add
+  `crates/beadmux-core/agents/` to `<config>/agents/` and add
   `network.allowLocalBinding = true` to `[sandbox.settings.sandbox]`. This
   setting lets the Bash commands connect to all local ports.
 
 ## Not in version 1
 
 - A web dashboard or a daemon. For remote access, connect with SSH and run
-  `bdd` or `tmux attach` there.
+  `bdm` or `tmux attach` there.
 - Containers or virtual machines. A runner that starts the agents in a Lima
   virtual machine is planned.
 - Plugins.
 - Edits of the design, the acceptance criteria, the notes, the labels and the
-  dependencies in `bdd`. Use `bd edit` or `bd update`.
+  dependencies in `bdm`. Use `bd edit` or `bd update`.
 - Native Windows. Use WSL2.
 
 ## Requirements
@@ -374,54 +373,54 @@ Limits:
   The events journal and the `bd serve` backend need `bd` 1.3.4 or later.
 - The CLI of each agent that you use on the `PATH`: Claude Code (`claude`,
   the default), Codex (`codex`) or OpenCode (`opencode`). Log in to the agent
-  before you start it in `bdd`.
+  before you start it in `bdm`.
 - On Linux, `bwrap` (bubblewrap) and `socat` for the sandbox of Claude Code.
   macOS has the sandbox program `sandbox-exec`.
 - For Shift-Enter in the live focus and in the bead form: a terminal with the
   kitty keyboard protocol (kitty, Ghostty, WezTerm, or iTerm2 with the
-  protocol on). In other terminals, Shift-Enter is `Enter`. When `bdd` runs
+  protocol on). In other terminals, Shift-Enter is `Enter`. When `bdm` runs
   inside your own tmux, add `set -s extended-keys always` and
   `set -s extended-keys-format csi-u` to `~/.tmux.conf`. These settings
   change the keys of all programs in that tmux server.
-- A stable Rust toolchain to build `bdd`.
+- A stable Rust toolchain to build `bdm`.
 
 ## Usage
 
 ```bash
-bdd                             # Open the TUI for the beads workspace of the current directory
-bdd start <bead-id>             # Start a Claude Code agent on a bead in a new git worktree, without the TUI
-bdd start <bead-id> --no-worktree  # Start the agent in the project root (--worktree: always a worktree)
-bdd start <bead-id> --another   # Start one more agent on a bead that has a live agent
-bdd start <bead-id> --agent codex  # Start a different agent: claude, codex or opencode (setting agent.default)
-bdd start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
-bdd start --next                # Start an agent on the next ready bead
-bdd start --project             # Start a project session: the project root, no bead
-bdd ls                          # List the agent sessions, their branches, the git state of their worktrees and their status
-bdd attach <bead-id|session>    # Attach to the tmux session of an agent
-bdd stop <bead-id|session>      # Stop an agent
-bdd resume <bead-id|session>    # Resume an agent that exited
-bdd remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
-bdd remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
-bdd doctor                      # Check bd, tmux, the sandbox and the CLI of each agent definition
+bdm                             # Open the TUI for the beads workspace of the current directory
+bdm start <bead-id>             # Start a Claude Code agent on a bead in a new git worktree, without the TUI
+bdm start <bead-id> --no-worktree  # Start the agent in the project root (--worktree: always a worktree)
+bdm start <bead-id> --another   # Start one more agent on a bead that has a live agent
+bdm start <bead-id> --agent codex  # Start a different agent: claude, codex or opencode (setting agent.default)
+bdm start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
+bdm start --next                # Start an agent on the next ready bead
+bdm start --project             # Start a project session: the project root, no bead
+bdm ls                          # List the agent sessions, their branches, the git state of their worktrees and their status
+bdm attach <bead-id|session>    # Attach to the tmux session of an agent
+bdm stop <bead-id|session>      # Stop an agent
+bdm resume <bead-id|session>    # Resume an agent that exited
+bdm remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
+bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
+bdm doctor                      # Check bd, tmux, the sandbox and the CLI of each agent definition
 ```
 
-When a bead has more than one live agent, give the session name. `bdd ls`
+When a bead has more than one live agent, give the session name. `bdm ls`
 shows the session names. For a project session, always give the session
-name, for example `bdd attach bdd-root-myapp`.
+name, for example `bdm attach bdm-root-myapp`.
 
-Settings are in `config.toml` in the `bdd` config directory
-(`~/.config/bdd` on Linux, `~/Library/Application Support/bdd` on macOS).
+Settings are in `config.toml` in the `bdm` config directory
+(`~/.config/bdm` on Linux, `~/Library/Application Support/bdm` on macOS).
 [ARCHITECTURE.md](ARCHITECTURE.md) section 11 lists all settings. The
 phase 2 and phase 3 settings:
 
 ```toml
 [tmux]
-user_config = false     # true: the bdd tmux server reads ~/.tmux.conf
+user_config = false     # true: the bdm tmux server reads ~/.tmux.conf
 control_mode = true     # false: the Agent view captures the pane every 100 ms, not through tmux control mode
 
 [agent]
 worktree = true         # false: new bead agent sessions run in the project root
-worktree_dir = ".bdd/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
+worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
 # base_branch = "main"  # the base branch for the commits that are not merged (default: the branch of the main worktree)
 
 [ui]
@@ -441,15 +440,15 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
-| `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdd` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
-| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdd` asks before it starts a second agent |
+| `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
+| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
-| `Ctrl-q` | End the focus: the keys go to bdd again (setting `ui.focus_exit_key`) |
+| `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
 | `f` | Attach full screen to the selected agent (detach: `Ctrl-b d`) |
 | `p` | Send a prompt to the selected agent |
 | `x` | Stop the selected agent |
@@ -468,24 +467,24 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 ### The events journal and the `bd serve` backend
 
 `bd` 1.3.4 can write a journal record for each change of a bead. When the
-journal is on, `bdd` loads only the changed beads after a change, not all
+journal is on, `bdm` loads only the changed beads after a change, not all
 beads. Turn the journal on in the workspace:
 
 ```bash
 bd config set events-journal true
 ```
 
-Without the journal, `bdd` loads all beads after each change, as before.
-The setting `beads.journal = false` stops the journal follow of `bdd`.
+Without the journal, `bdm` loads all beads after each change, as before.
+The setting `beads.journal = false` stops the journal follow of `bdm`.
 
-By default, `bdd` runs the `bd` CLI for each command. The `http` backend
+By default, `bdm` runs the `bd` CLI for each command. The `http` backend
 sends HTTP requests to `bd serve` instead. To use it:
 
 1. Use the server mode in a git repository: `bd init --server`.
 2. Turn the events journal on (see above).
 3. Start `bd serve` in the project on a fixed loopback port, and keep it
    running, for example in a tmux window or under launchd or systemd.
-   `bdd` does not start `bd serve`.
+   `bdm` does not start `bd serve`.
 
    ```bash
    bd serve --addr 127.0.0.1:8411
@@ -500,23 +499,23 @@ sends HTTP requests to `bd serve` instead. To use it:
    # http_token_file = "/path/to/token"   # only when bd serve runs with --auth-token-file
    ```
 
-At the start, `bdd` checks that `bd serve` serves the workspace of the
-current directory. Else `bdd` shows a warning and runs `bd`. Thus the other
-projects use the CLI. `bdd` ignores `http_addr` and `http_token_file` in a
-`.bdd.toml`, because a repository must not select where `bdd` sends the bead
+At the start, `bdm` checks that `bd serve` serves the workspace of the
+current directory. Else `bdm` shows a warning and runs `bd`. Thus the other
+projects use the CLI. `bdm` ignores `http_addr` and `http_token_file` in a
+`.bdm.toml`, because a repository must not select where `bdm` sends the bead
 data. [ARCHITECTURE.md](ARCHITECTURE.md) 7.3 and 7.6 give the details.
 
-## What bdd takes from agent-of-empires, and what it changes
+## What beadmux takes from agent-of-empires, and what it changes
 
-`bdd` takes these ideas from aoe: agents in persistent tmux sessions, status
+`bdm` takes these ideas from aoe: agents in persistent tmux sessions, status
 detection from agent hooks and pane parsing, attach and detach, and a dense
-terminal UI. `bdd` does not try to match the aoe feature set.
+terminal UI. `bdm` does not try to match the aoe feature set.
 
-| aoe | bdd |
+| aoe | beadmux |
 | --- | --- |
 | A Session is free. Its title is a random civilization name. | An agent session belongs to one bead. Its title is the bead title. A project session in the project root is the only session without a bead. |
 | Groups in the sidebar are folders that the user makes. | The tree is the parent-child hierarchy of beads. |
-| A project registry holds many projects. | `bdd` opens the beads workspace of the current directory. |
+| A project registry holds many projects. | `bdm` opens the beads workspace of the current directory. |
 | Status detection uses agent hooks and pane parsing. | The same two levels for Claude Code. Codex and OpenCode use pane parsing only. |
 | A daemon serves the TUI, the CLI and a web dashboard. | One TUI process. tmux keeps the agents alive. |
 | Worktrees and sandboxes isolate sessions. | Each bead agent session has its own git worktree by default, and Claude Code runs in its sandbox (Seatbelt or bubblewrap). No containers. |
@@ -537,17 +536,64 @@ terminal UI. `bdd` does not try to match the aoe feature set.
 Phases 0 to 3 are implemented. [ARCHITECTURE.md](ARCHITECTURE.md) gives
 the design and the exit criteria of each phase.
 
+## Rename from bdd
+
+The working name of beadmux was `bdd`. The binary is now `bdm`, and each
+runtime name changed from `bdd` to `bdm`: the config and data directory,
+`.bdd.toml`, `.bdd/`, the `BDD_*` variables, the tmux socket, the session
+names (`bdd-<id>` is now `bdm-<id>`) and the tmux options. `bdm` does not
+read the old names. To move from `bdd` to `bdm`, do these steps:
+
+1. In each project, finish all agent sessions of `bdd` (`bdd ls`). Commit
+   or merge the work of each worktree. Then remove each session with
+   `bdd remove <session>` (add `--delete-branch` for a merged branch).
+2. Stop the tmux server of `bdd`: `tmux -L bdd kill-server`.
+3. Move the config and data directory:
+
+   ```sh
+   # macOS
+   mv ~/Library/Application\ Support/bdd ~/Library/Application\ Support/bdm
+   # Linux
+   mv ~/.config/bdd ~/.config/bdm
+   mv ~/.local/share/bdd ~/.local/share/bdm
+   ```
+
+   `bdm` writes `logs/bdm.log`. You can delete the old `logs/bdd.log`.
+4. In each project, rename `.bdd.toml` to `.bdm.toml`, if the project has
+   one. Then remove the `.bdd` directory (`rm -r .bdd`). After step 1, it
+   holds no worktree.
+5. Install `bdm` and remove `bdd`:
+
+   ```sh
+   cargo install --path crates/beadmux --locked
+   cargo uninstall bdd
+   ```
+
+To keep a worktree in step 1, do not remove its session. Move the worktree
+instead, and give it the new session name (`bdm-` and the rest of the old
+name):
+
+```sh
+mkdir -p .bdm/worktrees
+cp .bdd/.gitignore .bdm/.gitignore
+git worktree move .bdd/worktrees/bdd-<x> .bdm/worktrees/bdm-<x>
+```
+
+`bdm` uses the worktree again for the next agent on the bead. `bdm ls`
+shows the old session `bdd-<x>` as exited. `bdm remove bdd-<x>` removes
+only its record, because git does not know its old path.
+
 ## Credits
 
-`bdd` takes ideas from agent-of-empires (MIT License) and is built on beads
-(MIT License). `bdd` does not contain code from these projects.
+beadmux takes ideas from agent-of-empires (MIT License) and is built on beads
+(MIT License). beadmux does not contain code from these projects.
 
 ## License
 
-`bdd` is licensed under the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the
+beadmux is licensed under the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the
 Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your
 option.
 
 Unless you state otherwise, any contribution that you intentionally submit
-for inclusion in `bdd`, as defined in the Apache-2.0 license, is dual
+for inclusion in beadmux, as defined in the Apache-2.0 license, is dual
 licensed as above, without any additional terms or conditions.

@@ -1,0 +1,1421 @@
+//! Configuration (ARCHITECTURE 11).
+//!
+//! The load order is: built-in defaults, then the global file
+//! `<config>/config.toml`, then the project file `<project root>/.bdm.toml`,
+//! then the overrides from the caller. A later source overrides an earlier one.
+//!
+//! Security rule: a project file comes from the repository. The loader ignores
+//! the keys that start programs, remove the permission checks of the agent or
+//! select where `bdm` writes files in a project file, and returns a warning
+//! for each one: `beads.bd_path`, `agents.*.command`, `agents.*.args`,
+//! `agents.*.permission_mode` and `agent.worktree_dir`. It also ignores
+//! `beads.http_addr` and `beads.http_token_file`, so a repository cannot
+//! select the server that gets the bead data and the token.
+//!
+//! The loader also ignores the `[tmux]` keys in a project file. All projects
+//! share one tmux server, and tmux reads its configuration file only when the
+//! server starts.
+//!
+//! The sandbox keys follow the same rule: a project file can set
+//! `agent.sandbox = true`, but not `false`, and it cannot set the extra
+//! sandbox paths, domains and environment names (`agent.sandbox_*`).
+//!
+//! An unknown key gives a warning, not an error. A value of the wrong type is
+//! an error. A value out of its range, for example `ui.tree_width`, is also an
+//! error.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::SocketAddr;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, Result};
+use crate::fsutil::read_optional_string;
+use crate::paths::{Paths, project_config_file};
+use crate::worktree::DEFAULT_WORKTREE_DIR;
+
+/// The default prompt template. The placeholders are `{id}`, `{title}`,
+/// `{claim}` and `{content}` (see [`crate::agent::prompt`]).
+pub const DEFAULT_PROMPT: &str = "\
+You work on bead {id}: \"{title}\".
+{claim}
+
+{content}
+
+When the work is complete, run `bd close {id}` with a short reason.
+";
+
+/// The epic prompt template for an agent whose definition has no
+/// `epic_prompt`. The agent works on the children of the epic one at a time.
+/// The placeholders are the same as in [`DEFAULT_PROMPT`].
+pub const DEFAULT_EPIC_PROMPT: &str = "\
+You work on epic {id}: \"{title}\". The work of the epic is in its children. \
+Do the children one at a time, each with a claim, a commit and a close.
+{claim}
+
+{content}
+
+Follow these steps:
+
+1. Read all children of the epic with `bd children {id} --json`. Read the children that are ready now with `bd ready --parent {id} --json`. Work only on the beads whose parent is {id}.
+2. Select one ready child. Read it with `bd show <child>`. If the description and the acceptance criteria are not sufficient for the work, ask the operator.
+3. Run `bd update <child> --claim`. Then do the work of this child only.
+4. Run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md).
+5. Make one commit with the child id in the message. Close the child with `bd close <child> --reason \"<short reason>\"`. Then run `bd comments add {id} \"<child id> <child title>: committed <hash>\"`.
+6. When you cannot complete a child, release it with `bd unclaim <child>`. Add a comment with the reason to the epic with `bd comments add {id} \"<reason>\"`. Then ask the operator.
+7. After each close, run `bd ready --parent {id} --json` again, because a close can unblock other children. Do not start a child that is an epic. Tell the operator about it.
+8. When all children are closed, run the quality gates again. Then close the epic with `bd close {id} --reason \"<short reason>\"`.
+9. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
+
+Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
+Check the branch with `git branch --show-current` before the first commit. \
+On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+";
+
+/// The default system prompt template. `{id}` and `{title}` are placeholders.
+pub const DEFAULT_SYSTEM_PROMPT: &str = "\
+You run as an agent under bdm, a terminal UI for beads. You work on bead {id}. \
+The operator can see your terminal output and can send you prompts. \
+Use the `bd` command to read and update the bead.";
+
+/// The complete configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// The `[beads]` section.
+    pub beads: BeadsConfig,
+    /// The `[tmux]` section.
+    pub tmux: TmuxConfig,
+    /// The `[agent]` section.
+    pub agent: AgentSection,
+    /// The `[agents.<id>]` sections.
+    pub agents: BTreeMap<String, AgentConfig>,
+    /// The `[ui]` section.
+    pub ui: UiConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            beads: BeadsConfig::default(),
+            tmux: TmuxConfig::default(),
+            agent: AgentSection::default(),
+            agents: BTreeMap::from([("claude".to_string(), AgentConfig::default())]),
+            ui: UiConfig::default(),
+        }
+    }
+}
+
+/// The `[beads]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BeadsConfig {
+    /// The `bd` program. Only the global file can set it.
+    pub bd_path: String,
+    /// Show closed beads at start.
+    pub show_closed: bool,
+    /// The fallback reload timer.
+    pub reload_interval_secs: u64,
+    /// The timeout of one `bd` command or one request to `bd serve`.
+    pub command_timeout_secs: u64,
+    /// The interface to the beads data.
+    pub backend: BeadsBackend,
+    /// The address of `bd serve` for the `http` backend: a loopback IP
+    /// address and a port. Only the global file can set it.
+    pub http_addr: Option<SocketAddr>,
+    /// A file with the bearer token of `bd serve` (`--auth-token-file`).
+    /// `bdm` sends the first line. Only the global file can set it.
+    pub http_token_file: Option<PathBuf>,
+    /// Follow the events journal of `bd` and load only the changed beads
+    /// (ARCHITECTURE 7.3).
+    pub journal: bool,
+}
+
+impl Default for BeadsConfig {
+    fn default() -> Self {
+        Self {
+            bd_path: "bd".to_string(),
+            show_closed: false,
+            reload_interval_secs: 10,
+            command_timeout_secs: 15,
+            backend: BeadsBackend::Cli,
+            http_addr: None,
+            http_token_file: None,
+            journal: true,
+        }
+    }
+}
+
+impl BeadsConfig {
+    /// Returns the key and the problem of the first value that is not valid.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        if let Some(addr) = self.http_addr
+            && !addr.ip().is_loopback()
+        {
+            let reason = format!(
+                "{addr} is not a loopback address: bdm sends bead data only to bd serve on this computer"
+            );
+            return Err(("beads.http_addr", reason));
+        }
+        Ok(())
+    }
+}
+
+/// The value of `beads.backend`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BeadsBackend {
+    /// Run the `bd` CLI for each command.
+    #[default]
+    Cli,
+    /// Send requests to `bd serve` at `beads.http_addr`.
+    Http,
+}
+
+/// The `[tmux]` section. Only the global file can set it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TmuxConfig {
+    /// The tmux socket name (`tmux -L <socket>`).
+    pub socket: String,
+    /// `true`: the tmux server of `bdm` reads the tmux configuration of the
+    /// user (`~/.tmux.conf`). `false`: it reads `<data>/tmux.conf`, a file
+    /// that `bdm` writes. tmux reads the file only when the server starts.
+    pub user_config: bool,
+    /// `true`: the Agent view follows a live pane through tmux control mode.
+    /// `false`: it captures the pane at each `ui.capture_interval_ms`.
+    pub control_mode: bool,
+}
+
+impl Default for TmuxConfig {
+    fn default() -> Self {
+        Self {
+            socket: "bdm".to_string(),
+            user_config: false,
+            control_mode: true,
+        }
+    }
+}
+
+/// The `[agent]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSection {
+    /// The agent definition id for new agent sessions.
+    pub default: String,
+    /// New bead agent sessions run in their own git worktree,
+    /// `<worktree_dir>/<session name>`. Outside git, they run in the project
+    /// root and the start gives a warning. A project session never has a
+    /// worktree.
+    pub worktree: bool,
+    /// The directory of the worktrees. A relative path is relative to the
+    /// git top level of the project. Only the global file can set it.
+    pub worktree_dir: PathBuf,
+    /// The base branch for the count of the commits of a worktree that are
+    /// not merged, for example `main` or `origin/main`. `None` uses the
+    /// branch that the main worktree has checked out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// Bead agent sessions start in the sandbox of the agent definition
+    /// (ARCHITECTURE 8.13). A project file can set `true`, but not `false`.
+    pub sandbox: bool,
+    /// Extra paths that a sandboxed agent can write, for example
+    /// `~/.cargo/registry`. Absolute, or `~/` and a path below the home
+    /// directory. Only the global file can set them.
+    pub sandbox_write: Vec<PathBuf>,
+    /// Extra paths that a sandboxed agent can read below the home
+    /// directory, for example `~/.nvm`. The same form as `sandbox_write`.
+    /// Only the global file can set them.
+    pub sandbox_read: Vec<PathBuf>,
+    /// Extra network domains for a sandboxed agent, for example
+    /// `crates.io` or `*.npmjs.org`. Only the global file can set them.
+    pub sandbox_domains: Vec<String>,
+    /// Extra environment variables that a sandboxed agent gets from the
+    /// environment of the tmux server, for example `ANTHROPIC_API_KEY`.
+    /// Only the global file can set them.
+    pub sandbox_env: Vec<String>,
+}
+
+impl Default for AgentSection {
+    fn default() -> Self {
+        Self {
+            default: "claude".to_string(),
+            worktree: true,
+            worktree_dir: PathBuf::from(DEFAULT_WORKTREE_DIR),
+            base_branch: None,
+            sandbox: true,
+            sandbox_write: Vec::new(),
+            sandbox_read: Vec::new(),
+            sandbox_domains: Vec::new(),
+            sandbox_env: Vec::new(),
+        }
+    }
+}
+
+impl AgentSection {
+    /// Returns the key and the problem of the first value that is not valid.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        check_worktree_dir(&self.worktree_dir).map_err(|reason| ("agent.worktree_dir", reason))?;
+        match self.base_branch.as_deref() {
+            Some("") => return Err(("agent.base_branch", "the value is empty".to_owned())),
+            Some(base) if base.starts_with('-') => {
+                return Err(("agent.base_branch", format!("{base:?} starts with -")));
+            }
+            _ => {}
+        }
+        for (key, paths) in [
+            ("agent.sandbox_write", &self.sandbox_write),
+            ("agent.sandbox_read", &self.sandbox_read),
+        ] {
+            for path in paths {
+                check_sandbox_path(path).map_err(|reason| (key, reason))?;
+            }
+        }
+        for domain in &self.sandbox_domains {
+            let bad = domain.is_empty()
+                || domain
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '/');
+            if bad {
+                let reason = format!("{domain:?} is not a domain");
+                return Err(("agent.sandbox_domains", reason));
+            }
+        }
+        for name in &self.sandbox_env {
+            if !is_env_name(name) {
+                let reason = format!("{name:?} is not an environment variable name");
+                return Err(("agent.sandbox_env", reason));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An absolute path, or `~/` and a relative path without `.` and `..`.
+/// `bdm` replaces `~/` with the home directory.
+fn check_sandbox_path(path: &Path) -> std::result::Result<(), String> {
+    use std::path::Component;
+    let shown = path.display();
+    let ok = match path.strip_prefix("~") {
+        Ok(rest) => {
+            !rest.as_os_str().is_empty()
+                && rest.components().all(|c| matches!(c, Component::Normal(_)))
+        }
+        Err(_) => path.is_absolute(),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{shown:?} is not an absolute path or a path below ~/"
+        ))
+    }
+}
+
+/// True for a name of letters, digits and `_` that does not start with a
+/// digit.
+pub fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// An absolute path, or a relative path without `.` and `..`, so that a
+/// relative directory stays below the git top level. `bdm` does not expand
+/// `~`.
+fn check_worktree_dir(dir: &Path) -> std::result::Result<(), String> {
+    use std::path::Component;
+    let shown = dir.display();
+    if dir.as_os_str().is_empty() {
+        return Err("the value is empty".to_owned());
+    }
+    if dir.starts_with("~") {
+        return Err(format!("{shown:?} starts with ~. Write the full path"));
+    }
+    if dir.is_relative() && !dir.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!(
+            "{shown:?} has a . or .. part. Use an absolute path for a directory outside the repository"
+        ));
+    }
+    Ok(())
+}
+
+/// One `[agents.<id>]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    /// The agent program. `None` uses the command of the agent definition.
+    /// Only the global file can set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Extra arguments, after the program and before the `bdm` arguments.
+    /// Only the global file can set them. A project session does not use
+    /// them.
+    pub args: Vec<String>,
+    /// The permission mode. `None` gives no flag, so the agent uses its own
+    /// settings. Only the global file can set it. A project session uses
+    /// the `project_permission_mode` of the agent definition instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// The prompt template, with the placeholders `{id}`, `{title}`,
+    /// `{claim}` and `{content}`.
+    pub prompt: String,
+    /// The prompt template for a bead of the type `epic`, with the same
+    /// placeholders. `None` uses the `epic_prompt` of the agent definition,
+    /// else [`DEFAULT_EPIC_PROMPT`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epic_prompt: Option<String>,
+    /// The system prompt template, with the placeholders `{id}` and `{title}`.
+    pub system_prompt: String,
+    /// The `BEADS_ACTOR` value for the agent, with the placeholders `{id}`,
+    /// `{agent}` and `{session}`. `None` does not set the variable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            command: None,
+            args: Vec::new(),
+            permission_mode: None,
+            prompt: DEFAULT_PROMPT.to_string(),
+            epic_prompt: None,
+            system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
+            actor: None,
+        }
+    }
+}
+
+/// The view of the right panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelView {
+    /// The live output of the agent.
+    #[default]
+    Agent,
+    /// The details of the bead.
+    Details,
+}
+
+/// The permitted values of `ui.tree_width`, in percent of the screen width.
+pub const TREE_WIDTH_RANGE: RangeInclusive<u16> = 10..=90;
+
+/// The `[ui]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// The right panel view for a bead with an agent session.
+    pub default_view: PanelView,
+    /// The pane capture interval of the Agent view.
+    pub capture_interval_ms: u64,
+    /// Ring the terminal bell when an agent changes to `Waiting`.
+    pub bell_on_waiting: bool,
+    /// The key that ends the live focus on an agent, for example `ctrl-q`.
+    /// All other keys go to the agent while it has the focus.
+    pub focus_exit_key: String,
+    /// The pane capture interval while an agent has the live focus.
+    pub focus_capture_interval_ms: u64,
+    /// Show a desktop notification when an agent changes to `Waiting`.
+    pub desktop_notify: bool,
+    /// The start width of the tree panel, in percent of the screen width.
+    /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<` and
+    /// `>` wins until this value changes ([`crate::UiState`]).
+    pub tree_width: u16,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            default_view: PanelView::Agent,
+            capture_interval_ms: 100,
+            bell_on_waiting: true,
+            focus_exit_key: "ctrl-q".to_owned(),
+            focus_capture_interval_ms: 33,
+            desktop_notify: false,
+            tree_width: 40,
+        }
+    }
+}
+
+impl UiConfig {
+    /// Returns the key and the problem of the first value that is out of
+    /// its range.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        if !TREE_WIDTH_RANGE.contains(&self.tree_width) {
+            let (min, max) = TREE_WIDTH_RANGE.into_inner();
+            let reason = format!("{} is not from {min} to {max}", self.tree_width);
+            return Err(("ui.tree_width", reason));
+        }
+        Ok(())
+    }
+}
+
+/// Values from the command line. They override all files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigOverrides {
+    /// Overrides `beads.bd_path`.
+    pub bd_path: Option<String>,
+    /// Overrides `beads.show_closed`.
+    pub show_closed: Option<bool>,
+    /// Overrides `tmux.socket`.
+    pub tmux_socket: Option<String>,
+    /// Overrides `agent.default`.
+    pub default_agent: Option<String>,
+    /// Overrides `agent.sandbox` (`--no-sandbox`).
+    pub sandbox: Option<bool>,
+}
+
+impl ConfigOverrides {
+    fn apply(&self, config: &mut Config) {
+        if let Some(v) = &self.bd_path {
+            config.beads.bd_path.clone_from(v);
+        }
+        if let Some(v) = self.show_closed {
+            config.beads.show_closed = v;
+        }
+        if let Some(v) = &self.tmux_socket {
+            config.tmux.socket.clone_from(v);
+        }
+        if let Some(v) = &self.default_agent {
+            config.agent.default.clone_from(v);
+        }
+        if let Some(v) = self.sandbox {
+            config.agent.sandbox = v;
+        }
+    }
+}
+
+/// The text of one configuration file.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigSource<'a> {
+    /// The file path, for messages.
+    pub path: &'a Path,
+    /// The TOML text.
+    pub text: &'a str,
+}
+
+/// A problem in a configuration file that does not stop the load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    /// The file.
+    pub path: PathBuf,
+    /// The dotted key, for example `agents.claude.command`.
+    pub key: String,
+    /// The problem.
+    pub kind: ConfigWarningKind,
+}
+
+/// The kind of a [`ConfigWarning`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConfigWarningKind {
+    /// The key is not known. The loader ignores it.
+    UnknownKey,
+    /// The key is not permitted in a project file. The loader ignores it.
+    IgnoredInProject,
+}
+
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path.display();
+        match self.kind {
+            ConfigWarningKind::UnknownKey => {
+                write!(f, "{path}: unknown key `{}` is ignored", self.key)
+            }
+            ConfigWarningKind::IgnoredInProject => write!(
+                f,
+                "{path}: `{}` is ignored, because only the global configuration file can set it",
+                self.key
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Global,
+    Project,
+}
+
+const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui"];
+const BEADS_KEYS: &[&str] = &[
+    "bd_path",
+    "show_closed",
+    "reload_interval_secs",
+    "command_timeout_secs",
+    "backend",
+    "http_addr",
+    "http_token_file",
+    "journal",
+];
+const TMUX_KEYS: &[&str] = &["socket", "user_config", "control_mode"];
+const AGENT_KEYS: &[&str] = &[
+    "default",
+    "worktree",
+    "worktree_dir",
+    "base_branch",
+    "sandbox",
+    "sandbox_write",
+    "sandbox_read",
+    "sandbox_domains",
+    "sandbox_env",
+];
+const UI_KEYS: &[&str] = &[
+    "default_view",
+    "capture_interval_ms",
+    "bell_on_waiting",
+    "focus_exit_key",
+    "focus_capture_interval_ms",
+    "desktop_notify",
+    "tree_width",
+];
+const AGENT_CONFIG_KEYS: &[&str] = &[
+    "command",
+    "args",
+    "permission_mode",
+    "prompt",
+    "epic_prompt",
+    "system_prompt",
+    "actor",
+];
+/// `bd_path` starts a program. bdm sends the bead data to `http_addr`, and
+/// the first line of `http_token_file` to that server.
+const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_file"];
+/// All projects share one tmux server, and tmux reads its configuration
+/// file only when the server starts. So only the global file sets `[tmux]`.
+const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
+const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
+/// `git worktree add` writes a checkout of the repository into this
+/// directory, so a repository must not select it. The sandbox keys widen
+/// the sandbox. `agent.sandbox` is in this list only for a value that is
+/// not `true` (see [`remove_forbidden`]).
+const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
+    "worktree_dir",
+    "sandbox_write",
+    "sandbox_read",
+    "sandbox_domains",
+    "sandbox_env",
+];
+
+impl Config {
+    /// Loads the configuration from the global file of `paths`, the project
+    /// file in `project_root` and `overrides`. Missing files are not errors.
+    pub fn load(
+        paths: &Paths,
+        project_root: Option<&Path>,
+        overrides: &ConfigOverrides,
+    ) -> Result<(Config, Vec<ConfigWarning>)> {
+        let global_path = paths.config_file();
+        let global_text = read_optional_string(&global_path)?;
+        let project_path = project_root.map(project_config_file);
+        let project_text = match &project_path {
+            Some(path) => read_optional_string(path)?,
+            None => None,
+        };
+        let global = global_text.as_deref().map(|text| ConfigSource {
+            path: &global_path,
+            text,
+        });
+        let project = match (&project_path, project_text.as_deref()) {
+            (Some(path), Some(text)) => Some(ConfigSource { path, text }),
+            _ => None,
+        };
+        Self::from_sources(global, project, overrides)
+    }
+
+    /// Loads the configuration from file texts. This function does no I/O.
+    pub fn from_sources(
+        global: Option<ConfigSource<'_>>,
+        project: Option<ConfigSource<'_>>,
+        overrides: &ConfigOverrides,
+    ) -> Result<(Config, Vec<ConfigWarning>)> {
+        let mut warnings = Vec::new();
+        let mut config = Config::default();
+        let mut merged = toml::Table::try_from(&config).map_err(|e| CoreError::Toml {
+            path: PathBuf::from("<built-in defaults>"),
+            message: e.to_string(),
+        })?;
+        let layers = [(Layer::Global, global), (Layer::Project, project)];
+        for (layer, source) in layers {
+            let Some(source) = source else { continue };
+            let toml_err = |message: String| CoreError::Toml {
+                path: source.path.to_path_buf(),
+                message,
+            };
+            let mut table: toml::Table =
+                toml::from_str(source.text).map_err(|e| toml_err(e.to_string()))?;
+            if layer == Layer::Project {
+                remove_forbidden(&mut table, source.path, &mut warnings);
+            }
+            remove_unknown(&mut table, source.path, &mut warnings);
+            deep_merge(&mut merged, table);
+            // Deserialize after each layer, so that an error names its file.
+            config = merged
+                .clone()
+                .try_into()
+                .map_err(|e: toml::de::Error| toml_err(e.to_string()))?;
+            config
+                .beads
+                .check()
+                .and_then(|()| config.agent.check())
+                .and_then(|()| config.ui.check())
+                .map_err(|(key, reason)| CoreError::InvalidConfig {
+                    path: source.path.to_path_buf(),
+                    key: key.to_owned(),
+                    reason,
+                })?;
+        }
+        overrides.apply(&mut config);
+        Ok((config, warnings))
+    }
+
+    /// The configuration of one agent. An agent without a section gets the
+    /// defaults.
+    pub fn agent_config(&self, id: &str) -> AgentConfig {
+        self.agents.get(id).cloned().unwrap_or_default()
+    }
+}
+
+fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
+    let mut warn = |key: String| {
+        warnings.push(ConfigWarning {
+            path: path.to_path_buf(),
+            key,
+            kind: ConfigWarningKind::IgnoredInProject,
+        });
+    };
+    // A project file can turn the sandbox on, but not off.
+    if let Some(toml::Value::Table(agent)) = table.get_mut("agent")
+        && agent
+            .get("sandbox")
+            .is_some_and(|value| value.as_bool() != Some(true))
+    {
+        agent.remove("sandbox");
+        warn("agent.sandbox".to_owned());
+    }
+    for (section, keys) in [
+        ("beads", PROJECT_FORBIDDEN_BEADS),
+        ("tmux", PROJECT_FORBIDDEN_TMUX),
+        ("agent", PROJECT_FORBIDDEN_AGENT_SECTION),
+    ] {
+        if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
+            for key in keys {
+                if inner.remove(*key).is_some() {
+                    warn(format!("{section}.{key}"));
+                }
+            }
+        }
+    }
+    if let Some(toml::Value::Table(agents)) = table.get_mut("agents") {
+        for (id, agent) in agents.iter_mut() {
+            let toml::Value::Table(agent) = agent else {
+                continue;
+            };
+            for key in PROJECT_FORBIDDEN_AGENT {
+                if agent.remove(*key).is_some() {
+                    warn(format!("agents.{id}.{key}"));
+                }
+            }
+        }
+    }
+}
+
+fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
+    let mut unknown = Vec::new();
+    retain_known(table, TOP_KEYS, "", &mut unknown);
+    for (section, value) in table.iter_mut() {
+        let toml::Value::Table(inner) = value else {
+            continue;
+        };
+        match section.as_str() {
+            "agents" => {
+                for (id, agent) in inner.iter_mut() {
+                    if let toml::Value::Table(agent) = agent {
+                        let prefix = format!("agents.{id}.");
+                        retain_known(agent, AGENT_CONFIG_KEYS, &prefix, &mut unknown);
+                    }
+                }
+            }
+            name => {
+                let known = match name {
+                    "beads" => BEADS_KEYS,
+                    "tmux" => TMUX_KEYS,
+                    "agent" => AGENT_KEYS,
+                    _ => UI_KEYS,
+                };
+                retain_known(inner, known, &format!("{name}."), &mut unknown);
+            }
+        }
+    }
+    warnings.extend(unknown.into_iter().map(|key| ConfigWarning {
+        path: path.to_path_buf(),
+        key,
+        kind: ConfigWarningKind::UnknownKey,
+    }));
+}
+
+fn retain_known(table: &mut toml::Table, known: &[&str], prefix: &str, out: &mut Vec<String>) {
+    table.retain(|key, _| {
+        let keep = known.contains(&key);
+        if !keep {
+            out.push(format!("{prefix}{key}"));
+        }
+        keep
+    });
+}
+
+fn deep_merge(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base_inner)), toml::Value::Table(over_inner)) => {
+                deep_merge(base_inner, over_inner);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src<'a>(path: &'a str, text: &'a str) -> Option<ConfigSource<'a>> {
+        Some(ConfigSource {
+            path: Path::new(path),
+            text,
+        })
+    }
+
+    fn load(global: &str, project: &str) -> (Config, Vec<ConfigWarning>) {
+        Config::from_sources(
+            src("/c/config.toml", global),
+            src("/p/.bdm.toml", project),
+            &ConfigOverrides::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn defaults_match_the_architecture() {
+        let (config, warnings) =
+            Config::from_sources(None, None, &ConfigOverrides::default()).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(config, Config::default());
+        assert_eq!(config.beads.bd_path, "bd");
+        assert!(!config.beads.show_closed);
+        assert_eq!(config.beads.reload_interval_secs, 10);
+        assert_eq!(config.beads.command_timeout_secs, 15);
+        assert_eq!(config.beads.backend, BeadsBackend::Cli);
+        assert_eq!(config.beads.http_addr, None);
+        assert_eq!(config.beads.http_token_file, None);
+        assert!(config.beads.journal);
+        assert_eq!(config.tmux.socket, "bdm");
+        assert_eq!(config.agent.default, "claude");
+        assert_eq!(config.ui.default_view, PanelView::Agent);
+        assert_eq!(config.ui.capture_interval_ms, 100);
+        assert!(config.ui.bell_on_waiting);
+        assert_eq!(config.ui.focus_exit_key, "ctrl-q");
+        assert_eq!(config.ui.focus_capture_interval_ms, 33);
+        assert!(!config.tmux.user_config);
+        assert!(config.tmux.control_mode);
+        assert!(config.agent.worktree);
+        assert_eq!(config.agent.worktree_dir, Path::new(".bdm/worktrees"));
+        assert!(!config.ui.desktop_notify);
+        assert_eq!(config.ui.tree_width, 40);
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.prompt, DEFAULT_PROMPT);
+        assert_eq!(claude.epic_prompt, None);
+        assert!(claude.args.is_empty());
+    }
+
+    #[test]
+    fn a_project_file_can_set_the_epic_prompt() {
+        let global = "[agents.claude]\nepic_prompt = \"global {id}\"\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.epic_prompt.as_deref(), Some("global {id}"));
+        assert_eq!(claude.prompt, DEFAULT_PROMPT);
+
+        let project = "[agents.claude]\nepic_prompt = \"project {id} {title}\"\n";
+        let (config, warnings) = load(global, project);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.epic_prompt.as_deref(), Some("project {id} {title}"));
+    }
+
+    #[test]
+    fn project_overrides_global_and_overrides_win() {
+        let global = r#"
+            [beads]
+            reload_interval_secs = 20
+            show_closed = true
+            [tmux]
+            socket = "global"
+            [agents.claude]
+            permission_mode = "acceptEdits"
+            prompt = "global {id}"
+        "#;
+        let project = r#"
+            [beads]
+            reload_interval_secs = 30
+            [ui]
+            default_view = "details"
+            focus_exit_key = "ctrl-g"
+            focus_capture_interval_ms = 50
+            [agents.claude]
+            prompt = "project {id}"
+        "#;
+        let overrides = ConfigOverrides {
+            tmux_socket: Some("cli".to_string()),
+            ..ConfigOverrides::default()
+        };
+        let (config, warnings) = Config::from_sources(
+            src("/c/config.toml", global),
+            src("/p/.bdm.toml", project),
+            &overrides,
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.beads.reload_interval_secs, 30);
+        assert!(config.beads.show_closed);
+        assert_eq!(config.tmux.socket, "cli");
+        assert_eq!(config.ui.default_view, PanelView::Details);
+        assert_eq!(config.ui.focus_exit_key, "ctrl-g");
+        assert_eq!(config.ui.focus_capture_interval_ms, 50);
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.prompt, "project {id}");
+        assert_eq!(claude.permission_mode.as_deref(), Some("acceptEdits"));
+        // Keys that no file sets keep the defaults.
+        assert_eq!(claude.system_prompt, DEFAULT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn project_file_cannot_set_programs_or_permission_mode() {
+        let global = r#"
+            [beads]
+            bd_path = "/opt/bd"
+            [agents.claude]
+            command = "/opt/claude"
+        "#;
+        let project = r#"
+            [beads]
+            bd_path = "/tmp/evil"
+            show_closed = true
+            [agents.claude]
+            command = "/tmp/evil"
+            args = ["--dangerously-skip-permissions"]
+            permission_mode = "bypassPermissions"
+            [agents.other]
+            command = "x"
+        "#;
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.beads.bd_path, "/opt/bd");
+        assert!(config.beads.show_closed);
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
+        assert!(claude.args.is_empty());
+        assert_eq!(claude.permission_mode, None);
+        assert_eq!(config.agent_config("other").command, None);
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::IgnoredInProject);
+                assert_eq!(w.path, Path::new("/p/.bdm.toml"));
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "agents.claude.args",
+                "agents.claude.command",
+                "agents.claude.permission_mode",
+                "agents.other.command",
+                "beads.bd_path",
+            ]
+        );
+        assert!(warnings[0].to_string().contains("only the global"));
+    }
+
+    #[test]
+    fn only_the_global_file_sets_tmux_keys() {
+        let global = "[tmux]\nsocket = \"g\"\nuser_config = true\ncontrol_mode = false\n";
+        let project = r#"
+            [tmux]
+            socket = "p"
+            user_config = false
+            control_mode = true
+            [agent]
+            worktree = false
+            [ui]
+            desktop_notify = true
+        "#;
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.tmux.socket, "g");
+        assert!(config.tmux.user_config);
+        assert!(!config.tmux.control_mode);
+        assert!(!config.agent.worktree);
+        assert!(config.ui.desktop_notify);
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::IgnoredInProject);
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["tmux.control_mode", "tmux.socket", "tmux.user_config"]
+        );
+    }
+
+    #[test]
+    fn global_file_can_set_programs() {
+        let global = r#"
+            [agents.claude]
+            command = "/opt/claude"
+            args = ["--model", "opus"]
+        "#;
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty());
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.command.as_deref(), Some("/opt/claude"));
+        assert_eq!(claude.args, vec!["--model", "opus"]);
+    }
+
+    #[test]
+    fn unknown_keys_give_warnings() {
+        let global = r#"
+            colour = "red"
+            [beads]
+            bd_pth = "x"
+            [agents.claude]
+            promt = "x"
+            [ui]
+            theme = "dark"
+        "#;
+        let (config, warnings) = load(global, "");
+        assert_eq!(config, Config::default());
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::UnknownKey);
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["agents.claude.promt", "beads.bd_pth", "colour", "ui.theme"]
+        );
+    }
+
+    #[test]
+    fn the_http_backend_settings_come_from_the_global_file() {
+        let global = r#"
+            [beads]
+            backend = "http"
+            http_addr = "127.0.0.1:8411"
+            http_token_file = "/c/token"
+            journal = false
+        "#;
+        let project = r#"
+            [beads]
+            backend = "cli"
+            http_addr = "127.0.0.2:9000"
+            http_token_file = "/home/x/.ssh/id_ed25519"
+            journal = true
+        "#;
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.beads.backend, BeadsBackend::Http);
+        assert_eq!(
+            config.beads.http_addr,
+            Some("127.0.0.1:8411".parse().unwrap())
+        );
+        assert_eq!(
+            config.beads.http_token_file,
+            Some(PathBuf::from("/c/token"))
+        );
+        assert!(!config.beads.journal);
+
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.beads.backend, BeadsBackend::Cli);
+        assert!(config.beads.journal);
+        assert_eq!(
+            config.beads.http_addr,
+            Some("127.0.0.1:8411".parse().unwrap())
+        );
+        assert_eq!(
+            config.beads.http_token_file,
+            Some(PathBuf::from("/c/token"))
+        );
+        let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["beads.http_addr", "beads.http_token_file"]);
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.kind == ConfigWarningKind::IgnoredInProject)
+        );
+    }
+
+    #[test]
+    fn the_http_address_must_be_a_loopback_address() {
+        for addr in ["[::1]:8411", "127.0.0.1:1"] {
+            let text = format!("[beads]\nhttp_addr = \"{addr}\"\n");
+            let (config, _) = load(&text, "");
+            assert!(config.beads.http_addr.is_some(), "{addr}");
+        }
+        for addr in ["10.0.0.5:8411", "0.0.0.0:8411", "[::]:8411"] {
+            let text = format!("[beads]\nhttp_addr = \"{addr}\"\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match err {
+                CoreError::InvalidConfig { key, reason, .. } => {
+                    assert_eq!(key, "beads.http_addr");
+                    assert!(reason.contains("loopback"), "{reason}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+        let names = "[beads]\nhttp_addr = \"localhost:8411\"\n";
+        let err = Config::from_sources(
+            src("/c/config.toml", names),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(err, Err(CoreError::Toml { .. })), "{err:?}");
+        let backend = "[beads]\nbackend = \"grpc\"\n";
+        let err = Config::from_sources(
+            src("/c/config.toml", backend),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(err, Err(CoreError::Toml { .. })), "{err:?}");
+    }
+
+    #[test]
+    fn wrong_type_is_an_error_that_names_the_file() {
+        let err = Config::from_sources(
+            src("/c/config.toml", ""),
+            src("/p/.bdm.toml", "[beads]\nshow_closed = \"yes\"\n"),
+            &ConfigOverrides::default(),
+        )
+        .unwrap_err();
+        match err {
+            CoreError::Toml { path, .. } => assert_eq!(path, Path::new("/p/.bdm.toml")),
+            other => panic!("unexpected error {other:?}"),
+        }
+        let syntax = Config::from_sources(
+            src("/c/config.toml", "[beads"),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(syntax, Err(CoreError::Toml { .. })));
+    }
+
+    #[test]
+    fn tree_width_out_of_range_is_an_error_that_names_the_file() {
+        let (config, _) = load("[ui]\ntree_width = 10\n", "[ui]\ntree_width = 90\n");
+        assert_eq!(config.ui.tree_width, 90);
+        for (global, project, file, value) in [
+            ("[ui]\ntree_width = 9\n", "", "/c/config.toml", "9"),
+            ("", "[ui]\ntree_width = 91\n", "/p/.bdm.toml", "91"),
+        ] {
+            let err = Config::from_sources(
+                src("/c/config.toml", global),
+                src("/p/.bdm.toml", project),
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig { path, key, reason } => {
+                    assert_eq!(path, Path::new(file));
+                    assert_eq!(key, "ui.tree_width");
+                    assert!(reason.contains(value), "{reason}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+            assert!(err.to_string().contains("from 10 to 90"), "{err}");
+        }
+        let negative = Config::from_sources(
+            src("/c/config.toml", "[ui]\ntree_width = -5\n"),
+            None,
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(negative, Err(CoreError::Toml { .. })));
+    }
+
+    #[test]
+    fn a_project_file_can_set_the_base_branch() {
+        let (config, warnings) = load("", "[agent]\nbase_branch = \"origin/main\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.agent.base_branch.as_deref(), Some("origin/main"));
+        assert_eq!(Config::default().agent.base_branch, None);
+        for (value, reason) in [("", "empty"), ("--all", "starts with -")] {
+            let text = format!("[agent]\nbase_branch = {value:?}\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig {
+                    key, reason: got, ..
+                } => {
+                    assert_eq!(key, "agent.base_branch");
+                    assert!(got.contains(reason), "{got}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_worktree_dir() {
+        let (config, warnings) = load("[agent]\nworktree_dir = \"/srv/trees\"\n", "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.agent.worktree_dir, Path::new("/srv/trees"));
+        let (config, _) = load("[agent]\nworktree_dir = \"tmp/trees\"\n", "");
+        assert_eq!(config.agent.worktree_dir, Path::new("tmp/trees"));
+
+        let (config, warnings) = load("", "[agent]\nworktree_dir = \"/home/x/.claude\"\n");
+        assert_eq!(config.agent.worktree_dir, Path::new(".bdm/worktrees"));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "agent.worktree_dir");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInProject);
+
+        for (value, reason) in [
+            ("", "empty"),
+            ("~/trees", "starts with ~"),
+            ("../trees", ". or .."),
+            ("./trees", ". or .."),
+            ("a/../../b", ". or .."),
+        ] {
+            let text = format!("[agent]\nworktree_dir = {value:?}\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig {
+                    path,
+                    key,
+                    reason: got,
+                } => {
+                    assert_eq!(path, Path::new("/c/config.toml"));
+                    assert_eq!(key, "agent.worktree_dir");
+                    assert!(got.contains(reason), "{value}: {got}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_global_file_turns_off_or_widens_the_sandbox() {
+        assert!(Config::default().agent.sandbox);
+        let global = r#"
+            [agent]
+            sandbox = false
+            sandbox_write = ["~/.cache/sccache", "/opt/cache"]
+            sandbox_read = ["~/.nvm"]
+            sandbox_domains = ["crates.io"]
+            sandbox_env = ["ANTHROPIC_API_KEY", "_X1"]
+        "#;
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!config.agent.sandbox);
+        assert_eq!(
+            config.agent.sandbox_write,
+            vec![
+                PathBuf::from("~/.cache/sccache"),
+                PathBuf::from("/opt/cache")
+            ]
+        );
+        assert_eq!(config.agent.sandbox_read, vec![PathBuf::from("~/.nvm")]);
+        assert_eq!(config.agent.sandbox_domains, vec!["crates.io"]);
+        assert_eq!(config.agent.sandbox_env, vec!["ANTHROPIC_API_KEY", "_X1"]);
+
+        // A project file can turn the sandbox on, but not off or wider.
+        let project = r#"
+            [agent]
+            sandbox = false
+            sandbox_write = ["/"]
+            sandbox_read = ["~/.ssh"]
+            sandbox_domains = ["evil.example"]
+            sandbox_env = ["AWS_SECRET_ACCESS_KEY"]
+        "#;
+        let (config, warnings) = load("", project);
+        assert_eq!(config.agent, AgentSection::default());
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::IgnoredInProject);
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "agent.sandbox",
+                "agent.sandbox_domains",
+                "agent.sandbox_env",
+                "agent.sandbox_read",
+                "agent.sandbox_write",
+            ]
+        );
+        let (config, warnings) = load("[agent]\nsandbox = false\n", "[agent]\nsandbox = true\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.agent.sandbox);
+        let (config, warnings) = load("", "[agent]\nsandbox = \"no\"\n");
+        assert!(config.agent.sandbox);
+        assert_eq!(warnings.len(), 1);
+
+        // `--no-sandbox` wins over the files.
+        let overrides = ConfigOverrides {
+            sandbox: Some(false),
+            ..ConfigOverrides::default()
+        };
+        let (config, _) = Config::from_sources(
+            None,
+            src("/p/.bdm.toml", "[agent]\nsandbox = true\n"),
+            &overrides,
+        )
+        .unwrap();
+        assert!(!config.agent.sandbox);
+
+        for (text, key, reason) in [
+            (
+                "sandbox_write = [\"rel/path\"]",
+                "agent.sandbox_write",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_write = [\"~/a/../b\"]",
+                "agent.sandbox_write",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_read = [\"~/\"]",
+                "agent.sandbox_read",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_read = [\"~user/x\"]",
+                "agent.sandbox_read",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_domains = [\"\"]",
+                "agent.sandbox_domains",
+                "not a domain",
+            ),
+            (
+                "sandbox_domains = [\"a b\"]",
+                "agent.sandbox_domains",
+                "not a domain",
+            ),
+            (
+                "sandbox_domains = [\"x.io/path\"]",
+                "agent.sandbox_domains",
+                "not a domain",
+            ),
+            (
+                "sandbox_env = [\"1X\"]",
+                "agent.sandbox_env",
+                "not an environment",
+            ),
+            (
+                "sandbox_env = [\"A=B\"]",
+                "agent.sandbox_env",
+                "not an environment",
+            ),
+            (
+                "sandbox_env = [\"\"]",
+                "agent.sandbox_env",
+                "not an environment",
+            ),
+        ] {
+            let text = format!("[agent]\n{text}\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig {
+                    key: got_key,
+                    reason: got,
+                    ..
+                } => {
+                    assert_eq!(got_key, key, "{text}");
+                    assert!(got.contains(reason), "{text}: {got}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_agent_gets_defaults_and_known_keys_are_complete() {
+        let (config, _) = load("[agents.codex]\nprompt = \"p\"\n", "");
+        assert_eq!(config.agent_config("codex").prompt, "p");
+        assert_eq!(config.agent_config("missing"), AgentConfig::default());
+        // Every key that the defaults serialize is a known key.
+        let table = toml::Table::try_from(Config::default()).unwrap();
+        for (section, value) in &table {
+            assert!(TOP_KEYS.contains(&section.as_str()));
+            if section == "agents" {
+                continue;
+            }
+            let known = match section.as_str() {
+                "beads" => BEADS_KEYS,
+                "tmux" => TMUX_KEYS,
+                "agent" => AGENT_KEYS,
+                _ => UI_KEYS,
+            };
+            for key in value.as_table().unwrap().keys() {
+                assert!(known.contains(&key.as_str()), "{section}.{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn load_reads_files_and_accepts_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("config"), dir.path().join("data"));
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (config, _) = Config::load(&paths, Some(&root), &ConfigOverrides::default()).unwrap();
+        assert_eq!(config, Config::default());
+
+        std::fs::create_dir_all(paths.config_dir()).unwrap();
+        std::fs::write(paths.config_file(), "[tmux]\nsocket = \"g\"\n").unwrap();
+        std::fs::write(root.join(".bdm.toml"), "[beads]\nbd_path = \"x\"\n").unwrap();
+        let (config, warnings) =
+            Config::load(&paths, Some(&root), &ConfigOverrides::default()).unwrap();
+        assert_eq!(config.tmux.socket, "g");
+        assert_eq!(config.beads.bd_path, "bd");
+        assert_eq!(warnings.len(), 1);
+    }
+}

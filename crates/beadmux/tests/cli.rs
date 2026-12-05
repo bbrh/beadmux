@@ -1,0 +1,650 @@
+//! Tests of the `bdm` binary: the `bdm hook` fast path, and a full CLI flow
+//! with a fake `bd`, a fake agent and a private tmux server.
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const BDM: &str = env!("CARGO_BIN_EXE_bdm");
+const WAIT: Duration = Duration::from_secs(5);
+
+static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
+
+/// Answers `where`, `version`, `show` and `update` like `bd`. `@WS@` is the
+/// workspace. `update` writes its arguments to `bd-updates.log`.
+const FAKE_BD: &str = r#"#!/bin/sh
+case "$1" in
+  where) echo '{"path": "@WS@", "prefix": "t"}' ;;
+  version) echo '{"version": "1.0.5"}' ;;
+  show)
+    id="$4"
+    printf '[{"id": "%s", "title": "Fake title of %s", "description": "Fake description of %s", "status": "open", "priority": 2, "issue_type": "task", "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z"}]\n' "$id" "$id" "$id"
+    ;;
+  update) echo "$*" >> "$(dirname "$0")/bd-updates.log" ;;
+  *) echo "fake bd: unknown command $1" >&2; exit 1 ;;
+esac
+"#;
+
+/// Answers `--version`, and `session list` with an empty list. Else writes
+/// its arguments and its environment, and echoes input lines.
+const FAKE_AGENT: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
+if [ "$1" = "session" ]; then exit 0; fi
+dir="$BDM_DATA_DIR/argv"
+mkdir -p "$dir"
+env > "$dir/$BDM_SESSION.env"
+for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDM_SESSION.tmp"
+mv "$dir/$BDM_SESSION.tmp" "$dir/$BDM_SESSION"
+echo "fake agent ready"
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    project: PathBuf,
+    socket: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical path");
+        let project = base.join("project");
+        let workspace = project.join(".beads");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let bd = FAKE_BD.replace("@WS@", &workspace.display().to_string());
+        write_script(&base.join("bd"), &bd);
+        write_script(&base.join("agent.sh"), FAKE_AGENT);
+        std::fs::create_dir_all(base.join("config")).expect("config dir");
+        let agent = base.join("agent.sh");
+        let config: String = ["claude", "codex", "opencode"]
+            .iter()
+            .map(|id| format!("[agents.{id}]\ncommand = \"{}\"\n", agent.display()))
+            .collect();
+        std::fs::write(base.join("config/config.toml"), config).expect("config file");
+        let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
+        let socket = format!("bdm-test-{}-cli-{n}", std::process::id());
+        // A server without the configuration of the user. The binary then
+        // connects to it and does not start its own server.
+        let status = tmux(&socket)
+            .args([
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                "keep",
+                "sleep",
+                "600",
+            ])
+            .status()
+            .expect("start tmux");
+        assert!(status.success());
+        Self {
+            _dir: dir,
+            base,
+            project,
+            socket,
+        }
+    }
+
+    fn bdm(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(BDM);
+        command
+            .arg("--bd")
+            .arg(self.base.join("bd"))
+            .args(["--socket", &self.socket, "-C"])
+            .arg(&self.project)
+            .args(args)
+            .env("BDM_CONFIG_DIR", self.base.join("config"))
+            .env("BDM_DATA_DIR", self.base.join("data"))
+            .env_remove("BDM_SESSION")
+            .env_remove("TMUX")
+            .stdin(Stdio::null());
+        command.output().expect("run bdm")
+    }
+
+    fn bdm_ok(&self, args: &[&str]) -> String {
+        let output = self.bdm(args);
+        assert!(
+            output.status.success(),
+            "bdm {args:?}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8 stdout")
+    }
+
+    /// The names of the environment variables of the agent of `session`.
+    /// Call it after [`Fixture::argv`].
+    fn env_names(&self, session: &str) -> Vec<String> {
+        let path = self.base.join("data/argv").join(format!("{session}.env"));
+        let text = std::fs::read_to_string(path).expect("env file");
+        text.lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_owned()))
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    fn ls_json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.bdm_ok(&["ls", "--json"])).expect("ls json")
+    }
+
+    fn argv(&self, session: &str) -> Vec<String> {
+        let path = self.base.join("data/argv").join(session);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Ok(bytes) = std::fs::read(&path) {
+                return String::from_utf8_lossy(&bytes)
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect();
+            }
+            assert!(Instant::now() < deadline, "no argv file");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = tmux(&self.socket)
+            .arg("kill-server")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Some(path) = socket_path(&self.socket) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// tmux keeps its socket file after `kill-server`.
+fn socket_path(socket: &str) -> Option<PathBuf> {
+    let output = Command::new("id").arg("-u").output().ok()?;
+    let uid = String::from_utf8(output.stdout).ok()?;
+    let dir = std::env::var_os("TMUX_TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    Some(dir.join(format!("tmux-{}", uid.trim())).join(socket))
+}
+
+fn tmux(socket: &str) -> Command {
+    let mut command = Command::new("tmux");
+    command
+        .args(["-L", socket])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE");
+    command
+}
+
+fn write_script(path: &Path, body: &str) {
+    std::fs::write(path, body).expect("write script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+fn run_hook(data: &Path, session: Option<&str>, args: &[&str], input: &str) -> Output {
+    let mut command = Command::new(BDM);
+    command
+        .arg("hook")
+        .args(args)
+        .env("BDM_DATA_DIR", data)
+        .env("BDM_CONFIG_DIR", data.join("config"))
+        .env_remove("BDM_SESSION")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(session) = session {
+        command.env("BDM_SESSION", session);
+    }
+    let mut child = command.spawn().expect("run bdm hook");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait for bdm hook")
+}
+
+#[test]
+fn hook_writes_a_record_and_exits_with_zero() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let input = r#"{"hook_event_name": "Notification", "session_id": "abc", "notification_type": "permission_prompt"}"#;
+    let started = Instant::now();
+    let output = run_hook(
+        dir.path(),
+        Some("bdm-x_1"),
+        &["--event", "Notification", "--status", "waiting"],
+        input,
+    );
+    let elapsed = started.elapsed();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("hooks/bdm-x_1.json")).expect("hook record"),
+    )
+    .expect("json record");
+    assert_eq!(record["status"], "waiting");
+    assert_eq!(record["event"], "Notification");
+    assert_eq!(record["agent_session_id"], "abc");
+    // The limit is 50 ms for a release build. A debug build under test load
+    // is slower, so this check only catches a hook that loads too much.
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+}
+
+#[test]
+fn hook_exits_with_zero_without_a_session_or_with_bad_input() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let output = run_hook(dir.path(), None, &["--status", "idle"], "{}");
+    assert!(output.status.success());
+    assert!(!dir.path().join("hooks").exists());
+
+    let output = run_hook(dir.path(), Some("bdm-x_1"), &["--bogus"], "not json");
+    assert!(output.status.success());
+
+    let output = run_hook(
+        Path::new("/dev/null/bdm"),
+        Some("bdm-x_1"),
+        &["--status", "idle"],
+        "{}",
+    );
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn cli_flow_with_fake_bd_and_fake_agent() {
+    let fx = Fixture::new();
+
+    let doctor = fx.bdm_ok(&["doctor"]);
+    assert!(doctor.contains("ok       9.9.9 (Fake Agent)"), "{doctor}");
+    assert!(
+        doctor.contains(&fx.project.display().to_string()),
+        "{doctor}"
+    );
+
+    let started = fx.bdm_ok(&["start", "t-1.2", "--size", "100x30"]);
+    assert!(
+        started.contains("Started agent session bdm-t-1_2 on bead t-1.2 with claude (100x30)."),
+        "{started}"
+    );
+    let argv = fx.argv("bdm-t-1_2");
+    assert_eq!(argv[0], "--session-id");
+    let prompt = argv.last().expect("prompt");
+    assert!(prompt.contains("Fake title of t-1.2"), "{prompt}");
+    assert!(prompt.contains("bdm claimed the bead for you."), "{prompt}");
+    assert!(
+        prompt.contains("## Description\n\nFake description of t-1.2"),
+        "{prompt}"
+    );
+    let updates = std::fs::read_to_string(fx.base.join("bd-updates.log")).expect("claim log");
+    assert_eq!(updates, "update --claim -- t-1.2\n");
+    let refused = fx.bdm(&["start", "t-1.2"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .starts_with("bdm: bead t-1.2 has a running agent session")
+    );
+
+    // The agent runs `bdm hook`. Simulate it.
+    let output = run_hook(
+        &fx.base.join("data"),
+        Some("bdm-t-1_2"),
+        &["--event", "Notification", "--status", "waiting"],
+        "{}",
+    );
+    assert!(output.status.success());
+    let sessions = fx.ls_json();
+    assert_eq!(sessions[0]["session"], "bdm-t-1_2");
+    assert_eq!(sessions[0]["status"], "waiting");
+    let table = fx.bdm_ok(&["ls"]);
+    assert!(
+        table
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.contains("Waiting")),
+        "{table}"
+    );
+
+    fx.bdm_ok(&["stop", "t-1.2"]);
+    assert_eq!(fx.ls_json()[0]["status"], "exited");
+
+    std::fs::remove_file(fx.base.join("data/argv/bdm-t-1_2")).expect("remove argv");
+    let resumed = fx.bdm_ok(&["resume", "t-1.2", "--size", "100x30"]);
+    assert!(
+        resumed.contains("Resumed agent session bdm-t-1_2"),
+        "{resumed}"
+    );
+    assert_eq!(fx.argv("bdm-t-1_2")[0], "--resume");
+    assert!(fx.ls_json()[0]["resumed_at"].is_string());
+
+    let missing = fx.bdm(&["attach", "nothing"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no agent session for nothing"));
+
+    fx.bdm_ok(&["stop", "bdm-t-1_2"]);
+    assert_eq!(fx.ls_json()[0]["status"], "exited");
+
+    // A project session: the project root, no bead, no prompt.
+    let started = fx.bdm_ok(&["start", "--project", "--size", "100x30"]);
+    let expected = format!(
+        "Started project session bdm-root-project with claude in {} (100x30).",
+        fx.project.display()
+    );
+    assert!(started.contains(&expected), "{started}");
+    let argv = fx.argv("bdm-root-project");
+    assert_eq!(argv[0], "--session-id");
+    assert_eq!(argv[argv.len() - 2..], ["--permission-mode", "default"]);
+    let sessions = fx.ls_json();
+    assert_eq!(sessions[1]["session"], "bdm-root-project");
+    assert_eq!(sessions[1]["bead_id"], serde_json::Value::Null);
+    let refused = fx.bdm(&["start", "--project"]);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .starts_with("bdm: the project root has a running agent session (bdm-root-project)")
+    );
+    let stopped = fx.bdm_ok(&["stop", "bdm-root-project"]);
+    assert!(
+        stopped.contains("Stopped agent session bdm-root-project in the project root."),
+        "{stopped}"
+    );
+}
+
+#[test]
+fn start_takes_the_agent_from_the_command_line() {
+    let fx = Fixture::new();
+
+    // Codex has no sandbox, so a bead start needs --no-sandbox. The check
+    // comes before the claim.
+    let refused = fx.bdm(&["start", "t-1.3", "--agent", "codex"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).starts_with("bdm: the Codex agent has no sandbox"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!fx.base.join("bd-updates.log").exists());
+
+    let started = fx.bdm_ok(&[
+        "start",
+        "t-1.3",
+        "--agent",
+        "codex",
+        "--size",
+        "100x30",
+        "--no-sandbox",
+    ]);
+    assert!(
+        started.contains("Started agent session bdm-t-1_3 on bead t-1.3 with codex (100x30)."),
+        "{started}"
+    );
+    let argv = fx.argv("bdm-t-1_3");
+    assert_eq!(argv[0], "-c");
+    assert!(argv[1].starts_with("developer_instructions=\""), "{argv:?}");
+    assert_eq!(argv[argv.len() - 2], "--");
+    assert!(argv[argv.len() - 1].contains("Fake title of t-1.3"));
+    let sessions = fx.ls_json();
+    assert_eq!(sessions[0]["agent"], "codex");
+    assert_eq!(sessions[0]["agent_session_id"], serde_json::Value::Null);
+    fx.bdm_ok(&["stop", "t-1.3"]);
+    std::fs::remove_file(fx.base.join("data/argv/bdm-t-1_3")).expect("remove argv");
+    fx.bdm_ok(&["resume", "t-1.3", "--size", "100x30", "--no-sandbox"]);
+    assert_eq!(fx.argv("bdm-t-1_3")[..2], ["resume", "--last"]);
+    fx.bdm_ok(&["stop", "t-1.3"]);
+
+    let started = fx.bdm_ok(&[
+        "start",
+        "--project",
+        "--agent",
+        "opencode",
+        "--size",
+        "100x30",
+    ]);
+    let expected = format!(
+        "Started project session bdm-root-project with opencode in {} (100x30).",
+        fx.project.display()
+    );
+    assert!(started.contains(&expected), "{started}");
+    // A project session has no prompt, and OpenCode has no permission flag.
+    assert!(fx.argv("bdm-root-project").is_empty());
+    fx.bdm_ok(&["stop", "bdm-root-project"]);
+    // OpenCode makes a session only for a prompt, so the list has none.
+    let refused = fx.bdm(&["resume", "bdm-root-project"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let expected = format!(
+        "bdm: cannot find the OpenCode session of bdm-root-project, so bdm-root-project \
+         cannot resume: the session list has no new session in {}",
+        fx.project.display()
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).starts_with(&expected),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    let unknown = fx.bdm(&["start", "t-1.4", "--agent", "nope"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("unknown agent \"nope\""),
+        "{}",
+        String::from_utf8_lossy(&unknown.stderr)
+    );
+}
+
+#[test]
+fn doctor_and_start_check_the_cli_of_each_agent() {
+    let fx = Fixture::new();
+    let agent = fx.base.join("agent.sh");
+    let config = format!(
+        "[agents.claude]\ncommand = \"{}\"\n[agents.codex]\ncommand = \"{}\"\n",
+        agent.display(),
+        fx.base.join("no-codex").display()
+    );
+    std::fs::write(fx.base.join("config/config.toml"), config).expect("config file");
+    let codex_missing = "npm install -g @openai/codex, or brew install --cask codex";
+
+    // Only the CLI of the default agent changes the exit code.
+    let doctor = fx.bdm_ok(&["doctor"]);
+    let has_line = |key: &str, value: &str| {
+        doctor.lines().any(|line| {
+            line.strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start() == value)
+        })
+    };
+    assert!(
+        has_line("agent claude", "ok       9.9.9 (Fake Agent)"),
+        "{doctor}"
+    );
+    assert!(
+        has_line(
+            "agent codex",
+            &format!("missing  {codex_missing}  (no sandbox)")
+        ),
+        "{doctor}"
+    );
+    assert!(has_line("default agent", "claude"), "{doctor}");
+
+    let refused = fx.bdm(&["start", "t-1.3", "--agent", "codex"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!("bdm: the Codex CLI is not installed: {codex_missing}\n")
+    );
+    // The check comes before the claim.
+    assert!(!fx.base.join("bd-updates.log").exists());
+}
+
+/// The names that a sandboxed agent can get: the allowlist of `bdm
+/// agent-exec`, the `LC_*` names, the variables of the launch plan and of
+/// the sandbox, the names of `agent.sandbox_env`, and the names that `sh`
+/// adds itself.
+fn allowed_name(name: &str) -> bool {
+    const ALLOWED: [&str; 20] = [
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "COLORTERM",
+        "LANG",
+        "TMPDIR",
+        "TZ",
+        "BDM_SESSION",
+        "BDM_CONFIG_DIR",
+        "BDM_DATA_DIR",
+        "BEADS_DIR",
+        "DOLT_ROOT_PATH",
+        "MY_PASS_KEY",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+    ];
+    ALLOWED.contains(&name) || name.starts_with("LC_")
+}
+
+#[test]
+fn a_sandboxed_agent_gets_a_reduced_environment() {
+    let fx = Fixture::new();
+    let agent = fx.base.join("agent.sh");
+    let config = format!(
+        "[agent]\nsandbox_env = [\"MY_PASS_KEY\"]\n[agents.claude]\ncommand = \"{}\"\n",
+        agent.display()
+    );
+    std::fs::write(fx.base.join("config/config.toml"), config).expect("config file");
+    // The tmux server gives its global environment to each new session.
+    for (name, value) in [("SECRET_TOKEN", "s3cr3t"), ("MY_PASS_KEY", "k")] {
+        let status = tmux(&fx.socket)
+            .args(["set-environment", "-g", name, value])
+            .status()
+            .expect("set-environment");
+        assert!(status.success());
+    }
+
+    fx.bdm_ok(&["start", "t-1.5", "--size", "100x30"]);
+    let argv = fx.argv("bdm-t-1_5");
+    assert_eq!(argv[0], "--session-id");
+    let names = fx.env_names("bdm-t-1_5");
+    let extra: Vec<&String> = names.iter().filter(|name| !allowed_name(name)).collect();
+    assert!(extra.is_empty(), "{extra:?} in {names:?}");
+    for name in [
+        "MY_PASS_KEY",
+        "BDM_SESSION",
+        "BEADS_DIR",
+        "DOLT_ROOT_PATH",
+        "PATH",
+    ] {
+        assert!(names.iter().any(|n| n == name), "{name} not in {names:?}");
+    }
+    let settings: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(fx.base.join("data/sessions/bdm-t-1_5/settings.json")).expect("settings"),
+    )
+    .expect("settings json");
+    assert_eq!(settings["sandbox"]["enabled"], true);
+    assert!(fx.base.join("data/sessions/bdm-t-1_5/plan.json").exists());
+    fx.bdm_ok(&["stop", "t-1.5"]);
+
+    // Without the sandbox, and in a project session, the agent gets the
+    // full environment, as before.
+    fx.bdm_ok(&["start", "t-1.6", "--size", "100x30", "--no-sandbox"]);
+    fx.argv("bdm-t-1_6");
+    assert!(
+        fx.env_names("bdm-t-1_6")
+            .iter()
+            .any(|n| n == "SECRET_TOKEN")
+    );
+    let settings: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(fx.base.join("data/sessions/bdm-t-1_6/settings.json")).expect("settings"),
+    )
+    .expect("settings json");
+    assert!(settings.get("sandbox").is_none(), "{settings}");
+    assert!(!fx.base.join("data/sessions/bdm-t-1_6/plan.json").exists());
+    fx.bdm_ok(&["start", "--project", "--size", "100x30"]);
+    fx.argv("bdm-root-project");
+    let names = fx.env_names("bdm-root-project");
+    assert!(names.iter().any(|n| n == "SECRET_TOKEN"), "{names:?}");
+}
+
+/// Runs git in `dir`. The test fails when git fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=test"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8")
+}
+
+#[test]
+fn remove_takes_the_worktree_and_the_record_after_a_confirmation() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project.join("README.md"), "test\n").expect("readme");
+    git(&fx.project, &["init", "-q"]);
+    git(&fx.project, &["add", "README.md"]);
+    git(&fx.project, &["commit", "-q", "-m", "init"]);
+    let started = fx.bdm_ok(&["start", "t-1", "--worktree", "--size", "100x30"]);
+    let tree = fx.project.join(".bdm/worktrees/bdm-t-1");
+    assert!(
+        started.contains(&format!("Worktree: {} (branch bead/t-1)", tree.display())),
+        "{started}"
+    );
+    fx.argv("bdm-t-1");
+
+    // A live session keeps its worktree.
+    let refused = fx.bdm(&["remove", "t-1", "--yes"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Stop it with `bdm stop bdm-t-1` first"),
+        "{refused:?}"
+    );
+    fx.bdm_ok(&["stop", "t-1"]);
+
+    // Without a terminal, bdm asks for --yes.
+    let refused = fx.bdm(&["remove", "t-1"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Give --yes"),
+        "{refused:?}"
+    );
+    assert!(tree.is_dir());
+
+    // git keeps a worktree with untracked files, and bdm shows its message.
+    std::fs::write(tree.join("notes.txt"), "notes\n").expect("notes");
+    let refused = fx.bdm(&["remove", "t-1", "--yes"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.starts_with("bdm: cannot remove the worktree of bdm-t-1: git worktree remove"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("untracked"), "{stderr}");
+    assert!(tree.join("notes.txt").is_file());
+    assert_eq!(fx.ls_json()[0]["session"], "bdm-t-1");
+
+    std::fs::remove_file(tree.join("notes.txt")).expect("remove notes");
+    let removed = fx.bdm_ok(&["rm", "t-1", "--yes", "--delete-branch"]);
+    assert!(
+        removed.contains("Removed the worktree and the record of bdm-t-1."),
+        "{removed}"
+    );
+    assert!(
+        removed.contains("Deleted the branch bead/t-1."),
+        "{removed}"
+    );
+    assert!(!tree.exists());
+    assert_eq!(fx.ls_json(), serde_json::json!([]));
+    assert_eq!(git(&fx.project, &["branch", "--list", "bead/*"]), "");
+}

@@ -1,4 +1,4 @@
-# bdd: rules for contributors and agents
+# beadmux: rules for contributors and agents
 
 Read [README.md](README.md) and [ARCHITECTURE.md](ARCHITECTURE.md) first. They
 are the specification.
@@ -7,12 +7,12 @@ are the specification.
 
 | Crate | Content | Depends on |
 | --- | --- | --- |
-| `crates/bdd-beads` | Bead model, `bd` CLI client, tree, workspace watch. | none |
-| `crates/bdd-tmux` | Async wrapper over the tmux CLI. | none |
-| `crates/bdd-core` | Config, paths, agent definitions, launch plan, hooks, status detection, session store, runtime. | `bdd-tmux` (and `bdd-beads` from wave 2) |
-| `crates/bdd` | The binary: CLI and TUI. | all |
+| `crates/beadmux-beads` | Bead model, `bd` CLI client, tree, workspace watch. | none |
+| `crates/beadmux-tmux` | Async wrapper over the tmux CLI. | none |
+| `crates/beadmux-core` | Config, paths, agent definitions, launch plan, hooks, status detection, session store, runtime. | `beadmux-tmux` (and `beadmux-beads` from wave 2) |
+| `crates/beadmux` | The binary: CLI and TUI. | all |
 
-Only `crates/bdd` can depend on `ratatui` or `crossterm`.
+Only `crates/beadmux` can depend on `ratatui` or `crossterm`.
 
 ## Commands
 
@@ -35,8 +35,8 @@ Run cargo in the foreground. Do not detach it.
   bead text.
 - Tests never start the real `claude` binary.
 - Tests never use the default tmux server. Use a private socket
-  (`-L bdd-test-<pid>-<n>`) and kill that server at the end of the test.
-- Tests that need the real `bd` run only when `BDD_CONTRACT_TESTS=1`.
+  (`-L bdm-test-<pid>-<n>`) and kill that server at the end of the test.
+- Tests that need the real `bd` run only when `BDM_CONTRACT_TESTS=1`.
 - Keep comments short. Add a comment only for a reason that the code cannot
   show.
 - Write docs and comments in ASD-STE100 Simplified Technical English: short

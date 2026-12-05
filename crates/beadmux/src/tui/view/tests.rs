@@ -1,0 +1,815 @@
+use std::sync::Arc;
+
+use beadmux_beads::fake::FakeBeadsClient;
+use beadmux_beads::{BeadId, Comment};
+use beadmux_core::AgentStatus;
+use beadmux_core::runtime::PaneCursor;
+use crossterm::event::KeyCode;
+use insta::assert_snapshot;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::layout::Position;
+
+use super::render;
+use crate::tui::app::{App, Msg, update};
+use crate::tui::exec::to_text;
+use crate::tui::testutil::{self, beads, clock, key, loaded, press, select, session, type_text};
+use crate::tui::theme;
+
+fn terminal(app: &App) -> Terminal<TestBackend> {
+    let mut terminal =
+        Terminal::new(TestBackend::new(app.screen.width, app.screen.height)).unwrap();
+    terminal.draw(|frame| render(app, frame)).unwrap();
+    terminal
+}
+
+fn draw(app: &App) -> String {
+    terminal(app).backend().to_string()
+}
+
+const PANE: &str = "\u{1b}[1m╭───────────────────────────────╮\u{1b}[0m
+\u{1b}[1m│\u{1b}[0m ✻ Welcome to Claude Code!     \u{1b}[1m│\u{1b}[0m
+\u{1b}[1m╰───────────────────────────────╯\u{1b}[0m
+
+> Implement the session store with redis
+
+\u{1b}[32m●\u{1b}[0m Read(src/session/store.rs)
+\u{1b}[32m●\u{1b}[0m Update(src/session/store.rs)
+  ⎿ Updated src/session/store.rs with 42 additions
+
+";
+
+#[test]
+fn tree_with_marks_and_details() {
+    let app = loaded(110, 20);
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn tree_styles_marks_and_selection() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    // The project section uses the rows 1 to 3: the title, the start row
+    // and the rule.
+    assert_eq!(buf[(2, 1)].symbol(), "⌂");
+    assert_eq!(buf[(2, 1)].fg, crate::tui::theme::ACCENT);
+    assert_eq!(buf[(2, 3)].symbol(), "─");
+    assert_eq!(buf[(2, 3)].fg, crate::tui::theme::BORDER);
+    let row = (0..buf.area.width)
+        .map(|x| buf[(x, 5)].symbol().to_owned())
+        .collect::<String>();
+    assert!(row.contains("bdtest-hkd.2"), "{row}");
+    let mark = (0..44).find(|&x| buf[(x, 5)].symbol() == "●").unwrap();
+    assert_eq!(buf[(mark, 5)].fg, crate::tui::theme::GREEN);
+    assert_eq!(buf[(5, 5)].bg, crate::tui::theme::SELECTION_BG);
+    let waiting = (0..44).find(|&x| buf[(x, 6)].symbol() == "◆").unwrap();
+    assert_eq!(buf[(waiting, 6)].fg, crate::tui::theme::AMBER);
+    assert_ne!(buf[(5, 7)].bg, crate::tui::theme::SELECTION_BG);
+    assert_ne!(buf[(5, 2)].bg, crate::tui::theme::SELECTION_BG);
+    assert_eq!(buf[(0, 0)].fg, crate::tui::theme::BORDER);
+}
+
+#[tokio::test]
+async fn details_view_with_markdown_dependencies_and_comments() {
+    let mut app = loaded(110, 34);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Tab));
+    let client = FakeBeadsClient::with_beads(beads());
+    client.set_comments(
+        BeadId::from("bdtest-hkd.2"),
+        vec![Comment {
+            id: "c1".to_owned(),
+            issue_id: BeadId::from("bdtest-hkd.2"),
+            author: "bob".to_owned(),
+            text: "Use the `redis` crate, not a *custom* client.".to_owned(),
+            created_at: clock(),
+        }],
+    );
+    let mut blocked = beads();
+    for bead in &mut blocked {
+        if bead.id.as_str() == "bdtest-hkd.1" {
+            bead.dependencies = Some(vec![beadmux_beads::fake::dependency(
+                "bdtest-hkd.1",
+                "bdtest-hkd.2",
+                beadmux_beads::DepKind::Blocks,
+            )]);
+        }
+    }
+    client.set_beads(blocked.clone());
+    update(&mut app, Msg::BeadsLoaded(Ok(blocked)));
+    update(&mut app, testutil::detail(&client, "bdtest-hkd.2").await);
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn agent_view_with_a_frame() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn agent_view_shows_a_scrolled_alternate_screen() {
+    let mut app = loaded(160, 20);
+    select(&mut app, "bdtest-hkd.2");
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+            alternate: true,
+        },
+    );
+    assert!(!draw(&app).contains("scrolled"));
+    update(&mut app, key(KeyCode::PageUp));
+    let screen = draw(&app);
+    assert!(
+        screen.contains("bdm-bdtest-hkd_2 · scrolled esc live"),
+        "{screen}"
+    );
+    update(&mut app, key(KeyCode::Esc));
+    assert!(!draw(&app).contains("scrolled"));
+}
+
+#[test]
+fn focused_agent_view_with_the_pane_cursor() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Enter));
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: Some(PaneCursor {
+                x: 7,
+                y: 4,
+                visible: true,
+            }),
+            alternate: false,
+        },
+    );
+    let mut terminal = terminal(&app);
+    assert_snapshot!(terminal.backend().to_string());
+    // The right panel starts at column 46, and its status line is row 1.
+    terminal
+        .backend_mut()
+        .assert_cursor_position(Position::new(46 + 7, 2 + 4));
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf[(44, 0)].fg, theme::ACCENT, "the separator is live");
+    assert_eq!(buf[(109, 5)].fg, theme::ACCENT, "the right border is live");
+    assert_eq!(buf[(0, 5)].fg, theme::BORDER, "the tree border is not");
+}
+
+#[test]
+fn agent_view_of_an_exited_agent_without_a_frame() {
+    let mut app = loaded(110, 12);
+    let list = vec![session("bdtest-q7d", AgentStatus::Exited { code: Some(1) })];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-q7d");
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn narrow_layout_tree_and_right_panel() {
+    let mut app = loaded(72, 14);
+    select(&mut app, "bdtest-hkd.2");
+    let tree = draw(&app);
+    update(&mut app, key(KeyCode::Tab));
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    let agent = draw(&app);
+    assert_snapshot!(format!("{tree}\n{agent}"));
+}
+
+#[test]
+fn help_overlay() {
+    let mut app = loaded(110, 32);
+    press(&mut app, '?');
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn filter_line_and_prompt_dialog() {
+    let mut app = loaded(110, 14);
+    press(&mut app, '/');
+    type_text(&mut app, "log");
+    let filter = draw(&app);
+    update(&mut app, key(KeyCode::Enter));
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'p');
+    type_text(&mut app, "yes");
+    let prompt = draw(&app);
+    assert_snapshot!(format!("{filter}\n{prompt}"));
+}
+
+#[test]
+fn status_bar_messages_and_health() {
+    let mut init = testutil::init(110, 10);
+    init.tools.tmux = tmux_missing();
+    init.tmux = Err("tmux is not installed. Install tmux 3.2 or later.".to_owned());
+    let mut app = App::new(init);
+    let first = draw(&app);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    press(&mut app, 's');
+    let second = draw(&app);
+    assert_snapshot!(format!("{first}\n{second}"));
+}
+
+fn tmux_missing() -> crate::context::ToolState {
+    crate::context::ToolState::Missing("Install tmux 3.2 or later.".to_owned())
+}
+
+#[test]
+fn small_terminal() {
+    let mut app = App::new(testutil::init(20, 5));
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn status_menu_and_close_reason_dialogs() {
+    let mut app = loaded(110, 14);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'm');
+    press(&mut app, 'j');
+    let menu = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'C');
+    let empty = draw(&app);
+    type_text(&mut app, "Done in main");
+    let reason = draw(&app);
+    assert_snapshot!(format!("{menu}\n{empty}\n{reason}"));
+}
+
+#[test]
+fn new_bead_form() {
+    let mut app = loaded(110, 14);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, '+');
+    let empty = draw(&app);
+    type_text(&mut app, "Fix the login");
+    let mut terminal = terminal(&app);
+    let title = terminal.backend().to_string();
+    // The dialog is 80 columns wide: 15 at the left, then the border, the
+    // padding, the pointer and the label column of 13.
+    terminal
+        .backend_mut()
+        .assert_cursor_position(Position::new(15 + 2 + 2 + 13 + 13, 4));
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'e');
+    update(&mut app, key(KeyCode::Tab));
+    let priority = draw(&app);
+    assert_snapshot!(format!("{empty}\n{title}\n{priority}"));
+}
+
+#[test]
+fn edit_bead_form() {
+    let mut app = loaded(110, 16);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    let title = draw(&app);
+    update(&mut app, key(KeyCode::BackTab));
+    let description = draw(&app);
+    assert_snapshot!(format!("{title}\n{description}"));
+}
+
+#[test]
+fn new_bead_form_with_a_long_description() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, '+');
+    type_text(&mut app, "Fix the login");
+    update(&mut app, key(KeyCode::BackTab));
+    let text = "The login form fails when the password has a space. Check the form \
+        and the API handler.\n\nSteps:\n1. Open the login page.\n\
+        2. Type a password with a space.\n3. Press Enter.\n4. See the error.\n\n\
+        Expected: the login works.";
+    update(&mut app, Msg::Paste(text.to_owned()));
+    // 8 of the 10 rows show, and the cursor is on the last row. The value
+    // column starts at 15 + 2 + 15.
+    let mut at_end = terminal(&app);
+    let end = at_end.backend().to_string();
+    at_end
+        .backend_mut()
+        .assert_cursor_position(Position::new(32 + 26, 15));
+    for _ in 0..8 {
+        update(&mut app, key(KeyCode::Up));
+    }
+    let mut at_start = terminal(&app);
+    let start = at_start.backend().to_string();
+    at_start
+        .backend_mut()
+        .assert_cursor_position(Position::new(32 + 26, 8));
+    assert_snapshot!(format!("{end}\n{start}"));
+}
+
+#[test]
+fn agent_menu_of_a_bead_and_of_the_project_section() {
+    let mut app = loaded(110, 12);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    press(&mut app, 'j');
+    let bead = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    let project = draw(&app);
+    assert_snapshot!(format!("{bead}\n{project}"));
+}
+
+#[test]
+fn start_confirmation_dialog() {
+    let mut app = loaded(110, 12);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'w');
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn remove_confirmation_dialog_and_its_hints() {
+    let mut app = loaded(110, 14);
+    let exited = AgentStatus::Exited { code: Some(0) };
+    let mut view = session("bdtest-hkd.2", exited);
+    view.session.worktree = Some(beadmux_core::Worktree {
+        path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
+        branch: "bead/bdtest-hkd.2".to_owned(),
+    });
+    view.worktree_state = Some(beadmux_core::WorktreeState::Known(
+        beadmux_core::WorktreeCounts {
+            changed_files: 2,
+            untracked_files: 1,
+            unmerged_commits: 4,
+            base: "main".to_owned(),
+        },
+    ));
+    update(&mut app, Msg::Sessions(Arc::new(vec![view])));
+    select(&mut app, "bdtest-hkd.2");
+    let hints = draw(&app);
+    press(&mut app, 'D');
+    let dialog = draw(&app);
+    // The status bar is the line above the bottom border.
+    let status = hints.lines().rev().nth(1).unwrap_or_default().to_owned();
+    assert_snapshot!(format!("{status}\n{dialog}"));
+}
+
+#[test]
+fn quit_confirmation_dialog() {
+    let mut app = loaded(110, 12);
+    press(&mut app, 'q');
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn agent_view_with_two_sessions() {
+    let mut app = loaded(110, 12);
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Waiting, 2),
+        session("bdtest-hkd.1", AgentStatus::Idle),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    let waiting = draw(&app);
+    press(&mut app, ']');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    let running = draw(&app);
+    assert_snapshot!(format!("{waiting}\n{running}"));
+}
+
+#[test]
+fn help_overlay_scrolls_on_a_small_terminal() {
+    let mut app = loaded(110, 20);
+    press(&mut app, '?');
+    let top = draw(&app);
+    press(&mut app, 'G');
+    let bottom = draw(&app);
+    assert_snapshot!(format!("{top}\n{bottom}"));
+}
+
+#[test]
+fn project_section_with_the_start_row() {
+    let mut app = loaded(110, 14);
+    press(&mut app, 'k');
+    let start = draw(&app);
+    press(&mut app, 's');
+    let starting = draw(&app);
+    assert_snapshot!(format!("{start}\n{starting}"));
+}
+
+#[test]
+fn a_starting_agent_marks_the_bead_row_at_once() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 's');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let y = (0..buf.area.height)
+        .find(|&y| tree_line(buf, y).contains("bdtest-k2m.1"))
+        .unwrap();
+    assert!(tree_line(buf, y).ends_with('◌'), "{}", tree_line(buf, y));
+    let x = (1..44)
+        .rev()
+        .find(|&x| buf[(x, y)].symbol() == "◌")
+        .unwrap();
+    assert_eq!(buf[(x, y)].fg, theme::TEAL);
+    // The parent counts the starting agent.
+    assert!(
+        tree_line(buf, y - 1).ends_with("◌1"),
+        "{}",
+        tree_line(buf, y - 1)
+    );
+}
+
+#[test]
+fn project_section_with_its_sessions_and_the_confirmation() {
+    let mut app = loaded(110, 14);
+    let mut first = session("", AgentStatus::Idle);
+    first.session.name = "bdm-root-demo".to_owned();
+    let mut second = session("", AgentStatus::Waiting);
+    second.session.name = "bdm-root-demo-2".to_owned();
+    second.session.created_at += chrono::TimeDelta::minutes(1);
+    let mut list = testutil::sessions().as_ref().clone();
+    list.extend([first, second]);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let bead = draw(&app);
+    // `g` selects the title row, and `j` the first project session.
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-root-demo".to_owned(),
+            scrollback: 0,
+            text: to_text("> \n"),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    let project = draw(&app);
+    press(&mut app, 'P');
+    let confirm = draw(&app);
+    press(&mut app, 'y');
+    let more = draw(&app);
+    assert_snapshot!(format!("{bead}\n{project}\n{confirm}\n{more}"));
+}
+
+/// A project session with a pane title, `idle` minutes after its last
+/// activity.
+fn project_session(
+    name: &str,
+    status: AgentStatus,
+    title: Option<&str>,
+    idle: i64,
+) -> beadmux_core::runtime::SessionView {
+    let mut view = session("", status);
+    view.session.name = name.to_owned();
+    view.pane_title = title.map(str::to_owned);
+    view.last_activity = clock() - chrono::TimeDelta::minutes(idle);
+    view
+}
+
+/// An app with two project sessions with pane titles, and the git state of
+/// the project root.
+fn project_app(width: u16) -> App {
+    let mut app = loaded(width, 14);
+    let title = "Worktrees and sandboxing for new agents";
+    let list = vec![
+        project_session("bdm-root-demo", AgentStatus::Idle, Some(title), 4),
+        project_session(
+            "bdm-root-demo-2",
+            AgentStatus::Running,
+            Some("Open beads cleanup"),
+            12,
+        ),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let root = beadmux_core::RootState {
+        branch: Some("main".to_owned()),
+        uncommitted: 3,
+    };
+    update(&mut app, Msg::RootState(Some(root)));
+    app
+}
+
+#[test]
+fn project_section_shows_the_pane_titles_the_ages_and_the_git_state() {
+    let mut app = project_app(110);
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-root-demo".to_owned(),
+            scrollback: 0,
+            text: to_text("> \n"),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    let wide = draw(&app);
+    // A narrow tree hides the ages first. The labels and the statuses stay.
+    let narrow = draw(&project_app(34));
+    let narrower = draw(&project_app(30));
+    for line in [2, 3] {
+        let row = |screen: &str| screen.lines().nth(line).unwrap_or_default().to_owned();
+        assert!(row(&narrow).contains("m "), "{}", row(&narrow));
+        assert!(!row(&narrower).contains("m "), "{}", row(&narrower));
+    }
+    assert_snapshot!(format!("{wide}\n{narrow}\n{narrower}"));
+}
+
+#[test]
+fn agent_view_with_a_wider_tree_panel() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, '>');
+    press(&mut app, '>');
+    assert_eq!(app.tree_percent, 50);
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    assert_snapshot!(draw(&app));
+}
+
+/// The text of the tree panel on line `y`, without the trailing spaces.
+fn tree_line(buf: &ratatui::buffer::Buffer, y: u16) -> String {
+    let line: String = (1..44).map(|x| buf[(x, y)].symbol()).collect();
+    line.trim_end().to_owned()
+}
+
+#[test]
+fn an_empty_line_separates_the_groups_of_the_tree() {
+    let mut app = App::new(testutil::init(110, 20));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    press(&mut app, 'a');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    // The bead rows start below the project section, on line 4.
+    let lines: Vec<String> = (4..13).map(|y| tree_line(buf, y)).collect();
+    let ids: Vec<&str> = lines
+        .iter()
+        .map(|l| l.split_whitespace().nth(2).unwrap_or(""))
+        .collect();
+    assert_eq!(
+        ids,
+        ["x-a", "x-b", "", "x-c", "x-d", "x-e", "x-f", "", "x-g"]
+    );
+
+    let mut app = App::new(testutil::init(110, 10));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    press(&mut app, 'a');
+    press(&mut app, 'G');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let last = 4 + u16::try_from(app.tree_height()).unwrap() - 1;
+    assert!(
+        tree_line(buf, last).contains("x-g"),
+        "{}",
+        tree_line(buf, last)
+    );
+    assert_eq!(tree_line(buf, last - 1), "");
+    assert!(tree_line(buf, last - 2).contains("x-f"));
+}
+
+/// A session on `bead_id` in the worktree `bead/<id>` with a git state.
+fn worktree_session(
+    bead_id: &str,
+    status: AgentStatus,
+    state: beadmux_core::WorktreeState,
+) -> beadmux_core::runtime::SessionView {
+    let mut view = session(bead_id, status);
+    view.session.worktree = Some(beadmux_core::Worktree {
+        path: format!("/work/demo/.bdm/worktrees/{}", view.session.name).into(),
+        branch: format!("bead/{bead_id}"),
+    });
+    view.worktree_state = Some(state);
+    view
+}
+
+fn counts(changed: u32, untracked: u32, unmerged: u32) -> beadmux_core::WorktreeState {
+    beadmux_core::WorktreeState::Known(beadmux_core::WorktreeCounts {
+        changed_files: changed,
+        untracked_files: untracked,
+        unmerged_commits: unmerged,
+        base: "main".to_owned(),
+    })
+}
+
+#[test]
+fn agent_view_and_tree_show_the_git_state_of_the_worktrees() {
+    let mut app = loaded(110, 12);
+    let list = vec![
+        // Work that is not committed and commits that are not merged.
+        worktree_session("bdtest-hkd.2", AgentStatus::Running, counts(3, 1, 2)),
+        // An exited agent with a commit that is not merged.
+        worktree_session(
+            "bdtest-hkd.1",
+            AgentStatus::Exited { code: Some(0) },
+            counts(0, 0, 1),
+        ),
+        // A clean and merged worktree has no marker.
+        worktree_session("bdtest-hkd.3", AgentStatus::Idle, counts(0, 0, 0)),
+        worktree_session(
+            "bdtest-a91",
+            AgentStatus::Idle,
+            beadmux_core::WorktreeState::Unknown,
+        ),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    let running = draw(&app);
+    select(&mut app, "bdtest-hkd.1");
+    let exited = draw(&app);
+    select(&mut app, "bdtest-hkd.3");
+    let clean = draw(&app);
+    press(&mut app, 'a');
+    select(&mut app, "bdtest-a91");
+    let unknown = draw(&app);
+    assert_snapshot!(format!("{running}\n{exited}\n{clean}\n{unknown}"));
+}
+
+/// Runs git in `dir` with a fixed author, committer and date, so that the
+/// commit hashes do not change. The test fails when git fails.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let date = "2026-12-04T10:00:00Z";
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .envs([
+            ("GIT_AUTHOR_NAME", "test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_AUTHOR_DATE", date),
+            ("GIT_COMMITTER_NAME", "test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_DATE", date),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn commit(root: &std::path::Path, file: &str, message: &str) {
+    std::fs::write(root.join(file), format!("{message}\n")).unwrap();
+    git(root, &["add", file]);
+    git(root, &["commit", "-q", "-m", message]);
+}
+
+/// A repository in `home/demo` with a remote with a token, an upstream
+/// with one new commit, one changed file and two worktrees. The worktree
+/// `session` has a session record, and the worktree `stray` has none.
+fn summary_repository(home: &std::path::Path, session: &str) -> std::path::PathBuf {
+    let root = home.join("demo");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "core.abbrev", "7"]);
+    commit(&root, "README.md", "first");
+    git(&root, &["checkout", "-q", "-b", "side"]);
+    commit(&root, "side.txt", "side");
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&root, &["checkout", "-q", "main"]);
+    git(&root, &["branch", "-q", "-D", "side"]);
+    commit(&root, "main.txt", "Add the session store");
+    let url = "https://alex:ghp_secret@example.com/org/demo.git";
+    git(&root, &["remote", "add", "origin", url]);
+    git(&root, &["config", "branch.main.remote", "origin"]);
+    git(&root, &["config", "branch.main.merge", "refs/heads/main"]);
+    std::fs::write(root.join("README.md"), "first\nchanged\n").unwrap();
+    let trees = root.join(beadmux_core::worktree::DEFAULT_WORKTREE_DIR);
+    std::fs::create_dir_all(&trees).unwrap();
+    std::fs::write(trees.join(".gitignore"), "*\n").unwrap();
+    let path = format!(".bdm/worktrees/{session}");
+    git(
+        &root,
+        &["worktree", "add", "-q", "-b", "bead/bdtest-hkd.2", &path],
+    );
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "spike",
+            ".bdm/worktrees/stray",
+        ],
+    );
+    std::fs::write(trees.join("stray/notes.txt"), "notes\n").unwrap();
+    root
+}
+
+#[tokio::test]
+async fn project_summary_shows_each_section_of_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let mut running = worktree_session("bdtest-hkd.2", AgentStatus::Running, counts(2, 0, 1));
+    let name = running.session.name.clone();
+    let root = summary_repository(&home, &name);
+    let trees = root.join(beadmux_core::worktree::DEFAULT_WORKTREE_DIR);
+    running.session.worktree = Some(beadmux_core::Worktree {
+        path: trees.join(&name),
+        branch: "bead/bdtest-hkd.2".to_owned(),
+    });
+    let known = std::collections::HashMap::from([(name, counts(2, 0, 1))]);
+    let git = beadmux_core::project_git::read(
+        &root,
+        std::path::Path::new(beadmux_core::worktree::DEFAULT_WORKTREE_DIR),
+        None,
+        &known,
+    )
+    .await
+    .unwrap();
+
+    let mut app = loaded(128, 34);
+    app.project = crate::tui::app::ProjectInfo {
+        root: root.clone(),
+        workspace: root.join(".beads"),
+        backend: "bd CLI (bd)".to_owned(),
+        home: Some(home),
+    };
+    let list = vec![
+        running,
+        session("bdtest-hkd.1", AgentStatus::Waiting),
+        project_session("bdm-root-demo", AgentStatus::Idle, None, 4),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    press(&mut app, 'g');
+    assert!(app.title_selected());
+    let loading = draw(&app);
+    assert!(loading.contains("Loading the git data…"), "{loading}");
+    update(&mut app, Msg::SummaryLoaded(Ok(Arc::new(git))));
+    let title = draw(&app);
+    assert!(!title.contains("secret"), "{title}");
+
+    // Tab on the project session row shows the same summary.
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Tab));
+    let session = draw(&app);
+    // The right panel starts after the border column of the first line,
+    // and the status bar uses the last 3 lines.
+    let border = title
+        .lines()
+        .next()
+        .and_then(|line| line.chars().position(|c| c == '┬'));
+    let right_panel = |screen: &str| -> Vec<String> {
+        let lines: Vec<&str> = screen.lines().collect();
+        lines[1..lines.len() - 3]
+            .iter()
+            .map(|line| line.chars().skip(border.unwrap() + 1).collect())
+            .collect()
+    };
+    assert_eq!(right_panel(&session), right_panel(&title));
+    assert_snapshot!(title);
+}

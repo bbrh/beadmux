@@ -1,18 +1,18 @@
 #!/bin/sh
-# Opens bdd on a new demo beads workspace.
+# Opens bdm on a new demo beads workspace.
 #
 #   scripts/demo.sh          use a fake agent (no Claude Code, no cost)
 #   scripts/demo.sh --real   use the real `claude`
 #
-# All files go to one temporary directory: the workspace, the bdd config and
-# the bdd data. The agents run on the private tmux socket `bdd-demo`.
+# All files go to one temporary directory: the workspace, the bdm config and
+# the bdm data. The agents run on the private tmux socket `bdm-demo`.
 set -eu
 
 REAL=0
 [ "${1:-}" = "--real" ] && REAL=1
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-DIR=$(mktemp -d "${TMPDIR:-/tmp}/bdd-demo.XXXXXX")
+DIR=$(mktemp -d "${TMPDIR:-/tmp}/bdm-demo.XXXXXX")
 WS="$DIR/project"
 mkdir -p "$WS" "$DIR/config" "$DIR/data" "$DIR/bin"
 
@@ -46,7 +46,7 @@ echo "# Demo project" > README.md
 git init -q .
 echo ".beads/" >> .git/info/exclude
 git add -A
-git -c user.name=bdd-demo -c user.email=bdd-demo@localhost commit -qm "Initial commit"
+git -c user.name=bdm-demo -c user.email=bdm-demo@localhost commit -qm "Initial commit"
 
 if [ "$REAL" -eq 0 ]; then
   # The fake agent prints its arguments, shows an idle prompt, and echoes
@@ -66,15 +66,15 @@ EOF
   printf '[agents.claude]\ncommand = "%s"\n' "$DIR/bin/fake-claude" > "$DIR/config/config.toml"
 fi
 
-echo "Build bdd"
-cargo build -q -p bdd --manifest-path "$ROOT/Cargo.toml"
+echo "Build bdm"
+cargo build -q -p beadmux --manifest-path "$ROOT/Cargo.toml"
 
 cat <<EOF
 
 The TUI opens now. Press ? for help and q to quit.
 After you quit, the agents continue to run. Remove everything with:
-  tmux -L bdd-demo kill-server; rm -rf "$DIR"
+  tmux -L bdm-demo kill-server; rm -rf "$DIR"
 
 EOF
-BDD_CONFIG_DIR="$DIR/config" BDD_DATA_DIR="$DIR/data" \
-  "$ROOT/target/debug/bdd" -C "$WS" --socket bdd-demo
+BDM_CONFIG_DIR="$DIR/config" BDM_DATA_DIR="$DIR/data" \
+  "$ROOT/target/debug/bdm" -C "$WS" --socket bdm-demo

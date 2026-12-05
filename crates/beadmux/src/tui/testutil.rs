@@ -1,0 +1,223 @@
+//! Test data: a small bead graph, hand-made sessions and a fixed clock.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
+use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
+use beadmux_core::config::{PanelView, UiConfig};
+use beadmux_core::runtime::SessionView;
+use beadmux_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_for_bead};
+use chrono::{DateTime, Offset, TimeZone, Utc};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, ProjectInfo, update};
+use crate::context::{ToolReport, ToolState};
+
+pub fn clock() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 4, 10, 4, 0)
+        .single()
+        .unwrap_or_default()
+}
+
+fn child(id: &str, title: &str, parent: &str) -> Bead {
+    let mut b = bead(id, title);
+    b.parent = Some(BeadId::from(parent));
+    b
+}
+
+/// The time `minutes` before [`clock`].
+fn ago(minutes: i64) -> DateTime<Utc> {
+    clock() - chrono::TimeDelta::minutes(minutes)
+}
+
+/// The graph of the README mockup, with two more beads. The `updated_at`
+/// times give each age unit in the tree.
+pub fn beads() -> Vec<Bead> {
+    let mut epic = bead("bdtest-hkd", "Epic: auth");
+    epic.priority = 1;
+    epic.issue_type = "epic".to_owned();
+    let mut store = child("bdtest-hkd.2", "Session store", "bdtest-hkd");
+    store.status = BeadStatus::InProgress;
+    store.assignee = Some("alice".to_owned());
+    store.labels = vec!["backend".to_owned()];
+    store.description = Some(
+        "Store the sessions in **redis**.\n\n- one key per session\n- a TTL of `24h`".to_owned(),
+    );
+    store.acceptance_criteria = Some("1. Tests pass\n2. No data loss".to_owned());
+    let login = child("bdtest-hkd.1", "Login form", "bdtest-hkd");
+    let mut logout = child("bdtest-hkd.3", "Logout button", "bdtest-hkd");
+    logout.priority = 3;
+    logout.dependencies = Some(vec![dependency(
+        "bdtest-hkd.3",
+        "bdtest-hkd.1",
+        DepKind::Blocks,
+    )]);
+    let mut billing = bead("bdtest-k2m", "Epic: billing");
+    billing.issue_type = "epic".to_owned();
+    let invoice = child(
+        "bdtest-k2m.1",
+        "Invoice export with a long title that does not fit",
+        "bdtest-k2m",
+    );
+    let mut typo = bead("bdtest-a91", "Fix typo in footer");
+    typo.priority = 4;
+    typo.status = BeadStatus::Closed;
+    let mut dark = bead("bdtest-q7d", "Dark mode");
+    dark.priority = 3;
+    dark.status = BeadStatus::Deferred;
+    let mut beads = vec![epic, store, login, logout, billing, invoice, typo, dark];
+    // The agent on bdtest-hkd.2 started 4 minutes ago: the bead record is newer.
+    // The agent on bdtest-hkd.1 is newer than its bead record.
+    for (bead, minutes) in
+        beads
+            .iter_mut()
+            .zip([2 * 1440, 0, 180, 300, 12 * 1440, 45, 1440, 30 * 1440])
+    {
+        bead.updated_at = ago(minutes);
+    }
+    beads
+}
+
+/// The three groups of the tree: `x-a` and `x-b` in progress, `x-c` to
+/// `x-f` open, and `x-g` closed.
+pub fn grouped_beads() -> Vec<Bead> {
+    let mut beads: Vec<Bead> = ["x-a", "x-b", "x-c", "x-d", "x-e", "x-f", "x-g"]
+        .into_iter()
+        .map(|id| bead(id, id))
+        .collect();
+    beads[0].status = BeadStatus::InProgress;
+    beads[1].status = BeadStatus::InProgress;
+    beads[6].status = BeadStatus::Closed;
+    beads
+}
+
+pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
+    let created_at = Utc
+        .with_ymd_and_hms(2026, 12, 4, 10, 0, 0)
+        .single()
+        .unwrap_or_default();
+    SessionView {
+        session: AgentSession {
+            name: session_name_for_bead(bead_id),
+            bead_id: bead_id.to_owned(),
+            agent: "claude".to_owned(),
+            workdir: PathBuf::from("/work/demo"),
+            agent_session_id: None,
+            created_at,
+            resumed_at: None,
+            ended_at: None,
+            exit_code: None,
+            worktree: None,
+        },
+        status,
+        attached: false,
+        last_activity: created_at,
+        worktree_state: None,
+        pane_title: None,
+    }
+}
+
+/// Session number `n` (2 or more) of a bead: `n` minutes newer than
+/// [`session`], in the worktree `bead/<id>-<n>`.
+pub fn extra_session(bead_id: &str, status: AgentStatus, n: u32) -> SessionView {
+    let mut view = session(bead_id, status);
+    view.session.name = format!("{}-{n}", view.session.name);
+    view.session.created_at += chrono::TimeDelta::minutes(i64::from(n));
+    view.last_activity = view.session.created_at;
+    view.session.worktree = Some(Worktree {
+        path: PathBuf::from(format!("/work/demo/.bdm/worktrees/{}", view.session.name)),
+        branch: format!("bead/{bead_id}-{n}"),
+    });
+    view
+}
+
+/// A running agent on `bdtest-hkd.2` and a waiting one on `bdtest-hkd.1`.
+pub fn sessions() -> Arc<Vec<SessionView>> {
+    Arc::new(vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        session("bdtest-hkd.1", AgentStatus::Waiting),
+    ])
+}
+
+pub fn init(width: u16, height: u16) -> AppInit {
+    AppInit {
+        workspace: "demo".to_owned(),
+        project: ProjectInfo {
+            root: PathBuf::from("/home/test/demo"),
+            workspace: PathBuf::from("/home/test/demo/.beads"),
+            backend: "bd CLI (bd)".to_owned(),
+            home: Some(PathBuf::from("/home/test")),
+        },
+        tools: ToolReport {
+            bd: ToolState::Ok("1.0.5".to_owned()),
+            tmux: ToolState::Ok("3.5a".to_owned()),
+            claude: ToolState::Ok("2.0.0".to_owned()),
+        },
+        tmux: Ok(()),
+        ui: UiConfig {
+            default_view: PanelView::Agent,
+            capture_interval_ms: 100,
+            bell_on_waiting: true,
+            ..UiConfig::default()
+        },
+        ui_state: None,
+        show_closed: false,
+        warnings: Vec::new(),
+        clock: clock(),
+        local_offset: Utc.fix(),
+        screen: (width, height),
+        agents: AgentChoice::all(&AgentRegistry::builtin().expect("built-in agents")),
+        default_agent: "claude".to_owned(),
+    }
+}
+
+/// An app with the snapshot and the sessions loaded.
+pub fn loaded(width: u16, height: u16) -> App {
+    let mut app = App::new(init(width, height));
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    update(&mut app, Msg::Sessions(sessions()));
+    app
+}
+
+pub fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+pub fn ctrl(c: char) -> Msg {
+    Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+pub fn press(app: &mut App, c: char) -> Vec<Cmd> {
+    update(app, key(KeyCode::Char(c)))
+}
+
+/// Types each character of `text`.
+pub fn type_text(app: &mut App, text: &str) -> Vec<Cmd> {
+    text.chars().flat_map(|c| press(app, c)).collect()
+}
+
+/// Selects a bead by id with `j` presses from the top.
+pub fn select(app: &mut App, id: &str) {
+    press(app, 'g');
+    for _ in 0..50 {
+        if app.selected_id().map(BeadId::as_str) == Some(id) {
+            return;
+        }
+        press(app, 'j');
+    }
+    panic!("bead {id} is not visible");
+}
+
+/// Loads the detail of a bead from the fake client, like the DetailLoader.
+pub async fn detail(client: &FakeBeadsClient, id: &str) -> Msg {
+    let id = BeadId::from(id);
+    let result = match client.show(&id).await {
+        Ok(detail) => Ok(Box::new(LoadedDetail {
+            detail,
+            comments: client.comments(&id).await.map_err(|e| e.to_string()),
+        })),
+        Err(e) => Err(e),
+    };
+    Msg::DetailLoaded(id, result)
+}

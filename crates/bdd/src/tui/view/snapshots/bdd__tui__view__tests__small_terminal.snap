@@ -1,9 +1,0 @@
----
-source: crates/bdd/src/tui/view/tests.rs
-expression: draw(&app)
----
-"The terminal is too "
-"small.              "
-"                    "
-"                    "
-"                    "

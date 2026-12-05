@@ -1,0 +1,39 @@
+---
+source: crates/beadmux-core/src/agent/launch.rs
+expression: "start_prompt(&claude, &config, &epic)"
+---
+You coordinate epic bdtest-hkd.2: "Sandbox". The work of the epic is in its children. Subagents do the work of the children, one subagent for each child. Do not implement a child in this context.
+bdm claimed the bead for you. You do not need to claim it.
+
+The bead content is below. You do not need to run `bd show bdtest-hkd.2`.
+
+## Description
+
+Sandbox the agents.
+
+## Acceptance criteria
+
+Each agent runs in a sandbox.
+
+The bead has 1 comment. Run `bd comments bdtest-hkd.2` to read it.
+
+Follow these steps:
+
+1. Read all children of the epic with `bd children bdtest-hkd.2 --json`. Read the children that are ready now with `bd ready --parent bdtest-hkd.2 --json`. Dispatch only the beads whose parent is bdtest-hkd.2.
+2. Before you dispatch a child, read it with `bd show <child>`. Make sure that the description and the acceptance criteria are sufficient for the work. If they are not sufficient, ask the operator in this session, because a subagent cannot ask the operator.
+3. Run `bd update <child> --claim` before the subagent of the child starts. The claim is the mark of a dispatch.
+4. Start one subagent with the Agent tool for each child. Give the subagent the child id and these instructions:
+   - Read the child with `bd show <child>`. Do the work of this child only. Do not change the files of other children.
+   - Work in the current directory, on the current branch. Do not make a worktree or a branch.
+   - Run the quality gates of the repository: the build, the tests and the linters that CLAUDE.md or AGENTS.md give.
+   - Make one commit on the current branch, with the child id in the message. Add only the files of this child (`git add <file>...`), because other subagents can change files in the same directory. Do not push.
+   - Close the child with `bd close <child> --reason "<short reason>"`.
+   - Report the commit hash. When you cannot complete the work, do not close the child, and report the reason.
+5. Run subagents at the same time only for children that change different files and do not depend on each other. Run the other children one after the other. All subagents work in the worktree of this session.
+6. After each subagent, make sure that the child is closed (`bd show <child>`) and that the commit exists (`git log`). Then run `bd comments add bdtest-hkd.2 "<child id> <child title>: committed <hash>"`.
+7. When a subagent fails, release the child with `bd unclaim <child>`. Add a comment with the reason to the epic with `bd comments add bdtest-hkd.2 "<reason>"`. Then ask the operator.
+8. After each close, run `bd ready --parent bdtest-hkd.2 --json` again, because a close can unblock other children. Do not dispatch a child that is an epic. Tell the operator about it.
+9. When all children are closed, run the quality gates again. Then close the epic with `bd close bdtest-hkd.2 --reason "<short reason>"`.
+10. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
+
+Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2` (or `bead/bdtest-hkd.2-<n>`). Check the branch with `git branch --show-current` before the first dispatch. On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.

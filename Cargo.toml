@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bdd-beads", "crates/bdd-tmux", "crates/bdd-core", "crates/bdd"]
+members = ["crates/beadmux-beads", "crates/beadmux-tmux", "crates/beadmux-core", "crates/beadmux"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,9 +19,9 @@ todo = "warn"
 unwrap_used = "warn"
 
 [workspace.dependencies]
-bdd-beads = { path = "crates/bdd-beads" }
-bdd-tmux = { path = "crates/bdd-tmux" }
-bdd-core = { path = "crates/bdd-core" }
+beadmux-beads = { path = "crates/beadmux-beads" }
+beadmux-tmux = { path = "crates/beadmux-tmux" }
+beadmux-core = { path = "crates/beadmux-core" }
 
 anyhow = "1"
 ansi-to-tui = "8"

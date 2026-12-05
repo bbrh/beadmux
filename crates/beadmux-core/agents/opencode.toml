@@ -1,0 +1,49 @@
+# Built-in agent definition of OpenCode, checked with opencode 1.18.3
+# (ARCHITECTURE 8.1).
+# The format is documented on `AgentDef` in crates/beadmux-core/src/agent/def.rs.
+# A file <config>/agents/opencode.toml replaces this file.
+
+id = "opencode"
+name = "OpenCode"
+command = "opencode"
+install_hint = "npm install -g opencode-ai, or brew install opencode"
+
+[launch]
+# OpenCode has no flag that sets the session id before the start, and its
+# `--continue` opens the newest session of the git repository, also a
+# session of a different worktree. Thus bdm finds the id (ses_...) in the
+# session list after the start, and a resume gives this id to `--session`.
+# OpenCode makes the session when it gets the first prompt.
+session_list_args = ["session", "list", "--format", "json"]
+resume_args = ["--session", "{session_id}"]
+# OpenCode has no flag for a system prompt or for a permission mode.
+# The `=` form keeps a prompt that starts with `-` a prompt.
+prompt_args = ["--prompt={prompt}"]
+send_enter_delay_ms = 150
+
+# No [[hooks]]: OpenCode has plugins, but no hook commands. The pane rules
+# give the status.
+
+[pane]
+last_lines = 15
+
+# OpenCode shows "esc interrupt" only while a turn runs. The permission
+# dialog hides it, so this rule comes first.
+[[pane_rules]]
+status = "running"
+contains_any = ["esc interrupt"]
+
+[[pane_rules]]
+status = "waiting"
+contains_any = ["permission required", "allow once"]
+
+# The update dialog at the start shows in the middle of the screen, so this
+# rule reads the whole screen and needs three texts of the dialog.
+[[pane_rules]]
+status = "waiting"
+contains_all = ["update available", "a new release", "skip  confirm"]
+last_lines = 200
+
+[[pane_rules]]
+status = "idle"
+contains_any = ["ctrl+p commands"]

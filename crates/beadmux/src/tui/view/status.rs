@@ -1,0 +1,207 @@
+//! The status bar: key hints or a message on the left, tool health on the
+//! right.
+
+use beadmux_beads::BeadStatus;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+
+use crate::context::ToolState;
+use crate::tui::app::{App, BeadForm, FormField, Level, Overlay, PROJECT_ID};
+use crate::tui::keymap;
+use crate::tui::text;
+use crate::tui::theme;
+
+pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
+    let health = health(app);
+    let health_width = u16::try_from(health.width()).unwrap_or(0);
+    let left_width = usize::from(area.width.saturating_sub(health_width + 2));
+    if let Some(focus) = &app.focus {
+        let left = focus_line(app, &focus.name, left_width);
+        buf.set_line(area.x, area.y, &left, area.width);
+        let x = area.right().saturating_sub(health_width);
+        buf.set_line(x, area.y, &health, health_width);
+        return;
+    }
+    let left = match &app.flash {
+        Some(flash) => {
+            let (prefix, style) = match flash.level {
+                Level::Info => ("", Style::new()),
+                Level::Warn => ("! ", Style::new().fg(theme::AMBER)),
+                Level::Error => ("✕ ", theme::error()),
+            };
+            let text = text::truncate(&format!("{prefix}{}", flash.text), left_width);
+            Line::styled(text, style)
+        }
+        None => hints(&hint_set(app), left_width),
+    };
+    buf.set_line(area.x, area.y, &left, area.width);
+    let x = area.right().saturating_sub(health_width);
+    buf.set_line(x, area.y, &health, health_width);
+}
+
+/// The status line of the live focus: where the keys go, the exit key and
+/// the current message.
+fn focus_line(app: &App, name: &str, width: usize) -> Line<'static> {
+    let mut spans = vec![
+        Span::styled("Keys go to ", theme::dim()),
+        Span::styled(name.to_owned(), theme::accent()),
+        Span::styled(" · ", theme::faint()),
+        Span::styled(app.exit_key.label(), theme::accent_bold()),
+        Span::styled(" returns", theme::dim()),
+    ];
+    if let Some(flash) = &app.flash {
+        let style = match flash.level {
+            Level::Info => theme::dim(),
+            Level::Warn => Style::new().fg(theme::AMBER),
+            Level::Error => theme::error(),
+        };
+        spans.push(Span::styled(" · ", theme::faint()));
+        spans.push(Span::styled(flash.text.clone(), style));
+    }
+    super::fit(Line::from(spans), u16::try_from(width).unwrap_or(u16::MAX))
+}
+
+/// The hints of the status bar.
+struct Hints {
+    set: Vec<(&'static str, &'static str)>,
+    /// A hint that stays at the end, also when the others do not fit.
+    last: Option<(&'static str, &'static str)>,
+}
+
+impl Hints {
+    fn of(set: &[(&'static str, &'static str)]) -> Self {
+        Self {
+            set: set.to_vec(),
+            last: None,
+        }
+    }
+}
+
+/// The hints for the open dialog, else for the selected bead and its agent.
+fn hint_set(app: &App) -> Hints {
+    let set = match app.overlay {
+        Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
+        Some(Overlay::Prompt { .. }) => keymap::PROMPT_HINTS,
+        Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
+        Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
+        Some(Overlay::AgentMenu { ref bead, .. }) if *bead == PROJECT_ID => {
+            keymap::AGENT_MENU_PROJECT_HINTS
+        }
+        Some(Overlay::AgentMenu { .. }) => keymap::AGENT_MENU_HINTS,
+        Some(Overlay::BeadForm(ref form)) => return form_hints(form),
+        Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
+        Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,
+        Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
+        Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
+        Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
+        Some(Overlay::Error { .. }) => keymap::DISMISS_HINTS,
+        None => return bead_hints(app),
+    };
+    Hints::of(set)
+}
+
+/// The hints of the active field, then the hints of `⏎` and `esc`.
+fn form_hints(form: &BeadForm) -> Hints {
+    let mut set = match form.field {
+        FormField::Title => keymap::FORM_TITLE_HINTS,
+        FormField::Description => keymap::FORM_DESCRIPTION_HINTS,
+        FormField::Type => keymap::FORM_TYPE_HINTS,
+        FormField::Priority => keymap::FORM_PRIORITY_HINTS,
+        FormField::Parent => keymap::FORM_PARENT_HINTS,
+    }
+    .to_vec();
+    set.push(match form.target {
+        Some(_) => keymap::FORM_SAVE_HINT,
+        None => keymap::FORM_CREATE_HINT,
+    });
+    set.push(keymap::FORM_CANCEL_HINT);
+    Hints { set, last: None }
+}
+
+fn bead_hints(app: &App) -> Hints {
+    let closed = app
+        .selected_bead()
+        .is_some_and(|b| b.status == BeadStatus::Closed);
+    let session = app.selected_session();
+    let mut set = match session {
+        Some(view) if view.is_live() => keymap::LIVE_HINTS.to_vec(),
+        Some(_) => keymap::EXITED_HINTS.to_vec(),
+        None if app.title_selected() => keymap::PROJECT_TITLE_HINTS.to_vec(),
+        None if app.project_selected() => keymap::PROJECT_START_HINTS.to_vec(),
+        None if closed => keymap::CLOSED_HINTS.to_vec(),
+        None => keymap::BEAD_HINTS.to_vec(),
+    };
+    if session.is_some_and(|view| !view.is_live() && view.session.worktree.is_some()) {
+        set.insert(1, keymap::REMOVE_WORKTREE_HINT);
+    }
+    if app.project_selected() {
+        // The project section is not a bead. Each project session has its
+        // own row.
+        set.retain(|(key, _)| !matches!(*key, "w" | "c" | "m" | "C"));
+    } else if app.session_position().is_some_and(|(_, count)| count > 1) {
+        let at = set.len().min(3);
+        set.insert(at, keymap::SESSIONS_HINT);
+    }
+    Hints {
+        set,
+        last: Some(keymap::HELP_HINT),
+    }
+}
+
+/// The hints that fit in `width` columns, as `key label` pairs.
+fn hints(hints: &Hints, width: usize) -> Line<'static> {
+    let hint_width = |(key, label): &(&str, &str)| text::width(key) + 1 + text::width(label);
+    let reserved = hints.last.as_ref().map_or(0, |h| hint_width(h) + 2);
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for hint in &hints.set {
+        let gap = if spans.is_empty() { 0 } else { 2 };
+        let w = gap + hint_width(hint);
+        if used + w + reserved > width {
+            break;
+        }
+        used += w;
+        push_hint(&mut spans, *hint);
+    }
+    if let Some(last) = hints.last
+        && used + reserved <= width
+    {
+        push_hint(&mut spans, last);
+    }
+    Line::from(spans)
+}
+
+fn push_hint(spans: &mut Vec<Span<'static>>, (key, label): (&str, &str)) {
+    if !spans.is_empty() {
+        spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled(key.to_owned(), theme::accent()));
+    spans.push(Span::styled(format!(" {label}"), theme::dim()));
+}
+
+fn health(app: &App) -> Line<'static> {
+    let bd = match (&app.beads_error, &app.tools.bd) {
+        (Some(_), _) => ('!', theme::error()),
+        (None, state) => tool_glyph(state),
+    };
+    let tmux = match (&app.tmux, &app.tools.tmux) {
+        (Err(_), ToolState::Ok(_)) => ('!', Style::new().fg(theme::AMBER)),
+        (_, state) => tool_glyph(state),
+    };
+    Line::from(vec![
+        Span::styled("bd ", theme::dim()),
+        Span::styled(bd.0.to_string(), bd.1),
+        Span::styled("  tmux ", theme::dim()),
+        Span::styled(tmux.0.to_string(), tmux.1),
+    ])
+}
+
+fn tool_glyph(state: &ToolState) -> (char, Style) {
+    match state {
+        ToolState::Ok(_) => ('✓', Style::new().fg(theme::GREEN)),
+        ToolState::Missing(_) => ('✕', theme::error()),
+        ToolState::Error(_) => ('!', Style::new().fg(theme::AMBER)),
+    }
+}
