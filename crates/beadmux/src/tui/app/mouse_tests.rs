@@ -12,6 +12,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use ratatui::text::Text;
 
 use super::*;
@@ -57,6 +58,34 @@ fn click_on(app: &mut App, text: &str, area: Rect) -> Vec<Cmd> {
 fn click_title(app: &mut App, text: &str) -> Vec<Cmd> {
     let area = title_row(app);
     click_on(app, text, area)
+}
+
+fn drag(app: &mut App, at: (u16, u16)) -> Vec<Cmd> {
+    update(app, mouse(MouseEventKind::Drag(MouseButton::Left), at))
+}
+
+fn release(app: &mut App, at: (u16, u16)) -> Vec<Cmd> {
+    update(app, mouse(MouseEventKind::Up(MouseButton::Left), at))
+}
+
+/// The texts of the copy commands.
+fn copied(cmds: &[Cmd]) -> Vec<&str> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::Copy(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The cells in reverse video on the drawn screen: the selection.
+fn reversed(app: &App) -> Vec<(u16, u16)> {
+    let buf = screen(app);
+    let area = buf.area;
+    (area.y..area.bottom())
+        .flat_map(|y| (area.x..area.right()).map(move |x| (x, y)))
+        .filter(|&at| buf[at].modifier.contains(Modifier::REVERSED))
+        .collect()
 }
 
 fn wheel(app: &mut App, up: bool, at: (u16, u16)) -> Vec<Cmd> {
@@ -519,7 +548,7 @@ fn dialogs_other_than_the_help_take_no_mouse_events() {
 }
 
 #[test]
-fn moves_drags_and_other_buttons_have_no_effect() {
+fn moves_other_buttons_and_drags_without_a_press_have_no_effect() {
     let mut app = loaded(120, 30);
     let row = locate(&app, "bdtest-k2m", tree_area(&app));
     app.take_dirty();
@@ -543,4 +572,198 @@ fn moves_drags_and_other_buttons_have_no_effect() {
     assert!(click(&mut app, (3, 4)).is_empty());
     assert!(wheel(&mut app, false, (3, 4)).is_empty());
     assert!(!app.take_dirty());
+}
+
+/// Opens the Details view of bdtest-hkd.2 with its description.
+async fn details(width: u16, height: u16) -> App {
+    let mut app = loaded(width, height);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Tab));
+    let client = FakeBeadsClient::with_beads(beads());
+    update(&mut app, testutil::detail(&client, "bdtest-hkd.2").await);
+    app
+}
+
+#[tokio::test]
+async fn a_drag_selects_text_and_the_release_copies_it() {
+    let mut app = details(120, 30).await;
+    let right = right_area(&app);
+    let (x, y) = locate(&app, "Store the", right);
+    assert!(click(&mut app, (x, y)).is_empty());
+    assert!(reversed(&app).is_empty(), "a press selects nothing");
+    app.take_dirty();
+    assert!(drag(&mut app, (x + 8, y)).is_empty());
+    assert!(app.take_dirty());
+    let cells: Vec<(u16, u16)> = (x..=x + 8).map(|cx| (cx, y)).collect();
+    assert_eq!(reversed(&app), cells);
+    let cmds = release(&mut app, (x + 8, y));
+    assert_eq!(copied(&cmds), ["Store the"]);
+    assert!(app.selection.is_none());
+    assert!(app.take_dirty());
+    assert!(reversed(&app).is_empty());
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    assert_eq!(app.right_view(), PanelView::Details);
+}
+
+#[tokio::test]
+async fn a_selection_stays_in_the_content_area_of_its_panel() {
+    let mut app = details(120, 30).await;
+    let right = right_area(&app);
+    let areas = app.areas();
+    let border = app.screen.right() - 1;
+
+    // Past the right border: the rows go to the end of the panel content.
+    let start = locate(&app, "Description", right);
+    let (_, ttl) = locate(&app, "• a TTL", right);
+    click(&mut app, start);
+    drag(&mut app, (border, ttl));
+    assert!(
+        reversed(&app)
+            .iter()
+            .all(|&(x, _)| right.x <= x && x < right.right())
+    );
+    let cmds = release(&mut app, (border, ttl));
+    assert_eq!(
+        copied(&cmds),
+        ["Description\nStore the sessions in redis.\n\n• one key per session\n• a TTL of 24h"]
+    );
+
+    // Into the tree panel: the row starts at the left side of the content.
+    let redis = locate(&app, "redis", right);
+    let (_, key_row) = locate(&app, "• one key", right);
+    click(&mut app, redis);
+    drag(&mut app, (areas.separator.unwrap() - 3, key_row));
+    let cmds = release(&mut app, (5, key_row));
+    assert_eq!(copied(&cmds), ["redis.\n\n•"]);
+
+    // Below the panel: the selection goes to the end of the last row. The
+    // empty rows at the end are not in the copy.
+    let tests = locate(&app, "1. Tests", right);
+    click(&mut app, tests);
+    drag(&mut app, (10, areas.status.y));
+    let last = (right.right() - 1, right.bottom() - 1);
+    assert_eq!(reversed(&app).last(), Some(&last));
+    let cmds = release(&mut app, (10, areas.status.y));
+    assert_eq!(copied(&cmds), ["1. Tests pass\n2. No data loss"]);
+
+    // Above the panel: the selection goes to the start of the first row.
+    let (_, labels) = locate(&app, "labels", right);
+    click(&mut app, (right.x + 3, labels));
+    drag(&mut app, (right.x + 20, 0));
+    let cmds = release(&mut app, (right.x + 20, 0));
+    assert_eq!(
+        copied(&cmds),
+        ["bdtest-hkd.2 · task · ◐ in progress · P2 · alice\nlabe"]
+    );
+}
+
+#[test]
+fn a_drag_in_the_tree_selects_text_of_the_tree_only() {
+    let mut app = loaded(120, 30);
+    let tree = tree_area(&app);
+    let at = locate(&app, "bdtest-hkd.1", tree);
+    click(&mut app, at);
+    assert_eq!(selected(&app), "bdtest-hkd.1", "the press selects the bead");
+    let right = right_area(&app);
+    drag(&mut app, (right.x + 10, at.1));
+    let cmds = release(&mut app, (right.x + 10, at.1));
+    assert_eq!(copied(&cmds), ["bdtest-hkd.1  Login form    ◆ ag  4m"]);
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+}
+
+#[test]
+fn the_live_focus_takes_the_selection_in_the_right_panel() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_1".to_owned(),
+            scrollback: 0,
+            text: Text::raw("hello world\n> "),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.focus.is_some());
+    let (x, y) = locate(&app, "world", right_area(&app));
+    assert!(click(&mut app, (x, y)).is_empty());
+    assert!(drag(&mut app, (x + 4, y)).is_empty());
+    let cmds = release(&mut app, (x + 4, y));
+    assert_eq!(
+        cmds,
+        [Cmd::Copy("world".to_owned())],
+        "no input to the agent"
+    );
+    assert!(app.focus.is_some());
+}
+
+#[tokio::test]
+async fn a_click_or_an_empty_selection_copies_nothing() {
+    let mut app = details(120, 30).await;
+    let right = right_area(&app);
+    let (x, y) = locate(&app, "Store the", right);
+
+    // A click: the press and the release are on the same cell.
+    click(&mut app, (x, y));
+    app.take_dirty();
+    assert!(drag(&mut app, (x, y)).is_empty());
+    assert!(app.selection.is_some_and(|s| !s.is_active()));
+    assert!(release(&mut app, (x, y)).is_empty());
+    assert!(!app.take_dirty());
+    assert!(app.selection.is_none());
+    assert!(
+        release(&mut app, (x, y)).is_empty(),
+        "a release without a press"
+    );
+    assert!(
+        drag(&mut app, (x + 3, y)).is_empty(),
+        "a drag without a press"
+    );
+    assert!(!app.take_dirty());
+
+    // Only spaces: the highlight goes away, and nothing is copied.
+    let blank = (right.x + 10, right.bottom() - 3);
+    click(&mut app, blank);
+    drag(&mut app, (blank.0 + 5, blank.1 + 1));
+    assert!(!reversed(&app).is_empty());
+    app.take_dirty();
+    assert!(release(&mut app, blank).is_empty());
+    assert!(app.take_dirty());
+    assert!(reversed(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_dialog_a_resize_or_a_new_press_ends_the_selection() {
+    let mut app = details(120, 30).await;
+    let right = right_area(&app);
+    let (x, y) = locate(&app, "Store the", right);
+
+    click(&mut app, (x, y));
+    drag(&mut app, (x + 4, y));
+    press(&mut app, '?');
+    app.take_dirty();
+    drag(&mut app, (x + 6, y));
+    assert!(app.selection.is_none());
+    assert!(app.take_dirty());
+    assert!(release(&mut app, (x + 6, y)).is_empty());
+    update(&mut app, key(KeyCode::Esc));
+
+    click(&mut app, (x, y));
+    drag(&mut app, (x + 4, y));
+    update(&mut app, Msg::Resize(120, 30));
+    assert!(app.selection.is_none());
+    assert!(release(&mut app, (x + 4, y)).is_empty());
+
+    // A press after a lost release starts a new selection.
+    click(&mut app, (x, y));
+    drag(&mut app, (x + 4, y));
+    app.take_dirty();
+    assert!(click(&mut app, (x, y + 2)).is_empty());
+    assert!(app.take_dirty(), "the old highlight goes away");
+    assert!(reversed(&app).is_empty());
+    drag(&mut app, (x + 2, y + 2));
+    let cmds = release(&mut app, (x + 2, y + 2));
+    assert_eq!(copied(&cmds), ["• o"]);
 }

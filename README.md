@@ -622,7 +622,7 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
 tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
-mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
+mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
 ```
@@ -687,16 +687,31 @@ shows an error.
 | Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session or the start row. A click never starts an agent |
 | Click on `▸` `▾` | Collapse or expand the bead |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
+| Drag in a panel | Select text in the panel. The release copies the text to the clipboard |
 | Wheel over the tree | Move the selection one row for each wheel step |
 | Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
 | Wheel while the help is open | Scroll the help |
 
-During the focus on an agent, only the wheel over the right panel has an
-effect. The exit key stays the only way to end the focus. While a dialog is
-open, `bdm` ignores the mouse.
+During the focus on an agent, only the wheel over the right panel and a
+drag have an effect. The exit key stays the only way to end the focus.
+While a dialog is open, `bdm` ignores the mouse.
 
-While `bdm` reads the mouse, a plain drag does not select text. Hold the
-modifier key of your terminal while you drag:
+A drag selects text in one panel only. The borders, the separator and the
+other panel are never in the selection. A drag out of the panel stops at
+the edge of the panel. The release copies the text to the system clipboard,
+and the status bar shows the number of lines. `bdm` copies only the text on
+the screen, and each screen row gives one line. Thus a long line that
+`bdm` wraps gives more than one line.
+
+To copy, `bdm` uses `pbcopy` on macOS, and `wl-copy`, `xclip` or `xsel` on
+Linux. When no program works, and in an SSH session, `bdm` sends the text
+to the terminal with the OSC 52 sequence. Some terminals accept the OSC 52
+sequence only after a change of a setting, for example "Applications in
+terminal may access clipboard" in iTerm2. In an outer tmux, the OSC 52
+sequence needs `set -g set-clipboard on`.
+
+To select text across the panels or in a dialog, use the selection of the
+terminal. Hold the modifier key of your terminal while you drag:
 
 | Terminal | Modifier |
 | --- | --- |
@@ -709,8 +724,8 @@ terminal keeps its own text selection.
 
 Inside an outer tmux, `bdm` gets the mouse events when its pane is the
 active pane. With `set -g mouse on` in the outer tmux, the default tmux key
-bindings also send the clicks and the wheel to `bdm`. The modifier key of
-the terminal selects text also through tmux.
+bindings also send the clicks, the drags and the wheel to `bdm`. The
+modifier key of the terminal selects text also through tmux.
 
 ### The events journal and the `bd serve` backend
 

@@ -22,6 +22,14 @@ use super::{details, hit, theme};
 /// Draws one frame.
 pub fn render(app: &App, frame: &mut Frame<'_>) {
     let area = frame.area();
+    if let Some(position) = draw(app, area, frame.buffer_mut()) {
+        frame.set_cursor_position(position);
+    }
+}
+
+/// Draws the screen into `buf`. Returns the cursor position, if any.
+/// `update` also uses it to read the selected text (9.9).
+pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     if !layout::fits(area) {
         let message = text::DocLine::new(vec![Span::styled(
             "The terminal is too small.",
@@ -29,12 +37,11 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
         )]);
         let lines = text::wrap(&[message], usize::from(area.width));
         for (y, line) in (area.y..area.bottom()).zip(&lines) {
-            frame.buffer_mut().set_line(area.x, y, line, area.width);
+            buf.set_line(area.x, y, line, area.width);
         }
-        return;
+        return None;
     }
     let areas = layout::compute(area, app.panel, app.tree_percent);
-    let buf = frame.buffer_mut();
     chrome(app, &areas, buf);
     let mut cursor = None;
     if let Some(rect) = areas.tree {
@@ -46,12 +53,13 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
         cursor = Some(position);
     }
     status::render(app, areas.status, buf);
+    if let Some(selection) = &app.selection {
+        selection.highlight(buf);
+    }
     if let Some(position) = overlay::render(app, area, buf) {
         cursor = Some(position);
     }
-    if let Some(position) = cursor {
-        frame.set_cursor_position(position);
-    }
+    cursor
 }
 
 fn set(buf: &mut Buffer, x: u16, y: u16, symbol: &str, style: Style) {
