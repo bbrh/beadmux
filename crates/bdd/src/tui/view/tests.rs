@@ -428,6 +428,30 @@ fn project_section_with_the_start_row() {
 }
 
 #[test]
+fn a_starting_agent_marks_the_bead_row_at_once() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 's');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let y = (0..buf.area.height)
+        .find(|&y| tree_line(buf, y).contains("bdtest-k2m.1"))
+        .unwrap();
+    assert!(tree_line(buf, y).ends_with('◌'), "{}", tree_line(buf, y));
+    let x = (1..44)
+        .rev()
+        .find(|&x| buf[(x, y)].symbol() == "◌")
+        .unwrap();
+    assert_eq!(buf[(x, y)].fg, theme::TEAL);
+    // The parent counts the starting agent.
+    assert!(
+        tree_line(buf, y - 1).ends_with("◌1"),
+        "{}",
+        tree_line(buf, y - 1)
+    );
+}
+
+#[test]
 fn project_section_with_its_sessions_and_the_confirmation() {
     let mut app = loaded(110, 14);
     let mut first = session("", AgentStatus::Idle);

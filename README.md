@@ -48,7 +48,8 @@ agent.
 ```
 
 Bead markers: `○` open, `◐` in progress, `⊘` blocked, `◌` deferred, `✓` closed.
-Agent markers: `●` running, `◆` waiting for input, `○` idle, `✕` exited. A
+Agent markers: `◌` starting, `●` running, `◆` waiting for input, `○` idle,
+`✕` exited. The marker `◌` shows at once when you start an agent. A
 collapsed parent shows the number of agents in its subtree. `±` after an
 agent marker tells that a worktree of the bead has changes that are not
 committed, or commits that are not in the base branch.

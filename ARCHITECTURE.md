@@ -1768,6 +1768,9 @@ layout does not change.
   without a worktree, shows a message.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
+- A start gives the bead the marker `◌` (`Starting`) at once. The session
+  comes only after the claim and the tmux start, some seconds later, and
+  then replaces the marker. A failed start removes the marker.
 - The marker `±` follows the agent marker when a worktree of the bead has
   changes that are not committed or commits that are not in the base branch
   (8.9), for example `✕±`. An exited session counts too: its work stays in

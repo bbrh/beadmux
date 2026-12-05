@@ -327,6 +327,52 @@ fn start_on_a_live_agent_and_a_failed_start() {
     assert!(app.overlay.is_none());
 }
 
+#[test]
+fn a_start_marks_the_bead_until_the_agent_runs_or_fails() {
+    let marks = |app: &App, id: &str| {
+        let tree = app.tree.as_ref().unwrap();
+        tree.marks(&BeadId::from(id)).to_vec()
+    };
+    let starting = [AgentMark(AgentStatus::Starting)];
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    assert!(marks(&app, "bdtest-k2m.1").is_empty());
+    press(&mut app, 's');
+    assert_eq!(marks(&app, "bdtest-k2m.1"), starting);
+    let epic = app.tree.as_ref().unwrap();
+    let epic = epic.descendant_marks(&BeadId::from("bdtest-k2m")).unwrap();
+    assert_eq!(epic.most_urgent(), Some(AgentMark(AgentStatus::Starting)));
+
+    // A session list without the new session keeps the mark.
+    update(&mut app, Msg::Sessions(sessions()));
+    assert_eq!(marks(&app, "bdtest-k2m.1"), starting);
+
+    // The session replaces the mark: the bead has one agent, not two.
+    update(
+        &mut app,
+        Msg::AgentStarted {
+            view: session("bdtest-k2m.1", AgentStatus::Running),
+            warnings: Vec::new(),
+        },
+    );
+    assert_eq!(
+        marks(&app, "bdtest-k2m.1"),
+        [AgentMark(AgentStatus::Running)]
+    );
+
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 's');
+    assert_eq!(marks(&app, "bdtest-hkd.3"), starting);
+    update(
+        &mut app,
+        Msg::AgentFailed {
+            bead: BeadId::from("bdtest-hkd.3"),
+            error: "claude: not found".to_owned(),
+        },
+    );
+    assert!(marks(&app, "bdtest-hkd.3").is_empty());
+}
+
 /// The sessions of [`sessions`], exited: `bdtest-hkd.2` has a worktree
 /// with work, `bdtest-hkd.1` has none.
 fn exited_sessions() -> Arc<Vec<SessionView>> {

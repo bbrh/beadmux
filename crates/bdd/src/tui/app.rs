@@ -755,6 +755,9 @@ impl App {
         }
     }
 
+    /// The agent marks of each bead. A start that is not complete gives a
+    /// `Starting` mark, because the session comes only after the claim and
+    /// the tmux start.
     fn marks(&self) -> Marks<AgentMark> {
         let mut marks: Marks<AgentMark> = HashMap::new();
         for view in self.sessions.iter() {
@@ -762,6 +765,12 @@ impl App {
                 .entry(BeadId::new(view.session.bead_id.clone()))
                 .or_default()
                 .push(AgentMark(view.status));
+        }
+        for id in &self.starting {
+            marks
+                .entry(id.clone())
+                .or_default()
+                .push(AgentMark(AgentStatus::Starting));
         }
         marks
     }
@@ -1661,6 +1670,7 @@ impl App {
         cmds: &mut Vec<Cmd>,
     ) {
         self.starting.insert(id.clone());
+        self.apply_marks();
         self.show_agent();
         let name = label(&id);
         let who = options
@@ -2238,6 +2248,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);
+            app.apply_marks();
             let title = format!("Cannot start an agent on {}", label(&bead));
             if app.focus.is_some() {
                 // A dialog would take keys from the agent.
