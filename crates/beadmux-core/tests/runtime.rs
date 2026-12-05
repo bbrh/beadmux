@@ -1146,16 +1146,23 @@ async fn the_monitor_finds_the_opencode_session_id_of_a_live_session() {
         assert!(Instant::now() < deadline, "no agent session id");
         tokio::time::sleep(POLL).await;
     };
-    monitor.abort();
     assert_eq!(found, id);
     let stored = env.store().load().expect("load store");
     assert_eq!(stored[0].agent_session_id.as_deref(), Some(id.as_str()));
-    let option = env
-        .tmux
-        .display("bdm-t_1", &format!("#{{{OPTION_AGENT_SESSION}}}"))
-        .await
-        .expect("display");
-    assert_eq!(option, id);
+    // The monitor sets the option after it saves the record.
+    loop {
+        let option = env
+            .tmux
+            .display("bdm-t_1", &format!("#{{{OPTION_AGENT_SESSION}}}"))
+            .await
+            .expect("display");
+        if option == id {
+            break;
+        }
+        assert!(Instant::now() < deadline, "option: {option:?}");
+        tokio::time::sleep(POLL).await;
+    }
+    monitor.abort();
 }
 
 #[tokio::test]
