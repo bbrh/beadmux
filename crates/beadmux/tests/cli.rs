@@ -367,22 +367,35 @@ fn start_takes_the_agent_from_the_command_line() {
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
-    // The Codex sandbox refuses the sandbox modes of Codex.
+    // The Codex sandbox refuses the sandbox modes of Codex and its network
+    // proxy.
     let config_file = fx.base.join("config/config.toml");
     let config = std::fs::read_to_string(&config_file).expect("config file");
-    let refused_mode = config.replace(
-        "[agents.codex]\n",
-        "[agents.codex]\npermission_mode = \"danger-full-access\"\n",
-    );
-    std::fs::write(&config_file, refused_mode).expect("config file");
-    let refused = fx.bdm(&["start", "t-1.3", "--agent", "codex"]);
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .starts_with("bdm: agents.codex.permission_mode = \"danger-full-access\" turns off"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
+    for (setting, expected) in [
+        (
+            "permission_mode = \"danger-full-access\"",
+            "bdm: agents.codex.permission_mode = \"danger-full-access\" turns off",
+        ),
+        (
+            "args = [\"--enable\", \"network_proxy\"]",
+            "bdm: agents.codex.args = \"network_proxy\" turns off",
+        ),
+        (
+            "args = [\"-c\", \"features.network_proxy=true\"]",
+            "bdm: agents.codex.args = \"features.network_proxy=true\" turns off",
+        ),
+    ] {
+        let refused_config =
+            config.replace("[agents.codex]\n", &format!("[agents.codex]\n{setting}\n"));
+        std::fs::write(&config_file, refused_config).expect("config file");
+        let refused = fx.bdm(&["start", "t-1.3", "--agent", "codex"]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).starts_with(expected),
+            "{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
     std::fs::write(&config_file, config).expect("config file");
     assert!(!fx.base.join("bd-updates.log").exists());
 

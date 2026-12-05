@@ -1369,6 +1369,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sandboxed_codex_start_refuses_the_network_proxy() {
+        let def = AgentDef::builtin("codex").unwrap().unwrap();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("T");
+        let rules = rules();
+        let cases = [
+            (vec!["--enable", "network_proxy"], "network_proxy"),
+            (vec!["--enable=network_proxy"], "--enable=network_proxy"),
+            (
+                vec!["-c", "features.network_proxy=true"],
+                "features.network_proxy=true",
+            ),
+            (
+                vec!["-c", "features={network_proxy=true}"],
+                "features={network_proxy=true}",
+            ),
+        ];
+        for (args, value) in cases {
+            let config = AgentConfig {
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                ..AgentConfig::default()
+            };
+            for mode in [LaunchMode::Start, LaunchMode::Resume] {
+                let mut req = request(&def, &config, &paths, &brief, mode);
+                req.sandbox = Some(&rules);
+                match LaunchPlan::build(&req) {
+                    Err(CoreError::SandboxRefused { key, value: v }) => {
+                        assert_eq!((key.as_str(), v.as_str()), ("agents.codex.args", value));
+                    }
+                    other => panic!("{args:?}: {other:?}"),
+                }
+                // Without the sandbox (`--no-sandbox`), the arguments stay.
+                req.sandbox = None;
+                let plan = LaunchPlan::build(&req).unwrap();
+                assert_eq!(plan.argv[1..=args.len()], args, "{args:?}");
+            }
+            assert!(matches!(
+                check_sandbox(&def, &config),
+                Err(CoreError::SandboxRefused { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn untrusted_title_stays_one_argument() {
         let def = claude();
         let config = AgentConfig {

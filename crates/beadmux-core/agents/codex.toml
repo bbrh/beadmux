@@ -57,7 +57,10 @@ refused_args = [
   "--dangerously-bypass-hook-trust",
 ]
 # The `-c` keys of the sandbox. bdm sets them after the configured
-# arguments, but a clear error is better than a silent change.
+# arguments, but a clear error is better than a silent change. The network
+# proxy of Codex (an experimental feature) controls the network of the
+# commands. Nobody checked it with `network.enabled = false`, so it is
+# refused. `-c features={...}` sets the table above it, so it is refused too.
 refused_config = [
   "sandbox_mode",
   "sandbox_workspace_write",
@@ -65,7 +68,11 @@ refused_config = [
   "permissions",
   "projects",
   "approval_policy",
+  "features.network_proxy",
 ]
+# Codex reads `--enable <name>` as `-c features.<name>=true`, so
+# `--enable network_proxy` is refused too.
+config_flags = { "--enable" = "features.{value}=true" }
 # Codex finds its login in $CODEX_HOME, else in ~/.codex.
 env = ["CODEX_HOME"]
 # No approval questions: a blocked command fails, and it cannot run outside

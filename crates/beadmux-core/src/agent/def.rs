@@ -55,6 +55,7 @@ const BUILTIN: &[(&str, &str)] = &[
 /// refused_permission_modes = ["bypassPermissions"]
 /// refused_args = ["--dangerously-skip-permissions"]
 /// refused_config = []               # config keys that args cannot set
+/// config_flags = { "--enable" = "features.{value}=true" }  # flags that set a config key
 /// domains = []                      # network domains of each sandboxed session
 /// env = []                          # more variables that pass `bdm agent-exec`
 /// args = []                         # more arguments of a sandboxed start
@@ -214,9 +215,18 @@ pub struct SandboxDef {
     /// Configuration keys that turn off or widen the sandbox. A sandboxed
     /// start refuses an argument that sets one of them or a key below it:
     /// `<key>=<value>` or `<key>.<name>=<value>`, also after `--<flag>=` or
-    /// a short option `-x`.
+    /// a short option `-x` or `-x=`. It also refuses an argument that sets
+    /// a table above the key, for example `<table>={...}`, because the
+    /// table can contain the key.
     #[serde(default)]
     pub refused_config: Vec<String>,
+    /// Flags that set a configuration key. The value is the equivalent
+    /// `<key>=<value>` argument, with `{value}` for the value of the flag,
+    /// for example `"--enable" = "features.{value}=true"`. `refused_config`
+    /// applies to the equivalent argument of `<flag> <value>` and
+    /// `<flag>=<value>`, and for a short flag `-x` also of `-x<value>`.
+    #[serde(default)]
+    pub config_flags: BTreeMap<String, String>,
     /// The systems (values of `std::env::consts::OS`) where the
     /// `{unix_sockets}` placeholder lets a command connect to the listed
     /// Unix sockets. On other systems, a workspace whose Dolt server uses a
@@ -254,20 +264,29 @@ impl SandboxDef {
         if let Some(mode) = mode.filter(|mode| refused_mode(mode)) {
             return Some(("permission_mode", mode));
         }
+        let refused_key = |text: &str| self.refused_config.iter().any(|key| sets_key(text, key));
         args.iter()
-            .find(|arg| {
-                refused_mode(arg)
+            .enumerate()
+            .find_map(|(index, arg)| {
+                let arg = arg.as_str();
+                let refused = refused_mode(arg)
                     || self.refused_args.iter().any(|refused| {
                         let short = refused.len() == 2 && !refused.starts_with("--");
                         arg.strip_prefix(refused.as_str())
                             .is_some_and(|rest| rest.is_empty() || rest.starts_with('=') || short)
                     })
-                    || self
-                        .refused_config
-                        .iter()
-                        .any(|key| sets_config_key(arg, key))
+                    || config_texts(arg).any(refused_key);
+                if refused {
+                    return Some(arg);
+                }
+                // The element with the value of the flag is the refused one.
+                let next = args.get(index + 1).map(String::as_str);
+                self.config_flags.iter().find_map(|(flag, template)| {
+                    let (value, element) = flag_value(arg, next, flag)?;
+                    refused_key(&template.replace("{value}", value)).then_some(element)
+                })
             })
-            .map(|arg| ("args", arg.as_str()))
+            .map(|arg| ("args", arg))
     }
 
     fn validate(&self, has_settings_args: bool) -> std::result::Result<(), String> {
@@ -334,6 +353,18 @@ impl SandboxDef {
                 "sandbox.env has {name:?}, which is not a variable name"
             ));
         }
+        for (flag, template) in &self.config_flags {
+            if flag.len() < 2 || !flag.starts_with('-') || flag.contains(char::is_whitespace) {
+                return Err(format!(
+                    "sandbox.config_flags has {flag:?}, which is not a flag"
+                ));
+            }
+            if !template.contains("{value}") || !template.contains('=') {
+                return Err(format!(
+                    "sandbox.config_flags.{flag} needs {{value}} and = in {template:?}"
+                ));
+            }
+        }
         let plain_relative = |path: &String| {
             Path::new(path)
                 .components()
@@ -363,21 +394,49 @@ impl SandboxDef {
     }
 }
 
-/// True when `arg` sets `key` or a key below it, also after `--<flag>=` or
-/// a short option `-x`. The agent can trim the key, so spaces do not help.
-fn sets_config_key(arg: &str, key: &str) -> bool {
+/// The texts of `arg` that can be a `<key>=<value>` argument: `arg`, and the
+/// value after `--<flag>=`, `-x` or `-x=`.
+fn config_texts(arg: &str) -> impl Iterator<Item = &str> {
     let attached = if arg.starts_with("--") {
         arg.split_once('=').map(|(_, value)| value)
     } else if arg.starts_with('-') {
         arg.get(2..)
+            .map(|rest| rest.strip_prefix('=').unwrap_or(rest))
     } else {
         None
     };
-    [Some(arg), attached].into_iter().flatten().any(|text| {
-        text.trim_start()
-            .strip_prefix(key)
-            .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
-    })
+    [Some(arg), attached].into_iter().flatten()
+}
+
+/// True when `text`, a `<key>=<value>` argument, sets `key`, a key below
+/// it, or a table above it. The agent can trim the key, so spaces do not
+/// help.
+fn sets_key(text: &str, key: &str) -> bool {
+    let text = text.trim_start();
+    let sets = |path: &str, ends: &[char]| {
+        text.strip_prefix(path)
+            .is_some_and(|rest| rest.trim_start().starts_with(ends))
+    };
+    sets(key, &['=', '.'])
+        || key
+            .match_indices('.')
+            .any(|(end, _)| sets(&key[..end], &['=']))
+}
+
+/// The value of `flag` in `arg`, or in `next` when `arg` is the flag only,
+/// and the element that has the value: `--flag value`, `--flag=value`, and
+/// for a short flag also `-xvalue`.
+fn flag_value<'a>(arg: &'a str, next: Option<&'a str>, flag: &str) -> Option<(&'a str, &'a str)> {
+    let rest = arg.strip_prefix(flag)?;
+    if rest.is_empty() {
+        return next.map(|value| (value, value));
+    }
+    let short = flag.len() == 2 && !flag.starts_with("--");
+    match rest.strip_prefix('=') {
+        Some(value) => Some((value, arg)),
+        None if short => Some((rest, arg)),
+        None => None,
+    }
 }
 
 /// True when `placeholder` is a string or a key in `value`.
@@ -1451,6 +1510,122 @@ mod tests {
         ];
         for list in &accepted {
             assert_eq!(sandbox.refused(list, None), None, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn the_codex_sandbox_refuses_the_network_proxy_feature() {
+        let def = AgentDef::builtin("codex").unwrap().unwrap();
+        let sandbox = def.sandbox.unwrap();
+        let args = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // Each list and the argument that the sandbox refuses. Codex 0.170
+        // turns the feature on with each of these forms.
+        let refused = [
+            (args(&["--enable", "network_proxy"]), 1),
+            (args(&["--enable=network_proxy"]), 0),
+            (
+                args(&["--enable", "fast_mode", "--enable", "network_proxy"]),
+                3,
+            ),
+            (args(&["-c", "features.network_proxy=true"]), 1),
+            (args(&["--config", "features.network_proxy = true"]), 1),
+            (args(&["-c", " features.network_proxy=true"]), 1),
+            (args(&["--config=features.network_proxy=true"]), 0),
+            (args(&["-cfeatures.network_proxy=true"]), 0),
+            (args(&["-c=features.network_proxy=true"]), 0),
+            // The table above the key can contain the key.
+            (args(&["-c", "features={network_proxy=true}"]), 1),
+            (args(&["-c", "features = { network_proxy = true }"]), 1),
+            (args(&["-c", "features={fast_mode=false}"]), 1),
+            // `-c=` before the key counts for each refused key.
+            (args(&["-c=sandbox_mode=\"danger-full-access\""]), 0),
+        ];
+        for (list, index) in &refused {
+            assert_eq!(
+                sandbox.refused(list, None),
+                Some(("args", list[*index].as_str())),
+                "{list:?}"
+            );
+        }
+        // Codex 0.170 does not turn the feature on with these forms, or
+        // `--disable` turns it off.
+        let accepted = [
+            args(&["--enable", "fast_mode"]),
+            args(&["--enable=network_proxy_x"]),
+            args(&["--disable", "network_proxy"]),
+            args(&["--enable"]),
+            args(&["-c", "features.fast_mode=false"]),
+            args(&["-c", "features.network_proxyx=true"]),
+            args(&["-c", "features . network_proxy=true"]),
+            args(&["-c", "features_x={network_proxy=true}"]),
+        ];
+        for list in &accepted {
+            assert_eq!(sandbox.refused(list, None), None, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn a_config_flag_gives_its_value_to_the_refused_keys() {
+        let text = SANDBOXED.replace(
+            "[sandbox]\n",
+            "[sandbox]\nrefused_config = [\"a.b\"]\nconfig_flags = { \"--on\" = \"a.{value}=1\", \"-o\" = \"a.{value}=1\" }\n",
+        );
+        let sandbox = AgentDef::from_toml(&text).unwrap().sandbox.unwrap();
+        let args = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        for (list, index) in [
+            (args(&["--on", "b"]), 1),
+            (args(&["--on=b"]), 0),
+            (args(&["--on", "b.c"]), 1),
+            (args(&["-o", "b"]), 1),
+            (args(&["-ob"]), 0),
+            (args(&["-o=b"]), 0),
+        ] {
+            assert_eq!(
+                sandbox.refused(&list, None),
+                Some(("args", list[index].as_str())),
+                "{list:?}"
+            );
+        }
+        for list in [
+            args(&["--on", "c"]),
+            args(&["--onb"]),
+            args(&["--on"]),
+            args(&["-oc"]),
+            args(&["--off", "b"]),
+        ] {
+            assert_eq!(sandbox.refused(&list, None), None, "{list:?}");
+        }
+
+        let cases = [
+            (
+                "\"on\" = \"a.{value}=1\"",
+                "sandbox.config_flags has \"on\", which is not a flag",
+            ),
+            (
+                "\"-\" = \"a.{value}=1\"",
+                "sandbox.config_flags has \"-\", which is not a flag",
+            ),
+            ("\"--o n\" = \"a.{value}=1\"", "which is not a flag"),
+            (
+                "\"--on\" = \"a.b=1\"",
+                "sandbox.config_flags.--on needs {value} and =",
+            ),
+            (
+                "\"--on\" = \"a.{value}\"",
+                "sandbox.config_flags.--on needs {value} and =",
+            ),
+        ];
+        for (flags, expected) in cases {
+            let text = SANDBOXED.replace(
+                "[sandbox]\n",
+                &format!("[sandbox]\nconfig_flags = {{ {flags} }}\n"),
+            );
+            match AgentDef::from_toml(&text) {
+                Err(CoreError::InvalidAgentDef { reason, .. }) => {
+                    assert!(reason.contains(expected), "{flags}: {reason}");
+                }
+                other => panic!("{flags}: {other:?}"),
+            }
         }
     }
 

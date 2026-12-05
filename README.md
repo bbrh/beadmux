@@ -466,7 +466,14 @@ Claude Code. These are the differences:
   `--add-dir`, `--cd` (`-C`), `--worktree`, `--remote` and
   `--dangerously-bypass-hook-trust`, and a `-c` argument that sets
   `sandbox_mode`, `sandbox_workspace_write`, `default_permissions`,
-  `permissions`, `projects` or `approval_policy`.
+  `permissions`, `projects`, `approval_policy` or
+  `features.network_proxy`.
+- A sandboxed start refuses the network proxy of Codex, an experimental
+  feature: `--enable network_proxy`, `--enable=network_proxy` and
+  `-c features.network_proxy=true`. It also refuses each
+  `-c features={...}`, because the table can contain the feature. Use
+  `--enable`, `--disable` or `-c features.<name>=<value>` for the other
+  features.
 - Do not put `--no-daemon` in `agents.codex.args`. The sandbox adds it, and
   Codex refuses a flag that occurs two times.
 
@@ -478,6 +485,10 @@ Limits of the sandbox of Codex:
   The configuration of your user (`~/.codex/config.toml` and
   `$CODEX_HOME/<name>.config.toml` for `--profile`) still loads, and it can
   change the profile `beadmux`.
+- `bdm` cannot see `network_proxy = true` in the `[features]` table of
+  your Codex configuration or of a profile file. A sandboxed session then
+  gets the network proxy. `codex features list` shows the state of the
+  feature.
 - The commands can read `CODEX_HOME` when it is outside the home directory,
   for example the login in `auth.json`. Keep `CODEX_HOME` below the home
   directory.

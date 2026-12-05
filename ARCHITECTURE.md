@@ -1799,6 +1799,7 @@ have this table, `opencode.toml` does not. The table has these keys:
 | `domains` | Network domains of each sandboxed session. |
 | `env` | More variable names that pass `bdm agent-exec`. |
 | `refused_permission_modes`, `refused_args`, `refused_config` | The settings that a sandboxed start refuses. |
+| `config_flags` | Flags that set a configuration key, with the equivalent `<key>=<value>` argument, for example `"--enable" = "features.{value}=true"`. `refused_config` applies to them. |
 | `unix_socket_systems` | The systems (`std::env::consts::OS`) where `{unix_sockets}` lets a command connect to the Unix sockets of `agent.sandbox_sockets`. Needed with `{unix_sockets}`. |
 | `local_port_settings`, `local_port_systems` | The settings that merge into `settings` with `agent.sandbox_local_ports`, and the systems where they reach a local port. They need each other. |
 
@@ -2044,7 +2045,8 @@ refused_args = ["--dangerously-bypass-approvals-and-sandbox", "--yolo", "--appro
   "--not-so-yolo", "--sandbox", "-s", "--ask-for-approval", "-a", "--add-dir", "--cd", "-C",
   "--worktree", "--remote", "--dangerously-bypass-hook-trust"]
 refused_config = ["sandbox_mode", "sandbox_workspace_write", "default_permissions",
-  "permissions", "projects", "approval_policy"]
+  "permissions", "projects", "approval_policy", "features.network_proxy"]
+config_flags = { "--enable" = "features.{value}=true" }
 env = ["CODEX_HOME"]
 args = ["--no-daemon", "--ask-for-approval", "never"]
 config_args = ["-c", "{key}={value}"]
@@ -2087,8 +2089,10 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
 - The commands and the file edits of Codex run in Seatbelt (macOS) or
   bubblewrap (Linux). `network.enabled = false` gives the commands no
   network. Codex itself reaches its API. Codex has a network proxy for
-  domains (beta), but `bdm` does not use it, so `agent.sandbox_domains`
-  has no effect on Codex.
+  domains (the experimental feature `network_proxy`), but `bdm` does not
+  use it, so `agent.sandbox_domains` has no effect on Codex. Nobody
+  checked the proxy with `network.enabled = false`, so a sandboxed start
+  refuses the feature ("The refused settings").
 - `git commit` in a worktree writes the administrative directory, which is
   a write path. Without an explicit entry, Codex adds the directory of a
   `.git` file as read-only.
@@ -2132,20 +2136,46 @@ start.
 the network question. `--setting-sources` can load the settings of the
 repository.
 For Codex, the refused settings turn off or widen the sandbox, change the
-approval policy, add a writable directory, move the working directory or
-use another Codex server. `check_sandbox` refuses them. An argument of
-`agents.<id>.args` is refused when it is equal to a refused argument or
-starts with `<argument>=`. A refused short option `-x` also matches
-`-x<value>`. A permission mode or an argument is refused when it is equal
-to a refused mode or ends with `=<mode>`. An argument is refused when it
-sets a key of `refused_config` or a key below it: `<key>=<value>` or
-`<key>.<name>=<value>`, also after `--<flag>=` or a short option, with
-spaces before the key and before `=` ignored. `bdm` sets the Codex keys
-after `agents.codex.args` anyway, but the error is clearer than a silent
+approval policy, add a writable directory, move the working directory,
+use another Codex server or turn on the network proxy. `check_sandbox`
+refuses them. `bdm` sets the Codex keys of the profile after
+`agents.codex.args` anyway, but the error is clearer than a silent
 change. The error names the key and the value, for example
 `agents.claude.permission_mode = "bypassPermissions" turns off or widens
 the sandbox of the agent. ...`. `disableBypassPermissionsMode = "disable"`
 also stops a change to the bypass mode in a Claude Code session.
+
+An argument of `agents.<id>.args` is refused when it is equal to a
+refused argument or starts with `<argument>=`. A refused short option
+`-x` also matches `-x<value>`. A permission mode or an argument is
+refused when it is equal to a refused mode or ends with `=<mode>`. An
+argument is refused when it sets a key of `refused_config` or a key below
+it: `<key>=<value>` or `<key>.<name>=<value>`, also after `--<flag>=` or
+a short option `-x` or `-x=`, with spaces before the key and before `=`
+ignored. An argument that sets a table above the key is refused too,
+because the table value can contain the key. A flag of `config_flags`
+with its value gives the equivalent argument, and `refused_config`
+applies to it.
+
+The network proxy of Codex is the feature `network_proxy`. `bdm` does
+not set it. A sandboxed Codex start refuses these forms, which turn it on
+in Codex 0.170:
+
+- `--enable network_proxy` and `--enable=network_proxy`: Codex reads
+  `--enable <name>` as `-c features.<name>=true`. The error names the
+  element `network_proxy`.
+- `-c features.network_proxy=true`, also with spaces before the key and
+  around `=`, `--config=...`, `-c...` and `-c=...`.
+- `-c features={network_proxy=true}`: a table value for `features`. The
+  start refuses each `features={...}`, also when the table does not
+  contain `network_proxy`. Use `--enable`, `--disable` or
+  `-c features.<name>=<value>` for the other features.
+
+Codex 0.170 does not turn the feature on with spaces around a `.` of the
+key, with a quoted part of the key, or with a list after `--enable`
+(`--enable a,b` is an unknown feature). Thus `bdm` does not refuse these
+forms. `--disable network_proxy` cannot turn the feature on, so `bdm`
+does not refuse it.
 
 **The start.** `Runtime::check_bead_start` runs `check_sandbox` for the
 agent of the start. The TUI executor and `bdm start` call it after the CLI
@@ -2209,6 +2239,15 @@ note does not change the exit code.
   `$CODEX_HOME/<name>.config.toml` for `--profile`) still loads. Its tables
   merge with the `-c` values, so it can add entries to the profile
   `beadmux`.
+- For the network proxy, `bdm` reads only `agents.codex.args`. It cannot
+  see `network_proxy = true` in the `[features]` table of the user
+  configuration of Codex or of a profile file of `--profile`.
+  `codex features enable network_proxy` writes this value to
+  `config.toml`. A sandboxed Codex session then gets the network proxy.
+  `codex features list` shows the state of the feature in the user
+  configuration. Codex 0.170 refuses the old `-c profile=<name>` with the
+  `[profiles]` table, so the arguments cannot select a profile of that
+  table.
 - The Codex commands can read a `CODEX_HOME` outside the home directory,
   with the login in `auth.json`. They can write `$TMPDIR` and `/tmp`, so a
   project in one of these directories has no write protection.
