@@ -103,6 +103,10 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         bail!(error);
     }
     let beads = ctx.beads.as_ref();
+    if args.target != StartTarget::Project {
+        // Before the claim, as the CLI check.
+        runtime.check_bead_start(args.agent.as_deref())?;
+    }
     let (id, prepared) = match &args.target {
         StartTarget::Project => return start_project(runtime, args).await,
         StartTarget::Bead(bead) => {

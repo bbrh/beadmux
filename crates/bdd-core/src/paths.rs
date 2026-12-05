@@ -113,6 +113,18 @@ impl Paths {
         self.session_dir(session).join("settings.json")
     }
 
+    /// `<data>/sessions/<session>/plan.json`, the plan file of `bdd
+    /// agent-exec` for a sandboxed session.
+    pub fn session_plan_file(&self, session: &str) -> PathBuf {
+        self.session_dir(session).join("plan.json")
+    }
+
+    /// `<data>/sessions/<session>/dolt`, the Dolt root (`DOLT_ROOT_PATH`) of
+    /// a sandboxed session.
+    pub fn session_dolt_dir(&self, session: &str) -> PathBuf {
+        self.session_dir(session).join("dolt")
+    }
+
     /// `<data>/projects/<hash>`. The hash comes from the canonical workspace path.
     pub fn project_dir(&self, workspace: &Path) -> PathBuf {
         self.data_dir

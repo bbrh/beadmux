@@ -29,12 +29,13 @@ esac
 "#;
 
 /// Answers `--version`, and `session list` with an empty list. Else writes
-/// its arguments and echoes input lines.
+/// its arguments and its environment, and echoes input lines.
 const FAKE_AGENT: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
 if [ "$1" = "session" ]; then exit 0; fi
 dir="$BDD_DATA_DIR/argv"
 mkdir -p "$dir"
+env > "$dir/$BDD_SESSION.env"
 for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDD_SESSION.tmp"
 mv "$dir/$BDD_SESSION.tmp" "$dir/$BDD_SESSION"
 echo "fake agent ready"
@@ -116,6 +117,17 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).expect("utf-8 stdout")
+    }
+
+    /// The names of the environment variables of the agent of `session`.
+    /// Call it after [`Fixture::argv`].
+    fn env_names(&self, session: &str) -> Vec<String> {
+        let path = self.base.join("data/argv").join(format!("{session}.env"));
+        let text = std::fs::read_to_string(path).expect("env file");
+        text.lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_owned()))
+            .filter(|name| !name.is_empty())
+            .collect()
     }
 
     fn ls_json(&self) -> serde_json::Value {
@@ -345,7 +357,26 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
 fn start_takes_the_agent_from_the_command_line() {
     let fx = Fixture::new();
 
-    let started = fx.bdd_ok(&["start", "t-1.3", "--agent", "codex", "--size", "100x30"]);
+    // Codex has no sandbox, so a bead start needs --no-sandbox. The check
+    // comes before the claim.
+    let refused = fx.bdd(&["start", "t-1.3", "--agent", "codex"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).starts_with("bdd: the Codex agent has no sandbox"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!fx.base.join("bd-updates.log").exists());
+
+    let started = fx.bdd_ok(&[
+        "start",
+        "t-1.3",
+        "--agent",
+        "codex",
+        "--size",
+        "100x30",
+        "--no-sandbox",
+    ]);
     assert!(
         started.contains("Started agent session bdd-t-1_3 on bead t-1.3 with codex (100x30)."),
         "{started}"
@@ -360,7 +391,7 @@ fn start_takes_the_agent_from_the_command_line() {
     assert_eq!(sessions[0]["agent_session_id"], serde_json::Value::Null);
     fx.bdd_ok(&["stop", "t-1.3"]);
     std::fs::remove_file(fx.base.join("data/argv/bdd-t-1_3")).expect("remove argv");
-    fx.bdd_ok(&["resume", "t-1.3", "--size", "100x30"]);
+    fx.bdd_ok(&["resume", "t-1.3", "--size", "100x30", "--no-sandbox"]);
     assert_eq!(fx.argv("bdd-t-1_3")[..2], ["resume", "--last"]);
     fx.bdd_ok(&["stop", "t-1.3"]);
 
@@ -428,7 +459,10 @@ fn doctor_and_start_check_the_cli_of_each_agent() {
         "{doctor}"
     );
     assert!(
-        has_line("agent codex", &format!("missing  {codex_missing}")),
+        has_line(
+            "agent codex",
+            &format!("missing  {codex_missing}  (no sandbox)")
+        ),
         "{doctor}"
     );
     assert!(has_line("default agent", "claude"), "{doctor}");
@@ -441,6 +475,98 @@ fn doctor_and_start_check_the_cli_of_each_agent() {
     );
     // The check comes before the claim.
     assert!(!fx.base.join("bd-updates.log").exists());
+}
+
+/// The names that a sandboxed agent can get: the allowlist of `bdd
+/// agent-exec`, the `LC_*` names, the variables of the launch plan and of
+/// the sandbox, the names of `agent.sandbox_env`, and the names that `sh`
+/// adds itself.
+fn allowed_name(name: &str) -> bool {
+    const ALLOWED: [&str; 20] = [
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "COLORTERM",
+        "LANG",
+        "TMPDIR",
+        "TZ",
+        "BDD_SESSION",
+        "BDD_CONFIG_DIR",
+        "BDD_DATA_DIR",
+        "BEADS_DIR",
+        "DOLT_ROOT_PATH",
+        "MY_PASS_KEY",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+    ];
+    ALLOWED.contains(&name) || name.starts_with("LC_")
+}
+
+#[test]
+fn a_sandboxed_agent_gets_a_reduced_environment() {
+    let fx = Fixture::new();
+    let agent = fx.base.join("agent.sh");
+    let config = format!(
+        "[agent]\nsandbox_env = [\"MY_PASS_KEY\"]\n[agents.claude]\ncommand = \"{}\"\n",
+        agent.display()
+    );
+    std::fs::write(fx.base.join("config/config.toml"), config).expect("config file");
+    // The tmux server gives its global environment to each new session.
+    for (name, value) in [("SECRET_TOKEN", "s3cr3t"), ("MY_PASS_KEY", "k")] {
+        let status = tmux(&fx.socket)
+            .args(["set-environment", "-g", name, value])
+            .status()
+            .expect("set-environment");
+        assert!(status.success());
+    }
+
+    fx.bdd_ok(&["start", "t-1.5", "--size", "100x30"]);
+    let argv = fx.argv("bdd-t-1_5");
+    assert_eq!(argv[0], "--session-id");
+    let names = fx.env_names("bdd-t-1_5");
+    let extra: Vec<&String> = names.iter().filter(|name| !allowed_name(name)).collect();
+    assert!(extra.is_empty(), "{extra:?} in {names:?}");
+    for name in [
+        "MY_PASS_KEY",
+        "BDD_SESSION",
+        "BEADS_DIR",
+        "DOLT_ROOT_PATH",
+        "PATH",
+    ] {
+        assert!(names.iter().any(|n| n == name), "{name} not in {names:?}");
+    }
+    let settings: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(fx.base.join("data/sessions/bdd-t-1_5/settings.json")).expect("settings"),
+    )
+    .expect("settings json");
+    assert_eq!(settings["sandbox"]["enabled"], true);
+    assert!(fx.base.join("data/sessions/bdd-t-1_5/plan.json").exists());
+    fx.bdd_ok(&["stop", "t-1.5"]);
+
+    // Without the sandbox, and in a project session, the agent gets the
+    // full environment, as before.
+    fx.bdd_ok(&["start", "t-1.6", "--size", "100x30", "--no-sandbox"]);
+    fx.argv("bdd-t-1_6");
+    assert!(
+        fx.env_names("bdd-t-1_6")
+            .iter()
+            .any(|n| n == "SECRET_TOKEN")
+    );
+    let settings: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(fx.base.join("data/sessions/bdd-t-1_6/settings.json")).expect("settings"),
+    )
+    .expect("settings json");
+    assert!(settings.get("sandbox").is_none(), "{settings}");
+    assert!(!fx.base.join("data/sessions/bdd-t-1_6/plan.json").exists());
+    fx.bdd_ok(&["start", "--project", "--size", "100x30"]);
+    fx.argv("bdd-root-project");
+    let names = fx.env_names("bdd-root-project");
+    assert!(names.iter().any(|n| n == "SECRET_TOKEN"), "{names:?}");
 }
 
 /// Runs git in `dir`. The test fails when git fails.

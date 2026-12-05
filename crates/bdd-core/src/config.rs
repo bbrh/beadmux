@@ -16,6 +16,10 @@
 //! share one tmux server, and tmux reads its configuration file only when the
 //! server starts.
 //!
+//! The sandbox keys follow the same rule: a project file can set
+//! `agent.sandbox = true`, but not `false`, and it cannot set the extra
+//! sandbox paths, domains and environment names (`agent.sandbox_*`).
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error.
@@ -188,6 +192,24 @@ pub struct AgentSection {
     /// branch that the main worktree has checked out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
+    /// Bead agent sessions start in the sandbox of the agent definition
+    /// (ARCHITECTURE 8.13). A project file can set `true`, but not `false`.
+    pub sandbox: bool,
+    /// Extra paths that a sandboxed agent can write, for example
+    /// `~/.cargo/registry`. Absolute, or `~/` and a path below the home
+    /// directory. Only the global file can set them.
+    pub sandbox_write: Vec<PathBuf>,
+    /// Extra paths that a sandboxed agent can read below the home
+    /// directory, for example `~/.nvm`. The same form as `sandbox_write`.
+    /// Only the global file can set them.
+    pub sandbox_read: Vec<PathBuf>,
+    /// Extra network domains for a sandboxed agent, for example
+    /// `crates.io` or `*.npmjs.org`. Only the global file can set them.
+    pub sandbox_domains: Vec<String>,
+    /// Extra environment variables that a sandboxed agent gets from the
+    /// environment of the tmux server, for example `ANTHROPIC_API_KEY`.
+    /// Only the global file can set them.
+    pub sandbox_env: Vec<String>,
 }
 
 impl Default for AgentSection {
@@ -197,6 +219,11 @@ impl Default for AgentSection {
             worktree: true,
             worktree_dir: PathBuf::from(DEFAULT_WORKTREE_DIR),
             base_branch: None,
+            sandbox: true,
+            sandbox_write: Vec::new(),
+            sandbox_read: Vec::new(),
+            sandbox_domains: Vec::new(),
+            sandbox_env: Vec::new(),
         }
     }
 }
@@ -206,13 +233,69 @@ impl AgentSection {
     fn check(&self) -> std::result::Result<(), (&'static str, String)> {
         check_worktree_dir(&self.worktree_dir).map_err(|reason| ("agent.worktree_dir", reason))?;
         match self.base_branch.as_deref() {
-            Some("") => Err(("agent.base_branch", "the value is empty".to_owned())),
+            Some("") => return Err(("agent.base_branch", "the value is empty".to_owned())),
             Some(base) if base.starts_with('-') => {
-                Err(("agent.base_branch", format!("{base:?} starts with -")))
+                return Err(("agent.base_branch", format!("{base:?} starts with -")));
             }
-            _ => Ok(()),
+            _ => {}
         }
+        for (key, paths) in [
+            ("agent.sandbox_write", &self.sandbox_write),
+            ("agent.sandbox_read", &self.sandbox_read),
+        ] {
+            for path in paths {
+                check_sandbox_path(path).map_err(|reason| (key, reason))?;
+            }
+        }
+        for domain in &self.sandbox_domains {
+            let bad = domain.is_empty()
+                || domain
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '/');
+            if bad {
+                let reason = format!("{domain:?} is not a domain");
+                return Err(("agent.sandbox_domains", reason));
+            }
+        }
+        for name in &self.sandbox_env {
+            if !is_env_name(name) {
+                let reason = format!("{name:?} is not an environment variable name");
+                return Err(("agent.sandbox_env", reason));
+            }
+        }
+        Ok(())
     }
+}
+
+/// An absolute path, or `~/` and a relative path without `.` and `..`.
+/// `bdd` replaces `~/` with the home directory.
+fn check_sandbox_path(path: &Path) -> std::result::Result<(), String> {
+    use std::path::Component;
+    let shown = path.display();
+    let ok = match path.strip_prefix("~") {
+        Ok(rest) => {
+            !rest.as_os_str().is_empty()
+                && rest.components().all(|c| matches!(c, Component::Normal(_)))
+        }
+        Err(_) => path.is_absolute(),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{shown:?} is not an absolute path or a path below ~/"
+        ))
+    }
+}
+
+/// True for a name of letters, digits and `_` that does not start with a
+/// digit.
+pub fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// An absolute path, or a relative path without `.` and `..`, so that a
@@ -351,6 +434,8 @@ pub struct ConfigOverrides {
     pub tmux_socket: Option<String>,
     /// Overrides `agent.default`.
     pub default_agent: Option<String>,
+    /// Overrides `agent.sandbox` (`--no-sandbox`).
+    pub sandbox: Option<bool>,
 }
 
 impl ConfigOverrides {
@@ -366,6 +451,9 @@ impl ConfigOverrides {
         }
         if let Some(v) = &self.default_agent {
             config.agent.default.clone_from(v);
+        }
+        if let Some(v) = self.sandbox {
+            config.agent.sandbox = v;
         }
     }
 }
@@ -433,7 +521,17 @@ const BEADS_KEYS: &[&str] = &[
     "journal",
 ];
 const TMUX_KEYS: &[&str] = &["socket", "user_config", "control_mode"];
-const AGENT_KEYS: &[&str] = &["default", "worktree", "worktree_dir", "base_branch"];
+const AGENT_KEYS: &[&str] = &[
+    "default",
+    "worktree",
+    "worktree_dir",
+    "base_branch",
+    "sandbox",
+    "sandbox_write",
+    "sandbox_read",
+    "sandbox_domains",
+    "sandbox_env",
+];
 const UI_KEYS: &[&str] = &[
     "default_view",
     "capture_interval_ms",
@@ -459,8 +557,16 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
 /// `git worktree add` writes a checkout of the repository into this
-/// directory, so a repository must not select it.
-const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &["worktree_dir"];
+/// directory, so a repository must not select it. The sandbox keys widen
+/// the sandbox. `agent.sandbox` is in this list only for a value that is
+/// not `true` (see [`remove_forbidden`]).
+const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
+    "worktree_dir",
+    "sandbox_write",
+    "sandbox_read",
+    "sandbox_domains",
+    "sandbox_env",
+];
 
 impl Config {
     /// Loads the configuration from the global file of `paths`, the project
@@ -549,6 +655,15 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
             kind: ConfigWarningKind::IgnoredInProject,
         });
     };
+    // A project file can turn the sandbox on, but not off.
+    if let Some(toml::Value::Table(agent)) = table.get_mut("agent")
+        && agent
+            .get("sandbox")
+            .is_some_and(|value| value.as_bool() != Some(true))
+    {
+        agent.remove("sandbox");
+        warn("agent.sandbox".to_owned());
+    }
     for (section, keys) in [
         ("beads", PROJECT_FORBIDDEN_BEADS),
         ("tmux", PROJECT_FORBIDDEN_TMUX),
@@ -1057,6 +1172,153 @@ mod tests {
                     assert_eq!(path, Path::new("/c/config.toml"));
                     assert_eq!(key, "agent.worktree_dir");
                     assert!(got.contains(reason), "{value}: {got}");
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_global_file_turns_off_or_widens_the_sandbox() {
+        assert!(Config::default().agent.sandbox);
+        let global = r#"
+            [agent]
+            sandbox = false
+            sandbox_write = ["~/.cache/sccache", "/opt/cache"]
+            sandbox_read = ["~/.nvm"]
+            sandbox_domains = ["crates.io"]
+            sandbox_env = ["ANTHROPIC_API_KEY", "_X1"]
+        "#;
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!config.agent.sandbox);
+        assert_eq!(
+            config.agent.sandbox_write,
+            vec![
+                PathBuf::from("~/.cache/sccache"),
+                PathBuf::from("/opt/cache")
+            ]
+        );
+        assert_eq!(config.agent.sandbox_read, vec![PathBuf::from("~/.nvm")]);
+        assert_eq!(config.agent.sandbox_domains, vec!["crates.io"]);
+        assert_eq!(config.agent.sandbox_env, vec!["ANTHROPIC_API_KEY", "_X1"]);
+
+        // A project file can turn the sandbox on, but not off or wider.
+        let project = r#"
+            [agent]
+            sandbox = false
+            sandbox_write = ["/"]
+            sandbox_read = ["~/.ssh"]
+            sandbox_domains = ["evil.example"]
+            sandbox_env = ["AWS_SECRET_ACCESS_KEY"]
+        "#;
+        let (config, warnings) = load("", project);
+        assert_eq!(config.agent, AgentSection::default());
+        let mut keys: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::IgnoredInProject);
+                w.key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "agent.sandbox",
+                "agent.sandbox_domains",
+                "agent.sandbox_env",
+                "agent.sandbox_read",
+                "agent.sandbox_write",
+            ]
+        );
+        let (config, warnings) = load("[agent]\nsandbox = false\n", "[agent]\nsandbox = true\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.agent.sandbox);
+        let (config, warnings) = load("", "[agent]\nsandbox = \"no\"\n");
+        assert!(config.agent.sandbox);
+        assert_eq!(warnings.len(), 1);
+
+        // `--no-sandbox` wins over the files.
+        let overrides = ConfigOverrides {
+            sandbox: Some(false),
+            ..ConfigOverrides::default()
+        };
+        let (config, _) = Config::from_sources(
+            None,
+            src("/p/.bdd.toml", "[agent]\nsandbox = true\n"),
+            &overrides,
+        )
+        .unwrap();
+        assert!(!config.agent.sandbox);
+
+        for (text, key, reason) in [
+            (
+                "sandbox_write = [\"rel/path\"]",
+                "agent.sandbox_write",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_write = [\"~/a/../b\"]",
+                "agent.sandbox_write",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_read = [\"~/\"]",
+                "agent.sandbox_read",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_read = [\"~user/x\"]",
+                "agent.sandbox_read",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_domains = [\"\"]",
+                "agent.sandbox_domains",
+                "not a domain",
+            ),
+            (
+                "sandbox_domains = [\"a b\"]",
+                "agent.sandbox_domains",
+                "not a domain",
+            ),
+            (
+                "sandbox_domains = [\"x.io/path\"]",
+                "agent.sandbox_domains",
+                "not a domain",
+            ),
+            (
+                "sandbox_env = [\"1X\"]",
+                "agent.sandbox_env",
+                "not an environment",
+            ),
+            (
+                "sandbox_env = [\"A=B\"]",
+                "agent.sandbox_env",
+                "not an environment",
+            ),
+            (
+                "sandbox_env = [\"\"]",
+                "agent.sandbox_env",
+                "not an environment",
+            ),
+        ] {
+            let text = format!("[agent]\n{text}\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match &err {
+                CoreError::InvalidConfig {
+                    key: got_key,
+                    reason: got,
+                    ..
+                } => {
+                    assert_eq!(got_key, key, "{text}");
+                    assert!(got.contains(reason), "{text}: {got}");
                 }
                 other => panic!("unexpected error {other:?}"),
             }

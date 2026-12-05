@@ -75,6 +75,19 @@ const GIT_REPO_ENV: [&str; 4] = [
     "GIT_COMMON_DIR",
 ];
 
+/// The git directories of a session that its sandbox needs
+/// ([`crate::agent::sandbox`]). The paths are canonical.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitDirs {
+    /// The git top level of the project root.
+    pub toplevel: PathBuf,
+    /// The common git directory: the `.git` directory of the main worktree.
+    pub common: PathBuf,
+    /// The administrative directory of the worktree of the session
+    /// (`<common>/worktrees/<id>`). `None` for a session without a worktree.
+    pub admin: Option<PathBuf>,
+}
+
 /// A worktree and the directory where the agent runs in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Prepared {
@@ -620,6 +633,60 @@ fn parse_root_status(text: &str) -> RootState {
     }
 }
 
+/// Reads the git directories of a session for its sandbox. Outside git, a
+/// session without a worktree gives `None`. A worktree that git does not
+/// know gives [`CoreError::WorktreeState`]. The administrative directory
+/// comes from the `gitdir` files below the common git directory, never from
+/// the `.git` file in the worktree, which the agent can change.
+pub(crate) async fn git_dirs(
+    project_root: &Path,
+    worktree: Option<&Path>,
+) -> Result<Option<GitDirs>> {
+    let toplevel = match toplevel(project_root).await {
+        Ok(toplevel) => toplevel,
+        Err(CoreError::NotGitRepository { .. }) if worktree.is_none() => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let common = common_dir(project_root).await?;
+    let admin = match worktree {
+        None => None,
+        Some(tree) => {
+            let tree = tree.to_path_buf();
+            let dir = common.join("worktrees");
+            let found = blocking(move || {
+                let admins = read_admin_dirs(&dir)?;
+                Ok(admins.get(&canonical_path(&tree)).cloned())
+            })
+            .await?;
+            let admin = found.ok_or_else(|| CoreError::WorktreeState {
+                path: worktree.map(Path::to_path_buf).unwrap_or_default(),
+                reason: "git does not know it as a worktree of the project".to_owned(),
+            })?;
+            Some(admin)
+        }
+    };
+    blocking(move || {
+        Ok(Some(GitDirs {
+            toplevel: canonical_path(&toplevel),
+            common: canonical_path(&common),
+            admin: admin.map(|dir| canonical_path(&dir)),
+        }))
+    })
+    .await
+}
+
+/// `git rev-parse --git-common-dir`, as an absolute path.
+async fn common_dir(project_root: &Path) -> Result<PathBuf> {
+    let args = [
+        NO_OPTIONAL_LOCKS.into(),
+        "rev-parse".into(),
+        "--git-common-dir".into(),
+    ];
+    let common = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    // A relative path is relative to `project_root`.
+    Ok(project_root.join(common.trim_end_matches('\n')))
+}
+
 /// Tests the directory of a worktree and gives its canonical path, or the
 /// reason why the directory is not usable. It blocks the thread.
 fn usable_dir(path: &Path) -> std::result::Result<PathBuf, &'static str> {
@@ -639,16 +706,7 @@ fn usable_dir(path: &Path) -> std::result::Result<PathBuf, &'static str> {
 /// gives the `.git` file of its worktree, as an absolute path or relative to
 /// the administrative directory.
 async fn admin_dirs(project_root: &Path) -> Result<HashMap<PathBuf, PathBuf>> {
-    let args = [
-        NO_OPTIONAL_LOCKS.into(),
-        "rev-parse".into(),
-        "--git-common-dir".into(),
-    ];
-    let common = run_git(project_root, &args, STATE_TIMEOUT).await?;
-    // A relative path is relative to `project_root`.
-    let dir = project_root
-        .join(common.trim_end_matches('\n'))
-        .join("worktrees");
+    let dir = common_dir(project_root).await?.join("worktrees");
     blocking(move || read_admin_dirs(&dir)).await
 }
 

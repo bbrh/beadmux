@@ -117,8 +117,11 @@ impl TestEnv {
         }
     }
 
+    /// The fake agent for Claude, without the sandbox: `bdd_exe` of
+    /// [`TestEnv::options`] is not a real program.
     fn config(&self) -> Config {
         let mut config = Config::default();
+        config.agent.sandbox = false;
         config.agents.insert(
             "claude".to_owned(),
             AgentConfig {
@@ -2280,4 +2283,234 @@ async fn pane_mirror_check_replaces_a_wrong_screen() {
         row(mirror_rows(&mirror), "end of a"),
         row(captured, "end of a")
     );
+}
+
+/// Opens a runtime with the sandbox on. `bdd_exe` is the fake agent, so the
+/// pane of a sandboxed session runs the fake agent with the arguments
+/// `agent-exec --plan <file>`.
+async fn open_sandboxed(env: &TestEnv, config: Config) -> Runtime {
+    Runtime::open_with_tmux(
+        env.paths.clone(),
+        config,
+        AgentRegistry::builtin().expect("agents"),
+        RuntimeOptions {
+            bdd_exe: env.agent.clone(),
+            ..env.options(Duration::from_secs(1))
+        },
+        env.tmux.clone(),
+    )
+    .await
+    .expect("open runtime")
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    let bytes = std::fs::read(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    serde_json::from_slice(&bytes).expect("json")
+}
+
+fn path_text(path: &Path) -> String {
+    path.display().to_string()
+}
+
+fn strings(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item.as_str().expect("string").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_paths() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let mut config = env.config();
+    config.agent.sandbox = true;
+    config.agent.sandbox_env = vec!["MY_KEY".to_owned()];
+    config.agent.sandbox_domains = vec!["crates.io".to_owned()];
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    runtime
+        .check_bead_start(None)
+        .expect("claude has a sandbox");
+    let view = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view;
+    let tree = view.session.worktree.expect("worktree").path;
+
+    let session_dir = env.paths.data_dir().join("sessions/bdd-t_1");
+    let plan_path = session_dir.join("plan.json");
+    let argv = env.wait_argv("bdd-t_1").await;
+    assert_eq!(
+        argv,
+        vec![
+            "agent-exec".to_owned(),
+            "--plan".to_owned(),
+            plan_path.display().to_string(),
+        ]
+    );
+    let plan = read_json(&plan_path);
+    let agent_argv = strings(&plan["argv"]);
+    assert_eq!(agent_argv[0], env.agent.display().to_string());
+    assert_eq!(
+        arg_after(&agent_argv, "--settings"),
+        session_dir.join("settings.json").to_str()
+    );
+    assert_eq!(strings(&plan["pass"]), vec!["MY_KEY"]);
+    let plan_env = plan["env"].as_array().expect("env");
+    assert!(plan_env.contains(&serde_json::json!(["BDD_SESSION", "bdd-t_1"])));
+    let dolt_root = session_dir.join("dolt");
+    assert!(plan_env.contains(&serde_json::json!([
+        "DOLT_ROOT_PATH",
+        path_text(&dolt_root)
+    ])));
+    assert!(dolt_root.is_dir());
+
+    let settings = read_json(&session_dir.join("settings.json"));
+    assert!(settings["hooks"].is_object());
+    assert_eq!(settings["sandbox"]["enabled"], true);
+    assert_eq!(
+        strings(&settings["sandbox"]["network"]["allowedDomains"]),
+        vec!["crates.io"]
+    );
+    let common = env.root.join(".git");
+    let admins: Vec<PathBuf> = std::fs::read_dir(common.join("worktrees"))
+        .expect("admin dirs")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    assert_eq!(admins.len(), 1);
+    let admin = &admins[0];
+    let path = |p: &Path| p.display().to_string();
+    let write = strings(&settings["sandbox"]["filesystem"]["allowWrite"]);
+    assert_eq!(
+        write,
+        vec![
+            path(&env.workspace),
+            format!("{}.gate.lock", env.workspace.display()),
+            path(&session_dir.join("dolt")),
+            path(&common.join("objects")),
+            path(&common.join("refs/heads/bead")),
+            path(&common.join("logs/refs/heads/bead")),
+            path(&common.join("packed-refs.lock")),
+            path(admin),
+        ]
+    );
+    let deny_write = strings(&settings["sandbox"]["filesystem"]["denyWrite"]);
+    assert!(
+        deny_write.contains(&path(&admin.join("commondir"))),
+        "{deny_write:?}"
+    );
+    assert!(deny_write.contains(&path(&env.workspace.join("config.yaml"))));
+    assert!(
+        deny_write.contains(&path(&tree.join(".git"))),
+        "{deny_write:?}"
+    );
+    let read = strings(&settings["sandbox"]["filesystem"]["allowRead"]);
+    if !read.is_empty() {
+        assert!(read.contains(&path(&env.root)), "{read:?}");
+        assert!(read.contains(&path(&tree)), "{read:?}");
+    }
+
+    // A resume writes the plan again and runs through `bdd agent-exec`.
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    std::fs::remove_file(&plan_path).expect("remove plan");
+    std::fs::remove_file(env.argv_file("bdd-t_1")).expect("remove argv");
+    runtime
+        .resume_agent("bdd-t_1", (80, 24))
+        .await
+        .expect("resume");
+    assert_eq!(env.wait_argv("bdd-t_1").await[0], "agent-exec");
+    let plan = read_json(&plan_path);
+    assert_eq!(strings(&plan["argv"])[1], "--resume");
+
+    // Without the sandbox, the same name runs the agent directly and loses
+    // its plan file.
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    std::fs::remove_file(env.argv_file("bdd-t_1")).expect("remove argv");
+    config.agent.sandbox = false;
+    let open = open_sandboxed(&env, config).await;
+    open.resume_agent("bdd-t_1", (80, 24))
+        .await
+        .expect("resume without the sandbox");
+    assert_eq!(env.wait_argv("bdd-t_1").await[0], "--resume");
+    assert!(!plan_path.exists());
+    let settings = read_json(&session_dir.join("settings.json"));
+    assert!(settings.get("sandbox").is_none(), "{settings}");
+}
+
+#[tokio::test]
+async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let mut config = env.config();
+    config.agent.sandbox = true;
+    let runtime = open_sandboxed(&env, config).await;
+    runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(false), false))
+        .await
+        .expect("start");
+    assert_eq!(env.wait_argv("bdd-t_1").await[0], "agent-exec");
+    let settings = read_json(&env.paths.data_dir().join("sessions/bdd-t_1/settings.json"));
+    let common = env.root.join(".git");
+    let write = strings(&settings["sandbox"]["filesystem"]["allowWrite"]);
+    assert_eq!(write.last(), Some(&common.display().to_string()));
+    let deny_write = strings(&settings["sandbox"]["filesystem"]["denyWrite"]);
+    for name in ["config", "commondir", "hooks", "worktrees", "modules"] {
+        let denied = common.join(name).display().to_string();
+        assert!(
+            deny_write.contains(&denied),
+            "{denied} not in {deny_write:?}"
+        );
+    }
+
+    // A project session has no sandbox.
+    let view = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect("project session");
+    let argv = env.wait_argv(&view.session.name).await;
+    assert_eq!(argv[0], "--session-id");
+    let settings = read_json(
+        &env.paths
+            .data_dir()
+            .join("sessions")
+            .join(&view.session.name)
+            .join("settings.json"),
+    );
+    assert!(settings.get("sandbox").is_none(), "{settings}");
+}
+
+#[tokio::test]
+async fn an_agent_without_a_sandbox_fails_before_it_takes_a_name() {
+    let env = TestEnv::new(AGENT);
+    let mut config = config_with_all_agents(&env);
+    config.agent.sandbox = true;
+    let runtime = open_sandboxed(&env, config).await;
+    for agent in ["codex", "opencode"] {
+        assert!(matches!(
+            runtime.check_bead_start(Some(agent)),
+            Err(CoreError::NoSandbox { .. })
+        ));
+        let start = StartOptions {
+            agent: Some(agent.to_owned()),
+            ..options(Some(false), false)
+        };
+        assert!(matches!(
+            runtime.start_agent_with("t.1", &brief("One"), start).await,
+            Err(CoreError::NoSandbox { .. })
+        ));
+    }
+    assert!(env.store().load().expect("load store").is_empty());
+    assert!(!env.root.join(".bdd").exists());
+    // A project session of an agent without a sandbox starts.
+    let project = StartOptions {
+        agent: Some("codex".to_owned()),
+        ..options(None, false)
+    };
+    runtime
+        .start_project_session_with(project)
+        .await
+        .expect("project session");
 }

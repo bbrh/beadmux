@@ -206,6 +206,8 @@ pub struct LoadOptions {
     pub bd: Option<String>,
     /// Overrides `agent.default`, for `bdd start --agent`.
     pub agent: Option<String>,
+    /// Sets `agent.sandbox = false` (`--no-sandbox`).
+    pub no_sandbox: bool,
 }
 
 impl LoadOptions {
@@ -215,6 +217,7 @@ impl LoadOptions {
             bd_path: self.bd.clone(),
             tmux_socket: self.socket.clone(),
             default_agent: self.agent.clone(),
+            sandbox: self.no_sandbox.then_some(false),
             ..ConfigOverrides::default()
         }
     }
@@ -467,11 +470,18 @@ mod tests {
             socket: Some("s".into()),
             bd: Some("/x/bd".into()),
             agent: Some("codex".into()),
+            no_sandbox: false,
         };
         let overrides = options.overrides();
         assert_eq!(overrides.tmux_socket.as_deref(), Some("s"));
         assert_eq!(overrides.bd_path.as_deref(), Some("/x/bd"));
         assert_eq!(overrides.default_agent.as_deref(), Some("codex"));
+        assert_eq!(overrides.sandbox, None);
+        let no_sandbox = LoadOptions {
+            no_sandbox: true,
+            ..options
+        };
+        assert_eq!(no_sandbox.overrides().sandbox, Some(false));
     }
 
     #[tokio::test]

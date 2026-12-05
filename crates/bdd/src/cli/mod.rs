@@ -1,10 +1,13 @@
 //! The command line.
 //!
 //! `bdd hook` is a fast path: it runs before the argument parser, without a
-//! tokio runtime, a configuration file, `bd` or tmux. All other commands run
-//! in a tokio runtime and log to `<data>/logs/bdd.log`, never to the terminal.
+//! tokio runtime, a configuration file, `bd` or tmux. `bdd agent-exec` also
+//! runs without a tokio runtime, and replaces the process with the agent.
+//! All other commands run in a tokio runtime and log to
+//! `<data>/logs/bdd.log`, never to the terminal.
 
 mod agent;
+mod agent_exec;
 mod doctor;
 mod hook;
 mod logging;
@@ -32,6 +35,10 @@ struct Cli {
     /// The `bd` program. Overrides `beads.bd_path`.
     #[arg(long, value_name = "PATH", global = true)]
     bd: Option<String>,
+    /// Start and resume bead agents without a sandbox. Overrides
+    /// `agent.sandbox`.
+    #[arg(long, global = true)]
+    no_sandbox: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -122,6 +129,14 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    /// Start a sandboxed agent from its plan file, with a reduced
+    /// environment. The tmux pane of the agent runs this command.
+    #[command(hide = true)]
+    AgentExec {
+        /// The plan file that bdd wrote for the session.
+        #[arg(long, value_name = "FILE")]
+        plan: PathBuf,
+    },
 }
 
 /// Parses the command line and runs the command, or the TUI when there is
@@ -132,8 +147,10 @@ pub fn main() -> ExitCode {
         return hook::run(&args[2..]);
     }
     let cli = Cli::parse_from(args);
-    if let Some(Command::Hook { args }) = &cli.command {
-        return hook::run(args);
+    match &cli.command {
+        Some(Command::Hook { args }) => return hook::run(args),
+        Some(Command::AgentExec { plan }) => return agent_exec::run(plan),
+        _ => {}
     }
     let _log_guard = logging::init();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -164,6 +181,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         socket: cli.socket,
         bd: cli.bd,
         agent: None,
+        no_sandbox: cli.no_sandbox,
     };
     let Some(command) = cli.command else {
         let ctx = AppContext::load(&options).await?;
@@ -223,6 +241,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             agent::remove(&ctx, &target, delete_branch, yes).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
+        Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
     }
 }
 
@@ -251,6 +270,7 @@ fn worktree_choice(worktree: bool, no_worktree: bool) -> Option<bool> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use std::path::Path;
 
     #[test]
     fn the_command_line_definition_is_valid() {
@@ -418,5 +438,23 @@ mod tests {
     #[test]
     fn no_command_opens_the_tui() {
         assert!(Cli::parse_from(["bdd"]).command.is_none());
+    }
+
+    #[test]
+    fn no_sandbox_goes_before_and_after_the_command() {
+        assert!(Cli::parse_from(["bdd", "--no-sandbox"]).no_sandbox);
+        let cli = Cli::parse_from(["bdd", "start", "x", "--no-sandbox"]);
+        assert!(cli.no_sandbox);
+        assert!(!Cli::parse_from(["bdd", "start", "x"]).no_sandbox);
+    }
+
+    #[test]
+    fn agent_exec_takes_a_plan_file() {
+        let cli = Cli::parse_from(["bdd", "agent-exec", "--plan", "/d/plan.json"]);
+        match cli.command {
+            Some(Command::AgentExec { plan }) => assert_eq!(plan, Path::new("/d/plan.json")),
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["bdd", "agent-exec"]).is_err());
     }
 }

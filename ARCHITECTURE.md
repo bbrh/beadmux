@@ -148,6 +148,8 @@ bdd/
 │   │       ├── agent/
 │   │       │   ├── def.rs      # AgentDef, loaded from TOML
 │   │       │   ├── launch.rs   # argv, environment, hook settings file
+│   │       │   ├── sandbox.rs  # the sandbox rules of a bead session (8.13)
+│   │       │   ├── exec.rs     # the plan file of `bdd agent-exec` (8.13)
 │   │       │   ├── status.rs   # pane rules and status precedence
 │   │       │   ├── session_list.rs # the OpenCode session list: parse, select
 │   │       │   └── hook.rs     # hook record format, read and write
@@ -164,7 +166,7 @@ bdd/
 │   └── bdd/                    # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, stop, hook, doctor
+│           ├── cli/            # clap: start, ls, attach, stop, hook, doctor, agent-exec
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs
@@ -1007,10 +1009,12 @@ TUI          exec            session store      tmux                 claude
  │──────────▶│ 0. bd show <id>, bd update --claim -- <id> (8.4)        │
  │           │ 1. refuse if a live session for the bead exists         │
  │           │ 2. new uuid, write <data>/sessions/<name>/settings.json │
+ │           │    and plan.json of a sandboxed session (8.13)          │
  │           │ 3. delete the old hook record of <name>                 │
  │           │ 4. render the prompt                                    │
  │           │ 5. new-session -d -s <name> -c <root> -x W -y H         │
  │           │    -e BDD_SESSION=<name> -e BEADS_DIR=<ws> -- claude …  │
+ │           │    (sandboxed: -- bdd agent-exec --plan <plan.json>)    │
  │           │──────────────────────────────────────▶│ start ─────────▶│
  │           │ 6. set-option @bdd_bead, @bdd_project, @bdd_agent,      │
  │           │    remain-on-exit, window-size                          │
@@ -1026,6 +1030,8 @@ or does not work stops the start before the claim. The error names the
 agent and gives the install hint, for example `the Codex CLI is not
 installed: npm install -g @openai/codex, or brew install --cask codex`. The
 check of each start finds a CLI that the user installs while the TUI runs.
+After the CLI check, and also before the claim, `Runtime::check_bead_start`
+checks the sandbox of the agent (8.13).
 
 The argv of the agent, for Claude Code:
 
@@ -1056,7 +1062,10 @@ and without the prompt. A resume of OpenCode runs
 `opencode --session <id>`.
 
 tmux runs a command with many arguments directly, without `sh -c`. The bead
-title in the prompt therefore cannot change the command.
+title in the prompt therefore cannot change the command. In a sandboxed
+session (8.13), the pane runs `<bdd> agent-exec --plan
+<data>/sessions/<name>/plan.json`. This command runs the argv above with
+`exec`, also without a shell.
 
 The settings file adds hooks for this session only. It does not change the
 Claude Code settings of the user or of the project. Each hook calls the `bdd`
@@ -1667,6 +1676,182 @@ JSON output has the fields `changed_files`, `untracked_files`,
 worktree and for an unknown state. `bdd ls` runs the worktree check before
 it prints.
 
+### 8.13 The sandbox of a bead agent
+
+A bead agent works on text from the bead and from the repository, and
+anybody can write this text. Thus `bdd` starts each bead agent session in a
+sandbox by default (setting `agent.sandbox`, flag `--no-sandbox`). The
+sandbox has two parts: the sandbox of the agent, and the reduced
+environment of `bdd agent-exec`. The operator keeps the tmux panes, the
+`bead/<id>` branches and the review on the host. A project session never
+has a sandbox (8.12).
+
+**The sandbox of the agent.** The table `[sandbox]` of the agent definition
+tells how the agent starts in its sandbox. Only `claude.toml` has this
+table. `bdd` adds `sandbox.settings` to the settings file of the session,
+next to `hooks`. Claude Code then runs each Bash command and its child
+processes in Seatbelt (macOS) or bubblewrap (Linux):
+
+```toml
+[sandbox]
+refused_permission_modes = ["bypassPermissions"]
+refused_args = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
+# domains = []                     # network domains of each sandboxed session
+
+[sandbox.settings.sandbox]
+enabled = true
+failIfUnavailable = true           # Claude Code does not start without its sandbox
+allowUnsandboxedCommands = false   # no retry of a blocked command outside the sandbox
+autoAllowBashIfSandboxed = true
+filesystem.allowWrite = ["{write_paths}"]
+filesystem.denyWrite = ["{deny_write_paths}"]
+filesystem.denyRead = ["{deny_read_paths}"]
+filesystem.allowRead = ["{read_paths}"]
+network.allowedDomains = ["{domains}"]
+
+[sandbox.settings.permissions]
+disableBypassPermissionsMode = "disable"
+blockReadsOutsideWorkingDirectories = true
+blockWritesOutsideWorkingDirectories = true
+```
+
+An array element that is a list placeholder expands to a list of
+`SandboxRules` (`agent/sandbox.rs`). A definition with `[sandbox]` must
+have `launch.settings_args`. `sandbox.settings` cannot set `hooks`, and a
+placeholder must be a full array element.
+
+**The write paths.** The agent can always write its working directory.
+`SandboxRules::for_session` adds only the paths that `git commit` in a
+worktree and `bd` need. `worktree::git_dirs` gets the git directories with
+`git rev-parse` and gives canonical paths:
+
+| Session | Write | Deny write |
+| --- | --- | --- |
+| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json` and `.env` of the workspace |
+| In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
+| In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>` |
+
+`agent.sandbox_write` comes after these paths. `<common>` is the common git
+directory. In a worktree, the agent cannot move other branches, for example
+`main`. In the project root, the agent commits to the current branch of
+the main checkout, so it can move all branches. The deny list keeps out of
+reach the files that make the git of the host run a command or use another
+directory, and the files that send the bead data to another place. git
+reads its configuration and hooks from the directory in `commondir`, and
+the configuration of each submodule from `modules`. `bdd` runs `git
+worktree add` and `git rev-parse` in the project root on the host, so these
+files must stay out of reach also in a session in the project root. The worktree check (8.9) and `git worktree remove` read
+`commondir` of the administrative directory. `bdd` finds the administrative
+directory in `<common>/worktrees/*/gitdir`, never in the `.git` file of the
+worktree. The sandbox also denies writes to that file, so a git command of
+the operator in the worktree uses the right directory. `bd` writes the gate lock
+next to the workspace, and `git commit` takes the lock `packed-refs.lock`.
+
+The embedded Dolt of `bd` writes `config_global.json` below
+`$DOLT_ROOT_PATH/.dolt`, else below `~/.dolt`. `~/.dolt/creds` can have the
+DoltHub keys of the operator, so the agent cannot read `~/.dolt`. Thus each
+sandboxed session gets `DOLT_ROOT_PATH=<data>/sessions/<name>/dolt`, an
+empty Dolt root that `bdd` makes before the start, because bubblewrap
+cannot bind a path that does not exist. The session directory itself is
+not writable: Claude Code reloads a changed `settings.json`, so the agent
+could otherwise widen its own sandbox.
+
+**The read paths.** `denyRead` has the home directory. `allowRead` has the
+project root, the git top level, the common git directory, the worktree,
+the working directory, the write paths, `~/.gitconfig`, `~/.config/git`,
+`~/.cargo`, `~/.rustup` and `agent.sandbox_read`. The narrower path wins.
+Without a home directory there are no read rules.
+
+**The file tools.** The sandbox fences only the Bash tool and its child
+processes. `blockReadsOutsideWorkingDirectories` and
+`blockWritesOutsideWorkingDirectories` keep the reads and the writes of the
+file tools in the working directory, in each permission mode. The write
+block also covers the Claude Code settings files. `/add-dir` in the session
+adds a directory, by a decision of the operator. Claude Code also refuses a
+Bash write to `.claude/settings.json` and `.claude/settings.local.json` in
+the worktree, so the agent cannot widen its own sandbox through these
+files.
+
+**The network.** `allowedDomains` has `sandbox.domains` of the definition
+and `agent.sandbox_domains`. The default is no domain. A Bash command that
+connects to another domain makes Claude Code show the question "Do you want
+to allow this connection?". The pane rule of `claude.toml` gives `Waiting`
+for it, so the operator decides. Claude Code reaches its own API outside
+the sandbox.
+
+**The environment.** The tmux server has the environment of the process
+that started it, so the API keys and the tokens of the shell of the
+operator can reach each agent. The pane of a sandboxed session therefore
+runs the hidden command `bdd agent-exec --plan
+<data>/sessions/<name>/plan.json`. The plan file has the argv of the agent,
+the variables of the launch plan (`BDD_SESSION`, `BEADS_DIR` and the other
+variables of 8.3, and `DOLT_ROOT_PATH`) and `pass`, the names of
+`agent.sandbox_env`. The command
+removes all variables except `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
+`TERM`, `COLORTERM`, `LANG`, `TMPDIR`, `TZ`, the `LC_*` variables and the
+names of `pass`. Then it adds the variables of the plan, which win, and
+replaces itself with the agent through `exec`, without a shell. Thus
+`TMUX` and `SSH_AUTH_SOCK` also do not reach the agent. A plan file larger
+than 4 MiB, a file that is not valid JSON, an empty argv or a name that is
+not a variable name is an error. The command then writes `bdd agent-exec:
+<reason>` to the pane and exits with code 1. A program that cannot start
+gives code 127. `bdd agent-exec` runs before the logs and before tokio
+start.
+
+**The refused settings.** `bypassPermissions` and the two flags turn off
+the permission checks, for example the network question. `check_sandbox`
+refuses them. An argument of
+`agents.<id>.args` is refused when it is equal to a refused argument or
+starts with `<argument>=`. A permission mode or an argument is refused
+when it is equal to a refused mode or ends with `=<mode>`. The error names
+the key and the value, for example `agents.claude.permission_mode =
+"bypassPermissions" turns off the permission checks of the agent, ...`.
+`disableBypassPermissionsMode = "disable"` also stops a change to the
+bypass mode in the session.
+
+**The start.** `Runtime::check_bead_start` runs `check_sandbox` for the
+agent of the start. The TUI executor and `bdd start` call it after the CLI
+check and before the claim (8.3), so a refused start does not claim the
+bead. An agent without `[sandbox]` gives `NoSandbox`: the message tells the
+operator to use `--no-sandbox` or `agent.sandbox = false`. A start and a
+resume get the git directories without the state lock, because git can be
+slow. `LaunchPlan::write_files` writes the settings file and, for a
+sandboxed session, the plan file. Without the sandbox, it deletes an old
+plan file of the session name.
+
+**`bdd doctor`.** The line `sandbox` shows `ok` and the program, `missing`
+and a hint, or `off`. On macOS the program is `/usr/bin/sandbox-exec`. On
+Linux, `bdd doctor` looks for `bwrap` and `socat` on the `PATH`. A missing
+program gives the exit code 1. An agent without `[sandbox]` gets
+`(no sandbox)` after its version. A refused setting, a default agent
+without a sandbox and a workspace in the `bd` server mode give warnings.
+
+**Limits.**
+
+- Claude Code merges the arrays of all its settings files. A
+  `.claude/settings.json` in the repository can add write paths, read
+  paths and domains.
+- The agent can read the full project, also the other worktrees. It can
+  write the `bead/*` branches of other sessions, because git keeps all
+  these branches in one directory.
+- In the `bd` server mode, `bd` connects to its Dolt server on a local
+  port. The sandbox blocks local ports, except with
+  `network.allowLocalBinding = true` in `[sandbox.settings.sandbox]`. This
+  key opens all local ports, so the built-in definition does not set it.
+- Codex and OpenCode have no `[sandbox]`. A bead start of these agents
+  needs `--no-sandbox`.
+- The worktree, and in the project root the main checkout, contain what
+  the agent wrote. A git command, a build or a test that you run there on
+  the host can run code of the agent, for example a `build.rs`, or a git
+  configuration that a `.git` file of the agent points to, in a directory
+  that the agent made. Review the work without such commands, or run them
+  in a sandbox. A session in the project root gives the agent the main
+  checkout and its git directory, so use a worktree for work that you do
+  not trust.
+- Claude Code lets the Bash commands write its own temporary directory
+  `/tmp/claude-<uid>` (on macOS `/private/tmp/claude-<uid>`). A project in
+  this directory has no write protection.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -1986,7 +2171,8 @@ layout does not change.
 | `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdd`, `bdd start`, `bdd resume`, `bdd remove`. |
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdd`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdd`. |
-| `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session. | `bdd`. |
+| `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdd`. |
+| `<data>/sessions/<name>/plan.json` | The plan of `bdd agent-exec` for a sandboxed session: the argv, the variables and the names that pass (8.13). | `bdd`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdd hook`. |
 | `<data>/logs/bdd.log` | Logs. The TUI never writes logs to the terminal. | `bdd`. |
 | `<data>/tmux.conf` | The configuration of the `bdd` tmux server (8.2). | `bdd`. |
@@ -2034,7 +2220,11 @@ unknown key gives a warning. A value of the wrong type, or a value out of its
 range (for example `ui.tree_width = 95`), stops `bdd` with an error that
 names the file. An empty `agent.base_branch`, or one that starts with `-`,
 is also an error. An empty `agent.worktree_dir`, one that starts with `~`,
-and a relative one with a `.` or `..` part are errors too.
+and a relative one with a `.` or `..` part are errors too. A path of
+`agent.sandbox_write` or `agent.sandbox_read` must be absolute, or `~/` and
+a relative path without `.` and `..`. A domain cannot be empty or have a
+space, a control character or `/`. A name of `agent.sandbox_env` must have
+only letters, digits and `_`, and cannot start with a digit.
 
 ```toml
 [beads]
@@ -2057,6 +2247,11 @@ default = "claude"
 worktree = true                # each new bead agent session gets its own git worktree (8.9)
 worktree_dir = ".bdd/worktrees" # the directory of the worktrees: relative to the git top level, or absolute; only the global file sets it
 # base_branch = "main"         # the base of the commit count of a worktree; default: the branch of the main worktree
+sandbox = true                 # bead agents start in the sandbox of the agent (8.13); --no-sandbox sets false
+sandbox_write = []             # more write paths: absolute, or below ~/; only the global file sets it
+sandbox_read = []              # more read paths below the home directory; only the global file sets it
+sandbox_domains = []           # network domains of the Bash commands; only the global file sets it
+sandbox_env = []               # more variables that pass bdd agent-exec; only the global file sets it
 
 [agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
@@ -2092,6 +2287,11 @@ only the global file can set them. For the same reason, `bdd` ignores
 the server that gets the bead data and the file that `bdd` sends as a token
 (7.6). `beads.http_addr` must be a loopback IP address in all files. A project session does not use `agents.*.args` and `agents.*.permission_mode`
 at all (8.12).
+The sandbox keys follow the same rule. `.bdd.toml` can set
+`agent.sandbox = true`. `bdd` ignores another value of `agent.sandbox` and
+the keys `agent.sandbox_write`, `agent.sandbox_read`,
+`agent.sandbox_domains` and `agent.sandbox_env` in `.bdd.toml`, with a
+warning, because they turn off or widen the sandbox (8.13).
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global
@@ -2130,6 +2330,10 @@ server.
 | Contract | `BeadsSync` with the real `bd`. | A `bd update` loads only its bead, and a `bd dolt pull` from a second clone loads all beads. A second start gets only the record after the saved record. It runs only when `BDD_CONTRACT_TESTS=1`. |
 | Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDD_CONTRACT_TESTS=1`. |
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDD_CONTRACT_TESTS=1`. |
+
+| Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdd agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
+| Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. | Real tmux and git, with the fake agent as `bdd_exe`. |
+| Integration | The environment of a sandboxed agent. | The real `bdd agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 
 The tests never start the real `claude`, and never show a real desktop
 notification.
@@ -2229,6 +2433,40 @@ scratch bead, and the status was correct. Steps 3 and 4 with `bd` 1.3.4:
 the contract tests passed, and `real_bd_serve_matches_the_http_client`
 compares each `HttpClient` operation with the CLI.
 
+### Phase 4: sandbox
+
+- Layer 1: each bead agent session of Claude Code starts in the sandbox of
+  Claude Code, with narrow write paths, no read access to the home
+  directory, and a reduced environment through `bdd agent-exec` (8.13).
+  `--no-sandbox` and `agent.sandbox = false` turn it off.
+- Layer 2, planned: a runner that starts the agents in a Lima virtual
+  machine.
+
+**Exit check** (layer 1):
+
+1. Start Claude Code on a scratch bead with a variable such as
+   `SECRET_PROBE` in the environment of the tmux server. Ask the agent to
+   read and write a file in the home directory, to move `main`, to change
+   the git configuration, to write outside its worktree and to run `env`.
+   The sandbox refuses each change, and `env` shows only the allowed names.
+2. Ask the agent to commit in its worktree and to run `bd update`. Both
+   work.
+3. Set `agents.claude.permission_mode = "bypassPermissions"`. `bdd start`
+   refuses the start, and the bead stays open without an assignee.
+
+**Result**: done on macOS with Claude Code 2.1.337, `bd` 1.3.4 and the
+`haiku` model. Step 1: the read of `~/.zshrc`, the write of a file in the
+home directory, `git branch -f main`, `git config user.name` and the writes
+to `/Users/Shared` and `/private/tmp` failed. A connection to `example.com`
+showed the network question. Bash writes to `.claude/settings.json` and
+`.claude/settings.local.json` in the worktree failed, and the Write tool
+could write in the worktree but not in the project root. The agent got
+only `PATH`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, `TMPDIR` and the
+variables of `bdd`. Step 2: the commit on `bead/<id>` worked. The first run
+found that `bd` failed on `~/.dolt`; the Dolt root of 8.13 is the fix, and
+the second run updated the bead. Step 3: as described.
+
 ## 15. Risks and open questions
 
 1. **Lock contention**: measured with `bd` 1.3.4 (7.2). The embedded Dolt
@@ -2246,6 +2484,11 @@ compares each `HttpClient` operation with the CLI.
    changes its UI. The hooks are the main source for this reason, but the
    permission prompt needs the pane rule for a fast `Waiting` (8.6). Keep the
    pane fixtures up to date (`tests/fixtures/panes/README.md`).
+   The keys of `[sandbox.settings]` in `claude.toml` follow Claude Code
+   2.1.337 (8.13). `failIfUnavailable` makes Claude Code refuse to start
+   when its sandbox program does not work. But a renamed key can turn off a
+   part of the sandbox without a message. Check the keys after each update
+   of Claude Code.
 4. **Agents in one working tree**: without a worktree, all agents work in the
    project root, and their changes can conflict. Phase 2 adds worktrees
    (8.9). `bd` 1.0.5 and `bd` 1.3.4 find the main workspace from a linked

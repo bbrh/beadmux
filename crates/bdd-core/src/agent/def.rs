@@ -49,6 +49,14 @@ const BUILTIN: &[(&str, &str)] = &[
 /// status = "running"                # running, waiting, idle or exited
 /// waiting_tools = ["AskUserQuestion"]   # optional: "waiting" for these tools
 ///
+/// [sandbox]                         # optional: the sandbox of a bead session
+/// refused_permission_modes = ["bypassPermissions"]
+/// refused_args = ["--dangerously-skip-permissions"]
+/// domains = []                      # network domains of each sandboxed session
+/// [sandbox.settings.sandbox]        # merged into the settings file
+/// enabled = true
+/// filesystem.allowWrite = ["{write_paths}"]
+///
 /// [pane]
 /// last_lines = 15                   # default region of the pane rules
 ///
@@ -78,6 +86,9 @@ const BUILTIN: &[(&str, &str)] = &[
 /// the agent cannot resume. `system_prompt_args` can use `{text_toml}`
 /// instead of `{text}`: the text as a TOML string, for an agent that reads
 /// the value of a flag as TOML.
+///
+/// `[sandbox]` tells how a bead agent session starts in a sandbox
+/// ([`SandboxDef`]). Without it, the agent cannot start with the sandbox on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDef {
@@ -101,6 +112,127 @@ pub struct AgentDef {
     /// The pane rules, in order.
     #[serde(default)]
     pub pane_rules: Vec<PaneRule>,
+    /// The sandbox of a bead agent session. `None`: the agent has no
+    /// sandbox.
+    #[serde(default)]
+    pub sandbox: Option<SandboxDef>,
+}
+
+/// The list placeholders of [`SandboxDef::settings`]. In an array, an
+/// element that is one of these strings expands to the list of `bdd`.
+pub const SANDBOX_LIST_PLACEHOLDERS: [&str; 5] = [
+    "{write_paths}",
+    "{deny_write_paths}",
+    "{read_paths}",
+    "{deny_read_paths}",
+    "{domains}",
+];
+
+/// The `[sandbox]` table of an agent definition (ARCHITECTURE 8.13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxDef {
+    /// The settings that `bdd` adds to the settings file of a sandboxed
+    /// session, next to `hooks`. An array element from
+    /// [`SANDBOX_LIST_PLACEHOLDERS`] expands to its list.
+    pub settings: serde_json::Map<String, serde_json::Value>,
+    /// Network domains that each sandboxed session of the agent can reach.
+    #[serde(default)]
+    pub domains: Vec<String>,
+    /// Permission modes that turn off the permission checks. The sandbox
+    /// needs these checks, so a sandboxed start refuses them.
+    #[serde(default)]
+    pub refused_permission_modes: Vec<String>,
+    /// Arguments that turn off the permission checks, refused in the same
+    /// way. An argument also matches in the form `<argument>=<value>`.
+    #[serde(default)]
+    pub refused_args: Vec<String>,
+}
+
+impl SandboxDef {
+    /// The first configured argument or permission mode that this sandbox
+    /// refuses, as (key, value). `args` are the values of
+    /// `agents.<id>.args`, `mode` the value of `agents.<id>.permission_mode`.
+    pub fn refused<'a>(
+        &self,
+        args: &'a [String],
+        mode: Option<&'a str>,
+    ) -> Option<(&'static str, &'a str)> {
+        let refused_mode = |value: &str| {
+            self.refused_permission_modes.iter().any(|refused| {
+                value == refused
+                    || value
+                        .split_once('=')
+                        .is_some_and(|(_, after)| after == refused)
+            })
+        };
+        if let Some(mode) = mode.filter(|mode| refused_mode(mode)) {
+            return Some(("permission_mode", mode));
+        }
+        args.iter()
+            .find(|arg| {
+                refused_mode(arg)
+                    || self.refused_args.iter().any(|refused| {
+                        arg.as_str() == refused
+                            || arg
+                                .strip_prefix(refused.as_str())
+                                .is_some_and(|rest| rest.starts_with('='))
+                    })
+            })
+            .map(|arg| ("args", arg.as_str()))
+    }
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        if self.settings.is_empty() {
+            return Err("sandbox.settings is empty".to_string());
+        }
+        if self.settings.contains_key("hooks") {
+            return Err("sandbox.settings cannot set hooks".to_string());
+        }
+        let lists = [
+            ("domains", &self.domains),
+            ("refused_permission_modes", &self.refused_permission_modes),
+            ("refused_args", &self.refused_args),
+        ];
+        for (name, list) in lists {
+            if list.iter().any(|value| value.trim().is_empty()) {
+                return Err(format!("sandbox.{name} has an empty element"));
+            }
+        }
+        for value in self.settings.values() {
+            check_sandbox_placeholders(value, false)?;
+        }
+        Ok(())
+    }
+}
+
+/// A string of the form `{name}` must be one of
+/// [`SANDBOX_LIST_PLACEHOLDERS`], and only an array element.
+fn check_sandbox_placeholders(
+    value: &serde_json::Value,
+    in_array: bool,
+) -> std::result::Result<(), String> {
+    use serde_json::Value;
+    match value {
+        Value::String(text) if text.starts_with('{') && text.ends_with('}') => {
+            if !SANDBOX_LIST_PLACEHOLDERS.contains(&text.as_str()) {
+                return Err(format!(
+                    "sandbox.settings has the unknown placeholder {text}"
+                ));
+            }
+            if !in_array {
+                return Err(format!("sandbox.settings has {text} outside an array"));
+            }
+            Ok(())
+        }
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|item| check_sandbox_placeholders(item, true)),
+        Value::Object(map) => map
+            .values()
+            .try_for_each(|item| check_sandbox_placeholders(item, false)),
+        _ => Ok(()),
+    }
 }
 
 /// The `[launch]` table of an agent definition.
@@ -372,6 +504,14 @@ impl AgentDef {
         }
         if !self.hooks.is_empty() && launch.settings_args.is_empty() {
             return fail("hooks need launch.settings_args".to_string());
+        }
+        if let Some(sandbox) = &self.sandbox {
+            if launch.settings_args.is_empty() {
+                return fail("sandbox needs launch.settings_args".to_string());
+            }
+            if let Err(reason) = sandbox.validate() {
+                return fail(reason);
+            }
         }
         for hook in &self.hooks {
             if hook.event.is_empty() || !hook.event.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -759,6 +899,118 @@ mod tests {
         assert!(!def.launch.takes_session_id());
         assert!(def.launch.finds_session_id());
         assert!(def.launch.resume_needs_session_id());
+    }
+
+    const SANDBOXED: &str = r#"
+        id = "boxed"
+        name = "Boxed"
+        command = "boxed"
+        [launch]
+        settings_args = ["--settings", "{path}"]
+        [sandbox]
+        domains = ["example.com"]
+        refused_args = ["--yolo"]
+        [sandbox.settings.box]
+        on = true
+        paths = ["/fixed", "{write_paths}"]
+        "#;
+
+    #[test]
+    fn sandbox_definitions_are_checked() {
+        let def = AgentDef::from_toml(SANDBOXED).unwrap();
+        let sandbox = def.sandbox.unwrap();
+        assert_eq!(sandbox.domains, vec!["example.com"]);
+        assert!(sandbox.refused_permission_modes.is_empty());
+        assert_eq!(
+            serde_json::Value::Object(sandbox.settings),
+            serde_json::json!({ "box": { "on": true, "paths": ["/fixed", "{write_paths}"] } })
+        );
+        let claude = claude().sandbox.unwrap();
+        assert_eq!(claude.refused_permission_modes, vec!["bypassPermissions"]);
+        assert_eq!(claude.settings["sandbox"]["enabled"], true);
+        for id in ["codex", "opencode"] {
+            assert!(AgentDef::builtin(id).unwrap().unwrap().sandbox.is_none());
+        }
+
+        let settings = "[sandbox.settings.box]\n        on = true\n        paths = [\"/fixed\", \"{write_paths}\"]\n";
+        let cases = [
+            (
+                SANDBOXED.replace("settings_args = [\"--settings\", \"{path}\"]\n", ""),
+                "needs launch.settings_args",
+            ),
+            (
+                SANDBOXED.replace(settings, "settings = {}\n"),
+                "sandbox.settings is empty",
+            ),
+            (
+                SANDBOXED.replace("[sandbox.settings.box]", "[sandbox.settings.hooks]"),
+                "cannot set hooks",
+            ),
+            (
+                SANDBOXED.replace("{write_paths}", "{home}"),
+                "unknown placeholder {home}",
+            ),
+            (
+                SANDBOXED.replace("on = true", "on = \"{domains}\""),
+                "{domains} outside an array",
+            ),
+            (
+                SANDBOXED.replace("[\"--yolo\"]", "[\" \"]"),
+                "sandbox.refused_args has an empty element",
+            ),
+            (
+                SANDBOXED.replace("[\"example.com\"]", "[\"\"]"),
+                "sandbox.domains has an empty element",
+            ),
+            (
+                SANDBOXED.replace("[sandbox]\n", "[sandbox]\nunknown = 1\n"),
+                "unknown field",
+            ),
+        ];
+        for (i, (text, expected)) in cases.iter().enumerate() {
+            assert_ne!(text, SANDBOXED, "case {i} did not change the text");
+            match AgentDef::from_toml(text) {
+                Err(CoreError::InvalidAgentDef { reason, .. }) => {
+                    assert!(reason.contains(expected), "case {i}: {reason}");
+                }
+                other => panic!("case {i}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_sandbox_refuses_modes_and_args_that_turn_off_the_checks() {
+        let sandbox = claude().sandbox.unwrap();
+        let args = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            sandbox.refused(&[], Some("bypassPermissions")),
+            Some(("permission_mode", "bypassPermissions"))
+        );
+        assert_eq!(sandbox.refused(&[], Some("acceptEdits")), None);
+        assert_eq!(sandbox.refused(&[], None), None);
+        let refused = [
+            args(&["--dangerously-skip-permissions"]),
+            args(&["--model", "opus", "--allow-dangerously-skip-permissions"]),
+            args(&["--allow-dangerously-skip-permissions=true"]),
+            args(&["--permission-mode", "bypassPermissions"]),
+            args(&["--permission-mode=bypassPermissions"]),
+        ];
+        for list in &refused {
+            let found = sandbox.refused(list, Some("acceptEdits"));
+            assert_eq!(found.map(|(key, _)| key), Some("args"), "{list:?}");
+            assert_eq!(
+                found.map(|(_, value)| value),
+                list.last().map(String::as_str)
+            );
+        }
+        let accepted = [
+            args(&["--model", "opus"]),
+            args(&["--dangerously-skip-permissionsX"]),
+            args(&["--permission-mode", "plan"]),
+        ];
+        for list in &accepted {
+            assert_eq!(sandbox.refused(list, None), None, "{list:?}");
+        }
     }
 
     #[test]

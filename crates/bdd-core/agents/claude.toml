@@ -62,6 +62,38 @@ event = "Notification"
 matcher = "idle_prompt"
 status = "idle"
 
+# The sandbox of a bead agent session (ARCHITECTURE 8.13), checked with
+# Claude Code 2.1.337. The sandbox fences Bash and its child processes:
+# Seatbelt on macOS, bubblewrap on Linux. bdd adds `settings` to the
+# settings file of the session. In an array, the element "{write_paths}",
+# "{deny_write_paths}", "{read_paths}", "{deny_read_paths}" or "{domains}"
+# expands to the list that bdd makes for the session.
+[sandbox]
+# These settings turn off the permission checks, for example the question
+# about a network connection, so a sandboxed start refuses them.
+refused_permission_modes = ["bypassPermissions"]
+refused_args = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
+
+[sandbox.settings.sandbox]
+enabled = true
+# Claude Code refuses to start when the sandbox does not work.
+failIfUnavailable = true
+# No retry of a blocked command outside the sandbox.
+allowUnsandboxedCommands = false
+autoAllowBashIfSandboxed = true
+filesystem.allowWrite = ["{write_paths}"]
+filesystem.denyWrite = ["{deny_write_paths}"]
+filesystem.denyRead = ["{deny_read_paths}"]
+filesystem.allowRead = ["{read_paths}"]
+network.allowedDomains = ["{domains}"]
+
+[sandbox.settings.permissions]
+disableBypassPermissionsMode = "disable"
+# The file tools read and write only in the working directory, in each
+# permission mode. The write block also covers the Claude Code settings files.
+blockReadsOutsideWorkingDirectories = true
+blockWritesOutsideWorkingDirectories = true
+
 # Pane rules: the first match wins. Matching ignores case. The region is the
 # last `last_lines` lines that are not empty.
 [pane]

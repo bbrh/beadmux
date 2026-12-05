@@ -3,6 +3,13 @@
 //! is missing. The command shows the CLI of each agent definition, but only
 //! the default agent changes the exit code.
 //!
+//! With the sandbox on, the command also checks the sandbox program:
+//! `sandbox-exec` on macOS, `bwrap` and `socat` on Linux. A missing program
+//! gives the exit code 1. An agent without a sandbox gets `(no sandbox)`,
+//! and a setting that a sandboxed start refuses gives a warning. A
+//! workspace in the `bd` server mode also gives a warning: the sandbox
+//! blocks the connection of `bd` to the Dolt server on a local port.
+//!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
 
@@ -10,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bdd_beads::{BdCli, BdCliConfig};
-use bdd_core::{AgentRegistry, Config, Paths, tmux_conf};
+use bdd_core::agent::launch::check_sandbox;
+use bdd_core::{AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
 
@@ -37,14 +45,43 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
     let root = workspace.as_ref().ok().map(|(_, root)| root.as_path());
     let (config, config_warnings) = Config::load(&paths, root, &overrides)?;
     let (agents, agent_warnings) = AgentRegistry::load(&paths)?;
-    let warnings = config_warnings
+    let mut warnings: Vec<String> = config_warnings
         .iter()
         .map(ToString::to_string)
         .chain(agent_warnings.iter().map(ToString::to_string))
         .collect();
+    let mut unsandboxed = Vec::new();
+    if config.agent.sandbox {
+        for def in agents.defs() {
+            match check_sandbox(def, &config.agent_config(&def.id)) {
+                Ok(_) => {}
+                Err(CoreError::NoSandbox { .. }) => unsandboxed.push(def.id.clone()),
+                Err(err) => warnings.push(err.to_string()),
+            }
+        }
+        if unsandboxed.contains(&config.agent.default) {
+            warnings.push(format!(
+                "the default agent {} has no sandbox, so a bead start needs --no-sandbox \
+                 or agent.sandbox = false",
+                config.agent.default
+            ));
+        }
+        if let Ok((workspace, _)) = &workspace
+            && uses_server_mode(workspace)
+        {
+            warnings.push(
+                "the workspace uses the bd server mode, and the sandbox blocks the connection \
+                 of bd to the Dolt server on a local port. Start with --no-sandbox, or allow \
+                 the local ports (README, \"The sandbox of the bead agents\")"
+                    .to_owned(),
+            );
+        }
+    }
     let (tools, agent_clis) = ToolReport::check_all(&bd, &config, &agents).await;
     let report = Report {
         tools,
+        sandbox: SandboxState::check(config.agent.sandbox),
+        unsandboxed,
         agents: agent_clis,
         default_agent: config.agent.default.clone(),
         workspace,
@@ -62,8 +99,68 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
     })
 }
 
+/// True when `metadata.json` of the workspace sets `"dolt_mode": "server"`.
+fn uses_server_mode(workspace: &Path) -> bool {
+    std::fs::read(workspace.join("metadata.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|meta| meta["dolt_mode"] == "server")
+}
+
+/// The state of the sandbox program of this system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SandboxState {
+    /// `agent.sandbox = false` or `--no-sandbox`.
+    Off,
+    /// The program is there. The value names it.
+    Ok(&'static str),
+    /// A program is missing. The value is the install hint.
+    Missing(String),
+}
+
+impl SandboxState {
+    /// Looks for the sandbox program of the agents: `sandbox-exec` on
+    /// macOS, `bwrap` and `socat` on Linux.
+    fn check(on: bool) -> Self {
+        if !on {
+            return Self::Off;
+        }
+        if cfg!(target_os = "macos") {
+            if Path::new("/usr/bin/sandbox-exec").exists() {
+                Self::Ok("Seatbelt (sandbox-exec)")
+            } else {
+                Self::Missing("/usr/bin/sandbox-exec is missing".to_owned())
+            }
+        } else {
+            let missing: Vec<&str> = ["bwrap", "socat"]
+                .into_iter()
+                .filter(|program| !on_path(program))
+                .collect();
+            if missing.is_empty() {
+                Self::Ok("bubblewrap (bwrap, socat)")
+            } else {
+                Self::Missing(format!(
+                    "{} not on the PATH: install bubblewrap and socat, \
+                     for example `sudo apt-get install bubblewrap socat`",
+                    missing.join(" and ")
+                ))
+            }
+        }
+    }
+}
+
+/// True when a file `name` is in a directory of the `PATH`.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+}
+
 struct Report {
     tools: ToolReport,
+    /// The sandbox program.
+    sandbox: SandboxState,
+    /// The ids of the agents without a sandbox, when the sandbox is on.
+    unsandboxed: Vec<String>,
     /// The id and the CLI state of each agent definition.
     agents: Vec<(String, ToolState)>,
     /// The id of the default agent.
@@ -83,7 +180,9 @@ struct Report {
 impl Report {
     fn is_healthy(&self) -> bool {
         let tools = [&self.tools.bd, &self.tools.tmux, &self.tools.claude];
-        tools.iter().all(|tool| tool.is_ok()) && self.workspace.is_ok()
+        tools.iter().all(|tool| tool.is_ok())
+            && self.workspace.is_ok()
+            && !matches!(self.sandbox, SandboxState::Missing(_))
     }
 
     fn render(&self) -> String {
@@ -91,12 +190,15 @@ impl Report {
             ("bd".to_owned(), tool(&self.tools.bd)),
             ("tmux".to_owned(), tool(&self.tools.tmux)),
         ];
-        lines.extend(
-            self.agents
-                .iter()
-                .map(|(id, state)| (format!("agent {id}"), tool(state))),
-        );
+        lines.extend(self.agents.iter().map(|(id, state)| {
+            let mut text = tool(state);
+            if self.unsandboxed.contains(id) {
+                text.push_str("  (no sandbox)");
+            }
+            (format!("agent {id}"), text)
+        }));
         lines.push(("default agent".to_owned(), self.default_agent_text()));
+        lines.push(("sandbox".to_owned(), self.sandbox_text()));
         match &self.workspace {
             Ok((workspace, root)) => {
                 lines.push(("workspace".to_owned(), path(workspace)));
@@ -146,6 +248,14 @@ impl Report {
             id.clone()
         } else {
             tool(&self.tools.claude)
+        }
+    }
+
+    fn sandbox_text(&self) -> String {
+        match &self.sandbox {
+            SandboxState::Off => "off      agent.sandbox = false or --no-sandbox".to_owned(),
+            SandboxState::Ok(program) => format!("ok       {program}"),
+            SandboxState::Missing(hint) => format!("missing  {hint}"),
         }
     }
 
@@ -199,6 +309,8 @@ mod tests {
                 tmux: ToolState::Ok("3.8".into()),
                 claude,
             },
+            sandbox: SandboxState::Ok("Seatbelt (sandbox-exec)"),
+            unsandboxed: vec!["opencode".into()],
             default_agent: "claude".into(),
             workspace,
             paths: Paths::new("/nonexistent/c", "/nonexistent/d"),
@@ -222,8 +334,9 @@ bd              ok       1.0.5
 tmux            ok       3.8
 agent claude    ok       2.1.0 (Claude Code)
 agent codex     missing  brew install codex
-agent opencode  ok       1.18.3
+agent opencode  ok       1.18.3  (no sandbox)
 default agent   claude
+sandbox         ok       Seatbelt (sandbox-exec)
 workspace       /repo/.beads
 project root    /repo
 config file     /nonexistent/c/config.toml (not found)
@@ -235,6 +348,45 @@ agent view      tmux control mode
 warning: a warning
 ";
         assert_eq!(report.render(), expected);
+    }
+
+    #[test]
+    fn a_missing_sandbox_program_is_not_healthy() {
+        let mut report = report(
+            ToolState::Ok("2.1.0".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        report.sandbox = SandboxState::Missing("bwrap not on the PATH".into());
+        assert!(!report.is_healthy());
+        assert!(has_line(
+            &report.render(),
+            "sandbox",
+            "missing  bwrap not on the PATH"
+        ));
+        report.sandbox = SandboxState::Off;
+        assert!(report.is_healthy());
+        assert!(has_line(
+            &report.render(),
+            "sandbox",
+            "off      agent.sandbox = false or --no-sandbox"
+        ));
+        assert_eq!(SandboxState::check(false), SandboxState::Off);
+        if cfg!(target_os = "macos") {
+            assert!(matches!(SandboxState::check(true), SandboxState::Ok(_)));
+        }
+    }
+
+    #[test]
+    fn the_server_mode_comes_from_the_metadata_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!uses_server_mode(dir.path()));
+        let meta = dir.path().join("metadata.json");
+        std::fs::write(&meta, r#"{"backend": "dolt", "dolt_mode": "embedded"}"#).unwrap();
+        assert!(!uses_server_mode(dir.path()));
+        std::fs::write(&meta, r#"{"backend": "dolt", "dolt_mode": "server"}"#).unwrap();
+        assert!(uses_server_mode(dir.path()));
+        std::fs::write(&meta, "not json").unwrap();
+        assert!(!uses_server_mode(dir.path()));
     }
 
     #[test]

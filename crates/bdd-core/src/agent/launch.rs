@@ -2,8 +2,8 @@
 //! hook settings file (ARCHITECTURE 8.3 and 8.4). [`crate::agent::prompt`]
 //! renders the prompt.
 //!
-//! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_settings`] writes the
-//! settings file.
+//! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_files`] writes the
+//! settings file and the plan file of `bdd agent-exec`.
 //!
 //! The agent gets a new agent session id only when its definition has
 //! `session_id_args`. A resume fails when the definition has no
@@ -13,7 +13,14 @@
 //! A project session (an empty bead id) gets no prompt, no system prompt and
 //! no `BEADS_ACTOR`. It does not use the configured `args` and
 //! `permission_mode`. It gets the `project_permission_mode` of the agent
-//! definition, so its permission checks stay on.
+//! definition, so its permission checks stay on. It never has a sandbox.
+//!
+//! A sandboxed bead session ([`LaunchRequest::sandbox`]) needs the
+//! `[sandbox]` table of the agent definition ([`check_sandbox`]). Its
+//! settings file also gets the sandbox settings of the definition, with the
+//! lists of [`SandboxRules`]. The tmux pane runs `bdd agent-exec --plan
+//! <file>`, which starts the agent with a reduced environment
+//! ([`crate::agent::exec`]).
 //!
 //! Each hook command in the settings file has this form:
 //!
@@ -31,12 +38,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::agent::def::{AgentDef, HookDef};
+use crate::agent::def::{AgentDef, HookDef, SandboxDef};
+use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::prompt::{BeadBrief, clean_line, render_prompt};
+use crate::agent::sandbox::SandboxRules;
 use crate::config::AgentConfig;
 use crate::error::{CoreError, Result};
-use crate::fsutil::atomic_write;
+use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
 use crate::session::model::is_valid_session_name;
 
@@ -46,6 +55,8 @@ pub const BEADS_DIR_ENV: &str = "BEADS_DIR";
 pub const BEADS_ACTOR_ENV: &str = "BEADS_ACTOR";
 /// The timeout of one hook command, in seconds.
 pub const HOOK_TIMEOUT_SECS: u64 = 10;
+/// The hidden subcommand of `bdd` that starts a sandboxed agent.
+pub const AGENT_EXEC_COMMAND: &str = "agent-exec";
 
 /// Start a new agent session, or resume an old one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,13 +94,23 @@ pub struct LaunchRequest<'a> {
     pub bdd_exe: &'a Path,
     /// Start or resume.
     pub mode: LaunchMode,
+    /// The sandbox rules of a sandboxed bead session. `None`: no sandbox.
+    /// A project session ignores them.
+    pub sandbox: Option<&'a SandboxRules>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
-    /// The agent program and its arguments. tmux runs them without a shell.
+    /// The agent program and its arguments.
     pub argv: Vec<String>,
+    /// What the tmux pane runs, without a shell: `argv`, or `<bdd>
+    /// agent-exec --plan <exec_path>` for a sandboxed session.
+    pub pane_argv: Vec<String>,
+    /// The plan of `bdd agent-exec`. `Some` only for a sandboxed session.
+    pub exec: Option<ExecPlan>,
+    /// The path of the plan file of `bdd agent-exec`.
+    pub exec_path: PathBuf,
     /// The environment for the tmux session (`new-session -e`).
     pub env: Vec<(String, String)>,
     /// The working directory (`new-session -c`).
@@ -135,6 +156,10 @@ impl LaunchPlan {
         let settings_path = req.paths.session_settings_file(req.session_name);
         let settings_str = utf8(&settings_path)?;
         let project = req.bead_id.is_empty();
+        let sandbox = match req.sandbox.filter(|_| !project) {
+            Some(rules) => Some((check_sandbox(req.def, req.config)?, rules)),
+            None => None,
+        };
         let bead_id = clean_line(req.bead_id);
         let bead_title = clean_line(&req.bead.title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
@@ -210,11 +235,38 @@ impl LaunchPlan {
             env.push((BEADS_ACTOR_ENV.to_string(), actor));
         }
 
+        let mut settings = hook_settings(req.def, req.bdd_exe)?;
+        let exec_path = req.paths.session_plan_file(req.session_name);
+        let (pane_argv, exec) = match sandbox {
+            Some((def, rules)) => {
+                if let Value::Object(map) = &mut settings {
+                    map.extend(sandbox_settings(def, rules));
+                }
+                env.extend(rules.vars.iter().cloned());
+                let pane_argv = vec![
+                    utf8(req.bdd_exe)?.to_owned(),
+                    AGENT_EXEC_COMMAND.to_owned(),
+                    "--plan".to_owned(),
+                    utf8(&exec_path)?.to_owned(),
+                ];
+                let exec = ExecPlan {
+                    argv: argv.clone(),
+                    env: env.clone(),
+                    pass: rules.env.clone(),
+                };
+                (pane_argv, Some(exec))
+            }
+            None => (argv.clone(), None),
+        };
+
         Ok(Self {
             argv,
+            pane_argv,
+            exec,
+            exec_path,
             env,
             workdir: req.project_root.to_path_buf(),
-            settings: hook_settings(req.def, req.bdd_exe)?,
+            settings,
             settings_path,
             prompt,
             system_prompt,
@@ -222,15 +274,68 @@ impl LaunchPlan {
         })
     }
 
-    /// Writes the settings file atomically. It creates the parent directories.
-    pub fn write_settings(&self) -> Result<()> {
+    /// Writes the settings file, and the plan file of a sandboxed session,
+    /// atomically. It creates the parent directories. Without a sandbox, it
+    /// deletes an old plan file.
+    pub fn write_files(&self) -> Result<()> {
         let mut bytes =
             serde_json::to_vec_pretty(&self.settings).map_err(|source| CoreError::Json {
                 path: self.settings_path.clone(),
                 source,
             })?;
         bytes.push(b'\n');
-        atomic_write(&self.settings_path, &bytes)
+        atomic_write(&self.settings_path, &bytes)?;
+        match &self.exec {
+            Some(exec) => exec.write(&self.exec_path),
+            None => remove_optional(&self.exec_path),
+        }
+    }
+}
+
+/// Checks that the agent can start in its sandbox: its definition has a
+/// `[sandbox]` table ([`CoreError::NoSandbox`]), and the configured `args`
+/// and `permission_mode` do not turn off the permission checks
+/// ([`CoreError::SandboxRefused`]). Returns the `[sandbox]` table.
+pub fn check_sandbox<'a>(def: &'a AgentDef, config: &AgentConfig) -> Result<&'a SandboxDef> {
+    let sandbox = def.sandbox.as_ref().ok_or_else(|| CoreError::NoSandbox {
+        agent: def.name.clone(),
+    })?;
+    match sandbox.refused(&config.args, config.permission_mode.as_deref()) {
+        Some((key, value)) => Err(CoreError::SandboxRefused {
+            key: format!("agents.{}.{key}", def.id),
+            value: value.to_owned(),
+        }),
+        None => Ok(sandbox),
+    }
+}
+
+/// The sandbox settings of the agent definition, with each list placeholder
+/// replaced by its list.
+fn sandbox_settings(def: &SandboxDef, rules: &SandboxRules) -> Map<String, Value> {
+    def.settings
+        .iter()
+        .map(|(key, value)| (key.clone(), expand_lists(value, rules)))
+        .collect()
+}
+
+fn expand_lists(value: &Value, rules: &SandboxRules) -> Value {
+    match value {
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item.as_str().and_then(|text| rules.list(text)) {
+                    Some(list) => out.extend(list.iter().cloned().map(Value::String)),
+                    None => out.push(expand_lists(item, rules)),
+                }
+            }
+            Value::Array(out)
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), expand_lists(item, rules)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -385,6 +490,7 @@ mod tests {
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
             mode,
+            sandbox: None,
         })
         .unwrap()
     }
@@ -490,6 +596,7 @@ mod tests {
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
             mode: LaunchMode::Start,
+            sandbox: None,
         };
         let settings = "/data/sessions/bdd-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -562,6 +669,157 @@ mod tests {
         assert_eq!(plan.settings, expected);
     }
 
+    fn rules() -> SandboxRules {
+        let strings = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        SandboxRules {
+            write: strings(&["/repo/.beads", "/repo/.git/objects"]),
+            deny_write: strings(&["/repo/.beads/config.yaml"]),
+            read: strings(&["/home/u/repo", "/home/u/.cargo"]),
+            deny_read: strings(&["/home/u"]),
+            domains: strings(&["crates.io"]),
+            env: strings(&["ANTHROPIC_API_KEY"]),
+            vars: vec![("DOLT_ROOT_PATH".to_owned(), "/data/dolt".to_owned())],
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_plan_runs_agent_exec_with_the_sandbox_settings() {
+        let def = claude();
+        let config = AgentConfig {
+            permission_mode: Some("acceptEdits".to_string()),
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let rules = rules();
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let open = LaunchPlan::build(&req).unwrap();
+        req.sandbox = Some(&rules);
+        let plan = LaunchPlan::build(&req).unwrap();
+
+        // The agent gets the same arguments and variables, and the Dolt
+        // root, through `bdd agent-exec`.
+        assert_eq!(plan.argv, open.argv);
+        let mut env = open.env.clone();
+        env.push(("DOLT_ROOT_PATH".to_string(), "/data/dolt".to_string()));
+        assert_eq!(plan.env, env);
+        assert_eq!(open.pane_argv, open.argv);
+        assert_eq!(open.exec, None);
+        let exec_path = "/data/sessions/bdd-bdtest-hkd_2/plan.json";
+        assert_eq!(plan.exec_path, Path::new(exec_path));
+        assert_eq!(
+            plan.pane_argv,
+            vec!["/usr/local/bin/bdd", "agent-exec", "--plan", exec_path]
+        );
+        assert_eq!(
+            plan.exec,
+            Some(ExecPlan {
+                argv: plan.argv.clone(),
+                env: plan.env.clone(),
+                pass: vec!["ANTHROPIC_API_KEY".to_string()],
+            })
+        );
+
+        let mut expected = open.settings.clone();
+        let map = expected.as_object_mut().unwrap();
+        map.insert(
+            "sandbox".to_string(),
+            json!({
+                "enabled": true,
+                "failIfUnavailable": true,
+                "allowUnsandboxedCommands": false,
+                "autoAllowBashIfSandboxed": true,
+                "filesystem": {
+                    "allowWrite": ["/repo/.beads", "/repo/.git/objects"],
+                    "denyWrite": ["/repo/.beads/config.yaml"],
+                    "denyRead": ["/home/u"],
+                    "allowRead": ["/home/u/repo", "/home/u/.cargo"],
+                },
+                "network": { "allowedDomains": ["crates.io"] },
+            }),
+        );
+        map.insert(
+            "permissions".to_string(),
+            json!({
+                "disableBypassPermissionsMode": "disable",
+                "blockReadsOutsideWorkingDirectories": true,
+                "blockWritesOutsideWorkingDirectories": true,
+            }),
+        );
+        assert_eq!(plan.settings, expected);
+
+        // A project session never has a sandbox, also for an agent without
+        // one.
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        for def in [&def, &codex] {
+            req.def = def;
+            req.bead_id = "";
+            req.session_name = "bdd-root-repo";
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert_eq!(plan.pane_argv, plan.argv);
+            assert_eq!(plan.exec, None);
+            assert!(plan.settings.get("sandbox").is_none());
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_start_refuses_what_turns_off_the_permission_checks() {
+        let def = claude();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("T");
+        let rules = rules();
+        let configs = [
+            AgentConfig {
+                permission_mode: Some("bypassPermissions".to_string()),
+                ..AgentConfig::default()
+            },
+            AgentConfig {
+                args: vec!["--dangerously-skip-permissions".to_string()],
+                ..AgentConfig::default()
+            },
+            AgentConfig {
+                args: vec!["--allow-dangerously-skip-permissions".to_string()],
+                ..AgentConfig::default()
+            },
+        ];
+        let expected = [
+            ("agents.claude.permission_mode", "bypassPermissions"),
+            ("agents.claude.args", "--dangerously-skip-permissions"),
+            ("agents.claude.args", "--allow-dangerously-skip-permissions"),
+        ];
+        for (config, (key, value)) in configs.iter().zip(expected) {
+            let mut req = request(&def, config, &paths, &brief, LaunchMode::Resume);
+            req.sandbox = Some(&rules);
+            match LaunchPlan::build(&req) {
+                Err(CoreError::SandboxRefused { key: k, value: v }) => {
+                    assert_eq!((k.as_str(), v.as_str()), (key, value));
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                check_sandbox(&def, config),
+                Err(CoreError::SandboxRefused { .. })
+            ));
+            // Without the sandbox (`--no-sandbox`) the start goes on.
+            req.sandbox = None;
+            assert!(LaunchPlan::build(&req).is_ok());
+        }
+
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let config = AgentConfig::default();
+        let mut req = request(&codex, &config, &paths, &brief, LaunchMode::Start);
+        req.sandbox = Some(&rules);
+        match LaunchPlan::build(&req) {
+            Err(err @ CoreError::NoSandbox { .. }) => {
+                assert!(
+                    err.to_string()
+                        .starts_with("the Codex agent has no sandbox")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn untrusted_title_stays_one_argument() {
         let def = claude();
@@ -584,6 +842,7 @@ mod tests {
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/bdd"),
             mode: LaunchMode::Start,
+            sandbox: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -624,6 +883,7 @@ mod tests {
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
             mode,
+            sandbox: None,
         }
     }
 
@@ -840,9 +1100,10 @@ mod tests {
             workspace: dir.path(),
             bdd_exe: Path::new("/bdd"),
             mode: LaunchMode::Start,
+            sandbox: None,
         })
         .unwrap();
-        plan.write_settings().unwrap();
+        plan.write_files().unwrap();
         let written: Value =
             serde_json::from_slice(&std::fs::read(&plan.settings_path).unwrap()).unwrap();
         assert_eq!(written, plan.settings);
@@ -850,6 +1111,33 @@ mod tests {
             plan.settings_path
                 .starts_with(dir.path().join("d/sessions/bdd-x_1"))
         );
+        assert!(!plan.exec_path.exists());
+
+        // A sandboxed plan writes the plan file. A later plan without the
+        // sandbox deletes it.
+        let rules = rules();
+        let sandboxed = LaunchPlan::build(&LaunchRequest {
+            def: &def,
+            config: &config,
+            paths: &paths,
+            bead_id: "x.1",
+            bead: &BeadBrief::title_only("T"),
+            session_name: "bdd-x_1",
+            agent_session_id: Some(UUID),
+            project_root: dir.path(),
+            workspace: dir.path(),
+            bdd_exe: Path::new("/bdd"),
+            mode: LaunchMode::Start,
+            sandbox: Some(&rules),
+        })
+        .unwrap();
+        sandboxed.write_files().unwrap();
+        assert_eq!(
+            Some(ExecPlan::read(&sandboxed.exec_path).unwrap()),
+            sandboxed.exec
+        );
+        plan.write_files().unwrap();
+        assert!(!plan.exec_path.exists());
     }
 
     /// Runs each hook command through `sh -c` with a fake `bdd` at a path

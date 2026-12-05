@@ -194,6 +194,9 @@ committed, or commits that are not in the base branch.
   of Codex gets `workspace-write`.
 - OpenCode gets the bead prompt with `--prompt`. OpenCode has no flag for a
   system prompt or a permission mode, so `bdd` gives none.
+- Only Claude Code has a sandbox in `bdd`. A bead start of Codex or OpenCode
+  needs `--no-sandbox` or `agent.sandbox = false`. See "The sandbox of the
+  bead agents".
 - Codex and OpenCode make their own session id after the start, so `bdd`
   cannot give a session id. Two Codex sessions in the same directory, for
   example two project sessions, share `resume --last`: a resume can open the
@@ -210,11 +213,106 @@ committed, or commits that are not in the base branch.
   hooks. The status of Codex and OpenCode comes from pane parsing only, so a
   status change can take up to one second longer.
 
+## The sandbox of the bead agents
+
+A bead agent of Claude Code starts in the sandbox of Claude Code by default:
+Seatbelt on macOS, bubblewrap on Linux. The sandbox prevents damage to the
+host and keeps the secrets in your home directory from the agent. You keep
+the tmux panes, the `bead/<id>` branches and the review on the host.
+
+- The Bash commands of the agent can write only these paths:
+  - The working directory of the session, for example its worktree.
+  - The workspace `.beads`, but not its `config.yaml`, `metadata.json` and
+    `.env`.
+  - Its own Dolt root `<data>/sessions/<name>/dolt` (`DOLT_ROOT_PATH`). The
+    embedded Dolt of `bd` writes its global configuration there, and not in
+    `~/.dolt`.
+  - The git objects, the branches `bead/*` and the administrative directory
+    of the worktree. The agent cannot move other branches, for example
+    `main`, and cannot change the git configuration or the git hooks.
+  - For a session in the project root (`w`, `--no-worktree`): the git
+    directory, but not its `config`, `commondir`, `hooks`, `worktrees`,
+    `modules` and `info`. This agent commits to the current branch, so it
+    can move all branches.
+- The Bash commands cannot read the home directory. They can read the
+  project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`. A
+  program below the home directory, for example in `~/.local/bin` or
+  `~/.nvm`, needs the setting `agent.sandbox_read`.
+- The file tools of Claude Code (Read, Edit, Write) read and write only in
+  the working directory, in each permission mode. `/add-dir` in the session
+  adds a directory. A Bash command cannot write the Claude Code settings
+  files `.claude/settings.json` and `.claude/settings.local.json`, also not
+  in the worktree.
+- The Bash commands can connect without a question only to the network
+  domains of the setting `agent.sandbox_domains`. The default is no domain.
+  A connection to another domain shows a question in the pane, and the
+  agent waits for you. "Yes, and don't ask again" writes the domain to the
+  Claude Code settings of your user, for all projects. Claude Code itself
+  reaches its API.
+- The agent gets a reduced environment: `PATH`, `HOME`, `USER`, `LOGNAME`,
+  `SHELL`, `TERM`, `COLORTERM`, `LANG`, `TMPDIR`, `TZ`, the `LC_*` variables,
+  the variables of `bdd`, and the names of the setting `agent.sandbox_env`.
+  Thus the API keys and the tokens in the environment of the tmux server do
+  not reach the agent. The tmux pane runs `bdd agent-exec`, and this command
+  sets the environment and starts the agent.
+- A sandboxed start refuses `agents.claude.permission_mode =
+  "bypassPermissions"` and the arguments `--dangerously-skip-permissions`
+  and `--allow-dangerously-skip-permissions`. These settings turn off the
+  permission checks, for example the network question. Claude Code also
+  turns off the bypass mode in the session.
+- Codex and OpenCode have no sandbox in `bdd`. A bead start of these agents
+  fails before the claim, with a message. Start them with `--no-sandbox`,
+  or set `agent.sandbox = false`.
+- A project session never has a sandbox. It always asks for permissions.
+- `--no-sandbox` (for example `bdd --no-sandbox` for the TUI, or `bdd start
+  <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
+  sandbox. A project file `.bdd.toml` can turn on the sandbox, but cannot
+  turn it off, and cannot set the `agent.sandbox_*` lists.
+- `bdd doctor` shows the sandbox program, and `(no sandbox)` for an agent
+  without a sandbox.
+
+The sandbox settings are in the global file only:
+
+```toml
+[agent]
+sandbox = true         # false: bead agents start without the sandbox (also --no-sandbox)
+sandbox_write = []     # more paths that the agent can write: absolute, or below ~/, for example "~/.cache/sccache"
+sandbox_read = []      # more paths below the home directory that the agent can read, for example "~/.nvm"
+sandbox_domains = []   # network domains for the Bash commands, for example "crates.io", "github.com"
+sandbox_env = []       # more environment variables that the agent gets, for example "ANTHROPIC_API_KEY"
+```
+
+Limits:
+
+- The sandbox of Claude Code fences only the Bash tool and its child
+  processes. The permission rules of Claude Code fence the file tools.
+- Claude Code merges the lists of all its settings files. Thus a
+  `.claude/settings.json` in the repository can add paths and domains to
+  the sandbox. Examine this file before you start agents on a repository
+  that you do not trust.
+- The worktree contains what the agent wrote. A git command, a build or a
+  test that you run there on the host can run code of the agent, for
+  example a `build.rs`, or a git configuration that a `.git` file of the
+  agent points to, in a directory that the agent made. Review the work
+  without such commands, or run them in a sandbox. A session in the project
+  root gives the agent the main checkout and its git directory, so use a
+  worktree for work that you do not trust.
+- The agent can read the full project, also the other worktrees in
+  `.bdd/worktrees/`. It can write to the `bead/*` branches of other
+  sessions.
+- In the `bd` server mode, `bd` connects to its Dolt server on a local
+  port, and the sandbox blocks this connection. `bdd doctor` shows a
+  warning. Start with `--no-sandbox`, or copy `claude.toml` from
+  `crates/bdd-core/agents/` to `<config>/agents/` and add
+  `network.allowLocalBinding = true` to `[sandbox.settings.sandbox]`. This
+  setting lets the Bash commands connect to all local ports.
+
 ## Not in version 1
 
 - A web dashboard or a daemon. For remote access, connect with SSH and run
   `bdd` or `tmux attach` there.
-- Containers or sandboxes.
+- Containers or virtual machines. A runner that starts the agents in a Lima
+  virtual machine is planned.
 - Plugins.
 - Edits of the design, the acceptance criteria, the notes, the labels and the
   dependencies in `bdd`. Use `bd edit` or `bd update`.
@@ -232,6 +330,8 @@ committed, or commits that are not in the base branch.
 - The CLI of each agent that you use on the `PATH`: Claude Code (`claude`,
   the default), Codex (`codex`) or OpenCode (`opencode`). Log in to the agent
   before you start it in `bdd`.
+- On Linux, `bwrap` (bubblewrap) and `socat` for the sandbox of Claude Code.
+  macOS has the sandbox program `sandbox-exec`.
 - For Shift-Enter in the live focus and in the bead form: a terminal with the
   kitty keyboard protocol (kitty, Ghostty, WezTerm, or iTerm2 with the
   protocol on). In other terminals, Shift-Enter is `Enter`. When `bdd` runs
@@ -248,6 +348,7 @@ bdd start <bead-id>             # Start a Claude Code agent on a bead in a new g
 bdd start <bead-id> --no-worktree  # Start the agent in the project root (--worktree: always a worktree)
 bdd start <bead-id> --another   # Start one more agent on a bead that has a live agent
 bdd start <bead-id> --agent codex  # Start a different agent: claude, codex or opencode (setting agent.default)
+bdd start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
 bdd start --next                # Start an agent on the next ready bead
 bdd start --project             # Start a project session: the project root, no bead
 bdd ls                          # List the agent sessions, their branches, the git state of their worktrees and their status
@@ -256,7 +357,7 @@ bdd stop <bead-id|session>      # Stop an agent
 bdd resume <bead-id|session>    # Resume an agent that exited
 bdd remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
 bdd remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
-bdd doctor                      # Check bd, tmux and the CLI of each agent definition
+bdd doctor                      # Check bd, tmux, the sandbox and the CLI of each agent definition
 ```
 
 When a bead has more than one live agent, give the session name. `bdd ls`
@@ -299,7 +400,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing |
+| `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdd again (setting `ui.focus_exit_key`) |
@@ -372,7 +473,7 @@ terminal UI. `bdd` does not try to match the aoe feature set.
 | A project registry holds many projects. | `bdd` opens the beads workspace of the current directory. |
 | Status detection uses agent hooks and pane parsing. | The same two levels for Claude Code. Codex and OpenCode use pane parsing only. |
 | A daemon serves the TUI, the CLI and a web dashboard. | One TUI process. tmux keeps the agents alive. |
-| Worktrees and sandboxes isolate sessions. | Each bead agent session has its own git worktree by default. No sandboxes. |
+| Worktrees and sandboxes isolate sessions. | Each bead agent session has its own git worktree by default, and Claude Code runs in its sandbox (Seatbelt or bubblewrap). No containers. |
 
 ## Roadmap
 

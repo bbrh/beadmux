@@ -221,6 +221,36 @@ pub enum CoreError {
     /// because the tokio runtime stops.
     #[error("a background file task stopped: {0}")]
     Task(String),
+    /// The sandbox is on, but the agent definition has no `[sandbox]`
+    /// table, so `bdd` cannot start the agent in a sandbox.
+    #[error(
+        "the {agent} agent has no sandbox, and bdd does not start a bead agent without a sandbox. \
+         Start it with --no-sandbox, or set agent.sandbox = false in the global configuration file"
+    )]
+    NoSandbox {
+        /// The display name of the agent.
+        agent: String,
+    },
+    /// The sandbox is on, and a setting turns off the permission checks of
+    /// the agent, which the sandbox needs.
+    #[error(
+        "{key} = {value:?} turns off the permission checks of the agent, and the sandbox needs \
+         them. Use another permission mode, or start with --no-sandbox"
+    )]
+    SandboxRefused {
+        /// The setting, for example `agents.claude.permission_mode`.
+        key: String,
+        /// The refused value.
+        value: String,
+    },
+    /// The plan file of `bdd agent-exec` is not valid.
+    #[error("invalid agent plan {}: {reason}", path.display())]
+    InvalidExecPlan {
+        /// The plan file.
+        path: PathBuf,
+        /// What is wrong.
+        reason: String,
+    },
 }
 
 /// The owner of the sessions of `bead_id` in a message: `bead <id>`, or

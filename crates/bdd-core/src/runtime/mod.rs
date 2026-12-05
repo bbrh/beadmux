@@ -30,6 +30,11 @@
 //! A project session has no bead. It runs in the project root, and its
 //! names are `bdd-root-<project directory>`, then `-2`, `-3` and so on. It has
 //! no `@bdd_bead` option.
+//!
+//! With the setting `agent.sandbox` (the default), a bead agent session
+//! starts in the sandbox of its agent definition (ARCHITECTURE 8.13). The
+//! runtime reads the git directories of the session and gives the sandbox
+//! rules to the launch plan. A project session never has a sandbox.
 
 mod locks;
 mod mirror;
@@ -53,8 +58,9 @@ use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
 use crate::agent::hook::delete_hook_record;
-use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
+use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_sandbox};
 use crate::agent::prompt::BeadBrief;
+use crate::agent::sandbox::{SandboxInput, SandboxRules};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::paths::canonical_path;
@@ -239,6 +245,8 @@ struct Inner {
     worktree_wake: Notify,
     /// The git state of the project root from the last check.
     root_state: watch::Sender<Option<RootState>>,
+    /// The home directory, for the read rules of the sandbox.
+    home: Option<PathBuf>,
 }
 
 impl Inner {
@@ -336,6 +344,7 @@ impl Runtime {
                 worktree_states: std::sync::Mutex::new(HashMap::new()),
                 worktree_wake: Notify::new(),
                 root_state,
+                home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
             }),
         };
         runtime.refresh().await?;
@@ -442,6 +451,22 @@ impl Runtime {
         self.start(bead_id, bead, base, mode, &options).await
     }
 
+    /// Checks that a bead agent session of the agent `agent` (`None`: the
+    /// setting `agent.default`) can start with the sandbox setting of this
+    /// runtime: the agent is known, and with the sandbox on, its definition
+    /// has a sandbox and the configured `args` and `permission_mode` do not
+    /// turn off its permission checks. The TUI and `bdd start` call it
+    /// before the claim. [`Runtime::start_agent_with`] does the same check.
+    pub fn check_bead_start(&self, agent: Option<&str>) -> Result<()> {
+        let inner = &self.inner;
+        let id = agent.unwrap_or(&inner.config.agent.default);
+        let def = inner.agents.require(id)?;
+        if inner.config.agent.sandbox {
+            check_sandbox(def, &inner.config.agent_config(id))?;
+        }
+        Ok(())
+    }
+
     /// Starts a project session: an agent in the project root, without a
     /// bead. `size` is the pane size (columns, rows).
     ///
@@ -490,8 +515,19 @@ impl Runtime {
             .agent
             .clone()
             .unwrap_or_else(|| inner.config.agent.default.clone());
-        // An unknown agent fails before the start takes a name or a worktree.
+        // An unknown agent, or an agent that cannot start in its sandbox,
+        // fails before the start takes a name or a worktree.
         let def = inner.agents.require(&agent)?;
+        let agent_config = inner.config.agent_config(&agent);
+        let sandboxed = !bead_id.is_empty() && inner.config.agent.sandbox;
+        if sandboxed {
+            check_sandbox(def, &agent_config)?;
+        }
+        // Outside a worktree, the git directories do not depend on the name.
+        let mut git_dirs = None;
+        if sandboxed && mode == WorktreeMode::Off {
+            git_dirs = worktree::git_dirs(&inner.options.project_root, None).await?;
+        }
         let (size, allow_more) = (options.size, options.allow_more);
         let mut state = inner.state.lock().await;
         let dir = self.starts_dir();
@@ -512,6 +548,10 @@ impl Runtime {
             // git can take seconds, so the monitor runs while git works.
             drop(state);
             let prepared = self.prepare_worktree(&name, bead_id).await;
+            if sandboxed && let Ok(prepared) = &prepared {
+                let tree = Some(prepared.worktree.path.as_path());
+                git_dirs = worktree::git_dirs(&inner.options.project_root, tree).await?;
+            }
             state = inner.state.lock().await;
             let prepared = match prepared {
                 Ok(prepared) => Some(prepared),
@@ -538,7 +578,11 @@ impl Runtime {
         };
         self.clear_dead_session(&state, &name).await?;
 
-        let agent_config = inner.config.agent_config(&agent);
+        let rules = if sandboxed {
+            Some(self.sandbox_rules(def, &name, &workdir, worktree.as_ref(), git_dirs.as_ref())?)
+        } else {
+            None
+        };
         let new_id = Uuid::new_v4().to_string();
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
@@ -552,6 +596,7 @@ impl Runtime {
             workspace: &inner.options.workspace,
             bdd_exe: &inner.options.bdd_exe,
             mode: LaunchMode::Start,
+            sandbox: rules.as_ref(),
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
 
@@ -597,6 +642,19 @@ impl Runtime {
         if !is_valid_session_name(name) {
             return Err(CoreError::InvalidSessionName(name.to_owned()));
         }
+        // The git directories of the sandbox come before the state lock, so
+        // the monitor does not wait for git.
+        let sandbox_git = match self.view(name) {
+            Some(view) if self.sandboxed(&view.session) => {
+                let tree = view
+                    .session
+                    .worktree
+                    .as_ref()
+                    .map(|tree| tree.path.as_path());
+                Some(worktree::git_dirs(&self.inner.options.project_root, tree).await?)
+            }
+            _ => None,
+        };
         let mut state = self.inner.state.lock().await;
         let bead_id = self
             .view(name)
@@ -646,6 +704,19 @@ impl Runtime {
             record.agent_session_id = Some(id);
         }
         let agent_config = inner.config.agent_config(&record.agent);
+        let rules = if self.sandboxed(&record) {
+            let git = match sandbox_git {
+                Some(git) => git,
+                None => {
+                    let tree = record.worktree.as_ref().map(|tree| tree.path.as_path());
+                    worktree::git_dirs(&inner.options.project_root, tree).await?
+                }
+            };
+            let tree = record.worktree.as_ref();
+            Some(self.sandbox_rules(def, name, &record.workdir, tree, git.as_ref())?)
+        } else {
+            None
+        };
         // The agent finds its old session only in the old working directory.
         // The plan comes before the kill of the dead pane, so a session that
         // cannot resume keeps its last output.
@@ -661,6 +732,7 @@ impl Runtime {
             workspace: &inner.options.workspace,
             bdd_exe: &inner.options.bdd_exe,
             mode: LaunchMode::Resume,
+            sandbox: rules.as_ref(),
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;
@@ -1084,17 +1156,56 @@ impl Runtime {
         .await
     }
 
+    /// True when the session starts in a sandbox: a bead session with the
+    /// setting `agent.sandbox`.
+    fn sandboxed(&self, session: &AgentSession) -> bool {
+        !session.is_project() && self.inner.config.agent.sandbox
+    }
+
+    /// The sandbox rules of the session `name` in `workdir`.
+    fn sandbox_rules(
+        &self,
+        def: &crate::AgentDef,
+        name: &str,
+        workdir: &Path,
+        tree: Option<&Worktree>,
+        git: Option<&worktree::GitDirs>,
+    ) -> Result<SandboxRules> {
+        let inner = &self.inner;
+        let agent_domains = def
+            .sandbox
+            .as_ref()
+            .map(|sandbox| sandbox.domains.as_slice())
+            .unwrap_or_default();
+        SandboxRules::for_session(&SandboxInput {
+            home: inner.home.as_deref(),
+            project_root: &inner.options.project_root,
+            workdir,
+            workspace: &inner.options.workspace,
+            dolt_root: &inner.paths.session_dolt_dir(name),
+            worktree: tree.map(|tree| tree.path.as_path()),
+            git,
+            section: &inner.config.agent,
+            agent_domains,
+        })
+    }
+
     /// The directory of the name lock files of the workspace.
     fn starts_dir(&self) -> PathBuf {
         self.inner.starts_dir.clone()
     }
 
     /// Writes the hook settings of a launch plan and deletes the old hook
-    /// record of the session, on a blocking thread.
+    /// record of the session, on a blocking thread. A sandboxed session also
+    /// gets its Dolt root: bubblewrap cannot bind a path that does not exist.
     async fn write_launch_files(&self, plan: LaunchPlan, name: &str) -> Result<LaunchPlan> {
         let (paths, name) = (self.inner.paths.clone(), name.to_owned());
         blocking(move || {
-            plan.write_settings()?;
+            plan.write_files()?;
+            if plan.exec.is_some() {
+                let dir = paths.session_dolt_dir(&name);
+                std::fs::create_dir_all(&dir).map_err(io_err("create", dir.clone()))?;
+            }
             delete_hook_record(&paths, &name)?;
             Ok(plan)
         })
@@ -1174,7 +1285,7 @@ impl Runtime {
             width: width.max(1),
             height: height.max(1),
             env: plan.env,
-            argv: plan.argv,
+            argv: plan.pane_argv,
             user_options,
         };
         self.inner.tmux.new_session(&spec).await?;

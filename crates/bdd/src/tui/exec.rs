@@ -179,9 +179,15 @@ impl Executor {
                 let beads = Arc::clone(&self.beads);
                 let cli = self.agent_cli(options.agent.as_deref());
                 self.spawn_agent_job(move |rt, tx| async move {
-                    // The check comes before the claim, so a missing CLI
-                    // does not claim the bead.
+                    // The checks come before the claim, so a missing CLI or
+                    // an agent that cannot start in its sandbox does not
+                    // claim the bead.
                     if let Err(error) = check_cli(cli).await {
+                        let _ = tx.send(Msg::AgentFailed { bead, error });
+                        return;
+                    }
+                    if let Err(err) = rt.check_bead_start(options.agent.as_deref()) {
+                        let error = err.to_string();
                         let _ = tx.send(Msg::AgentFailed { bead, error });
                         return;
                     }
@@ -1193,6 +1199,81 @@ mod tests {
         drop(exec);
         // The checks fail before a start, so the server normally does not
         // exist.
+        let _ = tmux.kill_server().await;
+    }
+
+    #[tokio::test]
+    async fn a_start_that_the_sandbox_refuses_fails_before_the_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("project");
+        let workspace = root.join(".beads");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut config = Config::default();
+        for id in ["claude", "codex"] {
+            config.agents.entry(id.to_owned()).or_default().command =
+                Some("/usr/bin/true".to_owned());
+        }
+        if let Some(claude) = config.agents.get_mut("claude") {
+            claude.permission_mode = Some("bypassPermissions".to_owned());
+        }
+        let socket = format!("bdd-test-{}-exec-sandbox", std::process::id());
+        let tmux = bdd_tmux::Tmux::new(socket.clone()).with_config_file("/dev/null");
+        let options = bdd_core::runtime::RuntimeOptions {
+            tmux_socket: socket,
+            bdd_exe: PathBuf::from("/usr/local/bin/bdd"),
+            project_root: root,
+            workspace: workspace.clone(),
+            monitor_interval: Duration::from_secs(1),
+        };
+        let paths = bdd_core::Paths::new(base.join("config"), base.join("data"));
+        let agents = bdd_core::AgentRegistry::builtin().unwrap();
+        let runtime =
+            Runtime::open_with_tmux(paths.clone(), config.clone(), agents, options, tmux.clone())
+                .await
+                .unwrap();
+        let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ui_state = UiStateFile::for_workspace(&paths, &workspace);
+        let journal_mark = JournalMarkFile::for_workspace(&paths, &workspace);
+        let beads: Arc<dyn BeadsClient> = client.clone();
+        let mut exec = Executor::start(
+            beads,
+            workspace,
+            Some(runtime),
+            &config,
+            ui_state,
+            journal_mark,
+            tx,
+        );
+        let start = |agent: Option<&str>| Cmd::StartAgent {
+            bead: BeadId::from("x-1"),
+            title: "One".to_owned(),
+            options: StartOptions {
+                size: (80, 24),
+                worktree: Some(false),
+                allow_more: false,
+                agent: agent.map(str::to_owned),
+            },
+        };
+
+        exec.run(start(None));
+        let (bead, error) = next_failure(&mut rx).await;
+        assert_eq!(bead, "x-1");
+        assert!(
+            error.starts_with("agents.claude.permission_mode = \"bypassPermissions\""),
+            "{error}"
+        );
+        exec.run(start(Some("codex")));
+        let (_, error) = next_failure(&mut rx).await;
+        assert!(
+            error.starts_with("the Codex agent has no sandbox"),
+            "{error}"
+        );
+        assert_eq!(client.calls(FakeOp::Show), 0);
+        assert_eq!(client.calls(FakeOp::Claim), 0);
+
+        drop(exec);
         let _ = tmux.kill_server().await;
     }
 
