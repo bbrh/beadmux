@@ -8,6 +8,7 @@ use crossterm::event::KeyCode;
 use ratatui::text::Text;
 
 use super::*;
+use crate::tui::editor::Editor;
 use crate::tui::layout::Panel;
 use crate::tui::testutil::{
     self, beads, clock, ctrl, key, loaded, press, select, session, sessions, type_text,
@@ -2346,6 +2347,170 @@ fn edit_form_offers_the_ancestors_as_the_parent() {
     assert!(app.project_selected());
     assert!(press(&mut app, 'e').is_empty());
     assert!(app.overlay.is_none());
+}
+
+/// Runs the editor of the one `Cmd::OpenEditor` in `cmds`, as the main
+/// loop does, and gives the result to `update`.
+async fn run_editor(app: &mut App, editor: &Editor, cmds: &[Cmd]) -> Vec<Cmd> {
+    let [
+        Cmd::OpenEditor {
+            target,
+            label,
+            text,
+        },
+    ] = cmds
+    else {
+        panic!("no editor command: {cmds:?}");
+    };
+    let result = editor.edit(label, text).await;
+    update(
+        app,
+        Msg::EditorClosed {
+            target: *target,
+            result,
+        },
+    )
+}
+
+#[tokio::test]
+async fn ctrl_g_puts_the_text_of_the_editor_into_the_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"printf 'From the editor\n\nline two\n' > "$1""#;
+    let editor = testutil::visual(dir.path(), testutil::fake_editor(dir.path(), "ed.sh", body));
+    let text = "From the editor\n\nline two";
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, '+');
+    // In the title, Ctrl-g does nothing, and g is text.
+    assert!(update(&mut app, ctrl('g')).is_empty());
+    press(&mut app, 'g');
+    assert_eq!(form(&app).title.value(), "g");
+    update(&mut app, key(KeyCode::BackTab));
+    type_text(&mut app, "old text");
+    let cmds = update(&mut app, ctrl('g'));
+    assert_eq!(
+        cmds,
+        [Cmd::OpenEditor {
+            target: EditorTarget::Form(FormField::Description),
+            label: "new-description".to_owned(),
+            text: "old text".to_owned(),
+        }]
+    );
+    run_editor(&mut app, &editor, &cmds).await;
+    assert_eq!(form(&app).description.value(), text);
+    assert_eq!(
+        form(&app).field,
+        FormField::Description,
+        "the form stays open"
+    );
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(create_cmds(&cmds)[0].description, text);
+
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    update(&mut app, key(KeyCode::BackTab));
+    let cmds = update(&mut app, ctrl('g'));
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::OpenEditor { label, text, .. }]
+            if label == "bdtest-hkd.2-description" && text.starts_with("Store the sessions")
+    ));
+    run_editor(&mut app, &editor, &cmds).await;
+    assert_eq!(form(&app).description.value(), text);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let edit = BeadEdit {
+        description: Some(text.to_owned()),
+        ..BeadEdit::default()
+    };
+    assert_eq!(edit_of(&cmds), Some((id("bdtest-hkd.2"), edit)));
+}
+
+#[tokio::test]
+async fn ctrl_g_sends_the_text_of_the_editor_as_one_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"printf 'first line\nsecond line\n' > "$1""#;
+    let two_lines = testutil::visual(
+        dir.path(),
+        testutil::fake_editor(dir.path(), "two.sh", body),
+    );
+    let body = r#": > "$1""#;
+    let empty = testutil::visual(
+        dir.path(),
+        testutil::fake_editor(dir.path(), "empty.sh", body),
+    );
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'p');
+    type_text(&mut app, "draft");
+    let cmds = update(&mut app, ctrl('g'));
+    assert_eq!(
+        cmds,
+        [Cmd::OpenEditor {
+            target: EditorTarget::Prompt,
+            label: "bdm-bdtest-hkd_1-prompt".to_owned(),
+            text: "draft".to_owned(),
+        }]
+    );
+    assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
+    let cmds = run_editor(&mut app, &two_lines, &cmds).await;
+    assert_eq!(
+        cmds,
+        [Cmd::SendPrompt {
+            name: "bdm-bdtest-hkd_1".to_owned(),
+            text: "first line\nsecond line".to_owned(),
+        }]
+    );
+    assert!(app.overlay.is_none());
+
+    press(&mut app, 'p');
+    type_text(&mut app, "draft");
+    let cmds = update(&mut app, ctrl('g'));
+    let cmds = run_editor(&mut app, &empty, &cmds).await;
+    assert!(cmds.is_empty(), "an empty file sends nothing: {cmds:?}");
+    assert!(app.overlay.is_none(), "an empty file cancels the prompt");
+    assert_eq!(flash_text(&app), "The prompt is empty. bdm sent nothing.");
+}
+
+#[tokio::test]
+async fn a_failed_editor_keeps_the_text_and_tells_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = testutil::fake_editor(dir.path(), "fail.sh", r#"echo new > "$1"; exit 3"#);
+    let failing = testutil::visual(dir.path(), script.clone());
+    let quick = testutil::fake_editor(dir.path(), "quick.sh", "exit 0");
+    let at_once = testutil::visual(dir.path(), quick);
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    update(&mut app, key(KeyCode::BackTab));
+    let before = form(&app).description.value();
+    let cmds = update(&mut app, ctrl('g'));
+    run_editor(&mut app, &failing, &cmds).await;
+    assert_eq!(form(&app).description.value(), before);
+    assert_eq!(
+        flash_text(&app),
+        format!("The editor \"{script}\" exited with exit status: 3. The text did not change.")
+    );
+    let cmds = update(&mut app, ctrl('g'));
+    run_editor(&mut app, &at_once, &cmds).await;
+    assert_eq!(form(&app).description.value(), before);
+    assert_eq!(flash_text(&app), editor::AT_ONCE_HINT);
+
+    // The prompt dialog stays open with its text.
+    update(&mut app, key(KeyCode::Esc));
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'p');
+    type_text(&mut app, "draft");
+    let cmds = update(&mut app, ctrl('g'));
+    assert!(run_editor(&mut app, &failing, &cmds).await.is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Prompt { input, .. }) if input.value() == "draft"
+    ));
+    assert!(
+        flash_text(&app).contains("exit status: 3"),
+        "{}",
+        flash_text(&app)
+    );
 }
 
 #[test]

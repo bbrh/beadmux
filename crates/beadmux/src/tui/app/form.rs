@@ -6,7 +6,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
-use super::{App, BeadAction, Cmd, Level, Overlay};
+use super::{App, BeadAction, Cmd, EditorTarget, Level, Overlay, is_editor_key};
 use crate::tui::textarea::TextArea;
 
 /// The types that the form offers, with their keys.
@@ -20,6 +20,9 @@ const BEAD_TYPES: [(&str, char); 5] = [
 
 /// The priority of a new form.
 const DEFAULT_PRIORITY: u8 = 2;
+
+/// The bead part of the name of an editor file for a new bead.
+const NEW_BEAD_LABEL: &str = "new";
 
 /// A field of the form, in the order of the rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +148,39 @@ impl BeadForm {
             priority: self.priority,
             parent: self.parent_choice().map(|c| c.id.clone()),
             description: self.description.value().trim().to_owned(),
+        }
+    }
+
+    /// The multi-line text field of `field`, if it has one. `Ctrl-g` opens
+    /// these fields in the editor.
+    fn text_area(&mut self, field: FormField) -> Option<&mut TextArea> {
+        match field {
+            FormField::Description => Some(&mut self.description),
+            FormField::Title | FormField::Type | FormField::Priority | FormField::Parent => None,
+        }
+    }
+
+    /// `Ctrl-g`: the command that opens the active multi-line field in the
+    /// editor. In another field, `None`.
+    fn editor_cmd(&mut self) -> Option<Cmd> {
+        let field = self.field;
+        let text = self.text_area(field)?.value();
+        let bead = self
+            .target
+            .as_ref()
+            .map_or_else(|| NEW_BEAD_LABEL.to_owned(), |t| t.id.to_string());
+        Some(Cmd::OpenEditor {
+            target: EditorTarget::Form(field),
+            label: format!("{bead}-{}", field.label().to_lowercase()),
+            text,
+        })
+    }
+
+    /// Replaces the text of a multi-line field with the text of the editor,
+    /// without the spaces and the line breaks at the end.
+    pub(super) fn set_text(&mut self, field: FormField, text: &str) {
+        if let Some(area) = self.text_area(field) {
+            *area = TextArea::new(text.trim_end());
         }
     }
 
@@ -390,6 +426,7 @@ impl App {
     ) -> Option<Overlay> {
         match key.code {
             KeyCode::Esc => return None,
+            _ if is_editor_key(key) => cmds.extend(form.editor_cmd()),
             _ if form.field == FormField::Description && is_newline(key) => {
                 form.description.newline();
             }

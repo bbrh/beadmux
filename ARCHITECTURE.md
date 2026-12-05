@@ -174,6 +174,7 @@ beadmux/
 │               ├── app.rs      # App state, Msg, Cmd, update()
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs, mouse_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
+│               ├── editor.rs   # the editor of Ctrl-g: the command, the temporary file, the run
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
@@ -1458,7 +1459,11 @@ These actions use the selected agent session of the selected bead (9.5).
   client. The user must press the tmux prefix two times.
 - **Prompt** (`p`): a one-line input. `bdm` runs
   `tmux send-keys -t <name> -l -- <text>`, waits `send_enter_delay_ms`, then
-  runs `tmux send-keys -t <name> Enter`.
+  runs `tmux send-keys -t <name> Enter`. A text with a line break, for
+  example from the editor (`Ctrl-g`, 9.6), goes as one paste through the
+  tmux paste buffer, as in the live focus. Then `bdm` waits
+  `send_enter_delay_ms` and sends `Enter`. Thus the agent does not get each
+  line as a prompt.
 - **Stop** (`x`): after a confirmation, `bdm` runs `tmux kill-session`. The
   record stays in the store with the status `Exited`, so the user can resume.
 - **Resume** (`r`): `bdm` starts a new tmux session with the same name and
@@ -2014,6 +2019,7 @@ enum Msg {                               // extract
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
     BeadActionDone(BeadAction, Result<(), String>),
     BeadCreated(NewBead, Result<BeadId, String>),
+    EditorClosed { target: EditorTarget, result: EditResult },
     PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor> },
     InputFailed { name: String, error: String },
     TerminalDirs { dirs: Vec<TerminalDir>, error: Option<String> },
@@ -2030,6 +2036,7 @@ enum Cmd {                               // extract
     StopAgent(String),
     SendPrompt { name: String, text: String },
     Attach(String),
+    OpenEditor { target: EditorTarget, label: String, text: String },
     SendInput { name: String, input: AgentInput },
     StreamPane(Option<StreamTarget>),
     DropInputQueue(String),
@@ -2048,9 +2055,9 @@ fn view(app: &App, frame: &mut Frame);
 
 The main loop uses `tokio::select!` over the crossterm event stream, the `Msg`
 channel and a frame timer. It calls `update`, gives the `Cmd` values to the
-executor, and draws when the state changed. The executor handles `Cmd::Attach`
-in the main task, because the attach needs the terminal. All other commands
-run in background tasks.
+executor, and draws when the state changed. The main task handles
+`Cmd::Attach` and `Cmd::OpenEditor` itself, because the attach and the editor
+need the terminal. All other commands run in background tasks.
 
 Tests call `update` directly with messages. They do not need a terminal,
 `bd` or tmux.
@@ -2149,9 +2156,9 @@ layout does not change.
   (9.6) is open, and only when the terminal supports it (the kitty
   keyboard protocol). Then the terminal reports Shift-Enter: the agent gets
   `S-Enter`, and the form starts a new line. The TUI pops the flag when the
-  focus ends, when the form closes, before an attach, at exit and at a
-  panic. tmux 3.8 does not answer the query for the protocol, so inside an
-  outer tmux the TUI pushes no flag (risk 12).
+  focus ends, when the form closes, before an attach or the editor, at exit
+  and at a panic. tmux 3.8 does not answer the query for the protocol, so
+  inside an outer tmux the TUI pushes no flag (risk 12).
 
 ### 9.5 Agent sessions of a bead
 
@@ -2243,6 +2250,37 @@ layout does not change.
   values.
 - The help overlay scrolls when the terminal is too small (`j` `k`, the
   arrows, `PgUp` `PgDn`, `g` `G`).
+- `Ctrl-g` opens the text of a multi-line field of the form in the editor.
+  Now the description is the only multi-line field. When the editor exits
+  with success, the text of the file replaces the text of the field. The
+  spaces and line breaks at the end go away. The form stays open, and
+  `Enter` sends the values as before. `Ctrl-g` in a one-line field does
+  nothing.
+- In the prompt dialog (`p`), `Ctrl-g` opens the text of the input in the
+  editor. When the editor exits with text, `bdm` sends the text as one
+  prompt (8.8). An empty file cancels the prompt, as in `git commit`.
+- The editor is `$VISUAL`, else `$EDITOR`, else `ui.editor`, else `vi`. An
+  empty value counts as not set. `bdm` runs the editor as git does:
+  `sh -c '<editor> "$1"' sh <file>`. Thus a value with arguments, for example
+  `code --wait`, works, and the file path is not part of the shell text. The
+  editor value comes only from the environment of the user or from the
+  global file (11), never from bead text.
+- The file is `<data>/edit/<label>-<pid>-<n>.md` with the mode 600 (10.1).
+  The label is the bead id and the field, `new` and the field for a new
+  bead, or the session name for a prompt. A character other than a letter,
+  a digit, `.`, `_` or `-` becomes `-`. `bdm` removes the file after the
+  edit.
+- The main loop runs the editor with the steps of an attach (8.8). It stops
+  the event stream, calls `Term::suspend`, and waits for the editor. Then it
+  calls `Term::resume`, makes a new event stream, and sends `Tick` and
+  `Resize`. The main loop stops while the editor runs. The agents continue
+  to work in tmux, and their statuses update after the editor.
+- After an error, the field keeps its text. An editor that exits with an
+  error shows its exit status. When the editor cannot start, or `sh` cannot
+  find or run it (exit code 126 or 127), `bdm` shows the command and the
+  error. An editor that returns in less than 1 second and does not change
+  the file shows a hint: `The editor returned at once. Set VISUAL to a
+  command that waits, for example code --wait.`
 
 ### 9.7 The project section
 
@@ -2433,6 +2471,7 @@ layout does not change.
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
+| `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field or a prompt while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
 | `<git top level>/.bdm/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdm/worktrees/.gitignore` has `*`. | `bdm`, then the agent. |
 
 `<config>` and `<data>` come from the `directories` crate. On Linux they are
@@ -2535,6 +2574,7 @@ desktop_notify = false         # a desktop notification when an agent changes to
 tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > wins until this value changes
 mouse = true                   # read the mouse: clicks select rows and tabs, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
+# editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
@@ -2547,8 +2587,10 @@ the repository. Thus
 only the global file can set them. For the same reason, `bdm` ignores
 `beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they select
 the server that gets the bead data and the file that `bdm` sends as a token
-(7.6). `beads.http_addr` must be a loopback IP address in all files. A project session does not use `agents.*.args` and `agents.*.permission_mode`
-at all (8.12).
+(7.6). `beads.http_addr` must be a loopback IP address in all files.
+`bdm` also ignores `ui.editor` in `.bdm.toml`, with a warning, because it
+starts a program. A project session does not use `agents.*.args` and
+`agents.*.permission_mode` at all (8.12).
 The sandbox keys follow the same rule. `.bdm.toml` can set
 `agent.sandbox = true`. `bdm` ignores another value of `agent.sandbox` and
 the keys `agent.sandbox_write`, `agent.sandbox_read`,
@@ -2594,6 +2636,7 @@ server.
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
 
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
+| Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form and the prompt after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 

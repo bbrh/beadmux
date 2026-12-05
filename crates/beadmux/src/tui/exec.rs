@@ -163,10 +163,10 @@ impl Executor {
     }
 
     /// Runs one command in the background. The main loop handles `Quit`,
-    /// `Bell` and `Attach`, because they need the terminal.
+    /// `Bell`, `Attach` and `OpenEditor`, because they need the terminal.
     pub fn run(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Quit | Cmd::Bell | Cmd::Attach(_) => {}
+            Cmd::Quit | Cmd::Bell | Cmd::Attach(_) | Cmd::OpenEditor { .. } => {}
             Cmd::ReloadBeads => {
                 // A full channel already holds a reload request.
                 let _ = self.reload.try_send(());

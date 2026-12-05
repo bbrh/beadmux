@@ -46,6 +46,10 @@ echo "fake agent ready"
 while IFS= read -r line; do printf '\033]2;%s\007' "$line"; echo "title: $line"; done
 "#;
 
+/// Asks for bracketed paste and shows each byte that it reads: ESC as `^[`
+/// and CR as `^M`.
+const PASTE_AGENT: &str = r"stty raw -echo; printf '\033[?2004hfake agent ready\r\n'; exec cat -uv";
+
 /// Writes its arguments, prints a message and exits with code 3.
 const FAILING_AGENT: &str = r#"
 dir="$BDM_DATA_DIR/argv"
@@ -642,6 +646,23 @@ async fn send_prompt_types_the_text_and_presses_enter() {
         runtime.send_prompt("bdm-nothing", "x").await,
         Err(CoreError::UnknownSession(_))
     ));
+}
+
+#[tokio::test]
+async fn send_prompt_pastes_a_text_with_more_lines() {
+    let env = TestEnv::new(PASTE_AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_pane(&runtime, "bdm-t_1", "fake agent ready").await;
+    runtime
+        .send_prompt("bdm-t_1", "one\ntwo")
+        .await
+        .expect("send prompt");
+    // One paste, then Enter.
+    wait_pane(&runtime, "bdm-t_1", "^[[200~one^Mtwo^[[201~^M").await;
 }
 
 fn pane_title_of(runtime: &Runtime, name: &str) -> Option<String> {

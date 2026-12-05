@@ -1,6 +1,6 @@
 //! The terminal: raw mode, the alternate screen, the keyboard enhancement,
 //! the mouse capture, the panic hook, and the suspend and resume around an
-//! attach.
+//! attach or the editor.
 
 use std::io::{self, Stdout, Write, stdout};
 use std::sync::Once;
@@ -154,16 +154,16 @@ impl Term {
         out.flush()
     }
 
-    /// Gives the terminal back to the shell, for an attach.
+    /// Gives the terminal back to the shell, for an attach or the editor.
     pub fn suspend(&mut self) -> io::Result<()> {
         self.active = false;
         restore()
     }
 
-    /// Takes the terminal again after an attach. A new `Terminal` has empty
-    /// buffers, so the next draw paints the full screen. `Terminal::clear`
-    /// is not used: it reads the cursor position, and that read can time
-    /// out just after a tmux detach.
+    /// Takes the terminal again after an attach or the editor. A new
+    /// `Terminal` has empty buffers, so the next draw paints the full
+    /// screen. `Terminal::clear` is not used: it reads the cursor position,
+    /// and that read can time out just after a tmux detach.
     pub fn resume(&mut self) -> io::Result<()> {
         setup(self.mouse)?;
         self.active = true;

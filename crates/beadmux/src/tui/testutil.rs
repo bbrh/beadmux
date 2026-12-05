@@ -1,6 +1,7 @@
 //! Test data: a small bead graph, hand-made sessions and a fixed clock.
 
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
@@ -13,6 +14,7 @@ use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, ProjectInfo, update};
+use super::editor::Editor;
 use crate::context::{ToolReport, ToolState};
 
 pub fn clock() -> DateTime<Utc> {
@@ -242,4 +244,23 @@ pub async fn detail(client: &FakeBeadsClient, id: &str) -> Msg {
         Err(e) => Err(e),
     };
     Msg::DetailLoaded(id, result)
+}
+
+/// Writes an executable fake editor script with `body` in `dir` and
+/// returns its path.
+pub fn fake_editor(dir: &Path, name: &str, body: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+/// An editor with the files in `<dir>/edit`, and only `VISUAL` set, to
+/// `visual`. An edit that does not change the file returns at once, also
+/// in a busy test run.
+pub fn visual(dir: &Path, visual: String) -> Editor {
+    Editor::with_env(dir.join("edit"), None, move |name| {
+        (name == "VISUAL").then(|| visual.clone())
+    })
+    .with_at_once(std::time::Duration::from_secs(60))
 }

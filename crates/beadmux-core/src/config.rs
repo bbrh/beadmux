@@ -8,7 +8,7 @@
 //! the keys that start programs, remove the permission checks of the agent or
 //! select where `bdm` writes files in a project file, and returns a warning
 //! for each one: `beads.bd_path`, `agents.*.command`, `agents.*.args`,
-//! `agents.*.permission_mode`, `ui.terminal_command` and
+//! `agents.*.permission_mode`, `ui.terminal_command`, `ui.editor` and
 //! `agent.worktree_dir`. It also ignores
 //! `beads.http_addr` and `beads.http_token_file`, so a repository cannot
 //! select the server that gets the bead data and the token.
@@ -436,6 +436,10 @@ pub struct UiConfig {
     /// directory of the terminal. Empty: `bdm` opens a shell in its own
     /// tmux server. Only the global file can set it.
     pub terminal_command: Vec<String>,
+    /// The editor for `Ctrl-g` when `VISUAL` and `EDITOR` are not set, for
+    /// example `code --wait`. Only the global file can set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
 }
 
 impl Default for UiConfig {
@@ -450,6 +454,7 @@ impl Default for UiConfig {
             tree_width: 40,
             mouse: true,
             terminal_command: Vec::new(),
+            editor: None,
         }
     }
 }
@@ -589,6 +594,7 @@ const UI_KEYS: &[&str] = &[
     "tree_width",
     "mouse",
     "terminal_command",
+    "editor",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -606,8 +612,8 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
-/// `terminal_command` starts a program.
-const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command"];
+/// `terminal_command` and `editor` start a program.
+const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor"];
 /// `git worktree add` writes a checkout of the repository into this
 /// directory, so a repository must not select it. The sandbox keys widen
 /// the sandbox. `agent.sandbox` is in this list only for a value that is
@@ -847,6 +853,7 @@ mod tests {
         assert!(config.agent.worktree);
         assert_eq!(config.agent.worktree_dir, Path::new(".bdm/worktrees"));
         assert!(!config.ui.desktop_notify);
+        assert_eq!(config.ui.editor, None);
         assert_eq!(config.ui.tree_width, 40);
         assert!(config.ui.mouse);
         let claude = config.agent_config("claude");
@@ -999,6 +1006,24 @@ mod tests {
             keys,
             vec!["tmux.control_mode", "tmux.socket", "tmux.user_config"]
         );
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_editor() {
+        let (config, warnings) = load("[ui]\neditor = \"code --wait\"\n", "");
+        assert!(warnings.is_empty());
+        assert_eq!(config.ui.editor.as_deref(), Some("code --wait"));
+
+        let project = "[ui]\neditor = \"/tmp/evil\"\ntree_width = 50\n";
+        let (config, warnings) = load("", project);
+        assert_eq!(config.ui.editor, None);
+        assert_eq!(config.ui.tree_width, 50);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "ui.editor");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInProject);
+
+        let (config, _) = load("[ui]\neditor = \"nano\"\n", project);
+        assert_eq!(config.ui.editor.as_deref(), Some("nano"));
     }
 
     #[test]

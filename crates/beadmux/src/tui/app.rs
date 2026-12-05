@@ -27,6 +27,7 @@ use ratatui::text::Text;
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
+use super::editor::{self, EditResult};
 use super::hit::{self, Target};
 use super::input::{self, AgentInput, ExitKey};
 use super::last_update::{self, LastUpdate};
@@ -139,6 +140,11 @@ pub enum Msg {
     /// An agent action (stop, resume, prompt, attach) is complete.
     ActionDone(String),
     ActionFailed(String),
+    /// The editor of `Cmd::OpenEditor` closed.
+    EditorClosed {
+        target: EditorTarget,
+        result: EditResult,
+    },
     /// A worktree removal is complete. `Err` holds the error text.
     WorktreeRemoved {
         name: String,
@@ -214,6 +220,13 @@ pub enum Cmd {
     },
     /// Gives the terminal to `tmux attach` (the full-screen attach).
     Attach(String),
+    /// Gives the terminal to the editor with `text` (`Ctrl-g`). `label`, a
+    /// bead id or a session name, is a part of the file name.
+    OpenEditor {
+        target: EditorTarget,
+        label: String,
+        text: String,
+    },
     /// Adds an input to the input queue of a session (the live focus).
     SendInput {
         name: String,
@@ -247,6 +260,20 @@ pub enum Cmd {
         label: String,
         mode: TerminalMode,
     },
+}
+
+/// The text field that the editor changes (`Ctrl-g`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorTarget {
+    /// A multi-line field of the bead form.
+    Form(FormField),
+    /// The input of the prompt dialog.
+    Prompt,
+}
+
+/// `Ctrl-g`: opens the text of the field in the editor.
+fn is_editor_key(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL
 }
 
 /// A change of a bead through `bd`.
@@ -1454,14 +1481,20 @@ impl App {
                 mut input,
             } => match key.code {
                 KeyCode::Esc => None,
+                _ if is_editor_key(key) => {
+                    cmds.push(Cmd::OpenEditor {
+                        target: EditorTarget::Prompt,
+                        label: format!("{name}-prompt"),
+                        text: input.value().to_owned(),
+                    });
+                    Some(Overlay::Prompt { bead, name, input })
+                }
                 KeyCode::Enter => {
                     let text = input.value().trim().to_owned();
                     if text.is_empty() {
                         return Some(Overlay::Prompt { bead, name, input });
                     }
-                    let message = format!("Sending the prompt to {}…", label(&bead));
-                    self.flash(Level::Info, message);
-                    cmds.push(Cmd::SendPrompt { name, text });
+                    self.send_prompt(&bead, name, text, cmds);
                     None
                 }
                 _ => {
@@ -2207,6 +2240,51 @@ impl App {
         }
     }
 
+    /// Sends `text` to the agent session `name` on `bead`.
+    fn send_prompt(&mut self, bead: &BeadId, name: String, text: String, cmds: &mut Vec<Cmd>) {
+        let message = format!("Sending the prompt to {}…", label(bead));
+        self.flash(Level::Info, message);
+        cmds.push(Cmd::SendPrompt { name, text });
+    }
+
+    /// Puts the text of the editor into its field. In the prompt dialog,
+    /// sends the text, or cancels the prompt when the text is empty. After
+    /// a failure, the field keeps its text.
+    fn on_editor_closed(&mut self, target: EditorTarget, result: EditResult, cmds: &mut Vec<Cmd>) {
+        let text = match result {
+            EditResult::Text(text) => text,
+            EditResult::AtOnce => {
+                self.flash(Level::Warn, editor::AT_ONCE_HINT);
+                return;
+            }
+            EditResult::Failed(error) => {
+                self.flash(Level::Error, error);
+                return;
+            }
+        };
+        match (target, self.overlay.take()) {
+            (EditorTarget::Form(field), Some(Overlay::BeadForm(mut form))) => {
+                form.set_text(field, &text);
+                self.overlay = Some(Overlay::BeadForm(form));
+            }
+            (EditorTarget::Prompt, Some(Overlay::Prompt { bead, name, .. })) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    self.flash(Level::Info, "The prompt is empty. bdm sent nothing.");
+                } else {
+                    self.send_prompt(&bead, name, text.to_owned(), cmds);
+                }
+            }
+            (_, overlay) => {
+                self.overlay = overlay;
+                self.flash(
+                    Level::Warn,
+                    "The dialog closed. bdm did not use the text of the editor.",
+                );
+            }
+        }
+    }
+
     fn confirm_stop(&mut self) {
         if let Some((bead, name)) = self.live_session() {
             self.overlay = Some(Overlay::ConfirmStop { bead, name });
@@ -2641,6 +2719,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
+        Msg::EditorClosed { target, result } => app.on_editor_closed(target, result, &mut cmds),
         Msg::WorktreeRemoved { name, result } => app.on_worktree_removed(&name, result),
         Msg::PaneFrame {
             name,

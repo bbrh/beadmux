@@ -105,6 +105,16 @@ committed, or commits that are not in the base branch.
   priority, the parent and the description of the selected bead. The parent
   choices are no parent, the current parent, and the parents of the current
   parent up to the root. `bdm` sends only the changed fields to `bd update`.
+- A long text in the editor (`Ctrl-g`). In the description of the bead
+  form, `Ctrl-g` opens the text in the editor. When the editor closes, the
+  text of the file replaces the description, and the form stays open. In the
+  prompt dialog (`p`), `Ctrl-g` opens the prompt in the editor. When the
+  editor closes, `bdm` sends the text to the agent as one paste. An empty
+  file cancels the prompt, as in `git commit`. The editor is `$VISUAL`, else
+  `$EDITOR`, else the setting `ui.editor`, else `vi`. `bdm` runs it as git
+  does, with `sh -c '<editor> "$1"'`, so a value with arguments, for example
+  `code --wait`, works. The editor must wait until you close the file. Only
+  the global configuration file can set `ui.editor`.
 - A project session: a Claude Code session in the project root, without a
   bead (`P`, or `bdm start --project`). It gets no prompt and never has a
   worktree. It does not use the settings `agents.<id>.args` and
@@ -471,6 +481,7 @@ desktop_notify = false  # true: a desktop notification when an agent waits for i
 tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
 terminal_command = []   # the program of T outside tmux, "{dir}" is the directory; only the global file sets it
+# editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
 ```
 
 Examples of `ui.terminal_command`:
@@ -509,7 +520,7 @@ shows an error.
 | `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
 | `f` | Attach full screen to the selected agent (detach: `Ctrl-b d`) |
-| `p` | Send a prompt to the selected agent |
+| `p` | Send a prompt to the selected agent. In the dialog, `Ctrl-g` opens the prompt in the editor |
 | `x` | Stop the selected agent |
 | `r` | Resume the selected agent after it exited |
 | `D` | Remove the worktree and the record of the selected agent after it exited. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
@@ -517,7 +528,7 @@ shows an error.
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
 | `o` | Reopen a closed bead |
-| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In the description, `Ctrl-j` or `Shift-Enter` starts a new line |
+| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In the description, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the description in the editor |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
 | `?` | Show all key bindings |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |

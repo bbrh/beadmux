@@ -873,7 +873,9 @@ impl Runtime {
         })
     }
 
-    /// Types a prompt into the agent and presses Enter.
+    /// Sends a prompt to the agent and presses Enter. A text with a line
+    /// break goes as one paste, so that the agent does not get each line as
+    /// a prompt. Other text goes as typed text.
     pub async fn send_prompt(&self, name: &str, text: &str) -> Result<()> {
         let view = self.live_view(name)?;
         let delay = self
@@ -881,10 +883,15 @@ impl Runtime {
             .agents
             .get(&view.session.agent)
             .map_or(150, |def| def.launch.send_enter_delay_ms);
-        self.inner
-            .tmux
-            .send_text(name, text, Duration::from_millis(delay))
-            .await?;
+        let delay = Duration::from_millis(delay);
+        let tmux = &self.inner.tmux;
+        if text.contains(['\n', '\r']) {
+            tmux.paste(name, text).await?;
+            tokio::time::sleep(delay).await;
+            tmux.send_keys(name, &["Enter"]).await?;
+        } else {
+            tmux.send_text(name, text, delay).await?;
+        }
         Ok(())
     }
 
