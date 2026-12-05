@@ -1,6 +1,6 @@
  ▐▛███▛█   Claude Code v2.1.336
 ▝▜██████▀  Opus 5.5 with xhigh effort · Claude Team
- ▝▝   ▝▝   ~/Developer/2026/bdd/.bdd/worktrees/bdd-bdd-055/target/real-check/proj
+ ▝▝   ▝▝   ~/src/demo/.bdd/worktrees/bdd-rc-kbs
 
 
 ❯ You work on bead rc-kbs: "Permission and question check".
