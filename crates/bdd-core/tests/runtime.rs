@@ -2457,8 +2457,26 @@ async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
     let write = strings(&settings["sandbox"]["filesystem"]["allowWrite"]);
     assert_eq!(write.last(), Some(&common.display().to_string()));
     let deny_write = strings(&settings["sandbox"]["filesystem"]["denyWrite"]);
-    for name in ["config", "commondir", "hooks", "worktrees", "modules"] {
+    for name in [
+        "config",
+        "commondir",
+        "hooks",
+        "worktrees",
+        "modules",
+        "info",
+    ] {
         let denied = common.join(name).display().to_string();
+        assert!(
+            deny_write.contains(&denied),
+            "{denied} not in {deny_write:?}"
+        );
+    }
+    for denied in [
+        env.root.join(".bdd/worktrees"),
+        env.root.join(".claude/settings.json"),
+        env.root.join(".mcp.json"),
+    ] {
+        let denied = denied.display().to_string();
         assert!(
             deny_write.contains(&denied),
             "{denied} not in {deny_write:?}"

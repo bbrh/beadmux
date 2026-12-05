@@ -22,9 +22,10 @@
 //! directory, the `.git` file of the worktree, and `config.yaml`,
 //! `metadata.json` and `.env` of the workspace. A session in the project root can write the common git
 //! directory, but not its `config`, `config.worktree`, `commondir`, `hooks`,
-//! `worktrees`, `modules` and `info`. git reads its configuration from the
-//! directory in `commondir`, and the configuration of each submodule from
-//! `modules`.
+//! `worktrees`, `modules` and `info`, and not the worktrees of the other
+//! sessions and the Claude Code project settings. git reads its
+//! configuration from the directory in `commondir`, and the configuration
+//! of each submodule from `modules`.
 //!
 //! The read rules deny the home directory and allow the project, the
 //! worktree, the write paths, the git identity (`~/.gitconfig`,
@@ -37,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::AgentSection;
 use crate::error::{CoreError, Result};
-use crate::worktree::{BRANCH_PREFIX, GitDirs};
+use crate::worktree::{BRANCH_PREFIX, GitDirs, worktrees_root};
 
 /// The paths below the home directory that a sandboxed agent can always
 /// read: the git identity for `git commit`, and the Rust toolchain.
@@ -146,6 +147,20 @@ impl SandboxRules {
                 ];
                 for name in names {
                     add(&mut rules.deny_write, &git.common.join(name))?;
+                }
+                // The worktrees of the other sessions can be below the
+                // project root, which this session can write.
+                let trees = worktrees_root(&git.toplevel, &input.section.worktree_dir);
+                add(&mut rules.deny_write, &trees)?;
+                // The settings that an unsandboxed project session loads.
+                for dir in [input.project_root, git.toplevel.as_path()] {
+                    for name in [
+                        ".claude/settings.json",
+                        ".claude/settings.local.json",
+                        ".mcp.json",
+                    ] {
+                        add(&mut rules.deny_write, &dir.join(name))?;
+                    }
                 }
             }
             (None, _) => {}
@@ -367,6 +382,13 @@ mod tests {
                 "/home/u/repo/.git/worktrees",
                 "/home/u/repo/.git/modules",
                 "/home/u/repo/.git/info",
+                "/home/u/repo/.bdd/worktrees",
+                "/home/u/repo/sub/.claude/settings.json",
+                "/home/u/repo/sub/.claude/settings.local.json",
+                "/home/u/repo/sub/.mcp.json",
+                "/home/u/repo/.claude/settings.json",
+                "/home/u/repo/.claude/settings.local.json",
+                "/home/u/repo/.mcp.json",
             ])
         );
         // Without a home directory there are no read rules.

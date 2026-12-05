@@ -1729,7 +1729,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | --- | --- | --- |
 | Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json` and `.env` of the workspace |
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
-| In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>` |
+| In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` of the project root and the git top level |
 
 `agent.sandbox_write` comes after these paths. `<common>` is the common git
 directory. In a worktree, the agent cannot move other branches, for example
@@ -1831,6 +1831,11 @@ without a sandbox and a workspace in the `bd` server mode give warnings.
 - Claude Code merges the arrays of all its settings files. A
   `.claude/settings.json` in the repository can add write paths, read
   paths and domains.
+- Claude Code runs hooks, the status line command and MCP servers outside
+  the sandbox. A command of the project settings that calls a script in
+  the repository runs the copy in the worktree, and the agent can change
+  that copy. The hooks of `bdd` call the `bdd` binary, which the agent
+  cannot write.
 - The agent can read the full project, also the other worktrees. It can
   write the `bead/*` branches of other sessions, because git keeps all
   these branches in one directory.

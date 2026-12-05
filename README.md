@@ -233,7 +233,8 @@ the tmux panes, the `bead/<id>` branches and the review on the host.
   - For a session in the project root (`w`, `--no-worktree`): the git
     directory, but not its `config`, `commondir`, `hooks`, `worktrees`,
     `modules` and `info`. This agent commits to the current branch, so it
-    can move all branches.
+    can move all branches. It cannot write the worktrees of other sessions
+    and the Claude Code settings of the project.
 - The Bash commands cannot read the home directory. They can read the
   project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`. A
   program below the home directory, for example in `~/.local/bin` or
@@ -290,6 +291,10 @@ Limits:
   `.claude/settings.json` in the repository can add paths and domains to
   the sandbox. Examine this file before you start agents on a repository
   that you do not trust.
+- Claude Code runs hooks, the status line command and MCP servers outside
+  the sandbox. When the project settings call a script in the repository,
+  the agent can change that script in its worktree, and the next hook runs
+  the changed script on the host.
 - The worktree contains what the agent wrote. A git command, a build or a
   test that you run there on the host can run code of the agent, for
   example a `build.rs`, or a git configuration that a `.git` file of the
