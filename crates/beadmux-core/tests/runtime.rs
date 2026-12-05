@@ -18,7 +18,7 @@ use beadmux_core::runtime::{
 use beadmux_core::terminal::{TerminalView, WindowMode};
 use beadmux_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
-    CoreError, HookRecord, HookStatus, Paths, RootState, SessionStore, WorktreeCounts,
+    CoreError, HookRecord, HookStatus, Paths, ReviewBrief, RootState, SessionStore, WorktreeCounts,
     WorktreeState,
 };
 use beadmux_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
@@ -347,6 +347,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         resumed_at: None,
         ended_at: None,
         exit_code: None,
+        review: None,
         worktree: None,
     }
 }
@@ -2895,4 +2896,67 @@ async fn a_server_mode_workspace_refuses_a_sandbox_without_a_rule_for_its_server
         runtime.check_bead_start(Some("codex")),
         Err(CoreError::SandboxBdServer { .. })
     ));
+}
+
+#[tokio::test]
+async fn a_review_runs_in_a_detached_worktree_and_each_review_gets_its_own() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    // A live agent on the bead does not stop a review.
+    runtime
+        .start_agent_with("t.1", &brief("One"), options(None, false))
+        .await
+        .expect("bead start");
+    let head = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    let review = ReviewBrief {
+        number: 7,
+        title: "One".to_owned(),
+        url: "https://example.test/pull/7".to_owned(),
+        head: "bead/t.1".to_owned(),
+        base: "main".to_owned(),
+        head_oid: head.clone(),
+    };
+    let view = runtime
+        .start_review("t.1", &review, options(None, false))
+        .await
+        .expect("review start")
+        .view;
+    assert_eq!(view.session.name, "bdm-pr7-project");
+    assert_eq!(view.session.bead_id, "t.1");
+    assert_eq!(view.session.review.as_ref().map(|r| r.number), Some(7));
+    let tree = view.session.worktree.clone().expect("worktree");
+    assert_eq!(tree.path, env.root.join(".bdm/worktrees/bdm-pr7-project"));
+    assert_eq!(tree.branch, "");
+    assert_eq!(view.session.workdir, tree.path);
+    assert_eq!(git(&tree.path, &["rev-parse", "HEAD"]).trim(), head);
+    // The review is not a session of the bead.
+    assert_eq!(runtime.bead_sessions("t.1").len(), 1);
+    let stored = env.store().load().expect("load");
+    let record = stored.iter().find(|r| r.name == "bdm-pr7-project");
+    assert_eq!(
+        record.and_then(|r| r.review.as_ref()).map(|r| r.number),
+        Some(7)
+    );
+
+    // A second review gets a new name and a new worktree, also when the
+    // first one exited, and also without a bead.
+    runtime.stop_agent("bdm-pr7-project").await.expect("stop");
+    let second = runtime
+        .start_review("", &review, options(None, false))
+        .await
+        .expect("second review")
+        .view;
+    assert_eq!(second.session.name, "bdm-pr7-project-2");
+    assert!(!second.session.is_project());
+    let second_tree = second.session.worktree.clone().expect("worktree");
+    assert_ne!(second_tree.path, tree.path);
+
+    // The worktree of a review has no branch to delete.
+    let removed = runtime
+        .remove_worktree("bdm-pr7-project", true)
+        .await
+        .expect("remove");
+    assert_eq!(removed.branch, BranchOutcome::Kept);
+    assert!(!tree.path.exists());
 }

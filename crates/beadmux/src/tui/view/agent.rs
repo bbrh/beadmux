@@ -60,7 +60,14 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     ]);
     // The session name comes last: a narrow panel cuts it first.
     if let Some(worktree) = &session.worktree {
-        spans.push(Span::styled(worktree.branch.clone(), theme::accent()));
+        let place = match &session.review {
+            Some(review) => {
+                let commit: String = review.head_oid.chars().take(7).collect();
+                format!("review of #{} at {commit}", review.number)
+            }
+            None => worktree.branch.clone(),
+        };
+        spans.push(Span::styled(place, theme::accent()));
         spans.push(sep());
         for part in git_state(view.worktree_state.as_ref()) {
             spans.push(part);

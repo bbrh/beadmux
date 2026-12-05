@@ -48,9 +48,11 @@ use serde_json::{Map, Value, json};
 use crate::agent::def::{AgentDef, HookDef, SANDBOX_LIST_PLACEHOLDERS, SandboxDef};
 use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
-use crate::agent::prompt::{BeadBrief, clean_line, render_prompt};
+use crate::agent::prompt::{
+    BeadBrief, ReviewBrief, clean_line, render_prompt, render_review_prompt,
+};
 use crate::agent::sandbox::{BdServer, SandboxRules};
-use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT};
+use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT, REVIEW_SYSTEM_PROMPT};
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
@@ -104,6 +106,10 @@ pub struct LaunchRequest<'a> {
     /// The sandbox rules of a sandboxed bead session. `None`: no sandbox.
     /// A project session ignores them.
     pub sandbox: Option<&'a SandboxRules>,
+    /// The pull request of a review session (ARCHITECTURE 8.17). The
+    /// session gets the review prompt and the review system prompt. A
+    /// review session is not a project session, also without a bead.
+    pub review: Option<&'a ReviewBrief>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -162,7 +168,7 @@ impl LaunchPlan {
         let session_id = agent_session_id.unwrap_or_default();
         let settings_path = req.paths.session_settings_file(req.session_name);
         let settings_str = utf8(&settings_path)?;
-        let project = req.bead_id.is_empty();
+        let project = req.bead_id.is_empty() && req.review.is_none();
         let sandbox = match req.sandbox.filter(|_| !project) {
             Some(rules) => {
                 let def = check_sandbox(req.def, req.config)?;
@@ -177,19 +183,25 @@ impl LaunchPlan {
         let bead_id = clean_line(req.bead_id);
         let bead_title = clean_line(&req.bead.title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
-        let system_prompt = if project {
-            String::new()
-        } else {
-            expand_placeholders(&req.config.system_prompt, &vars)
+        let number = req.review.map(|review| review.number.to_string());
+        let system_prompt = match &number {
+            _ if project => String::new(),
+            Some(number) => expand_placeholders(REVIEW_SYSTEM_PROMPT, &[("number", number)]),
+            None => expand_placeholders(&req.config.system_prompt, &vars)
                 .trim()
-                .to_string()
+                .to_string(),
         };
-        let prompt = match req.mode {
-            LaunchMode::Start if !project => {
+        let prompt = match (req.mode, req.review) {
+            (LaunchMode::Start, Some(review)) => Some(render_review_prompt(
+                &req.config.review_prompt,
+                req.bead_id,
+                review,
+            )),
+            (LaunchMode::Start, None) if !project => {
                 let template = prompt_template(req.def, req.config, req.bead);
                 Some(render_prompt(template, req.bead_id, req.bead))
             }
-            LaunchMode::Start | LaunchMode::Resume => None,
+            (LaunchMode::Start | LaunchMode::Resume, _) => None,
         };
 
         let command = req.config.command.as_deref().unwrap_or(&req.def.command);
@@ -250,10 +262,15 @@ impl LaunchPlan {
             (BEADS_DIR_ENV.to_string(), utf8(req.workspace)?.to_string()),
         ];
         if let Some(actor) = req.config.actor.as_ref().filter(|_| !project) {
+            // A review without a bead has the id `pr<number>`.
+            let id = match &number {
+                Some(number) if bead_id.is_empty() => format!("pr{number}"),
+                _ => bead_id.clone(),
+            };
             let actor = expand_placeholders(
                 actor,
                 &[
-                    ("id", &bead_id),
+                    ("id", &id),
                     ("agent", &req.def.id),
                     ("session", req.session_name),
                 ],
@@ -657,6 +674,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            review: None,
         })
         .unwrap()
     }
@@ -741,6 +759,70 @@ mod tests {
     }
 
     #[test]
+    fn a_review_session_gets_the_review_prompts_and_is_no_project_session() {
+        let config = AgentConfig {
+            args: vec!["--model".to_string(), "opus".to_string()],
+            actor: Some("{agent}-{id}".to_string()),
+            ..AgentConfig::default()
+        };
+        let def = claude();
+        let paths = Paths::new("/cfg", "/data");
+        let review = ReviewBrief {
+            number: 7,
+            title: "Session store".to_owned(),
+            head_oid: "a".repeat(40),
+            ..ReviewBrief::default()
+        };
+        let mut req = LaunchRequest {
+            def: &def,
+            config: &config,
+            paths: &paths,
+            bead_id: "",
+            bead: &BeadBrief::default(),
+            session_name: "bdm-pr7-repo",
+            agent_session_id: Some(UUID),
+            project_root: Path::new("/repo/.bdm/worktrees/bdm-pr7-repo"),
+            workspace: Path::new("/repo/.beads"),
+            bdm_exe: Path::new("/usr/local/bin/bdm"),
+            mode: LaunchMode::Start,
+            sandbox: None,
+            review: Some(&review),
+        };
+        let plan = LaunchPlan::build(&req).unwrap();
+        let prompt = render_review_prompt(&config.review_prompt, "", &review);
+        assert_eq!(plan.prompt.as_deref(), Some(prompt.as_str()));
+        assert_eq!(
+            plan.system_prompt,
+            REVIEW_SYSTEM_PROMPT.replace("{number}", "7")
+        );
+        // The configured arguments and the actor apply, as for a bead.
+        assert!(plan.argv.contains(&"opus".to_string()));
+        let actor = plan.env.iter().find(|(key, _)| key == BEADS_ACTOR_ENV);
+        assert_eq!(actor.map(|(_, value)| value.as_str()), Some("claude-pr7"));
+
+        req.bead_id = "bdtest-hkd.2";
+        let plan = LaunchPlan::build(&req).unwrap();
+        let actor = plan.env.iter().find(|(key, _)| key == BEADS_ACTOR_ENV);
+        assert_eq!(
+            actor.map(|(_, value)| value.as_str()),
+            Some("claude-bdtest-hkd.2")
+        );
+        assert!(
+            plan.prompt
+                .unwrap()
+                .contains("bd comments add bdtest-hkd.2")
+        );
+
+        req.mode = LaunchMode::Resume;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.prompt, None);
+        assert_eq!(
+            plan.system_prompt,
+            REVIEW_SYSTEM_PROMPT.replace("{number}", "7")
+        );
+    }
+
+    #[test]
     fn a_project_session_keeps_the_permission_checks() {
         let config = AgentConfig {
             args: vec!["--dangerously-skip-permissions".to_string()],
@@ -763,6 +845,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            review: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1435,6 +1518,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            review: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -1476,6 +1560,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            review: None,
         }
     }
 
@@ -1794,6 +1879,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            review: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -1822,6 +1908,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: Some(&rules),
+            review: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

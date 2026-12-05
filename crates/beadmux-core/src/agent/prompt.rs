@@ -17,8 +17,20 @@
 //! the prompt template (see [`crate::agent::launch::prompt_template`]). The
 //! epic prompt has the same placeholders.
 //!
-//! All bead text is untrusted. The prompt goes to the agent as one argv
-//! element, so the text cannot change the command.
+//! A review session gets the review prompt template instead
+//! ([`render_review_prompt`], ARCHITECTURE 8.17). It has these
+//! placeholders:
+//!
+//! - `{number}`, `{title}` and `{url}`: the pull request.
+//! - `{head}`, `{base}` and `{commit}`: the head branch, the base branch
+//!   and the head commit that the worktree has checked out.
+//! - `{bead}`: one sentence about the bead of the pull request, or nothing
+//!   when the pull request has no bead.
+//! - `{findings}`: where the agent writes the findings: a comment on the
+//!   bead, else the terminal.
+//!
+//! All bead text and all pull request text is untrusted. The prompt goes to
+//! the agent as one argv element, so the text cannot change the command.
 
 use crate::agent::launch::expand_placeholders;
 
@@ -62,6 +74,24 @@ impl BeadBrief {
 /// The bead type of an epic.
 pub const EPIC_TYPE: &str = "epic";
 
+/// The pull request data for the first prompt of a review session. The
+/// text comes from GitHub, so it is untrusted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewBrief {
+    /// The number of the pull request.
+    pub number: u64,
+    /// The title.
+    pub title: String,
+    /// The URL.
+    pub url: String,
+    /// The head branch.
+    pub head: String,
+    /// The base branch.
+    pub base: String,
+    /// The head commit. The worktree of the review has it checked out.
+    pub head_oid: String,
+}
+
 /// The text sections of a bead, as markdown. An empty text gives no section.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BeadContent {
@@ -91,6 +121,61 @@ pub fn render_prompt(template: &str, bead_id: &str, brief: &BeadBrief) -> String
         ("content", content.as_str()),
     ];
     let prompt = expand_placeholders(template, &vars);
+    let prompt = prompt.trim_end();
+    // A leading `-` would make the agent read the prompt as an option.
+    if prompt.starts_with('-') {
+        format!(" {prompt}")
+    } else {
+        prompt.to_string()
+    }
+}
+
+/// Renders the review prompt template (see the module documentation).
+/// `bead_id` is the bead of the pull request, empty when it has none. The
+/// text has no whitespace at the end.
+pub fn render_review_prompt(template: &str, bead_id: &str, review: &ReviewBrief) -> String {
+    let id = clean_line(bead_id);
+    let number = review.number.to_string();
+    let title = clean_line(&review.title);
+    let url = clean_line(&review.url);
+    let head = clean_line(&review.head);
+    let base = clean_line(&review.base);
+    let commit = clean_line(&review.head_oid);
+    let (bead, findings) = if id.is_empty() {
+        (
+            String::new(),
+            "The pull request has no bead. When the review is complete, write the findings \
+             in this terminal."
+                .to_owned(),
+        )
+    } else {
+        (
+            format!(
+                "The pull request belongs to bead {id}. Run `bd show {id}` and check the \
+                 change against its description and its acceptance criteria."
+            ),
+            format!(
+                "When the review is complete, add the findings to bead {id} in one comment: \
+                 `bd comments add {id} \"<findings>\"`. Start the comment with \
+                 \"Review of #{number}\". Then tell the operator that the comment is there."
+            ),
+        )
+    };
+    let vars = [
+        ("number", number.as_str()),
+        ("title", title.as_str()),
+        ("url", url.as_str()),
+        ("head", head.as_str()),
+        ("base", base.as_str()),
+        ("commit", commit.as_str()),
+        ("bead", bead.as_str()),
+        ("findings", findings.as_str()),
+    ];
+    // An empty `{bead}` on its own line leaves no second empty line.
+    let mut prompt = expand_placeholders(template, &vars);
+    while prompt.contains("\n\n\n") {
+        prompt = prompt.replace("\n\n\n", "\n\n");
+    }
     let prompt = prompt.trim_end();
     // A leading `-` would make the agent read the prompt as an option.
     if prompt.starts_with('-') {
@@ -203,7 +288,7 @@ fn cut(text: &str, limit: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DEFAULT_PROMPT;
+    use crate::config::{DEFAULT_PROMPT, DEFAULT_REVIEW_PROMPT};
 
     fn content(description: &str) -> BeadContent {
         BeadContent {
@@ -340,5 +425,33 @@ When the work is complete, commit the changes, then run `bd close x.1` with a sh
     fn a_prompt_never_starts_with_a_dash() {
         let prompt = render_prompt("{title}", "x.1", &BeadBrief::title_only("--help\n"));
         assert_eq!(prompt, " --help");
+    }
+
+    fn review() -> ReviewBrief {
+        ReviewBrief {
+            number: 7,
+            title: "Session\nstore".to_owned(),
+            url: "https://example.test/pull/7".to_owned(),
+            head: "bead/x.1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn the_review_prompt_names_the_pull_request_and_the_place_of_the_findings() {
+        let prompt = render_review_prompt(DEFAULT_REVIEW_PROMPT, "x.1", &review());
+        assert!(prompt.starts_with("You review pull request #7: \"Session store\""));
+        assert!(prompt.contains(&format!("head commit {}", "a".repeat(40))));
+        assert!(prompt.contains("git diff origin/main...HEAD"));
+        assert!(prompt.contains("Run `bd show x.1`"));
+        assert!(prompt.contains("`bd comments add x.1 \"<findings>\"`"));
+        assert!(!prompt.contains('{'), "{prompt}");
+
+        let prompt = render_review_prompt(DEFAULT_REVIEW_PROMPT, "", &review());
+        assert!(!prompt.contains("bd show"));
+        assert!(!prompt.contains("bd comments"));
+        assert!(prompt.ends_with("write the findings in this terminal."));
+        assert!(!prompt.contains("\n\n\n"), "{prompt}");
     }
 }

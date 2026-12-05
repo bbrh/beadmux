@@ -130,7 +130,7 @@ pub struct Call {
 }
 
 impl Call {
-    fn new(program: Program, dir: &Path, args: &[&str]) -> Self {
+    pub(crate) fn new(program: Program, dir: &Path, args: &[&str]) -> Self {
         Self {
             program,
             args: args.iter().map(OsString::from).collect(),
@@ -149,7 +149,7 @@ impl Call {
         line
     }
 
-    fn failed(&self, finished: &Finished) -> PullRequestError {
+    pub(crate) fn failed(&self, finished: &Finished) -> PullRequestError {
         let stderr = finished.stderr.trim();
         PullRequestError::Failed {
             command: self.shown(),
@@ -161,7 +161,7 @@ impl Call {
         }
     }
 
-    fn unexpected(&self, reason: impl Into<String>) -> PullRequestError {
+    pub(crate) fn unexpected(&self, reason: impl Into<String>) -> PullRequestError {
         PullRequestError::Output {
             command: self.shown(),
             reason: reason.into(),
