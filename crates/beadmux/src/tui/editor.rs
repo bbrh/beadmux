@@ -96,8 +96,8 @@ impl Editor {
     }
 
     /// Writes `text` to a new file, runs the editor on the file, reads the
-    /// file and removes it. `label`, a bead id or a session name, is a part
-    /// of the file name.
+    /// file and removes it. `label`, the bead id and the field, is a part of
+    /// the file name.
     pub async fn edit(&self, label: &str, text: &str) -> EditResult {
         let path = match self.create(label, text) {
             Ok(path) => path,
