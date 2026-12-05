@@ -303,6 +303,11 @@ pub async fn remove(
         .await
         .with_context(|| format!("cannot remove the worktree of {name}"))?;
     println!("Removed the worktree and the record of {name}.");
+    match removed.terminals {
+        0 => {}
+        1 => println!("Stopped the terminal in the worktree."),
+        n => println!("Stopped the {n} terminals in the worktree."),
+    }
     let branch = &removed.worktree.branch;
     match removed.branch {
         BranchOutcome::Kept => {

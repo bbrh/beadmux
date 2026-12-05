@@ -14,7 +14,7 @@ use beadmux_beads::{
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
-use beadmux_core::terminal::{self, OpenedTerminal, TerminalDir};
+use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, ProjectGit, RootState, UiStateFile, project_git,
 };
@@ -121,6 +121,10 @@ impl Executor {
         if let Some(runtime) = &runtime {
             tasks.push(tokio::spawn(forward_sessions(
                 runtime.sessions(),
+                tx.clone(),
+            )));
+            tasks.push(tokio::spawn(forward_terminals(
+                runtime.terminals(),
                 tx.clone(),
             )));
             tasks.push(tokio::spawn(forward_root_state(
@@ -352,15 +356,32 @@ impl Executor {
                     let _ = tx.send(msg);
                 });
             }
-            Cmd::OpenTerminal { dir, label, mode } => {
+            Cmd::StartTerminal { dir, label, size } => {
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let msg = match rt.open_terminal(&dir, &mode).await {
-                        Ok(OpenedTerminal::Window) => {
-                            Msg::ActionDone(format!("Opened a terminal in {label}."))
-                        }
-                        Ok(OpenedTerminal::Shell(name)) => Msg::ShellReady(name),
+                    let msg = match rt.start_terminal(&dir, size).await {
+                        Ok(view) => Msg::TerminalStarted(view),
                         Err(e) => {
-                            Msg::ActionFailed(format!("Cannot open a terminal in {label}: {e}"))
+                            Msg::ActionFailed(format!("Cannot start a terminal in {label}: {e}"))
+                        }
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::OpenWindow { dir, label, mode } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.open_window(&dir, &mode).await {
+                        Ok(()) => Msg::ActionDone(format!("Opened {label} in {}.", mode.label())),
+                        Err(e) => Msg::ActionFailed(format!("Cannot open {label}: {e}")),
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::StopTerminal(name) => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.stop_terminal(&name).await {
+                        Ok(()) => Msg::ActionDone(format!("Stopped the terminal {name}.")),
+                        Err(e) => {
+                            Msg::ActionFailed(format!("Cannot stop the terminal {name}: {e}"))
                         }
                     };
                     let _ = tx.send(msg);
@@ -820,6 +841,16 @@ async fn forward_sessions(mut sessions: watch::Receiver<Arc<Vec<SessionView>>>, 
     loop {
         let list = Arc::clone(&sessions.borrow_and_update());
         if tx.send(Msg::Sessions(list)).is_err() || sessions.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Sends each new terminal list of the runtime.
+async fn forward_terminals(mut terminals: watch::Receiver<Arc<Vec<TerminalView>>>, tx: MsgSender) {
+    loop {
+        let list = Arc::clone(&terminals.borrow_and_update());
+        if tx.send(Msg::Terminals(list)).is_err() || terminals.changed().await.is_err() {
             return;
         }
     }

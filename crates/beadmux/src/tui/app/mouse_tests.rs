@@ -270,6 +270,49 @@ fn clicks_follow_a_scrolled_tree_with_gaps_and_a_project_window() {
 }
 
 #[test]
+fn clicks_and_the_wheel_select_terminal_rows() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Terminals(testutil::terminals()));
+    let tree = tree_area(&app);
+    let terminal = |app: &App| app.selected_terminal().map(|t| t.name.clone());
+
+    let cmds = click_on(&mut app, "$ zsh · demo", tree);
+    assert_eq!(app.project_row(), Some(ProjectRow::Terminal));
+    assert_eq!(terminal(&app).as_deref(), Some("bdmsh-demo-5e6f7a8b"));
+    assert!(!starts_something(&cmds));
+    assert!(app.focus.is_none(), "a click gives no focus");
+
+    let (x, node) = locate(&app, "$ node", tree);
+    click(&mut app, (x, node + 1));
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    assert_eq!(app.project_row(), None);
+    assert_eq!(
+        terminal(&app).as_deref(),
+        Some("bdmsh-bdm-bdtest-hkd_2-1a2b3c4d-2")
+    );
+
+    // The wheel moves through the terminal rows as `j` and `k` do.
+    wheel(&mut app, true, (x, node));
+    assert_eq!(
+        terminal(&app).as_deref(),
+        Some("bdmsh-bdm-bdtest-hkd_2-1a2b3c4d")
+    );
+    wheel(&mut app, true, (x, node));
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    assert_eq!(terminal(&app), None);
+    wheel(&mut app, false, (x, node));
+    wheel(&mut app, false, (x, node));
+    wheel(&mut app, false, (x, node));
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    assert_eq!(terminal(&app), None);
+
+    // A click on the bead row leaves its terminal rows.
+    click_on(&mut app, "$ node", tree);
+    click_on(&mut app, "bdtest-hkd.2", tree);
+    assert_eq!(terminal(&app), None);
+}
+
+#[test]
 fn a_click_on_the_other_tab_changes_the_view() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");

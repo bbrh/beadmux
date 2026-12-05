@@ -14,7 +14,7 @@ use beadmux_core::config::{PanelView, TREE_WIDTH_RANGE, UiConfig};
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
-use beadmux_core::terminal::{TerminalDir, TerminalMode};
+use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
 use beadmux_core::{
     AgentRegistry, AgentStatus, ProjectGit, RootState, UiState, Worktree, WorktreeState,
 };
@@ -28,7 +28,7 @@ use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
 use super::editor::{self, EditResult};
-use super::hit::{self, Target};
+use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, ExitKey};
 use super::last_update::{self, LastUpdate};
 use super::layout::{self, Areas, Panel};
@@ -177,8 +177,10 @@ pub enum Msg {
         dirs: Vec<TerminalDir>,
         error: Option<String>,
     },
-    /// The shell session of a terminal runs in the tmux server of bdm.
-    ShellReady(String),
+    /// The terminals of the workspace, the oldest first.
+    Terminals(Arc<Vec<TerminalView>>),
+    /// A terminal of `Cmd::StartTerminal` runs.
+    TerminalStarted(TerminalView),
 }
 
 /// A command for the executor.
@@ -253,13 +255,21 @@ pub enum Cmd {
     /// Lists the directories for a terminal: the project root and the
     /// worktrees.
     LoadTerminalDirs,
-    /// Opens a terminal in `dir` in the way of `mode`. `label` names the
-    /// directory in the messages.
-    OpenTerminal {
+    /// Starts a terminal in `dir` with the pane size `size`. `label` names
+    /// the directory in the messages.
+    StartTerminal {
         dir: PathBuf,
         label: String,
-        mode: TerminalMode,
+        size: (u16, u16),
     },
+    /// Opens a window outside bdm in `dir` in the way of `mode`.
+    OpenWindow {
+        dir: PathBuf,
+        label: String,
+        mode: WindowMode,
+    },
+    /// Kills a terminal and the programs in it.
+    StopTerminal(String),
 }
 
 /// The text field that the editor changes (`Ctrl-g`).
@@ -430,6 +440,8 @@ pub enum ProjectRow {
     /// The row of the current project session, or the start row when the
     /// project has no session.
     Session,
+    /// A terminal row of the project section: [`App::selected_terminal`].
+    Terminal,
 }
 
 /// The last pane capture of a session.
@@ -475,12 +487,19 @@ pub enum Overlay {
         bead: BeadId,
         name: String,
     },
+    /// Asks before `x` stops a terminal. `label` is the text of its row.
+    ConfirmStopTerminal {
+        name: String,
+        label: String,
+    },
     /// Asks before `D` removes the worktree of an exited session. `state` is
-    /// the last git state of the worktree.
+    /// the last git state of the worktree. `terminals` is the number of
+    /// terminals in the worktree: they stop with it.
     ConfirmRemove {
         name: String,
         worktree: Worktree,
         state: Option<WorktreeState>,
+        terminals: usize,
     },
     /// Asks before `q` quits bdm.
     ConfirmQuit,
@@ -512,8 +531,8 @@ pub enum Overlay {
     },
     /// The bead form: a new bead (`+`) or a change of a bead (`e`).
     BeadForm(Box<BeadForm>),
-    /// The terminal menu (`T`): selects the directory of a new terminal.
-    /// `index` is the selected entry of `dirs`.
+    /// The terminal menu (`T`): selects the directory of a new terminal or
+    /// of a window. `index` is the selected entry of `dirs`.
     TerminalMenu {
         dirs: Vec<TerminalDir>,
         index: usize,
@@ -547,8 +566,9 @@ pub struct AppInit {
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent (`agent.default`).
     pub default_agent: String,
-    /// How `T` opens a terminal.
-    pub terminal: TerminalMode,
+    /// How the terminal menu opens a window outside bdm. `None`: the menu
+    /// has no window.
+    pub window: Option<WindowMode>,
 }
 
 /// An agent definition in the agent menu.
@@ -601,6 +621,11 @@ pub struct App {
     pub filter: TreeFilter,
     pub beads_error: Option<String>,
     pub sessions: Arc<Vec<SessionView>>,
+    /// The terminals of the workspace, the oldest first.
+    pub terminals: Arc<Vec<TerminalView>>,
+    /// The selected terminal row, by session name: a row below the selected
+    /// bead, or a row of the project section with [`ProjectRow::Terminal`].
+    terminal_row: Option<String>,
     /// The git state of the project root, for the project section.
     pub root_state: Option<RootState>,
     /// The git data of the project summary.
@@ -637,8 +662,8 @@ pub struct App {
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent.
     pub default_agent: String,
-    /// How `T` opens a terminal.
-    pub terminal: TerminalMode,
+    /// How the terminal menu opens a window outside bdm.
+    pub window: Option<WindowMode>,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
     /// The last change of a bead that failed, for the next form of the bead.
@@ -678,6 +703,8 @@ impl App {
             },
             beads_error: None,
             sessions: Arc::new(Vec::new()),
+            terminals: Arc::new(Vec::new()),
+            terminal_row: None,
             root_state: None,
             summary: SummaryEntry::default(),
             summary_open: false,
@@ -699,7 +726,7 @@ impl App {
             project_row: None,
             agents: init.agents,
             default_agent: init.default_agent,
-            terminal: init.terminal,
+            window: init.window,
             draft: None,
             edit_draft: None,
             created: None,
@@ -778,16 +805,24 @@ impl App {
             .position(|s| &s.session.name == name)
     }
 
-    /// The project rows on the screen. Without a project session, the
-    /// section has one row that starts a session. The section uses at
-    /// most half of the tree panel, and the window keeps the current
-    /// project session on the screen.
+    /// The project rows on the screen: the session rows, or one row that
+    /// starts a session, then the terminal rows. The section uses at most
+    /// half of the tree panel, and the window keeps the selected terminal
+    /// row, else the current project session, on the screen.
     pub fn project_window(&self) -> Range<usize> {
-        let rows = self.sessions_of(&PROJECT_ID).len().max(1);
+        let sessions = self.sessions_of(&PROJECT_ID).len().max(1);
+        let terminals = self.terminals_of(&PROJECT_ID);
+        let rows = sessions + terminals.len();
         let height = self.areas().tree.map_or(0, |r| usize::from(r.height));
         let room = (height / 2).saturating_sub(PROJECT_CHROME).max(1);
         let shown = rows.min(room);
-        let first = (self.project_index().unwrap_or(0) + 1).saturating_sub(shown);
+        let selected = self
+            .selected_terminal()
+            .filter(|_| self.project_row == Some(ProjectRow::Terminal))
+            .and_then(|t| terminals.iter().position(|o| o.name == t.name))
+            .map(|i| sessions + i);
+        let anchor = selected.or(self.project_index()).unwrap_or(0);
+        let first = (anchor + 1).saturating_sub(shown);
         first..first + shown
     }
 
@@ -833,9 +868,9 @@ impl App {
     }
 
     /// The session of the selected row. The title row of the project
-    /// section has no session.
+    /// section and a terminal row have no session.
     pub fn selected_session(&self) -> Option<&SessionView> {
-        if self.title_selected() {
+        if self.title_selected() || self.terminal_row.is_some() {
             return None;
         }
         self.session_for(self.selected_id()?)
@@ -872,7 +907,9 @@ impl App {
 
     /// True when `Tab` changes the view of the right panel.
     fn has_views(&self) -> bool {
-        self.project_row == Some(ProjectRow::Session) || self.selected_session().is_some()
+        self.project_row == Some(ProjectRow::Session)
+            || self.selected_session().is_some()
+            || self.selected_terminal().is_some()
     }
 
     /// The pane size of the Agent view: the right panel without its status
@@ -1049,7 +1086,8 @@ impl App {
     }
 
     /// Selects the row above. The project section is above the first
-    /// bead, and its title row is above its session rows.
+    /// bead, and its title row is above its session rows and its terminal
+    /// rows. The terminal rows of a bead are below the bead.
     fn select_up(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {}
@@ -1057,25 +1095,55 @@ impl App {
                 Some(index) => self.choose_project(index - 1),
                 None => self.project_row = Some(ProjectRow::Title),
             },
+            Some(ProjectRow::Terminal) => {
+                if !self.terminal_up() {
+                    self.project_row = Some(ProjectRow::Session);
+                    self.terminal_row = None;
+                    let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
+                    self.choose_project(last);
+                }
+            }
+            None if self.terminal_row.is_some() => {
+                if !self.terminal_up() {
+                    self.select_terminal(None);
+                }
+            }
             None => {
                 let index = match &self.tree {
                     Some(tree) => self.tree_state.sync(tree),
                     None => None,
                 };
                 if index.unwrap_or(0) == 0 {
-                    self.project_row = Some(ProjectRow::Session);
-                    let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
-                    self.choose_project(last);
+                    let last = self
+                        .terminals_of(&PROJECT_ID)
+                        .last()
+                        .map(|t| t.name.clone());
+                    match last {
+                        Some(name) => {
+                            self.project_row = Some(ProjectRow::Terminal);
+                            self.select_terminal(Some(name));
+                        }
+                        None => {
+                            self.project_row = Some(ProjectRow::Session);
+                            let last = self.sessions_of(&PROJECT_ID).len().saturating_sub(1);
+                            self.choose_project(last);
+                        }
+                    }
                 } else {
                     self.with_tree(TreeState::up);
+                    let id = self.tree_state.selected().cloned();
+                    let last =
+                        id.and_then(|id| self.terminals_of(&id).last().map(|t| t.name.clone()));
+                    self.select_terminal(last);
                 }
             }
         }
     }
 
     /// Selects the row below. The first session row, or the start row,
-    /// is below the title row, and the first bead is below the project
-    /// section.
+    /// is below the title row, the terminal rows of the project section
+    /// follow, and the first bead is below the project section. The
+    /// terminal rows of a bead are below the bead.
     fn select_down(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {
@@ -1084,14 +1152,46 @@ impl App {
             }
             Some(ProjectRow::Session) => {
                 let next = self.project_index().map_or(usize::MAX, |i| i + 1);
+                let terminal = self
+                    .terminals_of(&PROJECT_ID)
+                    .first()
+                    .map(|t| t.name.clone());
                 if next < self.sessions_of(&PROJECT_ID).len() {
                     self.choose_project(next);
-                } else if !self.rows().is_empty() {
-                    self.project_row = None;
-                    self.with_tree(TreeState::top);
+                } else if let Some(name) = terminal {
+                    self.project_row = Some(ProjectRow::Terminal);
+                    self.select_terminal(Some(name));
+                } else {
+                    self.first_bead();
                 }
             }
-            None => self.with_tree(TreeState::down),
+            Some(ProjectRow::Terminal) => {
+                if !self.terminal_down() {
+                    self.first_bead();
+                }
+            }
+            None => {
+                if self.terminal_down() {
+                    return;
+                }
+                let index = match &self.tree {
+                    Some(tree) => self.tree_state.sync(tree),
+                    None => None,
+                };
+                if index.is_some_and(|i| i + 1 < self.rows().len()) {
+                    self.select_terminal(None);
+                    self.with_tree(TreeState::down);
+                }
+            }
+        }
+    }
+
+    /// Selects the first bead, when the tree has a row.
+    fn first_bead(&mut self) {
+        if !self.rows().is_empty() {
+            self.project_row = None;
+            self.terminal_row = None;
+            self.with_tree(TreeState::top);
         }
     }
 
@@ -1120,6 +1220,7 @@ impl App {
     /// Selects the title row of the project section.
     fn select_top(&mut self) {
         self.project_row = Some(ProjectRow::Title);
+        self.terminal_row = None;
     }
 
     /// Makes a project session the current one, by its position.
@@ -1132,12 +1233,14 @@ impl App {
             self.chosen.insert(PROJECT_ID.clone(), name);
             self.agent_scroll = 0;
         }
+        self.terminal_row = None;
     }
 
     /// Selects the last bead.
     fn select_bottom(&mut self) {
         if !self.rows().is_empty() {
             self.project_row = None;
+            self.terminal_row = None;
             self.with_tree(TreeState::bottom);
         }
     }
@@ -1145,6 +1248,7 @@ impl App {
     /// Selects a row: the session row of the project section, or a bead
     /// with its ancestors expanded.
     fn select_row(&mut self, id: &BeadId) {
+        self.terminal_row = None;
         if *id == PROJECT_ID {
             self.project_row = Some(ProjectRow::Session);
             return;
@@ -1188,11 +1292,10 @@ impl App {
         }
     }
 
-    /// The selected session when it is live and its pane uses the
-    /// alternate screen.
+    /// The selected session or terminal when it is live and its pane uses
+    /// the alternate screen.
     fn alternate_session(&self) -> Option<&str> {
-        let view = self.selected_session().filter(|s| s.is_live())?;
-        let name = view.session.name.as_str();
+        let name = self.live_pane()?;
         self.frames
             .get(name)
             .is_some_and(|f| f.alternate)
@@ -1218,8 +1321,8 @@ impl App {
         if !self.right_visible() || self.right_view() != PanelView::Agent {
             return None;
         }
-        let name = &self.selected_session()?.session.name;
-        self.pane_scrolled.contains(name).then(|| name.clone())
+        let name = self.live_pane()?;
+        self.pane_scrolled.contains(name).then(|| name.to_owned())
     }
 
     /// Sends the pane of a session that bdm scrolled back to the live end:
@@ -1338,9 +1441,14 @@ impl App {
                 self.project_row = Some(ProjectRow::Session);
                 self.choose_project(index);
             }
-            Target::ProjectStart => self.project_row = Some(ProjectRow::Session),
+            Target::ProjectStart => {
+                self.project_row = Some(ProjectRow::Session);
+                self.terminal_row = None;
+            }
+            Target::Terminal { bead, name } => self.click_terminal(bead, name),
             Target::Bead { id, arrow } => {
                 self.project_row = None;
+                self.terminal_row = None;
                 self.tree_state.select(id);
                 if arrow {
                     self.with_tree(TreeState::toggle);
@@ -1512,10 +1620,20 @@ impl App {
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
                 _ => Some(Overlay::ConfirmStop { bead, name }),
             },
+            Overlay::ConfirmStopTerminal { name, label } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.flash(Level::Info, format!("Stopping the terminal {name}…"));
+                    cmds.push(Cmd::StopTerminal(name));
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmStopTerminal { name, label }),
+            },
             Overlay::ConfirmRemove {
                 name,
                 worktree,
                 state,
+                terminals,
             } => match key.code {
                 KeyCode::Char('y' | 'Y' | 'b' | 'B') | KeyCode::Enter => {
                     let delete_branch = matches!(key.code, KeyCode::Char('b' | 'B'));
@@ -1531,6 +1649,7 @@ impl App {
                     name,
                     worktree,
                     state,
+                    terminals,
                 }),
             },
             Overlay::ConfirmQuit => match key.code {
@@ -1758,6 +1877,9 @@ impl App {
 
     /// The message for an agent key on a row without an agent session.
     fn no_agent_text(&self, id: &BeadId) -> String {
+        if self.terminal_row.is_some() {
+            return "A terminal row has no agent. Select the row of the agent above it.".to_owned();
+        }
         if self.title_selected() && !self.sessions_of(&PROJECT_ID).is_empty() {
             return "The title row has no agent. Select a project session below it.".to_owned();
         }
@@ -1927,62 +2049,6 @@ impl App {
         self.start_or_ask(bead, title, worktree, Some(agent), cmds);
         // A row with a live agent gets the start confirmation.
         self.overlay.take()
-    }
-
-    /// `T`: lists the directories for a terminal. The terminal menu opens
-    /// when the list comes.
-    fn load_terminal_dirs(&mut self, cmds: &mut Vec<Cmd>) {
-        if self.require_tmux() {
-            cmds.push(Cmd::LoadTerminalDirs);
-        }
-    }
-
-    /// Opens the terminal menu with `dirs`. The menu selects the worktree
-    /// of the selected session, else the project root.
-    fn open_terminal_menu(&mut self, dirs: Vec<TerminalDir>, error: Option<String>) {
-        if let Some(error) = error {
-            self.flash(Level::Error, format!("Cannot list the worktrees: {error}"));
-        }
-        // A dialog or the live focus that came after `T` keeps the keys.
-        if dirs.is_empty() || self.overlay.is_some() || self.focus.is_some() {
-            return;
-        }
-        let index = self
-            .selected_session()
-            .and_then(|s| s.session.worktree.as_ref())
-            .and_then(|tree| dirs.iter().position(|dir| dir.path == tree.path))
-            .unwrap_or(0);
-        self.overlay = Some(Overlay::TerminalMenu { dirs, index });
-    }
-
-    /// The keys of the terminal menu. `⏎` opens a terminal in the selected
-    /// directory.
-    fn on_terminal_menu_key(
-        &mut self,
-        dirs: Vec<TerminalDir>,
-        index: usize,
-        code: KeyCode,
-        cmds: &mut Vec<Cmd>,
-    ) -> Option<Overlay> {
-        let last = dirs.len().saturating_sub(1);
-        let index = match code {
-            KeyCode::Esc | KeyCode::Char('q') => return None,
-            KeyCode::Char('j') | KeyCode::Down => (index + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => index.saturating_sub(1),
-            KeyCode::Enter => {
-                let dir = dirs.into_iter().nth(index)?;
-                let label = terminal_label(&dir);
-                self.flash(Level::Info, format!("Opening a terminal in {label}…"));
-                cmds.push(Cmd::OpenTerminal {
-                    dir: dir.path,
-                    label,
-                    mode: self.terminal.clone(),
-                });
-                return None;
-            }
-            _ => index,
-        };
-        Some(Overlay::TerminalMenu { dirs, index })
     }
 
     /// The display name of an agent id, or the id when no definition has it.
@@ -2157,6 +2223,9 @@ impl App {
         let Some(id) = self.selected_id().cloned() else {
             return;
         };
+        if self.focus_terminal(cmds) {
+            return;
+        }
         if self.title_selected() {
             // The right panel shows the project summary.
             if self.is_narrow() {
@@ -2191,6 +2260,12 @@ impl App {
         let Some(id) = self.selected_id().cloned() else {
             return;
         };
+        if let Some(name) = self.selected_terminal().map(|t| t.name.clone()) {
+            if self.require_tmux() {
+                cmds.push(Cmd::Attach(name));
+            }
+            return;
+        }
         match self
             .selected_session()
             .map(|s| (s.session.name.clone(), s.is_live()))
@@ -2286,6 +2361,9 @@ impl App {
     }
 
     fn confirm_stop(&mut self) {
+        if self.confirm_stop_terminal() {
+            return;
+        }
         if let Some((bead, name)) = self.live_session() {
             self.overlay = Some(Overlay::ConfirmStop { bead, name });
         }
@@ -2321,10 +2399,12 @@ impl App {
             }
             Some((name, false, None, _)) => format!("The agent {name} on {id} has no worktree."),
             Some((name, false, Some(worktree), state)) => {
+                let terminals = self.terminals_in(&worktree.path);
                 self.overlay = Some(Overlay::ConfirmRemove {
                     name,
                     worktree,
                     state,
+                    terminals,
                 });
                 return;
             }
@@ -2342,18 +2422,33 @@ impl App {
             }
         };
         let branch = &removed.worktree.branch;
+        // The terminals that stopped with the worktree, after `sep`.
+        let stopped = |sep: &str| match removed.terminals {
+            0 => String::new(),
+            1 => format!("{sep}stopped its terminal"),
+            n => format!("{sep}stopped its {n} terminals"),
+        };
         let (level, text) = match &removed.branch {
             BranchOutcome::Kept => (
                 Level::Info,
-                format!("Removed the worktree of {name}. The branch {branch} stays."),
+                format!(
+                    "Removed the worktree of {name}{}. The branch {branch} stays.",
+                    stopped(" and ")
+                ),
             ),
             BranchOutcome::Deleted => (
                 Level::Info,
-                format!("Removed the worktree of {name} and deleted the branch {branch}."),
+                format!(
+                    "Removed the worktree of {name}{} and deleted the branch {branch}.",
+                    stopped(", ")
+                ),
             ),
             BranchOutcome::NotDeleted(error) => (
                 Level::Warn,
-                format!("Removed the worktree of {name}. The branch {branch} stays: {error}"),
+                format!(
+                    "Removed the worktree of {name}{}. The branch {branch} stays: {error}",
+                    stopped(" and ")
+                ),
             ),
         };
         self.flash(level, text);
@@ -2527,6 +2622,7 @@ impl App {
             Some(tree) => self.tree_state.sync(tree),
             None => None,
         };
+        self.sync_terminal_row();
         let selected = self.selected_id().cloned();
         if selected != self.selected {
             self.detail_scroll = 0;
@@ -2559,6 +2655,10 @@ impl App {
         let Some(focus) = &self.focus else {
             return;
         };
+        if focus.name.starts_with(SHELL_SESSION_PREFIX) {
+            self.sync_terminal_focus();
+            return;
+        }
         let session = self.sessions.iter().find(|s| s.session.name == focus.name);
         let text = match session {
             None => format!("The session {} is gone.", focus.name),
@@ -2583,15 +2683,26 @@ impl App {
     fn scroll_tree_to(&mut self, index: usize) {
         let height = self.tree_height().max(1);
         let rows = self.rows();
-        let gaps = |n: usize| rows.iter().take(n).filter(|r| r.gap_above).count();
-        let line = index + gaps(index + 1);
+        let lines = hit::bead_lines(self, &rows);
+        let terminal = match self.project_row {
+            None => self.selected_terminal().map(|t| t.name.clone()),
+            Some(_) => None,
+        };
+        let terminals = rows
+            .get(index)
+            .map(|row| self.terminals_of(&row.id))
+            .unwrap_or_default();
+        let target = match terminal.and_then(|name| terminals.iter().position(|t| t.name == name)) {
+            Some(j) => TreeLine::Terminal(index, j),
+            None => TreeLine::Bead(index),
+        };
+        let line = lines.iter().position(|l| *l == target).unwrap_or(0);
         if line < self.tree_offset {
             self.tree_offset = line;
         } else if line >= self.tree_offset + height {
             self.tree_offset = line + 1 - height;
         }
-        let lines = rows.len() + gaps(rows.len());
-        self.tree_offset = self.tree_offset.min(lines.saturating_sub(height));
+        self.tree_offset = self.tree_offset.min(lines.len().saturating_sub(height));
     }
 
     fn sync_detail(&mut self, cmds: &mut Vec<Cmd>) {
@@ -2638,7 +2749,21 @@ impl App {
     }
 
     fn sync_stream(&mut self, cmds: &mut Vec<Cmd>) {
-        let target = if self.right_visible() && self.right_view() == PanelView::Agent {
+        let shown = self.right_visible() && self.right_view() == PanelView::Agent;
+        let terminal = self
+            .selected_terminal()
+            .filter(|_| shown)
+            .map(|t| StreamTarget {
+                name: t.name.clone(),
+                size: self.pane_size(),
+                scrollback: self.agent_scroll,
+                live: true,
+                attached: t.attached,
+                focused: self.focus.as_ref().is_some_and(|f| f.name == t.name),
+            });
+        let target = if terminal.is_some() {
+            terminal
+        } else if shown {
             self.selected_session().map(|s| StreamTarget {
                 name: s.session.name.clone(),
                 size: self.pane_size(),
@@ -2665,16 +2790,6 @@ fn flash_time(level: Level) -> TimeDelta {
         Level::Info => TimeDelta::seconds(4),
         Level::Warn => TimeDelta::seconds(6),
         Level::Error => TimeDelta::seconds(8),
-    }
-}
-
-/// The name of a terminal directory in a message: `the project root`, else
-/// the directory name.
-pub fn terminal_label(dir: &TerminalDir) -> String {
-    if dir.root {
-        PROJECT_LABEL.to_owned()
-    } else {
-        dir.name()
     }
 }
 
@@ -2757,7 +2872,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         }
         Msg::Notice(text) => app.notice(Level::Warn, text),
         Msg::TerminalDirs { dirs, error } => app.open_terminal_menu(dirs, error),
-        Msg::ShellReady(name) => cmds.push(Cmd::Attach(name)),
+        Msg::Terminals(list) => app.on_terminals(list, &mut cmds),
+        Msg::TerminalStarted(view) => app.on_terminal_started(view, &mut cmds),
     }
     app.sync(&mut cmds);
     app.dirty |= changed;
@@ -2766,10 +2882,13 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 
 mod actions;
 mod form;
+mod terminals;
 
 pub use form::{BeadForm, FormField};
 
 #[cfg(test)]
 mod mouse_tests;
+#[cfg(test)]
+mod terminal_tests;
 #[cfg(test)]
 mod tests;

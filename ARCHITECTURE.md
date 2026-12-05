@@ -172,7 +172,7 @@ beadmux/
 │           ├── cli/            # clap: start, ls, attach, stop, hook, doctor, agent-exec
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
-│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs, mouse_tests.rs
+│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── editor.rs   # the editor of Ctrl-g: the command, the temporary file, the run
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
@@ -985,7 +985,10 @@ These facts decide the two new definitions:
   status. Thus on Linux, an agent that fails at once can show an empty pane
   and `Exited` without a code. macOS (tmux 3.8) lost no output in 30 runs.
 - **One query for all sessions**: `AgentMonitor` runs one command per tick:
-  `tmux -L bdm list-panes -a -F 'pane|~|#{session_name}|~|#{pane_id}|~|...|~|#{@bdm_project}' ; list-clients -F 'client|~|#{client_control_mode}|~|#{session_name}' ; list-panes -a -F 'title|~|#{pane_id}|~|#{host}|~|#{pane_title}'`.
+  `tmux -L bdm list-panes -a -F 'pane|~|#{session_name}|~|#{pane_id}|~|...|~|#{@bdm_project}' ; list-clients -F 'client|~|#{client_control_mode}|~|#{session_name}' ; list-panes -a -F 'title|~|#{pane_id}|~|#{host}|~|#{pane_title}' ; list-panes -a -F 'data|~|#{pane_id}|~|#{@bdm_terminal}|~|#{session_created}|~|#{@bdm_workdir}' ; list-panes -a -F 'command|~|#{pane_id}|~|#{pane_current_command}'`.
+  The `data` and `command` lines are for the terminals (8.14): the
+  terminal key, the start time, the start directory and the program in
+  the foreground of the pane.
   A session is attached when it has a client that is not in control mode.
   tmux counts the control mode client of the pane mirror (8.7) in
   `#{session_attached}`, so `bdm` does not use that value.
@@ -1002,8 +1005,8 @@ These facts decide the two new definitions:
   of its own and comes last there. tmux 3.8 refuses a pane title with a
   control character, so a title cannot end the line. If another tmux version
   keeps a line break in a title, the title ends at the line break, and the
-  parser ignores the rest unless it has the form of a `pane` or `title`
-  line. tmux 3.2 and 3.3 also print a character that is not
+  parser ignores the rest unless it has the form of a `pane`, `title`,
+  `data` or `command` line. tmux 3.2 and 3.3 also print a character that is not
   ASCII as `_` when the locale is not UTF-8. Then a project path with such a
   character does not match `@bdm_project`.
 
@@ -1577,7 +1580,9 @@ these steps:
    refusal is not an error: the result is `BranchOutcome::NotDeleted` with
    the message of git. `bdm remove` then exits with status 1. `bdm` deletes
    only a branch under `bead/` (`CoreError::ForeignBranch`).
-4. Remove the record, the hook record and the session files, as
+4. Stop the terminals that started in the worktree or below it (8.14).
+   `RemovedWorktree::terminals` is the number that stopped.
+5. Remove the record, the hook record and the session files, as
    `Runtime::forget_session` does.
 
 Steps 2 and 3 hold the worktree lock. The removal holds the name lock of the
@@ -2267,10 +2272,76 @@ note does not change the exit code.
 
 ### 8.14 Terminals
 
-`T` in the TUI opens a terminal in the project root or in a worktree. The
-terminal is for the operator, for example to review the work of an agent,
+A terminal is a shell for the operator in the tmux server of `bdm`, for
+example to run a web server of a worktree, to review the work of an agent,
 to run the tests or to merge a branch. It is not an agent session: it has
-no record, no status and no row in the tree.
+no record and no status. The terminal stays when the operator leaves it or
+quits `bdm`, until its shell exits, `x` stops it, or `D` removes its
+worktree.
+
+**The tmux session.** `Runtime::start_terminal(dir, size)` starts a
+terminal:
+
+- It refuses a directory that does not exist (`TerminalDirMissing`). It
+  uses the canonical path of the directory.
+- When the directory is the worktree of an agent session of a bead (not a
+  project session), the terminal belongs to that bead.
+- `Tmux::new_shell_session` starts the default shell of tmux in the
+  directory, with the pane size of the right panel, `remain-on-exit off`
+  (the session ends with its shell) and `window-size manual`. It sets the
+  user options `@bdm_terminal` (the workspace hash of the canonical
+  workspace path, 10.1), `@bdm_workdir` (the directory) and, for a bead,
+  `@bdm_bead`. The session has no `@bdm_project`, so the reconciliation
+  (10.2) does not adopt it, also in an older `bdm`.
+- The session name is `bdmsh-`, the directory name and the first 8 hex
+  characters of the FNV-1a hash of the path, for example
+  `bdmsh-bdm-x_1-3f9a0c12`. Each character other than an ASCII letter, a
+  digit, `-` and `_` becomes `_`. More terminals in the same directory get
+  `-2`, `-3` and so on. The prefix is not `bdm-`, so a terminal never gets
+  the name of an agent session, and the hash keeps two directories with the
+  same name apart. `start_terminal` takes the state lock, reads the
+  sessions, and tries up to 10 free names. A name that another process took
+  in the meantime (`DuplicateSession`) goes to the next name.
+
+**The terminal list.** At each tick, `AgentMonitor` makes a
+`TerminalView` for each session with the `@bdm_terminal` of this
+workspace, from the `data` and `command` lines of the query (8.2): the
+name, the directory, the bead, the start time, the program in the
+foreground of the pane (`zsh`, `node`), the pane title and the attach
+state. The program name and the title are untrusted text: the monitor
+removes the control characters (8.6). The list is in the order of the start
+time. `Runtime::terminals()` gives a `watch` channel. It sends a new list
+only when the list changed. The terminals of another workspace on the same
+tmux server are not in the list, and `stop_terminal` refuses them.
+
+**The tree.** A terminal has a row below the row of its bead. A terminal
+without a bead, and a terminal of a bead that the tree does not show, has a
+row in the project section (9.7), after the session rows. A row shows
+`$`, the pane title or else the program name, and in the project section
+the directory name. The selection moves through the terminal rows with
+`j` `k`, the wheel and a click (9.9). On a terminal row:
+
+- the Agent view shows the pane of the terminal, with the header
+  `$ label · directory · session name` and `attached` when a client is
+  attached. The pane stream, the scroll keys and the pane history work as
+  for an agent (8.7).
+- `Enter` gives the live focus to the terminal (9.4). `f` attaches full
+  screen (8.8). The live focus ends with a message when the terminal ends.
+- `x` asks before it stops the terminal. `Runtime::stop_terminal` kills the
+  tmux session and the programs in it.
+- `T` opens the terminal menu with the directory of the terminal.
+
+`Runtime::send_keys`, `send_literal`, `paste`, `capture`, `mirror_pane`
+and `resize` accept a terminal as they accept a live agent session. `resize` does nothing while a client
+is attached to the terminal.
+
+**`D` and the terminals.** `Runtime::remove_worktree` (8.9) stops the
+terminals that started in the worktree or below it, after git removed the
+worktree. A terminal in the project root stays. The `D` dialog shows the
+number of terminals that stop, and the message after the removal tells
+the number that stopped.
+
+**The terminal menu.**
 
 1. `T` sends `Cmd::LoadTerminalDirs`. The executor runs
    `terminal::list_dirs`: `git worktree list --porcelain` in the project
@@ -2281,19 +2352,22 @@ no record, no status and no row in the tree.
    not in the list. Outside a git repository, the list has only the
    project root. When git fails, the list has only the project root, and
    the status bar shows the error.
-2. The TUI opens the terminal menu. Each row shows the directory name (the
-   session name for a worktree of `bdm`) and the branch. The menu selects
-   the worktree of the selected agent session first, else the project
-   root. `j` `k` select a row, `Enter` opens the terminal, and `Esc` and
-   `q` close the menu. When a dialog or the live focus started after `T`,
-   the menu does not open. A long list shows a window of rows around the
-   selected row.
-3. `Enter` sends `Cmd::OpenTerminal` with the directory and the
-   `TerminalMode`. The executor runs `Runtime::open_terminal`. It refuses a
-   directory that does not exist.
+2. The TUI opens the menu `New terminal`. Each row shows the directory name
+   (the session name for a worktree of `bdm`) and the branch. The menu
+   selects the directory of the selected terminal first, then the worktree
+   of the selected agent session, else the project root. `j` `k` select a
+   row, and `Esc` and `q` close the menu. When a dialog or the live focus
+   started after `T`, the menu does not open. A long list shows a window of
+   rows around the selected row.
+3. `Enter` sends `Cmd::StartTerminal`. When the terminal runs, the tree
+   selects its row and the terminal gets the live focus. When a dialog or
+   the live focus started in the meantime, the status bar shows only a
+   message.
+4. `w` sends `Cmd::OpenWindow` with the `WindowMode`, when `bdm` has one.
+   `Runtime::open_window` refuses a directory that does not exist.
 
-`TerminalMode::detect` selects the mode once, at the start of the TUI. The
-title of the menu shows the mode.
+`WindowMode::detect` selects the window mode once, at the start of the
+TUI. Without a mode, the menu shows no `w` hint, and `w` shows a message.
 
 - **Inside tmux** (`TMUX` is set and not empty): `OuterTmux::new_window`
   runs `tmux new-window -c <dir> -n <name>` with the `TMUX` and `TMUX_PANE`
@@ -2310,19 +2384,10 @@ title of the menu shows the mode.
   status in the first 2 seconds is an error. A program that runs longer is
   the terminal window: `bdm` does not wait for it. Only the global file
   sets this key (11).
-- **A shell session** in the tmux server of `bdm`, without the setting:
-  `Tmux::new_shell_session` starts the default shell of tmux in the
-  directory, with `remain-on-exit off`, so the session ends with its
-  shell. The session name is `bdmsh-`, the directory name and the first 8
-  hex characters of the FNV-1a hash of the path, for example
-  `bdmsh-bdm-x_1-3f9a0c12`. The prefix is not `bdm-`, so a shell session
-  never gets the name of an agent session, and the hash keeps two
-  directories with the same name apart. When the session exists, `bdm`
-  uses it again. The TUI then attaches full screen, as `f` does (8.8):
-  `Ctrl-b d` goes back to `bdm`. The shell session has no `@bdm_project`
-  option, so the reconciliation (10.2) does not adopt it.
 
-The terminal runs on the host without a sandbox, in the environment of the
+A window outside `bdm` has no row in the tree, and `D` does not stop it.
+
+A terminal runs on the host without a sandbox, in the environment of the
 tmux server or of `bdm`. The limit of 8.13 applies: a git command, a build
 or a test in a worktree can run code of the agent.
 
@@ -2353,7 +2418,8 @@ enum Msg {                               // extract
     PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor> },
     InputFailed { name: String, error: String },
     TerminalDirs { dirs: Vec<TerminalDir>, error: Option<String> },
-    ShellReady(String),
+    Terminals(Arc<Vec<TerminalView>>),
+    TerminalStarted(TerminalView),
 }
 
 enum Cmd {                               // extract
@@ -2376,7 +2442,9 @@ enum Cmd {                               // extract
     Notify { title: String, body: String },
     Bell,
     LoadTerminalDirs,
-    OpenTerminal { dir: PathBuf, label: String, mode: TerminalMode },
+    StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
+    OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
+    StopTerminal(String),
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -2446,7 +2514,9 @@ screen (8.7). `Esc` goes back to the live end.
 ### 9.4 Live focus
 
 `Enter` on a bead with a live agent gives the live focus to the agent. The
-layout does not change.
+layout does not change. `Enter` on a terminal row (8.14) gives the live
+focus to the terminal in the same way. The text below says agent, and it
+applies to a terminal too.
 
 - The right panel shows the Agent view. Its border and its header change to
   the accent color, and the header shows `LIVE`. The status bar shows
@@ -2476,7 +2546,8 @@ layout does not change.
   same position in the right panel.
 - The user cannot change the selection while the focus is on. When the agent
   exits, when its session goes away, or when its bead leaves the tree, the
-  focus ends with a message.
+  focus ends with a message. The focus on a terminal ends with a message
+  when the terminal ends or its row is not selected.
 - On an exited agent, `Enter` shows a message that tells the user to press
   `r`. `Enter` does not resume the agent, because a resume starts a new
   process.
@@ -2616,7 +2687,8 @@ layout does not change.
 
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
-  oldest first, and a rule. The section does not scroll with the beads.
+  oldest first, the terminal rows of the section (8.14), and a rule. The
+  section does not scroll with the beads.
 - The title row shows the git state of the project root (8.9):
   `⌂ Project root · main · 3 changed`. A clean project root shows no count.
   A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
@@ -2638,16 +2710,19 @@ layout does not change.
   a project session. While the first project session starts, the row shows
   `Starting an agent…`. While one more starts, the title shows it.
 - The section uses at most half of the tree panel. With more project
-  sessions than lines, the section shows a window of rows that contains
-  the current project session.
+  sessions and terminals than lines, the section shows a window of rows
+  that contains the selected terminal row, else the current project
+  session.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `k` on
   the first bead selects the last row of the section, and `j` on the last
   row selects the first bead. `App::project_row` is `None` in the tree,
-  `Some(ProjectRow::Title)` on the title row and `Some(ProjectRow::Session)`
-  on a session row or the start row. The tree keeps its own selection while
-  the section is selected.
+  `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
+  on a session row or the start row, and `Some(ProjectRow::Terminal)` on a
+  terminal row. `App::terminal_row` names the selected terminal, in the
+  section and below a bead. The tree keeps its own selection while the
+  section is selected.
 - `P` starts a project session from each row and selects the section.
   When a project session is live, `P`, and `s` on the section, ask
   `Start a second agent on the project root? y/n`.
@@ -2739,6 +2814,8 @@ layout does not change.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
+  - on a terminal row (8.14) selects the terminal row. A click gives no
+    live focus.
   - on the panel title, the rule of the project section, an empty line
     between root groups, the filter line or an empty area has no effect.
 - A left click on the view tab that is not the current view, in the right
@@ -2768,8 +2845,8 @@ layout does not change.
 - The function `hit::target` maps a screen position to a target. It uses
   the same functions as the view: `layout::compute` for the panels,
   `hit::tree_lines` for the lines of the tree panel (the project section
-  with `project_window`, the beads from `tree_offset`, and the empty lines
-  between root groups), and `hit::title_tabs` for the positions of the
+  with `project_window`, the beads from `tree_offset` with their terminal
+  rows, and the empty lines between root groups), and `hit::title_tabs` for the positions of the
   view tabs. Thus a click hits the row or the tab that the screen shows.
 - Mouse events change the state only through `update`. Tests call `update`
   with `Msg::Mouse` and need no terminal. The tests draw the screen with

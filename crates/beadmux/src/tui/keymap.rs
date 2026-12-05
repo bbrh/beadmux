@@ -29,13 +29,13 @@ pub const HELP: &[(&str, &str)] = &[
     ("S", "Start an agent on the next ready bead"),
     ("P", "Start an agent in the project root, without a bead"),
     ("t", "Select the agent, then start it on the bead"),
-    ("T", "Open a terminal in the project root or a worktree"),
+    ("T", "Start a terminal in the project root or a worktree"),
     ("[ ]", "Previous or next agent of the bead"),
-    ("⏎", "Focus the agent: keys go to the agent"),
+    ("⏎", "Focus the agent or the terminal: keys go to it"),
     (EXIT_KEY, "End the focus: keys go to bdm again"),
     ("f", "Attach full screen (detach: ^b d)"),
     ("p", "Send a prompt to the agent"),
-    ("x", "Stop the agent"),
+    ("x", "Stop the agent or the terminal"),
     ("r", "Resume the exited agent"),
     (
         "D",
@@ -100,6 +100,16 @@ pub const LIVE_HINTS: &[(&str, &str)] = &[
     ("f", "full screen"),
     ("tab", "view"),
     ("s", "start more"),
+    ("q", "quit"),
+];
+
+/// The hints for a terminal row.
+pub const TERMINAL_HINTS: &[(&str, &str)] = &[
+    ("⏎", "focus"),
+    ("f", "full screen"),
+    ("x", "stop"),
+    ("T", "new terminal"),
+    ("tab", "view"),
     ("q", "quit"),
 ];
 
@@ -183,7 +193,10 @@ pub const AGENT_MENU_HINTS: &[(&str, &str)] = &[
 
 /// The hints while the terminal menu is open.
 pub const TERMINAL_MENU_HINTS: &[(&str, &str)] =
-    &[("j k", "move"), ("⏎", "open"), ("esc", "cancel")];
+    &[("j k", "move"), ("⏎", "start"), ("esc", "cancel")];
+
+/// The hint of the terminal menu when bdm can open a window outside it.
+pub const TERMINAL_WINDOW_HINT: (&str, &str) = ("w", "window");
 
 /// The hints while the agent menu of the project section is open.
 pub const AGENT_MENU_PROJECT_HINTS: &[(&str, &str)] =
@@ -191,6 +204,10 @@ pub const AGENT_MENU_PROJECT_HINTS: &[(&str, &str)] =
 
 /// The hints while the stop confirmation is open.
 pub const CONFIRM_STOP_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n", "cancel")];
+
+/// The hints while the stop confirmation of a terminal is open.
+pub const CONFIRM_STOP_TERMINAL_HINTS: &[(&str, &str)] =
+    &[("y", "stop the terminal"), ("n", "cancel")];
 
 /// The hints while the worktree removal confirmation is open.
 pub const CONFIRM_REMOVE_HINTS: &[(&str, &str)] = &[

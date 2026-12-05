@@ -43,7 +43,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             None
         }
         Overlay::TerminalMenu { dirs, index } => {
-            terminal_menu(app, dirs, *index, area, buf);
+            terminal_menu(dirs, *index, area, buf);
             None
         }
         Overlay::BeadForm(form) => bead_form(form, area, buf),
@@ -90,10 +90,33 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             dialog(area, buf, " Stop agent ", theme::ACCENT_BRIGHT, 64, &lines);
             None
         }
+        Overlay::ConfirmStopTerminal { name, label } => {
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw("Stop the terminal "),
+                    Span::styled(name.clone(), theme::accent()),
+                    Span::raw("?"),
+                ]),
+                Line::styled(
+                    format!("tmux kills the shell and the programs in it: {label}."),
+                    theme::dim(),
+                ),
+            ];
+            dialog(
+                area,
+                buf,
+                " Stop terminal ",
+                theme::ACCENT_BRIGHT,
+                64,
+                &lines,
+            );
+            None
+        }
         Overlay::ConfirmRemove {
             name,
             worktree,
             state,
+            terminals,
         } => {
             let mut lines = vec![
                 Line::from(vec![
@@ -112,6 +135,17 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             }
             if !work.is_empty() {
                 lines.push(Line::from(work));
+            }
+            match terminals {
+                0 => {}
+                1 => lines.push(Line::styled(
+                    "A terminal runs in the worktree. It stops with the worktree.",
+                    theme::accent(),
+                )),
+                n => lines.push(Line::styled(
+                    format!("{n} terminals run in the worktree. They stop with the worktree."),
+                    theme::accent(),
+                )),
             }
             lines.extend([
                 Line::styled(
@@ -317,7 +351,7 @@ const TERMINAL_MENU_WIDTH: u16 = 64;
 
 /// The terminal menu: the project root and the worktrees, each with its
 /// branch. A long list shows a window of rows around the selected row.
-fn terminal_menu(app: &App, dirs: &[TerminalDir], index: usize, area: Rect, buf: &mut Buffer) {
+fn terminal_menu(dirs: &[TerminalDir], index: usize, area: Rect, buf: &mut Buffer) {
     // The border, the padding and the pointer of the dialog.
     let room = usize::from(TERMINAL_MENU_WIDTH.min(area.width.saturating_sub(4))).saturating_sub(6);
     let names: Vec<String> = dirs
@@ -357,11 +391,10 @@ fn terminal_menu(app: &App, dirs: &[TerminalDir], index: usize, area: Rect, buf:
             ])
         })
         .collect();
-    let title = format!(" Open a terminal {} ", app.terminal.label());
     dialog(
         area,
         buf,
-        &title,
+        " New terminal ",
         theme::ACCENT_BRIGHT,
         TERMINAL_MENU_WIDTH,
         &lines,

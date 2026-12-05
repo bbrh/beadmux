@@ -183,7 +183,8 @@ committed, or commits that are not in the base branch.
   agent after a confirmation, with `git worktree remove` without `--force`.
   git keeps a worktree with changes or untracked files, and `bdm` shows the
   message of git. The branch stays, unless you ask `bdm` to delete it with
-  `git branch -d` (never `-D`). `bdm` never removes a worktree on its own.
+  `git branch -d` (never `-D`). The terminals in the worktree stop after
+  the removal. `bdm` never removes a worktree on its own.
 - The git state of each worktree, also after the agent exits. The Agent view
   shows it after the branch, for example
   `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`. `changed` counts the
@@ -246,15 +247,20 @@ committed, or commits that are not in the base branch.
   do the children one at a time, each with a claim, a commit and a close.
   The setting `agents.<id>.epic_prompt` replaces the epic prompt, also in
   `.bdm.toml`. See ARCHITECTURE 8.4.
-- A terminal in the project root or in a worktree (`T`). A menu shows the
-  project root and each worktree from `git worktree list`, with its branch.
-  The menu selects the worktree of the selected agent session first. When
-  `bdm` runs inside tmux, the terminal is a new window in your tmux, and
-  `bdm` stays in its own window. Outside tmux, `bdm` runs the program of
-  the setting `ui.terminal_command`. Without this setting, `bdm` starts a
-  shell in its own tmux server and attaches to it full screen: `Ctrl-b d`
-  goes back to `bdm`, and the next `T` on the same directory goes back to
-  the same shell. See ARCHITECTURE 8.14.
+- Terminals in the project root and in the worktrees (`T`), for example
+  to run the web server of a worktree. A menu shows the project root and
+  each worktree from `git worktree list`, with its branch. `Enter` starts a
+  shell in the tmux server of `bdm`. The terminal has a row in the tree:
+  below the bead of its worktree, or in the section `⌂ Project root`. The
+  row shows the program that runs in it, for example `$ node`. Select the
+  row to see the live output in the right panel. `Enter` gives the
+  keyboard to the terminal, `f` attaches full screen, and `x` stops it.
+  You can start more than one terminal in a directory. A terminal stays
+  when you leave it or quit `bdm`, until its shell exits. `D` stops the
+  terminals of the worktree that it removes. In the menu, `w` opens the
+  directory in a window outside `bdm` instead: a new window in your tmux
+  when `bdm` runs inside tmux, else the program of the setting
+  `ui.terminal_command`. See ARCHITECTURE 8.14.
 
 ## Supported agents
 
@@ -407,7 +413,8 @@ Limits:
   without such commands, or run them in a sandbox. A session in the project
   root gives the agent the main checkout and its git directory, so use a
   worktree for work that you do not trust. A terminal of `T` runs on the
-  host without a sandbox, so this limit also applies to it.
+  host without a sandbox, so this limit also applies to it. A web server
+  or a build in a terminal of a worktree runs the code of the agent.
 - The agent can read the full project, also the other worktrees in
   `.bdm/worktrees/`. It can write to the `bead/*` branches of other
   sessions.
@@ -593,7 +600,7 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 desktop_notify = false  # true: a desktop notification when an agent waits for input
 tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
-terminal_command = []   # the program of T outside tmux, "{dir}" is the directory; only the global file sets it
+terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
 ```
 
@@ -628,15 +635,15 @@ shows an error.
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
-| `T` | Open a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` opens the terminal, `Esc` closes the menu |
+| `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
-| `Enter` | Focus the selected agent: all keys go to the agent in the right panel |
+| `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
-| `f` | Attach full screen to the selected agent (detach: `Ctrl-b d`) |
+| `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`) |
 | `p` | Send a prompt to the selected agent. In the dialog, `Ctrl-g` opens the prompt in the editor |
-| `x` | Stop the selected agent |
+| `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
-| `D` | Remove the worktree and the record of the selected agent after it exited. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
+| `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
 | `c` | Claim the bead (`bd update --claim`) |
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |

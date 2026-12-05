@@ -364,6 +364,51 @@ fn terminal_menu_with_the_branches_and_a_window_of_a_long_list() {
 }
 
 #[test]
+fn terminal_rows_in_the_tree_and_the_pane_of_a_terminal() {
+    let mut app = loaded(110, 18);
+    update(&mut app, Msg::Terminals(testutil::terminals()));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d".to_owned(),
+            scrollback: 0,
+            text: to_text("~/demo $ npm run dev\n\n  ready on http://localhost:3000\n"),
+            cursor: None,
+            alternate: false,
+        },
+    );
+    let bead = draw(&app);
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    let project = draw(&app);
+    assert_snapshot!(format!("{bead}\n{project}"));
+}
+
+#[test]
+fn stop_terminal_and_remove_dialogs_name_the_terminals() {
+    let mut app = loaded(110, 14);
+    update(&mut app, Msg::Terminals(testutil::terminals()));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    press(&mut app, 'x');
+    let stop = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    let mut exited = session("bdtest-hkd.2", AgentStatus::Exited { code: Some(0) });
+    exited.session.worktree = Some(beadmux_core::Worktree {
+        path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
+        branch: "bead/bdtest-hkd.2".to_owned(),
+    });
+    update(&mut app, Msg::Sessions(Arc::new(vec![exited])));
+    press(&mut app, 'k');
+    press(&mut app, 'D');
+    let remove = draw(&app);
+    assert_snapshot!(format!("{stop}\n{remove}"));
+}
+
+#[test]
 fn start_confirmation_dialog() {
     let mut app = loaded(110, 12);
     select(&mut app, "bdtest-hkd.2");

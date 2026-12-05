@@ -90,9 +90,16 @@ fn hint_set(app: &App) -> Hints {
             keymap::AGENT_MENU_PROJECT_HINTS
         }
         Some(Overlay::AgentMenu { .. }) => keymap::AGENT_MENU_HINTS,
-        Some(Overlay::TerminalMenu { .. }) => keymap::TERMINAL_MENU_HINTS,
+        Some(Overlay::TerminalMenu { .. }) => {
+            let mut set = keymap::TERMINAL_MENU_HINTS.to_vec();
+            if app.window.is_some() {
+                set.insert(2, keymap::TERMINAL_WINDOW_HINT);
+            }
+            return Hints { set, last: None };
+        }
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
+        Some(Overlay::ConfirmStopTerminal { .. }) => keymap::CONFIRM_STOP_TERMINAL_HINTS,
         Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,
         Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
         Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
@@ -127,6 +134,7 @@ fn bead_hints(app: &App) -> Hints {
         .is_some_and(|b| b.status == BeadStatus::Closed);
     let session = app.selected_session();
     let mut set = match session {
+        None if app.selected_terminal().is_some() => keymap::TERMINAL_HINTS.to_vec(),
         Some(view) if view.is_live() => keymap::LIVE_HINTS.to_vec(),
         Some(_) => keymap::EXITED_HINTS.to_vec(),
         None if app.title_selected() => keymap::PROJECT_TITLE_HINTS.to_vec(),

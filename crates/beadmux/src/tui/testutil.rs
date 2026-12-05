@@ -8,7 +8,7 @@ use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
 use beadmux_core::config::{PanelView, UiConfig};
 use beadmux_core::runtime::SessionView;
-use beadmux_core::terminal::{TerminalDir, TerminalMode};
+use beadmux_core::terminal::{TerminalDir, TerminalView};
 use beadmux_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_for_bead};
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -172,7 +172,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
         screen: (width, height),
         agents: AgentChoice::all(&AgentRegistry::builtin().expect("built-in agents")),
         default_agent: "claude".to_owned(),
-        terminal: TerminalMode::Shell,
+        window: None,
     }
 }
 
@@ -263,4 +263,48 @@ pub fn visual(dir: &Path, visual: String) -> Editor {
         (name == "VISUAL").then(|| visual.clone())
     })
     .with_at_once(std::time::Duration::from_secs(60))
+}
+
+/// A terminal of the bead `bead` (`None`: the project section) in `dir`,
+/// `n` minutes newer than [`session`], that runs `command`.
+pub fn terminal(name: &str, bead: Option<&str>, dir: &str, command: &str, n: i64) -> TerminalView {
+    TerminalView {
+        name: name.to_owned(),
+        dir: PathBuf::from(dir),
+        bead_id: bead.map(str::to_owned),
+        created_at: clock() - chrono::TimeDelta::minutes(4) + chrono::TimeDelta::minutes(n),
+        command: Some(command.to_owned()),
+        title: None,
+        attached: false,
+    }
+}
+
+/// Two terminals of `bdtest-hkd.2` in its worktree, one of the project
+/// root, and one of a bead that the tree does not have.
+pub fn terminals() -> Arc<Vec<TerminalView>> {
+    let tree = "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2";
+    Arc::new(vec![
+        terminal(
+            "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d",
+            Some("bdtest-hkd.2"),
+            tree,
+            "node",
+            0,
+        ),
+        terminal(
+            "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d-2",
+            Some("bdtest-hkd.2"),
+            tree,
+            "zsh",
+            1,
+        ),
+        terminal("bdmsh-demo-5e6f7a8b", None, "/home/test/demo", "zsh", 2),
+        terminal(
+            "bdmsh-gone-9c0d1e2f",
+            Some("bdtest-zzz"),
+            "/work/gone",
+            "vim",
+            3,
+        ),
+    ])
 }

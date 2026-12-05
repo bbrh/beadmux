@@ -1,9 +1,11 @@
 //! The tree panel.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use beadmux_beads::{BeadTree, MarkSummary, TreeRow};
 use beadmux_core::runtime::SessionView;
+use beadmux_core::terminal::TerminalView;
 use beadmux_core::{AgentStatus, RootState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -79,7 +81,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(|r| text::width(r.id.as_str()))
         .max()
         .unwrap_or(0);
-    let selected = app.selected_id();
+    // A selected terminal row takes the selection from its bead row.
+    let terminal = app.selected_terminal().map(|t| t.name.as_str());
+    let selected = app.selected_id().filter(|_| terminal.is_none());
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
     let work = beads_with_work(&app.sessions);
@@ -92,13 +96,24 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .collect();
     let column = update_column(&parts, &updates, width);
     for (y, line) in (area.y..area.bottom()).zip(&lines) {
-        let TreeLine::Bead(i) = *line else {
-            continue;
+        let (line, band) = match *line {
+            TreeLine::Bead(i) => {
+                let line = parts[i].take().map_or_else(Line::default, |parts| {
+                    parts.line(updates[i].as_ref(), column, width)
+                });
+                (line, selected == Some(&rows[i].id))
+            }
+            TreeLine::Terminal(i, j) => {
+                let list = app.terminals_of(&rows[i].id);
+                let Some(view) = list.get(j) else { continue };
+                let on = terminal == Some(view.name.as_str());
+                let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
+                let dir = dir_shown(&list, view, None);
+                (terminal_line(view, indent, dir, on, width), on)
+            }
+            _ => continue,
         };
-        let line = parts[i].take().map_or_else(Line::default, |parts| {
-            parts.line(updates[i].as_ref(), column, width)
-        });
-        if selected == Some(&rows[i].id) {
+        if band {
             select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
@@ -148,6 +163,9 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
         .collect();
     let columns = session_columns(&session_rows, width);
     let mut session_rows = session_rows.into_iter();
+    let terminals = app.terminals_of(&PROJECT_ID);
+    let terminal = app.selected_terminal().map(|t| t.name.as_str());
+    let home = Some(app.project.root.as_path());
     for (y, line) in (area.y..area.bottom()).zip(lines) {
         let (line, selected) = match *line {
             TreeLine::ProjectTitle => {
@@ -166,8 +184,17 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                 }
                 None => continue,
             },
+            TreeLine::ProjectTerminal(j) => {
+                let Some(view) = terminals.get(j) else {
+                    continue;
+                };
+                let on = app.project_row() == Some(ProjectRow::Terminal)
+                    && terminal == Some(view.name.as_str());
+                let dir = dir_shown(&terminals, view, home);
+                (terminal_line(view, 2, dir, on, width), on)
+            }
             TreeLine::ProjectRule => (Line::styled("─".repeat(width), theme::border()), false),
-            TreeLine::Gap | TreeLine::Bead(_) => continue,
+            TreeLine::Gap | TreeLine::Bead(_) | TreeLine::Terminal(..) => continue,
         };
         if selected {
             select_band(area.x, y, area.width, buf);
@@ -255,6 +282,47 @@ fn start_line(starting: bool, selected: bool) -> Line<'static> {
 /// The width of the left part of a session row: the indent and the status
 /// glyph.
 const SESSION_LEFT: usize = 4;
+
+/// The column of the `$` of a terminal row from the indent of its bead
+/// row: below the priority of the bead.
+const TERMINAL_INDENT: usize = 4;
+
+/// True when a terminal row shows its directory: the terminals of the row
+/// are in more than one directory, or the directory is not `home`.
+fn dir_shown(list: &[&TerminalView], terminal: &TerminalView, home: Option<&Path>) -> bool {
+    home.is_some_and(|home| terminal.dir != home) || list.iter().any(|t| t.dir != terminal.dir)
+}
+
+/// A terminal row: `$`, the label and, with `dir`, the directory name.
+/// `indent` is the column of the `$`. A long label hides the directory.
+fn terminal_line(
+    terminal: &TerminalView,
+    indent: usize,
+    dir: bool,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let room = width.saturating_sub(indent + 2);
+    let label = text::truncate(terminal.label(), room);
+    let style = if selected {
+        Style::new()
+            .fg(theme::ACCENT_BRIGHT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    let rest = room.saturating_sub(text::width(&label));
+    let mut spans = vec![
+        Span::raw(" ".repeat(indent)),
+        Span::styled("$ ", theme::accent()),
+        Span::styled(label, style),
+    ];
+    if dir {
+        let name = format!(" · {}", terminal.dir_name());
+        spans.push(Span::styled(text::truncate(&name, rest), theme::dim()));
+    }
+    Line::from(spans)
+}
 
 /// The parts of a project session row before the layout.
 struct SessionRow {

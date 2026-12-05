@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use beadmux_tmux::{
-    CaptureOpts, ControlClient, ControlEvent, NewSession, OPTION_AGENT, OPTION_BEAD,
-    OPTION_PROJECT, OuterTmux, PaneInfo, ScreenCapture, Tmux, TmuxError,
+    CaptureOpts, ControlClient, ControlEvent, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD,
+    OPTION_PROJECT, OPTION_TERMINAL, OPTION_WORKDIR, OuterTmux, PaneInfo, ScreenCapture, Tmux,
+    TmuxError,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -1127,25 +1128,61 @@ async fn shell_session_runs_in_its_directory_and_ends_with_its_shell() {
     let tmux = &server.tmux;
     let dir = temp_dir();
     let real = dir.path().canonicalize().expect("canonical path");
-    tmux.new_shell_session("bdmsh-x", dir.path())
+    let path = real.to_str().expect("UTF-8 path");
+    let shell = |name: &str, cwd: &Path| NewShell {
+        name: name.to_owned(),
+        cwd: cwd.to_path_buf(),
+        width: 70,
+        height: 20,
+        user_options: vec![
+            (OPTION_TERMINAL.to_owned(), "0123456789abcdef".to_owned()),
+            (OPTION_BEAD.to_owned(), "a.1".to_owned()),
+            (OPTION_WORKDIR.to_owned(), path.to_owned()),
+        ],
+    };
+    tmux.new_shell_session(&shell("bdmsh-x", dir.path()))
         .await
         .expect("new shell session");
-    let path = real.to_str().expect("UTF-8 path");
     wait_for_display(tmux, "bdmsh-x", "#{pane_current_path}", |value| {
         value == path
     })
     .await;
+    assert_eq!(
+        tmux.display("bdmsh-x", "#{window_width}x#{window_height}")
+            .await
+            .expect("size"),
+        "70x20"
+    );
+    let panes = tmux.list_panes().await.expect("list");
+    let pane = pane(&panes, "bdmsh-x");
+    assert_eq!(pane.terminal.as_deref(), Some("0123456789abcdef"));
+    assert_eq!(pane.bead.as_deref(), Some("a.1"));
+    assert_eq!(pane.workdir.as_deref(), Some(path));
+    assert_eq!(pane.project, None);
+    assert!(pane.created.is_some_and(|created| created > 0));
+    assert!(pane.command.is_some(), "{pane:?}");
+
     let err = tmux
-        .new_shell_session("bdmsh-x", dir.path())
+        .new_shell_session(&shell("bdmsh-x", dir.path()))
         .await
         .expect_err("the session exists");
     assert!(matches!(err, TmuxError::DuplicateSession(_)), "{err:?}");
     let err = tmux
-        .new_shell_session("bdmsh-y", &dir.path().join("missing"))
+        .new_shell_session(&shell("bdmsh-y", &dir.path().join("missing")))
         .await
         .expect_err("no directory");
     assert!(matches!(err, TmuxError::InvalidArgument(_)), "{err:?}");
 
+    tmux.send_text("bdmsh-x", "sleep 30", Duration::from_millis(50))
+        .await
+        .expect("send sleep");
+    wait_for_panes(tmux, |panes| {
+        panes
+            .iter()
+            .any(|pane| pane.session_name == "bdmsh-x" && pane.command.as_deref() == Some("sleep"))
+    })
+    .await;
+    tmux.send_keys("bdmsh-x", &["C-c"]).await.expect("send C-c");
     tmux.send_text("bdmsh-x", "exit", Duration::from_millis(50))
         .await
         .expect("send exit");

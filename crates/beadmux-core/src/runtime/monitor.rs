@@ -14,7 +14,7 @@
 //! The file I/O of a tick (the session store and the hook records) runs on
 //! blocking threads, not on the async worker threads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +38,7 @@ use crate::session::model::{
     is_valid_session_name,
 };
 use crate::session::reconcile::{LiveRow, ReconciledSession, reconcile};
+use crate::terminal::{TerminalView, TmuxTerminal};
 use crate::worktree::{self, StateCheck, WorktreeState};
 use crate::{HookRecord, Result};
 
@@ -131,9 +132,43 @@ impl Runtime {
         state
             .trackers
             .retain(|name, _| views.iter().any(|view| &view.session.name == name));
+        self.publish_terminals(&panes);
         state.panes = panes;
         self.publish(views);
         Ok(())
+    }
+
+    /// Publishes the terminals of this workspace in `panes` when the list
+    /// differs from the current list. The first pane of a session is the
+    /// pane of its shell.
+    fn publish_terminals(&self, panes: &[PaneInfo]) {
+        let key = self.inner.terminal_key.as_str();
+        let mut seen = HashSet::new();
+        let mut list: Vec<TerminalView> = panes
+            .iter()
+            .filter(|pane| pane.terminal.as_deref() == Some(key))
+            .filter(|pane| seen.insert(pane.session_name.as_str()))
+            .map(|pane| {
+                TerminalView::from_tmux(TmuxTerminal {
+                    name: &pane.session_name,
+                    dir: pane.workdir.as_deref().unwrap_or_default(),
+                    bead: pane.bead.as_deref(),
+                    created: pane.created,
+                    command: pane.command.as_deref(),
+                    title: pane.title.as_deref(),
+                    attached: pane.attached,
+                })
+            })
+            .collect();
+        list.sort_by(|a, b| (a.created_at, &a.name).cmp(&(b.created_at, &b.name)));
+        self.inner.terminals.send_if_modified(|current| {
+            if **current == list {
+                false
+            } else {
+                *current = Arc::new(list);
+                true
+            }
+        });
     }
 
     /// Calculates the status of one session with its tracker, and the time

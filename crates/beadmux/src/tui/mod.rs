@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
-use beadmux_core::terminal::TerminalMode;
+use beadmux_core::terminal::WindowMode;
 use beadmux_core::{JournalMarkFile, UiStateFile};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
@@ -92,7 +92,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
             .map(|rt| AgentChoice::all(rt.agents()))
             .unwrap_or_default(),
         default_agent: config.agent.default.clone(),
-        terminal: TerminalMode::detect(&config.ui),
+        window: WindowMode::detect(&config.ui),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
