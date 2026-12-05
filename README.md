@@ -1,5 +1,12 @@
 # beadmux
 
+[![CI](https://github.com/bbrh/beadmux/actions/workflows/ci.yml/badge.svg)](https://github.com/bbrh/beadmux/actions/workflows/ci.yml)
+
+> **Alpha software.** beadmux is new and has few users. Commands, settings
+> and file formats can change between commits, without a migration. Read
+> [The sandbox of the bead agents](#the-sandbox-of-the-bead-agents) before
+> you start agents on your own projects.
+
 beadmux is a terminal UI for [beads](https://github.com/gastownhall/beads).
 Its command is `bdm`. It shows the beads of a project as a tree, starts AI
 coding agents on beads, and shows the live output of each agent next to the
@@ -13,6 +20,11 @@ work is a bead, not a free session. Every agent session belongs to one bead.
 The one exception is a project session: an agent session in the project
 root, without a bead, for work that you do with the agent directly. The
 agent is Claude Code, Codex or OpenCode.
+
+![beadmux with two agents on the beads of a demo project](docs/screenshot.png)
+
+The screenshot shows the demo project of `scripts/demo.sh` with its fake
+agent. `vhs docs/screenshot.tape` makes the screenshot again.
 
 ## The problem
 
@@ -364,13 +376,15 @@ Limits:
 
 ## Requirements
 
-- macOS or Linux.
+- macOS or Linux. The development and the manual tests are on macOS 26.
+  Linux is tested only in CI (`ubuntu-latest`).
 - tmux 3.2 or later.
-- `bd` (beads) 1.0 or later, with a workspace in the project (`bd init`).
-  The contract tests ran with `bd` 1.0.5 and `bd` 1.3.4. For more than five
-  busy agents, use the server mode (`bd init --server`) and set
-  `beads.reload_interval_secs = 2` ([ARCHITECTURE.md](ARCHITECTURE.md) 7.2).
-  The events journal and the `bd serve` backend need `bd` 1.3.4 or later.
+- `bd` (beads) 1.3.4 or later, with a workspace in the project (`bd init`).
+  Older versions from 1.0 work without the events journal and the
+  `bd serve` backend. The contract tests ran with `bd` 1.0.5 and `bd` 1.3.4.
+  For more than five busy agents, use the server mode (`bd init --server`)
+  and set `beads.reload_interval_secs = 2`
+  ([ARCHITECTURE.md](ARCHITECTURE.md) 7.2).
 - The CLI of each agent that you use on the `PATH`: Claude Code (`claude`,
   the default), Codex (`codex`) or OpenCode (`opencode`). Log in to the agent
   before you start it in `bdm`.
@@ -382,7 +396,26 @@ Limits:
   inside your own tmux, add `set -s extended-keys always` and
   `set -s extended-keys-format csi-u` to `~/.tmux.conf`. These settings
   change the keys of all programs in that tmux server.
-- A stable Rust toolchain to build `bdm`.
+- Rust 1.90 or later to build `bdm`.
+
+## Install
+
+Install the binary `bdm` from the repository:
+
+```sh
+cargo install --git https://github.com/bbrh/beadmux --locked beadmux
+```
+
+Or install it from a clone:
+
+```sh
+git clone https://github.com/bbrh/beadmux
+cd beadmux
+cargo install --path crates/beadmux --locked
+```
+
+Then run `bdm doctor` in a project with a beads workspace. It checks `bd`,
+tmux, the sandbox and the CLI of each agent.
 
 ## Usage
 
