@@ -11,7 +11,7 @@ use bdd_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, update};
+use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, ProjectInfo, update};
 use crate::context::{ToolReport, ToolState};
 
 pub fn clock() -> DateTime<Utc> {
@@ -143,6 +143,12 @@ pub fn sessions() -> Arc<Vec<SessionView>> {
 pub fn init(width: u16, height: u16) -> AppInit {
     AppInit {
         workspace: "demo".to_owned(),
+        project: ProjectInfo {
+            root: PathBuf::from("/home/test/demo"),
+            workspace: PathBuf::from("/home/test/demo/.beads"),
+            backend: "bd CLI (bd)".to_owned(),
+            home: Some(PathBuf::from("/home/test")),
+        },
         tools: ToolReport {
             bd: ToolState::Ok("1.0.5".to_owned()),
             tmux: ToolState::Ok("3.5a".to_owned()),

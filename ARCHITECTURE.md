@@ -105,6 +105,7 @@ application state. Background tasks send messages to the main task through one
 | --- | --- | --- |
 | `BeadsSync` | Runs `bd list` and sends a new snapshot. After records of the events journal, it loads only the changed beads and sends them (7.3). | A journal record, a file change in the workspace, a timer, or a reload command. |
 | `DetailLoader` | Runs `bd show` and `bd comments` for the selected bead. | A change of selection, with a debounce. |
+| `SummaryLoader` | Reads the git data of the project summary (9.7): `Runtime::project_git`. | The open of the summary, then 5 seconds after each load while the summary is open. |
 | `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees and of the project root (8.9). A third loop finds the session ids that OpenCode selects (8.1). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, a session with a worktree that starts, and a session that changes to `Idle` or `Exited`. The session id search: 2 seconds after the start of a session, then after 4, 8, 16 and 30 seconds, until it finds the id. |
 | `PaneStream` | Follows the pane of the agent in the right panel through a tmux control mode client and a `vt100` parser, and sends frames (8.7). It uses `capture-pane` for an exited session, the history view and the fallback. | The output of the pane, with one frame in 100 ms or less (33 ms with the live focus), only while the Agent view is visible. The fallback: a 100 ms timer. |
 
@@ -159,6 +160,7 @@ bdd/
 │   │       │   └── reconcile.rs
 │   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs), session id search (session_ids.rs)
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
+│   │       ├── project_git.rs  # the git data of the project summary
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdd tmux server
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
@@ -174,6 +176,7 @@ bdd/
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
+│               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── keymap.rs
 │               ├── theme.rs
@@ -1876,6 +1879,7 @@ enum Msg {                               // extract
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
     RootState(Option<RootState>),
+    SummaryLoaded(Result<Arc<ProjectGit>, String>),
     AgentStarted { view: SessionView, warning: Option<StartWarning> },
     AgentFailed { bead: BeadId, error: String },
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
@@ -1888,6 +1892,7 @@ enum Msg {                               // extract
 enum Cmd {                               // extract
     ReloadBeads,
     LoadDetail(BeadId),
+    LoadSummary,
     StartAgent { bead: BeadId, title: String, options: StartOptions },
     StartProject { size: (u16, u16), allow_more: bool },
     ResumeAgent { name: String, size: (u16, u16) },
@@ -1958,6 +1963,8 @@ Tests call `update` directly with messages. They do not need a terminal,
   `changed` counts the changed files and the untracked files. A clean and
   merged worktree shows no count. An unknown state shows
   `git state unknown`. Exited sessions show the state too.
+- **Details of the project section**: the project summary (9.7), on the
+  title row and on a project session row.
 
 When the selected bead has an agent session, the right panel shows the mode
 that the user selected last. When the bead has no agent session, the panel
@@ -2132,20 +2139,64 @@ layout does not change.
 - The section uses at most half of the tree panel. With more project
   sessions than lines, the section shows a window of rows that contains
   the current project session.
-- `k` on the first bead selects the last row of the section. `g` selects
-  the first row. `j` and `k` move through the rows, and `j` on the last row
-  selects the first bead. The tree keeps its own selection while the
-  section is selected.
+- The title row is a row of its own. `g` and `Home` select it. `k` on the
+  first session row, or on the start row, selects the title row, and `j`
+  on the title row selects the first session row or the start row. `k` on
+  the first bead selects the last row of the section, and `j` on the last
+  row selects the first bead. `App::project_row` is `None` in the tree,
+  `Some(ProjectRow::Title)` on the title row and `Some(ProjectRow::Session)`
+  on a session row or the start row. The tree keeps its own selection while
+  the section is selected.
 - `P` starts a project session from each row and selects the section.
   When a project session is live, `P`, and `s` on the section, ask
   `Start a second agent on the project root? y/n`.
 - `Enter`, `f`, `p`, `x`, `r`, `[` and `]` work on the selected project
   session as on the sessions of a bead. `n` and `N` go through the section
   before the first bead.
-- The section has only the Agent view. The bead keys (`h`, `l`, space, `c`,
-  `m`, `C`, `o`) do nothing on it. `Tab` shows a message. `w` starts a
-  project session as `s` does, because a project session never has a
-  worktree.
+- The title row has only the Details view: the project summary. The Agent
+  tab is unused. The agent keys (`f`, `p`, `x`, `r`, `D`, `[`, `]`) on the
+  title row show a message that asks for a session row. In the narrow
+  layout, `Enter` on the title row opens the right panel. In the wide
+  layout, `Enter` on the title row does nothing. On a session row, `Tab`
+  changes the right panel between the Agent view and the summary. The bead
+  keys (`h`, `l`, space, `c`, `m`, `C`, `o`) do nothing on the section.
+  `w` starts a project session as `s` does, because a project session
+  never has a worktree.
+- The project summary is read-only, and the scroll keys of the Details view
+  scroll it. Its sections:
+  - **Path**: the project root, the beads workspace and the beads backend
+    (`bd CLI (<path>)` or `bd serve at <address>`, and the `bd` version).
+    The paths use `~` for the home directory.
+  - **Git**: the top level, the remotes with their fetch URLs, the branch,
+    the upstream with the ahead and behind counts (`gone` when the upstream
+    branch is not there), the changed, staged and untracked files, the last
+    commit (short hash and subject), and the inserted and deleted lines
+    against `HEAD`.
+  - **Agents**: the count of the sessions for each status (Running,
+    Waiting, Idle, Exited, and Starting or Unknown when a session has it),
+    then one line for each live session, the most urgent first: the bead
+    id or `project root`, the agent, the status and the age.
+  - **Sandboxes**: `No sandbox`.
+  - **Worktrees**: the worktree directory, then one line for each worktree
+    in it: the name, the branch, `live`, `exited` or `no session`, and the
+    git state (8.9). The list comes from `git worktree list --porcelain`,
+    so a worktree without a session record is also in it. The worktrees
+    with work come first, then the other worktrees by name.
+- `Runtime::project_git` reads the git data with `project_git::read`. Each
+  git command has argv elements, `--no-optional-locks` and the time limit
+  of the state check (8.9). The commands run in parallel. A failed command
+  gives an error only for its part, and the summary shows the error as a
+  line in its section. When git cannot find the top level, the Git and
+  Worktrees sections show the error. The worktrees of the sessions reuse
+  the state of the last check round (8.9). Other worktrees get a new
+  check. `clean_url` removes the user name and the password or token from
+  the remote URLs, also in the scp form `user@host:path`.
+- `App::sync` sends `Cmd::LoadSummary` when the summary becomes visible,
+  and again when `WORKTREE_INTERVAL` (5 seconds) passed since the last
+  load, while the summary stays visible. Only one load runs at a time.
+  While the first load runs, the Git and Worktrees sections show
+  `Loading the git data…`. A later load keeps the old data on the screen
+  until the new data comes.
 - The TUI uses the empty bead id (`PROJECT_ID`) for the section in its
   maps. The selected session of `PROJECT_ID` is the selected row. Messages
   name the section `the project root`.

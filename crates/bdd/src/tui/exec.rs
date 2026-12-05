@@ -14,7 +14,9 @@ use bdd_beads::{
 use bdd_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
-use bdd_core::{Config, CoreError, JournalMarkFile, RootState, UiStateFile};
+use bdd_core::{
+    Config, CoreError, JournalMarkFile, ProjectGit, RootState, UiStateFile, project_git,
+};
 use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -23,7 +25,7 @@ use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
-use crate::context::AgentCli;
+use crate::context::{AgentCli, project_root_of};
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -50,6 +52,7 @@ pub struct Executor {
     tx: MsgSender,
     reload: mpsc::Sender<()>,
     detail: mpsc::UnboundedSender<BeadId>,
+    summary: mpsc::Sender<()>,
     stream: watch::Sender<Option<StreamTarget>>,
     /// Asks the pane stream for a capture now, for example after input.
     capture_now: Arc<Notify>,
@@ -69,7 +72,8 @@ struct InputQueue {
 }
 
 impl Executor {
-    /// Starts the BeadsSync, DetailLoader, Sessions and PaneStream tasks.
+    /// Starts the BeadsSync, DetailLoader, SummaryLoader, Sessions and
+    /// PaneStream tasks.
     pub fn start(
         beads: Arc<dyn BeadsClient>,
         workspace: PathBuf,
@@ -81,6 +85,13 @@ impl Executor {
     ) -> Self {
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
+        let (summary, summary_rx) = mpsc::channel(1);
+        let source = SummarySource {
+            runtime: runtime.clone(),
+            project_root: project_root_of(&workspace),
+            worktree_dir: config.agent.worktree_dir.clone(),
+            base_branch: config.agent.base_branch.clone(),
+        };
         let (stream, stream_rx) = watch::channel(None);
         let sync_config = SyncConfig {
             watch: WatchConfig {
@@ -100,6 +111,7 @@ impl Executor {
                 tx.clone(),
             )),
             tokio::spawn(detail_loader(Arc::clone(&beads), detail_rx, tx.clone())),
+            tokio::spawn(summary_loader(source, summary_rx, tx.clone())),
         ];
         let capture_now = Arc::new(Notify::new());
         if let Some(runtime) = &runtime {
@@ -135,6 +147,7 @@ impl Executor {
             tx,
             reload,
             detail,
+            summary,
             stream,
             capture_now,
             inputs: HashMap::new(),
@@ -155,6 +168,10 @@ impl Executor {
             }
             Cmd::LoadDetail(id) => {
                 let _ = self.detail.send(id);
+            }
+            Cmd::LoadSummary => {
+                // A full channel already holds a request.
+                let _ = self.summary.try_send(());
             }
             Cmd::StreamPane(target) => {
                 self.stream.send_replace(target);
@@ -725,6 +742,42 @@ async fn detail_loader(
             Err(e) => Err(e),
         };
         if tx.send(Msg::DetailLoaded(id, result)).is_err() {
+            return;
+        }
+    }
+}
+
+/// Where the SummaryLoader reads the git data of the project summary.
+struct SummarySource {
+    /// With a runtime, the worktrees of the sessions keep the states of
+    /// its worktree check.
+    runtime: Option<Runtime>,
+    project_root: PathBuf,
+    /// The setting `agent.worktree_dir`.
+    worktree_dir: PathBuf,
+    /// The setting `agent.base_branch`.
+    base_branch: Option<String>,
+}
+
+impl SummarySource {
+    async fn load(&self) -> Result<Arc<ProjectGit>, String> {
+        let result = match &self.runtime {
+            Some(runtime) => runtime.project_git().await,
+            None => {
+                let base = self.base_branch.as_deref();
+                let known = HashMap::new();
+                project_git::read(&self.project_root, &self.worktree_dir, base, &known).await
+            }
+        };
+        result.map(Arc::new).map_err(|e| e.to_string())
+    }
+}
+
+/// Reads the git data of the project summary for each request.
+async fn summary_loader(source: SummarySource, mut requests: mpsc::Receiver<()>, tx: MsgSender) {
+    while requests.recv().await.is_some() {
+        let msg = Msg::SummaryLoaded(source.load().await);
+        if tx.send(msg).is_err() {
             return;
         }
     }

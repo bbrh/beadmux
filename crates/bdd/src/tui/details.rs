@@ -1,19 +1,25 @@
-//! The Details view document of one bead. `update` uses it to limit the
-//! scroll, and the view draws it.
+//! The Details view document of one bead, or of the project section.
+//! `update` uses it to limit the scroll, and the view draws it.
 
 use bdd_beads::{Bead, BeadId, BeadStatus, BeadTree, DepKind};
 use chrono::{DateTime, Utc};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::app::{App, LoadedDetail};
+use super::app::{App, LoadedDetail, PROJECT_ID};
 use super::mark::AgentMark;
 use super::text::{self, DocLine};
-use super::{markdown, theme};
+use super::{markdown, summary, theme};
 
-/// The wrapped lines of the Details view.
+/// The wrapped lines of the Details view. The project section shows the
+/// project summary.
 pub fn lines(app: &App, id: &BeadId, width: u16) -> Vec<Line<'static>> {
-    text::wrap(&document(app, id), usize::from(width))
+    let document = if *id == PROJECT_ID {
+        summary::document(app)
+    } else {
+        document(app, id)
+    };
+    text::wrap(&document, usize::from(width))
 }
 
 /// One linked bead in the dependency lists.

@@ -119,6 +119,34 @@ committed, or commits that are not in the base branch.
   and the start time in local time. In a narrow tree, the rows hide the
   time first. The Agent view shows the pane title after the status, also
   for a bead session. The tmux session name stays in the Agent view.
+- A project summary. The title row `⌂ Project root` is a row of its own:
+  `g`, `Home`, and `k` on the first row below the title row select it. `j`
+  on the title row selects the first session row, or the start row. When the title
+  row is selected, the right panel shows the project summary. On a session
+  row of the section, `Tab` changes the right panel between the agent and
+  the summary. In the narrow layout, `Enter` on the title row opens the
+  right panel. The summary is read-only, and `PgUp` `PgDn` scroll it. It has
+  these sections:
+
+  ```text
+  Path       root ~/demo · beads ~/demo/.beads · backend bd CLI (bd)
+  Git        top level, remotes, branch, upstream (ahead and behind),
+             files (changed, staged, untracked), last commit, lines (+ −)
+  Agents     ● 1 Running · ◆ 1 Waiting · ○ 1 Idle · ✕ 0 Exited, then one
+             line for each live session: bead or project root, agent,
+             status, age
+  Sandboxes  No sandbox
+  Worktrees  each worktree in the worktree directory: name, branch,
+             live, exited or no session, and the git state
+  ```
+
+  `bdd` reads the git data when the summary opens, and again each 5
+  seconds while it is open. git runs without optional locks and with a time
+  limit. A git error shows as a line in its section, and the other sections
+  stay. The remote URLs show without the user name and the password or
+  token. The worktree list comes from `git worktree list`, so it also shows
+  the worktrees without a session record. The worktrees with work come
+  first.
 - A git worktree for each new bead agent session, with its own branch
   `bead/<id>`. Thus two agents do not change the same files. The `w` key and
   `bdd start --no-worktree` start an agent in the project root. The setting
@@ -392,13 +420,14 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 | Key | Action |
 | --- | --- |
 | `j` `k` or `↓` `↑` | Move the selection |
+| `g` `G` or `Home` `End` | Go to the title row `⌂ Project root` or to the last bead |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the selection 13 rows down or up |
 | `h` `l` or `←` `→` | Collapse or expand a bead |
 | `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
 | `/` | Filter the tree by id and title |
 | `a` | Show or hide closed beads |
 | `n` `N` | Go to the next or previous agent that waits for input |
-| `Tab` | Change the right panel between Details and Agent |
+| `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdd` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
 | `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdd` asks before it starts a second agent |

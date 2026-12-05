@@ -463,7 +463,9 @@ fn project_section_with_its_sessions_and_the_confirmation() {
     list.extend([first, second]);
     update(&mut app, Msg::Sessions(Arc::new(list)));
     let bead = draw(&app);
+    // `g` selects the title row, and `j` the first project session.
     press(&mut app, 'g');
+    press(&mut app, 'j');
     update(
         &mut app,
         Msg::PaneFrame {
@@ -524,6 +526,7 @@ fn project_app(width: u16) -> App {
 fn project_section_shows_the_pane_titles_the_ages_and_the_git_state() {
     let mut app = project_app(110);
     press(&mut app, 'g');
+    press(&mut app, 'j');
     update(
         &mut app,
         Msg::PaneFrame {
@@ -661,4 +664,150 @@ fn agent_view_and_tree_show_the_git_state_of_the_worktrees() {
     select(&mut app, "bdtest-a91");
     let unknown = draw(&app);
     assert_snapshot!(format!("{running}\n{exited}\n{clean}\n{unknown}"));
+}
+
+/// Runs git in `dir` with a fixed author, committer and date, so that the
+/// commit hashes do not change. The test fails when git fails.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let date = "2026-12-04T10:00:00Z";
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .envs([
+            ("GIT_AUTHOR_NAME", "test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_AUTHOR_DATE", date),
+            ("GIT_COMMITTER_NAME", "test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_DATE", date),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn commit(root: &std::path::Path, file: &str, message: &str) {
+    std::fs::write(root.join(file), format!("{message}\n")).unwrap();
+    git(root, &["add", file]);
+    git(root, &["commit", "-q", "-m", message]);
+}
+
+/// A repository in `home/demo` with a remote with a token, an upstream
+/// with one new commit, one changed file and two worktrees. The worktree
+/// `session` has a session record, and the worktree `stray` has none.
+fn summary_repository(home: &std::path::Path, session: &str) -> std::path::PathBuf {
+    let root = home.join("demo");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "core.abbrev", "7"]);
+    commit(&root, "README.md", "first");
+    git(&root, &["checkout", "-q", "-b", "side"]);
+    commit(&root, "side.txt", "side");
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&root, &["checkout", "-q", "main"]);
+    git(&root, &["branch", "-q", "-D", "side"]);
+    commit(&root, "main.txt", "Add the session store");
+    let url = "https://alex:ghp_secret@example.com/org/demo.git";
+    git(&root, &["remote", "add", "origin", url]);
+    git(&root, &["config", "branch.main.remote", "origin"]);
+    git(&root, &["config", "branch.main.merge", "refs/heads/main"]);
+    std::fs::write(root.join("README.md"), "first\nchanged\n").unwrap();
+    let trees = root.join(bdd_core::worktree::DEFAULT_WORKTREE_DIR);
+    std::fs::create_dir_all(&trees).unwrap();
+    std::fs::write(trees.join(".gitignore"), "*\n").unwrap();
+    let path = format!(".bdd/worktrees/{session}");
+    git(
+        &root,
+        &["worktree", "add", "-q", "-b", "bead/bdtest-hkd.2", &path],
+    );
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "spike",
+            ".bdd/worktrees/stray",
+        ],
+    );
+    std::fs::write(trees.join("stray/notes.txt"), "notes\n").unwrap();
+    root
+}
+
+#[tokio::test]
+async fn project_summary_shows_each_section_of_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let mut running = worktree_session("bdtest-hkd.2", AgentStatus::Running, counts(2, 0, 1));
+    let name = running.session.name.clone();
+    let root = summary_repository(&home, &name);
+    let trees = root.join(bdd_core::worktree::DEFAULT_WORKTREE_DIR);
+    running.session.worktree = Some(bdd_core::Worktree {
+        path: trees.join(&name),
+        branch: "bead/bdtest-hkd.2".to_owned(),
+    });
+    let known = std::collections::HashMap::from([(name, counts(2, 0, 1))]);
+    let git = bdd_core::project_git::read(
+        &root,
+        std::path::Path::new(bdd_core::worktree::DEFAULT_WORKTREE_DIR),
+        None,
+        &known,
+    )
+    .await
+    .unwrap();
+
+    let mut app = loaded(128, 34);
+    app.project = crate::tui::app::ProjectInfo {
+        root: root.clone(),
+        workspace: root.join(".beads"),
+        backend: "bd CLI (bd)".to_owned(),
+        home: Some(home),
+    };
+    let list = vec![
+        running,
+        session("bdtest-hkd.1", AgentStatus::Waiting),
+        project_session("bdd-root-demo", AgentStatus::Idle, None, 4),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    press(&mut app, 'g');
+    assert!(app.title_selected());
+    let loading = draw(&app);
+    assert!(loading.contains("Loading the git data…"), "{loading}");
+    update(&mut app, Msg::SummaryLoaded(Ok(Arc::new(git))));
+    let title = draw(&app);
+    assert!(!title.contains("secret"), "{title}");
+
+    // Tab on the project session row shows the same summary.
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Tab));
+    let session = draw(&app);
+    // The right panel starts after the border column of the first line,
+    // and the status bar uses the last 3 lines.
+    let border = title
+        .lines()
+        .next()
+        .and_then(|line| line.chars().position(|c| c == '┬'));
+    let right_panel = |screen: &str| -> Vec<String> {
+        let lines: Vec<&str> = screen.lines().collect();
+        lines[1..lines.len() - 3]
+            .iter()
+            .map(|line| line.chars().skip(border.unwrap() + 1).collect())
+            .collect()
+    };
+    assert_eq!(right_panel(&session), right_panel(&title));
+    assert_snapshot!(title);
 }

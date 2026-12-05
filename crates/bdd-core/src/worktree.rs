@@ -49,6 +49,7 @@ use tokio::process::Command;
 use crate::error::{CoreError, Result, io_err};
 use crate::fsutil::blocking;
 use crate::paths::canonical_path;
+use crate::project_git::{self, GitStatus};
 use crate::session::model::Worktree;
 
 /// The default of the setting `agent.worktree_dir`, relative to the git top
@@ -63,10 +64,10 @@ const GITIGNORE: &str = "*\n";
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 /// The time limit of one git call of a state check. The checks run again
 /// after a few seconds, so a slow git must not hold them.
-const STATE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const STATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The git option that stops the optional locks, so that a state check
 /// never takes `index.lock` while the agent runs git.
-const NO_OPTIONAL_LOCKS: &str = "--no-optional-locks";
+pub(crate) const NO_OPTIONAL_LOCKS: &str = "--no-optional-locks";
 /// Environment variables that point git to another repository.
 const GIT_REPO_ENV: [&str; 4] = [
     "GIT_DIR",
@@ -167,10 +168,10 @@ enum Existing {
 
 /// One entry of `git worktree list --porcelain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Listed {
-    path: PathBuf,
+pub(crate) struct Listed {
+    pub path: PathBuf,
     /// The branch without `refs/heads/`. `None` for a detached `HEAD`.
-    branch: Option<String>,
+    pub branch: Option<String>,
 }
 
 /// Returns the directory of all worktrees: `setting` (the value of
@@ -466,10 +467,15 @@ pub(crate) async fn delete_branch(project_root: &Path, branch: &str) -> Result<(
     git(project_root, &args).await.map(drop)
 }
 
-/// `git rev-parse --show-toplevel`.
-async fn toplevel(project_root: &Path) -> Result<PathBuf> {
-    let args = ["rev-parse".into(), "--show-toplevel".into()];
-    match git(project_root, &args).await {
+/// `git rev-parse --show-toplevel`, with `--no-optional-locks` and the time
+/// limit of a state check.
+pub(crate) async fn toplevel(project_root: &Path) -> Result<PathBuf> {
+    let args = [
+        NO_OPTIONAL_LOCKS.into(),
+        "rev-parse".into(),
+        "--show-toplevel".into(),
+    ];
+    match run_git(project_root, &args, STATE_TIMEOUT).await {
         Ok(stdout) => Ok(PathBuf::from(stdout.trim_end_matches('\n'))),
         Err(CoreError::Git { message, .. }) if message.contains("not a git repository") => {
             Err(CoreError::NotGitRepository {
@@ -505,14 +511,8 @@ async fn branches(project_root: &Path) -> Result<HashSet<String>> {
 /// `git worktree list`. A main worktree without a branch (a detached `HEAD`)
 /// gives [`CoreError::WorktreeState`].
 pub(crate) async fn main_branch(project_root: &Path) -> Result<String> {
-    let args = [
-        NO_OPTIONAL_LOCKS.into(),
-        "worktree".into(),
-        "list".into(),
-        "--porcelain".into(),
-    ];
-    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
-    parse_worktree_list(&text)
+    list_for_state(project_root)
+        .await?
         .into_iter()
         .next()
         .and_then(|main| main.branch)
@@ -520,6 +520,19 @@ pub(crate) async fn main_branch(project_root: &Path) -> Result<String> {
             path: project_root.to_path_buf(),
             reason: "the main worktree has no branch checked out. Set agent.base_branch".to_owned(),
         })
+}
+
+/// `git worktree list --porcelain` with `--no-optional-locks` and the time
+/// limit of a state check.
+pub(crate) async fn list_for_state(project_root: &Path) -> Result<Vec<Listed>> {
+    let args = [
+        NO_OPTIONAL_LOCKS.into(),
+        "worktree".into(),
+        "list".into(),
+        "--porcelain".into(),
+    ];
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    Ok(parse_worktree_list(&text))
 }
 
 /// The facts from the main repository that the state checks of one round
@@ -606,31 +619,13 @@ impl StateCheck {
 /// Reads the git state of the project root with one `git status` call,
 /// with `--no-optional-locks` and the time limit of a state check.
 pub(crate) async fn root_state(project_root: &Path) -> Result<RootState> {
-    let args = [
-        NO_OPTIONAL_LOCKS.into(),
-        "status".into(),
-        "--porcelain=v2".into(),
-        "-z".into(),
-        "--branch".into(),
-        "--untracked-files=all".into(),
-        "--ignore-submodules=dirty".into(),
-    ];
-    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    let text = project_git::status_text(project_root).await?;
     Ok(parse_root_status(&text))
 }
 
 /// Parses `git status --porcelain=v2 -z --branch`.
 fn parse_root_status(text: &str) -> RootState {
-    let (changed, untracked) = parse_status(text);
-    let branch = text
-        .split('\0')
-        .find_map(|entry| entry.strip_prefix("# branch.head "))
-        .filter(|head| *head != "(detached)")
-        .map(str::to_owned);
-    RootState {
-        branch,
-        uncommitted: changed.saturating_add(untracked),
-    }
+    GitStatus::parse(text).root_state()
 }
 
 /// Reads the git directories of a session for its sandbox. Outside git, a
@@ -752,7 +747,7 @@ fn parse_status(text: &str) -> (u32, u32) {
     (changed, untracked)
 }
 
-fn parse_worktree_list(text: &str) -> Vec<Listed> {
+pub(crate) fn parse_worktree_list(text: &str) -> Vec<Listed> {
     let mut out: Vec<Listed> = Vec::new();
     for line in text.lines() {
         if let Some(path) = line.strip_prefix("worktree ") {
@@ -777,7 +772,7 @@ async fn git(dir: &Path, args: &[OsString]) -> Result<String> {
 }
 
 /// Runs `git -C <dir> <args>` and returns its stdout.
-async fn run_git(dir: &Path, args: &[OsString], timeout: Duration) -> Result<String> {
+pub(crate) async fn run_git(dir: &Path, args: &[OsString], timeout: Duration) -> Result<String> {
     let shown = || -> Vec<String> {
         args.iter()
             .map(|arg| arg.to_string_lossy().into_owned())

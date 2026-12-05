@@ -11,7 +11,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("h l  ← →", "Collapse or expand a bead"),
     ("space", "Collapse or expand a bead"),
     ("H L  ⇧← ⇧→", "Collapse or expand all beads"),
-    ("g G", "Go to the first or last row"),
+    ("g G", "Go to the project root or to the last bead"),
     ("/", "Filter the tree by id and title"),
     (
         "esc",
@@ -72,7 +72,18 @@ pub const BEAD_HINTS: &[(&str, &str)] = &[
 /// The hints for the project section without a project session.
 pub const PROJECT_START_HINTS: &[(&str, &str)] = &[
     ("⏎", "start an agent"),
+    ("tab", "view"),
     ("S", "next ready"),
+    ("+", "new"),
+    ("/", "filter"),
+    ("q", "quit"),
+];
+
+/// The hints for the title row of the project section: the right panel
+/// shows the project summary.
+pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
+    ("s", "start an agent"),
+    ("PgDn", "scroll"),
     ("+", "new"),
     ("/", "filter"),
     ("q", "quit"),

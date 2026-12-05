@@ -1,6 +1,6 @@
 //! The core of `bdd`: configuration, paths, agent definitions, launch plans,
-//! hook records, status detection, the session store, the TUI state and the
-//! last events journal record.
+//! hook records, status detection, the session store, the TUI state, the
+//! last events journal record and the git data of the project summary.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -11,6 +11,7 @@ mod fsutil;
 pub mod journal_mark;
 pub mod notify;
 pub mod paths;
+pub mod project_git;
 pub mod runtime;
 pub mod session;
 pub mod tmux_conf;
@@ -32,6 +33,7 @@ pub use config::{
 pub use error::{CoreError, Result};
 pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
+pub use project_git::ProjectGit;
 pub use session::model::{
     AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name, session_name_for_bead,
     session_name_for_project,

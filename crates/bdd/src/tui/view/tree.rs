@@ -10,7 +10,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::{App, Overlay, PROJECT_ID};
+use crate::tui::app::{App, Overlay, PROJECT_ID, ProjectRow};
 use crate::tui::last_update::LastUpdate;
 use crate::tui::mark::AgentMark;
 use crate::tui::text::{self, DocLine};
@@ -144,10 +144,10 @@ fn project_section(app: &App, area: Rect, buf: &mut Buffer) -> u16 {
         starting && !sessions.is_empty(),
         app.root_state.as_ref(),
     );
-    let mut lines = vec![(title, false)];
+    let mut lines = vec![(title, app.title_selected())];
+    let session_selected = app.project_row() == Some(ProjectRow::Session);
     if sessions.is_empty() {
-        let selected = app.project_selected();
-        lines.push((start_line(starting, selected), selected));
+        lines.push((start_line(starting, session_selected), session_selected));
     } else {
         let current = app.project_index();
         let window = app.project_window();
@@ -157,7 +157,7 @@ fn project_section(app: &App, area: Rect, buf: &mut Buffer) -> u16 {
             .take(window.end)
             .skip(window.start)
             .map(|(i, view)| {
-                let selected = app.project_selected() && current == Some(i);
+                let selected = session_selected && current == Some(i);
                 SessionRow::new(app, view, selected)
             })
             .collect();

@@ -190,6 +190,8 @@ pub struct AppContext {
     /// The directory that contains the workspace.
     pub project_root: PathBuf,
     pub beads: Arc<dyn BeadsClient>,
+    /// The beads backend that `beads` uses, for example `bd CLI`.
+    pub backend: String,
     /// `None` when tmux does not work. Then the TUI shows beads only.
     pub runtime: Option<Runtime>,
     pub tools: ToolReport,
@@ -243,17 +245,19 @@ impl AppContext {
             .chain(agent_warnings.iter().map(ToString::to_string))
             .collect();
         let tools = ToolReport::check(&bd, &config, &agents).await;
-        let beads: Arc<dyn BeadsClient> = match config.beads.backend {
-            BeadsBackend::Cli => Arc::new(bd),
+        let cli = format!("bd CLI ({})", config.beads.bd_path);
+        let (beads, backend): (Arc<dyn BeadsClient>, String) = match config.beads.backend {
+            BeadsBackend::Cli => (Arc::new(bd), cli),
             BeadsBackend::Http => match http_client(&config, &workspace, &project_root).await {
                 Ok(client) => {
-                    tracing::info!(addr = %client.config().addr, "the beads backend is bd serve");
-                    Arc::new(client)
+                    let addr = client.config().addr;
+                    tracing::info!(%addr, "the beads backend is bd serve");
+                    (Arc::new(client), format!("bd serve at {addr}"))
                 }
                 Err(err) => {
                     tracing::warn!(%err, "cannot use bd serve");
                     warnings.push(format!("cannot use bd serve, bdd runs bd instead: {err}"));
-                    Arc::new(bd)
+                    (Arc::new(bd), cli)
                 }
             },
         };
@@ -288,6 +292,7 @@ impl AppContext {
             workspace,
             project_root,
             beads,
+            backend,
             runtime,
             tools,
         })

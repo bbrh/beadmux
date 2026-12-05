@@ -27,7 +27,7 @@ use tokio::time::MissedTickBehavior;
 
 use super::{
     OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime, SessionView,
-    State,
+    State, WORKTREE_INTERVAL,
 };
 use crate::agent::hook::{read_hook_record, session_of_record_path};
 use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
@@ -46,8 +46,6 @@ use crate::{HookRecord, Result};
 const HOOK_DEBOUNCE: Duration = Duration::from_millis(20);
 /// The shortest monitor interval. `tokio::time::interval` refuses zero.
 const MIN_INTERVAL: Duration = Duration::from_millis(10);
-/// The time between two worktree checks without a wake signal.
-const WORKTREE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The result of the worktree check of one session.
 #[derive(Debug, Clone, PartialEq, Eq)]

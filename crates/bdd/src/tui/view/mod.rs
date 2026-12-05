@@ -183,10 +183,7 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
     let has_agent = app.selected_session().is_some();
     let project = app.project_selected();
     let tab = |name: &'static str, this: PanelView| {
-        let unused = match this {
-            PanelView::Agent => !has_agent,
-            PanelView::Details => project,
-        };
+        let unused = this == PanelView::Agent && !has_agent;
         let style = if unused {
             theme::faint()
         } else if view == this {

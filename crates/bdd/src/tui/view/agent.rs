@@ -1,12 +1,13 @@
 //! The Agent view: a status line and the last pane frame.
 
-use bdd_core::{AgentStatus, WorktreeState};
+use bdd_core::AgentStatus;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, PROJECT_ID};
+use crate::tui::summary::git_state;
 use crate::tui::text;
 use crate::tui::theme;
 
@@ -151,33 +152,6 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let y = body.y.checked_add(u16::try_from(row).ok()?)?;
     let x = body.x.checked_add(cursor.x)?;
     (y < body.bottom() && x < body.right()).then_some(Position::new(x, y))
-}
-
-/// The git state of a worktree for the status line: `3 changed` and
-/// `2 not in main`. A clean and merged worktree, and a worktree before its
-/// first check, give nothing.
-pub(super) fn git_state(state: Option<&WorktreeState>) -> Vec<Span<'static>> {
-    let counts = match state {
-        None => return Vec::new(),
-        Some(WorktreeState::Unknown) => {
-            return vec![Span::styled("git state unknown", theme::faint())];
-        }
-        Some(WorktreeState::Known(counts)) => counts,
-    };
-    let mut parts = Vec::new();
-    if counts.uncommitted() > 0 {
-        parts.push(Span::styled(
-            format!("{} changed", counts.uncommitted()),
-            theme::work(),
-        ));
-    }
-    if counts.unmerged_commits > 0 {
-        parts.push(Span::styled(
-            format!("{} not in {}", counts.unmerged_commits, counts.base),
-            theme::work(),
-        ));
-    }
-    parts
 }
 
 /// The Agent view of the project section without a project session.

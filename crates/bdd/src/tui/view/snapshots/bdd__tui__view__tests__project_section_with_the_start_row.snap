@@ -14,7 +14,7 @@ expression: "format!(\"{start}\\n{starting}\")"
 "│     ○ P2 bdtest-k2m.1  Invoice export wi… │                                                                │"
 "│   ◌ P3 bdtest-q7d    Dark mode            │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ start an agent  S next ready  + new  / filter  q quit  ? help                               bd ✓  tmux ✓ │"
+"│ ⏎ start an agent  tab view  S next ready  + new  / filter  q quit  ? help                     bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 2 agents ─────────┬ Project root · demo ────────────────────────── Agent │ Details ╮"

@@ -128,6 +128,7 @@ fn bead_hints(app: &App) -> Hints {
     let mut set = match session {
         Some(view) if view.is_live() => keymap::LIVE_HINTS.to_vec(),
         Some(_) => keymap::EXITED_HINTS.to_vec(),
+        None if app.title_selected() => keymap::PROJECT_TITLE_HINTS.to_vec(),
         None if app.project_selected() => keymap::PROJECT_START_HINTS.to_vec(),
         None if closed => keymap::CLOSED_HINTS.to_vec(),
         None => keymap::BEAD_HINTS.to_vec(),
@@ -136,9 +137,9 @@ fn bead_hints(app: &App) -> Hints {
         set.insert(1, keymap::REMOVE_WORKTREE_HINT);
     }
     if app.project_selected() {
-        // The project section is not a bead, and it has only the Agent
-        // view. Each project session has its own row.
-        set.retain(|(key, _)| !matches!(*key, "w" | "c" | "m" | "C" | "tab"));
+        // The project section is not a bead. Each project session has its
+        // own row.
+        set.retain(|(key, _)| !matches!(*key, "w" | "c" | "m" | "C"));
     } else if app.session_position().is_some_and(|(_, count)| count > 1) {
         let at = set.len().min(3);
         set.insert(at, keymap::SESSIONS_HINT);

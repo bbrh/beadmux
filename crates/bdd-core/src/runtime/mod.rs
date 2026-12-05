@@ -65,9 +65,9 @@ use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::paths::canonical_path;
 use crate::{
-    AgentRegistry, AgentSession, AgentStatus, Config, Paths, Result, RootState, SessionStore,
-    StatusTracker, Worktree, WorktreeState, is_valid_session_name, session_name_for_bead,
-    session_name_for_project, tmux_conf, worktree,
+    AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
+    SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
+    session_name_for_bead, session_name_for_project, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdd` process
@@ -82,6 +82,10 @@ pub const OPTION_BRANCH: &str = "@bdd_branch";
 
 /// The default time between two monitor ticks.
 pub const DEFAULT_MONITOR_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The time between two worktree checks without a wake signal. The TUI
+/// reads the git data of the project summary at the same interval.
+pub const WORKTREE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The fixed inputs of a runtime.
 #[derive(Debug, Clone)]
@@ -397,6 +401,31 @@ impl Runtime {
     /// [`WorktreeState::Unknown`] and a log entry, not an error.
     pub async fn refresh_worktrees(&self) {
         self.check_worktrees().await;
+    }
+
+    /// Reads the git data of the project summary of the TUI (ARCHITECTURE
+    /// 9.7). The worktrees of the sessions keep the states of the last
+    /// worktree check, so git checks only the worktrees without a session
+    /// record. git runs without the lock of the monitor.
+    pub async fn project_git(&self) -> Result<ProjectGit> {
+        let known: HashMap<String, WorktreeState> = self
+            .current()
+            .iter()
+            .filter_map(|view| {
+                let tree = view.session.worktree.as_ref()?;
+                let state = view.worktree_state.clone()?;
+                let name = view.session.name.as_str();
+                (tree.path.file_name()? == name).then(|| (name.to_owned(), state))
+            })
+            .collect();
+        let (options, agent) = (&self.inner.options, &self.inner.config.agent);
+        project_git::read(
+            &options.project_root,
+            &agent.worktree_dir,
+            agent.base_branch.as_deref(),
+            &known,
+        )
+        .await
     }
 
     /// Starts an agent on a bead. `size` is the pane size (columns, rows).

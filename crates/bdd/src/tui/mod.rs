@@ -13,6 +13,7 @@ mod layout;
 mod mark;
 mod markdown;
 mod screen;
+mod summary;
 mod terminal;
 #[cfg(test)]
 mod testutil;
@@ -22,6 +23,7 @@ mod theme;
 mod view;
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -33,7 +35,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
-use self::app::{AgentChoice, App, AppInit, Cmd, Msg, Overlay, update};
+use self::app::{AgentChoice, App, AppInit, Cmd, Msg, Overlay, ProjectInfo, update};
 use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
@@ -47,6 +49,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         workspace,
         project_root,
         beads,
+        backend,
         runtime,
         tools,
     } = ctx;
@@ -62,8 +65,15 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         .or_else(|| workspace.prefix.clone())
         .unwrap_or_default();
     let ui_state = UiStateFile::for_workspace(&paths, &workspace.path);
+    let project = ProjectInfo {
+        root: project_root,
+        workspace: workspace.path.clone(),
+        backend,
+        home: std::env::var_os("HOME").map(PathBuf::from),
+    };
     let mut app = App::new(AppInit {
         workspace: label,
+        project,
         tools,
         tmux,
         ui: config.ui.clone(),

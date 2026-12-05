@@ -15,7 +15,6 @@ use crate::tui::app::{
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
-use crate::tui::view::agent;
 
 /// Draws the overlay. Returns the cursor position of an input.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
@@ -99,7 +98,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                 Line::styled(worktree.path.display().to_string(), theme::dim()),
             ];
             let mut work = Vec::new();
-            for part in agent::git_state(state.as_ref()) {
+            for part in crate::tui::summary::git_state(state.as_ref()) {
                 if !work.is_empty() {
                     work.push(Span::styled(" · ", theme::dim()));
                 }

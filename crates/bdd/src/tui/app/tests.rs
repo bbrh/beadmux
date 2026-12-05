@@ -88,7 +88,15 @@ fn navigation_keys_move_collapse_and_expand() {
     press(&mut app, 'G');
     assert_eq!(selected(&app), "bdtest-q7d");
     press(&mut app, 'g');
-    assert!(app.project_selected(), "g goes to the project section");
+    assert!(
+        app.title_selected(),
+        "g goes to the title row of the project"
+    );
+    press(&mut app, 'j');
+    assert!(
+        app.project_selected() && !app.title_selected(),
+        "the start row"
+    );
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'h');
@@ -157,10 +165,15 @@ fn shift_up_and_down_move_13_rows() {
     update(&mut app, key_with(KeyCode::Up, KeyModifiers::SHIFT));
     assert!(app.project_selected(), "the project section is above");
 
+    assert!(app.title_selected());
     press(&mut app, 'J');
-    assert_eq!(selected(&app), rows[12], "the project row is one row");
+    assert_eq!(
+        selected(&app),
+        rows[11],
+        "the title row and the start row are two rows"
+    );
     press(&mut app, 'K');
-    assert!(app.project_selected());
+    assert!(app.title_selected());
 
     press(&mut app, 'G');
     press(&mut app, '/');
@@ -2499,15 +2512,22 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     update(&mut app, Msg::Sessions(with_project(AgentStatus::Running)));
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'k');
-    assert!(app.project_selected());
+    assert_eq!(selected_name(&app), "bdd-root-demo");
     press(&mut app, 'k');
-    assert!(app.project_selected(), "the project section is at the top");
+    assert!(
+        app.title_selected(),
+        "the title row is above the session rows"
+    );
+    press(&mut app, 'k');
+    assert!(app.title_selected(), "the title row is at the top");
+    press(&mut app, 'j');
+    assert_eq!(selected_name(&app), "bdd-root-demo");
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'G');
     assert_eq!(selected(&app), "bdtest-q7d");
     press(&mut app, 'g');
-    assert!(app.project_selected());
+    assert!(app.title_selected());
 
     // Tree keys and bead actions do nothing on the project section.
     let rows = ids(&app);
@@ -2516,8 +2536,26 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
         assert!(app.overlay.is_none(), "key {c}");
     }
     assert_eq!(ids(&app), rows);
+    // The title row shows the project summary and has no agent.
+    assert_eq!(app.right_view(), PanelView::Details);
+    assert!(app.selected_session().is_none());
     update(&mut app, key(KeyCode::Tab));
-    assert_eq!(flash_text(&app), "The project root has no details.");
+    assert_eq!(
+        flash_text(&app),
+        "The title row has no agent. Select a project session below it."
+    );
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(app.focus.is_none());
+    assert!(press(&mut app, 'x').is_empty());
+    assert!(app.overlay.is_none());
+
+    // On a session row, Tab shows the same summary.
+    press(&mut app, 'j');
+    assert_eq!(app.right_view(), PanelView::Agent);
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.right_view(), PanelView::Details);
+    assert!(app.summary_visible());
+    update(&mut app, key(KeyCode::Tab));
     assert_eq!(app.right_view(), PanelView::Agent);
 
     update(&mut app, key(KeyCode::Enter));
@@ -2566,11 +2604,22 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
 }
 
 #[test]
-fn the_project_section_has_a_row_for_each_project_session() {
+fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
     let mut app = loaded(120, 30);
     assert_eq!(app.project_window(), 0..1, "the start row");
     press(&mut app, 'k');
-    assert!(app.project_selected() && app.selected_session().is_none());
+    assert!(app.project_selected() && !app.title_selected());
+    assert!(app.selected_session().is_none());
+    press(&mut app, 'k');
+    assert!(
+        app.title_selected(),
+        "k on the start row selects the title row"
+    );
+    press(&mut app, 'j');
+    assert!(
+        app.project_selected() && !app.title_selected(),
+        "j on the title row selects the start row"
+    );
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
 
@@ -2587,18 +2636,29 @@ fn the_project_section_has_a_row_for_each_project_session() {
     press(&mut app, 'k');
     assert_eq!(selected_name(&app), "bdd-root-demo");
     press(&mut app, 'k');
-    assert_eq!(selected_name(&app), "bdd-root-demo", "the first row");
+    assert!(
+        app.title_selected(),
+        "k on the first session row selects the title row"
+    );
+    assert_eq!(selected_name(&app), "", "the title row has no session");
+    press(&mut app, 'k');
+    assert!(app.title_selected(), "the title row is at the top");
+    press(&mut app, 'j');
+    assert_eq!(
+        selected_name(&app),
+        "bdd-root-demo",
+        "j on the title row selects the first session row"
+    );
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdd-root-demo-2");
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'g');
-    assert_eq!(
-        selected_name(&app),
-        "bdd-root-demo",
-        "g goes to the first row"
-    );
-    assert!(app.project_selected());
+    assert!(app.title_selected(), "g selects the title row");
+    update(&mut app, key(KeyCode::Home));
+    assert!(app.title_selected(), "Home selects the title row");
+    press(&mut app, 'j');
+    assert_eq!(selected_name(&app), "bdd-root-demo");
 }
 
 #[test]
@@ -2614,9 +2674,97 @@ fn the_project_section_keeps_room_for_the_beads() {
         "the newest session is the current one, and its row shows"
     );
     press(&mut app, 'g');
+    press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdd-root-demo");
     assert_eq!(app.project_window(), 0..10);
     assert_eq!(app.tree_height(), 24 - 12);
+}
+
+fn loads_summary(cmds: &[Cmd]) -> bool {
+    cmds.contains(&Cmd::LoadSummary)
+}
+
+#[test]
+fn the_summary_loads_when_it_opens_and_again_after_the_worktree_interval() {
+    let mut app = loaded(120, 30);
+    let at = |seconds: i64| Msg::Tick(clock() + TimeDelta::seconds(seconds));
+    assert!(!loads_summary(&update(&mut app, at(0))), "a bead row");
+    assert!(loads_summary(&press(&mut app, 'g')));
+    assert!(app.summary.loading && app.summary.data.is_none());
+    assert!(
+        !loads_summary(&update(&mut app, at(6))),
+        "one request at a time"
+    );
+    let git = Err("not a git repository".to_owned());
+    assert!(!loads_summary(&update(&mut app, Msg::SummaryLoaded(git))));
+    assert!(!app.summary.loading);
+    assert!(matches!(&app.summary.data, Some(Err(e)) if e == "not a git repository"));
+    // The interval starts when the data comes.
+    assert!(!loads_summary(&update(&mut app, at(10))));
+    assert!(loads_summary(&update(&mut app, at(11))));
+    update(&mut app, Msg::SummaryLoaded(Err("again".to_owned())));
+
+    // The start row shows the Agent view: the summary is closed. It loads
+    // again at once when it opens.
+    press(&mut app, 'j');
+    assert_eq!(app.right_view(), PanelView::Agent);
+    assert!(!loads_summary(&update(&mut app, at(30))));
+    assert!(loads_summary(&update(&mut app, key(KeyCode::Tab))));
+    assert!(app.summary_visible());
+    update(&mut app, Msg::SummaryLoaded(Err("again".to_owned())));
+    update(&mut app, key(KeyCode::Tab));
+    assert!(loads_summary(&press(&mut app, 'k')), "the title row");
+}
+
+#[test]
+fn enter_on_the_title_row_opens_the_right_panel_of_the_narrow_layout() {
+    let mut app = loaded(80, 24);
+    assert!(app.is_narrow());
+    press(&mut app, 'g');
+    assert!(app.title_selected());
+    assert!(!app.summary_visible(), "the right panel is hidden");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(app.panel, Panel::Right);
+    assert!(app.summary_visible());
+    assert!(loads_summary(&cmds));
+    assert!(project_start(&cmds).is_none(), "Enter starts no agent");
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.panel, Panel::Tree);
+
+    // In the wide layout, the summary is on the screen already.
+    update(&mut app, Msg::Resize(140, 40));
+    assert!(app.summary_visible());
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+}
+
+#[test]
+fn the_agent_keys_on_the_title_row_ask_for_a_session_row() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'g');
+    // Without a project session, s starts one and selects its row.
+    let cmds = press(&mut app, 's');
+    assert_eq!(project_start(&cmds), Some((app.pane_size(), false)));
+    assert!(app.project_selected() && !app.title_selected());
+    update(
+        &mut app,
+        Msg::AgentStarted {
+            view: project_session(AgentStatus::Running, 0),
+            warnings: Vec::new(),
+        },
+    );
+    assert_eq!(selected_name(&app), "bdd-root-demo");
+
+    press(&mut app, 'g');
+    for c in ['p', 'f', 'r', 'D', ']'] {
+        assert!(press(&mut app, c).is_empty(), "key {c}");
+        assert!(app.overlay.is_none(), "key {c}");
+        assert_eq!(
+            flash_text(&app),
+            "The title row has no agent. Select a project session below it.",
+            "key {c}"
+        );
+    }
+    assert!(app.title_selected());
 }
 
 #[test]
@@ -2648,6 +2796,11 @@ fn n_goes_to_a_waiting_project_session() {
         Some((2, 2)),
         "[ and ] select the project sessions"
     );
+    // The session rows are below the title row.
+    press(&mut app, 'g');
+    press(&mut app, 'n');
+    assert_eq!(selected_name(&app), "bdd-root-demo");
+    assert!(!app.title_selected());
 }
 
 #[test]
