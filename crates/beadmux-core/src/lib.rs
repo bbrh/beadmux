@@ -1,7 +1,8 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
-//! last events journal record, the git data of the project summary and the
-//! terminals in the project root and the worktrees.
+//! last events journal record, the git data of the project summary, the
+//! terminals in the project root and the worktrees, and the pull requests
+//! of the session branches.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -13,6 +14,7 @@ pub mod journal_mark;
 pub mod notify;
 pub mod paths;
 pub mod project_git;
+pub mod pull_request;
 pub mod runtime;
 pub mod session;
 pub mod terminal;
@@ -43,4 +45,4 @@ pub use session::model::{
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;
 pub use ui_state::{UiState, UiStateFile};
-pub use worktree::{RootState, WorktreeCounts, WorktreeState};
+pub use worktree::{BaseBranch, RootState, WorktreeCounts, WorktreeState};

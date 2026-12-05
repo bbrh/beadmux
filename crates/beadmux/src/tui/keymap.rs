@@ -41,6 +41,7 @@ pub const HELP: &[(&str, &str)] = &[
         "D",
         "Remove the worktree and the record of the exited agent",
     ),
+    ("u", "Push the branch of the agent and open a pull request"),
     ("c", "Claim the bead"),
     ("m", "Change the status of the bead"),
     ("C", "Close the bead with a reason"),
@@ -129,6 +130,10 @@ pub const EXITED_HINTS: &[(&str, &str)] = &[
 /// The hint for an exited agent session with a worktree.
 pub const REMOVE_WORKTREE_HINT: (&str, &str) = ("D", "remove worktree");
 
+/// The hint for an agent session with commits that are not in the base
+/// branch.
+pub const PULL_REQUEST_HINT: (&str, &str) = ("u", "pull request");
+
 /// The hints for a closed bead.
 pub const CLOSED_HINTS: &[(&str, &str)] = &[
     ("o", "reopen"),
@@ -197,6 +202,17 @@ pub const TERMINAL_MENU_HINTS: &[(&str, &str)] =
 
 /// The hint of the terminal menu when bdm can open a window outside it.
 pub const TERMINAL_WINDOW_HINT: (&str, &str) = ("w", "window");
+
+/// The hints while the base branch menu of a pull request is open.
+pub const PR_MENU_HINTS: &[(&str, &str)] = &[
+    ("j k", "move"),
+    ("⏎", "push and open the pull request"),
+    ("esc", "cancel"),
+];
+
+/// The hints while the pull request confirmation is open.
+pub const CONFIRM_PR_HINTS: &[(&str, &str)] =
+    &[("y", "push and open the pull request"), ("n", "cancel")];
 
 /// The hints while the agent menu of the project section is open.
 pub const AGENT_MENU_PROJECT_HINTS: &[(&str, &str)] =

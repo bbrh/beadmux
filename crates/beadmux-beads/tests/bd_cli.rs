@@ -221,6 +221,37 @@ async fn non_zero_exit_reports_code_and_stderr() {
 }
 
 #[tokio::test]
+async fn add_comment_puts_the_id_and_the_text_after_the_separator() {
+    let bd = FakeBd::new(
+        r#"case "$4" in
+  ws1-nope) echo 'Error: issue ws1-nope not found' >&2; exit 1 ;;
+  *) printf '%s\n' "$5" > "$D/text" ;;
+esac"#,
+    );
+    let client = bd.client();
+    client
+        .add_comment(&BeadId::from("ws1-nz6"), "-PR: https://x.test/pull/1")
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(bd.path("text")).unwrap(),
+        "-PR: https://x.test/pull/1\n"
+    );
+    let beads_dir = bd.path(".beads").display().to_string();
+    assert_eq!(
+        bd.calls(),
+        [format!(
+            "{beads_dir}|comments add -- ws1-nz6 -PR: https://x.test/pull/1"
+        )]
+    );
+    let err = client
+        .add_comment(&BeadId::from("ws1-nope"), "x")
+        .await
+        .unwrap_err();
+    assert_eq!(err, BeadsError::NotFound(BeadId::from("ws1-nope")));
+}
+
+#[tokio::test]
 async fn no_workspace_is_reported() {
     let bd = FakeBd::new("cat \"$F/where_no_workspace.json\"\nexit 1");
     let err = bd.client().where_info().await.unwrap_err();

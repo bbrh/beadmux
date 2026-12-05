@@ -413,6 +413,24 @@ async fn real_bd_writes_of_an_unknown_bead_are_not_found() {
     );
     assert_eq!(client.close(&missing, "x").await, not_found);
     assert_eq!(client.reopen(&missing).await, not_found);
+    assert_eq!(client.add_comment(&missing, "x").await, not_found);
+}
+
+#[tokio::test]
+async fn real_bd_add_comment_keeps_a_text_that_starts_with_a_dash() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let id = ws.create(&["Commented"]);
+    let client = BdCli::new(ws.config());
+    client
+        .add_comment(&id, "-PR: https://example.test/pull/1")
+        .await
+        .unwrap();
+    let comments = client.comments(&id).await.unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].text, "-PR: https://example.test/pull/1");
 }
 
 #[tokio::test]

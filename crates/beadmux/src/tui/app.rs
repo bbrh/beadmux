@@ -16,7 +16,7 @@ use beadmux_core::runtime::{
 };
 use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
 use beadmux_core::{
-    AgentRegistry, AgentStatus, ProjectGit, RootState, UiState, Worktree, WorktreeState,
+    AgentRegistry, AgentStatus, BaseBranch, ProjectGit, RootState, UiState, Worktree, WorktreeState,
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{
@@ -36,6 +36,7 @@ use super::mark::AgentMark;
 use super::text;
 use super::{details, help, theme};
 use crate::context::ToolReport;
+use crate::pull_request::{self, CommentOutcome};
 
 /// The largest scroll back in the Agent view, in lines.
 pub const MAX_SCROLLBACK: u32 = 10_000;
@@ -181,6 +182,20 @@ pub enum Msg {
     Terminals(Arc<Vec<TerminalView>>),
     /// A terminal of `Cmd::StartTerminal` runs.
     TerminalStarted(TerminalView),
+    /// The base branches for a pull request of the session `name` (`u`),
+    /// or the error text.
+    PrBases {
+        bead: BeadId,
+        name: String,
+        branch: String,
+        result: Result<Vec<BaseBranch>, String>,
+    },
+    /// The pull request of `branch` is open, or the error text.
+    PullRequestDone {
+        bead: BeadId,
+        branch: String,
+        result: Result<pull_request::Done, String>,
+    },
 }
 
 /// A command for the executor.
@@ -270,6 +285,20 @@ pub enum Cmd {
     },
     /// Kills a terminal and the programs in it.
     StopTerminal(String),
+    /// Lists the base branches for a pull request of the session `name`
+    /// with the branch `branch`.
+    LoadPrBases {
+        bead: BeadId,
+        name: String,
+        branch: String,
+    },
+    /// Pushes `branch` and opens a pull request to `base` (ARCHITECTURE
+    /// 8.15).
+    OpenPullRequest {
+        bead: BeadId,
+        branch: String,
+        base: String,
+    },
 }
 
 /// The text field that the editor changes (`Ctrl-g`).
@@ -537,10 +566,39 @@ pub enum Overlay {
         dirs: Vec<TerminalDir>,
         index: usize,
     },
+    /// The base branch menu of a pull request (`u`). `index` is the
+    /// selected entry of `bases`.
+    PrMenu {
+        bead: BeadId,
+        name: String,
+        branch: String,
+        bases: Vec<BaseBranch>,
+        index: usize,
+    },
+    /// Asks before a pull request when the worktree has files with changes
+    /// that are not committed: the pull request does not contain them.
+    ConfirmPr {
+        bead: BeadId,
+        branch: String,
+        base: String,
+        uncommitted: u32,
+    },
     Error {
         title: String,
         body: String,
     },
+}
+
+/// The session of the base branch menu (`u`), and the base branches when
+/// the menu is open.
+#[derive(Debug, Clone)]
+struct PrMenu {
+    bead: BeadId,
+    /// The session name.
+    name: String,
+    /// The session branch.
+    branch: String,
+    bases: Vec<BaseBranch>,
 }
 
 /// The inputs of a new [`App`].
@@ -664,6 +722,8 @@ pub struct App {
     pub default_agent: String,
     /// How the terminal menu opens a window outside bdm.
     pub window: Option<WindowMode>,
+    /// The branches with a pull request job that runs.
+    pull_requests: HashSet<String>,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
     /// The last change of a bead that failed, for the next form of the bead.
@@ -727,6 +787,7 @@ impl App {
             agents: init.agents,
             default_agent: init.default_agent,
             window: init.window,
+            pull_requests: HashSet::new(),
             draft: None,
             edit_draft: None,
             created: None,
@@ -1545,6 +1606,39 @@ impl App {
             Overlay::TerminalMenu { dirs, index } => {
                 self.on_terminal_menu_key(dirs, index, key.code, cmds)
             }
+            Overlay::PrMenu {
+                bead,
+                name,
+                branch,
+                bases,
+                index,
+            } => {
+                let menu = PrMenu {
+                    bead,
+                    name,
+                    branch,
+                    bases,
+                };
+                self.on_pr_menu_key(menu, index, key.code, cmds)
+            }
+            Overlay::ConfirmPr {
+                bead,
+                branch,
+                base,
+                uncommitted,
+            } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.push_pull_request(bead, branch, base, cmds);
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmPr {
+                    bead,
+                    branch,
+                    base,
+                    uncommitted,
+                }),
+            },
             Overlay::BeadForm(form) => self.on_form_key(form, key, cmds),
             Overlay::CloseReason { bead, mut input } => match key.code {
                 KeyCode::Esc => None,
@@ -1742,6 +1836,7 @@ impl App {
             KeyCode::Char('p') => self.open_prompt(),
             KeyCode::Char('x') => self.confirm_stop(),
             KeyCode::Char('D') => self.confirm_remove(),
+            KeyCode::Char('u') => self.load_pr_bases(cmds),
             KeyCode::Char('r') => self.resume(cmds),
             KeyCode::Char('R') => {
                 for entry in self.details.values_mut() {
@@ -2412,6 +2507,164 @@ impl App {
         self.flash(Level::Info, text);
     }
 
+    /// `u`: lists the base branches for a pull request of the branch of the
+    /// selected session. The base branch menu opens when the list comes.
+    fn load_pr_bases(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(id) = self.selected_id().cloned() else {
+            return;
+        };
+        let session = self
+            .selected_session()
+            .map(|s| (s.session.name.clone(), s.session.worktree.clone()));
+        let text = match session {
+            None if self.title_selected() => self.no_agent_text(&id),
+            None => format!("No agent on {}.", label(&id)),
+            Some((name, None)) => format!(
+                "The agent {name} on {} has no worktree, so it has no branch for a pull request.",
+                label(&id)
+            ),
+            Some((_, Some(tree))) if self.pull_requests.contains(&tree.branch) => {
+                format!("bdm pushes {} and opens its pull request now.", tree.branch)
+            }
+            Some((name, Some(tree))) => {
+                cmds.push(Cmd::LoadPrBases {
+                    bead: id,
+                    name,
+                    branch: tree.branch,
+                });
+                return;
+            }
+        };
+        self.flash(Level::Info, text);
+    }
+
+    /// Opens the base branch menu of the session `name` with the base
+    /// branch selected: the first entry of `bases`.
+    fn open_pr_menu(&mut self, menu: PrMenu, result: Result<Vec<BaseBranch>, String>) {
+        let bases = match result {
+            Ok(bases) => bases,
+            Err(error) => {
+                let title = format!("Cannot list the branches for {}", menu.branch);
+                self.report_error(title, error);
+                return;
+            }
+        };
+        // A dialog or the live focus that came after `u` keeps the keys.
+        if self.overlay.is_some() || self.focus.is_some() {
+            return;
+        }
+        if bases.is_empty() {
+            let text = format!("No branch other than {} for a pull request.", menu.branch);
+            self.flash(Level::Info, text);
+            return;
+        }
+        self.overlay = Some(Overlay::PrMenu {
+            bead: menu.bead,
+            name: menu.name,
+            branch: menu.branch,
+            bases,
+            index: 0,
+        });
+    }
+
+    /// The keys of the base branch menu. `⏎` pushes the branch and opens the
+    /// pull request to the selected base branch, after a confirmation when
+    /// the worktree has files with changes that are not committed.
+    fn on_pr_menu_key(
+        &mut self,
+        menu: PrMenu,
+        index: usize,
+        code: KeyCode,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let last = menu.bases.len().saturating_sub(1);
+        let index = match code {
+            KeyCode::Esc | KeyCode::Char('q') => return None,
+            KeyCode::Char('j') | KeyCode::Down => (index + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => index.saturating_sub(1),
+            KeyCode::Enter => {
+                let base = menu.bases.into_iter().nth(index)?.name;
+                let uncommitted = self.uncommitted_of(&menu.name);
+                if uncommitted > 0 {
+                    return Some(Overlay::ConfirmPr {
+                        bead: menu.bead,
+                        branch: menu.branch,
+                        base,
+                        uncommitted,
+                    });
+                }
+                self.push_pull_request(menu.bead, menu.branch, base, cmds);
+                return None;
+            }
+            _ => index,
+        };
+        Some(Overlay::PrMenu {
+            bead: menu.bead,
+            name: menu.name,
+            branch: menu.branch,
+            bases: menu.bases,
+            index,
+        })
+    }
+
+    /// The files with changes that are not committed in the worktree of the
+    /// session `name`, from the last worktree check.
+    fn uncommitted_of(&self, name: &str) -> u32 {
+        self.sessions
+            .iter()
+            .find(|s| s.session.name == name)
+            .and_then(|s| match &s.worktree_state {
+                Some(WorktreeState::Known(counts)) => Some(counts.uncommitted()),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    fn push_pull_request(
+        &mut self,
+        bead: BeadId,
+        branch: String,
+        base: String,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        let text = format!("Pushing {branch} and opening a pull request to {base}…");
+        self.flash(Level::Info, text);
+        self.pull_requests.insert(branch.clone());
+        cmds.push(Cmd::OpenPullRequest { bead, branch, base });
+    }
+
+    fn on_pull_request(
+        &mut self,
+        bead: &BeadId,
+        branch: &str,
+        result: Result<pull_request::Done, String>,
+    ) {
+        self.pull_requests.remove(branch);
+        let done = match result {
+            Ok(done) => done,
+            Err(error) => {
+                let title = format!("Cannot open a pull request for {}", label(bead));
+                self.report_error(title, error);
+                return;
+            }
+        };
+        let url = &done.opened.url;
+        let text = if done.opened.created {
+            format!("Opened a pull request for {}: {url}", label(bead))
+        } else {
+            format!("The push updated the open pull request {url}")
+        };
+        self.flash(Level::Info, text);
+        if let CommentOutcome::Failed(error) = done.comment {
+            let text = format!(
+                "Cannot add the comment {} to {}: {error}",
+                pull_request::comment_text(url),
+                label(bead)
+            );
+            self.notice(Level::Warn, text);
+        }
+    }
+
     fn on_worktree_removed(&mut self, name: &str, result: Result<RemovedWorktree, String>) {
         let removed = match result {
             Ok(removed) => removed,
@@ -2874,6 +3127,25 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::TerminalDirs { dirs, error } => app.open_terminal_menu(dirs, error),
         Msg::Terminals(list) => app.on_terminals(list, &mut cmds),
         Msg::TerminalStarted(view) => app.on_terminal_started(view, &mut cmds),
+        Msg::PrBases {
+            bead,
+            name,
+            branch,
+            result,
+        } => {
+            let menu = PrMenu {
+                bead,
+                name,
+                branch,
+                bases: Vec::new(),
+            };
+            app.open_pr_menu(menu, result);
+        }
+        Msg::PullRequestDone {
+            bead,
+            branch,
+            result,
+        } => app.on_pull_request(&bead, &branch, result),
     }
     app.sync(&mut cmds);
     app.dirty |= changed;

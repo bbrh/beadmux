@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use ansi_to_tui::IntoText;
 use beadmux_beads::{
-    BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop, NewBead,
-    ReloadReason, WatchConfig, WorkspaceWatcher,
+    BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
+    NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
 };
+use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
@@ -26,7 +27,8 @@ use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
-use crate::context::{AgentCli, project_root_of};
+use crate::context::{AgentCli, project_root_of, workspace_bd};
+use crate::pull_request::{self, Target};
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -42,6 +44,10 @@ const MAX_BEAD_RELOAD: usize = 50;
 /// The time after a failure of the pane mirror of a session before the pane
 /// stream tries tmux control mode again for that session.
 const MIRROR_RETRY: Duration = Duration::from_secs(10);
+
+/// The time limit of all steps of a pull request. Each git and `gh` call
+/// also has its own limit.
+const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
@@ -63,8 +69,13 @@ pub struct Executor {
     agent_clis: Vec<AgentCli>,
     /// The id of the default agent (`agent.default`).
     default_agent: String,
-    /// The directory that contains the workspace, for the terminal menu.
+    /// The directory that contains the workspace, for the terminal menu
+    /// and the pull requests.
     project_root: PathBuf,
+    /// The setting `agent.base_branch`, for the base branch menu.
+    base_branch: Option<String>,
+    /// The `bd` CLI for the bead comment of a pull request.
+    bd: BdCli,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -90,6 +101,7 @@ impl Executor {
         let (detail, detail_rx) = mpsc::unbounded_channel();
         let (summary, summary_rx) = mpsc::channel(1);
         let project_root = project_root_of(&workspace);
+        let bd = workspace_bd(config, &workspace);
         let source = SummarySource {
             runtime: runtime.clone(),
             project_root: project_root.clone(),
@@ -162,6 +174,8 @@ impl Executor {
             agent_clis,
             default_agent: config.agent.default.clone(),
             project_root,
+            base_branch: config.agent.base_branch.clone(),
+            bd,
             tasks,
         }
     }
@@ -385,6 +399,48 @@ impl Executor {
                         }
                     };
                     let _ = tx.send(msg);
+                });
+            }
+            Cmd::LoadPrBases { bead, name, branch } => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                let setting = self.base_branch.clone();
+                tokio::spawn(async move {
+                    let result =
+                        beadmux_core::worktree::base_branches(&root, setting.as_deref(), &branch)
+                            .await
+                            .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::PrBases {
+                        bead,
+                        name,
+                        branch,
+                        result,
+                    });
+                });
+            }
+            Cmd::OpenPullRequest { bead, branch, base } => {
+                let (beads, bd) = (Arc::clone(&self.beads), self.bd.clone());
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let target = Target {
+                        bead: bead.clone(),
+                        branch: branch.clone(),
+                        base,
+                    };
+                    let runner = SystemRunner::default();
+                    let job = pull_request::open(&runner, beads.as_ref(), &bd, &root, &target);
+                    let result = match tokio::time::timeout(PULL_REQUEST_TIMEOUT, job).await {
+                        Ok(Ok(done)) => Ok(done),
+                        Ok(Err(e)) => Err(format!("{e:#}")),
+                        Err(_) => Err(format!(
+                            "the steps did not finish in {}s",
+                            PULL_REQUEST_TIMEOUT.as_secs()
+                        )),
+                    };
+                    let _ = tx.send(Msg::PullRequestDone {
+                        bead,
+                        branch,
+                        result,
+                    });
                 });
             }
             Cmd::SendPrompt { name, text } => {

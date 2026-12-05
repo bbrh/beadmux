@@ -114,6 +114,18 @@ impl BdCli {
         &self.inner.config
     }
 
+    /// Runs `bd comments add -- <id> <text>`. `bdm` adds the comment with
+    /// the CLI also when the TUI uses `bd serve`. No write check: after a
+    /// [`BeadsError::Timeout`], the comment can exist.
+    pub async fn add_comment(&self, id: &BeadId, text: &str) -> Result<(), BeadsError> {
+        // After `--`, a text that starts with `-` stays a value.
+        let args = argv(&["comments", "add", "--", id.as_str(), text]);
+        self.run(args)
+            .await
+            .map(|_| ())
+            .map_err(|e| not_found(e, id))
+    }
+
     fn jobs(&self) -> &mpsc::UnboundedSender<Job> {
         self.inner.jobs.get_or_init(|| {
             let (tx, rx) = mpsc::unbounded_channel();

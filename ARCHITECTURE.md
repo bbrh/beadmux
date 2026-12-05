@@ -93,7 +93,9 @@ that `bdm` builds from it.
 The external programs are `bd`, `tmux` and the agent CLI: `claude`, `codex`
 or `opencode`. `bdm` calls each one as a child process. The agent calls `bd`
 itself, to read and close its bead. Only Claude Code runs `bdm hook` (8.5).
-For Codex and OpenCode, pane parsing gives the status (8.6).
+For Codex and OpenCode, pane parsing gives the status (8.6). `git` and the
+optional GitHub CLI `gh` push a session branch and open its pull request on
+the host (8.15).
 
 ## 4. Process model
 
@@ -163,13 +165,15 @@ beadmux/
 │   │       ├── project_git.rs  # the git data of the project summary
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
+│   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, stop, hook, doctor, agent-exec
+│           ├── cli/            # clap: start, ls, attach, stop, hook, pr, doctor, agent-exec
+│           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
@@ -325,6 +329,7 @@ Rules for the model:
 | `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
 | `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] --json` | Create a bead from the UI (`+`). | 2 |
 | `bd update [--title=<t>] [--type=<type>] [--priority=<p>] [--parent=<id>] [--description=<d>] -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
+| `bd comments add -- <id> <text>` | Add the comment `PR: <url>` after a pull request (8.15). Also with the `bd serve` backend. | 3 |
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
 | `bd list --all --limit 0 --id=<id>,<id> --json` | Load only the beads of new journal records (7.3). | 3 |
@@ -2391,6 +2396,77 @@ A terminal runs on the host without a sandbox, in the environment of the
 tmux server or of `bdm`. The limit of 8.13 applies: a git command, a build
 or a test in a worktree can run code of the agent.
 
+### 8.15 Pull requests
+
+The agent commits on its session branch, but it does not push. Its sandbox
+(8.13) gives it no network access to the git host and no token, and its
+prompt stays the same. `bdm` pushes the branch and opens the pull request
+on the host, with the git and `gh` login of the operator. The `u` key (9.5)
+and `bdm pr <bead|session> [--base <branch>]` start the same steps.
+
+`bdm pr` selects the session with the name `<session>`, else the one
+session of the bead with a worktree. A bead with more than one such session
+needs the session name. The default base branch is `agent.base_branch`,
+else the branch of the main worktree (8.9). The TUI menu lists the base
+branches with `worktree::base_branches`: `git for-each-ref` on
+`refs/heads/` and `refs/remotes/origin/`, with `--no-optional-locks`. The
+base branch comes first, then the local branches, then the branches of
+`origin` that are not local. The session branch and `origin/HEAD` are not
+in the list. git does not ask the remote, so `git fetch` adds new remote
+branches.
+
+The steps (`pull_request::open` in `beadmux-core`):
+
+1. `bdm` refuses a session without a worktree. The base must be
+   `refs/heads/<base>` or `refs/remotes/origin/<base>`. The local branch
+   comes first. `git rev-list --count <base>..refs/heads/<branch>` must
+   give more than 0, else `bdm` refuses the branch and pushes nothing.
+2. Files with changes that are not committed (the counts of 8.9): the TUI
+   asks `Open a pull request of <branch> to <base>? y/n` and shows the
+   number of files. `bdm pr` writes a warning and continues. The pull
+   request does not contain these changes.
+3. `git push -u origin <branch>` in the project root.
+4. `gh pr view <branch> --json url,state`. When the branch has an `OPEN`
+   pull request, the push of step 3 updated it, and `bdm` makes no second
+   pull request. A merged or closed pull request does not count.
+5. Else `gh pr create --base=<base> --head=<branch> --title=<title>
+   --body-file=<file>`. The title is the bead title, else the bead id. The
+   body has the line `Bead: <id>`, the bead description (at most 4000
+   characters, with a note when `bdm` cuts it) and the subjects of the
+   commits of the branch, oldest first (at most 50, then `- and <n> more`).
+   The URL is the last line of the output that starts with `http`.
+6. The TUI and `bdm pr` show the URL. `bdm pr` writes it to stdout, and the
+   other messages to stderr.
+7. `bd comments add -- <id> "PR: <url>"` (7.1). `bdm` reads the comments of
+   the bead first and adds no second comment with the same URL. `bdm` runs
+   the `bd` CLI also with the `bd serve` backend. A failed comment is a
+   warning: the pull request stays.
+
+Security and limits:
+
+- All calls use argv elements, never a shell. The bead description goes
+  into a temporary body file with the mode 0600. The title is one argv
+  element `--title=<title>`, and the git calls put `--end-of-options`
+  before a revision, so bead text and branch names never become flags.
+- The environment of git and `gh` has `GIT_TERMINAL_PROMPT=0`,
+  `GH_PROMPT_DISABLED=1` and `GH_NO_UPDATE_NOTIFIER=1`, and no `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR`. stdin is null, so
+  a call never waits for a password.
+- `git push` has a time limit of 300 seconds, because it runs the
+  `pre-push` hook. The other calls have 60 seconds. In the TUI, the full
+  job has 600 seconds.
+- `git push` runs the hooks of the repository on the host, without a
+  sandbox. The limit of 8.13 applies: a branch can contain code of the
+  agent, and a hook of the main repository runs on its commits.
+- The TUI runs one job for each branch at a time. A second `u` on the same
+  branch shows a message.
+- A missing `gh` gives `gh is not installed`. `bdm doctor` shows `gh` and
+  the `Logged in` line of `gh auth status`, never the token lines. A
+  missing or failed `gh` gives a warning and does not change the exit
+  code.
+- The executor runs the steps in a background task. An error opens the
+  error dialog with the message of git or `gh`, for example a refused push.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -2567,7 +2643,7 @@ applies to a terminal too.
   default, the selected session is the most urgent live session, else the
   newest session. `[` and `]` select the previous or next session. A choice by
   `[`, `]`, `Enter`, a start, `n` or `N` stays until that session goes away.
-- `Enter`, `f`, `p`, `x`, `r`, `D` and the pane stream use the selected
+- `Enter`, `f`, `p`, `x`, `r`, `D`, `u` and the pane stream use the selected
   session.
 - `D` on an exited session with a worktree asks `Remove the worktree of
   <name>? y/b/n`. The dialog shows the path and the last git state of the
@@ -2605,6 +2681,16 @@ applies to a terminal too.
   start confirmation follows and keeps the agent. `Esc` and `q` close the
   menu. The executor checks the CLI of the selected agent before the start
   (8.3). A missing CLI gives an error dialog with the install hint.
+- `u` on a session with a worktree sends `Cmd::LoadPrBases`, and the
+  result opens the base branch menu of 8.15. Each row shows the branch
+  name and where git has it: `local`, `origin` or both, and `base` on the
+  base branch. The menu selects the base branch first. `j` `k` select a
+  branch, `Enter` sends `Cmd::OpenPullRequest`, and `Esc` and `q` close the
+  menu. With files that are not committed, the confirmation of 8.15 comes
+  before the command. The status bar shows `Pushing <branch> and opening a
+  pull request to <base>…`, then the URL. `u` on a session without a
+  worktree shows a message. The status bar shows the hint `u pull request`
+  when the selected session has commits that are not in the base branch.
 
 ### 9.6 Bead actions
 

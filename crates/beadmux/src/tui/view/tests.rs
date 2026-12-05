@@ -880,3 +880,34 @@ async fn project_summary_shows_each_section_of_a_repository() {
     assert_eq!(right_panel(&session), right_panel(&title));
     assert_snapshot!(title);
 }
+
+#[test]
+fn pull_request_menu_and_confirmation() {
+    let mut app = loaded(110, 12);
+    let base = |name: &str, local: bool, remote: bool| beadmux_core::BaseBranch {
+        name: name.to_owned(),
+        local,
+        remote,
+    };
+    let msg = Msg::PrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        result: Ok(vec![
+            base("main", true, true),
+            base("feature", true, false),
+            base("release", false, true),
+        ]),
+    };
+    update(&mut app, msg);
+    press(&mut app, 'j');
+    let menu = draw(&app);
+    app.overlay = Some(crate::tui::app::Overlay::ConfirmPr {
+        bead: BeadId::from("bdtest-hkd.2"),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        base: "main".to_owned(),
+        uncommitted: 3,
+    });
+    let confirm = draw(&app);
+    assert_snapshot!(format!("{menu}\n{confirm}"));
+}

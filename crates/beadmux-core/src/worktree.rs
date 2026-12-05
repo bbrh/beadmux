@@ -28,6 +28,10 @@
 //! branch of the main worktree ([`main_branch`]). `git rev-list` does not see
 //! a squash merge or a rebase merge, so their commits stay in the count.
 //!
+//! [`base_branches`] lists the branches that a pull request can go to: the
+//! base branch first, then the local branches, then the branches of
+//! `origin` that git knows already (ARCHITECTURE 8.15).
+//!
 //! The agent can write each file in its worktree, also the `.git` file and
 //! the `.git` files of submodules. A `.git` file can point to a repository
 //! whose configuration runs a command, for example `core.fsmonitor`. So the
@@ -57,6 +61,8 @@ use crate::session::model::Worktree;
 pub const DEFAULT_WORKTREE_DIR: &str = ".bdm/worktrees";
 /// The prefix of the branches of `bdm`.
 pub const BRANCH_PREFIX: &str = "bead/";
+/// The remote of the pull requests.
+pub const REMOTE: &str = "origin";
 /// The content of the `.gitignore` file of the worktree directory.
 const GITIGNORE: &str = "*\n";
 /// The time limit of one git call. `git worktree add` checks out the files
@@ -69,7 +75,7 @@ pub(crate) const STATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// never takes `index.lock` while the agent runs git.
 pub(crate) const NO_OPTIONAL_LOCKS: &str = "--no-optional-locks";
 /// Environment variables that point git to another repository.
-const GIT_REPO_ENV: [&str; 4] = [
+pub(crate) const GIT_REPO_ENV: [&str; 4] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -141,6 +147,18 @@ impl WorktreeCounts {
     pub fn has_work(&self) -> bool {
         self.uncommitted() > 0 || self.unmerged_commits > 0
     }
+}
+
+/// A branch that a pull request can go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseBranch {
+    /// The branch name without `refs/heads/` or `refs/remotes/origin/`, for
+    /// example `main`.
+    pub name: String,
+    /// The repository has the local branch `refs/heads/<name>`.
+    pub local: bool,
+    /// git knows the branch `refs/remotes/origin/<name>`.
+    pub remote: bool,
 }
 
 /// The git state of the project root.
@@ -520,6 +538,77 @@ pub(crate) async fn main_branch(project_root: &Path) -> Result<String> {
             path: project_root.to_path_buf(),
             reason: "the main worktree has no branch checked out. Set agent.base_branch".to_owned(),
         })
+}
+
+/// The base branch: `setting` (the value of `agent.base_branch`), else the
+/// branch of the main worktree.
+pub async fn base_branch(project_root: &Path, setting: Option<&str>) -> Result<String> {
+    match setting {
+        Some(base) => Ok(base.to_owned()),
+        None => main_branch(project_root).await,
+    }
+}
+
+/// The branches that a pull request of the branch `exclude` can go to: the
+/// base branch first (see [`base_branch`]), then the local branches, then
+/// the branches of `origin` that git knows and that are not local. git does
+/// not ask the remote, so a `git fetch` adds new remote branches.
+pub async fn base_branches(
+    project_root: &Path,
+    setting: Option<&str>,
+    exclude: &str,
+) -> Result<Vec<BaseBranch>> {
+    let base = base_branch(project_root, setting).await?;
+    let args = [
+        NO_OPTIONAL_LOCKS.into(),
+        "for-each-ref".into(),
+        "--format=%(refname)".into(),
+        "refs/heads/".into(),
+        format!("refs/remotes/{REMOTE}/").into(),
+    ];
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    Ok(parse_branch_refs(&text, &base, exclude))
+}
+
+/// Builds the list of [`base_branches`] from the output of `git
+/// for-each-ref --format=%(refname)`. git sorts by the ref name, so the
+/// local branches come before the remote branches. `refs/remotes/origin/HEAD`
+/// is not a branch. The base branch comes first, also when git has no ref
+/// for it.
+fn parse_branch_refs(text: &str, base: &str, exclude: &str) -> Vec<BaseBranch> {
+    let remote_prefix = format!("refs/remotes/{REMOTE}/");
+    let mut out = vec![BaseBranch {
+        name: base.to_owned(),
+        local: false,
+        remote: false,
+    }];
+    for line in text.lines() {
+        let (name, local) = match line.strip_prefix("refs/heads/") {
+            Some(name) => (name, true),
+            None => match line.strip_prefix(&remote_prefix) {
+                Some("HEAD") | None => continue,
+                Some(name) => (name, false),
+            },
+        };
+        let index = match out.iter().position(|branch| branch.name == name) {
+            Some(index) => index,
+            None => {
+                out.push(BaseBranch {
+                    name: name.to_owned(),
+                    local: false,
+                    remote: false,
+                });
+                out.len() - 1
+            }
+        };
+        if local {
+            out[index].local = true;
+        } else {
+            out[index].remote = true;
+        }
+    }
+    out.retain(|branch| !branch.name.is_empty() && branch.name != exclude);
+    out
 }
 
 /// `git worktree list --porcelain` with `--no-optional-locks` and the time
@@ -923,6 +1012,79 @@ prunable gitdir file points to non-existent location
         make_worktrees_root(&outside, &top).unwrap();
         assert!(outside.is_dir());
         assert!(!outside.join(".gitignore").exists());
+    }
+
+    #[test]
+    fn the_base_branch_comes_first_and_the_session_branch_is_not_a_base() {
+        let text = "refs/heads/bead/x\nrefs/heads/feature\nrefs/heads/main\n\
+                    refs/remotes/origin/HEAD\nrefs/remotes/origin/main\n\
+                    refs/remotes/origin/release\nrefs/remotes/upstream/other\n";
+        let branch = |name: &str, local: bool, remote: bool| BaseBranch {
+            name: name.to_owned(),
+            local,
+            remote,
+        };
+        assert_eq!(
+            parse_branch_refs(text, "main", "bead/x"),
+            vec![
+                branch("main", true, true),
+                branch("feature", true, false),
+                branch("release", false, true),
+            ]
+        );
+        // A base branch without a ref stays first. The session branch can
+        // be the base branch too: then it is not in the list.
+        assert_eq!(
+            parse_branch_refs("refs/heads/feature\n", "trunk", "bead/y"),
+            vec![
+                branch("trunk", false, false),
+                branch("feature", true, false)
+            ]
+        );
+        assert_eq!(
+            parse_branch_refs("refs/heads/main\n", "main", "main"),
+            Vec::<BaseBranch>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn base_branches_lists_the_local_and_the_known_remote_branches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let origin = dir.path().canonicalize().unwrap().join("origin.git");
+        run(
+            dir.path(),
+            &["init", "-q", "--bare", origin.to_str().unwrap()],
+        );
+        run(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        run(&root, &["branch", "release"]);
+        run(&root, &["push", "-q", "origin", "main", "release"]);
+        run(&root, &["fetch", "-q", "origin"]);
+        run(&root, &["branch", "-q", "-D", "release"]);
+        run(&root, &["branch", "topic"]);
+        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+            .await
+            .unwrap()
+            .worktree;
+        let names = |list: Vec<BaseBranch>| -> Vec<String> {
+            list.into_iter().map(|branch| branch.name).collect()
+        };
+        assert_eq!(
+            names(base_branches(&root, None, &tree.branch).await.unwrap()),
+            ["main", "topic", "release"]
+        );
+        assert_eq!(
+            names(
+                base_branches(&root, Some("topic"), &tree.branch)
+                    .await
+                    .unwrap()
+            ),
+            ["topic", "main", "release"]
+        );
+        assert_eq!(base_branch(&root, None).await.unwrap(), "main");
     }
 
     #[test]

@@ -261,6 +261,21 @@ committed, or commits that are not in the base branch.
   directory in a window outside `bdm` instead: a new window in your tmux
   when `bdm` runs inside tmux, else the program of the setting
   `ui.terminal_command`. See ARCHITECTURE 8.14.
+- A pull request of a session branch (`u`, or `bdm pr`). The agent does not
+  push: `bdm` pushes the branch on the host with your git and `gh` login.
+  The sandbox and the prompt of the agent stay the same, so the agent gets
+  no access to the git host and no token. `u` opens a menu of base
+  branches: first the base branch, then the local branches, then the
+  branches of `origin`. `bdm` refuses a branch without commits that are not
+  in the base branch. For changes that are not committed, the TUI asks for
+  a confirmation and `bdm pr` writes a warning: the pull request does not
+  contain them. `bdm` runs `git push -u origin <branch>` in the project
+  root. When the branch has an open pull request, the push updates it and
+  `bdm` makes no second pull request. Else `gh pr create` opens a pull
+  request with the title of the bead. The body has the bead id, the
+  description of the bead and the commit subjects. `bdm` shows the URL and
+  adds the comment `PR: <url>` to the bead with `bd comments add`. See
+  ARCHITECTURE 8.15.
 
 ## Supported agents
 
@@ -536,6 +551,9 @@ Limits of the sandbox of Codex:
   inside your own tmux, add `set -s extended-keys always` and
   `set -s extended-keys-format csi-u` to `~/.tmux.conf`. These settings
   change the keys of all programs in that tmux server.
+- Optional: the GitHub CLI `gh`, for `bdm pr` and the `u` key. Log in with
+  `gh auth login`, and give the repository a remote `origin`. `bdm doctor`
+  shows `gh` and its login, and a missing `gh` gives only a warning.
 - Rust 1.90 or later to build `bdm`.
 
 ## Install
@@ -555,7 +573,7 @@ cargo install --path crates/beadmux --locked
 ```
 
 Then run `bdm doctor` in a project with a beads workspace. It checks `bd`,
-tmux, the sandbox and the CLI of each agent.
+tmux, the sandbox, the CLI of each agent and `gh`.
 
 ## Usage
 
@@ -574,7 +592,9 @@ bdm stop <bead-id|session>      # Stop an agent
 bdm resume <bead-id|session>    # Resume an agent that exited
 bdm remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
 bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
-bdm doctor                      # Check bd, tmux, the sandbox and the CLI of each agent definition
+bdm pr <bead-id|session>        # Push the branch of an agent and open a pull request with gh
+bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
+bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
 ```
 
 When a bead has more than one live agent, give the session name. `bdm ls`
@@ -644,6 +664,7 @@ shows an error.
 | `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
 | `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
+| `u` | Push the branch of the selected agent and open a pull request. `j` `k` select the base branch, `Enter` pushes and opens the pull request, `Esc` closes the menu. The status bar shows `u pull request` for a branch with commits that are not in the base branch |
 | `c` | Claim the bead (`bd update --claim`) |
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |

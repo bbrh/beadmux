@@ -2,6 +2,8 @@
 //! right.
 
 use beadmux_beads::BeadStatus;
+use beadmux_core::WorktreeState;
+use beadmux_core::runtime::SessionView;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -97,6 +99,8 @@ fn hint_set(app: &App) -> Hints {
             }
             return Hints { set, last: None };
         }
+        Some(Overlay::PrMenu { .. }) => keymap::PR_MENU_HINTS,
+        Some(Overlay::ConfirmPr { .. }) => keymap::CONFIRM_PR_HINTS,
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
         Some(Overlay::ConfirmStopTerminal { .. }) => keymap::CONFIRM_STOP_TERMINAL_HINTS,
@@ -145,6 +149,10 @@ fn bead_hints(app: &App) -> Hints {
     if session.is_some_and(|view| !view.is_live() && view.session.worktree.is_some()) {
         set.insert(1, keymap::REMOVE_WORKTREE_HINT);
     }
+    if session.is_some_and(has_unmerged_commits) {
+        // The last hint: it shows only when the others fit.
+        set.push(keymap::PULL_REQUEST_HINT);
+    }
     if app.project_selected() {
         // The project section is not a bead. Each project session has its
         // own row.
@@ -157,6 +165,12 @@ fn bead_hints(app: &App) -> Hints {
         set,
         last: Some(keymap::HELP_HINT),
     }
+}
+
+/// True when the last worktree check found commits of the session branch
+/// that are not in the base branch.
+fn has_unmerged_commits(view: &SessionView) -> bool {
+    matches!(&view.worktree_state, Some(WorktreeState::Known(counts)) if counts.unmerged_commits > 0)
 }
 
 /// The hints that fit in `width` columns, as `key label` pairs.

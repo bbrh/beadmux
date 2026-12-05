@@ -1,8 +1,9 @@
 //! Dialogs over the main screen: help, prompt and close reason inputs, the
-//! status menu, the agent menu, the terminal menu, the bead form,
-//! confirmations and errors.
+//! status menu, the agent menu, the terminal menu, the base branch menu of
+//! a pull request, the bead form, confirmations and errors.
 
 use beadmux_beads::{BeadId, NewBead};
+use beadmux_core::BaseBranch;
 use beadmux_core::terminal::TerminalDir;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -44,6 +45,49 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
         Overlay::TerminalMenu { dirs, index } => {
             terminal_menu(dirs, *index, area, buf);
+            None
+        }
+        Overlay::PrMenu {
+            branch,
+            bases,
+            index,
+            ..
+        } => {
+            pr_menu(branch, bases, *index, area, buf);
+            None
+        }
+        Overlay::ConfirmPr {
+            branch,
+            base,
+            uncommitted,
+            ..
+        } => {
+            let noun = if *uncommitted == 1 { "file" } else { "files" };
+            let verb = if *uncommitted == 1 { "has" } else { "have" };
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw("Open a pull request of "),
+                    Span::styled(branch.clone(), theme::accent()),
+                    Span::raw(" to "),
+                    Span::styled(base.clone(), theme::accent()),
+                    Span::raw("? y/n"),
+                ]),
+                Line::styled(
+                    format!(
+                        "{uncommitted} {noun} in the worktree {verb} changes that are not \
+                         committed. The pull request does not contain them."
+                    ),
+                    theme::dim(),
+                ),
+            ];
+            dialog(
+                area,
+                buf,
+                " Pull request ",
+                theme::ACCENT_BRIGHT,
+                64,
+                &lines,
+            );
             None
         }
         Overlay::BeadForm(form) => bead_form(form, area, buf),
@@ -399,6 +443,75 @@ fn terminal_menu(dirs: &[TerminalDir], index: usize, area: Rect, buf: &mut Buffe
         TERMINAL_MENU_WIDTH,
         &lines,
     );
+}
+
+/// The width of the base branch menu.
+const PR_MENU_WIDTH: u16 = 64;
+
+/// The base branch menu of a pull request: the base branch first, then the
+/// other branches, each with its place: local, origin or both. A long list
+/// shows a window of rows around the selected row.
+fn pr_menu(branch: &str, bases: &[BaseBranch], index: usize, area: Rect, buf: &mut Buffer) {
+    // The border, the padding and the pointer of the dialog.
+    let room = usize::from(PR_MENU_WIDTH.min(area.width.saturating_sub(4))).saturating_sub(6);
+    let names: Vec<String> = bases
+        .iter()
+        .map(|base| text::truncate(&base.name, room * 2 / 3))
+        .collect();
+    let name_width = names.iter().map(|n| text::width(n)).max().unwrap_or(0) + 2;
+    // The question line and the rows.
+    let rows = usize::from(area.height.saturating_sub(5)).max(1);
+    let first = (index + 1).saturating_sub(rows);
+    let mut lines = vec![Line::styled("Select the base branch.", theme::dim())];
+    lines.extend(
+        bases
+            .iter()
+            .zip(names)
+            .enumerate()
+            .skip(first)
+            .take(rows)
+            .map(|(i, (base, name))| {
+                let selected = i == index;
+                let pointer = if selected { "› " } else { "  " };
+                let name_style = if selected {
+                    theme::accent_bold()
+                } else {
+                    Style::new()
+                };
+                let place = base_place(base, i == 0);
+                let place = text::truncate(&place, room.saturating_sub(name_width));
+                Line::from(vec![
+                    Span::styled(pointer, theme::accent_bold()),
+                    Span::styled(text::pad(&name, name_width), name_style),
+                    Span::styled(place, theme::dim()),
+                ])
+            }),
+    );
+    let title = format!(" Pull request of {} ", text::truncate(branch, room));
+    dialog(
+        area,
+        buf,
+        &title,
+        theme::ACCENT_BRIGHT,
+        PR_MENU_WIDTH,
+        &lines,
+    );
+}
+
+/// Where a base branch is, for the base branch menu, for example
+/// `base · local, origin`.
+fn base_place(base: &BaseBranch, first: bool) -> String {
+    let place = match (base.local, base.remote) {
+        (true, true) => "local, origin",
+        (true, false) => "local",
+        (false, true) => "origin",
+        (false, false) => "not found",
+    };
+    if first {
+        format!("base · {place}")
+    } else {
+        place.to_owned()
+    }
 }
 
 /// The most rows that the description in the bead form shows.

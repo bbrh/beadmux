@@ -1,8 +1,8 @@
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
-use beadmux_core::AgentStatus;
 use beadmux_core::config::PanelView;
 use beadmux_core::runtime::StartWarning;
+use beadmux_core::{AgentStatus, WorktreeCounts};
 use chrono::TimeDelta;
 use crossterm::event::KeyCode;
 use ratatui::text::Text;
@@ -3286,4 +3286,240 @@ fn the_agent_menu_needs_tmux() {
     assert!(press(&mut app, 't').is_empty());
     assert!(app.overlay.is_none());
     assert_eq!(flash_text(&app), "tmux is not installed.");
+}
+
+fn base(name: &str, local: bool, remote: bool) -> BaseBranch {
+    BaseBranch {
+        name: name.to_owned(),
+        local,
+        remote,
+    }
+}
+
+/// The base branches of the session `bdm-bdtest-hkd_2-2`: the base branch
+/// first, without the session branch.
+fn pr_bases_msg() -> Msg {
+    Msg::PrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        result: Ok(vec![
+            base("main", true, true),
+            base("feature", true, false),
+            base("release", false, true),
+        ]),
+    }
+}
+
+fn pr_menu(app: &App) -> Option<(Vec<&str>, usize)> {
+    match &app.overlay {
+        Some(Overlay::PrMenu { bases, index, .. }) => {
+            Some((bases.iter().map(|b| b.name.as_str()).collect(), *index))
+        }
+        _ => None,
+    }
+}
+
+/// An app with a second session on `bdtest-hkd.2` with a worktree, and the
+/// worktree state `counts`. The second session is selected.
+fn app_with_worktree(counts: Option<WorktreeCounts>) -> App {
+    let mut app = loaded(120, 30);
+    let mut list = (*sessions()).clone();
+    let mut extra = testutil::extra_session("bdtest-hkd.2", AgentStatus::Idle, 2);
+    extra.worktree_state = counts.map(WorktreeState::Known);
+    list.push(extra);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Char(']')));
+    assert_eq!(
+        app.selected_session().map(|s| s.session.name.as_str()),
+        Some("bdm-bdtest-hkd_2-2")
+    );
+    app
+}
+
+fn open_pr(bead: &str, branch: &str, base: &str) -> Cmd {
+    Cmd::OpenPullRequest {
+        bead: BeadId::from(bead),
+        branch: branch.to_owned(),
+        base: base.to_owned(),
+    }
+}
+
+#[test]
+fn u_opens_the_base_branch_menu_and_enter_gives_the_pull_request() {
+    let mut app = app_with_worktree(None);
+    let cmds = press(&mut app, 'u');
+    assert!(cmds.contains(&Cmd::LoadPrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+    }));
+    assert!(app.overlay.is_none(), "the menu waits for the list");
+    update(&mut app, pr_bases_msg());
+    assert_eq!(
+        pr_menu(&app),
+        Some((vec!["main", "feature", "release"], 0)),
+        "the base branch first and selected"
+    );
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(pr_menu(&app).map(|(_, i)| i), Some(2), "the last branch");
+    press(&mut app, 'k');
+    assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+    let expected = open_pr("bdtest-hkd.2", "bead/bdtest-hkd.2-2", "feature");
+    assert!(cmds.contains(&expected), "{cmds:?}");
+    assert_eq!(
+        flash_text(&app),
+        "Pushing bead/bdtest-hkd.2-2 and opening a pull request to feature…"
+    );
+
+    // A second `u` while the job runs opens no second job.
+    assert!(press(&mut app, 'u').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "bdm pushes bead/bdtest-hkd.2-2 and opens its pull request now."
+    );
+    let done = pull_request::Done {
+        opened: beadmux_core::pull_request::Opened {
+            url: "https://example.test/pull/7".to_owned(),
+            created: true,
+            commits: 2,
+        },
+        comment: CommentOutcome::Added,
+    };
+    update(
+        &mut app,
+        Msg::PullRequestDone {
+            bead: BeadId::from("bdtest-hkd.2"),
+            branch: "bead/bdtest-hkd.2-2".to_owned(),
+            result: Ok(done),
+        },
+    );
+    assert_eq!(
+        flash_text(&app),
+        "Opened a pull request for bdtest-hkd.2: https://example.test/pull/7"
+    );
+    assert!(!press(&mut app, 'u').is_empty(), "the job ended");
+}
+
+#[test]
+fn esc_closes_the_base_branch_menu_without_a_pull_request() {
+    let mut app = app_with_worktree(None);
+    press(&mut app, 'u');
+    update(&mut app, pr_bases_msg());
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, Cmd::OpenPullRequest { .. }))
+    );
+    // A dialog that came after `u` keeps the keys.
+    press(&mut app, 'u');
+    press(&mut app, '?');
+    update(&mut app, pr_bases_msg());
+    assert!(matches!(app.overlay, Some(Overlay::Help { .. })));
+}
+
+#[test]
+fn changes_that_are_not_committed_need_a_confirmation() {
+    let counts = WorktreeCounts {
+        changed_files: 2,
+        untracked_files: 1,
+        unmerged_commits: 1,
+        base: "main".to_owned(),
+    };
+    let mut app = app_with_worktree(Some(counts));
+    press(&mut app, 'u');
+    update(&mut app, pr_bases_msg());
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert!(matches!(
+        app.overlay,
+        Some(Overlay::ConfirmPr { uncommitted: 3, .. })
+    ));
+    update(&mut app, key(KeyCode::Char('n')));
+    assert!(app.overlay.is_none());
+
+    press(&mut app, 'u');
+    update(&mut app, pr_bases_msg());
+    update(&mut app, key(KeyCode::Enter));
+    let cmds = press(&mut app, 'y');
+    assert!(app.overlay.is_none());
+    assert!(cmds.contains(&open_pr("bdtest-hkd.2", "bead/bdtest-hkd.2-2", "main")));
+}
+
+#[test]
+fn a_session_without_a_worktree_and_a_failure_give_messages() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(sessions()));
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'u').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "The agent bdm-bdtest-hkd_2 on bdtest-hkd.2 has no worktree, so it has no branch \
+         for a pull request."
+    );
+    select(&mut app, "bdtest-k2m.1");
+    assert!(press(&mut app, 'u').is_empty());
+
+    // The error of git or gh shows in the error dialog.
+    update(
+        &mut app,
+        Msg::PullRequestDone {
+            bead: BeadId::from("bdtest-hkd.2"),
+            branch: "bead/bdtest-hkd.2-2".to_owned(),
+            result: Err("`gh pr view` failed: HTTP 401: Bad credentials".to_owned()),
+        },
+    );
+    match &app.overlay {
+        Some(Overlay::Error { title, body }) => {
+            assert_eq!(title, "Cannot open a pull request for bdtest-hkd.2");
+            assert!(body.contains("Bad credentials"), "{body}");
+        }
+        other => panic!("{other:?}"),
+    }
+    update(&mut app, key(KeyCode::Esc));
+
+    // An open pull request and a comment that failed.
+    let done = pull_request::Done {
+        opened: beadmux_core::pull_request::Opened {
+            url: "https://example.test/pull/7".to_owned(),
+            created: false,
+            commits: 1,
+        },
+        comment: CommentOutcome::Failed("bd is busy".to_owned()),
+    };
+    update(
+        &mut app,
+        Msg::PullRequestDone {
+            bead: BeadId::from("bdtest-hkd.2"),
+            branch: "bead/bdtest-hkd.2-2".to_owned(),
+            result: Ok(done),
+        },
+    );
+    assert_eq!(
+        flash_text(&app),
+        "The push updated the open pull request https://example.test/pull/7"
+    );
+    assert_eq!(
+        app.notices.back().map(|(_, text)| text.as_str()),
+        Some("Cannot add the comment PR: https://example.test/pull/7 to bdtest-hkd.2: bd is busy")
+    );
+
+    // A list error shows in the error dialog.
+    let mut app = app_with_worktree(None);
+    let msg = Msg::PrBases {
+        bead: BeadId::from("bdtest-hkd.2"),
+        name: "bdm-bdtest-hkd_2-2".to_owned(),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        result: Err("the main worktree has no branch checked out".to_owned()),
+    };
+    update(&mut app, msg);
+    assert!(matches!(&app.overlay, Some(Overlay::Error { title, .. })
+        if title == "Cannot list the branches for bead/bdtest-hkd.2-2"));
 }
