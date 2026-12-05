@@ -291,8 +291,10 @@ committed, or commits that are not in the base branch.
   and the URL in the right panel. `h` `l` and space on the section hide or
   show its rows. `bdm` loads the list at the start, every 60 seconds, after
   `u` and on `R`. Without `gh`, and in a repository without a GitHub
-  remote, the section does not show. Set `ui.pull_requests = "off"` to
-  remove the section. See ARCHITECTURE 8.16.
+  remote, there is no list. Set `ui.pull_requests = "off"` to remove the
+  list and the calls of `gh`. Without a list, the section does not show,
+  but a pull request with review agents still shows its rows (see below).
+  See ARCHITECTURE 8.16.
 - Review agents on a pull request: `s` on a pull request row starts an
   agent that reviews the pull request, and `t` selects the agent first.
   Each review agent runs in its own new worktree with the head commit of
@@ -654,7 +656,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
-pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no section, no call of gh)
+pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh; the section shows only for review agents of a pull request that is not in the list)
 ```
 
 Examples of `ui.terminal_command`:

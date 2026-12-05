@@ -2521,7 +2521,7 @@ in the project root, with the runner, the environment and the time limit of
 | --- | --- |
 | `mine` (default) | The pull requests of the `gh` user: `--author @me`. |
 | `all` | The pull requests of all authors. |
-| `off` | No section, and no call of `gh`. |
+| `off` | No list, and no call of `gh`. The section shows only for the review agents of a pull request that is not in the list (8.17). |
 
 `M` changes the list between `mine` and `all` until the end of the TUI.
 The list has the newest change first. The title, the author and the branch
@@ -2656,7 +2656,8 @@ its last review session record is gone (`D`, `bdm rm`).
 number first, with the URL and the bead of the newest record.
 `App::pr_items` puts them after the pull requests of the list as
 `PrItem::Gone`. Each one has a row in the section, and a row below the
-bead of the record.
+bead of the record. A closed bead of a record stays in the tree
+(`TreeFilter::keep`), also when the list is off or not available.
 
 - The row shows `· #<n> not in the list` and the mark of the review
   agents. The Details view shows the bead, the URL and the review agents.

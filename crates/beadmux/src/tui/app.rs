@@ -3287,6 +3287,7 @@ impl App {
         list.push(view);
         self.sessions = Arc::new(list);
         self.apply_marks();
+        self.relink_prs();
         if warnings.is_empty() {
             self.flash(Level::Info, format!("{text}."));
         } else {

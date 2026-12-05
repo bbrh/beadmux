@@ -659,6 +659,44 @@ fn a_pull_request_that_is_not_in_the_list_keeps_the_rows_of_its_reviews() {
 }
 
 #[test]
+fn a_closed_bead_stays_while_its_pull_request_that_is_not_in_the_list_has_reviews() {
+    let mut app = with_prs(120, 40);
+    let typo = BeadId::from("bdtest-a91");
+    let shown = |app: &App| app.rows().iter().any(|r| r.id == typo);
+    with_reviews(
+        &mut app,
+        vec![review_view(
+            8,
+            "bdtest-a91",
+            AgentStatus::Exited { code: Some(0) },
+        )],
+    );
+    select_row(&mut app, "bdtest-a91 #8");
+
+    // The pull request merges: the closed bead and the row below it stay,
+    // and the selection stays on the row.
+    let list: Vec<OpenPullRequest> = open_prs().into_iter().filter(|pr| pr.number != 8).collect();
+    update(&mut app, prs_msg(PrScope::Mine, Ok(list)));
+    assert!(shown(&app));
+    assert_eq!(numbers(&app.prs_of(&typo)), [8]);
+    assert_eq!(row(&app), "bdtest-a91 #8");
+    assert!(matches!(app.selected_pr(), Some(PrItem::Gone(gone)) if gone.number == 8));
+
+    // Also when the list is not available.
+    update(
+        &mut app,
+        prs_msg(PrScope::Mine, Err(error("gh: not found", true))),
+    );
+    assert!(!app.pr_list_on());
+    assert!(shown(&app));
+    assert_eq!(row(&app), "bdtest-a91 #8");
+
+    // The closed bead leaves the tree with the last review record.
+    with_reviews(&mut app, Vec::new());
+    assert!(!shown(&app));
+}
+
+#[test]
 fn the_section_shows_the_reviews_also_when_the_list_is_off() {
     let mut app = loaded(120, 30);
     assert!(!app.pr_section_shown());

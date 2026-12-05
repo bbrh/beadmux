@@ -80,7 +80,9 @@ pub const PR_INTERVAL: TimeDelta = TimeDelta::seconds(60);
 pub struct PrListError {
     pub text: String,
     /// `gh` is not installed, or the repository has no remote on a GitHub
-    /// host ([`pr_list::is_unavailable`]). The TUI then shows no section.
+    /// host ([`pr_list::is_unavailable`]). The TUI then shows no list. The
+    /// section shows only for the review agents of a pull request that is
+    /// not in the list.
     pub unavailable: bool,
 }
 
@@ -88,7 +90,7 @@ pub struct PrListError {
 #[derive(Debug, Clone, Default)]
 pub struct PrEntry {
     /// The pull requests that the section lists. [`PrScope::Off`] gives no
-    /// section and no call of `gh`.
+    /// list and no call of `gh`.
     pub scope: PrScope,
     pub loading: bool,
     /// The clock when the last result came.
@@ -100,7 +102,7 @@ pub struct PrEntry {
     pub list: Option<Arc<Vec<OpenPullRequest>>>,
     /// The error of the last load. The last list stays.
     pub error: Option<String>,
-    /// The reason when the list is not available: no section, and no load
+    /// The reason when the list is not available: no list, and no load
     /// until `R` or a new pull request.
     pub unavailable: Option<String>,
     /// The bead of each pull request with a session branch, by number.
@@ -451,7 +453,9 @@ impl App {
 
     /// Links each pull request with a session branch to its bead: the bead
     /// of the session record with that branch, else the bead of the branch
-    /// name. A closed bead with an open pull request stays in the tree.
+    /// name. A closed bead with an open pull request stays in the tree. A
+    /// closed bead with a pull request that is not in the list and has
+    /// review sessions stays too (8.17), also when the list is off.
     pub(super) fn relink_prs(&mut self) {
         let mut links = HashMap::new();
         for pr in self.prs.all() {
@@ -476,11 +480,17 @@ impl App {
                 links.insert(pr.number, bead);
             }
         }
-        let keep: HashSet<BeadId> = if self.pr_list_on() {
+        let mut keep: HashSet<BeadId> = if self.pr_list_on() {
             links.values().cloned().collect()
         } else {
             HashSet::new()
         };
+        keep.extend(
+            self.gone_prs()
+                .into_iter()
+                .filter(|gone| !gone.bead.is_empty())
+                .map(|gone| BeadId::from(gone.bead)),
+        );
         self.prs.links = links;
         if keep != self.filter.keep {
             self.filter.keep = keep;
