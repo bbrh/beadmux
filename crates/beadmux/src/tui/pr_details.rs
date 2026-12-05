@@ -6,7 +6,7 @@ use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use super::app::App;
+use super::app::{App, review_key};
 use super::text::{self, DocLine};
 use super::theme;
 
@@ -129,6 +129,15 @@ pub fn pr_document(app: &App, pr: &OpenPullRequest) -> Vec<DocLine> {
         )],
     ));
     out.push(field("url", vec![Span::raw(pr.url.clone())]));
+    let reviews = app.sessions_of(&review_key(pr.number));
+    let live = reviews.iter().filter(|view| view.is_live()).count();
+    let reviews = match reviews.len() {
+        0 => Span::styled("none. Press s to start a review agent.", theme::dim()),
+        1 if live == 1 => Span::raw("1 agent, live"),
+        1 => Span::raw("1 agent, exited"),
+        n => Span::raw(format!("{n} agents, {live} live")),
+    };
+    out.push(field("reviews", vec![reviews]));
     out
 }
 
@@ -169,6 +178,7 @@ pub fn list_document(app: &App) -> Vec<DocLine> {
     }
     heading(&mut out, "Keys");
     for text in [
+        "s t    start a review agent on the selected pull request",
         "M      show your pull requests or those of all authors",
         "h l    hide or show the rows of the section",
         "R      load the beads and the pull requests again",

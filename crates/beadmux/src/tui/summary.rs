@@ -271,7 +271,7 @@ fn agents(out: &mut Vec<DocLine>, app: &App) {
         let (a_urgency, b_urgency) = (a.status.urgency(), b.status.urgency());
         b_urgency
             .cmp(&a_urgency)
-            .then_with(|| row_label(a).cmp(row_label(b)))
+            .then_with(|| row_label(a).cmp(&row_label(b)))
     });
     let width = |f: &dyn Fn(&SessionView) -> String| {
         live.iter()
@@ -279,7 +279,7 @@ fn agents(out: &mut Vec<DocLine>, app: &App) {
             .max()
             .unwrap_or(0)
     };
-    let label_width = width(&|view| row_label(view).to_owned());
+    let label_width = width(&row_label);
     let agent_width = width(&|view| view.session.agent.clone());
     let status_width = width(&|view| view.status.to_string());
     for view in live {
@@ -288,7 +288,7 @@ fn agents(out: &mut Vec<DocLine>, app: &App) {
                 format!("{} ", view.status.glyph()),
                 theme::agent(view.status),
             ),
-            Span::raw(text::pad(row_label(view), label_width + 2)),
+            Span::raw(text::pad(&row_label(view), label_width + 2)),
             Span::styled(
                 text::pad(&view.session.agent, agent_width + 2),
                 theme::dim(),
@@ -302,13 +302,13 @@ fn agents(out: &mut Vec<DocLine>, app: &App) {
     }
 }
 
-/// The row of a session in the Agents section: the bead id, or
-/// `project root`.
-fn row_label(view: &SessionView) -> &str {
-    if view.session.is_project() {
-        "project root"
-    } else {
-        &view.session.bead_id
+/// The row of a session in the Agents section: the bead id, `project
+/// root`, or `review #7` for a review session.
+fn row_label(view: &SessionView) -> String {
+    match &view.session.review {
+        Some(review) => format!("review #{}", review.number),
+        None if view.session.is_project() => "project root".to_owned(),
+        None => view.session.bead_id.clone(),
     }
 }
 

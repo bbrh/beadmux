@@ -252,6 +252,45 @@ impl Executor {
                     let _ = tx.send(msg);
                 });
             }
+            Cmd::StartReview {
+                key,
+                bead,
+                review,
+                options,
+            } => {
+                if self.runtime.is_none() {
+                    let _ = self.tx.send(Msg::AgentFailed {
+                        bead: key,
+                        error: "tmux is not available.".to_owned(),
+                    });
+                    return;
+                }
+                let cli = self.agent_cli(options.agent.as_deref());
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let checked = match check_cli(cli).await {
+                        Ok(()) => rt
+                            .check_bead_start(options.agent.as_deref())
+                            .map_err(|err| err.to_string()),
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = checked {
+                        let _ = tx.send(Msg::AgentFailed { bead: key, error });
+                        return;
+                    }
+                    let bead_id = bead.as_ref().map_or("", BeadId::as_str);
+                    let msg = match rt.start_review(bead_id, &review, options).await {
+                        Ok(started) => Msg::AgentStarted {
+                            view: started.view,
+                            warnings: started.warning.iter().map(ToString::to_string).collect(),
+                        },
+                        Err(e) => Msg::AgentFailed {
+                            bead: key,
+                            error: e.to_string(),
+                        },
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
             Cmd::StartProject {
                 size,
                 allow_more,

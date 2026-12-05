@@ -1,11 +1,13 @@
 //! The rows of the pull request section and the pull request rows below a
 //! bead (ARCHITECTURE 8.16).
 
+use beadmux_core::AgentStatus;
 use beadmux_core::pr_list::{OpenPullRequest, ReviewDecision};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::App;
+use crate::tui::app::{App, review_key};
+use crate::tui::mark::AgentMark;
 use crate::tui::pr_details::{checks_glyph, open_count, scope_label};
 use crate::tui::text;
 use crate::tui::theme;
@@ -83,7 +85,18 @@ pub struct PrRow {
     title: String,
     state: (&'static str, Style),
     age: String,
+    /// The mark of the review agents: the most urgent status, and the
+    /// number of agents when there is more than one. Empty without one.
+    mark: (String, Style),
     selected: bool,
+}
+
+/// The widths of the right columns of the pull request rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Columns {
+    state: usize,
+    age: usize,
+    mark: usize,
 }
 
 impl PrRow {
@@ -96,6 +109,7 @@ impl PrRow {
             title: pr.title.clone(),
             state: state_label(pr),
             age: text::coarse_age(app.clock - pr.updated_at),
+            mark: review_mark(app, pr.number),
             selected,
         }
     }
@@ -111,10 +125,15 @@ impl PrRow {
     }
 
     /// Lays out the row: the checks glyph, the number and the title, then
-    /// on the right the state and the age in their columns. A state column
-    /// of 0 and an age column of 0 hide the right part. A long title loses
-    /// its end.
-    pub fn line(self, (state_column, age_column): (usize, usize), width: usize) -> Line<'static> {
+    /// on the right the state, the age and the review mark in their
+    /// columns. A state column of 0 and an age column of 0 hide the state
+    /// and the age. A long title loses its end.
+    pub fn line(self, columns: Columns, width: usize) -> Line<'static> {
+        let Columns {
+            state: state_column,
+            age: age_column,
+            mark: mark_column,
+        } = columns;
         let mut right = Vec::new();
         if age_column > 0 {
             if state_column > 0 {
@@ -126,6 +145,13 @@ impl PrRow {
                 format!("{:>age_column$}", self.age),
                 theme::dim(),
             ));
+        }
+        if mark_column > 0 {
+            if !right.is_empty() {
+                right.push(Span::raw(" "));
+            }
+            let (mark, style) = &self.mark;
+            right.push(Span::styled(text::pad(mark, mark_column), *style));
         }
         let right_width: usize = right.iter().map(Span::width).sum();
         let sep = usize::from(right_width > 0);
@@ -154,11 +180,39 @@ impl PrRow {
     }
 }
 
-/// The widths of the state column and of the age column of the rows. Both
-/// are 0, and the rows hide the right part, when a title would get less
-/// than [`MIN_TITLE`] columns, or less than its full width when it is
-/// shorter.
-pub fn columns(rows: &[&PrRow], width: usize) -> (usize, usize) {
+/// The mark of the review agents of the pull request `number`, like the
+/// agent mark of a bead row: `◆`, or `◆×2` with two agents.
+fn review_mark(app: &App, number: u64) -> (String, Style) {
+    let key = review_key(number);
+    let mut marks: Vec<AgentMark> = app
+        .sessions_of(&key)
+        .iter()
+        .map(|view| AgentMark(view.status))
+        .collect();
+    if app.starting.contains(&key) {
+        marks.push(AgentMark(AgentStatus::Starting));
+    }
+    let Some(top) = marks.iter().max().copied() else {
+        return (String::new(), Style::new());
+    };
+    let glyph = match marks.len() {
+        1 => top.0.glyph().to_string(),
+        n => format!("{}×{n}", top.0.glyph()),
+    };
+    (glyph, theme::agent(top.0))
+}
+
+/// The widths of the right columns of the rows. The state column and the
+/// age column are 0, and the rows hide the state and the age, when a title
+/// would get less than [`MIN_TITLE`] columns, or less than its full width
+/// when it is shorter. The mark column is 0 when no row has a review agent.
+pub fn columns(rows: &[&PrRow], width: usize) -> Columns {
+    let mark = rows
+        .iter()
+        .map(|row| text::width(&row.mark.0))
+        .max()
+        .unwrap_or(0);
+    let mark_part = if mark > 0 { mark + 1 } else { 0 };
     let state = rows
         .iter()
         .map(|row| text::width(row.state.0))
@@ -172,7 +226,15 @@ pub fn columns(rows: &[&PrRow], width: usize) -> (usize, usize) {
     let right = if state > 0 { state + 1 + age } else { age };
     let fits = rows.iter().all(|row| {
         let title = text::width(&row.title).min(MIN_TITLE);
-        row.left_width() + title + 1 + right <= width
+        row.left_width() + title + 1 + right + mark_part <= width
     });
-    if fits { (state, age) } else { (0, 0) }
+    if fits {
+        Columns { state, age, mark }
+    } else {
+        Columns {
+            state: 0,
+            age: 0,
+            mark,
+        }
+    }
 }

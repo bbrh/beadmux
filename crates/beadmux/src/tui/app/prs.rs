@@ -7,11 +7,24 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use beadmux_beads::BeadId;
+use beadmux_core::ReviewBrief;
 use beadmux_core::config::PrScope;
 use beadmux_core::pr_list::{self, OpenPullRequest};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{App, Cmd, Level, PROJECT_CHROME, PROJECT_ID, ProjectRow, SubRow};
+
+/// The data of a pull request for the prompt of a review agent.
+pub(super) fn review_brief(pr: &OpenPullRequest) -> ReviewBrief {
+    ReviewBrief {
+        number: pr.number,
+        title: pr.title.clone(),
+        url: pr.url.clone(),
+        head: pr.head.clone(),
+        base: pr.base.clone(),
+        head_oid: pr.head_oid.clone(),
+    }
+}
 
 /// The time between two loads of the list.
 pub const PR_INTERVAL: TimeDelta = TimeDelta::seconds(60);

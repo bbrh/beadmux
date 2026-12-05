@@ -159,6 +159,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
 fn beads_with_work(sessions: &[SessionView]) -> HashSet<&str> {
     sessions
         .iter()
+        // The commits of a review worktree are the commits of the pull
+        // request, not work of the bead.
+        .filter(|view| !view.session.is_review())
         .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()))
         .map(|view| view.session.bead_id.as_str())
         .collect()

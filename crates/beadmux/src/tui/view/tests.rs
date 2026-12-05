@@ -465,6 +465,33 @@ fn pull_request_rows_have_colored_checks() {
 }
 
 #[test]
+fn a_pull_request_row_shows_the_mark_of_its_review_agents() {
+    let mut app = testutil::with_prs(110, 24);
+    let mut list = testutil::sessions().as_ref().clone();
+    let mut review = session("bdtest-a91", AgentStatus::Waiting);
+    review.session.name = "bdm-pr8-demo".to_owned();
+    review.session.review = Some(beadmux_core::Review {
+        number: 8,
+        url: "https://example.test/demo/pull/8".to_owned(),
+        head_oid: format!("{:040x}", 8),
+    });
+    list.push(review);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let frame = draw(&app);
+    let waiting = AgentStatus::Waiting.glyph();
+    let rows: Vec<&str> = frame
+        .lines()
+        .filter(|line| line.contains("Fix typo"))
+        .collect();
+    assert_eq!(rows.len(), 3, "{frame}");
+    for row in rows {
+        let tree = row.split('│').nth(1).unwrap_or_default();
+        // The pull request rows have the mark, the bead row does not.
+        assert_eq!(tree.contains("#8"), tree.contains(waiting), "{tree:?}");
+    }
+}
+
+#[test]
 fn stop_terminal_and_remove_dialogs_name_the_terminals() {
     let mut app = loaded(110, 14);
     update(&mut app, Msg::Terminals(testutil::terminals()));

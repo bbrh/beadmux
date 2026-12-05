@@ -43,6 +43,8 @@ pub enum When {
     PrList,
     /// A row of the pull request section is selected.
     PrSection,
+    /// A pull request row is selected, and tmux is available.
+    Review,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -155,6 +157,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Hide or show the rows of the pull request section",
                 When::PrSection,
             ),
+            (
+                "s t",
+                "Start a review agent on the pull request",
+                When::Review,
+            ),
         ],
     ),
     (
@@ -243,6 +250,7 @@ pub const TERMINAL_HINTS: &[(&str, &str)] = &[
 /// The hints for a row of the pull request section and for a pull request
 /// row below a bead.
 pub const PR_HINTS: &[(&str, &str)] = &[
+    ("s", "review"),
     ("space", "hide or show"),
     ("M", "mine or all"),
     ("R", "reload"),

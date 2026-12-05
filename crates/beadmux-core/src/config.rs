@@ -84,6 +84,33 @@ On another branch, for example in a session in the project root, ask the operato
 Do not push. Do not merge into another branch.
 ";
 
+/// The default review prompt template of a review session (ARCHITECTURE
+/// 8.17). The placeholders are `{number}`, `{title}`, `{url}`, `{head}`,
+/// `{base}`, `{commit}`, `{bead}` and `{findings}` (see
+/// [`crate::agent::prompt`]).
+pub const DEFAULT_REVIEW_PROMPT: &str = "\
+You review pull request #{number}: \"{title}\" ({url}).
+The worktree has the head commit {commit} of the branch `{head}` checked out, without a branch. The base branch is `{base}`.
+{bead}
+
+Follow these steps:
+
+1. Read the commits and the change: `git log --oneline origin/{base}..HEAD` and `git diff origin/{base}...HEAD`. When `origin/{base}` does not exist, use `{base}`.
+2. Read the instructions of the repository (for example AGENTS.md or CLAUDE.md). Check the change against them.
+3. Find bugs, security problems, missing tests and unclear code. For each finding, give the file, the line, the problem and a fix. Give the most important findings first.
+4. You can run the build, the tests and the linters of the repository.
+
+Do not change the files of the worktree. Do not commit. Do not push. Do not write to the pull request.
+
+{findings}
+";
+
+/// The system prompt of a review session. `{number}` is the number of the
+/// pull request.
+pub const REVIEW_SYSTEM_PROMPT: &str = "\
+You run as a review agent under bdm, a terminal UI for beads. You review pull request #{number}. \
+The operator can see your terminal output and can send you prompts.";
+
 /// The default system prompt template. `{id}` and `{title}` are placeholders.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 You run as an agent under bdm, a terminal UI for beads. You work on bead {id}. \
@@ -392,6 +419,9 @@ pub struct AgentConfig {
     pub epic_prompt: Option<String>,
     /// The system prompt template, with the placeholders `{id}` and `{title}`.
     pub system_prompt: String,
+    /// The prompt template of a review session (ARCHITECTURE 8.17), with
+    /// the placeholders of [`DEFAULT_REVIEW_PROMPT`].
+    pub review_prompt: String,
     /// The `BEADS_ACTOR` value for the agent, with the placeholders `{id}`,
     /// `{agent}` and `{session}`. `None` does not set the variable.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,6 +437,7 @@ impl Default for AgentConfig {
             prompt: DEFAULT_PROMPT.to_string(),
             epic_prompt: None,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
+            review_prompt: DEFAULT_REVIEW_PROMPT.to_string(),
             actor: None,
         }
     }
@@ -642,6 +673,7 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "prompt",
     "epic_prompt",
     "system_prompt",
+    "review_prompt",
     "actor",
 ];
 /// `bd_path` starts a program. bdm sends the bead data to `http_addr`, and

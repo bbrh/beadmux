@@ -28,7 +28,7 @@ pub use agent::hook::{
     HookArgs, HookInput, HookOutcome, HookRecord, HookStatus, SkipReason, run_hook,
 };
 pub use agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
-pub use agent::prompt::{BeadBrief, BeadContent};
+pub use agent::prompt::{BeadBrief, BeadContent, ReviewBrief};
 pub use agent::status::{
     Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
 };
@@ -40,8 +40,8 @@ pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
 pub use project_git::ProjectGit;
 pub use session::model::{
-    AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name, session_name_for_bead,
-    session_name_for_project,
+    AgentSession, AgentStatus, Review, TmuxState, Worktree, is_valid_session_name,
+    session_name_for_bead, session_name_for_project, session_name_for_review,
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;

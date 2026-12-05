@@ -112,6 +112,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: None,
             worktree: None,
         },
         status,

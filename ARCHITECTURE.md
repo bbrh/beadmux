@@ -2570,18 +2570,84 @@ the rule:
   the section, through its rows, and to the first bead.
   `App::project_row` is `Some(ProjectRow::PrTitle)` on the title row and
   `Some(ProjectRow::Pr)` on a row of the section. `App::selected_id` is
-  `None` there, so the bead keys and the agent keys do nothing.
+  `None` there, so the bead keys do nothing. The agent keys work on the
+  review agents of the pull request (8.17).
 
 **The rows below a bead.** A pull request of a bead has a row below the
 bead row, after its terminal rows, with the same parts as a row of the
 section. `j` `k` and a click select it as a terminal row (8.14):
-`App::sub_row` is `SubRow::Pr(number)`. The bead keys work on its bead.
+`App::sub_row` is `SubRow::Pr(number)`. The bead keys work on its bead,
+and the agent keys on the review agents of the pull request (8.17).
 
 **The Details view.** On a pull request row, the right panel shows the
 number and the title, the state, the review decision, the checks, the
-author, the head and base branches, the bead, the age and the URL. On the
-title row, it shows the list, the count, the number of pull requests with
-a bead, the last error and the keys.
+author, the head and base branches, the bead, the age, the URL and the
+review agents. On the title row, it shows the list, the count, the number
+of pull requests with a bead, the last error and the keys.
+
+### 8.17 Review agents
+
+A review agent reviews one open pull request of the section 8.16. It does
+not change the files of its worktree, commit, push or write to the pull
+request.
+
+**The start.** `s` and `w` on a pull request row send `Cmd::StartReview`
+with the data of the pull request (`ReviewBrief`). `t` opens the agent
+menu first; `w` in the menu starts a review as `Enter` does. The executor
+checks the CLI and the sandbox as for a bead (8.12), then calls
+`Runtime::start_review`. The pull request must be in the last list.
+
+**The worktree.** Each review agent gets a new worktree in
+`agent.worktree_dir`, with the head commit (`headRefOid` of the list)
+checked out and no branch (`worktree::prepare_review`):
+
+1. When the repository does not have the commit, `git fetch --no-tags
+   origin refs/pull/<n>/head` gets it, with `GIT_TERMINAL_PROMPT=0`. This
+   also works for a pull request from a fork. When the commit is still
+   missing (the pull request has a new head), the start fails with
+   `CoreError::ReviewHead`, and `R` loads the list again.
+2. `git worktree add --detach <dir> <commit>`. A directory that exists
+   gives `CoreError::WorktreeConflict`.
+
+The session name is `bdm-pr<n>-<project dir>`, then `-2`, `-3`. A record
+of another session never gives its name to a review, also when it exited,
+because its worktree can stay. A live agent on the bead or on the pull
+request does not stop a start: the TUI asks first, as for a second agent
+on a bead. The record has `review` (`number`, `url`, `head_oid`), the bead
+id of the pull request (empty without a bead), and the worktree with an
+empty branch. `AgentSession::is_project` is false for a review also
+without a bead, so the sandbox, the configured `args` and the
+`permission_mode` apply as for a bead. `D` removes the worktree; there is
+no branch to delete. `u` and `bdm pr` refuse a review session.
+
+**The prompt.** The setting `agents.<id>.review_prompt` (default
+`DEFAULT_REVIEW_PROMPT`) has the placeholders `{number}`, `{title}`,
+`{url}`, `{head}`, `{base}`, `{commit}`, `{bead}` and `{findings}`
+(`agent::prompt::render_review_prompt`). With a bead, `{bead}` tells the
+agent to read the bead, and `{findings}` tells it to add the findings to
+the bead with one `bd comments add <id> "Review of #<n>..."`. Without a
+bead, `{findings}` tells it to write the findings in its terminal. The
+system prompt is `REVIEW_SYSTEM_PROMPT`. A resume gets the system prompt
+again and no prompt. `BEADS_ACTOR` gets `pr<n>` as `{id}` without a bead.
+
+**The TUI.** The row key of the review agents of a pull request is
+`#<n>` (`review_key`). `sessions_of`, `session_for`, `App::chosen` and
+`App::starting` use it like a bead id, and `label` gives `the pull
+request #<n>`. A review agent is not an agent of its bead: it does not
+count in the marks of the bead, in the `[ ]` of the bead, in the last
+update or in the work marker, and `bead_sessions` and the live check of a
+bead start leave it out. On a pull request row, `App::agent_owner` is the
+row key, so `⏎`, `f`, `p`, `x`, `r`, `D`, `[` `]` and the Agent view work
+on the review agents. The row shows their most urgent mark on the right,
+with the number when there is more than one (`◆×2`). The Agent view
+shows `review of #<n> at <commit>` in place of the branch.
+
+When the pull request is not in the list (it closed, or `M` changed the
+scope), its row and the keys of its review agents go away. The review
+agents keep their sessions and worktrees: the Agents section of the
+project summary shows the live ones as `review #<n>`, `bdm ls` shows all
+of them, and `bdm attach`, `bdm stop` and `bdm rm` take their session
+names.
 
 ## 9. TUI
 
@@ -3209,6 +3275,7 @@ args = []
 permission_mode = "default"    # Codex: the sandbox mode, refused in the sandbox; OpenCode: no effect
 # prompt = """..."""           # the prompt of a task (8.4); default: DEFAULT_PROMPT
 # epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
+# review_prompt = """..."""    # the prompt of a review agent (8.17); default: DEFAULT_REVIEW_PROMPT
 
 [ui]
 default_view = "agent"         # agent or details

@@ -292,6 +292,18 @@ committed, or commits that are not in the base branch.
   `u` and on `R`. Without `gh`, and in a repository without a GitHub
   remote, the section does not show. Set `ui.pull_requests = "off"` to
   remove the section. See ARCHITECTURE 8.16.
+- Review agents on a pull request: `s` on a pull request row starts an
+  agent that reviews the pull request, and `t` selects the agent first.
+  Each review agent runs in its own new worktree with the head commit of
+  the pull request checked out, without a branch. `bdm` fetches
+  `refs/pull/<n>/head` from `origin` when the repository does not have the
+  commit. The agent writes its findings to a comment on the bead of the
+  pull request, or to its terminal when the pull request has no bead. It
+  does not change the files, commit, push or write to the pull request.
+  The review agents of a pull request have a mark on its row, and the
+  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. The setting
+  `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
+  8.17.
 
 ## Supported agents
 
@@ -668,11 +680,11 @@ shows an error.
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
-| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent |
+| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent. On a pull request row, start a review agent in a new detached worktree (ARCHITECTURE 8.17) |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
+| `t` | Select the agent in a menu, then start it on the selected bead, in the project root, or as a review agent on the selected pull request. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |

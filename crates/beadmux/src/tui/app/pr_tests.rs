@@ -6,7 +6,8 @@ use beadmux_core::pr_list::OpenPullRequest;
 
 use super::*;
 use crate::tui::testutil::{
-    self, beads, clock, extra_session, loaded, open_pr, open_prs, press, select, sessions, with_prs,
+    self, beads, clock, extra_session, key, loaded, open_pr, open_prs, press, select, sessions,
+    with_prs,
 };
 
 fn flash_text(app: &App) -> &str {
@@ -413,4 +414,179 @@ fn a_click_selects_a_pull_request_row_and_the_arrow_hides_the_rows() {
     assert!(app.prs_open);
     click(&mut app, area.x, y(TreeLine::PrTitle));
     assert!(!app.prs_open);
+}
+
+/// A review session of the pull request `number`. `bead` is empty for a
+/// pull request without a bead.
+fn review_view(number: u64, bead: &str, status: AgentStatus) -> SessionView {
+    let mut view = extra_session("bdtest-hkd.2", status, 9);
+    view.session.bead_id = bead.to_owned();
+    view.session.name = format!("bdm-pr{number}-demo");
+    view.session.review = Some(beadmux_core::Review {
+        number,
+        url: format!("https://example.test/demo/pull/{number}"),
+        head_oid: format!("{number:040x}"),
+    });
+    if let Some(tree) = &mut view.session.worktree {
+        tree.branch.clear();
+    }
+    view
+}
+
+/// Moves the selection down from the top until `row(app)` is `target`.
+fn select_row(app: &mut App, target: &str) {
+    press(app, 'g');
+    for _ in 0..40 {
+        if row(app) == target {
+            return;
+        }
+        press(app, 'j');
+    }
+    panic!("no row {target}");
+}
+
+fn start_review_cmd(cmds: &[Cmd]) -> Option<(&BeadId, Option<&BeadId>, &ReviewBrief)> {
+    cmds.iter().find_map(|cmd| match cmd {
+        Cmd::StartReview {
+            key, bead, review, ..
+        } => Some((key, bead.as_ref(), review)),
+        _ => None,
+    })
+}
+
+#[test]
+fn s_on_a_pull_request_row_starts_a_review_agent() {
+    let mut app = with_prs(120, 40);
+    select_row(&mut app, "#7");
+    let cmds = press(&mut app, 's');
+    let (key, bead, review) = start_review_cmd(&cmds).expect("a review start");
+    assert_eq!(key.as_str(), "#7");
+    assert_eq!(bead, Some(&BeadId::from("bdtest-hkd.2")));
+    assert_eq!(review.number, 7);
+    assert_eq!(review.head, "bead/bdtest-hkd.2");
+    assert_eq!(review.base, "main");
+    assert_eq!(review.head_oid, format!("{:040x}", 7));
+    assert!(app.starting.contains(&review_key(7)));
+    assert_eq!(
+        flash_text(&app),
+        "Starting an agent to review the pull request #7…"
+    );
+    // The start of a review does not start an agent on the bead.
+    assert!(!app.starting.contains(&BeadId::from("bdtest-hkd.2")));
+    let cmds = press(&mut app, 's');
+    assert!(start_review_cmd(&cmds).is_none(), "one start at a time");
+
+    // A failed start ends the start and names the pull request.
+    update(
+        &mut app,
+        Msg::AgentFailed {
+            bead: review_key(7),
+            error: "no commit".to_owned(),
+        },
+    );
+    assert!(app.starting.is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, .. }) if title == "Cannot start an agent on the pull request #7"
+    ));
+
+    // The row below the bead, and a pull request without a bead. `w` on a
+    // pull request row starts a review too.
+    let mut app = with_prs(120, 40);
+    select_row(&mut app, "bdtest-hkd.2 #12");
+    let (key, bead, _) = start_review_cmd(&press(&mut app, 'w'))
+        .map(|(k, b, r)| (k.clone(), b.cloned(), r.clone()))
+        .expect("a review start");
+    assert_eq!(key.as_str(), "#12");
+    assert_eq!(bead, Some(BeadId::from("bdtest-hkd.2")));
+    select_row(&mut app, "#9");
+    let cmds = press(&mut app, 's');
+    let (_, bead, _) = start_review_cmd(&cmds).expect("a review start");
+    assert_eq!(bead, None);
+}
+
+#[test]
+fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
+    let mut app = with_prs(120, 40);
+    select_row(&mut app, "#8");
+    press(&mut app, 't');
+    let Some(Overlay::AgentMenu { bead, title, .. }) = &app.overlay else {
+        panic!("no agent menu: {:?}", app.overlay);
+    };
+    assert_eq!(bead.as_str(), "#8");
+    assert_eq!(title, "Fix typo in footer");
+    press(&mut app, 'j');
+    let cmds = press(&mut app, 'w');
+    let options = cmds.iter().find_map(|cmd| match cmd {
+        Cmd::StartReview { options, .. } => Some(options),
+        _ => None,
+    });
+    let options = options.expect("a review start");
+    assert_eq!(options.worktree, None, "w does not move a review");
+    assert!(options.agent.is_some());
+}
+
+#[test]
+fn a_review_agent_belongs_to_its_pull_request_row_and_not_to_the_bead() {
+    let mut app = with_prs(120, 40);
+    let mut list = sessions().as_ref().clone();
+    list.push(review_view(7, "bdtest-hkd.2", AgentStatus::Waiting));
+    list.push(review_view(9, "", AgentStatus::Idle));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+
+    let bead = BeadId::from("bdtest-hkd.2");
+    assert_eq!(app.sessions_of(&bead).len(), 1);
+    assert_eq!(app.sessions_of(&review_key(7)).len(), 1);
+    // A review without a bead is not a project session.
+    assert!(app.sessions_of(&PROJECT_ID).is_empty());
+    assert_eq!(app.marks().get(&bead).map(Vec::len), Some(1));
+
+    select_row(&mut app, "bdtest-hkd.2");
+    assert_eq!(
+        app.selected_session().map(|s| s.session.name.as_str()),
+        Some("bdm-bdtest-hkd_2")
+    );
+    select_row(&mut app, "bdtest-hkd.2 #7");
+    assert_eq!(
+        app.selected_session().map(|s| s.session.name.as_str()),
+        Some("bdm-pr7-demo")
+    );
+    assert_eq!(app.right_view(), app.view);
+    // ⏎ focuses the review agent.
+    update(&mut app, key(crossterm::event::KeyCode::Enter));
+    let focus = app.focus.as_ref().expect("a focus");
+    assert_eq!(focus.name, "bdm-pr7-demo");
+    assert_eq!(focus.bead.as_str(), "#7");
+    app.focus = None;
+
+    // `s` with a live review asks first.
+    press(&mut app, 's');
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmStart { bead, .. }) if bead.as_str() == "#7"
+    ));
+    let cmds = press(&mut app, 'y');
+    assert!(start_review_cmd(&cmds).is_some());
+
+    // The started review gets the selection of the row.
+    let mut second = review_view(7, "bdtest-hkd.2", AgentStatus::Starting);
+    second.session.name = "bdm-pr7-demo-2".to_owned();
+    update(
+        &mut app,
+        Msg::AgentStarted {
+            view: second,
+            warnings: Vec::new(),
+        },
+    );
+    assert!(app.starting.is_empty());
+    assert!(
+        flash_text(&app).starts_with(
+            "The agent on the pull request #7 started in bdm-pr7-demo-2 at the commit 0000000"
+        ),
+        "{}",
+        flash_text(&app)
+    );
+    assert_eq!(app.session_position(), Some((2, 2)));
+    let text = plain(&crate::tui::details::selected_lines(&app, 80));
+    assert!(text.contains("reviews  2 agents, 2 live"), "{text}");
 }
