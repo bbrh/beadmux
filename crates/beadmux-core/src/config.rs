@@ -19,7 +19,8 @@
 //!
 //! The sandbox keys follow the same rule: a project file can set
 //! `agent.sandbox = true`, but not `false`, and it cannot set the extra
-//! sandbox paths, domains and environment names (`agent.sandbox_*`).
+//! sandbox paths, domains, environment names, Unix sockets and local ports
+//! (`agent.sandbox_*`).
 //!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
@@ -245,6 +246,14 @@ pub struct AgentSection {
     /// environment of the tmux server, for example `ANTHROPIC_API_KEY`.
     /// Only the global file can set them.
     pub sandbox_env: Vec<String>,
+    /// Unix sockets that a sandboxed agent can connect to, for example the
+    /// socket of the Dolt server in the `bd` server mode. The same form as
+    /// `sandbox_write`. Only the global file can set them.
+    pub sandbox_sockets: Vec<PathBuf>,
+    /// A sandboxed agent can connect to all local ports when the Dolt
+    /// server of the `bd` server mode uses a local port. Only the global
+    /// file can set it.
+    pub sandbox_local_ports: bool,
 }
 
 impl Default for AgentSection {
@@ -259,6 +268,8 @@ impl Default for AgentSection {
             sandbox_read: Vec::new(),
             sandbox_domains: Vec::new(),
             sandbox_env: Vec::new(),
+            sandbox_sockets: Vec::new(),
+            sandbox_local_ports: false,
         }
     }
 }
@@ -277,6 +288,7 @@ impl AgentSection {
         for (key, paths) in [
             ("agent.sandbox_write", &self.sandbox_write),
             ("agent.sandbox_read", &self.sandbox_read),
+            ("agent.sandbox_sockets", &self.sandbox_sockets),
         ] {
             for path in paths {
                 check_sandbox_path(path).map_err(|reason| (key, reason))?;
@@ -590,6 +602,8 @@ const AGENT_KEYS: &[&str] = &[
     "sandbox_read",
     "sandbox_domains",
     "sandbox_env",
+    "sandbox_sockets",
+    "sandbox_local_ports",
 ];
 const UI_KEYS: &[&str] = &[
     "default_view",
@@ -631,6 +645,8 @@ const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
     "sandbox_read",
     "sandbox_domains",
     "sandbox_env",
+    "sandbox_sockets",
+    "sandbox_local_ports",
 ];
 
 impl Config {
@@ -1324,6 +1340,8 @@ mod tests {
             sandbox_read = ["~/.nvm"]
             sandbox_domains = ["crates.io"]
             sandbox_env = ["ANTHROPIC_API_KEY", "_X1"]
+            sandbox_sockets = ["/tmp/dolt.sock", "~/run/dolt.sock"]
+            sandbox_local_ports = true
         "#;
         let (config, warnings) = load(global, "");
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1338,6 +1356,15 @@ mod tests {
         assert_eq!(config.agent.sandbox_read, vec![PathBuf::from("~/.nvm")]);
         assert_eq!(config.agent.sandbox_domains, vec!["crates.io"]);
         assert_eq!(config.agent.sandbox_env, vec!["ANTHROPIC_API_KEY", "_X1"]);
+        assert_eq!(
+            config.agent.sandbox_sockets,
+            vec![
+                PathBuf::from("/tmp/dolt.sock"),
+                PathBuf::from("~/run/dolt.sock")
+            ]
+        );
+        assert!(config.agent.sandbox_local_ports);
+        assert!(!Config::default().agent.sandbox_local_ports);
 
         // A project file can turn the sandbox on, but not off or wider.
         let project = r#"
@@ -1347,6 +1374,8 @@ mod tests {
             sandbox_read = ["~/.ssh"]
             sandbox_domains = ["evil.example"]
             sandbox_env = ["AWS_SECRET_ACCESS_KEY"]
+            sandbox_sockets = ["/var/run/docker.sock"]
+            sandbox_local_ports = true
         "#;
         let (config, warnings) = load("", project);
         assert_eq!(config.agent, AgentSection::default());
@@ -1364,7 +1393,9 @@ mod tests {
                 "agent.sandbox",
                 "agent.sandbox_domains",
                 "agent.sandbox_env",
+                "agent.sandbox_local_ports",
                 "agent.sandbox_read",
+                "agent.sandbox_sockets",
                 "agent.sandbox_write",
             ]
         );
@@ -1407,6 +1438,11 @@ mod tests {
             (
                 "sandbox_read = [\"~user/x\"]",
                 "agent.sandbox_read",
+                "not an absolute path",
+            ),
+            (
+                "sandbox_sockets = [\"dolt.sock\"]",
+                "agent.sandbox_sockets",
                 "not an absolute path",
             ),
             (

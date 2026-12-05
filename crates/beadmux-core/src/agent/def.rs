@@ -59,9 +59,14 @@ const BUILTIN: &[(&str, &str)] = &[
 /// env = []                          # more variables that pass `bdm agent-exec`
 /// args = []                         # more arguments of a sandboxed start
 /// config_args = ["-c", "{key}={value}"]  # needed with [sandbox.config]
+/// unix_socket_systems = ["macos"]   # needed with {unix_sockets}
+/// local_port_systems = ["macos"]    # needed with [sandbox.local_port_settings]
 /// [sandbox.settings.sandbox]        # merged into the settings file
 /// enabled = true
 /// filesystem.allowWrite = ["{write_paths}"]
+/// network.allowUnixSockets = ["{unix_sockets}"]
+/// [sandbox.local_port_settings.sandbox]  # with agent.sandbox_local_ports
+/// network.allowLocalBinding = true
 /// [sandbox.config]                  # each key: config_args, value as TOML
 /// default_permissions = "beadmux"
 ///
@@ -141,20 +146,25 @@ pub struct AgentDef {
 /// strings expands to the list of `bdm`. In a table, a key that is one of
 /// these strings expands to one key for each element of the list, with the
 /// same value. `{workdir}` is a list with one element: the working
-/// directory of the session.
+/// directory of the session. `{unix_sockets}` is the setting
+/// `agent.sandbox_sockets`, with the real paths.
 ///
 /// When two keys of a table are equal, a literal key wins, then the first
 /// placeholder in this order. The order follows the rules of
 /// [`crate::agent::sandbox::SandboxRules`]: a denied write wins over a
 /// write, a write includes a read, and a read wins over a denied read.
-pub const SANDBOX_LIST_PLACEHOLDERS: [&str; 6] = [
+pub const SANDBOX_LIST_PLACEHOLDERS: [&str; 7] = [
     "{workdir}",
     "{deny_write_paths}",
     "{write_paths}",
     "{read_paths}",
     "{deny_read_paths}",
     "{domains}",
+    "{unix_sockets}",
 ];
+
+/// The placeholder of the Unix sockets of `agent.sandbox_sockets`.
+pub const UNIX_SOCKETS_PLACEHOLDER: &str = "{unix_sockets}";
 
 /// The `[sandbox]` table of an agent definition (ARCHITECTURE 8.13). It
 /// needs `settings`, `config` or `args`.
@@ -200,6 +210,21 @@ pub struct SandboxDef {
     /// a short option `-x`.
     #[serde(default)]
     pub refused_config: Vec<String>,
+    /// The systems (values of `std::env::consts::OS`) where the
+    /// `{unix_sockets}` placeholder lets a command connect to the listed
+    /// Unix sockets. On other systems, a workspace whose Dolt server uses a
+    /// socket refuses a sandboxed start.
+    #[serde(default)]
+    pub unix_socket_systems: Vec<String>,
+    /// The settings that `bdm` merges into `settings` when the Dolt server
+    /// uses a local port and the global setting `agent.sandbox_local_ports`
+    /// is on. These settings can open all local ports.
+    #[serde(default)]
+    pub local_port_settings: serde_json::Map<String, serde_json::Value>,
+    /// The systems where `local_port_settings` let a command connect to a
+    /// local port.
+    #[serde(default)]
+    pub local_port_systems: Vec<String>,
 }
 
 impl SandboxDef {
@@ -245,8 +270,28 @@ impl SandboxDef {
         if !self.settings.is_empty() && !has_settings_args {
             return Err("sandbox.settings needs launch.settings_args".to_string());
         }
-        if self.settings.contains_key("hooks") {
+        if self.settings.contains_key("hooks") || self.local_port_settings.contains_key("hooks") {
             return Err("sandbox.settings cannot set hooks".to_string());
+        }
+        if !self.local_port_settings.is_empty() && !has_settings_args {
+            return Err("sandbox.local_port_settings needs launch.settings_args".to_string());
+        }
+        if self.local_port_settings.is_empty() != self.local_port_systems.is_empty() {
+            return Err(
+                "sandbox.local_port_settings and sandbox.local_port_systems need each other"
+                    .to_string(),
+            );
+        }
+        let uses_sockets = self
+            .settings
+            .values()
+            .chain(self.config.values())
+            .any(|value| has_placeholder(value, UNIX_SOCKETS_PLACEHOLDER));
+        if uses_sockets == self.unix_socket_systems.is_empty() {
+            return Err(
+                "sandbox.unix_socket_systems and the placeholder {unix_sockets} need each other"
+                    .to_string(),
+            );
         }
         let template_ok = ["{key}", "{value}"]
             .iter()
@@ -268,6 +313,8 @@ impl SandboxDef {
             ("refused_permission_modes", &self.refused_permission_modes),
             ("refused_args", &self.refused_args),
             ("refused_config", &self.refused_config),
+            ("unix_socket_systems", &self.unix_socket_systems),
+            ("local_port_systems", &self.local_port_systems),
         ];
         for (name, list) in lists {
             if list.iter().any(|value| value.trim().is_empty()) {
@@ -279,7 +326,12 @@ impl SandboxDef {
                 "sandbox.env has {name:?}, which is not a variable name"
             ));
         }
-        for (table, map) in [("settings", &self.settings), ("config", &self.config)] {
+        let tables = [
+            ("settings", &self.settings),
+            ("config", &self.config),
+            ("local_port_settings", &self.local_port_settings),
+        ];
+        for (table, map) in tables {
             for (key, value) in map {
                 if is_placeholder(key) {
                     return Err(format!(
@@ -308,6 +360,19 @@ fn sets_config_key(arg: &str, key: &str) -> bool {
             .strip_prefix(key)
             .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
     })
+}
+
+/// True when `placeholder` is a string or a key in `value`.
+fn has_placeholder(value: &serde_json::Value, placeholder: &str) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text == placeholder,
+        Value::Array(items) => items.iter().any(|item| has_placeholder(item, placeholder)),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, item)| key == placeholder || has_placeholder(item, placeholder)),
+        _ => false,
+    }
 }
 
 fn is_placeholder(text: &str) -> bool {
@@ -1066,6 +1131,16 @@ mod tests {
         let claude = claude().sandbox.unwrap();
         assert_eq!(claude.refused_permission_modes, vec!["bypassPermissions"]);
         assert_eq!(claude.settings["sandbox"]["enabled"], true);
+        assert_eq!(
+            claude.settings["sandbox"]["network"]["allowUnixSockets"],
+            serde_json::json!(["{unix_sockets}"])
+        );
+        assert_eq!(claude.unix_socket_systems, vec!["macos"]);
+        assert_eq!(claude.local_port_systems, vec!["macos"]);
+        assert_eq!(
+            serde_json::Value::Object(claude.local_port_settings),
+            serde_json::json!({ "sandbox": { "network": { "allowLocalBinding": true } } })
+        );
         let codex = AgentDef::builtin("codex")
             .unwrap()
             .unwrap()
@@ -1078,6 +1153,8 @@ mod tests {
             false
         );
         assert_eq!(codex.env, vec!["CODEX_HOME"]);
+        assert!(codex.unix_socket_systems.is_empty());
+        assert!(codex.local_port_settings.is_empty());
         let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
         assert!(opencode.sandbox.is_none());
 
@@ -1149,9 +1226,58 @@ mod tests {
                 SANDBOXED.replace("[sandbox]\n", "[sandbox]\nunknown = 1\n"),
                 "unknown field",
             ),
+            (
+                SANDBOXED.replace("\"/fixed\"", "\"{unix_sockets}\""),
+                "sandbox.unix_socket_systems and the placeholder {unix_sockets} need each other",
+            ),
+            (
+                SANDBOXED.replace(
+                    "[sandbox]\n",
+                    "[sandbox]\nunix_socket_systems = [\"macos\"]\n",
+                ),
+                "sandbox.unix_socket_systems and the placeholder {unix_sockets} need each other",
+            ),
+            (
+                SANDBOXED.replace(
+                    "[sandbox]\n",
+                    "[sandbox]\nlocal_port_systems = [\"macos\"]\n",
+                ),
+                "sandbox.local_port_settings and sandbox.local_port_systems need each other",
+            ),
+            (
+                format!("{SANDBOXED}[sandbox.local_port_settings.box]\non = 1\n"),
+                "sandbox.local_port_settings and sandbox.local_port_systems need each other",
+            ),
+            (
+                format!(
+                    "{}[sandbox.local_port_settings.box]\non = 1\n",
+                    SANDBOXED.replace("[sandbox]\n", "[sandbox]\nlocal_port_systems = [\"\"]\n")
+                ),
+                "sandbox.local_port_systems has an empty element",
+            ),
+            (
+                format!(
+                    "{}[sandbox.local_port_settings.hooks]\non = 1\n",
+                    SANDBOXED.replace(
+                        "[sandbox]\n",
+                        "[sandbox]\nlocal_port_systems = [\"macos\"]\n"
+                    )
+                ),
+                "cannot set hooks",
+            ),
+            (
+                format!(
+                    "{}[sandbox.local_port_settings.box]\non = \"{{domains}}\"\n",
+                    SANDBOXED.replace(
+                        "[sandbox]\n",
+                        "[sandbox]\nlocal_port_systems = [\"macos\"]\n"
+                    )
+                ),
+                "sandbox.local_port_settings has {domains} outside an array",
+            ),
         ];
         for (i, (text, expected)) in cases.iter().enumerate() {
-            assert_ne!(text, SANDBOXED, "case {i} did not change the text");
+            assert_ne!(text.as_str(), SANDBOXED, "case {i} did not change the text");
             match AgentDef::from_toml(text) {
                 Err(CoreError::InvalidAgentDef { reason, .. }) => {
                     assert!(reason.contains(expected), "case {i}: {reason}");

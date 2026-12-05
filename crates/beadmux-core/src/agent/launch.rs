@@ -25,7 +25,9 @@
 //! `config_args` group for each key of the sandbox `config`, after the
 //! permission mode and before the prompt. The tmux pane runs `bdm
 //! agent-exec --plan <file>`, which starts the agent with a reduced
-//! environment ([`crate::agent::exec`]).
+//! environment ([`crate::agent::exec`]). In a workspace in the `bd` server
+//! mode, the sandbox must have a rule for the Dolt server
+//! ([`check_bd_server`]).
 //!
 //! Each hook command in the settings file has this form:
 //!
@@ -47,7 +49,7 @@ use crate::agent::def::{AgentDef, HookDef, SANDBOX_LIST_PLACEHOLDERS, SandboxDef
 use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::prompt::{BeadBrief, clean_line, render_prompt};
-use crate::agent::sandbox::SandboxRules;
+use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT};
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
@@ -162,7 +164,14 @@ impl LaunchPlan {
         let settings_str = utf8(&settings_path)?;
         let project = req.bead_id.is_empty();
         let sandbox = match req.sandbox.filter(|_| !project) {
-            Some(rules) => Some((check_sandbox(req.def, req.config)?, rules)),
+            Some(rules) => {
+                let def = check_sandbox(req.def, req.config)?;
+                let server = rules.bd_server.as_ref();
+                let allowed =
+                    server.is_some_and(|s| s.allowed(&rules.unix_sockets, rules.local_ports));
+                check_bd_server(req.def, server, allowed)?;
+                Some((def, rules))
+            }
             None => None,
         };
         let bead_id = clean_line(req.bead_id);
@@ -332,13 +341,98 @@ pub fn check_sandbox<'a>(def: &'a AgentDef, config: &AgentConfig) -> Result<&'a 
     }
 }
 
+/// Checks that the sandbox of the agent can reach the Dolt server of a
+/// workspace in the `bd` server mode ([`CoreError::SandboxBdServer`]).
+/// `allowed` is [`BdServer::allowed`] for the global settings. An agent
+/// without a sandbox passes.
+pub fn check_bd_server(def: &AgentDef, server: Option<&BdServer>, allowed: bool) -> Result<()> {
+    check_bd_server_on(def, server, allowed, std::env::consts::OS)
+}
+
+fn check_bd_server_on(
+    def: &AgentDef,
+    server: Option<&BdServer>,
+    allowed: bool,
+    os: &str,
+) -> Result<()> {
+    let (Some(sandbox), Some(server)) = (def.sandbox.as_ref(), server) else {
+        return Ok(());
+    };
+    let supports = |systems: &[String]| systems.iter().any(|s| s == os);
+    let sockets = supports(&sandbox.unix_socket_systems);
+    let ports = supports(&sandbox.local_port_systems);
+    let name = &def.name;
+    let mut ways = vec!["Start with --no-sandbox"];
+    let reason = match server {
+        BdServer::Socket(_) if sockets && allowed => return Ok(()),
+        BdServer::Socket(_) if sockets => {
+            ways.push("add the socket to agent.sandbox_sockets in the global configuration file");
+            format!("the sandbox of {name} allows only the Unix sockets of agent.sandbox_sockets")
+        }
+        BdServer::Socket(_) => {
+            format!("the sandbox of {name} on {os} cannot allow one Unix socket")
+        }
+        BdServer::Port { .. } if !server.is_local_port() => format!(
+            "the sandbox of {name} blocks the connection to a Dolt server on another machine"
+        ),
+        BdServer::Port { .. } if ports && allowed => return Ok(()),
+        BdServer::Port { .. } => {
+            if sockets {
+                ways.push("start the Dolt server on a Unix socket of agent.sandbox_sockets");
+            }
+            if ports {
+                ways.push("set agent.sandbox_local_ports = true in the global configuration file");
+                format!(
+                    "the sandbox of {name} can connect to a local port only when it can connect \
+                     to all local ports"
+                )
+            } else {
+                format!("the sandbox of {name} on {os} cannot connect to a local port")
+            }
+        }
+    };
+    let hint = match ways.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{}, or {last}.", first.join(", ")),
+        _ => format!("{}.", ways.join("")),
+    };
+    Err(CoreError::SandboxBdServer {
+        server: server.to_string(),
+        reason,
+        hint,
+    })
+}
+
 /// The sandbox settings of the agent definition, with each list placeholder
-/// replaced by its list.
+/// replaced by its list. With `rules.local_ports`, the
+/// `local_port_settings` merge into them.
 fn sandbox_settings(def: &SandboxDef, rules: &SandboxRules) -> Map<String, Value> {
-    def.settings
+    let mut settings: Map<String, Value> = def
+        .settings
         .iter()
         .map(|(key, value)| (key.clone(), expand_lists(value, rules)))
-        .collect()
+        .collect();
+    if rules.local_ports {
+        for (key, value) in &def.local_port_settings {
+            merge_value(
+                settings.entry(key.clone()).or_insert(Value::Null),
+                expand_lists(value, rules),
+            );
+        }
+    }
+    settings
+}
+
+/// Merges `add` into `target`: tables merge key by key, other values
+/// replace.
+fn merge_value(target: &mut Value, add: Value) {
+    match (target, add) {
+        (Value::Object(target), Value::Object(add)) => {
+            for (key, value) in add {
+                merge_value(target.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (target, add) => *target = add,
+    }
 }
 
 /// Expands the list placeholders: an array element to the elements of its
@@ -752,6 +846,7 @@ mod tests {
             domains: strings(&["crates.io"]),
             env: strings(&["ANTHROPIC_API_KEY"]),
             vars: vec![("DOLT_ROOT_PATH".to_owned(), "/data/dolt".to_owned())],
+            ..SandboxRules::default()
         }
     }
 
@@ -808,7 +903,7 @@ mod tests {
                     "denyRead": ["/home/u"],
                     "allowRead": ["/home/u/repo", "/home/u/.cargo"],
                 },
-                "network": { "allowedDomains": ["crates.io"] },
+                "network": { "allowedDomains": ["crates.io"], "allowUnixSockets": [] },
             }),
         );
         map.insert(
@@ -833,6 +928,196 @@ mod tests {
             assert_eq!(plan.exec, None);
             assert!(plan.settings.get("sandbox").is_none());
         }
+    }
+
+    #[test]
+    fn the_dolt_server_of_the_server_mode_opens_only_with_a_rule() {
+        let socket = BdServer::Socket(vec![
+            PathBuf::from("/tmp/dolt.sock"),
+            PathBuf::from("/private/tmp/dolt.sock"),
+        ]);
+        let port = BdServer::Port {
+            host: "127.0.0.1".to_owned(),
+            port: Some(3307),
+        };
+        let remote = BdServer::Port {
+            host: "db.example".to_owned(),
+            port: Some(3307),
+        };
+        let claude = claude();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        let check = |def: &AgentDef, server: Option<&BdServer>, allowed: bool, os: &str| {
+            match check_bd_server_on(def, server, allowed, os) {
+                Ok(()) => None,
+                Err(err @ CoreError::SandboxBdServer { .. }) => Some(err.to_string()),
+                Err(other) => panic!("{other:?}"),
+            }
+        };
+        // The embedded mode, and an agent without a sandbox, always pass.
+        for def in [&claude, &codex, &opencode] {
+            assert_eq!(check(def, None, false, "linux"), None);
+        }
+        assert_eq!(check(&opencode, Some(&port), false, "macos"), None);
+
+        // The global settings allow the server only on macOS.
+        assert_eq!(check(&claude, Some(&socket), true, "macos"), None);
+        assert_eq!(check(&claude, Some(&port), true, "macos"), None);
+        let cases = [
+            (
+                &claude,
+                &socket,
+                false,
+                "macos",
+                "with the Unix socket /tmp/dolt.sock, and the sandbox of Claude Code allows only the Unix sockets of agent.sandbox_sockets. Start with --no-sandbox, or add the socket to agent.sandbox_sockets in the global configuration file.",
+            ),
+            (
+                &claude,
+                &socket,
+                true,
+                "linux",
+                "with the Unix socket /tmp/dolt.sock, and the sandbox of Claude Code on linux cannot allow one Unix socket. Start with --no-sandbox.",
+            ),
+            (
+                &claude,
+                &port,
+                false,
+                "macos",
+                "with the port 127.0.0.1:3307, and the sandbox of Claude Code can connect to a local port only when it can connect to all local ports. Start with --no-sandbox, start the Dolt server on a Unix socket of agent.sandbox_sockets, or set agent.sandbox_local_ports = true in the global configuration file.",
+            ),
+            (
+                &claude,
+                &port,
+                true,
+                "linux",
+                "the sandbox of Claude Code on linux cannot connect to a local port. Start with --no-sandbox.",
+            ),
+            (
+                &claude,
+                &remote,
+                true,
+                "macos",
+                "the sandbox of Claude Code blocks the connection to a Dolt server on another machine. Start with --no-sandbox.",
+            ),
+            (
+                &codex,
+                &socket,
+                true,
+                "macos",
+                "the sandbox of Codex on macos cannot allow one Unix socket. Start with --no-sandbox.",
+            ),
+            (
+                &codex,
+                &port,
+                true,
+                "macos",
+                "the sandbox of Codex on macos cannot connect to a local port. Start with --no-sandbox.",
+            ),
+        ];
+        for (i, (def, server, allowed, os, expected)) in cases.into_iter().enumerate() {
+            let message =
+                check(def, Some(server), allowed, os).unwrap_or_else(|| panic!("case {i} passed"));
+            assert!(
+                message.starts_with("the workspace uses the bd server mode with "),
+                "case {i}: {message}"
+            );
+            assert!(message.contains(expected), "case {i}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_plan_allows_the_socket_or_the_local_ports_of_the_dolt_server() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Server mode");
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let network = |rules: &SandboxRules| {
+            let mut req = req;
+            req.sandbox = Some(rules);
+            LaunchPlan::build(&req).map(|plan| plan.settings["sandbox"]["network"].clone())
+        };
+
+        let server = BdServer::Socket(vec![
+            PathBuf::from("/tmp/dolt.sock"),
+            PathBuf::from("/private/tmp/dolt.sock"),
+        ]);
+        let other = SandboxRules {
+            unix_sockets: vec!["/run/other.sock".to_owned()],
+            bd_server: Some(server.clone()),
+            ..rules()
+        };
+        assert!(matches!(
+            network(&other),
+            Err(CoreError::SandboxBdServer { .. })
+        ));
+        let socket = SandboxRules {
+            unix_sockets: vec!["/private/tmp/dolt.sock".to_owned()],
+            bd_server: Some(server),
+            ..rules()
+        };
+        let expected = json!({
+            "allowedDomains": ["crates.io"],
+            "allowUnixSockets": ["/private/tmp/dolt.sock"],
+        });
+        if std::env::consts::OS == "macos" {
+            assert_eq!(network(&socket).unwrap(), expected);
+        } else {
+            assert!(matches!(
+                network(&socket),
+                Err(CoreError::SandboxBdServer { .. })
+            ));
+        }
+
+        let port = BdServer::Port {
+            host: "localhost".to_owned(),
+            port: None,
+        };
+        let closed = SandboxRules {
+            bd_server: Some(port.clone()),
+            ..rules()
+        };
+        assert!(matches!(
+            network(&closed),
+            Err(CoreError::SandboxBdServer { .. })
+        ));
+        let open = SandboxRules {
+            bd_server: Some(port),
+            local_ports: true,
+            ..rules()
+        };
+        let expected = json!({
+            "allowedDomains": ["crates.io"],
+            "allowUnixSockets": [],
+            "allowLocalBinding": true,
+        });
+        if std::env::consts::OS == "macos" {
+            assert_eq!(network(&open).unwrap(), expected);
+        } else {
+            assert!(matches!(
+                network(&open),
+                Err(CoreError::SandboxBdServer { .. })
+            ));
+        }
+
+        // A project session has no sandbox, so the server needs no rule.
+        req.bead_id = "";
+        req.session_name = "bdm-root-repo";
+        req.sandbox = Some(&closed);
+        assert!(LaunchPlan::build(&req).is_ok());
+    }
+
+    #[test]
+    fn local_port_settings_merge_into_the_settings() {
+        let mut target = json!({ "a": { "b": 1, "c": [1] }, "d": 1 });
+        merge_value(
+            &mut target,
+            json!({ "a": { "c": [2], "e": true }, "f": "x" }),
+        );
+        assert_eq!(
+            target,
+            json!({ "a": { "b": 1, "c": [2], "e": true }, "d": 1, "f": "x" })
+        );
     }
 
     #[test]

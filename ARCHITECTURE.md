@@ -1794,6 +1794,8 @@ have this table, `opencode.toml` does not. The table has these keys:
 | `domains` | Network domains of each sandboxed session. |
 | `env` | More variable names that pass `bdm agent-exec`. |
 | `refused_permission_modes`, `refused_args`, `refused_config` | The settings that a sandboxed start refuses. |
+| `unix_socket_systems` | The systems (`std::env::consts::OS`) where `{unix_sockets}` lets a command connect to the Unix sockets of `agent.sandbox_sockets`. Needed with `{unix_sockets}`. |
+| `local_port_settings`, `local_port_systems` | The settings that merge into `settings` with `agent.sandbox_local_ports`, and the systems where they reach a local port. They need each other. |
 
 The table needs `settings`, `config` or `args`. `bdm` puts `args` and the
 `config` arguments after the permission mode and before the prompt
@@ -1819,6 +1821,10 @@ filesystem.denyWrite = ["{deny_write_paths}"]
 filesystem.denyRead = ["{deny_read_paths}"]
 filesystem.allowRead = ["{read_paths}"]
 network.allowedDomains = ["{domains}"]
+network.allowUnixSockets = ["{unix_sockets}"]
+
+[sandbox.local_port_settings.sandbox]
+network.allowLocalBinding = true   # only with agent.sandbox_local_ports
 
 [sandbox.settings.permissions]
 disableBypassPermissionsMode = "disable"
@@ -1827,9 +1833,11 @@ blockWritesOutsideWorkingDirectories = true
 ```
 
 The list placeholders are `{workdir}`, `{deny_write_paths}`,
-`{write_paths}`, `{read_paths}`, `{deny_read_paths}` and `{domains}`, the
-lists of `SandboxRules` (`agent/sandbox.rs`). `{workdir}` is a list with
-one element, the working directory. In `settings` and `config`, an array
+`{write_paths}`, `{read_paths}`, `{deny_read_paths}`, `{domains}` and
+`{unix_sockets}`, the lists of `SandboxRules` (`agent/sandbox.rs`).
+`{workdir}` is a list with one element, the working directory.
+`{unix_sockets}` has the paths of `agent.sandbox_sockets`, each with its
+real path when it is different. In `settings` and `config`, an array
 element that is a placeholder expands to the elements of its list. A table
 key that is a placeholder expands to one key for each element, with the
 same value. When two keys are equal, a literal key wins, then the first
@@ -1908,6 +1916,56 @@ connects to another domain makes Claude Code show the question "Do you want
 to allow this connection?". The pane rule of `claude.toml` gives `Waiting`
 for it, so the operator decides. Claude Code reaches its own API outside
 the sandbox.
+
+**The `bd` server mode.** In the server mode, `bd` connects to its Dolt
+server. `BdServer::of_workspace` reads `<workspace>/metadata.json` of
+`bd` 1.3.4. A `dolt_mode` other than `embedded` (`server`, or
+`proxied-server`, which connects to a proxy on a local port), or a
+`dolt_server_host` that is not a loopback address, selects the server
+mode. Then `dolt_server_socket` gives a Unix socket, else a port
+(`dolt_server_host`, default `127.0.0.1`, and `dolt_server_port`).
+
+git tracks `metadata.json`, so the repository selects the server. Thus the
+server of this file never goes into the rules. Only the global settings
+open a connection. `BdServer::allowed` compares the server with them, and
+`check_bd_server` refuses a start without a rule. The check runs in
+`check_bead_start`, in the start before the name and in
+`LaunchPlan::build`:
+
+| Server | Rule | Else |
+| --- | --- | --- |
+| Unix socket | The socket or its real path is in `agent.sandbox_sockets`, on the systems of `unix_socket_systems` | `SandboxBdServer`: add the socket to `agent.sandbox_sockets`, or start with `--no-sandbox` |
+| Local port | `local_port_settings`, on the systems of `local_port_systems`, when the global setting `agent.sandbox_local_ports` is on | `SandboxBdServer`: use a socket of `agent.sandbox_sockets`, `agent.sandbox_local_ports` or `--no-sandbox` |
+| Port on another machine | none | `SandboxBdServer`: start with `--no-sandbox` |
+
+Facts of Claude Code (docs of `sandbox.network`, December 2026):
+
+- On macOS, Seatbelt blocks each connection except the one to the
+  sandbox proxy. `allowUnixSockets` allows the listed socket paths.
+  `allowLocalBinding` allows a listen on each local address and a
+  connection to each local port. No key allows one local port: an
+  `allowedDomains` entry such as `127.0.0.1:3307` applies only to traffic
+  through the proxy, and the MySQL driver of `bd` does not use the proxy.
+- On Linux, each sandboxed command has its own network namespace and its
+  own loopback interface. `allowLocalBinding` has no effect, and Claude
+  Code ignores `allowUnixSockets`. Only `allowAllUnixSockets` allows a Unix
+  socket, and it allows all of them, for example the tmux server and
+  `/var/run/docker.sock`. Thus `claude.toml` gives the socket rule and the
+  port rule only for `macos`.
+- `bd` 1.3.4 does not start a Dolt server for a socket workspace
+  (`bd init --server --server-socket <path>`). The operator starts
+  `dolt sql-server --socket <path>` before `bd init` and before the
+  agents. In the Claude Code sandbox of this check, `dolt sql-server`
+  could not start: it also listens on a TCP port, and the bind failed.
+
+The Codex profile of `bdm` has no network, so `codex.toml` has no rule,
+and a server-mode workspace refuses a sandboxed Codex start.
+`agent.sandbox_sockets` and `agent.sandbox_local_ports` are in the global
+file only. `agent.sandbox_local_ports` applies to each project whose
+`metadata.json` selects the server mode with a local port, and `bdm doctor`
+shows a warning when it opens the local ports. `bdm agent-exec` removes
+`BEADS_DOLT_PASSWORD`, so a Dolt server with a password needs this name in
+`agent.sandbox_env`.
 
 **The sandbox of Codex.** Codex 0.170 has permission profiles, a beta
 feature. `codex.toml` gives a profile with the lists of `SandboxRules`:
@@ -2036,7 +2094,10 @@ and a hint, or `off`. On macOS the program is `/usr/bin/sandbox-exec`. On
 Linux, `bdm doctor` looks for `bwrap` and `socat` on the `PATH`. A missing
 program gives the exit code 1. An agent without `[sandbox]` gets
 `(no sandbox)` after its version. A refused setting, a default agent
-without a sandbox and a workspace in the `bd` server mode give warnings.
+without a sandbox give warnings. In a workspace in the `bd` server mode,
+each sandboxed agent that cannot reach the Dolt server gives a warning with
+the error of `check_bd_server`, and `agent.sandbox_local_ports` gives a
+warning when it opens the local ports.
 
 **Limits.**
 
@@ -2051,10 +2112,19 @@ without a sandbox and a workspace in the `bd` server mode give warnings.
 - The agent can read the full project, also the other worktrees. It can
   write the `bead/*` branches of other sessions, because git keeps all
   these branches in one directory.
-- In the `bd` server mode, `bd` connects to its Dolt server on a local
-  port. The sandbox blocks local ports, except with
-  `network.allowLocalBinding = true` in `[sandbox.settings.sandbox]`. This
-  key opens all local ports, so the built-in definition does not set it.
+- In the `bd` server mode with a local port, the sandbox of Claude Code
+  can open all local ports or none. `agent.sandbox_local_ports` opens all
+  of them, also the ports of other local services. A Unix socket of the
+  Dolt server in `agent.sandbox_sockets` is the narrow rule, but only on
+  macOS. On Linux, a sandboxed start in a server-mode workspace needs
+  `--no-sandbox`.
+- The agent can write the workspace and its working directory. There, it
+  can replace the socket of a stopped Dolt server with a symbolic link to
+  another socket. Thus put the socket of `agent.sandbox_sockets` in a
+  directory that the agent cannot write.
+- `BdServer::of_workspace` reads only `metadata.json`. The variables
+  `BEADS_DOLT_SERVER_*` of the operator do not reach the agent through
+  `bdm agent-exec`, so `bdm` does not read them.
 - OpenCode has no `[sandbox]`. A bead start of OpenCode needs
   `--no-sandbox`.
 - The Codex permission profiles are beta in Codex 0.170. `codex doctor`
@@ -2664,9 +2734,9 @@ range (for example `ui.tree_width = 95`), stops `bdm` with an error that
 names the file. An empty `agent.base_branch`, or one that starts with `-`,
 is also an error, and so is an empty program in `ui.terminal_command`. An
 empty `agent.worktree_dir`, one that starts with `~`, and a relative one
-with a `.` or `..` part are errors too. A path of `agent.sandbox_write` or
-`agent.sandbox_read` must be absolute, or `~/` and a relative path without
-`.` and `..`. A domain cannot be empty or have a
+with a `.` or `..` part are errors too. A path of `agent.sandbox_write`,
+`agent.sandbox_read` or `agent.sandbox_sockets` must be absolute, or `~/`
+and a relative path without `.` and `..`. A domain cannot be empty or have a
 space, a control character or `/`. A name of `agent.sandbox_env` must have
 only letters, digits and `_`, and cannot start with a digit.
 
@@ -2696,6 +2766,8 @@ sandbox_write = []             # more write paths: absolute, or below ~/; only t
 sandbox_read = []              # more read paths below the home directory; only the global file sets it
 sandbox_domains = []           # network domains of the Bash commands of Claude Code; only the global file sets it
 sandbox_env = []               # more variables that pass bdm agent-exec; only the global file sets it
+sandbox_sockets = []           # Unix sockets of the Bash commands of Claude Code on macOS, for example of the Dolt server (8.13); only the global file sets it
+sandbox_local_ports = false    # true: in the bd server mode with a local port, the sandbox opens all local ports (8.13); only the global file sets it
 
 [agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
@@ -2734,8 +2806,9 @@ starts a program. A project session does not use `agents.*.args` and
 The sandbox keys follow the same rule. `.bdm.toml` can set
 `agent.sandbox = true`. `bdm` ignores another value of `agent.sandbox` and
 the keys `agent.sandbox_write`, `agent.sandbox_read`,
-`agent.sandbox_domains` and `agent.sandbox_env` in `.bdm.toml`, with a
-warning, because they turn off or widen the sandbox (8.13).
+`agent.sandbox_domains`, `agent.sandbox_env`, `agent.sandbox_sockets` and
+`agent.sandbox_local_ports` in `.bdm.toml`, with a warning, because they
+turn off or widen the sandbox (8.13).
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global

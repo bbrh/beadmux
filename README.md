@@ -351,7 +351,7 @@ the differences for Codex.
 - `--no-sandbox` (for example `bdm --no-sandbox` for the TUI, or `bdm start
   <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
   sandbox. A project file `.bdm.toml` can turn on the sandbox, but cannot
-  turn it off, and cannot set the `agent.sandbox_*` lists.
+  turn it off, and cannot set the other `agent.sandbox_*` keys.
 - `bdm doctor` shows the sandbox program, and `(no sandbox)` for an agent
   without a sandbox.
 
@@ -364,6 +364,8 @@ sandbox_write = []     # more paths that the agent can write: absolute, or below
 sandbox_read = []      # more paths below the home directory that the agent can read, for example "~/.nvm"
 sandbox_domains = []   # network domains for the Bash commands of Claude Code, for example "crates.io", "github.com"
 sandbox_env = []       # more environment variables that the agent gets, for example "ANTHROPIC_API_KEY"
+sandbox_sockets = []   # Unix sockets that the Bash commands can connect to, on macOS only, for example "/opt/dolt/dolt.sock"
+sandbox_local_ports = false  # true: in the bd server mode with a local port, the Bash commands can connect to all local ports
 ```
 
 Limits:
@@ -389,12 +391,27 @@ Limits:
 - The agent can read the full project, also the other worktrees in
   `.bdm/worktrees/`. It can write to the `bead/*` branches of other
   sessions.
-- In the `bd` server mode, `bd` connects to its Dolt server on a local
-  port, and the sandbox blocks this connection. `bdm doctor` shows a
-  warning. Start with `--no-sandbox`, or copy `claude.toml` from
-  `crates/beadmux-core/agents/` to `<config>/agents/` and add
-  `network.allowLocalBinding = true` to `[sandbox.settings.sandbox]`. This
-  setting lets the Bash commands connect to all local ports.
+- In the `bd` server mode, `bd` connects to its Dolt server, and the
+  sandbox blocks this connection without a rule. Without a rule, a
+  sandboxed start stops with an error, and `bdm doctor` shows a warning.
+  `bdm` reads the server from `.beads/metadata.json`. This file comes from
+  the repository, so only the global file can open a connection:
+  - A Unix socket, on macOS only: add the path of the socket to
+    `agent.sandbox_sockets`. Then the Bash commands of Claude Code can
+    connect to this one socket. `bd` does not start a server for a socket,
+    so start `dolt sql-server --socket <path>` first. Then make the
+    workspace with `bd init --server --server-socket <path>`. Put the
+    socket in a directory that the agent cannot write, so not in `.beads`
+    or in a worktree.
+  - A local port, on macOS only: set `agent.sandbox_local_ports = true` in
+    the global file. The sandbox of Claude Code cannot open one port, so
+    this setting lets the Bash commands connect to all local ports and
+    listen on them, in each project in the server mode with a local port.
+    `bdm doctor` shows a warning.
+  - On Linux, a Dolt server on another machine, or Codex: start with
+    `--no-sandbox`.
+  - A Dolt server with a password: add `BEADS_DOLT_PASSWORD` to
+    `agent.sandbox_env`.
 
 ### The sandbox of Codex
 

@@ -1,8 +1,8 @@
 //! The sandbox rules of a bead agent session (ARCHITECTURE 8.13): the paths
 //! that the agent can write and read, the network domains and the
-//! environment variables. [`SandboxRules::for_session`] is pure. The agent
-//! definition maps the lists into its own settings or configuration
-//! ([`SandboxDef`]).
+//! environment variables. [`SandboxRules::for_session`] reads the file
+//! system only for the real paths of the Unix sockets. The agent definition
+//! maps the lists into its own settings or configuration ([`SandboxDef`]).
 //!
 //! The agent can always write its working directory. The write list adds
 //! only what `git commit` in a worktree and `bd` need:
@@ -32,6 +32,13 @@
 //! worktree, the write paths, the git identity (`~/.gitconfig`,
 //! `~/.config/git`) and the Rust toolchain (`~/.cargo`, `~/.rustup`). The
 //! narrower path wins.
+//!
+//! In the `bd` server mode ([`BdServer`]), `bd` connects to its Dolt
+//! server. The repository supplies `metadata.json`, so the server of this
+//! file does not change the rules. Only the global settings do: a Unix
+//! socket must be in `agent.sandbox_sockets`, and a local port opens with
+//! `agent.sandbox_local_ports`, because the sandbox of Claude Code can open
+//! all local ports or none.
 //!
 //! [`SandboxDef`]: crate::agent::def::SandboxDef
 
@@ -70,6 +77,145 @@ pub struct SandboxRules {
     /// The variables that a sandboxed session gets next to the variables of
     /// the launch plan: [`DOLT_ROOT_ENV`].
     pub vars: Vec<(String, String)>,
+    /// The Dolt server of the workspace in the `bd` server mode.
+    pub bd_server: Option<BdServer>,
+    /// The Unix socket paths that the agent can connect to: the setting
+    /// `agent.sandbox_sockets`, each with its real path when it is
+    /// different.
+    pub unix_sockets: Vec<String>,
+    /// True when the agent can connect to the local ports: the Dolt server
+    /// uses a local port, and `agent.sandbox_local_ports` is on.
+    pub local_ports: bool,
+}
+
+/// The Dolt server of a workspace in the `bd` server mode, from
+/// `<workspace>/metadata.json` of `bd` 1.3.4.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BdServer {
+    /// `dolt_server_socket`: the paths of the Unix socket. The second path
+    /// is the real path, when it is different, because the sandbox can
+    /// compare the real path.
+    Socket(Vec<PathBuf>),
+    /// `dolt_server_host` (default `127.0.0.1`) and `dolt_server_port`.
+    Port {
+        /// The host name or the IP address.
+        host: String,
+        /// The port, `None` when `bd` finds the port itself.
+        port: Option<u16>,
+    },
+}
+
+impl BdServer {
+    /// Reads the Dolt server of the workspace. A `dolt_mode` other than
+    /// `embedded`, for example `server` or `proxied-server`, or a
+    /// `dolt_server_host` on another machine, selects the server mode.
+    /// `None`: the embedded mode, or no readable `metadata.json`.
+    pub fn of_workspace(workspace: &Path) -> Option<Self> {
+        let bytes = std::fs::read(workspace.join("metadata.json")).ok()?;
+        let meta: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let field = |name: &str| {
+            meta[name]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        };
+        let host = field("dolt_server_host");
+        let server_mode =
+            field("dolt_mode").is_some_and(|mode| !mode.eq_ignore_ascii_case("embedded"));
+        if !server_mode && host.is_none_or(is_loopback) {
+            return None;
+        }
+        if let Some(socket) = field("dolt_server_socket") {
+            let path = workspace.join(socket);
+            let mut paths = vec![path.clone()];
+            if let Some(real) = real_path(&path)
+                && real != path
+            {
+                paths.push(real);
+            }
+            return Some(Self::Socket(paths));
+        }
+        let port = match &meta["dolt_server_port"] {
+            serde_json::Value::Number(n) => n.as_u64(),
+            serde_json::Value::String(text) => text.trim().parse().ok(),
+            _ => None,
+        };
+        Some(Self::Port {
+            host: host.unwrap_or("127.0.0.1").to_owned(),
+            port: port
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|&p| p > 0),
+        })
+    }
+
+    /// True for a port on this machine.
+    pub fn is_local_port(&self) -> bool {
+        matches!(self, Self::Port { host, .. } if is_loopback(host))
+    }
+
+    /// True when the global settings allow the server: a path of the socket
+    /// is in `sockets` ([`socket_paths`]), or the port is local and
+    /// `local_ports` (`agent.sandbox_local_ports`) is on.
+    pub fn allowed(&self, sockets: &[String], local_ports: bool) -> bool {
+        match self {
+            Self::Socket(paths) => paths
+                .iter()
+                .any(|path| sockets.iter().any(|socket| Path::new(socket) == path)),
+            Self::Port { .. } => local_ports && self.is_local_port(),
+        }
+    }
+}
+
+/// The home directory of the user, for the `~/` paths of the settings.
+pub fn home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
+/// The paths of `agent.sandbox_sockets`, with `~/` replaced, each followed
+/// by its real path when it is different.
+pub fn socket_paths(section: &AgentSection, home: Option<&Path>) -> Result<Vec<String>> {
+    let mut list = Vec::new();
+    for path in &section.sandbox_sockets {
+        let path = expand_home(path, home)?;
+        add(&mut list, &path)?;
+        if let Some(real) = real_path(&path) {
+            add(&mut list, &real)?;
+        }
+    }
+    Ok(list)
+}
+
+impl std::fmt::Display for BdServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Socket(paths) => match paths.first() {
+                Some(path) => write!(f, "the Unix socket {}", path.display()),
+                None => f.write_str("a Unix socket"),
+            },
+            Self::Port {
+                host,
+                port: Some(port),
+            } => write!(f, "the port {host}:{port}"),
+            Self::Port { host, port: None } => write!(f, "a port on {host}"),
+        }
+    }
+}
+
+/// The real path of `path`. The socket can be absent before its server
+/// starts, so the real path of its directory is the fallback.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().or_else(|| {
+        let dir = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(dir.join(path.file_name()?))
+    })
+}
+
+fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The input of [`SandboxRules::for_session`].
@@ -93,6 +239,8 @@ pub struct SandboxInput<'a> {
     pub section: &'a AgentSection,
     /// The domains of the agent definition.
     pub agent_domains: &'a [String],
+    /// The Dolt server of the workspace in the `bd` server mode.
+    pub bd_server: Option<&'a BdServer>,
 }
 
 impl SandboxRules {
@@ -204,6 +352,11 @@ impl SandboxRules {
         for name in &input.section.sandbox_env {
             push_unique(&mut rules.env, name.clone());
         }
+        rules.unix_sockets = socket_paths(input.section, input.home)?;
+        if let Some(server) = input.bd_server {
+            rules.local_ports = server.is_local_port() && input.section.sandbox_local_ports;
+            rules.bd_server = Some(server.clone());
+        }
         Ok(rules)
     }
 
@@ -217,6 +370,7 @@ impl SandboxRules {
             "{read_paths}" => &self.read,
             "{deny_read_paths}" => &self.deny_read,
             "{domains}" => &self.domains,
+            "{unix_sockets}" => &self.unix_sockets,
             _ => return None,
         };
         Some(list)
@@ -294,6 +448,7 @@ mod tests {
             git: Some(&git),
             section: &section,
             agent_domains: &["api.example.com".to_owned()],
+            bd_server: None,
         })
         .unwrap();
         let admin = "/home/u/repo/.git/worktrees/bdm-x_1";
@@ -353,6 +508,158 @@ mod tests {
             Some(&strings(&["/home/u/repo/.bdm/worktrees/bdm-x_1"])[..])
         );
         assert_eq!(rules.list("{nope}"), None);
+        assert_eq!(rules.list("{unix_sockets}"), Some(&[][..]));
+        assert_eq!((rules.bd_server, rules.local_ports), (None, false));
+    }
+
+    #[test]
+    fn the_server_mode_comes_from_the_metadata_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let write = |text: &str| std::fs::write(ws.join("metadata.json"), text).unwrap();
+        assert_eq!(BdServer::of_workspace(ws), None);
+        write("not json");
+        assert_eq!(BdServer::of_workspace(ws), None);
+        write(r#"{"backend": "dolt", "dolt_mode": "embedded"}"#);
+        assert_eq!(BdServer::of_workspace(ws), None);
+        write(r#"{"dolt_mode": "embedded", "dolt_server_host": "localhost"}"#);
+        assert_eq!(BdServer::of_workspace(ws), None);
+        write(r#"{"dolt_mode": "embedded", "dolt_server_socket": "/tmp/dolt.sock"}"#);
+        assert_eq!(BdServer::of_workspace(ws), None);
+        write(r#"{"dolt_server_socket": "/tmp/dolt.sock"}"#);
+        assert_eq!(BdServer::of_workspace(ws), None);
+
+        write(r#"{"dolt_mode": "server"}"#);
+        let server = BdServer::of_workspace(ws).unwrap();
+        assert!(server.is_local_port());
+        assert_eq!(server.to_string(), "a port on 127.0.0.1");
+        // `bd init --proxied-server` of bd 1.3.4 writes this mode. bd then
+        // connects to a proxy on a local port.
+        write(r#"{"backend": "dolt", "dolt_mode": "proxied-server"}"#);
+        assert_eq!(
+            BdServer::of_workspace(ws),
+            Some(BdServer::Port {
+                host: "127.0.0.1".to_owned(),
+                port: None
+            })
+        );
+        write(r#"{"dolt_mode": "server", "dolt_server_host": "::1", "dolt_server_port": 3308}"#);
+        let server = BdServer::of_workspace(ws).unwrap();
+        assert!(server.is_local_port());
+        assert_eq!(server.to_string(), "the port ::1:3308");
+        // A host on another machine selects a server without a mode.
+        write(r#"{"dolt_server_host": "db.example", "dolt_server_port": "3307"}"#);
+        let server = BdServer::of_workspace(ws).unwrap();
+        assert!(!server.is_local_port());
+        assert_eq!(
+            server,
+            BdServer::Port {
+                host: "db.example".to_owned(),
+                port: Some(3307)
+            }
+        );
+
+        // A socket wins over the port, and its real path is also in the
+        // list when a symbolic link leads to it.
+        let real = ws.join("real.sock");
+        std::fs::write(&real, "").unwrap();
+        let link = ws.join("link.sock");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write(&format!(
+            r#"{{"dolt_mode": "server", "dolt_server_port": 3307, "dolt_server_socket": "{}"}}"#,
+            link.display()
+        ));
+        let server = BdServer::of_workspace(ws).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        assert_eq!(server, BdServer::Socket(vec![link.clone(), real.clone()]));
+        assert!(!server.is_local_port());
+        assert_eq!(
+            server.to_string(),
+            format!("the Unix socket {}", link.display())
+        );
+
+        // Before the Dolt server starts, the socket is absent. The real path
+        // of its directory then gives the real path.
+        std::fs::create_dir(ws.join("run")).unwrap();
+        std::os::unix::fs::symlink(ws.join("run"), ws.join("run-link")).unwrap();
+        write(r#"{"dolt_mode": "server", "dolt_server_socket": "run-link/dolt.sock"}"#);
+        let real = std::fs::canonicalize(ws.join("run")).unwrap();
+        assert_eq!(
+            BdServer::of_workspace(ws),
+            Some(BdServer::Socket(vec![
+                ws.join("run-link/dolt.sock"),
+                real.join("dolt.sock")
+            ]))
+        );
+    }
+
+    #[test]
+    fn only_the_global_settings_open_a_socket_or_the_local_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir(home.join("run")).unwrap();
+        std::os::unix::fs::symlink(home.join("run"), home.join("run-link")).unwrap();
+        let real = std::fs::canonicalize(home.join("run"))
+            .unwrap()
+            .join("dolt.sock");
+        let real = real.to_str().unwrap();
+        let configured = "/opt/dolt.sock";
+        let socket = BdServer::Socket(vec![PathBuf::from("/srv/dolt.sock")]);
+        let port = BdServer::Port {
+            host: "127.0.0.1".to_owned(),
+            port: Some(3307),
+        };
+        let remote = BdServer::Port {
+            host: "db.example".to_owned(),
+            port: None,
+        };
+        let rules_of = |server: &BdServer, sockets: &[&str], local_ports: bool| {
+            let section = AgentSection {
+                sandbox_sockets: sockets.iter().map(PathBuf::from).collect(),
+                sandbox_local_ports: local_ports,
+                ..AgentSection::default()
+            };
+            SandboxRules::for_session(&SandboxInput {
+                home: Some(home),
+                project_root: Path::new("/r"),
+                workdir: Path::new("/r"),
+                workspace: Path::new("/r/.beads"),
+                dolt_root: Path::new("/d/sessions/s/dolt"),
+                worktree: None,
+                git: None,
+                section: &section,
+                agent_domains: &[],
+                bd_server: Some(server),
+            })
+            .unwrap()
+        };
+
+        // The socket of metadata.json comes from the repository, so it does
+        // not go into the list.
+        let rules = rules_of(&socket, &[], true);
+        assert_eq!(rules.list("{unix_sockets}"), Some(&[][..]));
+        assert!(!rules.local_ports);
+        assert_eq!(rules.bd_server, Some(socket.clone()));
+        assert!(!socket.allowed(&rules.unix_sockets, rules.local_ports));
+
+        // `~/` expands, and the real path follows the path.
+        let rules = rules_of(&socket, &[configured, "~/run-link/dolt.sock"], false);
+        let link = home.join("run-link/dolt.sock");
+        assert_eq!(
+            rules.unix_sockets,
+            strings(&[configured, link.to_str().unwrap(), real])
+        );
+        assert!(!socket.allowed(&rules.unix_sockets, false));
+        let in_list = BdServer::Socket(vec![PathBuf::from("/srv/x.sock"), PathBuf::from(real)]);
+        assert!(in_list.allowed(&rules.unix_sockets, false));
+
+        let rules = rules_of(&port, &[], false);
+        assert!(!rules.local_ports && !port.allowed(&rules.unix_sockets, rules.local_ports));
+        let rules = rules_of(&port, &[], true);
+        assert!(rules.local_ports && port.allowed(&rules.unix_sockets, rules.local_ports));
+        // The local ports do not reach another machine.
+        assert!(!rules_of(&remote, &[], true).local_ports);
+        assert!(!remote.allowed(&[], true));
     }
 
     #[test]
@@ -369,6 +676,7 @@ mod tests {
             git: Some(&git),
             section: &section,
             agent_domains: &[],
+            bd_server: None,
         })
         .unwrap();
         assert_eq!(
@@ -416,6 +724,7 @@ mod tests {
             git: Some(&git),
             section: &section,
             agent_domains: &[],
+            bd_server: None,
         };
         assert!(matches!(
             SandboxRules::for_session(&input),

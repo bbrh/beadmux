@@ -2704,3 +2704,71 @@ async fn an_agent_without_a_sandbox_fails_before_it_takes_a_name() {
         .await
         .expect("project session");
 }
+
+#[tokio::test]
+async fn a_server_mode_workspace_refuses_a_sandbox_without_a_rule_for_its_server() {
+    let env = TestEnv::new(AGENT);
+    std::fs::write(
+        env.workspace.join("metadata.json"),
+        r#"{"backend": "dolt", "dolt_mode": "server", "dolt_server_port": 3307}"#,
+    )
+    .expect("write metadata");
+    let mut config = config_with_all_agents(&env);
+    config.agent.sandbox = true;
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    for agent in ["claude", "codex"] {
+        assert!(matches!(
+            runtime.check_bead_start(Some(agent)),
+            Err(CoreError::SandboxBdServer { .. })
+        ));
+    }
+    let start = StartOptions {
+        agent: Some("claude".to_owned()),
+        ..options(Some(false), false)
+    };
+    assert!(matches!(
+        runtime.start_agent_with("t.1", &brief("One"), start).await,
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+    assert!(env.store().load().expect("load store").is_empty());
+
+    // The global opt-in opens the local ports for Claude Code on macOS.
+    config.agent.sandbox_local_ports = true;
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    assert_eq!(
+        runtime.check_bead_start(Some("claude")).is_ok(),
+        cfg!(target_os = "macos")
+    );
+    assert!(matches!(
+        runtime.check_bead_start(Some("codex")),
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+
+    // The repository selects the socket in metadata.json, so only a socket
+    // of agent.sandbox_sockets in the global file passes.
+    let socket = env.root.join("dolt.sock");
+    std::fs::write(
+        env.workspace.join("metadata.json"),
+        format!(
+            r#"{{"dolt_mode": "server", "dolt_server_socket": "{}"}}"#,
+            socket.display()
+        ),
+    )
+    .expect("write metadata");
+    config.agent.sandbox_local_ports = false;
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    assert!(matches!(
+        runtime.check_bead_start(Some("claude")),
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+    config.agent.sandbox_sockets = vec![socket];
+    let runtime = open_sandboxed(&env, config).await;
+    assert_eq!(
+        runtime.check_bead_start(Some("claude")).is_ok(),
+        cfg!(target_os = "macos")
+    );
+    assert!(matches!(
+        runtime.check_bead_start(Some("codex")),
+        Err(CoreError::SandboxBdServer { .. })
+    ));
+}

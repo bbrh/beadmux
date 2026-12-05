@@ -255,6 +255,17 @@ pub enum CoreError {
         /// The refused value.
         value: String,
     },
+    /// The sandbox is on, and the sandbox of the agent cannot reach the Dolt
+    /// server of the workspace in the `bd` server mode.
+    #[error("the workspace uses the bd server mode with {server}, and {reason}. {hint}")]
+    SandboxBdServer {
+        /// The Dolt server, for example `the port 127.0.0.1:3307`.
+        server: String,
+        /// Why the sandbox blocks the connection.
+        reason: String,
+        /// What the operator can do.
+        hint: String,
+    },
     /// The plan file of `bdm agent-exec` is not valid.
     #[error("invalid agent plan {}: {reason}", path.display())]
     InvalidExecPlan {

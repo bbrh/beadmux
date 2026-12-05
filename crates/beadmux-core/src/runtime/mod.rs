@@ -58,9 +58,9 @@ use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
 use crate::agent::hook::delete_hook_record;
-use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_sandbox};
+use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox};
 use crate::agent::prompt::BeadBrief;
-use crate::agent::sandbox::{SandboxInput, SandboxRules};
+use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::paths::canonical_path;
@@ -349,7 +349,7 @@ impl Runtime {
                 worktree_states: std::sync::Mutex::new(HashMap::new()),
                 worktree_wake: Notify::new(),
                 root_state,
-                home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+                home: home_dir(),
             }),
         };
         runtime.refresh().await?;
@@ -493,8 +493,22 @@ impl Runtime {
         let def = inner.agents.require(id)?;
         if inner.config.agent.sandbox {
             check_sandbox(def, &inner.config.agent_config(id))?;
+            self.check_bd_server(def)?;
         }
         Ok(())
+    }
+
+    /// Checks that the sandbox of `def` can reach the Dolt server of the
+    /// workspace in the `bd` server mode.
+    fn check_bd_server(&self, def: &crate::AgentDef) -> Result<()> {
+        let inner = &self.inner;
+        let Some(server) = BdServer::of_workspace(&inner.options.workspace) else {
+            return Ok(());
+        };
+        let section = &inner.config.agent;
+        let sockets = socket_paths(section, inner.home.as_deref())?;
+        let allowed = server.allowed(&sockets, section.sandbox_local_ports);
+        check_bd_server(def, Some(&server), allowed)
     }
 
     /// Starts a project session: an agent in the project root, without a
@@ -552,6 +566,7 @@ impl Runtime {
         let sandboxed = !bead_id.is_empty() && inner.config.agent.sandbox;
         if sandboxed {
             check_sandbox(def, &agent_config)?;
+            self.check_bd_server(def)?;
         }
         // Outside a worktree, the git directories do not depend on the name.
         let mut git_dirs = None;
@@ -1252,6 +1267,7 @@ impl Runtime {
             git,
             section: &inner.config.agent,
             agent_domains,
+            bd_server: BdServer::of_workspace(&inner.options.workspace).as_ref(),
         })
     }
 

@@ -6,9 +6,10 @@
 //! With the sandbox on, the command also checks the sandbox program:
 //! `sandbox-exec` on macOS, `bwrap` and `socat` on Linux. A missing program
 //! gives the exit code 1. An agent without a sandbox gets `(no sandbox)`,
-//! and a setting that a sandboxed start refuses gives a warning. A
-//! workspace in the `bd` server mode also gives a warning: the sandbox
-//! blocks the connection of `bd` to the Dolt server on a local port.
+//! and a setting that a sandboxed start refuses gives a warning. In a
+//! workspace in the `bd` server mode, an agent whose sandbox cannot reach
+//! the Dolt server gives a warning. `agent.sandbox_local_ports` also gives
+//! a warning when it opens all local ports for an agent.
 //!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
@@ -17,8 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use beadmux_beads::{BdCli, BdCliConfig};
-use beadmux_core::agent::launch::check_sandbox;
-use beadmux_core::{AgentRegistry, Config, CoreError, Paths, tmux_conf};
+use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
+use beadmux_core::agent::sandbox::{BdServer, home_dir, socket_paths};
+use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
 
@@ -52,9 +54,10 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         .collect();
     let mut unsandboxed = Vec::new();
     if config.agent.sandbox {
+        let mut sandboxed = Vec::new();
         for def in agents.defs() {
             match check_sandbox(def, &config.agent_config(&def.id)) {
-                Ok(_) => {}
+                Ok(_) => sandboxed.push(def),
                 Err(CoreError::NoSandbox { .. }) => unsandboxed.push(def.id.clone()),
                 Err(err) => warnings.push(err.to_string()),
             }
@@ -67,14 +70,15 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             ));
         }
         if let Ok((workspace, _)) = &workspace
-            && uses_server_mode(workspace)
+            && let Some(server) = BdServer::of_workspace(workspace)
         {
-            warnings.push(
-                "the workspace uses the bd server mode, and the sandbox blocks the connection \
-                 of bd to the Dolt server on a local port. Start with --no-sandbox, or allow \
-                 the local ports (README, \"The sandbox of the bead agents\")"
-                    .to_owned(),
-            );
+            let sockets =
+                socket_paths(&config.agent, home_dir().as_deref()).unwrap_or_else(|err| {
+                    warnings.push(err.to_string());
+                    Vec::new()
+                });
+            let allowed = server.allowed(&sockets, config.agent.sandbox_local_ports);
+            warnings.extend(server_warnings(&sandboxed, &server, allowed));
         }
     }
     let (tools, agent_clis) = ToolReport::check_all(&bd, &config, &agents).await;
@@ -99,12 +103,28 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
     })
 }
 
-/// True when `metadata.json` of the workspace sets `"dolt_mode": "server"`.
-fn uses_server_mode(workspace: &Path) -> bool {
-    std::fs::read(workspace.join("metadata.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|meta| meta["dolt_mode"] == "server")
+/// The warnings about the Dolt server of the `bd` server mode for the
+/// sandboxed agents `defs`. `allowed` is [`BdServer::allowed`] for the
+/// global settings.
+fn server_warnings(defs: &[&AgentDef], server: &BdServer, allowed: bool) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut open = Vec::new();
+    for def in defs {
+        match check_bd_server(def, Some(server), allowed) {
+            Err(err) => warnings.push(err.to_string()),
+            // Only the local port settings let a sandbox reach a local port.
+            Ok(()) if server.is_local_port() => open.push(def.name.as_str()),
+            Ok(()) => {}
+        }
+    }
+    if !open.is_empty() {
+        warnings.push(format!(
+            "agent.sandbox_local_ports = true: the workspace uses the bd server mode with \
+             {server}, so the sandbox of {} lets the commands connect to all local ports",
+            open.join(", ")
+        ));
+    }
+    warnings
 }
 
 /// The state of the sandbox program of this system.
@@ -377,16 +397,46 @@ warning: a warning
     }
 
     #[test]
-    fn the_server_mode_comes_from_the_metadata_file() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!uses_server_mode(dir.path()));
-        let meta = dir.path().join("metadata.json");
-        std::fs::write(&meta, r#"{"backend": "dolt", "dolt_mode": "embedded"}"#).unwrap();
-        assert!(!uses_server_mode(dir.path()));
-        std::fs::write(&meta, r#"{"backend": "dolt", "dolt_mode": "server"}"#).unwrap();
-        assert!(uses_server_mode(dir.path()));
-        std::fs::write(&meta, "not json").unwrap();
-        assert!(!uses_server_mode(dir.path()));
+    fn the_server_mode_gives_warnings_for_the_sandboxed_agents() {
+        let claude = AgentDef::builtin("claude").unwrap().unwrap();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let defs = [&claude, &codex];
+        let port = BdServer::Port {
+            host: "127.0.0.1".to_owned(),
+            port: Some(3307),
+        };
+        let warnings = server_warnings(&defs, &port, false);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.starts_with(
+            "the workspace uses the bd server mode with the port 127.0.0.1:3307, and the sandbox of "
+        )));
+        // The opt-in opens the local ports for Claude Code on macOS only.
+        // When it opens them, it gives a warning.
+        let warnings = server_warnings(&defs, &port, true);
+        let refused = if cfg!(target_os = "macos") { 1 } else { 2 };
+        let opened = usize::from(cfg!(target_os = "macos"));
+        assert_eq!(warnings.len(), refused + opened, "{warnings:?}");
+        assert!(
+            warnings[refused - 1].contains("the sandbox of Codex"),
+            "{warnings:?}"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                warnings[1],
+                "agent.sandbox_local_ports = true: the workspace uses the bd server mode with \
+                 the port 127.0.0.1:3307, so the sandbox of Claude Code lets the commands \
+                 connect to all local ports"
+            );
+        }
+        let socket = BdServer::Socket(vec![PathBuf::from("/tmp/dolt.sock")]);
+        assert_eq!(server_warnings(&defs, &socket, true).len(), refused);
+        let warnings = server_warnings(&defs, &socket, false);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let remote = BdServer::Port {
+            host: "db.example".to_owned(),
+            port: Some(3307),
+        };
+        assert_eq!(server_warnings(&defs, &remote, true).len(), 2);
     }
 
     #[test]

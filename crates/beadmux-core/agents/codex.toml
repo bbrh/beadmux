@@ -30,6 +30,10 @@ send_enter_delay_ms = 300
 # write paths, the working directory and the temporary directories, cannot
 # read the denied paths, and have no network. Codex itself still reaches its
 # API. ARCHITECTURE 8.13 has the details.
+#
+# No `unix_socket_systems` and no `local_port_settings`: without network,
+# `bd` cannot reach a Dolt server. Thus bdm refuses a sandboxed start in a
+# workspace in the bd server mode.
 [sandbox]
 # `--sandbox` selects the old sandbox modes and ignores the permission
 # profile, so each mode is refused. These arguments turn off or widen the

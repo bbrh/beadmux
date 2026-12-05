@@ -98,13 +98,23 @@ status = "idle"
 # Claude Code 2.1.337. The sandbox fences Bash and its child processes:
 # Seatbelt on macOS, bubblewrap on Linux. bdm adds `settings` to the
 # settings file of the session. In an array, the element "{write_paths}",
-# "{deny_write_paths}", "{read_paths}", "{deny_read_paths}" or "{domains}"
-# expands to the list that bdm makes for the session.
+# "{deny_write_paths}", "{read_paths}", "{deny_read_paths}", "{domains}" or
+# "{unix_sockets}" expands to the list that bdm makes for the session.
 [sandbox]
 # These settings turn off the permission checks, for example the question
 # about a network connection, so a sandboxed start refuses them.
 refused_permission_modes = ["bypassPermissions"]
 refused_args = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
+# "{unix_sockets}" is agent.sandbox_sockets of the global configuration, for
+# example the socket of the Dolt server in the bd server mode. Claude Code
+# allows one Unix socket only on macOS. On Linux, it allows only all Unix
+# sockets.
+unix_socket_systems = ["macos"]
+# A connection to a local port needs allowLocalBinding, which opens all
+# local ports. bdm adds it only with agent.sandbox_local_ports = true in the
+# global configuration. On Linux, the sandbox has its own loopback
+# interface, so no setting reaches a local port of the host.
+local_port_systems = ["macos"]
 
 [sandbox.settings.sandbox]
 enabled = true
@@ -118,6 +128,10 @@ filesystem.denyWrite = ["{deny_write_paths}"]
 filesystem.denyRead = ["{deny_read_paths}"]
 filesystem.allowRead = ["{read_paths}"]
 network.allowedDomains = ["{domains}"]
+network.allowUnixSockets = ["{unix_sockets}"]
+
+[sandbox.local_port_settings.sandbox]
+network.allowLocalBinding = true
 
 [sandbox.settings.permissions]
 disableBypassPermissionsMode = "disable"
