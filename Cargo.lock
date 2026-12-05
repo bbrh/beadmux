@@ -172,7 +172,6 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "tui-input",
- "uuid",
  "vt100",
 ]
 

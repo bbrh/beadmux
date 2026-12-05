@@ -101,6 +101,17 @@ pub enum CoreError {
     /// The agent needs an agent session id, but the record has none.
     #[error("the agent session {0} has no agent session id, so it cannot start or resume")]
     NoAgentSessionId(String),
+    /// The agent selects its own session id, and `bdd` did not find it in
+    /// the session list of the agent (`session_list_args`).
+    #[error("cannot find the {agent} session of {name}, so {name} cannot resume: {reason}")]
+    SessionIdNotFound {
+        /// The session name.
+        name: String,
+        /// The display name of the agent.
+        agent: String,
+        /// Why the search failed.
+        reason: String,
+    },
     /// The agent definition has no `resume_args`, so the agent cannot
     /// resume.
     #[error("{agent} cannot resume a session in bdd, so {name} cannot resume. Start a new agent")]

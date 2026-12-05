@@ -11,7 +11,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use uuid::Uuid;
 
 use crate::session::model::{AgentSession, TmuxState, Worktree};
 
@@ -32,7 +31,7 @@ pub struct LiveRow {
     /// `#{pane_dead_status}`, when the pane is dead.
     pub dead_status: Option<i32>,
     /// `@bdd_agent_session`, when the session has this option.
-    pub agent_session_id: Option<Uuid>,
+    pub agent_session_id: Option<String>,
     /// `#{session_created}`, when known.
     pub created: Option<DateTime<Utc>>,
     /// `@bdd_workdir`: the directory where the agent runs, when known.
@@ -153,7 +152,7 @@ pub fn reconcile(
                 .workdir
                 .clone()
                 .unwrap_or_else(|| project_root.to_path_buf()),
-            agent_session_id: row.agent_session_id,
+            agent_session_id: row.agent_session_id.clone(),
             created_at: row.created.unwrap_or(now),
             resumed_at: None,
             ended_at: None,
@@ -200,7 +199,7 @@ mod tests {
             bead_id: "x.1".to_string(),
             agent: "claude".to_string(),
             workdir: PathBuf::from("/repo"),
-            agent_session_id: Some(Uuid::nil()),
+            agent_session_id: Some("00000000-0000-0000-0000-000000000000".to_owned()),
             created_at: Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap(),
             resumed_at: None,
             ended_at: None,
@@ -275,8 +274,8 @@ mod tests {
     #[test]
     fn row_without_record_is_adopted() {
         let mut live = row("bdd-y_2", WS);
-        let id = Uuid::new_v4();
-        live.agent_session_id = Some(id);
+        let id = "ses_dbcbbc96cffe909Gt17990mrAk".to_owned();
+        live.agent_session_id = Some(id.clone());
         live.created = Some(Utc.with_ymd_and_hms(2026, 12, 4, 9, 0, 0).unwrap());
         let out = run(&[], &[live]);
         assert_eq!(out.sessions.len(), 1);

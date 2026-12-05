@@ -34,7 +34,8 @@ const BUILTIN: &[(&str, &str)] = &[
 ///
 /// [launch]                          # each value is a list of argv elements
 /// session_id_args = ["--session-id", "{uuid}"]               # optional
-/// resume_args = ["--resume", "{uuid}"]                       # optional
+/// session_list_args = ["session", "list", "--format", "json"]  # optional
+/// resume_args = ["--resume", "{session_id}"]                 # optional
 /// settings_args = ["--settings", "{path}"]                   # optional
 /// system_prompt_args = ["--append-system-prompt", "{text}"]  # optional
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
@@ -61,13 +62,22 @@ const BUILTIN: &[(&str, &str)] = &[
 /// A placeholder in a launch element is replaced in one pass, so a value that
 /// contains a placeholder name is not expanded again.
 ///
-/// Without `session_id_args`, the agent selects its own session id, and the
-/// record of the session has no agent session id. `resume_args` without
-/// `{uuid}` tell the agent to find the session itself, for example the last
-/// session of the working directory (`codex resume --last`). Without
-/// `resume_args`, the agent cannot resume. `system_prompt_args` can use
-/// `{text_toml}` instead of `{text}`: the text as a TOML string, for an
-/// agent that reads the value of a flag as TOML.
+/// `session_id_args` give a new session the new UUID `{uuid}` from `bdd`.
+/// Without them, the agent selects its own session id. Then
+/// `session_list_args` can tell `bdd` how to find that id after the start:
+/// `<command> <session_list_args>` runs in the working directory of the
+/// session and writes a JSON array of objects with `id`, `directory` and
+/// `created` (milliseconds since the Unix epoch), the format of
+/// `opencode session list --format json`. Without both, the record of the
+/// session has no agent session id.
+///
+/// `{session_id}` in `resume_args` is the agent session id of the record.
+/// `{uuid}` is an older name of it. `resume_args` without `{session_id}`
+/// tell the agent to find the session itself, for example the last session
+/// of the working directory (`codex resume --last`). Without `resume_args`,
+/// the agent cannot resume. `system_prompt_args` can use `{text_toml}`
+/// instead of `{text}`: the text as a TOML string, for an agent that reads
+/// the value of a flag as TOML.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDef {
@@ -101,8 +111,13 @@ pub struct LaunchDef {
     /// means that the agent selects its own session id.
     #[serde(default)]
     pub session_id_args: Vec<String>,
-    /// Arguments for a resume, with or without `{uuid}`. Empty means that
-    /// the agent cannot resume.
+    /// Arguments of the command that lists the sessions of the agent as
+    /// JSON, so that `bdd` can find the id that the agent selected. Empty
+    /// means that `bdd` does not look for it.
+    #[serde(default)]
+    pub session_list_args: Vec<String>,
+    /// Arguments for a resume, with or without `{session_id}`. Empty means
+    /// that the agent cannot resume.
     #[serde(default)]
     pub resume_args: Vec<String>,
     /// Arguments that give the settings file, with `{path}`. Empty means
@@ -137,6 +152,11 @@ impl LaunchDef {
         !self.session_id_args.is_empty()
     }
 
+    /// True when `bdd` finds the session id that the agent selected.
+    pub fn finds_session_id(&self) -> bool {
+        !self.session_list_args.is_empty()
+    }
+
     /// True when the agent can resume a session.
     pub fn can_resume(&self) -> bool {
         !self.resume_args.is_empty()
@@ -144,9 +164,15 @@ impl LaunchDef {
 
     /// True when a resume needs the agent session id of the record.
     pub fn resume_needs_session_id(&self) -> bool {
-        self.resume_args.iter().any(|a| a.contains("{uuid}"))
+        self.resume_args
+            .iter()
+            .any(|a| SESSION_ID_PLACEHOLDERS.iter().any(|p| a.contains(p)))
     }
 }
+
+/// The placeholders of the agent session id in `resume_args`. `{uuid}` is
+/// the older name.
+pub const SESSION_ID_PLACEHOLDERS: [&str; 2] = ["{session_id}", "{uuid}"];
 
 fn default_prompt_args() -> Vec<String> {
     vec!["{prompt}".to_string()]
@@ -314,11 +340,24 @@ impl AgentDef {
                 return fail(format!("launch.{name} must contain {placeholders}"));
             }
         }
-        if launch.resume_needs_session_id() && !launch.takes_session_id() {
+        if launch.takes_session_id() && launch.finds_session_id() {
             return fail(
-                "launch.resume_args contain {uuid}, but no launch.session_id_args give it"
+                "launch.session_id_args and launch.session_list_args cannot both be set"
                     .to_string(),
             );
+        }
+        if launch.resume_needs_session_id()
+            && !launch.takes_session_id()
+            && !launch.finds_session_id()
+        {
+            return fail(
+                "launch.resume_args contain {session_id}, but neither launch.session_id_args \
+                 nor launch.session_list_args give it"
+                    .to_string(),
+            );
+        }
+        if launch.session_list_args.iter().any(String::is_empty) {
+            return fail("launch.session_list_args has an empty element".to_string());
         }
         match &launch.project_permission_mode {
             Some(mode) if mode.trim().is_empty() => {
@@ -517,8 +556,10 @@ mod tests {
         );
         assert!(AgentDef::builtin("nope").unwrap().is_none());
         assert!(def.launch.takes_session_id());
+        assert!(!def.launch.finds_session_id());
         assert!(def.launch.can_resume());
         assert!(def.launch.resume_needs_session_id());
+        assert_eq!(def.launch.resume_args, vec!["--resume", "{session_id}"]);
     }
 
     #[test]
@@ -527,6 +568,7 @@ mod tests {
         assert_eq!((codex.id.as_str(), codex.name.as_str()), ("codex", "Codex"));
         assert_eq!(codex.command, "codex");
         assert!(!codex.launch.takes_session_id());
+        assert!(!codex.launch.finds_session_id());
         assert!(codex.launch.can_resume());
         assert!(!codex.launch.resume_needs_session_id());
         assert_eq!(codex.launch.resume_args, vec!["resume", "--last"]);
@@ -548,7 +590,17 @@ mod tests {
         let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
         assert_eq!(opencode.name, "OpenCode");
         assert!(!opencode.launch.takes_session_id());
-        assert!(!opencode.launch.can_resume());
+        assert!(opencode.launch.finds_session_id());
+        assert_eq!(
+            opencode.launch.session_list_args,
+            vec!["session", "list", "--format", "json"]
+        );
+        assert!(opencode.launch.can_resume());
+        assert!(opencode.launch.resume_needs_session_id());
+        assert_eq!(
+            opencode.launch.resume_args,
+            vec!["--session", "{session_id}"]
+        );
         assert!(opencode.launch.system_prompt_args.is_empty());
         assert!(opencode.launch.permission_mode_args.is_empty());
         assert_eq!(opencode.launch.project_permission_mode, None);
@@ -634,6 +686,13 @@ mod tests {
                 "permission_mode_args = [\"--permission-mode\", \"{mode}\"]\n",
                 "",
             ),
+            // bdd gives the id, so it cannot also find it.
+            base.replace(
+                "[launch]\n",
+                "[launch]\nsession_list_args = [\"sessions\"]\n",
+            ),
+            base.replace("session_id_args = [\"--session-id\", \"{uuid}\"]\n", "")
+                .replace("[launch]\n", "[launch]\nsession_list_args = [\"\"]\n"),
         ];
         for (i, text) in cases.iter().enumerate() {
             assert_ne!(text, &base, "case {i} did not change the text");
@@ -684,6 +743,22 @@ mod tests {
         assert!(!def.launch.takes_session_id());
         assert!(!def.launch.can_resume());
         assert!(!def.launch.resume_needs_session_id());
+
+        // An agent that selects its own id, which bdd finds after the start.
+        let def = AgentDef::from_toml(
+            r#"
+            id = "lister"
+            name = "Lister"
+            command = "lister"
+            [launch]
+            session_list_args = ["ls", "--json"]
+            resume_args = ["--open", "{session_id}"]
+            "#,
+        )
+        .unwrap();
+        assert!(!def.launch.takes_session_id());
+        assert!(def.launch.finds_session_id());
+        assert!(def.launch.resume_needs_session_id());
     }
 
     #[test]

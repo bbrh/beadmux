@@ -167,7 +167,7 @@ committed, or commits that are not in the base branch.
 | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | 2.1.336 | Hooks, then pane parsing | The same conversation (`claude --resume <id>`) |
 | Codex | `codex` | codex-cli 0.170.0 | Pane parsing | The newest Codex session of the working directory (`codex resume --last`) |
-| OpenCode | `opencode` | 1.18.3 | Pane parsing | Not supported. Start a new agent |
+| OpenCode | `opencode` | 1.18.3 | Pane parsing | The same conversation (`opencode --session <id>`) |
 
 - The setting `agent.default` selects the agent of `s`, `w`, `S`, `P` and
   `bdd start`. The default is `claude`. `bdd start --agent <id>` and the `t`
@@ -181,11 +181,14 @@ committed, or commits that are not in the base branch.
 - Codex and OpenCode make their own session id after the start, so `bdd`
   cannot give a session id. Two Codex sessions in the same directory, for
   example two project sessions, share `resume --last`: a resume can open the
-  conversation of the other session. OpenCode can continue only the newest
-  session of the git repository, also of a different worktree, so `bdd` does
-  not resume OpenCode. When OpenCode exits by itself, for example after
-  `Ctrl-c`, its last line tells the command `opencode -s <id>` that
-  continues the session by hand.
+  conversation of the other session.
+- `bdd` finds the OpenCode session id with
+  `opencode session list --format json`: the session that OpenCode made in
+  the working directory of the agent session during its run. The TUI looks
+  for it while the agent runs. A resume looks for it again when the record
+  does not have it. `bdd ls --json` shows it as `agent_session_id`. OpenCode
+  makes a session only when it gets the first prompt, so a project session
+  that got no prompt cannot resume.
 - Codex has hooks, but each new hook needs a review in the Codex screen, and
   the review writes to `~/.codex/config.toml`. Thus `bdd` uses no Codex
   hooks. The status of Codex and OpenCode comes from pane parsing only, so a

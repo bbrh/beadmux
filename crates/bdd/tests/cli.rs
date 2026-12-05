@@ -28,9 +28,11 @@ case "$1" in
 esac
 "#;
 
-/// Answers `--version`. Else writes its arguments and echoes input lines.
+/// Answers `--version`, and `session list` with an empty list. Else writes
+/// its arguments and echoes input lines.
 const FAKE_AGENT: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
+if [ "$1" = "session" ]; then exit 0; fi
 dir="$BDD_DATA_DIR/argv"
 mkdir -p "$dir"
 for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDD_SESSION.tmp"
@@ -378,12 +380,16 @@ fn start_takes_the_agent_from_the_command_line() {
     // A project session has no prompt, and OpenCode has no permission flag.
     assert!(fx.argv("bdd-root-project").is_empty());
     fx.bdd_ok(&["stop", "bdd-root-project"]);
+    // OpenCode makes a session only for a prompt, so the list has none.
     let refused = fx.bdd(&["resume", "bdd-root-project"]);
     assert_eq!(refused.status.code(), Some(1));
+    let expected = format!(
+        "bdd: cannot find the OpenCode session of bdd-root-project, so bdd-root-project \
+         cannot resume: the session list has no new session in {}",
+        fx.project.display()
+    );
     assert!(
-        String::from_utf8_lossy(&refused.stderr).starts_with(
-            "bdd: OpenCode cannot resume a session in bdd, so bdd-root-project cannot resume"
-        ),
+        String::from_utf8_lossy(&refused.stderr).starts_with(&expected),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );

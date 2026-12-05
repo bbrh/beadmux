@@ -47,6 +47,30 @@ echo "fake agent failed"
 exit 3
 "#;
 
+/// The start of a fake OpenCode, before [`AGENT`]. `session list` writes
+/// the lines of the file `opencode-sessions` next to the script as a JSON
+/// array. A start with `--prompt=` adds a session of its directory to the
+/// file. The list command runs without the `BDD_` variables.
+const OPENCODE: &str = r#"
+list="$(dirname "$0")/opencode-sessions"
+if [ "$1" = session ]; then
+  printf '['
+  sep=''
+  if [ -f "$list" ]; then
+    while IFS= read -r line; do printf '%s%s' "$sep" "$line"; sep=','; done < "$list"
+  fi
+  printf ']\n'
+  exit 0
+fi
+case "$1" in
+--prompt=*)
+  created=$(perl -MTime::HiRes=time -e 'printf("%d", time() * 1000)')
+  printf '{"id":"ses_fake%s","title":"t","created":%s,"directory":"%s"}\n' \
+    "$$" "$created" "$(pwd -P)" >> "$list"
+  ;;
+esac
+"#;
+
 static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
 
 /// A temporary project with a workspace, `bdd` directories, a fake agent
@@ -177,6 +201,26 @@ impl TestEnv {
         SessionStore::for_workspace(&self.paths, &self.workspace)
     }
 
+    /// The session file of the fake OpenCode ([`OPENCODE`]).
+    fn opencode_sessions(&self) -> PathBuf {
+        self.agent.with_file_name("opencode-sessions")
+    }
+
+    /// The id of the session that the fake OpenCode made at its start.
+    fn fake_opencode_session(&self) -> String {
+        let text = std::fs::read_to_string(self.opencode_sessions()).expect("session list");
+        let ids: Vec<String> = text
+            .lines()
+            .filter_map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line).ok()?;
+                let id = value["id"].as_str()?;
+                id.starts_with("ses_fake").then(|| id.to_owned())
+            })
+            .collect();
+        assert_eq!(ids.len(), 1, "{text}");
+        ids[0].clone()
+    }
+
     fn argv_file(&self, session: &str) -> PathBuf {
         self.paths.data_dir().join("argv").join(session)
     }
@@ -283,7 +327,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         bead_id: bead.to_owned(),
         agent: "claude".to_owned(),
         workdir: root.to_path_buf(),
-        agent_session_id: Some(Uuid::new_v4()),
+        agent_session_id: Some(Uuid::new_v4().to_string()),
         created_at: Utc::now() - TimeDelta::minutes(5),
         resumed_at: None,
         ended_at: None,
@@ -388,8 +432,8 @@ async fn open_reconciles_live_exited_and_adopted_sessions() {
     assert_eq!(adopted.session.bead_id, "t.new");
     assert_eq!(adopted.session.workdir, env.root);
     assert_eq!(
-        adopted.session.agent_session_id.map(|id| id.to_string()),
-        Some(adopted_id)
+        adopted.session.agent_session_id.as_deref(),
+        Some(adopted_id.as_str())
     );
     assert!(Utc::now() - adopted.session.created_at < TimeDelta::minutes(1));
 
@@ -518,12 +562,12 @@ async fn stop_keeps_the_record_and_resume_starts_it_again() {
     assert!(resumed.is_live());
     assert!(resumed.session.resumed_at.is_some());
     assert_eq!(resumed.session.ended_at, None);
-    assert_eq!(resumed.session.agent_session_id, Some(uuid));
-    let argv = env.wait_argv("bdd-t_1").await;
     assert_eq!(
-        arg_after(&argv, "--resume"),
-        Some(uuid.to_string().as_str())
+        resumed.session.agent_session_id.as_deref(),
+        Some(uuid.as_str())
     );
+    let argv = env.wait_argv("bdd-t_1").await;
+    assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
     assert!(!argv.iter().any(|arg| arg == "--session-id"));
     // The prompt is only for a start.
     assert!(!argv.iter().any(|arg| arg.contains("--claim")), "{argv:?}");
@@ -950,8 +994,105 @@ async fn a_codex_start_has_no_session_id_and_resumes_the_last_session() {
 }
 
 #[tokio::test]
-async fn an_opencode_session_cannot_resume_and_keeps_its_last_output() {
-    let env = TestEnv::new(FAILING_AGENT);
+async fn an_opencode_resume_finds_the_session_id_and_opens_that_session() {
+    let env = TestEnv::new(&format!("{OPENCODE}{AGENT}"));
+    let root = env.root.display();
+    // An older session in the same directory and a session of a different
+    // worktree are not the session of the start.
+    std::fs::write(
+        env.opencode_sessions(),
+        format!(
+            "{{\"id\":\"ses_old\",\"created\":1000,\"directory\":\"{root}\"}}\n\
+             {{\"id\":\"ses_elsewhere\",\"created\":{},\"directory\":\"/elsewhere\"}}\n",
+            Utc::now().timestamp_millis() + 60_000
+        ),
+    )
+    .expect("seed the session list");
+    let runtime = env
+        .open_with(config_with_all_agents(&env), Duration::from_secs(1))
+        .await;
+    let start = StartOptions {
+        agent: Some("opencode".to_owned()),
+        ..options(Some(false), false)
+    };
+    let started = runtime
+        .start_agent_with("t.1", &brief("One"), start)
+        .await
+        .expect("start");
+    assert_eq!(started.view.session.agent_session_id, None);
+    let argv = env.wait_argv("bdd-t_1").await;
+    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", &brief("One"));
+    assert_eq!(argv, vec![format!("--prompt={prompt}")]);
+    let id = env.fake_opencode_session();
+
+    runtime.stop_agent("bdd-t_1").await.expect("stop");
+    std::fs::remove_file(env.argv_file("bdd-t_1")).expect("remove argv");
+    let resumed = runtime
+        .resume_agent("bdd-t_1", (80, 24))
+        .await
+        .expect("resume");
+    assert_eq!(
+        resumed.session.agent_session_id.as_deref(),
+        Some(id.as_str())
+    );
+    let argv = env.wait_argv("bdd-t_1").await;
+    assert_eq!(argv, ["--session", id.as_str()]);
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored[0].agent_session_id.as_deref(), Some(id.as_str()));
+    let option = env
+        .tmux
+        .display("bdd-t_1", &format!("#{{{OPTION_AGENT_SESSION}}}"))
+        .await
+        .expect("display");
+    assert_eq!(option, id);
+}
+
+#[tokio::test]
+async fn the_monitor_finds_the_opencode_session_id_of_a_live_session() {
+    let env = TestEnv::new(&format!("{OPENCODE}{AGENT}"));
+    let runtime = env
+        .open_with(config_with_all_agents(&env), Duration::from_millis(100))
+        .await;
+    let monitor = runtime.spawn_monitor();
+    let start = StartOptions {
+        agent: Some("opencode".to_owned()),
+        ..options(Some(false), false)
+    };
+    runtime
+        .start_agent_with("t.1", &brief("One"), start)
+        .await
+        .expect("start");
+    env.wait_argv("bdd-t_1").await;
+    let id = env.fake_opencode_session();
+
+    // The first search comes 2 seconds after the start.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = loop {
+        let view = runtime.find_session("bdd-t_1").expect("session");
+        if let Some(found) = view.session.agent_session_id {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "no agent session id");
+        tokio::time::sleep(POLL).await;
+    };
+    monitor.abort();
+    assert_eq!(found, id);
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored[0].agent_session_id.as_deref(), Some(id.as_str()));
+    let option = env
+        .tmux
+        .display("bdd-t_1", &format!("#{{{OPTION_AGENT_SESSION}}}"))
+        .await
+        .expect("display");
+    assert_eq!(option, id);
+}
+
+#[tokio::test]
+async fn an_opencode_resume_without_a_session_fails_and_keeps_the_last_output() {
+    // The session list is empty: OpenCode exited before it got a prompt.
+    let env = TestEnv::new(&format!(
+        "if [ \"$1\" = session ]; then exit 0; fi\n{FAILING_AGENT}"
+    ));
     let runtime = env
         .open_with(config_with_all_agents(&env), Duration::from_secs(1))
         .await;
@@ -963,17 +1104,19 @@ async fn an_opencode_session_cannot_resume_and_keeps_its_last_output() {
         .start_agent_with("t.1", &brief("One"), start)
         .await
         .expect("start");
-    let argv = env.wait_argv("bdd-t_1").await;
-    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", &brief("One"));
-    assert_eq!(argv, vec![format!("--prompt={prompt}")]);
     wait_status(&runtime, "bdd-t_1", |s| {
         matches!(s, AgentStatus::Exited { .. })
     })
     .await;
 
     match runtime.resume_agent("bdd-t_1", (80, 24)).await {
-        Err(CoreError::ResumeNotSupported { name, agent }) => {
+        Err(CoreError::SessionIdNotFound {
+            name,
+            agent,
+            reason,
+        }) => {
             assert_eq!((name.as_str(), agent.as_str()), ("bdd-t_1", "OpenCode"));
+            assert!(reason.contains("no new session"), "{reason}");
         }
         other => panic!("unexpected result {other:?}"),
     }
@@ -989,6 +1132,37 @@ async fn an_opencode_session_cannot_resume_and_keeps_its_last_output() {
         .await
         .expect("capture dead pane");
     assert!(pane.contains("fake agent failed"), "{pane}");
+}
+
+#[tokio::test]
+async fn a_failed_session_list_gives_its_error() {
+    let env = TestEnv::new(&format!(
+        "if [ \"$1\" = session ]; then echo 'Error: no database' >&2; exit 2; fi\n{FAILING_AGENT}"
+    ));
+    let runtime = env
+        .open_with(config_with_all_agents(&env), Duration::from_secs(1))
+        .await;
+    let start = StartOptions {
+        agent: Some("opencode".to_owned()),
+        ..options(Some(false), false)
+    };
+    runtime
+        .start_agent_with("t.1", &brief("One"), start)
+        .await
+        .expect("start");
+    wait_status(&runtime, "bdd-t_1", |s| {
+        matches!(s, AgentStatus::Exited { .. })
+    })
+    .await;
+    match runtime.resume_agent("bdd-t_1", (80, 24)).await {
+        Err(CoreError::SessionIdNotFound { reason, .. }) => {
+            assert!(
+                reason.ends_with("session list --format json: Error: no database"),
+                "{reason}"
+            );
+        }
+        other => panic!("unexpected result {other:?}"),
+    }
 }
 
 #[tokio::test]

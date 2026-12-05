@@ -23,7 +23,6 @@ use chrono::{DateTime, TimeZone, Utc};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
-use uuid::Uuid;
 
 use super::{
     OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime, SessionView,
@@ -33,7 +32,8 @@ use crate::agent::hook::{read_hook_record, session_of_record_path};
 use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
 use crate::fsutil::blocking;
 use crate::session::model::{
-    AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name,
+    AgentSession, AgentStatus, TmuxState, Worktree, is_valid_agent_session_id,
+    is_valid_session_name,
 };
 use crate::session::reconcile::{LiveRow, ReconciledSession, reconcile};
 use crate::worktree::{StateCheck, WorktreeState};
@@ -458,7 +458,8 @@ fn apply_adoption_data(row: &mut LiveRow, value: &str) {
     let mut fields = value.splitn(5, FIELD_SEPARATOR);
     let mut next = || fields.next().unwrap_or_default().trim_end_matches('\n');
     let (id, created, branch, worktree, workdir) = (next(), next(), next(), next(), next());
-    row.agent_session_id = Uuid::parse_str(id.trim()).ok();
+    let id = id.trim();
+    row.agent_session_id = is_valid_agent_session_id(id).then(|| id.to_owned());
     row.created = created
         .trim()
         .parse::<i64>()
@@ -581,12 +582,12 @@ mod tests {
 
     #[test]
     fn adoption_data_fills_the_row() {
-        let id = Uuid::new_v4();
+        let id = "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10";
         let mut full = row();
         let value =
             format!("{id}|~|1764849600|~|bead/x-2|~|/r/.bdd/worktrees/bdd-x-2|~|/r/a|~|b\n");
         apply_adoption_data(&mut full, &value);
-        assert_eq!(full.agent_session_id, Some(id));
+        assert_eq!(full.agent_session_id.as_deref(), Some(id));
         assert_eq!(full.created.map(|t| t.timestamp()), Some(1_764_849_600));
         assert_eq!(full.workdir, Some(PathBuf::from("/r/a|~|b")));
         assert_eq!(
@@ -601,7 +602,12 @@ mod tests {
         apply_adoption_data(&mut empty, "|~||~||~||~|\n");
         assert_eq!(empty, row());
         let mut short = row();
-        apply_adoption_data(&mut short, "x");
+        apply_adoption_data(&mut short, "-x");
         assert_eq!(short, row());
+        apply_adoption_data(&mut short, "ses_dbcbbc96cffe909Gt17990mrAk");
+        assert_eq!(
+            short.agent_session_id.as_deref(),
+            Some("ses_dbcbbc96cffe909Gt17990mrAk")
+        );
     }
 }

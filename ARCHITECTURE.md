@@ -105,7 +105,7 @@ application state. Background tasks send messages to the main task through one
 | --- | --- | --- |
 | `BeadsSync` | Runs `bd list` and sends a new snapshot. After records of the events journal, it loads only the changed beads and sends them (7.3). | A journal record, a file change in the workspace, a timer, or a reload command. |
 | `DetailLoader` | Runs `bd show` and `bd comments` for the selected bead. | A change of selection, with a debounce. |
-| `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees (8.9). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, and a session with a worktree that starts or changes to `Idle` or `Exited`. |
+| `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees (8.9). A third loop finds the session ids that OpenCode selects (8.1). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, and a session with a worktree that starts or changes to `Idle` or `Exited`. The session id search: 2 seconds after the start of a session, then after 4, 8, 16 and 30 seconds, until it finds the id. |
 | `PaneStream` | Follows the pane of the agent in the right panel through a tmux control mode client and a `vt100` parser, and sends frames (8.7). It uses `capture-pane` for an exited session, the history view and the fallback. | The output of the pane, with one frame in 100 ms or less (33 ms with the live focus), only while the Agent view is visible. The fallback: a 100 ms timer. |
 
 Four more processes are part of the system:
@@ -149,12 +149,13 @@ bdd/
 │   │       │   ├── def.rs      # AgentDef, loaded from TOML
 │   │       │   ├── launch.rs   # argv, environment, hook settings file
 │   │       │   ├── status.rs   # pane rules and status precedence
+│   │       │   ├── session_list.rs # the OpenCode session list: parse, select
 │   │       │   └── hook.rs     # hook record format, read and write
 │   │       ├── session/
 │   │       │   ├── model.rs    # AgentSession, AgentStatus
 │   │       │   ├── store.rs    # sessions.json, with a file lock
 │   │       │   └── reconcile.rs
-│   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs)
+│   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs), session id search (session_ids.rs)
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdd tmux server
 │   │       ├── notify.rs       # desktop notifications
@@ -196,7 +197,7 @@ captures of Claude Code, Codex and OpenCode and the Claude Code hook input.
 | `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
 | `nucleo-matcher` | Fuzzy filter of the tree. |
 | `tui-input` | One-line input for prompts and the filter. |
-| `uuid` | The Claude Code session id. |
+| `uuid` | The session id that `bdd` gives to Claude Code. |
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
 | `tracing`, `tracing-appender` | Logs to a file. |
@@ -267,7 +268,7 @@ pub struct AgentSession {
     pub bead_id: BeadId,                 // empty for a project session
     pub agent: String,                   // agent definition id, "claude"
     pub workdir: PathBuf,                // the project root, or a directory in the worktree
-    pub agent_session_id: Uuid,          // passed to `claude --session-id`
+    pub agent_session_id: Option<String>, // the UUID of `claude --session-id`, or the OpenCode id that `bdd` found (8.1)
     pub created_at: DateTime<Utc>,
     pub resumed_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
@@ -806,7 +807,7 @@ command = "claude"
 
 [launch]                              # each flag is a list of argv elements
 session_id_args = ["--session-id", "{uuid}"]
-resume_args = ["--resume", "{uuid}"]
+resume_args = ["--resume", "{session_id}"]
 settings_args = ["--settings", "{path}"]
 system_prompt_args = ["--append-system-prompt", "{text}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
@@ -850,8 +851,8 @@ agent of a start. `bdd start --agent <id>` and the agent menu of the TUI
 | --- | --- | --- | --- |
 | Id, command | `claude` | `codex` | `opencode` |
 | Checked version | 2.1.336 | codex-cli 0.170.0 | 1.18.3 |
-| Session id | `--session-id <uuid>` | None | None |
-| Resume | `--resume <uuid>` | `resume --last` | Not supported |
+| Session id | `--session-id <uuid>` | None | Found after the start with `session list --format json` |
+| Resume | `--resume <uuid>` | `resume --last` | `--session <id>` |
 | System prompt | `--append-system-prompt <text>` | `-c developer_instructions=<TOML string>` | None |
 | Permission mode | `--permission-mode <mode>` | `--sandbox <mode>` | None |
 | Project permission mode | `default` | `workspace-write` | None |
@@ -861,30 +862,55 @@ agent of a start. `bdd start --agent <id>` and the agent menu of the TUI
 
 These facts decide the two new definitions:
 
-- **No session id.** Codex and OpenCode make their own session id after the
-  start (`ses_…` for OpenCode), and no flag sets it. Thus `session_id_args`
-  is empty, the launch plan has no agent session id, and the record has
-  `agent_session_id: null`. `session_id_args` and `resume_args` are
-  optional. A definition that has `{uuid}` in `resume_args` must also have
-  `session_id_args`.
+- **No session id flag.** Codex and OpenCode make their own session id after
+  the start (`ses_…` for OpenCode), and no flag sets it. Thus
+  `session_id_args` is empty, and the launch plan has no agent session id.
+  `session_id_args`, `session_list_args` and `resume_args` are optional. A
+  definition that has `{session_id}` in `resume_args` must also have
+  `session_id_args` or `session_list_args`, but not both. `{uuid}` in
+  `resume_args` is an older name of `{session_id}`. The agent session id is
+  a string in the record: 1 to 200 ASCII letters, digits, `-`, `_` or `.`,
+  and the first character is not `-`.
 - **Codex resume.** `codex resume --last` opens the newest interactive Codex
   session of the current directory. A worktree session has its own
   directory, so the resume opens its own conversation. Limit: sessions in
   the same directory, for example two project sessions or two `w` starts,
   share `--last`. Then a resume can open the conversation of the other
   session.
-- **No OpenCode resume.** `opencode --continue` opens the newest session of
-  the project. OpenCode finds the project from the first commit of the git
-  repository, so all worktrees of a repository are one project. A resume
-  could open the session of a different worktree. Thus `opencode.toml` has
-  no `resume_args`, and a resume fails with `ResumeNotSupported` before
-  `bdd` changes the dead pane. When OpenCode exits by itself, for example
-  after `Ctrl-c`, the dead pane keeps its last output. Its last line tells
-  `opencode -s <id>`, the command that continues the session by hand. After
-  a stop (`x`), tmux has no pane, so this line is lost. A later version can
-  find the session id with
-  `opencode session list --format json` (fields `id`, `directory`,
-  `created`).
+- **The OpenCode resume.** `opencode --continue` opens the newest session
+  of the project. OpenCode finds the project from the first commit of the
+  git repository, so all worktrees of a repository are one project, and
+  `--continue` could open the session of a different worktree. Thus `bdd`
+  finds the session id itself. `session_list_args` run
+  `opencode session list --format json` in the working directory of the
+  agent session. The output is a JSON array with the fields `id`,
+  `directory` and `created` (milliseconds since the Unix epoch) for each
+  session of the project. Child sessions of subagents are not in the list.
+  OpenCode writes nothing when the project has no sessions. `bdd` selects
+  the oldest session with these properties:
+  - Its directory is the working directory of the agent session, after
+    `canonicalize` of both paths.
+  - OpenCode made it in the run: not before the start, and not after the
+    end, when the run ended.
+  - No other record has its id.
+
+  OpenCode makes a session only when it gets the first prompt. A bead
+  session gets its prompt at the start. A project session gets no session
+  until the user types a prompt. The monitor task searches for each live
+  session without an id: 2 seconds after it sees the session, then after 4,
+  8, 16 and 30 seconds, and every 30 seconds after that. The oldest session
+  searches first. A found id goes into the record and into the tmux option
+  `@bdd_agent_session`, and the search for the session stops. A resume of
+  a record without an id searches one more time, with the end of the run as
+  the upper limit. This covers a session that exited before the monitor
+  found its id, and a session that no TUI monitored (`bdd start`, then
+  `bdd resume`). The search runs without the state lock, because OpenCode
+  needs about one second to list its sessions. A command that fails, or a
+  list without a session, gives `SessionIdNotFound` before `bdd` changes
+  the dead pane. The resume then runs `opencode --session <id>`. Limit: two
+  sessions in one directory, for example two project sessions, can get the
+  wrong ids when the second session makes its OpenCode session first and
+  no monitor saw the first session.
 - **No hooks for Codex and OpenCode.** Codex 0.170 has hooks, but Codex
   shows a review dialog (`hooks need review`) for each new or changed hook,
   and writes the trust to `~/.codex/config.toml`. The flag
@@ -1012,10 +1038,12 @@ opencode --prompt=<prompt>
 ```
 
 Codex and OpenCode have no session id flag, so their records get no uuid
-in step 2. `bdd` writes the settings file for each agent, but only
-`settings_args` give it to the agent, and only `claude.toml` has
-`settings_args`. A resume of Codex runs `codex resume --last` with the same
-system prompt and sandbox flags, and without the prompt.
+in step 2. The monitor finds the OpenCode session id later (8.1). `bdd`
+writes the settings file for each agent, but only `settings_args` give it
+to the agent, and only `claude.toml` has `settings_args`. A resume of Codex
+runs `codex resume --last` with the same system prompt and sandbox flags,
+and without the prompt. A resume of OpenCode runs
+`opencode --session <id>`.
 
 tmux runs a command with many arguments directly, without `sh -c`. The bead
 title in the prompt therefore cannot change the command.
@@ -1335,7 +1363,9 @@ These actions use the selected agent session of the selected bead (9.5).
 - **Stop** (`x`): after a confirmation, `bdd` runs `tmux kill-session`. The
   record stays in the store with the status `Exited`, so the user can resume.
 - **Resume** (`r`): `bdd` starts a new tmux session with the same name and
-  `claude --resume <uuid>` instead of `--session-id` and the prompt.
+  the `resume_args` of the agent instead of the session id and the prompt:
+  `claude --resume <uuid>`, `codex resume --last` or
+  `opencode --session <id>` (8.1).
 
 ### 8.9 Worktrees
 

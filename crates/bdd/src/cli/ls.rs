@@ -9,7 +9,6 @@ use bdd_core::runtime::SessionView;
 use bdd_core::{AgentStatus, WorktreeCounts, WorktreeState};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use uuid::Uuid;
 
 use crate::context::AppContext;
 
@@ -47,7 +46,7 @@ struct JsonRow<'a> {
     attached: bool,
     /// The seconds since the start or the last resume.
     age_secs: i64,
-    agent_session_id: Option<Uuid>,
+    agent_session_id: Option<&'a str>,
     workdir: &'a Path,
     /// The git worktree of the session, if any.
     worktree: Option<&'a Path>,
@@ -84,7 +83,7 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
                 },
                 attached: view.attached,
                 age_secs: (now - session.run_started_at()).num_seconds().max(0),
-                agent_session_id: session.agent_session_id,
+                agent_session_id: session.agent_session_id.as_deref(),
                 workdir: &session.workdir,
                 worktree: session.worktree.as_ref().map(|tree| tree.path.as_path()),
                 branch: session.worktree.as_ref().map(|tree| tree.branch.as_str()),
@@ -200,6 +199,8 @@ mod tests {
     use chrono::{TimeDelta, TimeZone};
     use std::path::PathBuf;
 
+    const SESSION_ID: &str = "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10";
+
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 4, 12, 0, 0).unwrap()
     }
@@ -211,7 +212,7 @@ mod tests {
                 bead_id: bead.to_owned(),
                 agent: "claude".to_owned(),
                 workdir: PathBuf::from("/repo"),
-                agent_session_id: Some(Uuid::nil()),
+                agent_session_id: Some(SESSION_ID.to_owned()),
                 created_at: now() - age,
                 resumed_at: None,
                 ended_at: None,
@@ -388,7 +389,7 @@ x.1        bdd-x_1        Running  4m
         assert_eq!(value[0]["age_secs"], 30);
         assert_eq!(value[1]["status"], "exited");
         assert_eq!(value[1]["exit_code"], 1);
-        assert_eq!(value[1]["agent_session_id"], Uuid::nil().to_string());
+        assert_eq!(value[1]["agent_session_id"], SESSION_ID);
         assert_eq!(render_json(&[], now()).unwrap(), "[]");
     }
 }

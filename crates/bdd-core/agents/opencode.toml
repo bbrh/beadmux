@@ -9,10 +9,13 @@ command = "opencode"
 install_hint = "npm install -g opencode-ai, or brew install opencode"
 
 [launch]
-# OpenCode has no flag that sets the session id before the start. Its
+# OpenCode has no flag that sets the session id before the start, and its
 # `--continue` opens the newest session of the git repository, also a
-# session of a different worktree. Thus there are no `session_id_args` and
-# no `resume_args`: bdd cannot resume an OpenCode session.
+# session of a different worktree. Thus bdd finds the id (ses_...) in the
+# session list after the start, and a resume gives this id to `--session`.
+# OpenCode makes the session when it gets the first prompt.
+session_list_args = ["session", "list", "--format", "json"]
+resume_args = ["--session", "{session_id}"]
 # OpenCode has no flag for a system prompt or for a permission mode.
 # The `=` form keeps a prompt that starts with `-` a prompt.
 prompt_args = ["--prompt={prompt}"]

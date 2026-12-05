@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 /// The prefix of all tmux session names that `bdd` makes.
 pub const SESSION_PREFIX: &str = "bdd-";
@@ -29,9 +28,12 @@ pub struct AgentSession {
     pub agent: String,
     /// The directory where the agent runs.
     pub workdir: PathBuf,
-    /// The agent session id (`claude --session-id`). It is `None` for a
-    /// session that `bdd` found in tmux without a record and without this id.
-    pub agent_session_id: Option<Uuid>,
+    /// The agent session id: the UUID that `bdd` gave to the agent
+    /// (`claude --session-id`), or the id that the agent selected and `bdd`
+    /// found after the start (`ses_...` of OpenCode). It is `None` when the
+    /// agent selects its own id and `bdd` did not find it, and for a session
+    /// that `bdd` found in tmux without a record and without this id.
+    pub agent_session_id: Option<String>,
     /// The time of the first start.
     pub created_at: DateTime<Utc>,
     /// The time of the last resume, if any.
@@ -204,6 +206,18 @@ pub fn is_valid_session_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Returns true when `id` is safe as an agent session id in an argument of
+/// the agent: 1 to 200 ASCII letters, digits, `-`, `_` or `.`, and the first
+/// character is not `-`, so the agent cannot read it as a flag.
+pub fn is_valid_agent_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +283,19 @@ mod tests {
     }
 
     #[test]
+    fn agent_session_ids() {
+        for id in [
+            "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10",
+            "ses_dbcbbc96cffe909Gt17990mrAk",
+        ] {
+            assert!(is_valid_agent_session_id(id), "{id}");
+        }
+        for id in ["", "-s", "a b", "a/b", "x\n", "é", &"x".repeat(201)] {
+            assert!(!is_valid_agent_session_id(id), "{id:?}");
+        }
+    }
+
+    #[test]
     fn project_session_names() {
         assert_eq!(
             session_name_for_project(Path::new("/home/a/myapp")),
@@ -306,6 +333,10 @@ mod tests {
             "created_at": "2026-12-04T10:00:00Z", "future_field": 1
         }"#;
         let session: AgentSession = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            session.agent_session_id.as_deref(),
+            Some("5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10")
+        );
         assert_eq!(session.ended_at, None);
         assert_eq!(session.run_started_at(), session.created_at);
         let back: AgentSession =

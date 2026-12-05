@@ -5,7 +5,7 @@
 //! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_settings`] writes the
 //! settings file.
 //!
-//! The agent gets the agent session id only when its definition has
+//! The agent gets a new agent session id only when its definition has
 //! `session_id_args`. A resume fails when the definition has no
 //! `resume_args`, or when its `resume_args` need an id that the record does
 //! not have.
@@ -30,7 +30,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
-use uuid::Uuid;
 
 use crate::agent::def::{AgentDef, HookDef};
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
@@ -72,9 +71,10 @@ pub struct LaunchRequest<'a> {
     pub bead: &'a BeadBrief,
     /// The tmux session name.
     pub session_name: &'a str,
-    /// The agent session id: a new id for a start, the id of the record for
-    /// a resume. The agent gets it only when its definition uses `{uuid}`.
-    pub agent_session_id: Option<Uuid>,
+    /// The agent session id: a new UUID for a start, the id of the record
+    /// for a resume. The agent gets it only when its definition uses
+    /// `{uuid}` or `{session_id}`.
+    pub agent_session_id: Option<&'a str>,
     /// The project root, where the agent runs.
     pub project_root: &'a Path,
     /// The workspace (`.beads`) path.
@@ -104,7 +104,7 @@ pub struct LaunchPlan {
     pub system_prompt: String,
     /// The agent session id that the agent got. `None` when the agent
     /// selects its own session id.
-    pub agent_session_id: Option<Uuid>,
+    pub agent_session_id: Option<String>,
 }
 
 impl LaunchPlan {
@@ -131,9 +131,7 @@ impl LaunchPlan {
         if needs_id && agent_session_id.is_none() {
             return Err(CoreError::NoAgentSessionId(req.session_name.to_string()));
         }
-        let uuid = agent_session_id
-            .map(|id| id.to_string())
-            .unwrap_or_default();
+        let session_id = agent_session_id.unwrap_or_default();
         let settings_path = req.paths.session_settings_file(req.session_name);
         let settings_str = utf8(&settings_path)?;
         let project = req.bead_id.is_empty();
@@ -160,7 +158,11 @@ impl LaunchPlan {
         if !project {
             argv.extend(req.config.args.iter().cloned());
         }
-        push_expanded(&mut argv, session_args, &[("uuid", &uuid)]);
+        push_expanded(
+            &mut argv,
+            session_args,
+            &[("uuid", session_id), ("session_id", session_id)],
+        );
         push_expanded(&mut argv, &launch.settings_args, &[("path", settings_str)]);
         if !system_prompt.is_empty() {
             let text_toml = toml_string(&system_prompt);
@@ -216,7 +218,7 @@ impl LaunchPlan {
             settings_path,
             prompt,
             system_prompt,
-            agent_session_id,
+            agent_session_id: agent_session_id.map(str::to_owned),
         })
     }
 
@@ -378,7 +380,7 @@ mod tests {
             bead_id: "bdtest-hkd.2",
             bead: &BeadBrief::title_only("Session store"),
             session_name: "bdd-bdtest-hkd_2",
-            agent_session_id: Some(Uuid::parse_str(UUID).unwrap()),
+            agent_session_id: Some(UUID),
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
@@ -483,7 +485,7 @@ mod tests {
             bead_id: "",
             bead: &BeadBrief::default(),
             session_name: "bdd-root-repo",
-            agent_session_id: Some(Uuid::parse_str(UUID).unwrap()),
+            agent_session_id: Some(UUID),
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
@@ -577,7 +579,7 @@ mod tests {
                 "--dangerously-skip-permissions\n$(rm -rf ~) {id} '\u{1b}[2J",
             ),
             session_name: "bdd-x_1",
-            agent_session_id: Some(Uuid::nil()),
+            agent_session_id: Some(UUID),
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/bdd"),
@@ -617,7 +619,7 @@ mod tests {
             bead_id: "bdtest-hkd.2",
             bead: brief,
             session_name: "bdd-bdtest-hkd_2",
-            agent_session_id: Some(Uuid::parse_str(UUID).unwrap()),
+            agent_session_id: Some(UUID),
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdd_exe: Path::new("/usr/local/bin/bdd"),
@@ -676,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn opencode_plans_have_the_prompt_flag_and_no_resume() {
+    fn opencode_plans_have_the_prompt_flag_and_resume_the_found_session() {
         let def = AgentDef::builtin("opencode").unwrap().unwrap();
         let config = AgentConfig {
             args: vec!["--model".to_string(), "x/y".to_string()],
@@ -700,6 +702,40 @@ mod tests {
         assert_eq!(plan.agent_session_id, None);
         assert_eq!(plan.settings, json!({ "hooks": {} }));
 
+        // A resume of the session id that bdd found after the start.
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
+        req.agent_session_id = Some("ses_dbcbbc96cffe909Gt17990mrAk");
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(
+            plan.argv,
+            vec![
+                "opencode".to_string(),
+                "--model".to_string(),
+                "x/y".to_string(),
+                "--session".to_string(),
+                "ses_dbcbbc96cffe909Gt17990mrAk".to_string(),
+            ]
+        );
+        assert_eq!(
+            plan.agent_session_id.as_deref(),
+            Some("ses_dbcbbc96cffe909Gt17990mrAk")
+        );
+        assert_eq!(plan.prompt, None);
+
+        req.agent_session_id = None;
+        assert!(matches!(
+            LaunchPlan::build(&req),
+            Err(CoreError::NoAgentSessionId(name)) if name == "bdd-bdtest-hkd_2"
+        ));
+    }
+
+    #[test]
+    fn an_agent_without_resume_args_cannot_resume() {
+        let mut def = AgentDef::builtin("opencode").unwrap().unwrap();
+        def.launch.resume_args.clear();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
         let req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
         match LaunchPlan::build(&req) {
             Err(CoreError::ResumeNotSupported { name, agent }) => {
@@ -710,6 +746,18 @@ mod tests {
             }
             other => panic!("unexpected result {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_older_uuid_placeholder_still_resumes() {
+        let mut def = claude();
+        def.launch.resume_args = vec!["--resume".to_string(), "{uuid}".to_string()];
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(&plan.argv[1..3], ["--resume", UUID]);
     }
 
     #[test]
@@ -729,9 +777,9 @@ mod tests {
             LaunchPlan::build(&req),
             Err(CoreError::NoAgentSessionId(_))
         ));
-        req.agent_session_id = Some(Uuid::nil());
+        req.agent_session_id = Some(UUID);
         let plan = LaunchPlan::build(&req).unwrap();
-        assert_eq!(plan.agent_session_id, Some(Uuid::nil()));
+        assert_eq!(plan.agent_session_id.as_deref(), Some(UUID));
     }
 
     #[test]
@@ -787,7 +835,7 @@ mod tests {
             bead_id: "x.1",
             bead: &BeadBrief::title_only("T"),
             session_name: "bdd-x_1",
-            agent_session_id: Some(Uuid::nil()),
+            agent_session_id: Some(UUID),
             project_root: dir.path(),
             workspace: dir.path(),
             bdd_exe: Path::new("/bdd"),

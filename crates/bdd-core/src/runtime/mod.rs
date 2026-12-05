@@ -34,6 +34,7 @@
 mod locks;
 mod mirror;
 mod monitor;
+mod session_ids;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -338,17 +339,22 @@ impl Runtime {
         self.inner.sessions.subscribe()
     }
 
-    /// Starts the monitor loop (tmux liveness, hook records, pane parsing)
-    /// and the worktree checks (see [`Runtime::refresh_worktrees`]). The
-    /// checks run every 5 seconds, and when a session with a worktree starts
-    /// or changes to `Idle` or `Exited`. The loops publish changes through
-    /// `sessions()`. Abort the handle to stop them.
+    /// Starts the monitor loop (tmux liveness, hook records, pane parsing),
+    /// the worktree checks (see [`Runtime::refresh_worktrees`]) and the
+    /// search for the agent session ids that agents such as OpenCode select
+    /// themselves. The checks run every 5 seconds, and when a session with a
+    /// worktree starts or changes to `Idle` or `Exited`. The loops publish
+    /// changes through `sessions()`. Abort the handle to stop them.
     pub fn spawn_monitor(&self) -> tokio::task::JoinHandle<()> {
         let runtime = self.clone();
-        // One task polls both loops, so one abort stops both. A tick does not
-        // wait for git.
+        // One task polls all loops, so one abort stops all. A tick does not
+        // wait for git or for a session list.
         tokio::spawn(async move {
-            tokio::join!(runtime.clone().monitor_loop(), runtime.worktree_loop());
+            tokio::join!(
+                runtime.clone().monitor_loop(),
+                runtime.clone().worktree_loop(),
+                runtime.session_id_loop(),
+            );
         })
     }
 
@@ -515,6 +521,7 @@ impl Runtime {
         self.clear_dead_session(&state, &name).await?;
 
         let agent_config = inner.config.agent_config(&agent);
+        let new_id = Uuid::new_v4().to_string();
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -522,7 +529,7 @@ impl Runtime {
             bead_id,
             bead,
             session_name: &name,
-            agent_session_id: Some(Uuid::new_v4()),
+            agent_session_id: Some(&new_id),
             project_root: &workdir,
             workspace: &inner.options.workspace,
             bdd_exe: &inner.options.bdd_exe,
@@ -535,7 +542,7 @@ impl Runtime {
             bead_id: bead_id.to_owned(),
             agent: agent.clone(),
             workdir: plan.workdir.clone(),
-            agent_session_id: plan.agent_session_id,
+            agent_session_id: plan.agent_session_id.clone(),
             created_at: Utc::now(),
             resumed_at: None,
             ended_at: None,
@@ -564,7 +571,10 @@ impl Runtime {
 
     /// Starts an exited session again with the `resume_args` of its agent,
     /// for example `claude --resume <uuid>`. An agent without `resume_args`
-    /// gives [`CoreError::ResumeNotSupported`].
+    /// gives [`CoreError::ResumeNotSupported`]. When the agent selects its
+    /// own session id and the record does not have it, the resume searches
+    /// the session list of the agent first. A search without a result gives
+    /// [`CoreError::SessionIdNotFound`].
     pub async fn resume_agent(&self, name: &str, size: (u16, u16)) -> Result<SessionView> {
         if !is_valid_session_name(name) {
             return Err(CoreError::InvalidSessionName(name.to_owned()));
@@ -591,6 +601,32 @@ impl Runtime {
         let inner = &self.inner;
         let mut record = view.session;
         let def = inner.agents.require(&record.agent)?;
+        if def.launch.resume_needs_session_id() && self.needs_session_id(&record) {
+            // The search runs without the state lock. The name lock stops
+            // other operations on the session in the meantime.
+            drop(state);
+            let found = self.find_session_id(&record, record.ended_at).await;
+            state = inner.state.lock().await;
+            self.tick(&mut state, false).await?;
+            record = self.exited_view(name)?.session;
+            let not_found = |reason: String| CoreError::SessionIdNotFound {
+                name: name.to_owned(),
+                agent: def.name.clone(),
+                reason,
+            };
+            let id = found.map_err(not_found)?.ok_or_else(|| {
+                not_found(format!(
+                    "the session list has no new session in {}",
+                    record.workdir.display()
+                ))
+            })?;
+            if !self.save_session_id(&record, &id).await? {
+                return Err(not_found(format!(
+                    "another agent session has the session {id}"
+                )));
+            }
+            record.agent_session_id = Some(id);
+        }
         let agent_config = inner.config.agent_config(&record.agent);
         // The agent finds its old session only in the old working directory.
         // The plan comes before the kill of the dead pane, so a session that
@@ -602,7 +638,7 @@ impl Runtime {
             bead_id: &record.bead_id,
             bead: &BeadBrief::default(),
             session_name: name,
-            agent_session_id: record.agent_session_id,
+            agent_session_id: record.agent_session_id.as_deref(),
             project_root: &record.workdir,
             workspace: &inner.options.workspace,
             bdd_exe: &inner.options.bdd_exe,
@@ -1106,8 +1142,8 @@ impl Runtime {
             (OPTION_PROJECT.to_owned(), self.inner.project_key.clone()),
             (OPTION_AGENT.to_owned(), record.agent.clone()),
         ]);
-        if let Some(id) = record.agent_session_id {
-            user_options.push((OPTION_AGENT_SESSION.to_owned(), id.to_string()));
+        if let Some(id) = &record.agent_session_id {
+            user_options.push((OPTION_AGENT_SESSION.to_owned(), id.clone()));
         }
         user_options.push((OPTION_WORKDIR.to_owned(), path_text(&record.workdir)?));
         if let Some(tree) = &record.worktree {

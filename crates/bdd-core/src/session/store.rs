@@ -147,7 +147,6 @@ impl SessionStore {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    use uuid::Uuid;
 
     fn session(name: &str) -> AgentSession {
         AgentSession {
@@ -155,7 +154,7 @@ mod tests {
             bead_id: name.trim_start_matches("bdd-").to_string(),
             agent: "claude".to_string(),
             workdir: PathBuf::from("/repo"),
-            agent_session_id: Some(Uuid::new_v4()),
+            agent_session_id: Some("5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10".to_owned()),
             created_at: Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap(),
             resumed_at: None,
             ended_at: None,

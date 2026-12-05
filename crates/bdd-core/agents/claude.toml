@@ -9,7 +9,7 @@ install_hint = "npm install -g @anthropic-ai/claude-code"
 
 [launch]
 session_id_args = ["--session-id", "{uuid}"]
-resume_args = ["--resume", "{uuid}"]
+resume_args = ["--resume", "{session_id}"]
 settings_args = ["--settings", "{path}"]
 system_prompt_args = ["--append-system-prompt", "{text}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
