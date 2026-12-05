@@ -1,0 +1,7 @@
+Warning: refusing to auto-apply 17 pending schema migrations to a remote-backed database (v32 -> v49): migrating clones independently forks the schema (#4259)
+  bd will not migrate it automatically: migrating clones independently forks
+  the schema so `bd dolt pull` can no longer merge (#4259).
+  Coordination decision required: only ONE clone may migrate a shared remote;
+  a second clone migrating independently forks the schema unrecoverably (#4259).
+  Run 'bd migrate' to see the migrate-or-adopt options before choosing; reads keep working meanwhile.
+Error: search count issues: Error 1146: table not found: leases

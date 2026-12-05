@@ -505,7 +505,9 @@ fn is_lock_error(text: &str) -> bool {
     PATTERNS.iter().any(|p| text.contains(p))
 }
 
-/// Removes the `warning:` blocks of `bd` from stderr and joins the other lines.
+/// Removes the warning blocks of `bd` from stderr and joins the other lines.
+/// The text from the first `Error:` line comes first, so that [`truncate`]
+/// cuts the other text before the error.
 fn summarize_stderr(stderr: &str) -> Option<String> {
     let mut lines = Vec::new();
     let mut in_warning = false;
@@ -513,7 +515,7 @@ fn summarize_stderr(stderr: &str) -> Option<String> {
         if line.trim().is_empty() {
             continue;
         }
-        if line.starts_with("warning:") {
+        if is_warning(line) {
             in_warning = true;
             continue;
         }
@@ -523,7 +525,18 @@ fn summarize_stderr(stderr: &str) -> Option<String> {
         in_warning = false;
         lines.push(line.trim());
     }
+    if let Some(error) = lines.iter().position(|line| line.starts_with("Error:")) {
+        lines.rotate_left(error);
+    }
     (!lines.is_empty()).then(|| lines.join(" "))
+}
+
+/// Returns true for the first line of a warning block. `bd` 1.3.4 writes
+/// `warning:` and `Warning:`.
+fn is_warning(line: &str) -> bool {
+    const PREFIX: &str = "warning:";
+    line.get(..PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(PREFIX))
 }
 
 /// Maps the error of `bd` for an id that `bd` does not know to
@@ -661,10 +674,36 @@ mod tests {
 
     #[test]
     fn stderr_summary_drops_warnings() {
-        assert_eq!(summarize_stderr(WARNING), None);
+        let upper = "Warning: refusing to auto-apply 2 pending schema migrations\n  detail\n";
+        for warning in [WARNING, upper] {
+            assert_eq!(summarize_stderr(warning), None);
+            assert_eq!(
+                summarize_stderr(&format!("{warning}Error: x\n  detail\n")),
+                Some("Error: x detail".into())
+            );
+            assert_eq!(
+                summarize_stderr(&format!("{warning}Issue x not found\nHint: y\n")),
+                Some("Issue x not found Hint: y".into()),
+                "no Error: line"
+            );
+        }
         assert_eq!(
-            summarize_stderr(&format!("{WARNING}Error: x\n  detail\n")),
-            Some("Error: x detail".into())
+            summarize_stderr("note\nError: x\n  detail\n"),
+            Some("Error: x detail note".into()),
+            "the Error: line comes first"
+        );
+    }
+
+    #[test]
+    fn error_line_comes_before_a_long_warning() {
+        let stderr = include_bytes!("../tests/fixtures/list_pending_migrations_v1_3.stderr");
+        let err = classify_failure("list".into(), Some(1), b"", stderr);
+        let BeadsError::Failed { message, .. } = &err else {
+            panic!("unexpected {err:?}");
+        };
+        assert!(
+            message.starts_with("Error: search count issues: Error 1146: table not found: leases"),
+            "{message}"
         );
     }
 
