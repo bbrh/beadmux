@@ -21,9 +21,11 @@
 //! A sandboxed bead session ([`LaunchRequest::sandbox`]) needs the
 //! `[sandbox]` table of the agent definition ([`check_sandbox`]). Its
 //! settings file also gets the sandbox settings of the definition, with the
-//! lists of [`SandboxRules`]. The tmux pane runs `bdm agent-exec --plan
-//! <file>`, which starts the agent with a reduced environment
-//! ([`crate::agent::exec`]).
+//! lists of [`SandboxRules`]. Its argv gets the sandbox `args` and one
+//! `config_args` group for each key of the sandbox `config`, after the
+//! permission mode and before the prompt. The tmux pane runs `bdm
+//! agent-exec --plan <file>`, which starts the agent with a reduced
+//! environment ([`crate::agent::exec`]).
 //!
 //! Each hook command in the settings file has this form:
 //!
@@ -41,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::agent::def::{AgentDef, HookDef, SandboxDef};
+use crate::agent::def::{AgentDef, HookDef, SANDBOX_LIST_PLACEHOLDERS, SandboxDef};
 use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::prompt::{BeadBrief, clean_line, render_prompt};
@@ -209,6 +211,17 @@ impl LaunchPlan {
         if let Some(mode) = permission_mode {
             push_expanded(&mut argv, &launch.permission_mode_args, &[("mode", mode)]);
         }
+        if let Some((def, rules)) = sandbox {
+            argv.extend(def.args.iter().cloned());
+            for (key, value) in &def.config {
+                let value = inline_toml(&req.def.id, key, &expand_lists(value, rules))?;
+                push_expanded(
+                    &mut argv,
+                    &def.config_args,
+                    &[("key", key), ("value", &value)],
+                );
+            }
+        }
         if let Some(prompt) = &prompt {
             push_expanded(&mut argv, &launch.prompt_args, &[("prompt", prompt)]);
         }
@@ -253,10 +266,16 @@ impl LaunchPlan {
                     "--plan".to_owned(),
                     utf8(&exec_path)?.to_owned(),
                 ];
+                let mut pass = rules.env.clone();
+                for name in &def.env {
+                    if !pass.contains(name) {
+                        pass.push(name.clone());
+                    }
+                }
                 let exec = ExecPlan {
                     argv: argv.clone(),
                     env: env.clone(),
-                    pass: rules.env.clone(),
+                    pass,
                 };
                 (pane_argv, Some(exec))
             }
@@ -298,7 +317,7 @@ impl LaunchPlan {
 
 /// Checks that the agent can start in its sandbox: its definition has a
 /// `[sandbox]` table ([`CoreError::NoSandbox`]), and the configured `args`
-/// and `permission_mode` do not turn off the permission checks
+/// and `permission_mode` do not turn off or widen the sandbox
 /// ([`CoreError::SandboxRefused`]). Returns the `[sandbox]` table.
 pub fn check_sandbox<'a>(def: &'a AgentDef, config: &AgentConfig) -> Result<&'a SandboxDef> {
     let sandbox = def.sandbox.as_ref().ok_or_else(|| CoreError::NoSandbox {
@@ -322,6 +341,10 @@ fn sandbox_settings(def: &SandboxDef, rules: &SandboxRules) -> Map<String, Value
         .collect()
 }
 
+/// Expands the list placeholders: an array element to the elements of its
+/// list, a table key to one key for each element. When two keys are equal,
+/// a literal key wins, then the first placeholder of
+/// [`SANDBOX_LIST_PLACEHOLDERS`].
 fn expand_lists(value: &Value, rules: &SandboxRules) -> Value {
     match value {
         Value::Array(items) => {
@@ -334,13 +357,39 @@ fn expand_lists(value: &Value, rules: &SandboxRules) -> Value {
             }
             Value::Array(out)
         }
-        Value::Object(map) => Value::Object(
-            map.iter()
+        Value::Object(map) => {
+            let mut out: Map<String, Value> = map
+                .iter()
+                .filter(|(key, _)| rules.list(key).is_none())
                 .map(|(key, item)| (key.clone(), expand_lists(item, rules)))
-                .collect(),
-        ),
+                .collect();
+            for placeholder in SANDBOX_LIST_PLACEHOLDERS {
+                let (Some(item), Some(list)) = (map.get(placeholder), rules.list(placeholder))
+                else {
+                    continue;
+                };
+                let item = expand_lists(item, rules);
+                for name in list {
+                    out.entry(name.clone()).or_insert_with(|| item.clone());
+                }
+            }
+            Value::Object(out)
+        }
         other => other.clone(),
     }
+}
+
+/// One value of `[sandbox.config]` as one inline TOML value.
+fn inline_toml(agent: &str, key: &str, value: &Value) -> Result<String> {
+    use serde::Serialize as _;
+    let mut out = String::new();
+    value
+        .serialize(toml::ser::ValueSerializer::new(&mut out))
+        .map_err(|err| CoreError::InvalidAgentDef {
+            id: agent.to_owned(),
+            reason: format!("sandbox.config.{key} is not a TOML value: {err}"),
+        })?;
+    Ok(out)
 }
 
 /// The prompt template for a bead. An epic gets `agents.<id>.epic_prompt`,
@@ -695,6 +744,7 @@ mod tests {
     fn rules() -> SandboxRules {
         let strings = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         SandboxRules {
+            workdir: "/repo".to_owned(),
             write: strings(&["/repo/.beads", "/repo/.git/objects"]),
             deny_write: strings(&["/repo/.beads/config.yaml"]),
             read: strings(&["/home/u/repo", "/home/u/.cargo"]),
@@ -828,19 +878,104 @@ mod tests {
             assert!(LaunchPlan::build(&req).is_ok());
         }
 
-        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
         let config = AgentConfig::default();
-        let mut req = request(&codex, &config, &paths, &brief, LaunchMode::Start);
+        let mut req = request(&opencode, &config, &paths, &brief, LaunchMode::Start);
         req.sandbox = Some(&rules);
         match LaunchPlan::build(&req) {
             Err(err @ CoreError::NoSandbox { .. }) => {
                 assert!(
                     err.to_string()
-                        .starts_with("the Codex agent has no sandbox")
+                        .starts_with("the OpenCode agent has no sandbox")
                 );
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The `-c` values of a sandboxed Codex plan after `--no-daemon -a
+    /// never`, parsed back from TOML, by key.
+    fn codex_config(argv: &[String]) -> toml::Table {
+        let start = argv.iter().position(|a| a == "--no-daemon").unwrap();
+        assert_eq!(argv[start + 1..start + 3], ["--ask-for-approval", "never"]);
+        let mut table = toml::Table::new();
+        for pair in argv[start + 3..].chunks(2) {
+            if pair[0] != "-c" {
+                break;
+            }
+            let (key, value) = pair[1].split_once('=').unwrap();
+            let parsed: toml::Table = toml::from_str(&format!("x = {value}")).unwrap();
+            assert!(table.insert(key.to_owned(), parsed["x"].clone()).is_none());
+        }
+        table
+    }
+
+    #[test]
+    fn a_sandboxed_codex_plan_selects_the_permission_profile() {
+        let def = AgentDef::builtin("codex").unwrap().unwrap();
+        let config = AgentConfig {
+            args: vec!["-m".to_string(), "o3".to_string()],
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let mut rules = rules();
+        // A path in two lists: the denied write and the write win.
+        rules.read.push("/repo/.beads/config.yaml".to_owned());
+        rules.read.push("/repo/.beads".to_owned());
+        rules.deny_read.push("/repo/.git/objects".to_owned());
+        rules.env.push("CODEX_HOME".to_owned());
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.sandbox = Some(&rules);
+        let plan = LaunchPlan::build(&req).unwrap();
+
+        let argv = &plan.argv;
+        assert_eq!(argv[..5], ["codex", "-m", "o3", "-c", argv[4].as_str()]);
+        assert!(argv[4].starts_with("developer_instructions="));
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        assert_eq!(argv[argv.len() - 2..], ["--".to_string(), prompt]);
+        assert!(!argv.iter().any(|a| a == "--sandbox"));
+        let expected: toml::Table = toml::from_str(
+            r#"
+            default_permissions = "beadmux"
+            [permissions.beadmux]
+            extends = ":workspace"
+            network.enabled = false
+            [permissions.beadmux.filesystem]
+            ":root" = "read"
+            "/repo" = "write"
+            "/repo/.beads/config.yaml" = "read"
+            "/repo/.beads" = "write"
+            "/repo/.git/objects" = "write"
+            "/home/u/repo" = "read"
+            "/home/u/.cargo" = "read"
+            "/home/u" = "deny"
+            [projects."/repo"]
+            trust_level = "untrusted"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(codex_config(argv), expected);
+        // The configuration values come before the prompt, in one `-c`
+        // element each.
+        assert_eq!(argv.len(), 5 + 3 + 6 + 2);
+        assert_eq!(
+            plan.exec.as_ref().map(|exec| exec.pass.clone()),
+            Some(vec![
+                "ANTHROPIC_API_KEY".to_string(),
+                "CODEX_HOME".to_string()
+            ])
+        );
+        assert!(plan.settings.get("sandbox").is_none());
+
+        // A resume puts the sandbox arguments after `resume`, so they win
+        // over the configured arguments before it.
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Resume);
+        req.sandbox = Some(&rules);
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.argv[..5], ["codex", "-m", "o3", "resume", "--last"]);
+        assert_eq!(codex_config(&plan.argv), expected);
+        assert_eq!(plan.prompt, None);
     }
 
     #[test]

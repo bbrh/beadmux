@@ -4,9 +4,10 @@
 //! the API keys and tokens of the shell of the operator reach each agent. A
 //! sandboxed bead agent session therefore does not run the agent directly.
 //! The tmux pane runs `bdm agent-exec --plan <file>`. The command removes
-//! all environment variables except [`BASE_ENV`], the `LC_*` variables and
-//! the names of the setting `agent.sandbox_env`, adds the variables of the
-//! launch plan, and runs the argv of the plan with `exec`, without a shell.
+//! all environment variables except [`BASE_ENV`], the `LC_*` variables, the
+//! names of the setting `agent.sandbox_env` and the names of `sandbox.env` of
+//! the agent definition, adds the variables of the launch plan, and runs the
+//! argv of the plan with `exec`, without a shell.
 //!
 //! `bdm` writes the plan file next to the settings file of the session. The
 //! bead text is only in this file and in the argv elements, never in a
@@ -48,7 +49,8 @@ pub struct ExecPlan {
     /// The variables of the launch plan, for example `BDM_SESSION`.
     pub env: Vec<(String, String)>,
     /// The extra names that come from the environment of `bdm agent-exec`
-    /// (setting `agent.sandbox_env`).
+    /// (setting `agent.sandbox_env`, and `sandbox.env` of the agent
+    /// definition).
     pub pass: Vec<String>,
 }
 

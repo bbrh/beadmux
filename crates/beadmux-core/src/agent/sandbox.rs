@@ -1,7 +1,8 @@
 //! The sandbox rules of a bead agent session (ARCHITECTURE 8.13): the paths
 //! that the agent can write and read, the network domains and the
 //! environment variables. [`SandboxRules::for_session`] is pure. The agent
-//! definition maps the lists into its own settings ([`SandboxDef`]).
+//! definition maps the lists into its own settings or configuration
+//! ([`SandboxDef`]).
 //!
 //! The agent can always write its working directory. The write list adds
 //! only what `git commit` in a worktree and `bd` need:
@@ -51,6 +52,8 @@ pub const DOLT_ROOT_ENV: &str = "DOLT_ROOT_PATH";
 /// absolute and in the order of their first use.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SandboxRules {
+    /// The working directory of the session.
+    pub workdir: String,
     /// The paths that the agent can write, next to its working directory.
     pub write: Vec<String>,
     /// The paths that the agent cannot write, also inside `write`.
@@ -96,7 +99,10 @@ impl SandboxRules {
     /// Makes the rules of one session. A session with a worktree needs the
     /// administrative directory of the worktree in `input.git`.
     pub fn for_session(input: &SandboxInput<'_>) -> Result<Self> {
-        let mut rules = Self::default();
+        let mut rules = Self {
+            workdir: text(input.workdir)?,
+            ..Self::default()
+        };
         let workspace = input.workspace;
         add(&mut rules.write, workspace)?;
         add(&mut rules.write, &suffixed(workspace, ".gate.lock"))?;
@@ -204,7 +210,8 @@ impl SandboxRules {
     /// The list of a placeholder of
     /// [`crate::agent::def::SANDBOX_LIST_PLACEHOLDERS`].
     pub fn list(&self, placeholder: &str) -> Option<&[String]> {
-        let list = match placeholder {
+        let list: &[String] = match placeholder {
+            "{workdir}" => std::slice::from_ref(&self.workdir),
             "{write_paths}" => &self.write,
             "{deny_write_paths}" => &self.deny_write,
             "{read_paths}" => &self.read,
@@ -341,6 +348,10 @@ mod tests {
             )]
         );
         assert_eq!(rules.list("{domains}"), Some(&rules.domains[..]));
+        assert_eq!(
+            rules.list("{workdir}"),
+            Some(&strings(&["/home/u/repo/.bdm/worktrees/bdm-x_1"])[..])
+        );
         assert_eq!(rules.list("{nope}"), None);
     }
 

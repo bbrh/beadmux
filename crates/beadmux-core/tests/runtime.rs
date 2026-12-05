@@ -2580,26 +2580,118 @@ async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
     assert!(settings.get("sandbox").is_none(), "{settings}");
 }
 
+/// The `-c <key>=<value>` pairs of a Codex argv, with each value parsed as
+/// TOML.
+fn codex_config(argv: &[String]) -> toml::Table {
+    let mut table = toml::Table::new();
+    for pair in argv.windows(2).filter(|pair| pair[0] == "-c") {
+        let (key, value) = pair[1].split_once('=').expect("key=value");
+        let parsed: toml::Table = toml::from_str(&format!("x = {value}")).expect("toml");
+        table.insert(key.to_owned(), parsed["x"].clone());
+    }
+    table
+}
+
+#[tokio::test]
+async fn a_sandboxed_codex_worktree_session_gets_the_permission_profile() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let mut config = config_with_all_agents(&env);
+    config.agent.sandbox = true;
+    config.agent.sandbox_env = vec!["MY_KEY".to_owned()];
+    let runtime = open_sandboxed(&env, config).await;
+    runtime
+        .check_bead_start(Some("codex"))
+        .expect("codex has a sandbox");
+    let start = StartOptions {
+        agent: Some("codex".to_owned()),
+        ..options(Some(true), false)
+    };
+    let view = runtime
+        .start_agent_with("t.1", &brief("One"), start)
+        .await
+        .expect("start")
+        .view;
+    let workdir = view.session.workdir.clone();
+    let tree = view.session.worktree.expect("worktree").path;
+    assert_eq!(workdir, tree);
+    assert_eq!(env.wait_argv("bdm-t_1").await[0], "agent-exec");
+
+    let session_dir = env.paths.data_dir().join("sessions/bdm-t_1");
+    let plan = read_json(&session_dir.join("plan.json"));
+    let argv = strings(&plan["argv"]);
+    assert!(argv.contains(&"--no-daemon".to_owned()), "{argv:?}");
+    assert_eq!(arg_after(&argv, "--ask-for-approval"), Some("never"));
+    assert!(!argv.contains(&"--sandbox".to_owned()), "{argv:?}");
+    assert_eq!(strings(&plan["pass"]), vec!["MY_KEY", "CODEX_HOME"]);
+    let settings = read_json(&session_dir.join("settings.json"));
+    assert!(settings.get("sandbox").is_none(), "{settings}");
+
+    let config = codex_config(&argv);
+    assert_eq!(config["default_permissions"].as_str(), Some("beadmux"));
+    let profile = &config["permissions"]["beadmux"];
+    assert_eq!(profile["extends"].as_str(), Some(":workspace"));
+    assert_eq!(profile["network"]["enabled"].as_bool(), Some(false));
+    let common = env.root.join(".git");
+    let admins: Vec<PathBuf> = std::fs::read_dir(common.join("worktrees"))
+        .expect("admin dirs")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    let admin = &admins[0];
+    let filesystem = &profile["filesystem"];
+    let access = |path: &Path| filesystem.get(path_text(path)).and_then(|v| v.as_str());
+    for path in [
+        &tree,
+        admin,
+        &common.join("refs/heads/bead"),
+        &env.workspace,
+    ] {
+        assert_eq!(
+            access(path),
+            Some("write"),
+            "{} in {filesystem}",
+            path.display()
+        );
+    }
+    // `git commit` writes the admin directory, but the files that tell git
+    // where its configuration is stay read-only.
+    for path in [
+        tree.join(".git"),
+        admin.join("commondir"),
+        admin.join("gitdir"),
+        env.workspace.join("config.yaml"),
+    ] {
+        assert_eq!(
+            access(&path),
+            Some("read"),
+            "{} in {filesystem}",
+            path.display()
+        );
+    }
+    assert_eq!(
+        config["projects"][path_text(&tree).as_str()]["trust_level"].as_str(),
+        Some("untrusted")
+    );
+}
+
 #[tokio::test]
 async fn an_agent_without_a_sandbox_fails_before_it_takes_a_name() {
     let env = TestEnv::new(AGENT);
     let mut config = config_with_all_agents(&env);
     config.agent.sandbox = true;
     let runtime = open_sandboxed(&env, config).await;
-    for agent in ["codex", "opencode"] {
-        assert!(matches!(
-            runtime.check_bead_start(Some(agent)),
-            Err(CoreError::NoSandbox { .. })
-        ));
-        let start = StartOptions {
-            agent: Some(agent.to_owned()),
-            ..options(Some(false), false)
-        };
-        assert!(matches!(
-            runtime.start_agent_with("t.1", &brief("One"), start).await,
-            Err(CoreError::NoSandbox { .. })
-        ));
-    }
+    assert!(matches!(
+        runtime.check_bead_start(Some("opencode")),
+        Err(CoreError::NoSandbox { .. })
+    ));
+    let start = StartOptions {
+        agent: Some("opencode".to_owned()),
+        ..options(Some(false), false)
+    };
+    assert!(matches!(
+        runtime.start_agent_with("t.1", &brief("One"), start).await,
+        Err(CoreError::NoSandbox { .. })
+    ));
     assert!(env.store().load().expect("load store").is_empty());
     assert!(!env.root.join(".bdm").exists());
     // A project session of an agent without a sandbox starts.

@@ -270,12 +270,13 @@ committed, or commits that are not in the base branch.
 - Codex gets the system prompt of `bdm` as `developer_instructions`. The
   setting `agents.codex.permission_mode` is the Codex sandbox mode
   (`read-only`, `workspace-write` or `danger-full-access`). A project session
-  of Codex gets `workspace-write`.
+  of Codex gets `workspace-write`. A sandboxed bead session refuses each
+  mode, because the sandbox of `bdm` replaces it.
 - OpenCode gets the bead prompt with `--prompt`. OpenCode has no flag for a
   system prompt or a permission mode, so `bdm` gives none.
-- Only Claude Code has a sandbox in `bdm`. A bead start of Codex or OpenCode
-  needs `--no-sandbox` or `agent.sandbox = false`. See "The sandbox of the
-  bead agents".
+- Claude Code and Codex have a sandbox in `bdm`. OpenCode has no sandbox,
+  so a bead start of OpenCode needs `--no-sandbox` or
+  `agent.sandbox = false`. See "The sandbox of the bead agents".
 - Codex and OpenCode make their own session id after the start, so `bdm`
   cannot give a session id. Two Codex sessions in the same directory, for
   example two project sessions, share `resume --last`: a resume can open the
@@ -294,10 +295,12 @@ committed, or commits that are not in the base branch.
 
 ## The sandbox of the bead agents
 
-A bead agent of Claude Code starts in the sandbox of Claude Code by default:
-Seatbelt on macOS, bubblewrap on Linux. The sandbox prevents damage to the
-host and keeps the secrets in your home directory from the agent. You keep
-the tmux panes, the `bead/<id>` branches and the review on the host.
+A bead agent of Claude Code or Codex starts in the sandbox of the agent by
+default: Seatbelt on macOS, bubblewrap on Linux. The sandbox prevents damage
+to the host and keeps the secrets in your home directory from the agent. You
+keep the tmux panes, the `bead/<id>` branches and the review on the host.
+This section tells the rules for Claude Code. "The sandbox of Codex" tells
+the differences for Codex.
 
 - The Bash commands of the agent can write only these paths:
   - The working directory of the session, for example its worktree.
@@ -341,9 +344,9 @@ the tmux panes, the `bead/<id>` branches and the review on the host.
   and `--allow-dangerously-skip-permissions`. These settings turn off the
   permission checks, for example the network question. Claude Code also
   turns off the bypass mode in the session.
-- Codex and OpenCode have no sandbox in `bdm`. A bead start of these agents
-  fails before the claim, with a message. Start them with `--no-sandbox`,
-  or set `agent.sandbox = false`.
+- OpenCode has no sandbox in `bdm`. A bead start of OpenCode fails before
+  the claim, with a message. Start it with `--no-sandbox`, or set
+  `agent.sandbox = false`.
 - A project session never has a sandbox. It always asks for permissions.
 - `--no-sandbox` (for example `bdm --no-sandbox` for the TUI, or `bdm start
   <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
@@ -359,7 +362,7 @@ The sandbox settings are in the global file only:
 sandbox = true         # false: bead agents start without the sandbox (also --no-sandbox)
 sandbox_write = []     # more paths that the agent can write: absolute, or below ~/, for example "~/.cache/sccache"
 sandbox_read = []      # more paths below the home directory that the agent can read, for example "~/.nvm"
-sandbox_domains = []   # network domains for the Bash commands, for example "crates.io", "github.com"
+sandbox_domains = []   # network domains for the Bash commands of Claude Code, for example "crates.io", "github.com"
 sandbox_env = []       # more environment variables that the agent gets, for example "ANTHROPIC_API_KEY"
 ```
 
@@ -393,6 +396,57 @@ Limits:
   `network.allowLocalBinding = true` to `[sandbox.settings.sandbox]`. This
   setting lets the Bash commands connect to all local ports.
 
+### The sandbox of Codex
+
+A sandboxed Codex session gets a Codex permission profile with the name
+`beadmux`. The profile has the same write and read paths as the sandbox of
+Claude Code. These are the differences:
+
+- The sandbox fences the commands and the file edits of Codex.
+- The commands can also write the temporary directories (`$TMPDIR` and
+  `/tmp`). They cannot write the `.codex`, `.agents` and `.aws` directories
+  of the working directory.
+- The commands have no network. `agent.sandbox_domains` has no effect on
+  Codex, and Codex does not ask about a connection. Codex itself reaches its
+  API.
+- Codex asks no approval questions (`--ask-for-approval never`). A command
+  that the sandbox blocks fails, and Codex cannot run it outside the
+  sandbox.
+- Codex does not load the `.codex/` configuration, hooks and rules of the
+  project: `bdm` marks the working directory as untrusted for this session
+  only. A trusted project configuration can widen the sandbox and add MCP
+  servers. The `AGENTS.md` files still load.
+- Codex runs without its shared background server (`--no-daemon`). That
+  server has the full environment of the shell that started it.
+- The agent gets `CODEX_HOME` next to the reduced environment, so Codex
+  finds its login. An API key in the environment, for example
+  `OPENAI_API_KEY` or `CODEX_API_KEY`, needs the setting
+  `agent.sandbox_env`.
+- A sandboxed start refuses each `agents.codex.permission_mode`: the Codex
+  sandbox modes ignore the permission profile. It also refuses the
+  arguments `--dangerously-bypass-approvals-and-sandbox` (`--yolo`),
+  `--approve-for-me`, `--sandbox` (`-s`), `--ask-for-approval` (`-a`),
+  `--add-dir`, `--cd` (`-C`), `--worktree`, `--remote` and
+  `--dangerously-bypass-hook-trust`, and a `-c` argument that sets
+  `sandbox_mode`, `sandbox_workspace_write`, `default_permissions`,
+  `permissions`, `projects` or `approval_policy`.
+- Do not put `--no-daemon` in `agents.codex.args`. The sandbox adds it, and
+  Codex refuses a flag that occurs two times.
+
+Limits of the sandbox of Codex:
+
+- The permission profiles are a beta feature of Codex 0.170. A new version
+  of Codex can change them.
+- Codex runs MCP servers, hooks and its other tools outside the sandbox.
+  The configuration of your user (`~/.codex/config.toml` and
+  `$CODEX_HOME/<name>.config.toml` for `--profile`) still loads, and it can
+  change the profile `beadmux`.
+- The commands can read `CODEX_HOME` when it is outside the home directory,
+  for example the login in `auth.json`. Keep `CODEX_HOME` below the home
+  directory.
+- The commands can write `$TMPDIR` and `/tmp`, so a project in one of these
+  directories has no write protection.
+
 ## Not in version 1
 
 - A web dashboard or a daemon. For remote access, connect with SSH and run
@@ -418,8 +472,9 @@ Limits:
 - The CLI of each agent that you use on the `PATH`: Claude Code (`claude`,
   the default), Codex (`codex`) or OpenCode (`opencode`). Log in to the agent
   before you start it in `bdm`.
-- On Linux, `bwrap` (bubblewrap) and `socat` for the sandbox of Claude Code.
-  macOS has the sandbox program `sandbox-exec`.
+- On Linux, `bwrap` (bubblewrap) and `socat` for the sandbox of Claude Code,
+  and `bwrap` for the sandbox of Codex. macOS has the sandbox program
+  `sandbox-exec`.
 - For Shift-Enter in the live focus and in the bead form: a terminal with the
   kitty keyboard protocol (kitty, Ghostty, WezTerm, or iTerm2 with the
   protocol on). In other terminals, Shift-Enter is `Enter`. When `bdm` runs
@@ -632,7 +687,7 @@ terminal UI. `bdm` does not try to match the aoe feature set.
 | A project registry holds many projects. | `bdm` opens the beads workspace of the current directory. |
 | Status detection uses agent hooks and pane parsing. | The same two levels for Claude Code. Codex and OpenCode use pane parsing only. |
 | A daemon serves the TUI, the CLI and a web dashboard. | One TUI process. tmux keeps the agents alive. |
-| Worktrees and sandboxes isolate sessions. | Each bead agent session has its own git worktree by default, and Claude Code runs in its sandbox (Seatbelt or bubblewrap). No containers. |
+| Worktrees and sandboxes isolate sessions. | Each bead agent session has its own git worktree by default, and Claude Code and Codex run in their sandboxes (Seatbelt or bubblewrap). No containers. |
 
 ## Roadmap
 

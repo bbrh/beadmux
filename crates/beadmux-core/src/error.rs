@@ -243,11 +243,11 @@ pub enum CoreError {
         /// The display name of the agent.
         agent: String,
     },
-    /// The sandbox is on, and a setting turns off the permission checks of
-    /// the agent, which the sandbox needs.
+    /// The sandbox is on, and a setting turns off or widens the sandbox of
+    /// the agent, or turns off the permission checks that the sandbox needs.
     #[error(
-        "{key} = {value:?} turns off the permission checks of the agent, and the sandbox needs \
-         them. Use another permission mode, or start with --no-sandbox"
+        "{key} = {value:?} turns off or widens the sandbox of the agent. \
+         Remove the setting, or start with --no-sandbox"
     )]
     SandboxRefused {
         /// The setting, for example `agents.claude.permission_mode`.

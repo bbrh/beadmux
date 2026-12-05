@@ -939,7 +939,8 @@ These facts decide the two new definitions:
 - **The Codex folder trust.** Codex asks for the trust of a new folder, and
   a pane rule gives `Waiting` for this dialog. Codex 0.170 uses the trust of
   the main repository also in its git worktrees, so a worktree session gets
-  no new trust dialog.
+  no new trust dialog. A sandboxed session marks its working directory as
+  untrusted for the session only (8.13).
 - **The OpenCode prompt.** `--prompt=<prompt>` fills the input and submits
   it, also a prompt with more than one line. The `=` form keeps a prompt that
   starts with `-` a prompt. The Codex prompt follows `--` for the same
@@ -1066,7 +1067,9 @@ writes the settings file for each agent, but only `settings_args` give it
 to the agent, and only `claude.toml` has `settings_args`. A resume of Codex
 runs `codex resume --last` with the same system prompt and sandbox flags,
 and without the prompt. A resume of OpenCode runs
-`opencode --session <id>`.
+`opencode --session <id>`. A sandboxed Codex session gets no `--sandbox`,
+but the sandbox arguments of 8.13 before `--`: `--no-daemon
+--ask-for-approval never` and three `-c` arguments.
 
 tmux runs a command with many arguments directly, without `sh -c`. The bead
 title in the prompt therefore cannot change the command. In a sandboxed
@@ -1779,10 +1782,26 @@ environment of `bdm agent-exec`. The operator keeps the tmux panes, the
 has a sandbox (8.12).
 
 **The sandbox of the agent.** The table `[sandbox]` of the agent definition
-tells how the agent starts in its sandbox. Only `claude.toml` has this
-table. `bdm` adds `sandbox.settings` to the settings file of the session,
-next to `hooks`. Claude Code then runs each Bash command and its child
-processes in Seatbelt (macOS) or bubblewrap (Linux):
+tells how the agent starts in its sandbox. `claude.toml` and `codex.toml`
+have this table, `opencode.toml` does not. The table has these keys:
+
+| Key | Use |
+| --- | --- |
+| `settings` | Added to the settings file of the session, next to `hooks`. |
+| `config` | For each key, the start gets `config_args` with `{key}` and `{value}`: the value as one inline TOML value. |
+| `config_args` | The argument template of one `config` key, for example `["-c", "{key}={value}"]`. |
+| `args` | Arguments of a sandboxed start, before the `config` arguments. |
+| `domains` | Network domains of each sandboxed session. |
+| `env` | More variable names that pass `bdm agent-exec`. |
+| `refused_permission_modes`, `refused_args`, `refused_config` | The settings that a sandboxed start refuses. |
+
+The table needs `settings`, `config` or `args`. `bdm` puts `args` and the
+`config` arguments after the permission mode and before the prompt
+arguments, so they come after `agents.<id>.args`. For a Codex resume they
+come after `resume`.
+
+Claude Code gets `sandbox.settings`. It then runs each Bash command and its
+child processes in Seatbelt (macOS) or bubblewrap (Linux):
 
 ```toml
 [sandbox]
@@ -1807,10 +1826,18 @@ blockFileToolReadsOutsideWorkingDirectories = true
 blockWritesOutsideWorkingDirectories = true
 ```
 
-An array element that is a list placeholder expands to a list of
-`SandboxRules` (`agent/sandbox.rs`). A definition with `[sandbox]` must
-have `launch.settings_args`. `sandbox.settings` cannot set `hooks`, and a
-placeholder must be a full array element.
+The list placeholders are `{workdir}`, `{deny_write_paths}`,
+`{write_paths}`, `{read_paths}`, `{deny_read_paths}` and `{domains}`, the
+lists of `SandboxRules` (`agent/sandbox.rs`). `{workdir}` is a list with
+one element, the working directory. In `settings` and `config`, an array
+element that is a placeholder expands to the elements of its list. A table
+key that is a placeholder expands to one key for each element, with the
+same value. When two keys are equal, a literal key wins, then the first
+placeholder in the order above: a denied write wins over a write, a write
+over a read, and a read over a denied read. `sandbox.settings` needs
+`launch.settings_args` and cannot set `hooks`. A string placeholder must be
+a full array element, a placeholder cannot be a top key, and an unknown
+placeholder is an error.
 
 **The write paths.** The agent can always write its working directory.
 `SandboxRules::for_session` adds only the paths that `git commit` in a
@@ -1882,6 +1909,80 @@ to allow this connection?". The pane rule of `claude.toml` gives `Waiting`
 for it, so the operator decides. Claude Code reaches its own API outside
 the sandbox.
 
+**The sandbox of Codex.** Codex 0.170 has permission profiles, a beta
+feature. `codex.toml` gives a profile with the lists of `SandboxRules`:
+
+```toml
+[sandbox]
+refused_permission_modes = ["danger-full-access", "workspace-write", "read-only"]
+refused_args = ["--dangerously-bypass-approvals-and-sandbox", "--yolo", "--approve-for-me",
+  "--not-so-yolo", "--sandbox", "-s", "--ask-for-approval", "-a", "--add-dir", "--cd", "-C",
+  "--worktree", "--remote", "--dangerously-bypass-hook-trust"]
+refused_config = ["sandbox_mode", "sandbox_workspace_write", "default_permissions",
+  "permissions", "projects", "approval_policy"]
+env = ["CODEX_HOME"]
+args = ["--no-daemon", "--ask-for-approval", "never"]
+config_args = ["-c", "{key}={value}"]
+
+[sandbox.config]
+default_permissions = "beadmux"
+
+[sandbox.config.permissions.beadmux]
+extends = ":workspace"
+network.enabled = false
+
+[sandbox.config.permissions.beadmux.filesystem]
+":root" = "read"
+"{workdir}" = "write"
+"{deny_write_paths}" = "read"
+"{write_paths}" = "write"
+"{read_paths}" = "read"
+"{deny_read_paths}" = "deny"
+
+[sandbox.config.projects."{workdir}"]
+trust_level = "untrusted"
+```
+
+The start gets `-c default_permissions="beadmux"`, `-c permissions={...}`
+and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
+
+- The `-c` values are the session flags, the highest configuration layer.
+  A `default_permissions` there wins over each `sandbox_mode`. A later `-c`
+  with the same key replaces an earlier one, and for a resume the `-c`
+  after `resume` wins over the `-c` before it. Tables of different layers
+  merge.
+- `--sandbox` selects the old sandbox modes and ignores the profile. Thus
+  each mode is refused, also `read-only`, which can read the full disk.
+- In the profile, the more specific path wins. For the same path, `deny`
+  wins over `write`, and `write` wins over `read`. `:workspace` gives
+  `:root` read, and the working directory, `$TMPDIR` and `/tmp` write.
+  Codex keeps `.git`, `.agents`, `.codex` and `.aws` below each write path
+  read-only, except when an entry makes that path writable, as `<common>`
+  in the project root.
+- The commands and the file edits of Codex run in Seatbelt (macOS) or
+  bubblewrap (Linux). `network.enabled = false` gives the commands no
+  network. Codex itself reaches its API. Codex has a network proxy for
+  domains (beta), but `bdm` does not use it, so `agent.sandbox_domains`
+  has no effect on Codex.
+- `git commit` in a worktree writes the administrative directory, which is
+  a write path. Without an explicit entry, Codex adds the directory of a
+  `.git` file as read-only.
+- Codex loads `.codex/config.toml`, hooks and rules of a trusted project.
+  A worktree gets the trust of the main repository. A trusted project
+  configuration can add profile entries and MCP servers, and an MCP server
+  runs outside the sandbox. `projects."{workdir}"` marks the working
+  directory as untrusted for this session only. `AGENTS.md` still loads.
+- `--ask-for-approval never` gives no approval questions. A blocked command
+  fails and cannot run outside the sandbox, as `allowUnsandboxedCommands =
+  false` for Claude Code. An explicit approval policy also wins over the
+  stricter policy of an untrusted project.
+- `--no-daemon` keeps Codex from the shared background server. That server
+  has the full environment of the shell that started it.
+- Codex finds its login in `$CODEX_HOME/auth.json` (default
+  `~/.codex/auth.json`) or in the keychain. `HOME` passes `bdm agent-exec`,
+  and `env` adds `CODEX_HOME`. `OPENAI_API_KEY` and `CODEX_API_KEY` need
+  `agent.sandbox_env`.
+
 **The environment.** The tmux server has the environment of the process
 that started it, so the API keys and the tokens of the shell of the
 operator can reach each agent. The pane of a sandboxed session therefore
@@ -1889,7 +1990,7 @@ runs the hidden command `bdm agent-exec --plan
 <data>/sessions/<name>/plan.json`. The plan file has the argv of the agent,
 the variables of the launch plan (`BDM_SESSION`, `BEADS_DIR` and the other
 variables of 8.3, and `DOLT_ROOT_PATH`) and `pass`, the names of
-`agent.sandbox_env`. The command
+`agent.sandbox_env` and of `sandbox.env`. The command
 removes all variables except `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
 `TERM`, `COLORTERM`, `LANG`, `TMPDIR`, `TZ`, the `LC_*` variables and the
 names of `pass`. Then it adds the variables of the plan, which win, and
@@ -1901,22 +2002,30 @@ not a variable name is an error. The command then writes `bdm agent-exec:
 gives code 127. `bdm agent-exec` runs before the logs and before tokio
 start.
 
-**The refused settings.** `bypassPermissions` and the two flags turn off
-the permission checks, for example the network question. `check_sandbox`
-refuses them. An argument of
+**The refused settings.** For Claude Code, `bypassPermissions` and the two
+flags turn off the permission checks, for example the network question.
+For Codex, the refused settings turn off or widen the sandbox, change the
+approval policy, add a writable directory, move the working directory or
+use another Codex server. `check_sandbox` refuses them. An argument of
 `agents.<id>.args` is refused when it is equal to a refused argument or
-starts with `<argument>=`. A permission mode or an argument is refused
-when it is equal to a refused mode or ends with `=<mode>`. The error names
-the key and the value, for example `agents.claude.permission_mode =
-"bypassPermissions" turns off the permission checks of the agent, ...`.
-`disableBypassPermissionsMode = "disable"` also stops a change to the
-bypass mode in the session.
+starts with `<argument>=`. A refused short option `-x` also matches
+`-x<value>`. A permission mode or an argument is refused when it is equal
+to a refused mode or ends with `=<mode>`. An argument is refused when it
+sets a key of `refused_config` or a key below it: `<key>=<value>` or
+`<key>.<name>=<value>`, also after `--<flag>=` or a short option, with
+spaces before the key and before `=` ignored. `bdm` sets the Codex keys
+after `agents.codex.args` anyway, but the error is clearer than a silent
+change. The error names the key and the value, for example
+`agents.claude.permission_mode = "bypassPermissions" turns off or widens
+the sandbox of the agent. ...`. `disableBypassPermissionsMode = "disable"`
+also stops a change to the bypass mode in a Claude Code session.
 
 **The start.** `Runtime::check_bead_start` runs `check_sandbox` for the
 agent of the start. The TUI executor and `bdm start` call it after the CLI
 check and before the claim (8.3), so a refused start does not claim the
-bead. An agent without `[sandbox]` gives `NoSandbox`: the message tells the
-operator to use `--no-sandbox` or `agent.sandbox = false`. A start and a
+bead. An agent without `[sandbox]`, for example OpenCode, gives
+`NoSandbox`: the message tells the operator to use `--no-sandbox` or
+`agent.sandbox = false`. A start and a
 resume get the git directories without the state lock, because git can be
 slow. `LaunchPlan::write_files` writes the settings file and, for a
 sandboxed session, the plan file. Without the sandbox, it deletes an old
@@ -1946,8 +2055,21 @@ without a sandbox and a workspace in the `bd` server mode give warnings.
   port. The sandbox blocks local ports, except with
   `network.allowLocalBinding = true` in `[sandbox.settings.sandbox]`. This
   key opens all local ports, so the built-in definition does not set it.
-- Codex and OpenCode have no `[sandbox]`. A bead start of these agents
-  needs `--no-sandbox`.
+- OpenCode has no `[sandbox]`. A bead start of OpenCode needs
+  `--no-sandbox`.
+- The Codex permission profiles are beta in Codex 0.170. `codex doctor`
+  in the working directory, with the `-c` arguments of the plan file,
+  shows the profile `beadmux` and its paths.
+- Codex runs MCP servers, hooks and its other tools outside the sandbox.
+  The user configuration of Codex (`~/.codex/config.toml`, and
+  `$CODEX_HOME/<name>.config.toml` for `--profile`) still loads. Its tables
+  merge with the `-c` values, so it can add entries to the profile
+  `beadmux`.
+- The Codex commands can read a `CODEX_HOME` outside the home directory,
+  with the login in `auth.json`. They can write `$TMPDIR` and `/tmp`, so a
+  project in one of these directories has no write protection.
+- `--no-daemon` in `agents.codex.args` stops a sandboxed start: Codex
+  refuses a flag that occurs two times.
 - The worktree, and in the project root the main checkout, contain what
   the agent wrote. A git command, a build or a test that you run there on
   the host can run code of the agent, for example a `build.rs`, or a git
@@ -2572,13 +2694,13 @@ worktree_dir = ".bdm/worktrees" # the directory of the worktrees: relative to th
 sandbox = true                 # bead agents start in the sandbox of the agent (8.13); --no-sandbox sets false
 sandbox_write = []             # more write paths: absolute, or below ~/; only the global file sets it
 sandbox_read = []              # more read paths below the home directory; only the global file sets it
-sandbox_domains = []           # network domains of the Bash commands; only the global file sets it
+sandbox_domains = []           # network domains of the Bash commands of Claude Code; only the global file sets it
 sandbox_env = []               # more variables that pass bdm agent-exec; only the global file sets it
 
 [agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
 args = []
-permission_mode = "default"    # Codex: the sandbox mode; OpenCode: no effect
+permission_mode = "default"    # Codex: the sandbox mode, refused in the sandbox; OpenCode: no effect
 # prompt = """..."""           # the prompt of a task (8.4); default: DEFAULT_PROMPT
 # epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
 
@@ -2655,7 +2777,7 @@ server.
 
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form and the prompt after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
-| Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. | Real tmux and git, with the fake agent as `bdm_exe`. |
+| Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 
 The tests never start the real `claude`, and never show a real desktop
@@ -2761,7 +2883,8 @@ compares each `HttpClient` operation with the CLI.
 - Layer 1: each bead agent session of Claude Code starts in the sandbox of
   Claude Code, with narrow write paths, no read access to the home
   directory, and a reduced environment through `bdm agent-exec` (8.13).
-  `--no-sandbox` and `agent.sandbox = false` turn it off.
+  `--no-sandbox` and `agent.sandbox = false` turn it off. A Codex session
+  gets a Codex permission profile with the same paths and no network.
 - Layer 2, planned: a runner that starts the agents in a Lima virtual
   machine.
 
@@ -2815,7 +2938,8 @@ worked.
    2.1.337 (8.13). `failIfUnavailable` makes Claude Code refuse to start
    when its sandbox program does not work. But a renamed key can turn off a
    part of the sandbox without a message. Check the keys after each update
-   of Claude Code.
+   of Claude Code. The Codex permission profiles are beta in Codex 0.170.
+   Check the profile with `codex doctor` after each update of Codex (8.13).
 4. **Agents in one working tree**: without a worktree, all agents work in the
    project root, and their changes can conflict. Phase 2 adds worktrees
    (8.9). `bd` 1.0.5 and `bd` 1.3.4 find the main workspace from a linked

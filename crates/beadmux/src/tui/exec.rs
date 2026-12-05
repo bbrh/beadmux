@@ -1295,7 +1295,7 @@ mod tests {
         let workspace = root.join(".beads");
         std::fs::create_dir_all(&workspace).unwrap();
         let mut config = Config::default();
-        for id in ["claude", "codex"] {
+        for id in ["claude", "opencode"] {
             config.agents.entry(id.to_owned()).or_default().command =
                 Some("/usr/bin/true".to_owned());
         }
@@ -1349,10 +1349,10 @@ mod tests {
             error.starts_with("agents.claude.permission_mode = \"bypassPermissions\""),
             "{error}"
         );
-        exec.run(start(Some("codex")));
+        exec.run(start(Some("opencode")));
         let (_, error) = next_failure(&mut rx).await;
         assert!(
-            error.starts_with("the Codex agent has no sandbox"),
+            error.starts_with("the OpenCode agent has no sandbox"),
             "{error}"
         );
         assert_eq!(client.calls(FakeOp::Show), 0);
