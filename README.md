@@ -204,6 +204,18 @@ committed, or commits that are not in the base branch.
   after a change. See "The events journal and the `bd serve` backend".
 - An optional backend that sends HTTP requests to `bd serve` instead of
   running the `bd` CLI.
+- An epic prompt. A start on an epic (`s` in the TUI, or `bdd start <epic
+  id>`) gives the agent the epic prompt instead of the prompt of a task.
+  Claude Code then works as a coordinator: it claims each child, starts one
+  subagent for each child, and closes the epic after the last child. Each
+  subagent makes one commit on the session branch and closes its child. The
+  coordinator adds the comment `<child id> <title>: committed <hash>` to the
+  epic for each child. It runs subagents at the same time only for children
+  that change different files and do not depend on each other. When a child
+  is not clear, the coordinator asks you in its session. Codex and OpenCode
+  do the children one at a time, each with a claim, a commit and a close.
+  The setting `agents.<id>.epic_prompt` replaces the epic prompt, also in
+  `.bdd.toml`. See ARCHITECTURE 8.4.
 
 ## Supported agents
 

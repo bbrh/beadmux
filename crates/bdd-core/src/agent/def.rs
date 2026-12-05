@@ -31,6 +31,7 @@ const BUILTIN: &[(&str, &str)] = &[
 /// name = "Claude Code"
 /// command = "claude"
 /// install_hint = "npm install -g @anthropic-ai/claude-code"   # optional
+/// epic_prompt = '''You coordinate epic {id}...'''  # optional
 ///
 /// [launch]                          # each value is a list of argv elements
 /// session_id_args = ["--session-id", "{uuid}"]               # optional
@@ -89,6 +90,12 @@ const BUILTIN: &[(&str, &str)] = &[
 ///
 /// `[sandbox]` tells how a bead agent session starts in a sandbox
 /// ([`SandboxDef`]). Without it, the agent cannot start with the sandbox on.
+///
+/// `epic_prompt` is the default prompt template for a bead of the type
+/// `epic`, with the placeholders of the prompt ([`crate::agent::prompt`]).
+/// `agents.<id>.epic_prompt` in the configuration replaces it. Without both,
+/// the agent gets [`crate::config::DEFAULT_EPIC_PROMPT`]. The text can use
+/// features of one agent, for example the subagents of Claude Code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDef {
@@ -101,6 +108,10 @@ pub struct AgentDef {
     /// The text that tells the user how to install the agent.
     #[serde(default)]
     pub install_hint: Option<String>,
+    /// The default prompt template for an epic. `None` uses
+    /// [`crate::config::DEFAULT_EPIC_PROMPT`].
+    #[serde(default)]
+    pub epic_prompt: Option<String>,
     /// The launch arguments.
     pub launch: LaunchDef,
     /// The pane rule defaults.
@@ -447,6 +458,13 @@ impl AgentDef {
         if self.command.trim().is_empty() {
             return fail("the command is empty".to_string());
         }
+        if self
+            .epic_prompt
+            .as_ref()
+            .is_some_and(|p| p.trim().is_empty())
+        {
+            return fail("the epic_prompt is empty".to_string());
+        }
         let launch = &self.launch;
         let checks: [(&str, &[String], &[&str]); 5] = [
             ("session_id_args", &launch.session_id_args, &["{uuid}"]),
@@ -700,6 +718,10 @@ mod tests {
         assert!(def.launch.can_resume());
         assert!(def.launch.resume_needs_session_id());
         assert_eq!(def.launch.resume_args, vec!["--resume", "{session_id}"]);
+        let epic = def.epic_prompt.as_deref().unwrap();
+        for part in ["{id}", "{title}", "{claim}", "{content}", "Agent tool"] {
+            assert!(epic.contains(part), "{part}");
+        }
     }
 
     #[test]
@@ -717,6 +739,7 @@ mod tests {
             Some("workspace-write")
         );
         assert!(codex.hooks.is_empty());
+        assert_eq!(codex.epic_prompt, None);
         assert_eq!(codex.pane_rules.len(), 3);
         assert_eq!(
             AgentDef::builtin("opencode")
@@ -746,6 +769,7 @@ mod tests {
         assert_eq!(opencode.launch.project_permission_mode, None);
         assert_eq!(opencode.launch.prompt_args, vec!["--prompt={prompt}"]);
         assert!(opencode.hooks.is_empty());
+        assert_eq!(opencode.epic_prompt, None);
 
         let registry = AgentRegistry::builtin().unwrap();
         assert_eq!(
@@ -865,6 +889,16 @@ mod tests {
         .unwrap();
         assert_eq!(def.launch.prompt_args, vec!["{prompt}"]);
         assert_eq!(def.launch.project_permission_mode, None);
+        assert_eq!(def.epic_prompt, None);
+
+        let text =
+            "id = \"mini\"\nname = \"M\"\ncommand = \"m\"\nepic_prompt = \" \\n\"\n[launch]\n";
+        match AgentDef::from_toml(text) {
+            Err(CoreError::InvalidAgentDef { reason, .. }) => {
+                assert!(reason.contains("epic_prompt"), "{reason}");
+            }
+            other => panic!("an empty epic prompt was accepted: {other:?}"),
+        }
         assert!(def.hooks.is_empty());
         assert_eq!(def.pane.last_lines, 15);
 

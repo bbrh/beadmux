@@ -809,6 +809,7 @@ extract:
 ```toml
 id = "claude"
 command = "claude"
+epic_prompt = '''You coordinate epic {id}...'''  # the prompt for an epic (8.4), optional
 
 [launch]                              # each flag is a list of argv elements
 session_id_args = ["--session-id", "{uuid}"]
@@ -1125,6 +1126,70 @@ one tmux command starts the agent with its whole argv, and tmux refuses a
 command of more than about 16 KiB. Above the limit, the text stops at a line
 break and a note tells the agent to run `bd show {id}`. The bead text keeps
 its line breaks and tabs. Other control characters become spaces.
+
+**Epic prompt.** A bead of the type `epic` gets the epic prompt template,
+with the same placeholders. `BeadBrief.issue_type` has the type from
+`bd show`, so the TUI and `bdd start <id>` both use it. When `bd show`
+fails, the type is not known, and the agent gets the prompt of a task. The
+template is `agents.<id>.epic_prompt` from the configuration, else the
+`epic_prompt` of the agent definition (8.1), else `DEFAULT_EPIC_PROMPT` in
+`crates/bdd-core/src/config.rs`. A `.bdd.toml` can set
+`agents.<id>.epic_prompt`, as it can set `prompt`.
+
+The reason: with the prompt of a task, the agent of an epic did the work of
+many children in one context and one worktree. All children stayed open and
+had no assignee, so the tree and `bd ready` showed them as free work, and
+the operator could not review one child alone.
+
+The epic prompt of Claude Code (`claude.toml`) makes the agent a
+coordinator. The prompt gives all steps, so the agent needs no other file:
+
+1. Read the children with `bd children <epic> --json` and
+   `bd ready --parent <epic> --json`. Dispatch only the direct children.
+2. Do not implement a child in the context of the coordinator.
+3. Before a dispatch, read the child with `bd show`. When the description
+   or the acceptance criteria are not sufficient, ask the operator in the
+   session. A subagent cannot ask the operator.
+4. Claim the child (`bd update <child> --claim`) before its subagent starts.
+   The claim is the mark of a dispatch.
+5. Start one subagent (the Agent tool) for each child. The subagent reads
+   the child, does the work, runs the quality gates of the repository, makes
+   one commit on the current branch with the child id in the message,
+   closes the child with a reason and reports the commit hash. It adds only
+   the files of its child to the commit.
+6. Run subagents at the same time only for children that change different
+   files and do not depend on each other. Run the other children one after
+   the other. All subagents work in the worktree of the session.
+7. After each subagent, make sure that the child is closed and that the
+   commit exists. Add the comment `<child id> <title>: committed <hash>` to
+   the epic. When a subagent fails, release the child with `bd unclaim`, add
+   a comment with the reason to the epic, and ask the operator.
+8. After each close, run `bd ready --parent` again, because a close can
+   unblock other children. Do not dispatch a child that is an epic. Tell the
+   operator about it.
+9. When all children are closed, run the quality gates again and close the
+   epic. When a child stays blocked or needs the operator, stop and report.
+   Do not close the epic.
+
+The subagents run in the Claude Code process of the session. Thus they have
+the sandbox of the session, and the coordinator needs no `tmux` or `bdd`
+command. A sandbox that blocks the tmux socket would stop a coordinator that
+starts `bdd` sessions for the children.
+
+The definitions of Codex and OpenCode have no `epic_prompt`, so these agents
+get `DEFAULT_EPIC_PROMPT`: the agent does the children one at a time, each
+with a claim, a commit, a close and a comment on the epic. The other rules
+are the same.
+
+Agent instructions often permit a commit only when the operator asks, for
+example the Conservative profile in the `CLAUDE.md` of this repository. The
+epic prompt is that request, only for the session branch `bead/<epic id>`
+(or `bead/<epic id>-<n>`). On another branch, the agent asks the operator
+before a commit. The prompt forbids a push and a merge into another branch.
+
+Limits: a child has no agent session of its own. The tree shows the claim of
+a child (in progress, with the actor of the epic session as assignee), but
+no agent marker on the child.
 
 A failure of `bd` does not stop the start. The prompt then tells the agent to
 read or claim the bead itself, and the TUI or `bdd start` shows a warning. For
@@ -2325,6 +2390,7 @@ You work on bead {id}: "{title}".
 
 When the work is complete, run `bd close {id}` with a short reason.
 """
+# epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
 
 [ui]
 default_view = "agent"         # agent or details

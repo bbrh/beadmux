@@ -10,6 +10,9 @@
 //! `resume_args`, or when its `resume_args` need an id that the record does
 //! not have.
 //!
+//! A bead of the type `epic` gets the epic prompt template, other beads get
+//! the prompt template ([`prompt_template`]).
+//!
 //! A project session (an empty bead id) gets no prompt, no system prompt and
 //! no `BEADS_ACTOR`. It does not use the configured `args` and
 //! `permission_mode`. It gets the `project_permission_mode` of the agent
@@ -43,7 +46,7 @@ use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::prompt::{BeadBrief, clean_line, render_prompt};
 use crate::agent::sandbox::SandboxRules;
-use crate::config::AgentConfig;
+use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT};
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
@@ -172,7 +175,8 @@ impl LaunchPlan {
         };
         let prompt = match req.mode {
             LaunchMode::Start if !project => {
-                Some(render_prompt(&req.config.prompt, req.bead_id, req.bead))
+                let template = prompt_template(req.def, req.config, req.bead);
+                Some(render_prompt(template, req.bead_id, req.bead))
             }
             LaunchMode::Start | LaunchMode::Resume => None,
         };
@@ -339,6 +343,24 @@ fn expand_lists(value: &Value, rules: &SandboxRules) -> Value {
     }
 }
 
+/// The prompt template for a bead. An epic gets `agents.<id>.epic_prompt`,
+/// else the `epic_prompt` of the agent definition, else
+/// [`DEFAULT_EPIC_PROMPT`]. Other beads get `agents.<id>.prompt`.
+pub fn prompt_template<'a>(
+    def: &'a AgentDef,
+    config: &'a AgentConfig,
+    bead: &BeadBrief,
+) -> &'a str {
+    if !bead.is_epic() {
+        return &config.prompt;
+    }
+    config
+        .epic_prompt
+        .as_deref()
+        .or(def.epic_prompt.as_deref())
+        .unwrap_or(DEFAULT_EPIC_PROMPT)
+}
+
 /// The settings JSON with one matcher group per `[[hooks]]` entry:
 /// `{ "hooks": { "<event>": [ { "matcher": "...", "hooks": [ { "type":
 /// "command", "command": "...", "timeout": 10 } ] } ] } }`.
@@ -468,6 +490,7 @@ fn utf8(path: &Path) -> Result<&str> {
 mod tests {
     use super::*;
     use crate::agent::hook::HookArgs;
+    use crate::agent::prompt::BeadContent;
     use crate::config::{DEFAULT_PROMPT, DEFAULT_SYSTEM_PROMPT};
 
     const UUID: &str = "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10";
@@ -885,6 +908,107 @@ mod tests {
             mode,
             sandbox: None,
         }
+    }
+
+    fn epic_brief(issue_type: &str) -> BeadBrief {
+        BeadBrief {
+            title: "Sandbox".to_owned(),
+            issue_type: issue_type.to_owned(),
+            content: Some(BeadContent {
+                description: "Sandbox the agents.".to_owned(),
+                ..BeadContent::default()
+            }),
+            claimed: true,
+        }
+    }
+
+    fn start_prompt(def: &AgentDef, config: &AgentConfig, brief: &BeadBrief) -> String {
+        let paths = Paths::new("/cfg", "/data");
+        let req = request(def, config, &paths, brief, LaunchMode::Start);
+        LaunchPlan::build(&req).unwrap().prompt.unwrap()
+    }
+
+    #[test]
+    fn an_epic_gets_the_epic_prompt_and_other_types_the_prompt() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let epic = epic_brief("epic");
+        let epic_template = def.epic_prompt.as_deref().unwrap();
+        assert_eq!(
+            start_prompt(&def, &config, &epic),
+            render_prompt(epic_template, "bdtest-hkd.2", &epic)
+        );
+        assert!(start_prompt(&def, &config, &epic).starts_with("You coordinate epic"));
+        for issue_type in ["task", "bug", "feature", "chore", ""] {
+            let brief = epic_brief(issue_type);
+            assert_eq!(
+                start_prompt(&def, &config, &brief),
+                render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief),
+                "{issue_type}"
+            );
+        }
+        // A resume never gets a prompt.
+        let paths = Paths::new("/cfg", "/data");
+        let req = request(&def, &config, &paths, &epic, LaunchMode::Resume);
+        assert_eq!(LaunchPlan::build(&req).unwrap().prompt, None);
+    }
+
+    #[test]
+    fn the_configured_epic_prompt_replaces_the_default() {
+        let config = AgentConfig {
+            prompt: "task {id}".to_owned(),
+            epic_prompt: Some("epic {id} \"{title}\" {missing}".to_owned()),
+            ..AgentConfig::default()
+        };
+        let epic = epic_brief("epic");
+        for id in ["claude", "codex"] {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            assert_eq!(
+                start_prompt(&def, &config, &epic),
+                "epic bdtest-hkd.2 \"Sandbox\" {missing}",
+                "{id}"
+            );
+            assert_eq!(
+                start_prompt(&def, &config, &epic_brief("task")),
+                "task bdtest-hkd.2"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_without_an_epic_prompt_gets_the_sequential_default() {
+        let config = AgentConfig::default();
+        let epic = epic_brief("epic");
+        for id in ["codex", "opencode"] {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            assert_eq!(def.epic_prompt, None, "{id}");
+            assert_eq!(prompt_template(&def, &config, &epic), DEFAULT_EPIC_PROMPT);
+            assert_eq!(
+                prompt_template(&def, &config, &epic_brief("bug")),
+                DEFAULT_PROMPT
+            );
+        }
+    }
+
+    /// The rendered default epic prompts. The text tells the agent the
+    /// whole protocol, so a change of the text shows in the review.
+    #[test]
+    fn the_default_epic_prompts_render_the_protocol() {
+        let mut epic = epic_brief("epic");
+        epic.content = Some(BeadContent {
+            description: "Sandbox the agents.".to_owned(),
+            acceptance_criteria: "Each agent runs in a sandbox.".to_owned(),
+            comment_count: 1,
+            ..BeadContent::default()
+        });
+        let claude = claude();
+        let config = AgentConfig::default();
+        insta::assert_snapshot!("claude_epic_prompt", start_prompt(&claude, &config, &epic));
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        insta::assert_snapshot!(
+            "sequential_epic_prompt",
+            start_prompt(&codex, &config, &epic)
+        );
     }
 
     #[test]

@@ -13,6 +13,10 @@
 //!   the notes, each under a heading. When `bdd` did not read the bead, the
 //!   text tells the agent to run `bd show`.
 //!
+//! A bead of the type `epic` gets the epic prompt template, other beads get
+//! the prompt template (see [`crate::agent::launch::prompt_template`]). The
+//! epic prompt has the same placeholders.
+//!
 //! All bead text is untrusted. The prompt goes to the agent as one argv
 //! element, so the text cannot change the command.
 
@@ -29,6 +33,9 @@ pub const CONTENT_LIMIT: usize = 8 * 1024;
 pub struct BeadBrief {
     /// The title.
     pub title: String,
+    /// The bead type, for example `task` or `epic`. Empty when `bdd` did not
+    /// read the bead.
+    pub issue_type: String,
     /// The content of the bead. `None`: `bdd` did not read the bead, so the
     /// prompt tells the agent to run `bd show`.
     pub content: Option<BeadContent>,
@@ -45,7 +52,15 @@ impl BeadBrief {
             ..Self::default()
         }
     }
+
+    /// True when the bead type is `epic`.
+    pub fn is_epic(&self) -> bool {
+        self.issue_type == EPIC_TYPE
+    }
 }
+
+/// The bead type of an epic.
+pub const EPIC_TYPE: &str = "epic";
 
 /// The text sections of a bead, as markdown. An empty text gives no section.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -200,6 +215,7 @@ mod tests {
     fn brief(content: Option<BeadContent>, claimed: bool) -> BeadBrief {
         BeadBrief {
             title: "Session store".to_owned(),
+            issue_type: "task".to_owned(),
             content,
             claimed,
         }
@@ -298,7 +314,7 @@ When the work is complete, run `bd close x.1` with a short reason."
         let brief = BeadBrief {
             title: "{id}".to_owned(),
             content: Some(content("{title} {claim}")),
-            claimed: false,
+            ..BeadBrief::default()
         };
         let prompt = render_prompt("{title}|{content}", "x.1", &brief);
         assert!(prompt.starts_with("{id}|"), "{prompt}");

@@ -1,7 +1,8 @@
 //! Reads and claims a bead before an agent starts on it (ARCHITECTURE 8.4).
 //!
 //! The first prompt then gives the bead content and the claim result, so the
-//! agent does not need `bd show` and `bd update --claim`. A failure of `bd`
+//! agent does not need `bd show` and `bd update --claim`. The bead type from
+//! `bd show` selects the epic prompt for an epic. A failure of `bd`
 //! does not stop the start: the prompt then tells the agent to read or claim
 //! the bead itself, and the result has a warning.
 
@@ -17,7 +18,7 @@ pub struct Prepared {
 }
 
 /// Reads the bead with `bd show` and claims it. When `bd show` fails, the
-/// brief has only `title`.
+/// brief has only `title`, so an epic gets the prompt of a task.
 pub async fn prepare(beads: &dyn BeadsClient, id: &BeadId, title: &str) -> Prepared {
     match beads.show(id).await {
         Ok(detail) => prepare_detail(beads, &detail).await,
@@ -41,6 +42,7 @@ pub async fn prepare_detail(beads: &dyn BeadsClient, detail: &BeadDetail) -> Pre
     };
     let brief = BeadBrief {
         title: detail.title.clone(),
+        issue_type: detail.issue_type.clone(),
         content: Some(content),
         claimed: false,
     };
@@ -79,6 +81,7 @@ mod tests {
         assert_eq!(prepared.warnings, Vec::<String>::new());
         let expected = BeadBrief {
             title: "One".to_owned(),
+            issue_type: "task".to_owned(),
             content: Some(BeadContent {
                 description: "Do it.".to_owned(),
                 acceptance_criteria: "It works.".to_owned(),
@@ -91,6 +94,20 @@ mod tests {
         let detail = client.show(&id).await.expect("show");
         assert_eq!(detail.status, BeadStatus::InProgress);
         assert_eq!(detail.assignee.as_deref(), Some(FAKE_USER));
+    }
+
+    #[tokio::test]
+    async fn an_epic_brief_has_the_epic_type() {
+        let mut epic = bead("x-2", "Epic");
+        epic.issue_type = "epic".to_owned();
+        let client = FakeBeadsClient::with_beads(vec![epic]);
+        let id = BeadId::from("x-2");
+        let detail = client.show(&id).await.expect("show");
+        let prepared = prepare_detail(&client, &detail).await;
+        assert!(prepared.brief.is_epic(), "{:?}", prepared.brief);
+        assert!(prepared.brief.claimed);
+        let prepared = prepare(&client, &id, "Epic").await;
+        assert!(prepared.brief.is_epic());
     }
 
     #[tokio::test]
@@ -117,6 +134,7 @@ mod tests {
             prepared.brief,
             BeadBrief {
                 title: "Old title".to_owned(),
+                issue_type: String::new(),
                 content: None,
                 claimed: true,
             }

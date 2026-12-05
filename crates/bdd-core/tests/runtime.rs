@@ -946,36 +946,49 @@ async fn a_second_process_sees_sessions_that_the_first_starts_and_stops() {
 }
 
 /// The bead content in the prompt has a size limit, so that the tmux
-/// command stays below the limit of tmux.
+/// command stays below the limit of tmux, also with the longer epic prompt.
 #[tokio::test]
 async fn a_start_with_the_largest_bead_content_gives_the_prompt_unchanged() {
     let env = TestEnv::new(AGENT);
     let runtime = env.open().await;
     let section = "Line with \"quotes\", `code`, $(x) and ü;\n".repeat(150);
-    let bead = BeadBrief {
-        title: "T".repeat(500),
-        content: Some(BeadContent {
-            description: section.clone(),
-            design: section.clone(),
-            acceptance_criteria: section.clone(),
-            notes: format!("{section};"),
-            comment_count: 3,
-        }),
-        claimed: true,
-    };
-    runtime
-        .start_agent_with("t.1", &bead, options(None, false))
-        .await
-        .expect("start");
-    let argv = env.wait_argv("bdd-t_1").await;
-    let prompt = argv.last().expect("prompt");
-    assert_eq!(prompt, &render_prompt(DEFAULT_PROMPT, "t.1", &bead));
-    assert!(prompt.contains("bdd claimed the bead for you."), "{prompt}");
-    assert!(prompt.contains("\n\n## Design\n\nLine with"), "{prompt}");
-    assert!(
-        prompt.contains("Run `bd show t.1` to read all of it."),
-        "{prompt}"
-    );
+    let claude = AgentRegistry::builtin().expect("registry");
+    let epic_prompt = claude
+        .require("claude")
+        .expect("claude")
+        .epic_prompt
+        .clone()
+        .expect("epic prompt");
+    for (id, issue_type, template) in [
+        ("t.1", "task", DEFAULT_PROMPT),
+        ("e.1", "epic", epic_prompt.as_str()),
+    ] {
+        let bead = BeadBrief {
+            title: "T".repeat(500),
+            issue_type: issue_type.to_owned(),
+            content: Some(BeadContent {
+                description: section.clone(),
+                design: section.clone(),
+                acceptance_criteria: section.clone(),
+                notes: format!("{section};"),
+                comment_count: 3,
+            }),
+            claimed: true,
+        };
+        let started = runtime
+            .start_agent_with(id, &bead, options(None, false))
+            .await
+            .expect("start");
+        let argv = env.wait_argv(&started.view.session.name).await;
+        let prompt = argv.last().expect("prompt");
+        assert_eq!(prompt, &render_prompt(template, id, &bead));
+        assert!(prompt.contains("bdd claimed the bead for you."), "{prompt}");
+        assert!(prompt.contains("\n\n## Design\n\nLine with"), "{prompt}");
+        assert!(
+            prompt.contains(&format!("Run `bd show {id}` to read all of it.")),
+            "{prompt}"
+        );
+    }
 }
 
 fn brief(title: &str) -> BeadBrief {

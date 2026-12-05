@@ -48,6 +48,33 @@ You work on bead {id}: \"{title}\".
 When the work is complete, run `bd close {id}` with a short reason.
 ";
 
+/// The epic prompt template for an agent whose definition has no
+/// `epic_prompt`. The agent works on the children of the epic one at a time.
+/// The placeholders are the same as in [`DEFAULT_PROMPT`].
+pub const DEFAULT_EPIC_PROMPT: &str = "\
+You work on epic {id}: \"{title}\". The work of the epic is in its children. \
+Do the children one at a time, each with a claim, a commit and a close.
+{claim}
+
+{content}
+
+Follow these steps:
+
+1. Read all children of the epic with `bd children {id} --json`. Read the children that are ready now with `bd ready --parent {id} --json`. Work only on the beads whose parent is {id}.
+2. Select one ready child. Read it with `bd show <child>`. If the description and the acceptance criteria are not sufficient for the work, ask the operator.
+3. Run `bd update <child> --claim`. Then do the work of this child only.
+4. Run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md).
+5. Make one commit with the child id in the message. Close the child with `bd close <child> --reason \"<short reason>\"`. Then run `bd comments add {id} \"<child id> <child title>: committed <hash>\"`.
+6. When you cannot complete a child, release it with `bd unclaim <child>`. Add a comment with the reason to the epic with `bd comments add {id} \"<reason>\"`. Then ask the operator.
+7. After each close, run `bd ready --parent {id} --json` again, because a close can unblock other children. Do not start a child that is an epic. Tell the operator about it.
+8. When all children are closed, run the quality gates again. Then close the epic with `bd close {id} --reason \"<short reason>\"`.
+9. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
+
+Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
+Check the branch with `git branch --show-current` before the first commit. \
+On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+";
+
 /// The default system prompt template. `{id}` and `{title}` are placeholders.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 You run as an agent under bdd, a terminal UI for beads. You work on bead {id}. \
@@ -338,6 +365,11 @@ pub struct AgentConfig {
     /// The prompt template, with the placeholders `{id}`, `{title}`,
     /// `{claim}` and `{content}`.
     pub prompt: String,
+    /// The prompt template for a bead of the type `epic`, with the same
+    /// placeholders. `None` uses the `epic_prompt` of the agent definition,
+    /// else [`DEFAULT_EPIC_PROMPT`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epic_prompt: Option<String>,
     /// The system prompt template, with the placeholders `{id}` and `{title}`.
     pub system_prompt: String,
     /// The `BEADS_ACTOR` value for the agent, with the placeholders `{id}`,
@@ -353,6 +385,7 @@ impl Default for AgentConfig {
             args: Vec::new(),
             permission_mode: None,
             prompt: DEFAULT_PROMPT.to_string(),
+            epic_prompt: None,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
             actor: None,
         }
@@ -546,6 +579,7 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "args",
     "permission_mode",
     "prompt",
+    "epic_prompt",
     "system_prompt",
     "actor",
 ];
@@ -797,7 +831,24 @@ mod tests {
         assert_eq!(config.ui.tree_width, 40);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, DEFAULT_PROMPT);
+        assert_eq!(claude.epic_prompt, None);
         assert!(claude.args.is_empty());
+    }
+
+    #[test]
+    fn a_project_file_can_set_the_epic_prompt() {
+        let global = "[agents.claude]\nepic_prompt = \"global {id}\"\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.epic_prompt.as_deref(), Some("global {id}"));
+        assert_eq!(claude.prompt, DEFAULT_PROMPT);
+
+        let project = "[agents.claude]\nepic_prompt = \"project {id} {title}\"\n";
+        let (config, warnings) = load(global, project);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.epic_prompt.as_deref(), Some("project {id} {title}"));
     }
 
     #[test]
