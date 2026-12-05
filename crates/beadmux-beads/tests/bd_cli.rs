@@ -558,6 +558,16 @@ async fn create_passes_each_flag_and_its_value_as_one_element() {
         priority: 3,
         parent: Some(BeadId::from("t-g11")),
         description: " -d line1\nline2 ".to_owned(),
+        design: "-g".to_owned(),
+        acceptance_criteria: " -a ".to_owned(),
+        notes: "-n".to_owned(),
+        assignee: " -u ".to_owned(),
+        labels: vec![
+            " b ".to_owned(),
+            "a\"q,r".to_owned(),
+            " ".to_owned(),
+            "b".to_owned(),
+        ],
     };
     assert_eq!(client.create(&child).await, Ok(BeadId::from("t-g11.1")));
     let root = NewBead {
@@ -571,7 +581,8 @@ async fn create_passes_each_flag_and_its_value_as_one_element() {
         [
             "[create][--title=-x --y][--type=task][--priority=3][--parent=t-g11]\
              [--description=-d line1",
-            "line2][--json]",
+            "line2][--design=-g][--acceptance=-a][--notes=-n][--assignee=-u]\
+             [--labels=\"a\"\"q,r\"][--labels=\"b\"][--json]",
             "[create][--title=Root][--type=epic][--priority=0][--json]",
         ]
     );
@@ -650,11 +661,21 @@ async fn edit_passes_each_flag_and_its_value_as_one_element() {
         priority: Some(0),
         parent: Some(Some(BeadId::from("t-g11"))),
         description: Some(" -d line1\nline2 ".to_owned()),
+        design: Some("-g".to_owned()),
+        acceptance_criteria: Some(" -a ".to_owned()),
+        notes: Some("-n".to_owned()),
+        assignee: Some(" -u ".to_owned()),
+        labels: Some(vec!["b".to_owned(), " a\"q ".to_owned()]),
     };
     client.edit(&id, &all).await.unwrap();
     let remove = BeadEdit {
         parent: Some(None),
         description: Some(" ".to_owned()),
+        design: Some(String::new()),
+        acceptance_criteria: Some(String::new()),
+        notes: Some(String::new()),
+        assignee: Some(" ".to_owned()),
+        labels: Some(vec![" ".to_owned()]),
         ..BeadEdit::default()
     };
     client.edit(&id, &remove).await.unwrap();
@@ -668,8 +689,10 @@ async fn edit_passes_each_flag_and_its_value_as_one_element() {
         [
             "[update][--title=-x --y][--type=bug][--priority=0][--parent=t-g11]\
              [--description=-d line1",
-            "line2][--][t-1]",
-            "[update][--parent=][--description=][--][t-1]",
+            "line2][--design=-g][--acceptance=-a][--notes=-n][--assignee=-u]\
+             [--set-labels=\"a\"\"q\"][--set-labels=\"b\"][--][t-1]",
+            "[update][--parent=][--description=][--design=][--acceptance=][--notes=]\
+             [--assignee=][--set-labels=][--][t-1]",
             "[update][--priority=4][--][t-1]",
         ]
     );

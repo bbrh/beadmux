@@ -496,8 +496,20 @@ impl BeadsClient for HttpClient {
             self.require_parent(parent).await?;
             body["parent_id"] = Value::String(parent.to_string());
         }
-        if !bead.description.is_empty() {
-            body["description"] = Value::String(bead.description.clone());
+        let texts = [
+            ("description", &bead.description),
+            ("design", &bead.design),
+            ("acceptance_criteria", &bead.acceptance_criteria),
+            ("notes", &bead.notes),
+            ("assignee", &bead.assignee),
+        ];
+        for (key, text) in texts {
+            if !text.is_empty() {
+                body[key] = Value::String(text.clone());
+            }
+        }
+        if !bead.labels.is_empty() {
+            body["labels"] = Value::from(bead.labels.clone());
         }
         let created: CreatedBead = self
             .call(Method::POST, "/v0/beads/issues", Some(&body))
@@ -526,8 +538,20 @@ impl BeadsClient for HttpClient {
             let parent = parent.as_ref().map_or("", BeadId::as_str);
             patch.insert("parent_id".to_owned(), Value::String(parent.to_owned()));
         }
-        if let Some(description) = &edit.description {
-            patch.insert("description".to_owned(), Value::String(description.clone()));
+        let texts = [
+            ("description", &edit.description),
+            ("design", &edit.design),
+            ("acceptance_criteria", &edit.acceptance_criteria),
+            ("notes", &edit.notes),
+            ("assignee", &edit.assignee),
+        ];
+        for (key, text) in texts {
+            if let Some(text) = text {
+                patch.insert(key.to_owned(), Value::String(text.clone()));
+            }
+        }
+        if let Some(labels) = &edit.labels {
+            patch.insert("labels".to_owned(), Value::from(labels.clone()));
         }
         let body = json!({ "actor": self.actor(), "patch": patch });
         let parent = edit.parent.clone().flatten();
@@ -535,7 +559,7 @@ impl BeadsClient for HttpClient {
             self.require_parent(parent).await?;
         }
         let path = issue_path(id, "");
-        self.write(id, Method::PATCH, &path, body, Done::Edited(edit))
+        self.write(id, Method::PATCH, &path, body, Done::Edited(Box::new(edit)))
             .await
             .map_err(|e| match &parent {
                 Some(parent) => unknown_parent(e, parent),

@@ -187,7 +187,7 @@ beadmux/
 │               ├── hit.rs      # the mouse targets: the tree lines and the view tabs (9.9)
 │               ├── keymap.rs
 │               ├── theme.rs
-│               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs
+│               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs, form.rs (the bead form)
 ```
 
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
@@ -265,6 +265,11 @@ pub struct NewBead {                     // the input of `bd create`
     pub priority: u8,                    // 0 to 4
     pub parent: Option<BeadId>,
     pub description: String,             // blank: no description
+    pub design: String,                  // blank: no design notes
+    pub acceptance_criteria: String,     // blank: no acceptance criteria
+    pub notes: String,                   // blank: no notes
+    pub assignee: String,                // blank: no assignee
+    pub labels: Vec<String>,             // `bd` also adds the labels of the parent
 }
 
 pub struct BeadEdit {                    // the input of `bd update` for an edit; None: no change
@@ -273,6 +278,11 @@ pub struct BeadEdit {                    // the input of `bd update` for an edit
     pub priority: Option<u8>,
     pub parent: Option<Option<BeadId>>,  // Some(None): remove the parent
     pub description: Option<String>,     // blank: remove the description
+    pub design: Option<String>,          // blank: remove the design notes
+    pub acceptance_criteria: Option<String>, // blank: remove the acceptance criteria
+    pub notes: Option<String>,           // blank: remove the notes
+    pub assignee: Option<String>,        // blank: remove the assignee
+    pub labels: Option<Vec<String>>,     // replaces all labels; empty: remove all labels
 }
 
 pub struct AgentSession {
@@ -327,8 +337,8 @@ Rules for the model:
 | `bd update --claim -- <id>` | Claim a bead from the UI (`c`), and before the start of an agent on the bead (8.4). | 2 |
 | `bd update --status <s> -- <id>` | Change the status from the UI (`m`). | 2 |
 | `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
-| `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] --json` | Create a bead from the UI (`+`). | 2 |
-| `bd update [--title=<t>] [--type=<type>] [--priority=<p>] [--parent=<id>] [--description=<d>] -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
+| `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--labels="<l>"]... --json` | Create a bead from the UI (`+`). | 2 |
+| `bd update [--title=<t>] [--type=<type>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
 | `bd comments add -- <id> <text>` | Add the comment `PR: <url>` after a pull request (8.15). Also with the `bd serve` backend. | 3 |
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
@@ -659,6 +669,18 @@ fact that is different in the two versions names the version.
   `No updates specified` and exits with 0. `BdCli` refuses an edit without a
   field, a blank title, a blank type and a priority above 4
   (`BeadsError::InvalidEdit`), and no `bd` process runs.
+- `bd create` and `bd update` accept `--design=`, `--acceptance=`,
+  `--notes=` and `--assignee=` (`bd` 1.3.4). In `bd update`, an empty value
+  removes the value. `bd create --labels=<l>` and
+  `bd update --set-labels=<l>` add up when they come more than once.
+  `--set-labels` replaces all labels, and `--set-labels=` removes all labels.
+  `bd` reads the value of a label flag as CSV: `a,b` gives two labels, and a
+  bare `"` gives `bare " in non-quoted-field`. Thus `BdCli` sends one quoted
+  CSV field for each label, for example `--set-labels="a""b"` for `a"b`.
+  `bd` removes the spaces at the start and at the end of a label and sorts
+  the labels. `bd create` adds the labels of the parent, also with
+  `--labels`. `bd update --notes` prints a warning on stderr and exits
+  with 0.
 - A manual check found one more fact. `bd init --stealth` of `bd` 1.3.4 in a
   folder below a different beads workspace writes `no-git-ops: true` into the
   `config.yaml` of the outer workspace and removes the comments of that file.
@@ -780,6 +802,15 @@ or a path.
 - `bd serve --addr` accepts only a numeric IP address. At the start it
   prints `bd serve: listening on http://<address>`. It refuses a `BEADS_DIR`
   under `/private/tmp` (`unsafe location`).
+
+**Not yet checked by the contract test.** The create body and the patch
+also carry `design`, `acceptance_criteria`, `notes`, `assignee` and
+`labels` (an array that replaces all labels), with the names of the bead
+JSON. An empty text removes the value, as for `description`. The error texts
+of `bd` 1.3.4 tell the client to use the names of the bead JSON, so a wrong
+name gives an error, not a silent loss. The test
+`real_bd_serve_matches_the_http_client` checks these fields. Run it outside
+a sandbox that blocks a local port.
 
 **Journal follow.** `HttpClient` reads `GET /v0/beads/events` every second.
 The first read gives the head, so the follow gives only new records. A head
@@ -2702,18 +2733,39 @@ applies to a terminal too.
   `BeadsClient`. After a success, the TUI reloads the snapshot and shows a
   message. After a failure, it shows the error of `bd`.
 - `+` opens the form for a new bead. The fields are the title (required),
-  the type (`task`, `bug`, `feature`, `epic` or `chore`), the priority (`P0`
-  to `P4`, default `P2`), the parent and a description. `Tab`, `↑` and `↓`
-  select a field. `←` and `→` change the type, the priority and the parent.
-  `t` `b` `f` `e` `c` set the type, and `0` to `4` set the priority.
-- The description can have more than one line. `Ctrl-j`, `Shift-Enter` and
-  `Alt-Enter` start a new line, because some terminals send `Alt-Enter` for
-  `Shift-Enter`. A terminal without the kitty keyboard protocol sends
-  `Enter` for `Shift-Enter`: then only `Ctrl-j` starts a new line. In the
-  description, `↑` and `↓` move the cursor one line, and select a field only
-  from the first line and the last line. A paste keeps its line breaks. The
-  form wraps the description at the spaces and shows at most 8 rows around
-  the cursor. The border tells how many rows it hides.
+  the description, the design, the acceptance criteria, the notes, the type
+  (`task`, `bug`, `feature`, `epic` or `chore`), the priority (`P0` to `P4`,
+  default `P2`), the parent, the assignee and the labels. `Tab` selects the
+  fields in this order, and `Shift-Tab` in the opposite order. `↑` and `↓`
+  also select the previous and the next field. `←` and `→` change the type,
+  the priority and the parent. `t` `b` `f` `e` `c` set the type, and `0` to
+  `4` set the priority. The labels field has a comma between two labels.
+  The form removes blank labels and doubles, and sorts the labels.
+- The form fills the screen from the second row to the row above the rule of
+  the status bar, at most 160 columns wide. The title is the header row,
+  with a faint rule below it. An inner width of 90 columns or more has two
+  columns, with a faint vertical line between them. The left column has the
+  four multi-line fields, each with a heading row. The right column is 40 to
+  54 columns wide and has the other fields. A choice that does not fit in
+  the right column goes to the next row. A narrower form shows the other
+  fields below the multi-line fields, after a rule. An empty field shows a
+  faint hint: `Required`, `Optional`, or an example of labels.
+- The multi-line fields wrap their text at the spaces. Each field shows at
+  least one row. The active multi-line field gets all rows that the other
+  fields do not use. When no multi-line field is active, the description
+  gets these rows. The other fields show the rows of their text up to a
+  common limit. When the rows are not sufficient, the limit becomes lower,
+  so that the active field gets the rows of its text, at least 5 rows, but
+  not more than half of all rows. The active field shows the
+  rows around the cursor, and the others show their first rows. The heading
+  row tells how many rows a field hides.
+- A multi-line field can have more than one line. `Ctrl-j`, `Shift-Enter`
+  and `Alt-Enter` start a new line, because some terminals send `Alt-Enter`
+  for `Shift-Enter`. A terminal without the kitty keyboard protocol sends
+  `Enter` for `Shift-Enter`: then only `Ctrl-j` starts a new line. In a
+  multi-line field, `↑` and `↓` move the cursor one line, and select a field
+  only from the first line and the last line. A paste keeps its line breaks.
+  In a one-line field, a line break of a paste becomes a space.
   The parent choices are no parent, the parent of the selected bead and the
   selected bead. The default is the selected bead when it is an epic, else
   the parent of the selected bead. `Enter` sends `Cmd::CreateBead`.
@@ -2721,8 +2773,10 @@ applies to a terminal too.
   When the filter hides the new bead, the selection stays and a message tells
   the user. After a failure, the TUI shows the error, and the next `+` opens
   the form with the same values.
-- `e` opens the same form with the values of the selected bead. The title of
-  the form is `Edit <id>`, and the status bar shows `⏎ save the changes`.
+- `e` opens the same form with the values of the selected bead, from the
+  snapshot (`bd list` gives the text fields, the assignee and the labels).
+  The title of the form is `Edit <id>`, and the status bar shows
+  `⏎ save the changes`.
   The type choices also have the type of the bead when it is not one of the
   five types. The parent choices are no parent, the current parent, and the
   parents of the current parent up to the root. A bead below the bead cannot
@@ -2737,9 +2791,10 @@ applies to a terminal too.
   values.
 - The help overlay scrolls when the terminal is too small (`j` `k`, the
   arrows, `PgUp` `PgDn`, `g` `G`).
-- `Ctrl-g` opens the text of a multi-line field of the form in the editor.
-  Now the description is the only multi-line field. When the editor exits
-  with success, the text of the file replaces the text of the field. The
+- `Ctrl-g` opens the text of a multi-line field of the form in the editor:
+  the description, the design, the acceptance criteria or the notes. When
+  the editor exits with success, the text of the file replaces the text of
+  the field. The
   spaces and line breaks at the end go away. The form stays open, and
   `Enter` sends the values as before. `Ctrl-g` in a one-line field does
   nothing.

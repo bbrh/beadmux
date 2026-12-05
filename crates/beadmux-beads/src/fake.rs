@@ -388,7 +388,13 @@ impl BeadsClient for FakeBeadsClient {
         let mut created = bead(id.as_str(), &new.title);
         created.issue_type = new.issue_type;
         created.priority = new.priority;
-        created.description = (!new.description.is_empty()).then_some(new.description);
+        let text = |t: String| (!t.is_empty()).then_some(t);
+        created.description = text(new.description);
+        created.design = text(new.design);
+        created.acceptance_criteria = text(new.acceptance_criteria);
+        created.notes = text(new.notes);
+        created.assignee = text(new.assignee);
+        created.labels = new.labels;
         created.created_at = now;
         created.updated_at = now;
         if let Some(parent) = new.parent {
@@ -456,8 +462,20 @@ fn edit_fields(edit: &BeadEdit, f: Fields<'_>) {
     if let Some(parent) = &edit.parent {
         f.parent.clone_from(parent);
     }
-    if let Some(description) = &edit.description {
-        *f.description = (!description.is_empty()).then(|| description.clone());
+    let texts = [
+        (&edit.description, f.description),
+        (&edit.design, f.design),
+        (&edit.acceptance_criteria, f.acceptance_criteria),
+        (&edit.notes, f.notes),
+        (&edit.assignee, f.assignee),
+    ];
+    for (text, field) in texts {
+        if let Some(text) = text {
+            *field = (!text.is_empty()).then(|| text.clone());
+        }
+    }
+    if let Some(labels) = &edit.labels {
+        f.labels.clone_from(labels);
     }
     *f.updated_at = Utc::now();
 }
@@ -509,6 +527,10 @@ struct Fields<'a> {
     priority: &'a mut u8,
     parent: &'a mut Option<BeadId>,
     description: &'a mut Option<String>,
+    design: &'a mut Option<String>,
+    acceptance_criteria: &'a mut Option<String>,
+    notes: &'a mut Option<String>,
+    labels: &'a mut Vec<String>,
     status: &'a mut BeadStatus,
     assignee: &'a mut Option<String>,
     updated_at: &'a mut DateTime<Utc>,
@@ -524,6 +546,10 @@ impl<'a> Fields<'a> {
             priority: &mut b.priority,
             parent: &mut b.parent,
             description: &mut b.description,
+            design: &mut b.design,
+            acceptance_criteria: &mut b.acceptance_criteria,
+            notes: &mut b.notes,
+            labels: &mut b.labels,
             status: &mut b.status,
             assignee: &mut b.assignee,
             updated_at: &mut b.updated_at,
@@ -539,6 +565,10 @@ impl<'a> Fields<'a> {
             priority: &mut d.priority,
             parent: &mut d.parent,
             description: &mut d.description,
+            design: &mut d.design,
+            acceptance_criteria: &mut d.acceptance_criteria,
+            notes: &mut d.notes,
+            labels: &mut d.labels,
             status: &mut d.status,
             assignee: &mut d.assignee,
             updated_at: &mut d.updated_at,
@@ -848,6 +878,11 @@ mod tests {
             priority: 0,
             parent: Some(root.clone()),
             description: " Text ".to_owned(),
+            design: " Plan ".to_owned(),
+            acceptance_criteria: "Check".to_owned(),
+            notes: String::new(),
+            assignee: " alice ".to_owned(),
+            labels: vec!["ui".to_owned(), " core".to_owned()],
         };
         let first = client.create(&child).await.unwrap();
         let second = client.create(&child).await.unwrap();
@@ -868,6 +903,16 @@ mod tests {
         let made = &beads[2];
         assert_eq!(made.parent.as_ref(), Some(&root));
         assert_eq!(made.description.as_deref(), Some("Text"));
+        assert_eq!(
+            (
+                made.design.as_deref(),
+                made.acceptance_criteria.as_deref(),
+                made.notes.as_deref(),
+                made.assignee.as_deref(),
+            ),
+            (Some("Plan"), Some("Check"), None, Some("alice"))
+        );
+        assert_eq!(made.labels, ["core", "ui"]);
         assert_eq!((made.issue_type.as_str(), made.priority), ("bug", 0));
         assert_eq!(made.status, BeadStatus::Open);
         assert_eq!(
@@ -927,6 +972,11 @@ mod tests {
             priority: Some(0),
             parent: Some(Some(BeadId::from("x-3"))),
             description: Some(" New text ".to_owned()),
+            design: Some("Plan".to_owned()),
+            acceptance_criteria: Some("Check".to_owned()),
+            notes: Some("Note".to_owned()),
+            assignee: Some("bob".to_owned()),
+            labels: Some(vec!["b".to_owned(), "a".to_owned()]),
         };
         client.edit(&id, &edit).await.unwrap();
         let listed = client.list_all().await.unwrap();
@@ -947,10 +997,23 @@ mod tests {
         let shown = client.show(&id).await.unwrap();
         assert_eq!(shown.title, "New title");
         assert_eq!(shown.parent, Some(BeadId::from("x-3")));
+        assert_eq!(
+            (
+                shown.design.as_deref(),
+                shown.acceptance_criteria.as_deref(),
+                shown.notes.as_deref(),
+                shown.assignee.as_deref(),
+            ),
+            (Some("Plan"), Some("Check"), Some("Note"), Some("bob"))
+        );
+        assert_eq!(shown.labels, ["a", "b"]);
 
         let remove = BeadEdit {
             parent: Some(None),
             description: Some(" ".to_owned()),
+            design: Some(String::new()),
+            assignee: Some(String::new()),
+            labels: Some(Vec::new()),
             ..BeadEdit::default()
         };
         client.edit(&id, &remove).await.unwrap();
@@ -961,6 +1024,16 @@ mod tests {
             (None, None)
         );
         assert_eq!(made.deps(), [dependency("x-2", "x-3", DepKind::Blocks)]);
+        assert_eq!(
+            (made.design.as_deref(), made.assignee.as_deref()),
+            (None, None)
+        );
+        assert!(made.labels.is_empty());
+        assert_eq!(
+            made.notes.as_deref(),
+            Some("Note"),
+            "a field without a change stays"
+        );
         assert_eq!(made.title, "New title", "a field without a change stays");
         assert_eq!(client.calls(FakeOp::Edit), 2);
     }

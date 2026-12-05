@@ -97,20 +97,23 @@ committed, or commits that are not in the base branch.
 
 - Bead actions in the UI: claim, change the status, close with a reason, and
   reopen.
-- Create a bead in the UI (`+`). A form asks for the title, the type, the
-  priority, the parent and a description. The parent is the selected
-  bead when it is an epic, else the parent of the selected bead. `bdm` selects
-  the new bead in the tree.
-- Edit a bead in the UI (`e`). The same form shows the title, the type, the
-  priority, the parent and the description of the selected bead. The parent
-  choices are no parent, the current parent, and the parents of the current
-  parent up to the root. `bdm` sends only the changed fields to `bd update`.
-- A long text in the editor (`Ctrl-g`). In the description of the bead
-  form, `Ctrl-g` opens the text in the editor. When the editor closes, the
-  text of the file replaces the description, and the form stays open. In the
-  prompt dialog (`p`), `Ctrl-g` opens the prompt in the editor. When the
-  editor closes, `bdm` sends the text to the agent as one paste. An empty
-  file cancels the prompt, as in `git commit`. The editor is `$VISUAL`, else
+- Create a bead in the UI (`+`). The form fills the screen above the status
+  bar. The title is at the top. The left column has the description, the
+  design, the acceptance criteria and the notes. The right column has the
+  type, the priority, the parent, the assignee and the labels. A narrow
+  terminal shows the right column below the text fields. The parent is the
+  selected bead when it is an epic, else the parent of the selected bead.
+  `bdm` selects the new bead in the tree.
+- Edit a bead in the UI (`e`). The same form shows all these fields of the
+  selected bead. The parent choices are no parent, the current parent, and
+  the parents of the current parent up to the root. `bdm` sends only the
+  changed fields to `bd update`.
+- A long text in the editor (`Ctrl-g`). In a text field of the left column
+  of the bead form, `Ctrl-g` opens the text in the editor. When the editor
+  closes, the text of the file replaces the text of the field, and the form
+  stays open. In the prompt dialog (`p`), `Ctrl-g` opens the prompt in the
+  editor. When the editor closes, `bdm` sends the text to the agent as one
+  paste. An empty file cancels the prompt, as in `git commit`. The editor is `$VISUAL`, else
   `$EDITOR`, else the setting `ui.editor`, else `vi`. `bdm` runs it as git
   does, with `sh -c '<editor> "$1"'`, so a value with arguments, for example
   `code --wait`, works. The editor must wait until you close the file. Only
@@ -669,7 +672,7 @@ shows an error.
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
 | `C` | Close the bead. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
 | `o` | Reopen a closed bead |
-| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In the description, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the description in the editor |
+| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
 | `?` | Show all key bindings |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |

@@ -267,19 +267,23 @@ fn status_menu_and_close_reason_dialogs() {
 
 #[test]
 fn new_bead_form() {
-    let mut app = loaded(110, 14);
+    let mut app = loaded(110, 24);
     select(&mut app, "bdtest-hkd.1");
     press(&mut app, '+');
     let empty = draw(&app);
     type_text(&mut app, "Fix the login");
     let mut terminal = terminal(&app);
     let title = terminal.backend().to_string();
-    // The dialog is 80 columns wide: 15 at the left, then the border, the
-    // padding, the pointer and the label column of 13.
+    // The form starts in the column 2 of the screen. Then come the border,
+    // the padding, the pointer and the label `Title` with 2 spaces.
     terminal
         .backend_mut()
-        .assert_cursor_position(Position::new(15 + 2 + 2 + 13 + 13, 4));
-    update(&mut app, key(KeyCode::Tab));
+        .assert_cursor_position(Position::new(2 + 2 + 2 + 7 + 13, 2));
+    update(&mut app, key(KeyCode::BackTab));
+    type_text(&mut app, "ui, auth");
+    for _ in 0..4 {
+        update(&mut app, key(KeyCode::BackTab));
+    }
     press(&mut app, 'e');
     update(&mut app, key(KeyCode::Tab));
     let priority = draw(&app);
@@ -288,34 +292,46 @@ fn new_bead_form() {
 
 #[test]
 fn edit_bead_form() {
-    let mut app = loaded(110, 16);
+    let mut app = loaded(110, 24);
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'e');
     let title = draw(&app);
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     let description = draw(&app);
     assert_snapshot!(format!("{title}\n{description}"));
 }
 
 #[test]
+fn narrow_bead_form_puts_the_fields_below_the_text() {
+    let mut app = loaded(80, 30);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    for _ in 0..2 {
+        update(&mut app, key(KeyCode::BackTab));
+    }
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
 fn new_bead_form_with_a_long_description() {
-    let mut app = loaded(110, 20);
+    let mut app = loaded(110, 24);
     select(&mut app, "bdtest-hkd.1");
     press(&mut app, '+');
     type_text(&mut app, "Fix the login");
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     let text = "The login form fails when the password has a space. Check the form \
         and the API handler.\n\nSteps:\n1. Open the login page.\n\
         2. Type a password with a space.\n3. Press Enter.\n4. See the error.\n\n\
         Expected: the login works.";
     update(&mut app, Msg::Paste(text.to_owned()));
-    // 8 of the 10 rows show, and the cursor is on the last row. The value
-    // column starts at 15 + 2 + 15.
+    // The active description gets the free rows: 9 of its 10 rows show,
+    // and the cursor is on the last row. The text starts in the column
+    // 2 + 2 + 2.
     let mut at_end = terminal(&app);
     let end = at_end.backend().to_string();
     at_end
         .backend_mut()
-        .assert_cursor_position(Position::new(32 + 26, 15));
+        .assert_cursor_position(Position::new(6 + 26, 13));
     for _ in 0..8 {
         update(&mut app, key(KeyCode::Up));
     }
@@ -323,8 +339,11 @@ fn new_bead_form_with_a_long_description() {
     let start = at_start.backend().to_string();
     at_start
         .backend_mut()
-        .assert_cursor_position(Position::new(32 + 26, 8));
-    assert_snapshot!(format!("{end}\n{start}"));
+        .assert_cursor_position(Position::new(6 + 26, 5));
+    // An inactive field shows its first rows.
+    update(&mut app, key(KeyCode::Tab));
+    let design = draw(&app);
+    assert_snapshot!(format!("{end}\n{start}\n{design}"));
 }
 
 #[test]

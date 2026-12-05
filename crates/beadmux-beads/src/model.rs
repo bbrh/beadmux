@@ -422,8 +422,9 @@ impl VersionInfo {
     }
 }
 
-/// The fields of a new bead, for [`crate::BeadsClient::create`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The fields of a new bead, for [`crate::BeadsClient::create`]. The
+/// default has a blank title and a blank type, so that `bd` refuses it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewBead {
     /// The title. It must not be blank.
     pub title: String,
@@ -436,25 +437,35 @@ pub struct NewBead {
     pub parent: Option<BeadId>,
     /// The description. A blank description gives no description.
     pub description: String,
+    /// The design notes. Blank: no design notes.
+    pub design: String,
+    /// The acceptance criteria. Blank: no acceptance criteria.
+    pub acceptance_criteria: String,
+    /// The notes. Blank: no notes.
+    pub notes: String,
+    /// The assignee. Blank: no assignee.
+    pub assignee: String,
+    /// The labels. `bd` also gives the new bead the labels of the parent.
+    pub labels: Vec<String>,
 }
 
 impl NewBead {
     /// The lowest priority that `bd` accepts.
     pub const MAX_PRIORITY: u8 = 4;
 
-    /// Makes an open task with priority 2, no parent and no description.
+    /// Makes an open task with priority 2, no parent and no other text.
     pub fn task(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
             issue_type: "task".to_owned(),
             priority: 2,
-            parent: None,
-            description: String::new(),
+            ..Self::default()
         }
     }
 
     /// Returns a copy without the spaces at the start and at the end of the
-    /// text fields, or the reason why `bd` cannot create the bead.
+    /// text fields and the labels, or the reason why `bd` cannot create the
+    /// bead. The labels of the copy are sorted, without blanks and doubles.
     pub(crate) fn checked(&self) -> Result<Self, BeadsError> {
         let title = self.title.trim();
         let issue_type = self.issue_type.trim();
@@ -477,8 +488,27 @@ impl NewBead {
             priority: self.priority,
             parent: self.parent.clone(),
             description: self.description.trim().to_owned(),
+            design: self.design.trim().to_owned(),
+            acceptance_criteria: self.acceptance_criteria.trim().to_owned(),
+            notes: self.notes.trim().to_owned(),
+            assignee: self.assignee.trim().to_owned(),
+            labels: clean_labels(&self.labels),
         })
     }
+}
+
+/// The labels without the spaces at the start and at the end, sorted,
+/// without blanks and doubles. `bd` keeps the labels in this order.
+pub fn clean_labels(labels: &[String]) -> Vec<String> {
+    let mut labels: Vec<String> = labels
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
 }
 
 /// The changes of a bead, for [`crate::BeadsClient::edit`]. A field with
@@ -496,6 +526,17 @@ pub struct BeadEdit {
     pub parent: Option<Option<BeadId>>,
     /// The new description. A blank description removes the description.
     pub description: Option<String>,
+    /// The new design notes. Blank text removes the design notes.
+    pub design: Option<String>,
+    /// The new acceptance criteria. Blank text removes them.
+    pub acceptance_criteria: Option<String>,
+    /// The new notes. Blank text removes the notes.
+    pub notes: Option<String>,
+    /// The new assignee. A blank assignee removes the assignee.
+    pub assignee: Option<String>,
+    /// The new labels. They replace all labels. An empty list removes all
+    /// labels.
+    pub labels: Option<Vec<String>>,
 }
 
 impl BeadEdit {
@@ -506,10 +547,16 @@ impl BeadEdit {
             && self.priority.is_none()
             && self.parent.is_none()
             && self.description.is_none()
+            && self.design.is_none()
+            && self.acceptance_criteria.is_none()
+            && self.notes.is_none()
+            && self.assignee.is_none()
+            && self.labels.is_none()
     }
 
     /// Returns a copy without the spaces at the start and at the end of the
-    /// text fields, or the reason why `bd` cannot make the change.
+    /// text fields, with the labels as [`clean_labels`] gives them, or the
+    /// reason why `bd` cannot make the change.
     pub(crate) fn checked(&self) -> Result<Self, BeadsError> {
         let invalid = |reason: &str| Err(BeadsError::InvalidEdit(reason.to_owned()));
         if self.is_empty() {
@@ -529,19 +576,27 @@ impl BeadEdit {
                 NewBead::MAX_PRIORITY
             ));
         }
+        let trim = |text: &Option<String>| text.as_deref().map(|t| t.trim().to_owned());
         Ok(Self {
             title: title.map(str::to_owned),
             issue_type: issue_type.map(str::to_owned),
             priority: self.priority,
             parent: self.parent.clone(),
-            description: self.description.as_deref().map(|d| d.trim().to_owned()),
+            description: trim(&self.description),
+            design: trim(&self.design),
+            acceptance_criteria: trim(&self.acceptance_criteria),
+            notes: trim(&self.notes),
+            assignee: trim(&self.assignee),
+            labels: self.labels.as_deref().map(clean_labels),
         })
     }
 
     /// Returns true when the bead has all the values of the edit. The edit
     /// must come from [`BeadEdit::checked`].
     pub(crate) fn is_in(&self, detail: &BeadDetail) -> bool {
-        let description = detail.description.as_deref().unwrap_or_default();
+        fn same(edit: Option<&String>, value: Option<&String>) -> bool {
+            edit.is_none_or(|e| e.as_str() == value.map_or("", String::as_str))
+        }
         self.title.as_ref().is_none_or(|t| *t == detail.title)
             && self
                 .issue_type
@@ -549,7 +604,18 @@ impl BeadEdit {
                 .is_none_or(|t| *t == detail.issue_type)
             && self.priority.is_none_or(|p| p == detail.priority)
             && self.parent.as_ref().is_none_or(|p| *p == detail.parent)
-            && self.description.as_ref().is_none_or(|d| d == description)
+            && same(self.description.as_ref(), detail.description.as_ref())
+            && same(self.design.as_ref(), detail.design.as_ref())
+            && same(
+                self.acceptance_criteria.as_ref(),
+                detail.acceptance_criteria.as_ref(),
+            )
+            && same(self.notes.as_ref(), detail.notes.as_ref())
+            && same(self.assignee.as_ref(), detail.assignee.as_ref())
+            && self
+                .labels
+                .as_ref()
+                .is_none_or(|l| *l == clean_labels(&detail.labels))
     }
 }
 
@@ -811,5 +877,41 @@ mod tests {
         assert_eq!(v("v1.2.3-rc1").semver(), Some((1, 2, 3)));
         assert_eq!(v("2.0").semver(), Some((2, 0, 0)));
         assert_eq!(v("dev").semver(), None);
+    }
+
+    #[test]
+    fn an_edit_with_text_fields_and_labels_is_in_the_bead() {
+        let detail: BeadDetail = serde_json::from_value(serde_json::json!({
+            "id": "t-1", "title": "T", "status": "open", "priority": 2,
+            "issue_type": "task", "design": "Plan", "assignee": "alice",
+            "labels": ["ui", "core"], "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let is_in = |edit: BeadEdit| edit.checked().unwrap().is_in(&detail);
+        let labels = |l: &[&str]| Some(l.iter().map(|s| (*s).to_owned()).collect());
+        assert!(is_in(BeadEdit {
+            design: Some(" Plan ".to_owned()),
+            assignee: Some("alice".to_owned()),
+            notes: Some(String::new()),
+            labels: labels(&["ui", " core", "ui", " "]),
+            ..BeadEdit::default()
+        }));
+        for edit in [
+            BeadEdit {
+                labels: labels(&["ui"]),
+                ..BeadEdit::default()
+            },
+            BeadEdit {
+                assignee: Some(" ".to_owned()),
+                ..BeadEdit::default()
+            },
+            BeadEdit {
+                acceptance_criteria: Some("Check".to_owned()),
+                ..BeadEdit::default()
+            },
+        ] {
+            assert!(!is_in(edit.clone()), "{edit:?}");
+        }
     }
 }

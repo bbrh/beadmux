@@ -2,7 +2,7 @@
 //! status menu, the agent menu, the terminal menu, the base branch menu of
 //! a pull request, the bead form, confirmations and errors.
 
-use beadmux_beads::{BeadId, NewBead};
+use beadmux_beads::BeadId;
 use beadmux_core::BaseBranch;
 use beadmux_core::terminal::TerminalDir;
 use ratatui::buffer::Buffer;
@@ -12,9 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
-use crate::tui::app::{
-    App, BeadForm, FormField, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label,
-};
+use crate::tui::app::{App, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label};
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
@@ -90,7 +88,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             );
             None
         }
-        Overlay::BeadForm(form) => bead_form(form, area, buf),
+        Overlay::BeadForm(form) => super::form::render(app, form, area, buf),
         Overlay::ConfirmStart { bead, worktree, .. } => {
             let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
             let question = if live == 1 {
@@ -514,123 +512,9 @@ fn base_place(base: &BaseBranch, first: bool) -> String {
     }
 }
 
-/// The most rows that the description in the bead form shows.
-const DESCRIPTION_ROWS: usize = 8;
-
-/// The bead form: one row for each field, and more rows for a long
-/// description. Returns the cursor position when a text field is active.
-fn bead_form(form: &BeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let width = area.width.saturating_sub(8).min(80);
-    let label_width = FormField::ALL
-        .iter()
-        .map(|f| text::width(f.label()))
-        .max()
-        .unwrap_or(0)
-        + 2;
-    // The pointer, the label and the inner padding of the dialog.
-    let value_x = 2 + label_width;
-    let field = usize::from(width.saturating_sub(4)).saturating_sub(value_x + 1);
-    let description = form.description.wrap(field);
-    // The other fields and the dialog take 8 rows of the screen.
-    let visible = DESCRIPTION_ROWS
-        .min(usize::from(area.height.saturating_sub(8)))
-        .max(1);
-    let scroll = description.cursor.0.saturating_sub(visible - 1);
-    let mut rows = description.rows.iter().skip(scroll).take(visible);
-    let mut lines: Vec<Line<'static>> = FormField::ALL
-        .iter()
-        .map(|&row| {
-            let active = row == form.field;
-            let (pointer, label_style) = if active {
-                ("› ", theme::accent_bold())
-            } else {
-                ("  ", theme::dim())
-            };
-            let mut spans = vec![
-                Span::styled(pointer, theme::accent_bold()),
-                Span::styled(text::pad(row.label(), label_width), label_style),
-            ];
-            match row {
-                FormField::Title => spans.push(input_span(&form.title, "Required", field)),
-                FormField::Description => {
-                    let row = rows.next().map_or("", |r| r.trim_end());
-                    spans.push(if form.description.is_empty() {
-                        Span::styled(text::truncate("Optional", field), theme::faint())
-                    } else {
-                        Span::raw(row.to_owned())
-                    });
-                }
-                FormField::Type => {
-                    let kind = form.kind;
-                    spans.extend(radio(form.types.iter().cloned(), |i| i == kind));
-                }
-                FormField::Priority => {
-                    let names = (0..=NewBead::MAX_PRIORITY).map(|p| format!("P{p}"));
-                    let priority = usize::from(form.priority);
-                    spans.extend(radio(names, |i| i == priority));
-                }
-                FormField::Parent => spans.push(match form.parent_choice() {
-                    Some(choice) => {
-                        let value = format!("{}  {}", choice.id, choice.title);
-                        Span::raw(text::truncate(value.trim_end(), field))
-                    }
-                    None => Span::styled("none", theme::dim()),
-                }),
-            }
-            Line::from(spans)
-        })
-        .collect();
-    let indent = " ".repeat(value_x);
-    lines.extend(rows.map(|r| Line::raw(format!("{indent}{}", r.trim_end()))));
-    let title = match &form.target {
-        Some(target) => format!(" Edit {} ", target.id),
-        None => " New bead ".to_owned(),
-    };
-    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, width, &lines);
-    let hidden = description.rows.len().saturating_sub(scroll + visible);
-    mark_hidden(inner, buf, scroll, hidden);
-    let index = FormField::ALL.iter().position(|f| *f == form.field)?;
-    let (row, column) = match form.field {
-        FormField::Title => {
-            let title = &form.title;
-            (
-                0,
-                title
-                    .visual_cursor()
-                    .saturating_sub(title.visual_scroll(field)),
-            )
-        }
-        FormField::Description => (description.cursor.0 - scroll, description.cursor.1),
-        _ => return None,
-    };
-    let x = u16::try_from(value_x + column).unwrap_or(0);
-    let y = u16::try_from(index + row).unwrap_or(0);
-    Some(Position::new(inner.x + x, inner.y + y))
-}
-
-/// The choices of a form field as radio buttons: `● ` before the selected
-/// choice, `○ ` before the others.
-fn radio(
-    names: impl Iterator<Item = String>,
-    selected: impl Fn(usize) -> bool,
-) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (i, name) in names.enumerate() {
-        if i > 0 {
-            spans.push(Span::raw("  "));
-        }
-        if selected(i) {
-            spans.push(Span::styled(format!("● {name}"), theme::accent_bold()));
-        } else {
-            spans.push(Span::styled(format!("○ {name}"), theme::dim()));
-        }
-    }
-    spans
-}
-
 /// The visible part of an input in `field` columns. An empty input shows
 /// the `hint`.
-fn input_span(input: &Input, hint: &str, field: usize) -> Span<'static> {
+pub(super) fn input_span(input: &Input, hint: &str, field: usize) -> Span<'static> {
     if input.value().is_empty() {
         return Span::styled(text::truncate(hint, field), theme::faint());
     }

@@ -47,8 +47,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("C", "Close the bead with a reason"),
     ("o", "Reopen a closed bead"),
     ("+", "Create a new bead"),
-    ("e", "Edit the bead: title, type, priority, parent, text"),
-    ("^g", "Open the description or the prompt in the editor"),
+    ("e", "Edit the bead in the form"),
+    ("^g", "Open the text field or the prompt in the editor"),
     ("R", "Reload the beads"),
     ("?", "Show this help"),
     ("q", "Quit after a confirmation. The agents continue to run"),
@@ -152,12 +152,13 @@ pub const PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("^g", "editor"), (
 /// The hints while the input for the close reason is open.
 pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];
 
-/// The hints while the title field of the bead form is active. The
-/// status bar adds the hints of `⏎` and `esc`.
-pub const FORM_TITLE_HINTS: &[(&str, &str)] = &[("tab ↑↓", "field")];
+/// The hints while a one-line field of the bead form is active: the title,
+/// the assignee or the labels. The status bar adds the hints of `⏎` and
+/// `esc`.
+pub const FORM_LINE_HINTS: &[(&str, &str)] = &[("tab ↑↓", "field")];
 
-/// The hints while the description field of the bead form is active.
-pub const FORM_DESCRIPTION_HINTS: &[(&str, &str)] =
+/// The hints while a multi-line field of the bead form is active.
+pub const FORM_TEXT_HINTS: &[(&str, &str)] =
     &[("^j ⇧⏎", "new line"), ("^g", "editor"), ("tab", "field")];
 
 /// The hints while the type field of the bead form is active.

@@ -283,9 +283,19 @@ impl BeadsClient for BdCli {
         if let Some(parent) = &bead.parent {
             args.push(format!("--parent={parent}"));
         }
-        if !bead.description.is_empty() {
-            args.push(format!("--description={}", bead.description));
+        let texts = [
+            ("description", &bead.description),
+            ("design", &bead.design),
+            ("acceptance", &bead.acceptance_criteria),
+            ("notes", &bead.notes),
+            ("assignee", &bead.assignee),
+        ];
+        for (flag, text) in texts {
+            if !text.is_empty() {
+                args.push(format!("--{flag}={text}"));
+            }
         }
+        args.extend(bead.labels.iter().map(|l| label_flag("labels", l)));
         args.push("--json".to_owned());
         let command = args.join(" ");
         let out = self.run(args).await.map_err(|e| match &bead.parent {
@@ -313,18 +323,38 @@ impl BeadsClient for BdCli {
             let parent = parent.as_ref().map_or("", BeadId::as_str);
             args.push(format!("--parent={parent}"));
         }
-        if let Some(description) = &edit.description {
-            args.push(format!("--description={description}"));
+        let texts = [
+            ("description", &edit.description),
+            ("design", &edit.design),
+            ("acceptance", &edit.acceptance_criteria),
+            ("notes", &edit.notes),
+            ("assignee", &edit.assignee),
+        ];
+        for (flag, text) in texts {
+            if let Some(text) = text {
+                args.push(format!("--{flag}={text}"));
+            }
+        }
+        match edit.labels.as_deref() {
+            Some([]) => args.push("--set-labels=".to_owned()),
+            Some(labels) => args.extend(labels.iter().map(|l| label_flag("set-labels", l))),
+            None => {}
         }
         args.extend(argv(&["--", id.as_str()]));
         let parent = edit.parent.clone().flatten();
-        self.write(id, args, Done::Edited(edit))
+        self.write(id, args, Done::Edited(Box::new(edit)))
             .await
             .map_err(|e| match &parent {
                 Some(parent) => not_found(e, parent),
                 None => e,
             })
     }
+}
+
+/// One label flag. `bd` reads the value of a label flag as CSV, so the
+/// value is a quoted CSV field: a comma or a quote stays part of the label.
+fn label_flag(flag: &str, label: &str) -> String {
+    format!("--{flag}=\"{}\"", label.replace('"', "\"\""))
 }
 
 fn argv(args: &[&str]) -> Vec<String> {

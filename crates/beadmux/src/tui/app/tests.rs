@@ -1986,6 +1986,17 @@ fn form(app: &App) -> &BeadForm {
     }
 }
 
+/// Presses `Tab` until the field is active.
+fn go_to(app: &mut App, field: FormField) {
+    for _ in 0..FormField::ALL.len() {
+        if form(app).field == field {
+            return;
+        }
+        update(app, key(KeyCode::Tab));
+    }
+    panic!("no field {field:?}");
+}
+
 fn parent_of_form(app: &App) -> Option<&str> {
     form(app).parent_choice().map(|c| c.id.as_str())
 }
@@ -2015,6 +2026,15 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     let cmds = type_text(&mut app, "Fix the login, quickly");
     assert!(!cmds.contains(&Cmd::Quit));
     update(&mut app, key(KeyCode::Tab));
+    assert_eq!(form(&app).field, FormField::Description);
+    update(&mut app, Msg::Paste(" Line one\r\nline two \n".to_owned()));
+    // Tab selects the text fields, then the fields of the right column.
+    for field in [FormField::Design, FormField::Acceptance, FormField::Notes] {
+        update(&mut app, key(KeyCode::Tab));
+        assert_eq!(form(&app).field, field);
+    }
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(form(&app).field, FormField::Type);
     press(&mut app, 'b');
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, '0');
@@ -2030,8 +2050,12 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     update(&mut app, key(KeyCode::Right));
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     update(&mut app, key(KeyCode::Down));
-    assert_eq!(form(&app).field, FormField::Description);
-    update(&mut app, Msg::Paste(" Line one\r\nline two \n".to_owned()));
+    assert_eq!(form(&app).field, FormField::Assignee);
+    type_text(&mut app, " alice ");
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(form(&app).field, FormField::Labels);
+    update(&mut app, Msg::Paste("ui, ,backend\n,ui".to_owned()));
+    assert_eq!(form(&app).labels.value(), "ui, ,backend ,ui");
 
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(
@@ -2042,6 +2066,9 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
             priority: 1,
             parent: Some(id("bdtest-hkd")),
             description: "Line one\nline two".to_owned(),
+            assignee: "alice".to_owned(),
+            labels: vec!["backend".to_owned(), "ui".to_owned()],
+            ..NewBead::default()
         }]
     );
     assert!(app.overlay.is_none());
@@ -2053,7 +2080,11 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     press(&mut app, '+');
     type_text(&mut app, "x");
     update(&mut app, key(KeyCode::BackTab));
-    assert_eq!(form(&app).field, FormField::Description);
+    assert_eq!(
+        form(&app).field,
+        FormField::Labels,
+        "the order wraps around"
+    );
     let cmds = update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none(), "esc cancels the form");
     assert!(create_cmds(&cmds).is_empty());
@@ -2079,7 +2110,7 @@ fn new_bead_description_has_more_lines() {
     );
     assert_eq!(form(&app).field, FormField::Title);
 
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     assert_eq!(form(&app).field, FormField::Description);
     type_text(&mut app, "one");
     update(
@@ -2100,7 +2131,7 @@ fn new_bead_description_has_more_lines() {
     }
     assert_eq!(form(&app).field, FormField::Description);
     update(&mut app, key(KeyCode::Up));
-    assert_eq!(form(&app).field, FormField::Parent);
+    assert_eq!(form(&app).field, FormField::Title);
     update(&mut app, key(KeyCode::Down));
     update(&mut app, key(KeyCode::End));
     update(&mut app, key(KeyCode::Delete));
@@ -2110,12 +2141,33 @@ fn new_bead_description_has_more_lines() {
     }
     assert_eq!(form(&app).field, FormField::Description);
     update(&mut app, key(KeyCode::Down));
-    assert_eq!(form(&app).field, FormField::Title, "the last line");
+    assert_eq!(form(&app).field, FormField::Design, "the last line");
+
+    // The other multi-line fields also have more lines.
+    type_text(&mut app, "plan");
+    update(&mut app, key_with(KeyCode::Enter, KeyModifiers::SHIFT));
+    type_text(&mut app, "b");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, Msg::Paste("x\ny".to_owned()));
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "n");
+    update(
+        &mut app,
+        key_with(KeyCode::Char('j'), KeyModifiers::CONTROL),
+    );
 
     let cmds = update(&mut app, key(KeyCode::Enter));
     let created = create_cmds(&cmds);
     assert_eq!(created.len(), 1, "enter creates the bead");
     assert_eq!(created[0].description, "onetwo\nthree\nfour");
+    assert_eq!(
+        (
+            created[0].design.as_str(),
+            created[0].acceptance_criteria.as_str(),
+            created[0].notes.as_str()
+        ),
+        ("plan\nb", "x\ny", "n")
+    );
 }
 
 #[test]
@@ -2140,7 +2192,7 @@ fn new_bead_form_defaults_follow_the_selection() {
     update(&mut empty, Msg::BeadsLoaded(Ok(Vec::new())));
     press(&mut empty, '+');
     for _ in 0..3 {
-        update(&mut empty, key(KeyCode::Tab));
+        update(&mut empty, key(KeyCode::BackTab));
     }
     assert_eq!(form(&empty).field, FormField::Parent);
     update(&mut empty, key(KeyCode::Right));
@@ -2197,6 +2249,11 @@ fn failed_create_keeps_the_values_for_the_next_form() {
         priority: 3,
         parent: Some(id("bdtest-hkd")),
         description: "In the header\nnext to the logo".to_owned(),
+        design: "A CSS variable".to_owned(),
+        acceptance_criteria: "The toggle works".to_owned(),
+        notes: "See the mockup".to_owned(),
+        assignee: "alice".to_owned(),
+        labels: vec!["theme".to_owned(), "ui".to_owned()],
     };
     let cmds = update(
         &mut app,
@@ -2214,6 +2271,22 @@ fn failed_create_keeps_the_values_for_the_next_form() {
     let shown = form(&app);
     assert_eq!(shown.title.value(), "Dark mode toggle");
     assert_eq!(shown.description.value(), "In the header\nnext to the logo");
+    assert_eq!(
+        (
+            shown.design.value(),
+            shown.acceptance.value(),
+            shown.notes.value()
+        ),
+        (
+            "A CSS variable".to_owned(),
+            "The toggle works".to_owned(),
+            "See the mockup".to_owned()
+        )
+    );
+    assert_eq!(
+        (shown.assignee.value(), shown.labels.value()),
+        ("alice", "theme, ui")
+    );
     assert_eq!((shown.issue_type(), shown.priority), ("feature", 3));
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     let cmds = update(&mut app, key(KeyCode::Enter));
@@ -2245,6 +2318,10 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     assert_eq!(shown.title.value(), "Session store");
     assert_eq!((shown.issue_type(), shown.priority), ("task", 2));
     assert!(shown.description.value().starts_with("Store the sessions"));
+    assert_eq!(
+        (shown.assignee.value(), shown.labels.value()),
+        ("alice", "backend")
+    );
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd"));
     assert_eq!(form(&app).parents.len(), 1, "the epic is a root bead");
 
@@ -2255,6 +2332,8 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
 
     press(&mut app, 'e');
     type_text(&mut app, " v2");
+    go_to(&mut app, FormField::Notes);
+    type_text(&mut app, "Use redis 7");
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'b');
     update(&mut app, key(KeyCode::Tab));
@@ -2262,6 +2341,10 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     update(&mut app, key(KeyCode::Tab));
     update(&mut app, key(KeyCode::Right));
     assert_eq!(parent_of_form(&app), None);
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, ctrl('u'));
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, ", auth");
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(
         edit_of(&cmds),
@@ -2272,7 +2355,10 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
                 issue_type: Some("bug".to_owned()),
                 priority: Some(1),
                 parent: Some(None),
-                description: None,
+                notes: Some("Use redis 7".to_owned()),
+                assignee: Some(String::new()),
+                labels: Some(vec!["auth".to_owned(), "backend".to_owned()]),
+                ..BeadEdit::default()
             }
         ))
     );
@@ -2287,7 +2373,7 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     assert_eq!(edit_of(&cmds), None);
     assert_eq!(form(&app).field, FormField::Title);
     assert_eq!(flash_text(&app), "Type a title for the bead.");
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     update(&mut app, Msg::Paste("Changed\ntext".to_owned()));
     let cmds = update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none());
@@ -2311,7 +2397,7 @@ fn edit_form_offers_the_ancestors_as_the_parent() {
     assert_eq!(parent_of_form(&app), Some("bdtest-hkd.2"));
     assert_eq!(form(&app).issue_type(), "decision", "a type of the bead");
 
-    update(&mut app, key(KeyCode::Tab));
+    go_to(&mut app, FormField::Type);
     update(&mut app, key(KeyCode::Right));
     assert_eq!(form(&app).issue_type(), "task");
     update(&mut app, key(KeyCode::Left));
@@ -2386,7 +2472,7 @@ async fn ctrl_g_puts_the_text_of_the_editor_into_the_description() {
     assert!(update(&mut app, ctrl('g')).is_empty());
     press(&mut app, 'g');
     assert_eq!(form(&app).title.value(), "g");
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     type_text(&mut app, "old text");
     let cmds = update(&mut app, ctrl('g'));
     assert_eq!(
@@ -2404,12 +2490,26 @@ async fn ctrl_g_puts_the_text_of_the_editor_into_the_description() {
         FormField::Description,
         "the form stays open"
     );
+    // Ctrl-g also opens the other multi-line fields.
+    go_to(&mut app, FormField::Acceptance);
+    let cmds = update(&mut app, ctrl('g'));
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::OpenEditor { target: EditorTarget::Form(FormField::Acceptance), label, .. }]
+            if label == "new-acceptance criteria"
+    ));
+    run_editor(&mut app, &editor, &cmds).await;
+    assert_eq!(form(&app).acceptance.value(), text);
+    // In a one-line field of the right column, Ctrl-g does nothing.
+    go_to(&mut app, FormField::Assignee);
+    assert!(update(&mut app, ctrl('g')).is_empty());
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(create_cmds(&cmds)[0].description, text);
+    assert_eq!(create_cmds(&cmds)[0].acceptance_criteria, text);
 
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'e');
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     let cmds = update(&mut app, ctrl('g'));
     assert!(matches!(
         cmds.as_slice(),
@@ -2482,7 +2582,7 @@ async fn a_failed_editor_keeps_the_text_and_tells_why() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'e');
-    update(&mut app, key(KeyCode::BackTab));
+    update(&mut app, key(KeyCode::Tab));
     let before = form(&app).description.value();
     let cmds = update(&mut app, ctrl('g'));
     run_editor(&mut app, &failing, &cmds).await;
