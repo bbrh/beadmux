@@ -33,7 +33,12 @@ pub enum TreeLine {
     /// A terminal row of the project section: the position in the
     /// terminals of the project section.
     ProjectTerminal(usize),
-    /// The rule below the project section.
+    /// The title row of the pull request section.
+    PrTitle,
+    /// A row of the pull request section: the position in
+    /// [`App::section_prs`].
+    PrRow(usize),
+    /// The rule below the sections above the beads.
     ProjectRule,
     /// The empty line between two groups of roots.
     Gap,
@@ -42,10 +47,13 @@ pub enum TreeLine {
     /// A terminal row below a bead row: the position of the bead row in
     /// [`App::rows`] and the position in the terminals of the bead.
     Terminal(usize, usize),
+    /// A pull request row below a bead row: the position of the bead row in
+    /// [`App::rows`] and the position in [`App::prs_of`] the bead.
+    BeadPr(usize, usize),
 }
 
 impl TreeLine {
-    /// True for a line of the project section.
+    /// True for a line of the sections above the beads.
     pub fn in_project(self) -> bool {
         matches!(
             self,
@@ -53,15 +61,17 @@ impl TreeLine {
                 | Self::ProjectSession(_)
                 | Self::ProjectStart
                 | Self::ProjectTerminal(_)
+                | Self::PrTitle
+                | Self::PrRow(_)
                 | Self::ProjectRule
         )
     }
 }
 
-/// The lines of the tree panel from its top: the project section, then the
-/// bead lines from `App::tree_offset`, with the empty lines between the
-/// groups of roots. The list stops at the filter line. `rows` is
-/// [`App::rows`].
+/// The lines of the tree panel from its top: the project section, the pull
+/// request section, then the bead lines from `App::tree_offset`, with the
+/// empty lines between the groups of roots. The list stops at the filter
+/// line. `rows` is [`App::rows`].
 pub fn tree_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
     let mut lines = vec![TreeLine::ProjectTitle];
     let sessions = app.sessions_of(&PROJECT_ID).len();
@@ -72,6 +82,10 @@ pub fn tree_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
         _ if sessions == 0 => TreeLine::ProjectStart,
         _ => TreeLine::ProjectSession(i),
     }));
+    if app.pr_section_shown() {
+        lines.push(TreeLine::PrTitle);
+        lines.extend(app.pr_window().map(TreeLine::PrRow));
+    }
     lines.push(TreeLine::ProjectRule);
     let beads = bead_lines(app, rows)
         .into_iter()
@@ -84,7 +98,8 @@ pub fn tree_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
 }
 
 /// All lines of the beads, before the scroll offset: each bead row with
-/// the empty line above it and its terminal rows below it.
+/// the empty line above it, and its terminal rows and its pull request rows
+/// below it.
 pub fn bead_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
     let mut lines = Vec::with_capacity(rows.len());
     for (i, row) in rows.iter().enumerate() {
@@ -94,6 +109,8 @@ pub fn bead_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
         lines.push(TreeLine::Bead(i));
         let terminals = app.terminals_of(&row.id).len();
         lines.extend((0..terminals).map(|j| TreeLine::Terminal(i, j)));
+        let prs = app.prs_of(&row.id).len();
+        lines.extend((0..prs).map(|j| TreeLine::BeadPr(i, j)));
     }
     lines
 }
@@ -121,7 +138,7 @@ pub struct TitleTabs {
 /// `right` (the corner). During the live focus, the `LIVE` badge replaces
 /// the tabs. `None` when the panel has no title: no row is selected.
 pub fn title_tabs(app: &App, left: u16, right: u16) -> Option<TitleTabs> {
-    if app.selected_bead().is_none() && !app.project_selected() {
+    if app.selected_bead().is_none() && !app.project_selected() && !app.pr_section_selected() {
         return None;
     }
     let view = app.right_view();
@@ -200,6 +217,16 @@ pub enum Target {
         bead: BeadId,
         name: String,
     },
+    /// The title row of the pull request section. `arrow`: the position is
+    /// on its expand arrow.
+    PrTitle {
+        arrow: bool,
+    },
+    /// A pull request row: of the section with `None`, else of the bead.
+    Pr {
+        bead: Option<BeadId>,
+        number: u64,
+    },
     /// A bead row. `arrow`: the position is on the expand arrow of a bead
     /// with children.
     Bead {
@@ -226,6 +253,8 @@ impl Target {
             | Self::ProjectSession(_)
             | Self::ProjectStart
             | Self::Terminal { .. }
+            | Self::PrTitle { .. }
+            | Self::Pr { .. }
             | Self::Bead { .. } => Some(Panel::Tree),
             Self::Tab(_) => Some(Panel::Right),
             Self::Panel(panel) => Some(*panel),
@@ -270,6 +299,24 @@ fn tree_target(app: &App, area: Rect, column: u16, row: u16) -> Option<Target> {
             let bead = rows.get(i)?.id.clone();
             let name = app.terminals_of(&bead).get(j)?.name.clone();
             Target::Terminal { bead, name }
+        }
+        TreeLine::PrTitle => {
+            let offset = column.checked_sub(area.x).map(usize::from);
+            Target::PrTitle {
+                arrow: offset.is_some_and(|c| arrow_columns(0).contains(&c)),
+            }
+        }
+        TreeLine::PrRow(i) => Target::Pr {
+            bead: None,
+            number: app.section_prs().get(i)?.number,
+        },
+        TreeLine::BeadPr(i, j) => {
+            let bead = rows.get(i)?.id.clone();
+            let number = app.prs_of(&bead).get(j)?.number;
+            Target::Pr {
+                bead: Some(bead),
+                number,
+            }
         }
         TreeLine::ProjectRule | TreeLine::Gap => return None,
         TreeLine::Bead(i) => {

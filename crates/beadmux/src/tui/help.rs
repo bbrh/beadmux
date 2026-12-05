@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::app::App;
+use super::app::{App, review_key};
 use super::keymap::{self, When};
 use super::text::{self, DocLine};
 use super::theme;
@@ -172,8 +172,13 @@ fn usable(app: &App, when: When) -> bool {
         When::ClosedBead => bead.is_some_and(|b| b.status == BeadStatus::Closed),
         When::Start => {
             tmux && app
-                .selected_id()
-                .is_some_and(|id| !app.starting.contains(id))
+                .agent_owner()
+                .is_some_and(|id| !app.starting.contains(&id))
+        }
+        When::Review => {
+            tmux && app
+                .selected_pr()
+                .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
         }
         When::Tmux => tmux,
         When::Live => tmux && session.is_some_and(|s| s.is_live()),
@@ -194,6 +199,8 @@ fn usable(app: &App, when: When) -> bool {
             .any(|s| s.status == AgentStatus::Waiting),
         When::Views => app.is_narrow() || app.has_views(),
         When::Wide => !app.is_narrow(),
+        When::PrList => app.pr_section_shown(),
+        When::PrSection => app.pr_section_selected(),
     }
 }
 

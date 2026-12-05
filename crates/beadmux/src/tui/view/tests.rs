@@ -429,6 +429,69 @@ fn terminal_rows_in_the_tree_and_the_pane_of_a_terminal() {
 }
 
 #[test]
+fn pull_request_section_and_rows_below_a_bead() {
+    let mut app = testutil::with_prs(110, 24);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    let row = draw(&app);
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    let title = draw(&app);
+    press(&mut app, 'h');
+    let collapsed = draw(&app);
+    assert_snapshot!(format!("{row}\n{title}\n{collapsed}"));
+}
+
+#[test]
+fn pull_request_rows_have_colored_checks() {
+    let mut app = testutil::with_prs(110, 24);
+    select(&mut app, "bdtest-hkd.2");
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    let find = |glyph: &str| {
+        (0..buf.area.height)
+            .flat_map(|y| (0..44).map(move |x| (x, y)))
+            .find(|&(x, y)| buf[(x, y)].symbol() == glyph)
+            .expect("glyph")
+    };
+    let passing = find("✓");
+    assert_eq!(buf[passing].fg, theme::GREEN);
+    let failing = find("✕");
+    assert_eq!(buf[failing].fg, theme::RED);
+    // The title of the section uses the accent color.
+    assert_eq!(buf[(4, 3)].symbol(), "P");
+    assert_eq!(buf[(4, 3)].fg, theme::ACCENT);
+}
+
+#[test]
+fn a_pull_request_row_shows_the_mark_of_its_review_agents() {
+    let mut app = testutil::with_prs(110, 24);
+    let mut list = testutil::sessions().as_ref().clone();
+    let mut review = session("bdtest-a91", AgentStatus::Waiting);
+    review.session.name = "bdm-pr8-demo".to_owned();
+    review.session.review = Some(beadmux_core::Review {
+        number: 8,
+        url: "https://example.test/demo/pull/8".to_owned(),
+        head_oid: format!("{:040x}", 8),
+    });
+    list.push(review);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let frame = draw(&app);
+    let waiting = AgentStatus::Waiting.glyph();
+    let rows: Vec<&str> = frame
+        .lines()
+        .filter(|line| line.contains("Fix typo"))
+        .collect();
+    assert_eq!(rows.len(), 3, "{frame}");
+    for row in rows {
+        let tree = row.split('│').nth(1).unwrap_or_default();
+        // The pull request rows have the mark, the bead row does not.
+        assert_eq!(tree.contains("#8"), tree.contains(waiting), "{tree:?}");
+    }
+}
+
+#[test]
 fn stop_terminal_and_remove_dialogs_name_the_terminals() {
     let mut app = loaded(110, 14);
     update(&mut app, Msg::Terminals(testutil::terminals()));

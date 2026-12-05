@@ -2497,6 +2497,157 @@ Security and limits:
   code.
 - The executor runs the steps in a background task. An error opens the
   error dialog with the message of git or `gh`, for example a refused push.
+- After a success, the TUI loads the list of open pull requests again
+  (8.16).
+
+### 8.16 The open pull requests
+
+The work of a bead does not end at `u`: the pull request needs a review
+and a merge. The agent often closes its bead before `u`, so the bead can
+leave the tree. Thus the TUI lists the open pull requests in a section of
+the tree panel, and a pull request of a session branch also has a row
+below its bead.
+
+**The list.** `pr_list::list` in `beadmux-core` runs `gh pr list --state
+open --limit 50 --json number,title,url,headRefName,headRefOid,baseRefName,
+isDraft,isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt`
+in the project root, with the runner, the environment and the time limit of
+60 seconds of 8.15. The setting `ui.pull_requests` selects the list:
+
+| Value | List |
+| --- | --- |
+| `mine` (default) | The pull requests of the `gh` user: `--author @me`. |
+| `all` | The pull requests of all authors. |
+| `off` | No section, and no call of `gh`. |
+
+`M` changes the list between `mine` and `all` until the end of the TUI.
+The list has the newest change first. The title, the author and the branch
+names come from the git host, so `bdm` removes their control characters.
+The checks of the head commit give one summary: a failed, cancelled or
+timed out check gives `failing`, else a check that did not finish gives
+`pending`, else `passing`. A head commit without checks has no summary.
+
+**The link to a bead.** A pull request whose head branch is in the
+repository (not a fork) and below `bead/` can belong to a bead. The session
+record with that branch gives the bead first. Else the branch name
+`bead/<id>`, then `bead/<id>-<n>`, gives the bead when the snapshot has it.
+The full name wins, because a bead id can end with `-<digits>`. A closed
+bead with an open pull request stays in the tree, as a closed bead with an
+agent (`TreeFilter::keep`).
+
+**The loads.** `App::sync_prs` sends `Cmd::LoadPullRequests` at the start,
+60 seconds (`PR_INTERVAL`) after the last result, after a pull request of
+`u` and on `R`. One load runs at a time. A reload while a load runs
+loads the list again after the result, because the running load can miss
+the new pull request. A result for an old scope (after `M`) only ends the
+load. An error keeps the last list: the title shows
+`stale`, the status bar shows the error once, and the Details view of the
+title row shows it. A missing `gh`, and a repository without a remote on a
+GitHub host (`pr_list::is_unavailable`), remove the section and stop the
+loads until `R` or the next pull request of `u`.
+
+**The section.** The section is below the rows of `⌂ Project root` and above
+the rule:
+
+```
+▾ Pull requests · mine · 3 open
+  ✓ #57 prs should be manageable            review  1h
+  ✕ #51 Try a second store                   draft  2d
+```
+
+- The title row shows `▾` or `▸`, the list (`mine` or `all authors`) and
+  the count, or `loading…` before the first result. `h`, `l`, space and a
+  click on the arrow hide or show the rows. The rows below the beads stay.
+- A row shows the checks (`✓` green, `✕` red, `◌` amber, `·` without
+  checks), the number, the title, then on the right `draft` or the review
+  decision (`approved`, `changes`, `review`) and the age of the last
+  change. The right part follows the rule of the age column of 9.7.
+- The section and the project section share at most half of the tree
+  panel. The pull request rows get the room that the project rows do not
+  need, and at least half of the room. Each section shows a window of rows
+  around its selected row.
+- `j` `k` go from the last row of the project section to the title row of
+  the section, through its rows, and to the first bead.
+  `App::project_row` is `Some(ProjectRow::PrTitle)` on the title row and
+  `Some(ProjectRow::Pr)` on a row of the section. `App::selected_id` is
+  `None` there, so the bead keys do nothing. The agent keys work on the
+  review agents of the pull request (8.17).
+
+**The rows below a bead.** A pull request of a bead has a row below the
+bead row, after its terminal rows, with the same parts as a row of the
+section. `j` `k` and a click select it as a terminal row (8.14):
+`App::sub_row` is `SubRow::Pr(number)`. The bead keys work on its bead,
+and the agent keys on the review agents of the pull request (8.17).
+
+**The Details view.** On a pull request row, the right panel shows the
+number and the title, the state, the review decision, the checks, the
+author, the head and base branches, the bead, the age, the URL and the
+review agents. On the title row, it shows the list, the count, the number
+of pull requests with a bead, the last error and the keys.
+
+### 8.17 Review agents
+
+A review agent reviews one open pull request of the section 8.16. It does
+not change the files of its worktree, commit, push or write to the pull
+request.
+
+**The start.** `s` and `w` on a pull request row send `Cmd::StartReview`
+with the data of the pull request (`ReviewBrief`). `t` opens the agent
+menu first; `w` in the menu starts a review as `Enter` does. The executor
+checks the CLI and the sandbox as for a bead (8.12), then calls
+`Runtime::start_review`. The pull request must be in the last list.
+
+**The worktree.** Each review agent gets a new worktree in
+`agent.worktree_dir`, with the head commit (`headRefOid` of the list)
+checked out and no branch (`worktree::prepare_review`):
+
+1. When the repository does not have the commit, `git fetch --no-tags
+   origin refs/pull/<n>/head` gets it, with `GIT_TERMINAL_PROMPT=0`. This
+   also works for a pull request from a fork. When the commit is still
+   missing (the pull request has a new head), the start fails with
+   `CoreError::ReviewHead`, and `R` loads the list again.
+2. `git worktree add --detach <dir> <commit>`. A directory that exists
+   gives `CoreError::WorktreeConflict`.
+
+The session name is `bdm-pr<n>-<project dir>`, then `-2`, `-3`. A record
+of another session never gives its name to a review, also when it exited,
+because its worktree can stay. A live agent on the bead or on the pull
+request does not stop a start: the TUI asks first, as for a second agent
+on a bead. The record has `review` (`number`, `url`, `head_oid`), the bead
+id of the pull request (empty without a bead), and the worktree with an
+empty branch. `AgentSession::is_project` is false for a review also
+without a bead, so the sandbox, the configured `args` and the
+`permission_mode` apply as for a bead. `D` removes the worktree; there is
+no branch to delete. `u` and `bdm pr` refuse a review session.
+
+**The prompt.** The setting `agents.<id>.review_prompt` (default
+`DEFAULT_REVIEW_PROMPT`) has the placeholders `{number}`, `{title}`,
+`{url}`, `{head}`, `{base}`, `{commit}`, `{bead}` and `{findings}`
+(`agent::prompt::render_review_prompt`). With a bead, `{bead}` tells the
+agent to read the bead, and `{findings}` tells it to add the findings to
+the bead with one `bd comments add <id> "Review of #<n>..."`. Without a
+bead, `{findings}` tells it to write the findings in its terminal. The
+system prompt is `REVIEW_SYSTEM_PROMPT`. A resume gets the system prompt
+again and no prompt. `BEADS_ACTOR` gets `pr<n>` as `{id}` without a bead.
+
+**The TUI.** The row key of the review agents of a pull request is
+`#<n>` (`review_key`). `sessions_of`, `session_for`, `App::chosen` and
+`App::starting` use it like a bead id, and `label` gives `the pull
+request #<n>`. A review agent is not an agent of its bead: it does not
+count in the marks of the bead, in the `[ ]` of the bead, in the last
+update or in the work marker, and `bead_sessions` and the live check of a
+bead start leave it out. On a pull request row, `App::agent_owner` is the
+row key, so `⏎`, `f`, `p`, `x`, `r`, `D`, `[` `]` and the Agent view work
+on the review agents. The row shows their most urgent mark on the right,
+with the number when there is more than one (`◆×2`). The Agent view
+shows `review of #<n> at <commit>` in place of the branch.
+
+When the pull request is not in the list (it closed, or `M` changed the
+scope), its row and the keys of its review agents go away. The review
+agents keep their sessions and worktrees: the Agents section of the
+project summary shows the live ones as `review #<n>`, `bdm ls` shows all
+of them, and `bdm attach`, `bdm stop` and `bdm rm` take their session
+names.
 
 ## 9. TUI
 
@@ -2791,8 +2942,8 @@ applies to a terminal too.
   the details of the old and the new parent. After a failure, the TUI shows
   the error, and the next `e` on the same bead opens the form with the same
   values.
-- The help overlay shows the keys in groups: Move, View, Agents, Beads and
-  General. It scrolls when the terminal is too small (the arrows, `PgUp`
+- The help overlay shows the keys in groups: Move, View, Agents, Beads,
+  Pull requests and General. It scrolls when the terminal is too small (the arrows, `PgUp`
   `PgDn`, `Home` `End`).
 - The other keys go to the search line of the help (`tui_input`). Each word
   of the query must match the key or the action of a row. A word of one
@@ -2843,8 +2994,9 @@ applies to a terminal too.
 
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
-  oldest first, the terminal rows of the section (8.14), and a rule. The
-  section does not scroll with the beads.
+  oldest first, the terminal rows of the section (8.14), then the pull
+  request section (8.16), and a rule. The sections do not scroll with the
+  beads.
 - The title row shows the git state of the project root (8.9):
   `⌂ Project root · main · 3 changed`. A clean project root shows no count.
   A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
@@ -2865,15 +3017,16 @@ applies to a terminal too.
   `+ Start an agent in the project root`. `Enter` and `s` on this row start
   a project session. While the first project session starts, the row shows
   `Starting an agent…`. While one more starts, the title shows it.
-- The section uses at most half of the tree panel. With more project
-  sessions and terminals than lines, the section shows a window of rows
-  that contains the selected terminal row, else the current project
-  session.
+- The section and the pull request section (8.16) use at most half of the
+  tree panel. With more project sessions and terminals than lines, the
+  section shows a window of rows that contains the selected terminal row,
+  else the current project session.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `k` on
-  the first bead selects the last row of the section, and `j` on the last
-  row selects the first bead. `App::project_row` is `None` in the tree,
+  the first bead selects the last row of the pull request section, else the
+  last row of the section, and `j` on the last row selects the title row of
+  the pull request section, else the first bead. `App::project_row` is `None` in the tree,
   `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
   on a session row or the start row, and `Some(ProjectRow::Terminal)` on a
   terminal row. `App::terminal_row` names the selected terminal, in the
@@ -2972,6 +3125,9 @@ applies to a terminal too.
     start row selects that row. A click never starts an agent.
   - on a terminal row (8.14) selects the terminal row. A click gives no
     live focus.
+  - on the title row of the pull request section, or on a pull request row
+    (8.16), selects that row. A click on the arrow of the title row also
+    hides or shows the rows of the section.
   - on the panel title, the rule of the project section, an empty line
     between root groups, the filter line or an empty area has no effect.
 - A left click on the view tab that is not the current view, in the right
@@ -3142,6 +3298,7 @@ args = []
 permission_mode = "default"    # Codex: the sandbox mode, refused in the sandbox; OpenCode: no effect
 # prompt = """..."""           # the prompt of a task (8.4); default: DEFAULT_PROMPT
 # epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
+# review_prompt = """..."""    # the prompt of a review agent (8.17); default: DEFAULT_REVIEW_PROMPT
 
 [ui]
 default_view = "agent"         # agent or details
@@ -3154,6 +3311,7 @@ tree_width = 40                # the start width of the tree panel, in percent (
 mouse = true                   # read the mouse: clicks select rows and tabs, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
+pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off
 ```
 
 **Security rule**: a project file comes from the repository, and a repository

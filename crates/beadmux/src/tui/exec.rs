@@ -11,6 +11,7 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
 };
+use beadmux_core::pr_list;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
@@ -23,7 +24,7 @@ use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
+use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, PrListError, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
@@ -251,6 +252,45 @@ impl Executor {
                     let _ = tx.send(msg);
                 });
             }
+            Cmd::StartReview {
+                key,
+                bead,
+                review,
+                options,
+            } => {
+                if self.runtime.is_none() {
+                    let _ = self.tx.send(Msg::AgentFailed {
+                        bead: key,
+                        error: "tmux is not available.".to_owned(),
+                    });
+                    return;
+                }
+                let cli = self.agent_cli(options.agent.as_deref());
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let checked = match check_cli(cli).await {
+                        Ok(()) => rt
+                            .check_bead_start(options.agent.as_deref())
+                            .map_err(|err| err.to_string()),
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = checked {
+                        let _ = tx.send(Msg::AgentFailed { bead: key, error });
+                        return;
+                    }
+                    let bead_id = bead.as_ref().map_or("", BeadId::as_str);
+                    let msg = match rt.start_review(bead_id, &review, options).await {
+                        Ok(started) => Msg::AgentStarted {
+                            view: started.view,
+                            warnings: started.warning.iter().map(ToString::to_string).collect(),
+                        },
+                        Err(e) => Msg::AgentFailed {
+                            bead: key,
+                            error: e.to_string(),
+                        },
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
             Cmd::StartProject {
                 size,
                 allow_more,
@@ -441,6 +481,18 @@ impl Executor {
                         branch,
                         result,
                     });
+                });
+            }
+            Cmd::LoadPullRequests(scope) => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = pr_list::list(&SystemRunner::default(), &root, scope)
+                        .await
+                        .map_err(|e| PrListError {
+                            unavailable: pr_list::is_unavailable(&e),
+                            text: e.to_string(),
+                        });
+                    let _ = tx.send(Msg::PullRequests { scope, result });
                 });
             }
             Cmd::SendPrompt { name, text } => {

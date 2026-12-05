@@ -65,16 +65,17 @@ use uuid::Uuid;
 
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox};
-use crate::agent::prompt::BeadBrief;
+use crate::agent::prompt::{BeadBrief, ReviewBrief};
 use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::paths::{canonical_path, workspace_hash};
+use crate::session::model::Review;
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
     SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
-    session_name_for_bead, session_name_for_project, tmux_conf, worktree,
+    session_name_for_bead, session_name_for_project, session_name_for_review, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdm` process
@@ -163,6 +164,22 @@ pub struct RemovedWorktree {
     pub branch: BranchOutcome,
     /// The number of terminals in the worktree that the removal stopped.
     pub terminals: usize,
+}
+
+/// The key of a review session in the name locks and in the name test:
+/// `#<number>`. A bead id never starts with `#`, so a review never holds a
+/// bead, and a record of another session never gives its name to a review.
+fn review_key(number: u64) -> String {
+    format!("#{number}")
+}
+
+/// The key of a session in the name locks: the review key of a review
+/// session, else the bead id.
+fn name_key(bead_id: &str, review: Option<&Review>) -> String {
+    match review {
+        Some(review) => review_key(review.number),
+        None => bead_id.to_owned(),
+    }
 }
 
 /// What [`Runtime::remove_worktree`] did with the branch of the worktree.
@@ -503,7 +520,7 @@ impl Runtime {
             None => WorktreeMode::Off,
         };
         let base = session_name_for_bead(bead_id);
-        self.start(bead_id, bead, base, mode, &options).await
+        self.start(bead_id, bead, None, base, mode, &options).await
     }
 
     /// Checks that a bead agent session of the agent `agent` (`None`: the
@@ -564,17 +581,47 @@ impl Runtime {
         let base = session_name_for_project(&self.inner.options.project_root);
         let brief = BeadBrief::default();
         let started = self
-            .start("", &brief, base, WorktreeMode::Off, &options)
+            .start("", &brief, None, base, WorktreeMode::Off, &options)
             .await?;
         Ok(started.view)
     }
 
-    /// Starts an agent session. An empty `bead_id` gives a project session.
-    /// `base` is the first session name to try.
+    /// Starts a review session (ARCHITECTURE 8.17): an agent that reviews
+    /// the open pull request `review` in a new detached worktree at its
+    /// head commit. `bead_id` is the bead of the pull request, empty when it
+    /// has none. The agent writes its findings to a comment on the bead,
+    /// else to its terminal.
+    ///
+    /// Each review gets its own session and worktree, also with a live
+    /// session on the bead or on the pull request: `options.allow_more` and
+    /// `options.worktree` have no effect. The sandbox setting applies as for
+    /// a bead session.
+    pub async fn start_review(
+        &self,
+        bead_id: &str,
+        review: &ReviewBrief,
+        options: StartOptions,
+    ) -> Result<Started> {
+        let base = session_name_for_review(&self.inner.options.project_root, review.number);
+        let brief = BeadBrief::default();
+        self.start(
+            bead_id,
+            &brief,
+            Some(review),
+            base,
+            WorktreeMode::Required,
+            &options,
+        )
+        .await
+    }
+
+    /// Starts an agent session. An empty `bead_id` without `review` gives a
+    /// project session. `base` is the first session name to try.
     async fn start(
         &self,
         bead_id: &str,
         bead: &BeadBrief,
+        review: Option<&ReviewBrief>,
         base: String,
         mode: WorktreeMode,
         options: &StartOptions,
@@ -588,7 +635,14 @@ impl Runtime {
         // fails before the start takes a name or a worktree.
         let def = inner.agents.require(&agent)?;
         let agent_config = inner.config.agent_config(&agent);
-        let sandboxed = !bead_id.is_empty() && inner.config.agent.sandbox;
+        let sandboxed = (!bead_id.is_empty() || review.is_some()) && inner.config.agent.sandbox;
+        // A record of another session never gives its name to a review,
+        // because its worktree can stay.
+        let key = match review {
+            Some(review) => review_key(review.number),
+            None => bead_id.to_owned(),
+        };
+        let allow_more = options.allow_more || review.is_some();
         if sandboxed {
             check_sandbox(def, &agent_config)?;
             self.check_bd_server(def)?;
@@ -598,7 +652,7 @@ impl Runtime {
         if sandboxed && mode == WorktreeMode::Off {
             git_dirs = worktree::git_dirs(&inner.options.project_root, None).await?;
         }
-        let (size, allow_more) = (options.size, options.allow_more);
+        let size = options.size;
         let mut state = inner.state.lock().await;
         let dir = self.starts_dir();
         let selection = blocking(move || locks::lock_selection(&dir)).await?;
@@ -608,7 +662,7 @@ impl Runtime {
         if !allow_more {
             self.refuse_live_bead(bead_id, None).await?;
         }
-        let reservation = self.reserve_name(&state, &base, bead_id).await?;
+        let reservation = self.reserve_name(&state, &base, &key).await?;
         drop(selection);
         let name = reservation.name().to_owned();
         let mut warning = None;
@@ -617,7 +671,10 @@ impl Runtime {
         } else {
             // git can take seconds, so the monitor runs while git works.
             drop(state);
-            let prepared = self.prepare_worktree(&name, bead_id).await;
+            let prepared = match review {
+                Some(review) => self.prepare_review(&name, review).await,
+                None => self.prepare_worktree(&name, bead_id).await,
+            };
             if sandboxed && let Ok(prepared) = &prepared {
                 let tree = Some(prepared.worktree.path.as_path());
                 git_dirs = worktree::git_dirs(&inner.options.project_root, tree).await?;
@@ -638,7 +695,7 @@ impl Runtime {
             if !allow_more {
                 self.refuse_live_bead(bead_id, Some(&name)).await?;
             }
-            if !self.name_is_free(&state, &name, bead_id) {
+            if !self.name_is_free(&state, &name, &key) {
                 return Err(TmuxError::DuplicateSession(name).into());
             }
             match prepared {
@@ -667,6 +724,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Start,
             sandbox: rules.as_ref(),
+            review,
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
 
@@ -680,6 +738,11 @@ impl Runtime {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: review.map(|review| Review {
+                number: review.number,
+                url: review.url.clone(),
+                head_oid: review.head_oid.clone(),
+            }),
             worktree,
         };
         self.new_session(&record, plan, size).await?;
@@ -726,11 +789,11 @@ impl Runtime {
             _ => None,
         };
         let mut state = self.inner.state.lock().await;
-        let bead_id = self
+        let key = self
             .view(name)
-            .map(|view| view.session.bead_id)
+            .map(|view| name_key(&view.session.bead_id, view.session.review.as_ref()))
             .unwrap_or_default();
-        let hold = self.hold_name(name, locks::Purpose::Run(bead_id)).await?;
+        let hold = self.hold_name(name, locks::Purpose::Run(key)).await?;
         // The tick comes after the name lock: an operation of another
         // process on the session that ended before it is visible.
         self.tick(&mut state, false).await?;
@@ -790,6 +853,12 @@ impl Runtime {
         // The agent finds its old session only in the old working directory.
         // The plan comes before the kill of the dead pane, so a session that
         // cannot resume keeps its last output.
+        let review = record.review.as_ref().map(|review| ReviewBrief {
+            number: review.number,
+            url: review.url.clone(),
+            head_oid: review.head_oid.clone(),
+            ..ReviewBrief::default()
+        });
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -803,6 +872,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Resume,
             sandbox: rules.as_ref(),
+            review: review.as_ref(),
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;
@@ -1138,12 +1208,13 @@ impl Runtime {
     }
 
     /// The sessions of a bead: the live sessions first, then the newest run
-    /// first.
+    /// first. The review sessions of the pull request of the bead are not
+    /// sessions of the bead.
     pub fn bead_sessions(&self, bead_id: &str) -> Vec<SessionView> {
         let mut sessions: Vec<SessionView> = self
             .current()
             .iter()
-            .filter(|view| view.session.bead_id == bead_id)
+            .filter(|view| view.session.bead_id == bead_id && !view.session.is_review())
             .cloned()
             .collect();
         sessions
@@ -1254,7 +1325,9 @@ impl Runtime {
         let live = self
             .current()
             .iter()
-            .find(|view| view.is_live() && view.session.bead_id == bead_id)
+            .find(|view| {
+                view.is_live() && view.session.bead_id == bead_id && !view.session.is_review()
+            })
             .map(|view| view.session.name.clone());
         let name = match live {
             Some(name) => Some(name),
@@ -1358,7 +1431,8 @@ impl Runtime {
         let _lock = blocking(move || locks::lock(&path)).await?;
         let root = &inner.options.project_root;
         worktree::remove(root, &tree.path).await?;
-        if !delete_branch {
+        // The detached worktree of a review has no branch.
+        if !delete_branch || tree.branch.is_empty() {
             return Ok(BranchOutcome::Kept);
         }
         Ok(match worktree::delete_branch(root, &tree.branch).await {
@@ -1368,6 +1442,23 @@ impl Runtime {
                 BranchOutcome::NotDeleted(err.to_string())
             }
         })
+    }
+
+    /// Makes the detached worktree of a review session with the git lock
+    /// and the worktree lock, like [`Runtime::prepare_worktree`].
+    async fn prepare_review(&self, name: &str, review: &ReviewBrief) -> Result<worktree::Prepared> {
+        let inner = &self.inner;
+        let _git = inner.git.lock().await;
+        let path = inner.worktree_lock.clone();
+        let _lock = blocking(move || locks::lock(&path)).await?;
+        worktree::prepare_review(
+            &inner.options.project_root,
+            &inner.config.agent.worktree_dir,
+            name,
+            review.number,
+            &review.head_oid,
+        )
+        .await
     }
 
     /// Makes the worktree of a new session. The worktree lock of the project
@@ -1386,8 +1477,8 @@ impl Runtime {
         .await
     }
 
-    /// True when the session starts in a sandbox: a bead session with the
-    /// setting `agent.sandbox`.
+    /// True when the session starts in a sandbox: a bead session or a review
+    /// session with the setting `agent.sandbox`.
     fn sandboxed(&self, session: &AgentSession) -> bool {
         !session.is_project() && self.inner.config.agent.sandbox
     }

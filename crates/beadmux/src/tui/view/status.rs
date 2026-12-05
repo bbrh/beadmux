@@ -135,6 +135,20 @@ fn form_hints(form: &BeadForm) -> Hints {
 }
 
 fn bead_hints(app: &App) -> Hints {
+    let pr_row = app.pr_section_selected() || app.selected_pr().is_some();
+    if pr_row && app.selected_session().is_none() {
+        let mut set = keymap::PR_HINTS.to_vec();
+        if !app.pr_section_selected() {
+            set.retain(|(key, _)| *key != "space");
+        }
+        if !app.is_narrow() {
+            set.retain(|(key, _)| *key != "tab");
+        }
+        return Hints {
+            set,
+            last: Some(keymap::HELP_HINT),
+        };
+    }
     let closed = app
         .selected_bead()
         .is_some_and(|b| b.status == BeadStatus::Closed);
@@ -151,15 +165,17 @@ fn bead_hints(app: &App) -> Hints {
     if session.is_some_and(|view| !view.is_live() && view.session.worktree.is_some()) {
         set.insert(1, keymap::REMOVE_WORKTREE_HINT);
     }
-    if session.is_some_and(has_unmerged_commits) {
+    // The commits of a review worktree are the commits of the pull request.
+    if !pr_row && session.is_some_and(has_unmerged_commits) {
         // The last hint: it shows only when the others fit.
         set.push(keymap::PULL_REQUEST_HINT);
     }
-    if app.project_selected() {
-        // The project section is not a bead. Each project session has its
-        // own row.
+    if app.project_selected() || pr_row {
+        // The project section and a pull request are not beads.
         set.retain(|(key, _)| !matches!(*key, "w" | "c" | "m" | "C"));
-    } else if app.session_position().is_some_and(|(_, count)| count > 1) {
+    }
+    // Each project session has its own row, so it needs no `[ ]`.
+    if !app.project_selected() && app.session_position().is_some_and(|(_, count)| count > 1) {
         let at = set.len().min(3);
         set.insert(at, keymap::SESSIONS_HINT);
     }

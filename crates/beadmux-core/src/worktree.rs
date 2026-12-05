@@ -241,6 +241,76 @@ pub(crate) async fn prepare(
     blocking(move || workdir_in(&project_root, &toplevel, path, branch)).await
 }
 
+/// Makes the detached worktree of a review session in the directory
+/// `setting` (ARCHITECTURE 8.17). The worktree has the commit `head_oid`
+/// of the pull request `number` checked out, without a branch. When the
+/// repository does not have the commit, `git fetch` gets
+/// `refs/pull/<number>/head` from [`REMOTE`] first. A directory that exists
+/// already gives [`CoreError::WorktreeConflict`].
+pub(crate) async fn prepare_review(
+    project_root: &Path,
+    setting: &Path,
+    session_name: &str,
+    number: u64,
+    head_oid: &str,
+) -> Result<Prepared> {
+    if !is_commit_id(head_oid) {
+        return Err(CoreError::ReviewHead {
+            number,
+            oid: head_oid.to_owned(),
+        });
+    }
+    let toplevel = toplevel(project_root).await?;
+    let root = worktrees_root(&toplevel, setting);
+    let path = root.join(session_name);
+    if setting.is_relative() {
+        let (toplevel, relative) = (toplevel.clone(), setting.join(session_name));
+        blocking(move || check_links(&toplevel, &relative)).await?;
+    }
+    if path.symlink_metadata().is_ok() {
+        return Err(conflict(&path, "the directory exists already"));
+    }
+    if !has_commit(project_root, head_oid).await {
+        let refspec = format!("refs/pull/{number}/head");
+        let args = ["fetch", "--no-tags", "--quiet", REMOTE, &refspec];
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        run_git_with(project_root, &args, GIT_TIMEOUT, NO_PROMPT).await?;
+        if !has_commit(project_root, head_oid).await {
+            return Err(CoreError::ReviewHead {
+                number,
+                oid: head_oid.to_owned(),
+            });
+        }
+    }
+    {
+        let (root, toplevel) = (root.clone(), toplevel.clone());
+        blocking(move || make_worktrees_root(&root, &toplevel)).await?;
+    }
+    let args: Vec<OsString> = vec![
+        "worktree".into(),
+        "add".into(),
+        "--detach".into(),
+        path.clone().into(),
+        head_oid.into(),
+    ];
+    git(project_root, &args).await?;
+    tracing::info!(path = %path.display(), number, head_oid, "review worktree added");
+    let project_root = project_root.to_path_buf();
+    blocking(move || workdir_in(&project_root, &toplevel, path, String::new())).await
+}
+
+/// True for a full commit id: 40 or 64 hexadecimal digits.
+fn is_commit_id(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// True when the repository has the commit `oid`.
+async fn has_commit(project_root: &Path, oid: &str) -> bool {
+    let object = format!("{oid}^{{commit}}");
+    let args: Vec<OsString> = vec!["cat-file".into(), "-e".into(), object.into()];
+    run_git(project_root, &args, STATE_TIMEOUT).await.is_ok()
+}
+
 /// Makes the worktree directory, selects the branch and runs `git worktree
 /// add` for `path`. Returns the branch.
 async fn add(
@@ -860,8 +930,23 @@ async fn git(dir: &Path, args: &[OsString]) -> Result<String> {
     run_git(dir, args, GIT_TIMEOUT).await
 }
 
+/// The environment of a git command that can ask for credentials: git
+/// fails instead of a prompt on the terminal of the TUI.
+const NO_PROMPT: &[(&str, &str)] = &[("GIT_TERMINAL_PROMPT", "0")];
+
 /// Runs `git -C <dir> <args>` and returns its stdout.
 pub(crate) async fn run_git(dir: &Path, args: &[OsString], timeout: Duration) -> Result<String> {
+    run_git_with(dir, args, timeout, &[]).await
+}
+
+/// Runs `git -C <dir> <args>` with the extra environment `env` and returns
+/// its stdout.
+async fn run_git_with(
+    dir: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    env: &[(&str, &str)],
+) -> Result<String> {
     let shown = || -> Vec<String> {
         args.iter()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -879,6 +964,7 @@ pub(crate) async fn run_git(dir: &Path, args: &[OsString], timeout: Duration) ->
     for key in GIT_REPO_ENV {
         command.env_remove(key);
     }
+    command.envs(env.iter().copied());
     let started = std::time::Instant::now();
     let output = match tokio::time::timeout(timeout, command.output()).await {
         Err(_) => {
@@ -1174,6 +1260,76 @@ prunable gitdir file points to non-existent location
         run(&root, &["add", "README.md"]);
         run(&root, &["commit", "-q", "-m", "init"]);
         root
+    }
+
+    async fn stdout(dir: &Path, args: &[&str]) -> String {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        run_git(dir, &args, STATE_TIMEOUT)
+            .await
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_review_fetches_the_head_of_the_pull_request_and_detaches_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let base = dir.path().canonicalize().unwrap();
+        let origin = base.join("origin.git");
+        run(&base, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        run(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        run(&root, &["push", "-q", "origin", "main"]);
+        // The head commit of the pull request is only on the remote.
+        let other = base.join("other");
+        run(
+            &base,
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(other.join("change.txt"), "change\n").unwrap();
+        run(&other, &["add", "change.txt"]);
+        run(&other, &["commit", "-q", "-m", "change"]);
+        run(&other, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+        let oid = stdout(&other, &["rev-parse", "HEAD"]).await;
+        assert!(!has_commit(&root, &oid).await);
+
+        let prepared = prepare_review(&root, default_dir(), "bdm-pr7-x", 7, &oid)
+            .await
+            .unwrap();
+        let tree = prepared.worktree;
+        assert_eq!(tree.branch, "");
+        assert_eq!(tree.path, root.join(".bdm/worktrees/bdm-pr7-x"));
+        assert_eq!(stdout(&tree.path, &["rev-parse", "HEAD"]).await, oid);
+        let args: Vec<OsString> = ["symbolic-ref", "-q", "HEAD"].map(OsString::from).to_vec();
+        assert!(run_git(&tree.path, &args, STATE_TIMEOUT).await.is_err());
+        // The state check counts the commit of the pull request.
+        assert_eq!(counts(&root, &tree).await, (0, 0, 1));
+
+        // A second review needs a new name.
+        let err = prepare_review(&root, default_dir(), "bdm-pr7-x", 7, &oid)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err}");
+        // A commit that the fetch does not give, and a text that is not a
+        // commit id.
+        for oid in ["b".repeat(40), "HEAD".to_owned()] {
+            let err = prepare_review(&root, default_dir(), "bdm-pr7-y", 7, &oid)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, CoreError::ReviewHead { number: 7, .. }),
+                "{err}"
+            );
+        }
+        assert!(!root.join(".bdm/worktrees/bdm-pr7-y").exists());
     }
 
     #[tokio::test]
