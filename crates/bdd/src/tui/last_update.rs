@@ -1,4 +1,4 @@
-//! The last change of a bead, as the tree shows it: `bd 5m` or `agent 2h`.
+//! The last change of a bead, as the tree shows it: `bd 5m` or `ag 2h`.
 
 use std::collections::HashMap;
 
@@ -22,7 +22,7 @@ impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Bead => "bd",
-            Self::Agent => "agent",
+            Self::Agent => "ag",
         }
     }
 }
@@ -120,10 +120,7 @@ mod tests {
             // A project session has no bead row.
             activity("", 0),
         ];
-        assert_eq!(
-            labels(&sessions),
-            ["agent 3m", "bd 10m", "bd 10m", "bd 10m"]
-        );
+        assert_eq!(labels(&sessions), ["ag 3m", "bd 10m", "bd 10m", "bd 10m"]);
     }
 
     #[test]

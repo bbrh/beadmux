@@ -1909,13 +1909,14 @@ layout does not change.
 ### 9.8 The last change of a bead
 
 - Each bead row shows the time of the last change of the bead at its right
-  side, after the agent markers: `bd 5m` or `agent 2h`.
-- `bd` shows the age of `updated_at` of the bead. `agent` shows the age of
+  side, after the agent markers: `bd 5m` or `ag 2h`.
+- `bd` shows the age of `updated_at` of the bead. `ag` shows the age of
   the newest `last_activity` of the agent sessions on the bead (8.6). The
   newer time wins. At the same time, `bd` wins.
 - The age is in whole minutes, hours or days: `<1m`, `5m`, `2h`, `3d`.
-- The labels are right-aligned in one column. The column has the width of
-  the widest label.
+- The labels are in one column. The column has the width of the widest
+  label. The source is at the left of the column. Spaces before the age
+  align the ages at the right of the column: `bd  5m`, `ag 12m`.
 - When a title would get less than 12 columns, or less than its full width
   when it is shorter, the tree hides the column on all rows. The check uses
   all rows, so the column does not come and go when the tree scrolls.

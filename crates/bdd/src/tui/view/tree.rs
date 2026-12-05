@@ -347,14 +347,14 @@ fn update_column(
     if fits { column } else { 0 }
 }
 
-/// The update label, right-aligned in a column of `column` columns, for
-/// example `   bd 5m` or `agent 2h`.
+/// The update label in a column of `column` columns: the source at the
+/// left, then the age right-aligned, for example `bd  5m` or `ag 12m`.
 fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'static>> {
     let age_style = if dimmed { theme::faint() } else { theme::dim() };
+    let gap = 1 + column.saturating_sub(update.width());
     vec![
-        Span::raw(" ".repeat(column.saturating_sub(update.width()))),
         Span::styled(update.source.as_str(), theme::faint()),
-        Span::raw(" "),
+        Span::raw(" ".repeat(gap)),
         Span::styled(update.age.clone(), age_style),
     ]
 }

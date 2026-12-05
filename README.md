@@ -141,7 +141,7 @@ committed, or commits that are not in the base branch.
 - A separate configuration for the tmux server of `bdd`, so your
   `~/.tmux.conf` cannot change the agent panes (setting `tmux.user_config`).
 - The time of the last change of each bead, at the right side of its row.
-  `bd 5m` shows a change of the bead record. `agent 2h` shows the last hook
+  `bd 5m` shows a change of the bead record. `ag 2h` shows the last hook
   event of an agent session on the bead. The newer change wins. The age is
   in minutes, hours or days. When the tree panel is too narrow for the
   titles, the tree hides the times.
