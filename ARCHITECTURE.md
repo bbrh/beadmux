@@ -798,6 +798,10 @@ or a path.
   server removes the current parent. Thus `HttpClient` reads the new parent
   before a create or an edit with a parent. A 404 gives
   `BeadsError::NotFound` with the parent id, and no write occurs.
+- The create body and the patch also carry `design`, `acceptance_criteria`,
+  `notes`, `assignee` and `labels`, with the names of the bead JSON.
+  `labels` is an array that replaces all labels. An empty text removes the
+  value, as for `description`, and an empty array removes all labels.
 - The hooks of `bd` do not run for the writes of the API.
 - `GET /v0/beads/events` gives `{"head": <seq>, "records": [...]}`. The
   records have the shape of 7.3. `since` is a signed 64-bit number, and
@@ -806,15 +810,6 @@ or a path.
 - `bd serve --addr` accepts only a numeric IP address. At the start it
   prints `bd serve: listening on http://<address>`. On macOS, it refuses a
   `BEADS_DIR` under `/private/tmp` (`unsafe location`).
-
-**Not yet checked by the contract test.** The create body and the patch
-also carry `design`, `acceptance_criteria`, `notes`, `assignee` and
-`labels` (an array that replaces all labels), with the names of the bead
-JSON. An empty text removes the value, as for `description`. The error texts
-of `bd` 1.3.4 tell the client to use the names of the bead JSON, so a wrong
-name gives an error, not a silent loss. The test
-`real_bd_serve_matches_the_http_client` checks these fields. Run it outside
-a sandbox that blocks a local port.
 
 **Journal follow.** `HttpClient` reads `GET /v0/beads/events` every second.
 The first read gives the head, so the follow gives only new records. A head
