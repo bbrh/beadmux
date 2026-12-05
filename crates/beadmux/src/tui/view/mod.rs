@@ -55,8 +55,10 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         cursor = Some(position);
     }
     status::render(app, areas.status, buf);
-    if let Some(selection) = &app.selection {
-        selection.highlight(buf);
+    if let Some(selection) = &app.selection
+        && let Some(top) = app.selection_top(selection)
+    {
+        selection.highlight(buf, top);
     }
     if let Some(position) = overlay::render(app, area, buf) {
         cursor = Some(position);

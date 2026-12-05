@@ -1443,8 +1443,12 @@ alternate screen flag.
 **`capture-pane`** (the fallback, an exited session and the history
 view): `PaneStream` runs `tmux capture-pane -p -e -N -t <name>`, with
 `-S -<offset>` for a scroll offset. The same tmux call runs
-`display-message -p` for the cursor and for `#{alternate_on}`: true when
-the program in the pane uses the alternate screen. `ansi-to-tui` converts
+`display-message -p` for the cursor, for `#{alternate_on}` (true when
+the program in the pane uses the alternate screen) and for
+`#{history_size}`. A capture starts at the first history line when the
+history is shorter than the offset, so the history size gives the pane line
+of each captured line (9.9). A frame of a mirror has no history size.
+`ansi-to-tui` converts
 the text. A live session without a mirror gets a capture every interval,
 and at once after each round of the input queue (9.4). An exited session
 gets one capture. The history view of a mirrored session gets a capture
@@ -1463,7 +1467,8 @@ The scroll keys of the Agent view (9.3) have two modes:
 - **History**: the program in the pane draws on the normal screen. tmux
   keeps the lines that leave the screen (`history-limit 10000`). `bdm`
   keeps the scroll offset and captures with `-S -<offset>`. The mirror has
-  no history.
+  no history. During a selection drag in the pane, the capture can start
+  above the scroll offset, at the first selected line (9.9).
 - **Alternate screen**: the program in the pane uses the alternate screen,
   for example Claude Code with the setting `"tui": "fullscreen"`. tmux
   keeps no history for this screen, and the program keeps its own scroll
@@ -2662,6 +2667,7 @@ The TUI uses one state value and a pure update function.
 enum Msg {                               // extract
     Key(KeyEvent),
     Mouse(MouseEvent),                   // a button or a wheel event (9.9)
+    EdgeScroll,                          // the scroll timer of a selection drag past an edge (9.9)
     Paste(String),
     Resize(u16, u16),
     Tick(DateTime<Utc>),
@@ -2676,7 +2682,7 @@ enum Msg {                               // extract
     BeadActionDone(BeadAction, Result<(), String>),
     BeadCreated(NewBead, Result<BeadId, String>),
     EditorClosed { target: EditorTarget, result: EditResult },
-    PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor> },
+    PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor>, history: Option<u32> },
     InputFailed { name: String, error: String },
     TerminalDirs { dirs: Vec<TerminalDir>, error: Option<String> },
     Terminals(Arc<Vec<TerminalView>>),
@@ -3181,33 +3187,65 @@ terminal too.
   - while the help is open, at each position, scrolls the help 3 lines.
 - A drag with the left button selects text (`select.rs`):
   - The press starts a selection in the content area of its panel: the
-    area without the border and the padding column. The press also does
-    the click above, so a press in the Agent view also gives the live
-    focus. A press on a border, on the separator, on the panel title or
-    on the status bar starts no selection.
+    area without the border and the padding column. In the Agent view,
+    the pane has the rows below the status line. The press also does the
+    click above, and the selection starts on the screen after the click.
+    Thus a press that gives the live focus starts the selection at the
+    live end of the pane. A press on a border, on the separator, on the
+    panel title or on the status bar starts no selection.
   - Each drag event moves the end of the selection. The selection stays
     in the content area of the panel of the press. A drag position out of
     the area goes to the nearest cell in the area. Above the area, the end
     goes to the start of the first row. Below the area, it goes to the end
     of the last row. Thus the borders, the padding, the separator and the
     other panel are never in the selection.
+  - The selection keeps content positions: a content line and a screen
+    column. In the Details view, the content line is the line of the
+    wrapped document. In the pane of the Agent view, it is the pane line:
+    0 is the first visible line of the pane, and a history line is
+    negative. On the tree panel, on the status line of the Agent view and
+    on the other texts of the right panel, it is the row in the area.
   - The selection goes from the press to the end in the order of the
-    text, as in a terminal: the first row from the press, the full rows
-    between, the last row to the end. The view shows the selected cells in
-    reverse video. A cell that is already in reverse video becomes normal.
-  - The release copies the text and ends the selection. `update` draws
-    the screen with `view::draw` into a buffer and reads the selected
-    cells, so the copy has the text that the user sees. Each row gives one
-    line without the spaces at its end. The empty rows at the end are not
-    in the copy. A wide character is in the copy when its first cell is
-    selected. A long line that the view wraps gives one line for each row.
+    text, as in a terminal: the first line from the press, the full lines
+    between, the last line to the end. The view shows the selected cells
+    that are on the screen in reverse video. A cell that is already in
+    reverse video becomes normal.
+  - A drag past the top or the bottom edge of the area scrolls the
+    Details view or the pane history. The rows above the pane, also the
+    status line of the Agent view, are past the top edge. While the last
+    drag position is past the edge, the main loop sends
+    `Msg::EdgeScroll` each 50 ms. Each tick scrolls the panel and moves
+    the end of the selection to the first or the last row again. The
+    step is 1 line. It grows by 1 line after each 20 ticks at the same
+    edge, to at most a half page. The Details view stops at its first and
+    its last line.
+  - In the pane, a tick changes the scroll offset (9.3), and the next
+    tick waits for the frame of the new offset. Thus the end of the
+    selection moves only to lines that the frame has. The scroll stops at
+    the live end and at the first history line (`#{history_size}`). While
+    the selection starts above the scroll offset, the stream target asks
+    for more history (`PaneStream` captures from the first selected
+    line), so the frame keeps all selected lines. A pane in the alternate
+    screen has no history and does not scroll. The tree panel and the
+    other texts do not scroll.
+  - A scroll with the wheel during the drag also keeps the selection on
+    its text. A change of the selected row or of the view ends a
+    selection in the right panel without a copy.
+  - The release copies the text and ends the selection. In the Details
+    view and in the pane, `update` draws each selected content line into
+    a buffer of one row, so the copy also has the lines that scrolled out
+    of the panel. For the other texts, `update` draws the screen with
+    `view::draw` into a buffer and reads the selected cells. Thus the copy
+    has the text that the view shows. Each row gives one line without the
+    spaces at its end. The empty rows at the end are not in the copy. A
+    wide character is in the copy when its first cell is selected. A long
+    line that the view wraps gives one line for each row.
   - A press and a release on the same cell select nothing. A selection
     with only spaces copies nothing. A dialog that opens during the drag,
     a resize, or the next press ends the selection without a copy.
-  - The selection uses screen positions. A scroll or new pane output
-    during the drag changes the text below the selection. The release
-    copies the text of that moment. A drag to an edge does not scroll the
-    panel.
+  - New pane output that scrolls the pane moves the pane lines, so it
+    changes the text below a selection in the pane. The release copies
+    the text of that moment.
 - `Cmd::Copy` gives the text to the system clipboard (`clipboard.rs`). The
   main loop runs it, because it can need the terminal:
   - First, a clipboard program reads the text from stdin: `pbcopy` on

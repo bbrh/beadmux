@@ -9,6 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, PROJECT_ID};
+use crate::tui::layout;
 use crate::tui::summary::git_state;
 use crate::tui::text;
 use crate::tui::theme;
@@ -169,12 +170,7 @@ fn pane(
     area: Rect,
     buf: &mut Buffer,
 ) -> Option<Position> {
-    let body = Rect::new(
-        area.x,
-        area.y + 1,
-        area.width,
-        area.height.saturating_sub(1),
-    );
+    let body = layout::pane_area(area);
     let frame = app.frames.get(name);
     let error = app.pane_errors.get(name);
     // An exited agent keeps its last frame: it often shows why it stopped.
@@ -196,19 +192,9 @@ fn pane(
             return None;
         }
     };
-    let lines = &frame.text.lines;
-    let used = lines
-        .iter()
-        .rposition(|l| l.spans.iter().any(|s| !s.content.trim().is_empty()))
-        .map_or(0, |i| i + 1);
-    // At the live end, keep the bottom of the output (the input box) on the
-    // screen when the pane is taller than the panel.
-    let skip = if app.agent_scroll == 0 {
-        used.saturating_sub(usize::from(body.height))
-    } else {
-        0
-    };
-    for (y, line) in (body.y..body.bottom()).zip(lines.iter().take(used).skip(skip)) {
+    let top = frame.top(app.agent_scroll, body.height);
+    for (y, line) in (body.y..body.bottom()).zip(top..) {
+        let Some(line) = frame.line(line) else { break };
         buf.set_line(body.x, y, line, body.width);
     }
     let focused = app.focus.as_ref().is_some_and(|f| f.name == name);
@@ -216,7 +202,7 @@ fn pane(
     if !focused || app.agent_scroll > 0 {
         return None;
     }
-    let row = usize::from(cursor.y).checked_sub(skip)?;
+    let row = i64::from(cursor.y) - top;
     let y = body.y.checked_add(u16::try_from(row).ok()?)?;
     let x = body.x.checked_add(cursor.x)?;
     (y < body.bottom() && x < body.right()).then_some(Position::new(x, y))

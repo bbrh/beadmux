@@ -26,7 +26,7 @@ use crossterm::event::{
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::text::Text;
+use ratatui::text::{Line, Text};
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
@@ -34,9 +34,9 @@ use super::editor::{self, EditResult};
 use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, ExitKey};
 use super::last_update::{self, LastUpdate};
-use super::layout::{self, Areas, Panel};
+use super::layout::{self, Areas, Panel, pane_area};
 use super::mark::AgentMark;
-use super::select::Selection;
+use super::select::{self, Edge, Selection, Source};
 use super::text;
 use super::{details, help, theme, view};
 use crate::context::ToolReport;
@@ -55,6 +55,10 @@ const JUMP_ROWS: isize = 13;
 /// The lines that one wheel event scrolls in the Details view, in the pane
 /// history and in the help.
 const WHEEL_LINES: isize = 3;
+
+/// The ticks of the scroll timer after which a drag past the edge of a
+/// panel scrolls one more line in each tick (ARCHITECTURE 9.9).
+const EDGE_TICKS_PER_LINE: u32 = 20;
 
 /// The wheel events in one direction that send one `PgUp` or `PgDn` to a
 /// pane in the alternate screen. One key scrolls a half screen in Claude
@@ -149,6 +153,10 @@ pub enum Msg {
     /// A mouse button or a wheel event (ARCHITECTURE 9.9). The main loop
     /// does not send the mouse moves without a button.
     Mouse(MouseEvent),
+    /// The scroll timer of a selection drag past the top or the bottom
+    /// edge of a panel (9.9). The main loop sends it while
+    /// [`App::edge_scroll_due`] is true.
+    EdgeScroll,
     /// Text from a bracketed paste.
     Paste(String),
     Resize(u16, u16),
@@ -200,6 +208,9 @@ pub enum Msg {
         cursor: Option<PaneCursor>,
         /// The program in the pane uses the alternate screen.
         alternate: bool,
+        /// The history size of the pane. A frame of a pane mirror does not
+        /// have it.
+        history: Option<u32>,
     },
     PaneError {
         name: String,
@@ -563,6 +574,67 @@ pub struct PaneView {
     /// Claude Code with the setting `"tui": "fullscreen"`. The pane then has
     /// no history, and the scroll keys go to the program.
     pub alternate: bool,
+    /// The history lines that the capture asked for.
+    pub scrollback: u32,
+    /// The history size of the pane. `None` for a frame of a pane mirror.
+    pub history: Option<u32>,
+    /// The number of lines up to the last line with text.
+    used: usize,
+}
+
+impl PaneView {
+    pub fn new(
+        text: Text<'static>,
+        cursor: Option<PaneCursor>,
+        alternate: bool,
+        scrollback: u32,
+        history: Option<u32>,
+    ) -> Self {
+        let used = text
+            .lines
+            .iter()
+            .rposition(|l| l.spans.iter().any(|s| !s.content.trim().is_empty()))
+            .map_or(0, |i| i + 1);
+        Self {
+            text,
+            cursor,
+            alternate,
+            scrollback,
+            history,
+            used,
+        }
+    }
+
+    /// The pane line of the first line of the text. Line 0 is the first
+    /// visible line of the pane, and a history line is negative. A capture
+    /// starts at the first history line when the history is shorter than
+    /// the scroll back.
+    pub fn first(&self) -> i64 {
+        let lines = self
+            .history
+            .map_or(self.scrollback, |h| h.min(self.scrollback));
+        -i64::from(lines)
+    }
+
+    /// The pane line at the top of the pane area of `height` rows, with the
+    /// scroll offset `scroll` of the Agent view. At the live end, the
+    /// bottom of the output (the input box) stays on the screen when the
+    /// pane is taller than the panel, and the history stays above.
+    pub fn top(&self, scroll: u32, height: u16) -> i64 {
+        let first = self.first();
+        if scroll == 0 {
+            let used = i64::try_from(self.used).unwrap_or(i64::MAX);
+            (first + used - i64::from(height)).max(0)
+        } else {
+            (-i64::from(scroll)).max(first)
+        }
+    }
+
+    /// The text of the pane line `line`, up to the last line with text.
+    pub fn line(&self, line: i64) -> Option<&Line<'static>> {
+        let index = usize::try_from(line - self.first()).ok()?;
+        self.text.lines.get(index).filter(|_| index < self.used)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1629,30 +1701,37 @@ impl App {
             return false;
         }
         let target = hit::target(self, mouse.column, mouse.row);
-        // A press starts a selection. A selection that did not get its
-        // release goes away.
-        let mut cleared = false;
-        if up.is_none() {
-            cleared = self.selection.take().is_some_and(|s| s.is_active());
-            let area = match target.panel() {
-                Some(Panel::Tree) => self.areas().tree,
-                Some(Panel::Right) => self.areas().right,
-                None => None,
-            };
-            self.selection = area.and_then(|area| Selection::start(area, mouse.column, mouse.row));
-        }
-        match (up, target.panel()) {
-            (Some(up), Some(Panel::Right)) => self.wheel_right(up, cmds),
+        let panel = target.panel();
+        // A selection that did not get its release goes away.
+        let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
+        let changed = match (up, panel) {
+            (Some(up), Some(Panel::Right)) => {
+                self.wheel_right(up, cmds);
+                true
+            }
             (None, Some(Panel::Tree)) if self.focus.is_some() => {
                 self.focus = None;
                 self.click(target, cmds);
+                true
             }
-            _ if self.focus.is_some() => return cleared,
-            (Some(up), Some(Panel::Tree)) => self.select_by(if up { -1 } else { 1 }),
-            (Some(_), None) => return false,
-            (None, _) => return self.click(target, cmds) || cleared,
+            _ if self.focus.is_some() => cleared,
+            (Some(up), Some(Panel::Tree)) => {
+                self.select_by(if up { -1 } else { 1 });
+                true
+            }
+            (Some(_), None) => false,
+            (None, _) => self.click(target, cmds) || cleared,
+        };
+        // A press starts a selection on the screen after the click: a
+        // click that gives the live focus shows the live end of the pane.
+        if up.is_none() {
+            self.selection = panel.and_then(|panel| {
+                let (area, source) = self.selection_source(panel, mouse.row)?;
+                let top = self.content_top(&source, area)?;
+                Selection::start(area, source, mouse.column, mouse.row, top)
+            });
         }
-        true
+        changed
     }
 
     /// A drag with the left button: it moves the separator after a press on
@@ -1665,13 +1744,15 @@ impl App {
         if self.overlay.is_some() {
             return self.selection.take().is_some_and(|s| s.is_active());
         }
-        self.selection.as_mut().is_some_and(|s| s.drag(column, row))
+        let top = self.selection.as_ref().and_then(|s| self.selection_top(s));
+        match (top, self.selection.as_mut()) {
+            (Some(top), Some(selection)) => selection.drag(column, row, top),
+            _ => false,
+        }
     }
 
     /// The release of the left button: it ends a drag of the separator, or
-    /// copies the selected text and ends the selection. The text comes from
-    /// the screen that the view draws, so the copy has the text that the
-    /// user sees.
+    /// copies the selected text and ends the selection.
     fn release(&mut self, cmds: &mut Vec<Cmd>) -> bool {
         if self.end_separator_drag(cmds) {
             return true;
@@ -1679,15 +1760,202 @@ impl App {
         let Some(selection) = self.selection.take().filter(Selection::is_active) else {
             return false;
         };
-        if self.overlay.is_none() {
-            let mut buf = Buffer::empty(self.screen);
-            view::draw(self, self.screen, &mut buf);
-            let text = selection.text(&buf);
-            if !text.trim().is_empty() {
-                cmds.push(Cmd::Copy(text));
-            }
+        if self.overlay.is_none()
+            && let Some(text) = self.selected_text(&selection)
+            && !text.trim().is_empty()
+        {
+            cmds.push(Cmd::Copy(text));
         }
         true
+    }
+
+    /// The content area and the text source of a selection that starts
+    /// with a press on `row` in `panel`. In the Agent view, the pane has
+    /// the rows below the status line.
+    fn selection_source(&self, panel: Panel, row: u16) -> Option<(Rect, Source)> {
+        let areas = self.areas();
+        let area = match panel {
+            Panel::Tree => return Some((areas.tree?, Source::Screen)),
+            Panel::Right => areas.right?,
+        };
+        if self.details_shown() {
+            return Some((area, Source::Details));
+        }
+        match self.shown_pane() {
+            Some((name, _)) if row > area.y => {
+                Some((pane_area(area), Source::Pane(name.to_owned())))
+            }
+            _ => Some((area, Source::Screen)),
+        }
+    }
+
+    /// The content line of the first row of `area` for `source`. `None`
+    /// when the screen no longer shows `source` in `area`.
+    fn content_top(&self, source: &Source, area: Rect) -> Option<i64> {
+        let areas = self.areas();
+        match source {
+            Source::Screen => (areas.tree == Some(area) || areas.right == Some(area)).then_some(0),
+            Source::Details => (areas.right == Some(area) && self.details_shown())
+                .then(|| i64::try_from(self.detail_scroll).unwrap_or(i64::MAX)),
+            Source::Pane(name) => {
+                let (shown, frame) = self.shown_pane()?;
+                (shown == name && areas.right.map(pane_area) == Some(area))
+                    .then(|| frame.top(self.agent_scroll, area.height))
+            }
+        }
+    }
+
+    /// The content line of the first row of the area of `selection`.
+    /// `None` when the screen no longer shows the text of the selection.
+    pub fn selection_top(&self, selection: &Selection) -> Option<i64> {
+        self.content_top(selection.source(), selection.area())
+    }
+
+    /// True when the right panel shows the Details view of a row.
+    fn details_shown(&self) -> bool {
+        self.right_view() == PanelView::Details
+            && (self.selected_id().is_some() || self.pr_section_selected())
+    }
+
+    /// The pane that the Agent view shows: the name of the session or of
+    /// the terminal, and its last frame. `None` when the view shows a
+    /// text in place of a frame.
+    fn shown_pane(&self) -> Option<(&str, &PaneView)> {
+        if self.right_view() != PanelView::Agent {
+            return None;
+        }
+        let (name, live) = match self.selected_terminal() {
+            Some(terminal) => (terminal.name.as_str(), true),
+            None => {
+                let view = self.selected_session()?;
+                (view.session.name.as_str(), view.is_live())
+            }
+        };
+        let frame = self.frames.get(name)?;
+        // An exited agent keeps its last frame.
+        (!live || !self.pane_errors.contains_key(name)).then_some((name, frame))
+    }
+
+    /// The selected text. In the Details view and in a pane, the text
+    /// comes from the lines of the content, so it has also the lines that
+    /// scrolled out of the panel. Other texts come from the screen that the
+    /// view draws. Thus the copy has the text that the user sees.
+    fn selected_text(&self, selection: &Selection) -> Option<String> {
+        self.selection_top(selection)?;
+        let area = selection.area();
+        let draw = |line: Option<&Line<'_>>, row: &mut Buffer| {
+            if let Some(line) = line {
+                row.set_line(area.x, 0, line, area.width);
+            }
+        };
+        let text = match selection.source() {
+            Source::Screen => {
+                let mut screen = Buffer::empty(self.screen);
+                view::draw(self, self.screen, &mut screen);
+                selection.text(|line, row| select::screen_row(&screen, area, line, row))
+            }
+            Source::Details => {
+                let lines = details::selected_lines(self, area.width);
+                selection.text(|line, row| {
+                    draw(usize::try_from(line).ok().and_then(|i| lines.get(i)), row);
+                })
+            }
+            Source::Pane(_) => {
+                let (_, frame) = self.shown_pane()?;
+                selection.text(|line, row| draw(frame.line(line), row))
+            }
+        };
+        Some(text)
+    }
+
+    /// True while a selection drag is past the top or the bottom edge of
+    /// the Details view or of a pane. The main loop then sends
+    /// [`Msg::EdgeScroll`] at a short interval.
+    pub fn edge_scroll_due(&self) -> bool {
+        self.overlay.is_none()
+            && self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.edge().is_some() && *s.source() != Source::Screen)
+    }
+
+    /// One tick of the scroll timer: the panel of a selection drag past an
+    /// edge scrolls, and the end of the selection goes to the drag
+    /// position again. The step grows by one line after each
+    /// [`EDGE_TICKS_PER_LINE`] ticks, to at most a half page. Returns false
+    /// when nothing changed.
+    fn edge_scroll(&mut self) -> bool {
+        if !self.edge_scroll_due() {
+            return false;
+        }
+        let half_page = u32::try_from(self.page() / 2).unwrap_or(1).max(1);
+        let Some(selection) = self.selection.as_mut() else {
+            return false;
+        };
+        let Some(edge) = selection.edge() else {
+            return false;
+        };
+        let lines = (1 + selection.tick() / EDGE_TICKS_PER_LINE).min(half_page);
+        let scrolled = match selection.source().clone() {
+            Source::Screen => false,
+            Source::Details => {
+                let before = self.detail_scroll;
+                let lines = usize::try_from(lines).unwrap_or(1);
+                self.detail_scroll = match edge {
+                    Edge::Top => before.saturating_sub(lines),
+                    Edge::Bottom => before.saturating_add(lines).min(self.detail_max_scroll()),
+                };
+                self.detail_scroll != before
+            }
+            Source::Pane(name) => self.edge_scroll_pane(&name, edge, lines),
+        };
+        let top = self.selection.as_ref().and_then(|s| self.selection_top(s));
+        let moved = match (top, self.selection.as_mut()) {
+            (Some(top), Some(selection)) => selection.follow(top),
+            _ => false,
+        };
+        scrolled || moved
+    }
+
+    /// Scrolls the history of the pane `name` by `lines` for a selection
+    /// drag past `edge`. The next step waits for the frame of the last
+    /// step, so the selection reads the lines that the panel shows. A pane
+    /// in the alternate screen has no history and does not scroll.
+    fn edge_scroll_pane(&mut self, name: &str, edge: Edge, lines: u32) -> bool {
+        let Some(frame) = self.frames.get(name) else {
+            return false;
+        };
+        let current = self
+            .stream
+            .as_ref()
+            .is_some_and(|t| t.name == name && t.scrollback == frame.scrollback);
+        if frame.alternate || !current {
+            return false;
+        }
+        let before = self.agent_scroll;
+        self.agent_scroll = match edge {
+            Edge::Top => {
+                let max = frame
+                    .history
+                    .map_or(MAX_SCROLLBACK, |h| h.min(MAX_SCROLLBACK));
+                before.saturating_add(lines).min(max.max(before))
+            }
+            Edge::Bottom => before.saturating_sub(lines),
+        };
+        self.agent_scroll != before
+    }
+
+    /// The history lines that the pane stream captures for the pane
+    /// `name`: the scroll offset, or more while a selection in the pane
+    /// starts above it. Thus the frame has all selected lines.
+    fn stream_scrollback(&self, name: &str) -> u32 {
+        let held = match &self.selection {
+            Some(selection) if matches!(selection.source(), Source::Pane(n) if n == name) => {
+                u32::try_from(selection.first_line().saturating_neg()).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        self.agent_scroll.max(held.min(MAX_SCROLLBACK))
     }
 
     /// A wheel event over the right panel: it scrolls as the scroll keys.
@@ -3271,6 +3539,16 @@ impl App {
         let selected = self.selected_id().cloned();
         let selected_pr = self.selected_pr().map(|pr| pr.number);
         if selected != self.selected || selected_pr != self.selected_pr_number {
+            // A selection in the right panel loses its text. A press in
+            // the tree selects a row and keeps its selection.
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|s| *s.source() != Source::Screen)
+            {
+                self.selection = None;
+                self.dirty = true;
+            }
             self.selected_pr_number = selected_pr;
             self.detail_scroll = 0;
             self.agent_scroll = 0;
@@ -3288,6 +3566,14 @@ impl App {
         }
         if let Some(index) = index {
             self.scroll_tree_to(index);
+        }
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| self.selection_top(s).is_none())
+        {
+            self.selection = None;
+            self.dirty = true;
         }
         self.sync_focus();
         self.sync_detail(cmds);
@@ -3411,7 +3697,7 @@ impl App {
             .map(|t| StreamTarget {
                 name: t.name.clone(),
                 size: self.pane_size(),
-                scrollback: self.agent_scroll,
+                scrollback: self.stream_scrollback(&t.name),
                 live: true,
                 attached: t.attached,
                 focused: self.focus.as_ref().is_some_and(|f| f.name == t.name),
@@ -3422,7 +3708,7 @@ impl App {
             self.selected_session().map(|s| StreamTarget {
                 name: s.session.name.clone(),
                 size: self.pane_size(),
-                scrollback: self.agent_scroll,
+                scrollback: self.stream_scrollback(&s.session.name),
                 live: s.is_live(),
                 attached: s.attached,
                 focused: self
@@ -3455,6 +3741,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     match msg {
         Msg::Key(key) => app.on_key(key, &mut cmds),
         Msg::Mouse(mouse) => changed = app.on_mouse(mouse, &mut cmds),
+        Msg::EdgeScroll => changed = app.edge_scroll(),
         Msg::Paste(text) => app.on_paste(text, &mut cmds),
         Msg::Resize(w, h) => {
             app.screen = Rect::new(0, 0, w, h);
@@ -3500,6 +3787,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             text,
             cursor,
             alternate,
+            history,
         } => {
             let current = app
                 .stream
@@ -3511,11 +3799,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
                 if alternate {
                     app.agent_scroll = 0;
                 }
-                let frame = PaneView {
-                    text,
-                    cursor,
-                    alternate,
-                };
+                let frame = PaneView::new(text, cursor, alternate, scrollback, history);
                 app.frames.insert(name, frame);
             }
         }

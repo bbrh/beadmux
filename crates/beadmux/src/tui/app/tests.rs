@@ -1070,6 +1070,7 @@ fn frames_keep_the_cursor() {
             text: Text::raw("> hi"),
             cursor: Some(cursor),
             alternate: false,
+            history: None,
         },
     );
     assert_eq!(app.frames["bdm-bdtest-hkd_1"].cursor, Some(cursor));
@@ -1129,6 +1130,7 @@ fn alternate_frame(scrollback: u32) -> Msg {
         text: Text::raw("> hi"),
         cursor: None,
         alternate: true,
+        history: None,
     }
 }
 
@@ -1242,6 +1244,7 @@ fn frames_for_an_old_target_are_dropped() {
         text: Text::raw("hello"),
         cursor: None,
         alternate: false,
+        history: None,
     };
     update(&mut app, frame(7));
     assert!(app.frames.is_empty());

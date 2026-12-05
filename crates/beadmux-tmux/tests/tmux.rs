@@ -635,6 +635,7 @@ async fn capture_with_state_returns_the_text_the_cursor_and_the_screen() {
     let cursor = state.cursor;
     assert_eq!((cursor.x, cursor.y, cursor.visible), (3, 2, true), "{text}");
     assert!(!state.alternate, "cat draws on the normal screen");
+    assert_eq!(state.history, 0, "the output fits on the screen");
     assert_eq!(text.lines().count(), 24, "{text:?}");
     assert_eq!(
         text.lines().take(3).collect::<Vec<_>>(),

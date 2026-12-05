@@ -47,6 +47,10 @@ use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
 
+/// The interval of the scroll timer while a selection drag is past the top
+/// or the bottom edge of a panel (ARCHITECTURE 9.9).
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// Runs the TUI until the user quits. The agents continue to run.
 pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
     let AppContext {
@@ -143,6 +147,8 @@ async fn main_loop(
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut edge_ticker = tokio::time::interval(EDGE_SCROLL_INTERVAL);
+    edge_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         while let Some(cmd) = queue.pop_front() {
             match cmd {
@@ -199,6 +205,7 @@ async fn main_loop(
             },
             Some(msg) = rx.recv() => msg,
             _ = ticker.tick() => Msg::Tick(Utc::now()),
+            _ = edge_ticker.tick(), if app.edge_scroll_due() => Msg::EdgeScroll,
         };
         queue.extend(update(app, msg));
         while let Ok(msg) = rx.try_recv() {
