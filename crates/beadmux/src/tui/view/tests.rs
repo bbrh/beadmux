@@ -492,6 +492,28 @@ fn a_pull_request_row_shows_the_mark_of_its_review_agents() {
 }
 
 #[test]
+fn a_pull_request_that_is_not_in_the_list_keeps_a_row_with_its_review_mark() {
+    let mut app = testutil::with_prs(110, 24);
+    let mut list = testutil::sessions().as_ref().clone();
+    let mut review = session("", AgentStatus::Waiting);
+    review.session.name = "bdm-pr5-demo".to_owned();
+    review.session.review = Some(beadmux_core::Review {
+        number: 5,
+        url: "https://example.test/demo/pull/5".to_owned(),
+        head_oid: format!("{:040x}", 5),
+    });
+    list.push(review);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let frame = draw(&app);
+    // The status bar names the pull request too, without the glyph.
+    let rows: Vec<&str> = frame.lines().filter(|line| line.contains("· #5")).collect();
+    assert_eq!(rows.len(), 1, "{frame}");
+    let tree = rows[0].split('│').nth(1).unwrap_or_default();
+    assert!(tree.contains("· #5 not in the list"), "{tree:?}");
+    assert!(tree.contains(AgentStatus::Waiting.glyph()), "{tree:?}");
+}
+
+#[test]
 fn stop_terminal_and_remove_dialogs_name_the_terminals() {
     let mut app = loaded(110, 14);
     update(&mut app, Msg::Terminals(testutil::terminals()));

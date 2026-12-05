@@ -1,14 +1,18 @@
 //! The Details view of a pull request row and of the title row of the pull
-//! request section (ARCHITECTURE 8.16).
+//! request section (ARCHITECTURE 8.16), and of a pull request that is not
+//! in the list and has review agents (8.17).
 
 use beadmux_core::config::PrScope;
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use super::app::{App, review_key};
+use super::app::{App, GonePr, review_key};
 use super::text::{self, DocLine};
 use super::theme;
+
+/// The title of a pull request that is not in the list.
+pub const NOT_LISTED: &str = "not in the list";
 
 /// The width of the field names.
 const NAME: usize = 9;
@@ -107,19 +111,7 @@ pub fn pr_document(app: &App, pr: &OpenPullRequest) -> Vec<DocLine> {
     }
     out.push(field("branch", branch));
     if let Some(id) = app.prs.bead_of(pr.number) {
-        let title = app
-            .tree
-            .as_ref()
-            .and_then(|t| t.bead(id))
-            .map(|b| b.title.clone())
-            .unwrap_or_default();
-        out.push(field(
-            "bead",
-            vec![
-                Span::styled(id.to_string(), theme::dim()),
-                Span::raw(format!("  {title}")),
-            ],
-        ));
+        out.push(bead_field(app, id.as_str()));
     }
     out.push(field(
         "updated",
@@ -129,7 +121,61 @@ pub fn pr_document(app: &App, pr: &OpenPullRequest) -> Vec<DocLine> {
         )],
     ));
     out.push(field("url", vec![Span::raw(pr.url.clone())]));
-    let reviews = app.sessions_of(&review_key(pr.number));
+    out.push(reviews_field(app, pr.number));
+    out
+}
+
+/// The document of a pull request that is not in the list: the data of
+/// its review session record and its review agents.
+pub fn gone_document(app: &App, pr: GonePr<'_>) -> Vec<DocLine> {
+    let mut out = vec![
+        DocLine::new(vec![
+            Span::styled(format!("#{}", pr.number), theme::accent_bold()),
+            Span::raw(" "),
+            Span::styled(NOT_LISTED, theme::dim()),
+        ]),
+        field(
+            "state",
+            vec![Span::styled(
+                "not in the list: closed, or not in the scope of the list",
+                theme::dim(),
+            )],
+        ),
+    ];
+    if !pr.bead.is_empty() {
+        out.push(bead_field(app, pr.bead));
+    }
+    out.push(field("url", vec![Span::raw(pr.url.to_owned())]));
+    out.push(reviews_field(app, pr.number));
+    out.push(DocLine::blank());
+    out.push(line(
+        "The row stays until the review sessions are gone. D removes an exited review agent and its worktree.",
+        theme::dim(),
+    ));
+    out
+}
+
+/// The bead of a pull request: the id and the title.
+fn bead_field(app: &App, id: &str) -> DocLine {
+    let title = app
+        .tree
+        .as_ref()
+        .and_then(|t| t.bead(&id.into()))
+        .map(|b| b.title.clone())
+        .unwrap_or_default();
+    field(
+        "bead",
+        vec![
+            Span::styled(id.to_owned(), theme::dim()),
+            Span::raw(format!("  {title}")),
+        ],
+    )
+}
+
+/// The review agents of the pull request `number`: the count and the live
+/// count.
+fn reviews_field(app: &App, number: u64) -> DocLine {
+    let reviews = app.sessions_of(&review_key(number));
     let live = reviews.iter().filter(|view| view.is_live()).count();
     let reviews = match reviews.len() {
         0 => Span::styled("none. Press s to start a review agent.", theme::dim()),
@@ -137,8 +183,7 @@ pub fn pr_document(app: &App, pr: &OpenPullRequest) -> Vec<DocLine> {
         1 => Span::raw("1 agent, exited"),
         n => Span::raw(format!("{n} agents, {live} live")),
     };
-    out.push(field("reviews", vec![reviews]));
-    out
+    field("reviews", vec![reviews])
 }
 
 /// The document of the title row: the scope, the count and the state of
@@ -172,9 +217,21 @@ pub fn list_document(app: &App) -> Vec<DocLine> {
             "{linked} with a bead, also as a row below the bead"
         ))],
     ));
+    let gone = app.gone_prs().len();
+    if gone > 0 {
+        let text = match gone {
+            1 => "1 pull request with review agents is not in the list".to_owned(),
+            n => format!("{n} pull requests with review agents are not in the list"),
+        };
+        out.push(field("reviews", vec![Span::raw(text)]));
+    }
     if let Some(error) = &prs.error {
         heading(&mut out, "Last error");
         out.push(line(error, theme::error()));
+    }
+    if let Some(reason) = &prs.unavailable {
+        heading(&mut out, "Not available");
+        out.push(line(reason, theme::dim()));
     }
     heading(&mut out, "Keys");
     for text in [

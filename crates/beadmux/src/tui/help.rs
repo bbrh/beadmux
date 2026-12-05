@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::app::{App, review_key};
+use super::app::{App, PrItem, review_key};
 use super::keymap::{self, When};
 use super::text::{self, DocLine};
 use super::theme;
@@ -178,6 +178,7 @@ fn usable(app: &App, when: When) -> bool {
         When::Review => {
             tmux && app
                 .selected_pr()
+                .and_then(PrItem::open)
                 .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
         }
         When::Tmux => tmux,
@@ -199,7 +200,7 @@ fn usable(app: &App, when: When) -> bool {
             .any(|s| s.status == AgentStatus::Waiting),
         When::Views => app.is_narrow() || app.has_views(),
         When::Wide => !app.is_narrow(),
-        When::PrList => app.pr_section_shown(),
+        When::PrList => app.pr_list_on(),
         When::PrSection => app.pr_section_selected(),
     }
 }

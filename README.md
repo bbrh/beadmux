@@ -302,7 +302,10 @@ committed, or commits that are not in the base branch.
   pull request, or to its terminal when the pull request has no bead. It
   does not change the files, commit, push or write to the pull request.
   The review agents of a pull request have a mark on its row, and the
-  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. The setting
+  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. `n` `N` also go
+  to a waiting review agent. When the pull request closes, or `M` removes
+  it from the list, its rows stay as `#<n> not in the list` until `D`
+  removes its last review agent. The setting
   `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
   8.17.
 
