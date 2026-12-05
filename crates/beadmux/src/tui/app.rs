@@ -24,6 +24,7 @@ use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Text;
 use tui_input::backend::crossterm::EventHandler;
@@ -35,8 +36,9 @@ use super::input::{self, AgentInput, ExitKey};
 use super::last_update::{self, LastUpdate};
 use super::layout::{self, Areas, Panel};
 use super::mark::AgentMark;
+use super::select::Selection;
 use super::text;
-use super::{details, help, theme};
+use super::{details, help, theme, view};
 use crate::context::ToolReport;
 use crate::pull_request::{self, CommentOutcome};
 
@@ -247,6 +249,9 @@ pub enum Msg {
 pub enum Cmd {
     Quit,
     Bell,
+    /// Copies the selected text to the system clipboard (ARCHITECTURE
+    /// 9.9). The main loop runs it, because it can need the terminal.
+    Copy(String),
     ReloadBeads,
     LoadDetail(BeadId),
     /// Reads the git data of the project summary.
@@ -800,6 +805,9 @@ pub struct App {
     pub starting: HashSet<BeadId>,
     /// The live focus on an agent, if any.
     pub focus: Option<Focus>,
+    /// The text selection with the mouse, from the press of the left
+    /// button to its release.
+    pub selection: Option<Selection>,
     pub exit_key: ExitKey,
     /// The selected row of the project section, if any. The tree keeps its
     /// own selection.
@@ -876,6 +884,7 @@ impl App {
             pane_errors: HashMap::new(),
             starting: HashSet::new(),
             focus: None,
+            selection: None,
             exit_key: exit_key.as_ref().copied().unwrap_or_default(),
             project_row: None,
             agents: init.agents,
@@ -1592,15 +1601,15 @@ impl App {
 
     /// A mouse event. Returns false when the event has no effect. The help
     /// takes the wheel at each position. Other dialogs take no mouse
-    /// events. The live focus takes the wheel over the right panel, and a
-    /// click in the tree panel ends the focus.
+    /// events. The live focus takes the wheel over the right panel and the
+    /// text selection, and a click in the tree panel ends the focus.
     fn on_mouse(&mut self, mouse: MouseEvent, cmds: &mut Vec<Cmd>) -> bool {
         let up = match mouse.kind {
             MouseEventKind::ScrollUp => Some(true),
             MouseEventKind::ScrollDown => Some(false),
             MouseEventKind::Down(MouseButton::Left) => None,
-            MouseEventKind::Drag(MouseButton::Left) => return self.drag_separator(mouse.column),
-            MouseEventKind::Up(MouseButton::Left) => return self.end_separator_drag(cmds),
+            MouseEventKind::Drag(MouseButton::Left) => return self.drag(mouse.column, mouse.row),
+            MouseEventKind::Up(MouseButton::Left) => return self.release(cmds),
             _ => return false,
         };
         if !layout::fits(self.screen) {
@@ -1620,16 +1629,63 @@ impl App {
             return false;
         }
         let target = hit::target(self, mouse.column, mouse.row);
+        // A press starts a selection. A selection that did not get its
+        // release goes away.
+        let mut cleared = false;
+        if up.is_none() {
+            cleared = self.selection.take().is_some_and(|s| s.is_active());
+            let area = match target.panel() {
+                Some(Panel::Tree) => self.areas().tree,
+                Some(Panel::Right) => self.areas().right,
+                None => None,
+            };
+            self.selection = area.and_then(|area| Selection::start(area, mouse.column, mouse.row));
+        }
         match (up, target.panel()) {
             (Some(up), Some(Panel::Right)) => self.wheel_right(up, cmds),
             (None, Some(Panel::Tree)) if self.focus.is_some() => {
                 self.focus = None;
                 self.click(target, cmds);
             }
-            _ if self.focus.is_some() => return false,
+            _ if self.focus.is_some() => return cleared,
             (Some(up), Some(Panel::Tree)) => self.select_by(if up { -1 } else { 1 }),
             (Some(_), None) => return false,
-            (None, _) => return self.click(target, cmds),
+            (None, _) => return self.click(target, cmds) || cleared,
+        }
+        true
+    }
+
+    /// A drag with the left button: it moves the separator after a press on
+    /// the separator, or else the end of the selection. A dialog that opened
+    /// during the drag ends the selection.
+    fn drag(&mut self, column: u16, row: u16) -> bool {
+        if self.separator_drag {
+            return self.drag_separator(column);
+        }
+        if self.overlay.is_some() {
+            return self.selection.take().is_some_and(|s| s.is_active());
+        }
+        self.selection.as_mut().is_some_and(|s| s.drag(column, row))
+    }
+
+    /// The release of the left button: it ends a drag of the separator, or
+    /// copies the selected text and ends the selection. The text comes from
+    /// the screen that the view draws, so the copy has the text that the
+    /// user sees.
+    fn release(&mut self, cmds: &mut Vec<Cmd>) -> bool {
+        if self.end_separator_drag(cmds) {
+            return true;
+        }
+        let Some(selection) = self.selection.take().filter(Selection::is_active) else {
+            return false;
+        };
+        if self.overlay.is_none() {
+            let mut buf = Buffer::empty(self.screen);
+            view::draw(self, self.screen, &mut buf);
+            let text = selection.text(&buf);
+            if !text.trim().is_empty() {
+                cmds.push(Cmd::Copy(text));
+            }
         }
         true
     }
@@ -3400,7 +3456,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::Key(key) => app.on_key(key, &mut cmds),
         Msg::Mouse(mouse) => changed = app.on_mouse(mouse, &mut cmds),
         Msg::Paste(text) => app.on_paste(text, &mut cmds),
-        Msg::Resize(w, h) => app.screen = Rect::new(0, 0, w, h),
+        Msg::Resize(w, h) => {
+            app.screen = Rect::new(0, 0, w, h);
+            app.selection = None;
+        }
         Msg::Tick(now) => {
             let rows = app.rows();
             let ages = |app: &App| (app.age_label(), app.last_updates(&rows), app.project_ages());

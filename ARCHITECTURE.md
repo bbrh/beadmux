@@ -185,6 +185,8 @@ beadmux/
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
+│               ├── select.rs   # the text selection with the mouse (9.9)
+│               ├── clipboard.rs # the copy to the system clipboard: a clipboard program or OSC 52 (9.9)
 │               ├── keymap.rs
 │               ├── theme.rs
 │               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs, form.rs (the bead form)
@@ -209,6 +211,7 @@ captures of Claude Code, Codex and OpenCode and the Claude Code hook input.
 | `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
 | `nucleo-matcher` | Fuzzy filter of the tree. |
 | `tui-input` | One-line input for prompts and the filter. |
+| `base64` | The text of the OSC 52 sequence that sets the clipboard of the terminal (9.9). |
 | `uuid` | The session id that `bdm` gives to Claude Code. |
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
@@ -2699,6 +2702,7 @@ enum Cmd {                               // extract
     LoadReady,
     Notify { title: String, body: String },
     Bell,
+    Copy(String),                        // the selected text to the system clipboard (9.9)
     LoadTerminalDirs,
     StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
@@ -2712,8 +2716,8 @@ fn view(app: &App, frame: &mut Frame);
 The main loop uses `tokio::select!` over the crossterm event stream, the `Msg`
 channel and a frame timer. It calls `update`, gives the `Cmd` values to the
 executor, and draws when the state changed. The main task handles
-`Cmd::Attach` and `Cmd::OpenEditor` itself, because the attach and the editor
-need the terminal. All other commands run in background tasks.
+`Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell` and `Cmd::Copy` itself,
+because they need the terminal. All other commands run in background tasks.
 
 Tests call `update` directly with messages. They do not need a terminal,
 `bd` or tmux.
@@ -3175,11 +3179,57 @@ terminal too.
     because one key scrolls a half screen in Claude Code. A change of the
     direction starts the count again.
   - while the help is open, at each position, scrolls the help 3 lines.
-- During the live focus, the wheel over the right panel scrolls as above.
-  A left click in the tree panel ends the focus without a message, and then
-  does the click as above: on a row, it selects the row. The TUI ignores
-  all other mouse events. In the narrow layout, the tree panel is not on
-  the screen during the focus, so the exit key is the only way to end it.
+- A drag with the left button selects text (`select.rs`):
+  - The press starts a selection in the content area of its panel: the
+    area without the border and the padding column. The press also does
+    the click above, so a press in the Agent view also gives the live
+    focus. A press on a border, on the separator, on the panel title or
+    on the status bar starts no selection.
+  - Each drag event moves the end of the selection. The selection stays
+    in the content area of the panel of the press. A drag position out of
+    the area goes to the nearest cell in the area. Above the area, the end
+    goes to the start of the first row. Below the area, it goes to the end
+    of the last row. Thus the borders, the padding, the separator and the
+    other panel are never in the selection.
+  - The selection goes from the press to the end in the order of the
+    text, as in a terminal: the first row from the press, the full rows
+    between, the last row to the end. The view shows the selected cells in
+    reverse video. A cell that is already in reverse video becomes normal.
+  - The release copies the text and ends the selection. `update` draws
+    the screen with `view::draw` into a buffer and reads the selected
+    cells, so the copy has the text that the user sees. Each row gives one
+    line without the spaces at its end. The empty rows at the end are not
+    in the copy. A wide character is in the copy when its first cell is
+    selected. A long line that the view wraps gives one line for each row.
+  - A press and a release on the same cell select nothing. A selection
+    with only spaces copies nothing. A dialog that opens during the drag,
+    a resize, or the next press ends the selection without a copy.
+  - The selection uses screen positions. A scroll or new pane output
+    during the drag changes the text below the selection. The release
+    copies the text of that moment. A drag to an edge does not scroll the
+    panel.
+- `Cmd::Copy` gives the text to the system clipboard (`clipboard.rs`). The
+  main loop runs it, because it can need the terminal:
+  - First, a clipboard program reads the text from stdin: `pbcopy` on
+    macOS; on other systems `wl-copy` when `WAYLAND_DISPLAY` is set, then
+    `xclip -selection clipboard` and `xsel --clipboard --input` when
+    `DISPLAY` is set. The main loop waits for the program, at most 2
+    seconds. The first program that works stops the list.
+  - When no program works, or in an SSH session (`SSH_CONNECTION` or
+    `SSH_TTY` is set), the main loop writes the OSC 52 sequence
+    (`ESC ] 52 ; c ; <base64 text> BEL`) to the terminal. A program in an
+    SSH session would set the clipboard of the remote machine. The
+    terminal does not tell if it accepts the sequence. Some terminals
+    accept it only after a setting, and an outer tmux needs
+    `set-clipboard on`.
+  - The status bar shows `Copied <n> lines to the clipboard.`, or
+    `Sent <n> lines to the clipboard of the terminal (OSC 52).`.
+- During the live focus, the wheel over the right panel scrolls as above,
+  and a drag selects text. A left click in the tree panel ends the focus
+  without a message, and then does the click as above: on a row, it
+  selects the row. The TUI ignores all other mouse events. In the narrow
+  layout, the tree panel is not on the screen during the focus, so the
+  exit key is the only way to end it.
 - While a dialog or an input other than the help is open, the TUI ignores
   mouse events. It also ignores them when the screen is too small to draw.
 - A panel has the columns from the outer border to the separator, and the
@@ -3196,12 +3246,13 @@ terminal too.
 - Mouse events change the state only through `update`. Tests call `update`
   with `Msg::Mouse` and need no terminal. The tests draw the screen with
   the view and click at the drawn text.
-- The mouse capture stops the plain text selection of the terminal. Most
-  terminals select text with a modifier key and a drag while a program
-  reads the mouse (README). Inside an outer tmux, the program in the
-  active pane gets the mouse events also with the tmux option `mouse` off.
-  With `mouse` on, the default bindings of tmux send the clicks and the
-  wheel to a pane that reads the mouse. The TUI does not change the
+- The mouse capture stops the plain text selection of the terminal, so the
+  TUI has its own selection (above). Most terminals also select text with a
+  modifier key and a drag while a program reads the mouse (README). That
+  selection can go across the panels and the dialogs. Inside an outer
+  tmux, the program in the active pane gets the mouse events also with the
+  tmux option `mouse` off. With `mouse` on, the default bindings of tmux
+  send the clicks, the drags and the wheel to a pane that reads the mouse. The TUI does not change the
   `tmux.conf` of its own tmux server (8.2).
 
 ## 10. Persistence and start-up
@@ -3320,7 +3371,7 @@ focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt,
 focus_capture_interval_ms = 33 # the same while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
 tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > or a drag of the separator wins until this value changes
-mouse = true                   # read the mouse: clicks select rows, tabs and panels, the wheel scrolls (9.9); false: the terminal keeps its own text selection
+mouse = true                   # read the mouse: clicks select rows, tabs and panels, a drag selects text, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off

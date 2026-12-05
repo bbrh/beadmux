@@ -21,6 +21,7 @@ beadmux-core = { workspace = true }
 beadmux-tmux = { workspace = true }
 anyhow = { workspace = true }
 ansi-to-tui = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 crossterm = { workspace = true }
