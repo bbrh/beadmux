@@ -294,18 +294,18 @@ impl SessionRow {
     }
 
     /// Lays out the row: the status glyph and the label, then on the right
-    /// the age and the status in their columns. An age column of 0 hides
-    /// the age. A long label loses its end.
+    /// the status and the age in their columns, as the update column of a
+    /// bead row. An age column of 0 hides the age. A long label loses its
+    /// end.
     fn line(self, (age_column, status_column): (usize, usize), width: usize) -> Line<'static> {
-        let mut right = Vec::new();
+        let status = text::pad(&self.status.to_string(), status_column);
+        let mut right = vec![Span::styled(status, theme::faint())];
         if age_column > 0 {
             right.push(Span::styled(
-                format!("{:>age_column$} ", self.age),
-                theme::faint(),
+                format!(" {:>age_column$}", self.age),
+                theme::dim(),
             ));
         }
-        let status = text::pad(&self.status.to_string(), status_column);
-        right.push(Span::styled(status, theme::dim()));
         let room = width.saturating_sub(SESSION_LEFT + spans_width(&right) + 1);
         let label = text::truncate(&self.label, room);
         let gap = room.saturating_sub(text::width(&label)) + 1;

@@ -2114,13 +2114,14 @@ layout does not change.
   A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
   When the branch does not get 4 columns, the row shows only the count.
   Without a known state, the row shows only the title.
-- A session row shows the status glyph, the label, the age of the last
-  activity (`last_activity`, 8.6) and the status:
-  `○ Worktrees and sandboxing for new agents  4m Idle`. The label is the
+- A session row shows the status glyph, the label, the status and the age
+  of the last activity (`last_activity`, 8.6):
+  `○ Worktrees and sandboxing for new agents  Idle 4m`. The label is the
   pane title (8.6). Without a pane title, the label is the agent and the
   start time of the current run in local time, in a dim style:
-  `claude · started 09:12`. A long label loses its end. The ages are
-  right-aligned in one column, and the statuses are in one column. The age
+  `claude · started 09:12`. A long label loses its end. The statuses are
+  in one column, in a faint style. The ages are right-aligned in one column
+  after the statuses, in a dim style, as the ages of the bead rows. The age
   uses the units of 9.8. When a label would get less than 12 columns, or
   less than its full width when it is shorter, the rows hide the ages. The
   label and the status stay.

@@ -106,14 +106,14 @@ committed, or commits that are not in the base branch.
 
   ```text
   ⌂ Project root · main · 3 changed
-    ○ Worktrees and sandboxing for new agents   4m Idle
-    ◆ claude · started 09:12                   12m Waiting
+    ○ Worktrees and sandboxing for new agents   Idle     4m
+    ◆ claude · started 09:12                    Waiting 12m
   ```
 
   The title row shows the branch of the project root and the number of
   files with changes that are not committed, the untracked files included.
-  A session row shows the status glyph, the label, the time since the last
-  activity of the agent, and the status. The label is the pane title that
+  A session row shows the status glyph, the label, the status, and the time
+  since the last activity of the agent. The label is the pane title that
   the agent sets, for example the task title of Claude Code, without the
   status glyph of the agent. Without a pane title, the label is the agent
   and the start time in local time. In a narrow tree, the rows hide the
