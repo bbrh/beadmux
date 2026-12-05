@@ -12,12 +12,15 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 use ratatui::text::Text;
 
 use super::*;
 use crate::tui::layout::Panel;
-use crate::tui::testutil::{self, beads, grouped_beads, key, loaded, press, select, session};
-use crate::tui::view;
+use crate::tui::testutil::{
+    self, beads, clock, grouped_beads, key, loaded, press, select, session,
+};
+use crate::tui::{theme, view};
 
 fn selected(app: &App) -> &str {
     app.selected_id().map_or("", BeadId::as_str)
@@ -57,6 +60,42 @@ fn click_on(app: &mut App, text: &str, area: Rect) -> Vec<Cmd> {
 fn click_title(app: &mut App, text: &str) -> Vec<Cmd> {
     let area = title_row(app);
     click_on(app, text, area)
+}
+
+fn drag(app: &mut App, at: (u16, u16)) -> Vec<Cmd> {
+    update(app, mouse(MouseEventKind::Drag(MouseButton::Left), at))
+}
+
+fn release(app: &mut App, at: (u16, u16)) -> Vec<Cmd> {
+    update(app, mouse(MouseEventKind::Up(MouseButton::Left), at))
+}
+
+fn saves(cmds: &[Cmd]) -> Vec<UiState> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::SaveUiState(state) => Some(*state),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The pane sizes of the new stream targets.
+fn pane_sizes(cmds: &[Cmd]) -> Vec<(u16, u16)> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::StreamPane(Some(target)) => Some(target.size),
+            _ => None,
+        })
+        .collect()
+}
+
+fn separator(app: &App) -> u16 {
+    app.areas().separator.expect("the wide layout")
+}
+
+/// The color of the drawn separator at `row`.
+fn separator_color(app: &App, row: u16) -> Option<Color> {
+    Some(screen(app)[(separator(app), row)].fg)
 }
 
 fn wheel(app: &mut App, up: bool, at: (u16, u16)) -> Vec<Cmd> {
@@ -217,7 +256,6 @@ fn a_click_outside_the_rows_has_no_effect() {
         (tree.x, 0),
         (tree.x + 5, last + 1),
         (tree.x + 5, tree.bottom() - 1),
-        (areas.separator.unwrap(), 5),
         (tree.x, areas.rule),
         (tree.x, areas.status.y),
         (right_area(&app).x + 5, 10),
@@ -543,4 +581,152 @@ fn moves_drags_and_other_buttons_have_no_effect() {
     assert!(click(&mut app, (3, 4)).is_empty());
     assert!(wheel(&mut app, false, (3, 4)).is_empty());
     assert!(!app.take_dirty());
+}
+
+#[test]
+fn a_drag_of_the_separator_changes_the_tree_width_and_the_pane_size() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    assert_eq!(separator(&app), 48);
+    assert_eq!(separator_color(&app, 10), theme::border().fg);
+    let before = app.pane_size();
+    app.take_dirty();
+    assert!(click(&mut app, (48, 10)).is_empty());
+    assert!(app.separator_drag());
+    assert!(app.take_dirty());
+    assert_eq!(separator_color(&app, 10), Some(theme::ACCENT));
+
+    // The pane of the shown session gets the new size.
+    let cmds = drag(&mut app, (60, 12));
+    assert_eq!(app.tree_percent, 50);
+    assert_eq!(separator(&app), 60);
+    assert_eq!(locate(&app, "┬", title_row(&app)), (60, 0));
+    assert_eq!(app.pane_size(), (before.0 - 12, before.1));
+    assert_eq!(pane_sizes(&cmds), [app.pane_size()]);
+    assert!(saves(&cmds).is_empty(), "the save waits for the release");
+    app.take_dirty();
+    assert!(drag(&mut app, (60, 3)).is_empty(), "the same column");
+    assert!(!app.take_dirty());
+
+    // The drag keeps the minimum widths of the panels.
+    drag(&mut app, (119, 12));
+    assert_eq!(separator(&app), 120 - layout::MIN_RIGHT_WIDTH);
+    assert_eq!(app.tree_percent, 67);
+    drag(&mut app, (0, 29));
+    assert_eq!(separator(&app), layout::MIN_TREE_WIDTH);
+    assert_eq!(app.tree_percent, 27);
+    let cmds = drag(&mut app, (45, 12));
+    assert_eq!(separator(&app), 45);
+    assert_eq!(pane_sizes(&cmds), [(before.0 + 3, before.1)]);
+
+    // The release saves the width at once and ends the drag.
+    app.take_dirty();
+    let cmds = release(&mut app, (45, 12));
+    let state = UiState {
+        tree_width: 38,
+        tree_width_setting: 40,
+    };
+    assert_eq!(saves(&cmds), [state]);
+    assert!(!app.separator_drag());
+    assert!(app.take_dirty());
+    assert_eq!(separator_color(&app, 10), theme::border().fg);
+    assert!(drag(&mut app, (70, 12)).is_empty());
+    assert_eq!(separator(&app), 45);
+    let later = clock() + chrono::TimeDelta::seconds(5);
+    assert!(saves(&update(&mut app, Msg::Tick(later))).is_empty());
+}
+
+#[test]
+fn only_a_press_on_the_separator_starts_a_drag() {
+    let mut app = loaded(120, 30);
+    let areas = app.areas();
+    for row in [0, 10, areas.rule] {
+        assert!(click(&mut app, (48, row)).is_empty());
+        assert!(app.separator_drag(), "{row}");
+        let cmds = release(&mut app, (48, row));
+        assert!(cmds.is_empty(), "no change, no save: {cmds:?}");
+        assert!(!app.separator_drag());
+    }
+    let row = locate(&app, "bdtest-k2m", tree_area(&app));
+    let right = right_area(&app);
+    for at in [row, (right.x, 10), (48, areas.status.y), (47, 10), (49, 10)] {
+        click(&mut app, at);
+        assert!(!app.separator_drag(), "{at:?}");
+        assert!(drag(&mut app, (60, 10)).is_empty(), "{at:?}");
+        release(&mut app, (60, 10));
+    }
+    assert_eq!(separator(&app), 48);
+    assert_eq!(app.tree_percent, 40);
+}
+
+#[test]
+fn a_press_ends_a_drag_without_a_release() {
+    let mut app = loaded(120, 30);
+    click(&mut app, (48, 10));
+    drag(&mut app, (60, 10));
+    // The release came outside the terminal window, and bdm did not get it.
+    let status = app.areas().status.y;
+    app.take_dirty();
+    assert!(click(&mut app, (60, status)).is_empty());
+    assert!(!app.separator_drag());
+    assert!(app.take_dirty(), "the separator loses the accent color");
+    assert!(drag(&mut app, (70, 10)).is_empty());
+    assert_eq!(separator(&app), 60);
+
+    // The tick saves the width.
+    let tick = |app: &mut App, seconds| {
+        let now = clock() + chrono::TimeDelta::seconds(seconds);
+        saves(&update(app, Msg::Tick(now)))
+    };
+    assert!(tick(&mut app, 1).is_empty());
+    let state = UiState {
+        tree_width: 50,
+        tree_width_setting: 40,
+    };
+    assert_eq!(tick(&mut app, 2), [state]);
+}
+
+#[test]
+fn the_narrow_layout_the_live_focus_and_dialogs_stop_the_drag() {
+    let mut app = loaded(80, 24);
+    assert_eq!(app.areas().separator, None);
+    for column in [31, 32, 33] {
+        click(&mut app, (column, 10));
+        assert!(!app.separator_drag());
+        drag(&mut app, (60, 10));
+    }
+    assert_eq!(app.tree_percent, 40);
+
+    // A drag ends when the screen becomes narrow.
+    let mut app = loaded(120, 30);
+    click(&mut app, (48, 10));
+    update(&mut app, Msg::Resize(80, 24));
+    assert!(drag(&mut app, (60, 10)).is_empty());
+    update(&mut app, Msg::Resize(120, 30));
+    drag(&mut app, (60, 10));
+    assert_eq!(separator(&app), 60);
+    release(&mut app, (60, 10));
+
+    // A dialog stops the drag until the release.
+    click(&mut app, (60, 10));
+    press(&mut app, '?');
+    assert!(drag(&mut app, (70, 10)).is_empty());
+    let cmds = release(&mut app, (70, 10));
+    assert!(saves(&cmds).is_empty());
+    assert!(!app.separator_drag());
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, '/');
+    assert!(click(&mut app, (60, 10)).is_empty());
+    assert!(!app.separator_drag());
+    update(&mut app, key(KeyCode::Esc));
+
+    // The live focus takes no press on the separator.
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.focus.is_some());
+    assert!(click(&mut app, (60, 10)).is_empty());
+    assert!(!app.separator_drag());
+    assert!(drag(&mut app, (70, 10)).is_empty());
+    assert_eq!(separator(&app), 60);
 }

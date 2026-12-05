@@ -59,7 +59,8 @@ const WHEEL_EVENTS_PER_KEY: i8 = 3;
 
 /// The wait after the last `<` or `>` before bdm saves the tree panel
 /// width. The tick is one second, so the save comes one to two seconds
-/// after the last key.
+/// after the last key. A drag of the separator uses the wait only when the
+/// release does not come.
 const TREE_WIDTH_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 
 /// The id of the project section: the section of the project sessions
@@ -105,8 +106,8 @@ fn labels_first(ids: &[BeadId]) -> String {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Key(KeyEvent),
-    /// A click or a wheel event (ARCHITECTURE 9.9). The main loop does not
-    /// send the mouse moves.
+    /// A mouse button or a wheel event (ARCHITECTURE 9.9). The main loop
+    /// does not send the mouse moves without a button.
     Mouse(MouseEvent),
     /// Text from a bracketed paste.
     Paste(String),
@@ -671,9 +672,12 @@ pub struct App {
     pub tree_percent: u16,
     /// The tree panel width in the TUI state file, or the start value.
     saved_tree_percent: u16,
-    /// The clock at the last `<` or `>` that changed the width, until bdm
-    /// saves the width.
+    /// The clock at the last `<`, `>` or drag that changed the width,
+    /// until bdm saves the width.
     tree_percent_changed: Option<DateTime<Utc>>,
+    /// A press of the left button on the separator started a drag, and the
+    /// release did not come yet.
+    separator_drag: bool,
     narrow_toggled: bool,
     pub tree: Option<BeadTree<AgentMark>>,
     pub tree_state: TreeState,
@@ -750,6 +754,7 @@ impl App {
             tree_percent,
             saved_tree_percent: tree_percent,
             tree_percent_changed: None,
+            separator_drag: false,
             ui: init.ui,
             clock: init.clock,
             local_offset: init.local_offset,
@@ -821,6 +826,11 @@ impl App {
 
     pub fn is_narrow(&self) -> bool {
         layout::is_narrow(self.screen)
+    }
+
+    /// True during a drag of the separator.
+    pub fn separator_drag(&self) -> bool {
+        self.separator_drag
     }
 
     /// True when the right panel is on the screen.
@@ -1434,15 +1444,16 @@ impl App {
         }
     }
 
-    /// A click or a wheel event. Returns false when the event has no effect.
-    /// The help takes the wheel at each position. Other dialogs take no
-    /// mouse events. The live focus takes only the wheel over the right
-    /// panel.
+    /// A mouse event. Returns false when the event has no effect. The help
+    /// takes the wheel at each position. Other dialogs take no mouse
+    /// events. The live focus takes only the wheel over the right panel.
     fn on_mouse(&mut self, mouse: MouseEvent, cmds: &mut Vec<Cmd>) -> bool {
         let up = match mouse.kind {
             MouseEventKind::ScrollUp => Some(true),
             MouseEventKind::ScrollDown => Some(false),
             MouseEventKind::Down(MouseButton::Left) => None,
+            MouseEventKind::Drag(MouseButton::Left) => return self.drag_separator(mouse.column),
+            MouseEventKind::Up(MouseButton::Left) => return self.end_separator_drag(cmds),
             _ => return false,
         };
         if !layout::fits(self.screen) {
@@ -1498,9 +1509,13 @@ impl App {
 
     /// A left click. It selects a row of the tree panel, or changes the
     /// view with a tab of the right panel title. A click on the expand
-    /// arrow of a bead also expands or collapses the bead. A click never
-    /// starts an agent. Returns false when the click has no effect.
+    /// arrow of a bead also expands or collapses the bead. A click on the
+    /// separator starts a drag. A click never starts an agent. Returns
+    /// false when the click has no effect.
     fn click(&mut self, target: Target) -> bool {
+        // A press also ends a drag without a release, for example after a
+        // release outside the terminal window.
+        let dragged = std::mem::replace(&mut self.separator_drag, target == Target::Separator);
         match target {
             Target::ProjectTitle => self.select_top(),
             Target::ProjectSession(index) => {
@@ -1526,8 +1541,38 @@ impl App {
                     self.narrow_toggled = true;
                 }
             }
-            Target::Tab(_) | Target::Panel(_) | Target::Outside => return false,
+            Target::Separator => {}
+            Target::Tab(_) | Target::Panel(_) | Target::Outside => return dragged,
         }
+        true
+    }
+
+    /// A drag with the left button after a press on the separator: the
+    /// separator moves to the mouse column, as near as the percent of
+    /// `ui.tree_width` and the minimum widths of the panels let it. Returns
+    /// false when the width does not change.
+    fn drag_separator(&mut self, column: u16) -> bool {
+        let active = self.overlay.is_none() && self.focus.is_none();
+        if !self.separator_drag || !active || !layout::fits(self.screen) || self.is_narrow() {
+            return false;
+        }
+        let width = column.saturating_sub(self.screen.x);
+        let percent = layout::tree_percent_at(self.screen.width, width, self.tree_percent);
+        if percent == self.tree_percent {
+            return false;
+        }
+        self.tree_percent = percent;
+        self.tree_percent_changed = Some(self.clock);
+        true
+    }
+
+    /// The release of the left button: it ends a drag of the separator and
+    /// saves a changed width at once. Returns false without a drag.
+    fn end_separator_drag(&mut self, cmds: &mut Vec<Cmd>) -> bool {
+        if !std::mem::take(&mut self.separator_drag) {
+            return false;
+        }
+        self.save_tree_width(true, cmds);
         true
     }
 
@@ -2038,7 +2083,8 @@ impl App {
 
     /// Asks for a write of the tree panel width when the last change is
     /// older than [`TREE_WIDTH_SAVE_DELAY`], or at once with `now`. A series
-    /// of `<` and `>` gives one write.
+    /// of `<` and `>` gives one write. A drag of the separator gives one
+    /// write at the release.
     fn save_tree_width(&mut self, now: bool, cmds: &mut Vec<Cmd>) {
         let Some(changed) = self.tree_percent_changed else {
             return;

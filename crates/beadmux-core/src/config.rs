@@ -444,10 +444,12 @@ pub struct UiConfig {
     /// Show a desktop notification when an agent changes to `Waiting`.
     pub desktop_notify: bool,
     /// The start width of the tree panel, in percent of the screen width.
-    /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<` and
-    /// `>` wins until this value changes ([`crate::UiState`]).
+    /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<`, `>`
+    /// or a drag of the separator wins until this value changes
+    /// ([`crate::UiState`]).
     pub tree_width: u16,
-    /// Read the mouse: clicks select rows and tabs, and the wheel scrolls.
+    /// Read the mouse: clicks select rows and tabs, the wheel scrolls, and
+    /// a drag of the separator changes the tree panel width.
     /// With false, the terminal keeps its own text selection.
     pub mouse: bool,
     /// The program that opens a terminal window when `bdm` does not run

@@ -621,7 +621,7 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
-tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
+tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > or a drag of the separator wins until this value changes
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
@@ -690,6 +690,7 @@ shows an error.
 | Wheel over the tree | Move the selection one row for each wheel step |
 | Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
 | Wheel while the help is open | Scroll the help |
+| Drag the line between the panels | Make the tree panel narrower or wider. Only on a screen of 100 columns or more. `bdm` keeps the width for the next start, as for `<` and `>` |
 
 During the focus on an agent, only the wheel over the right panel has an
 effect. The exit key stays the only way to end the focus. While a dialog is
