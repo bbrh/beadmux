@@ -184,7 +184,7 @@ beadmux/
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
-│               ├── hit.rs      # the mouse targets: the tree lines and the view tabs (9.9)
+│               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
 │               ├── select.rs   # the text selection with the mouse (9.9)
 │               ├── clipboard.rs # the copy to the system clipboard: a clipboard program or OSC 52 (9.9)
 │               ├── keymap.rs
@@ -1456,7 +1456,7 @@ attached, `PaneStream` runs `tmux resize-window -t <name> -x W -y H`.
 Claude Code then draws for the size of the panel. A control mode client
 does not count as an attached client (8.2). `PaneStream` resizes a pane
 not more often than one time in each interval, because a key repeat of `<`
-or `>` changes the size many times.
+or `>` and a drag of the separator (9.9) change the size many times.
 
 The scroll keys of the Agent view (9.3) have two modes:
 
@@ -2661,7 +2661,7 @@ The TUI uses one state value and a pure update function.
 ```rust
 enum Msg {                               // extract
     Key(KeyEvent),
-    Mouse(MouseEvent),                   // a click, a drag or a wheel event (9.9)
+    Mouse(MouseEvent),                   // a button or a wheel event (9.9)
     Paste(String),
     Resize(u16, u16),
     Tick(DateTime<Utc>),
@@ -2732,15 +2732,17 @@ Tests call `update` directly with messages. They do not need a terminal,
   that changes the width. The value stays from 10% to 90%. `update` and the
   view use the same `layout::compute` with this value, so the agent pane
   gets the size of the drawn panel (8.7).
+- A drag of the separator with the mouse also changes the width (9.9).
 - `bdm` keeps the last width in `ui.json` (10.1) for the next start. The
-  write comes one to two seconds after the last `<` or `>` of a series, or
-  at the quit. The file also keeps the value of `ui.tree_width` at the
+  write comes one to two seconds after the last `<` or `>` of a series, at
+  the release of the mouse button after a drag of the separator, or at the
+  quit. The file also keeps the value of `ui.tree_width` at the
   write. At the start, the saved width wins only when `ui.tree_width` did
   not change after the write. Thus a change of the setting has an effect at
   the next start. A missing or bad file is not an error: `bdm` uses
   `ui.tree_width`.
 - Below 100 columns, the TUI shows one panel at a time. `Tab` changes the
-  panel. `<` and `>` do not change this layout.
+  panel. `<`, `>` and the mouse do not change this layout.
 - The bottom line shows the key hints on the left, and the health of `bd`
   and `tmux` on the right.
 - The panels share one border. The style follows the aoe rules: rounded
@@ -2777,8 +2779,9 @@ screen (8.7). `Esc` goes back to the live end.
 
 `Enter` on a bead with a live agent gives the live focus to the agent. The
 layout does not change. `Enter` on a terminal row (8.14) gives the live
-focus to the terminal in the same way. The text below says agent, and it
-applies to a terminal too.
+focus to the terminal in the same way. A click in the Agent view does the
+same as `Enter` (9.9). The text below says agent, and it applies to a
+terminal too.
 
 - The right panel shows the Agent view. Its border and its header change to
   the accent color, and the header shows `LIVE`. The status bar shows
@@ -2806,10 +2809,11 @@ applies to a terminal too.
   to the live end.
 - When the agent shows its cursor, the TUI shows the terminal cursor at the
   same position in the right panel.
-- The user cannot change the selection while the focus is on. When the agent
-  exits, when its session goes away, or when its bead leaves the tree, the
-  focus ends with a message. The focus on a terminal ends with a message
-  when the terminal ends or its row is not selected.
+- The user cannot change the selection while the focus is on. A click in
+  the tree panel ends the focus first, and then selects the row (9.9).
+  When the agent exits, when its session goes away, or when its bead
+  leaves the tree, the focus ends with a message. The focus on a terminal
+  ends with a message when the terminal ends or its row is not selected.
 - On an exited agent, `Enter` shows a message that tells the user to press
   `r`. `Enter` does not resume the agent, because a resume starts a new
   process.
@@ -3115,8 +3119,9 @@ applies to a terminal too.
   terminal keeps its own text selection.
 - The main loop sends `Msg::Mouse(MouseEvent)` to `update`. It drops
   `MouseEventKind::Moved`, because the capture reports each move of the
-  mouse. `update` uses only the left button and the vertical wheel. It
-  ignores the other buttons and the horizontal wheel.
+  mouse. `update` uses only the left button (the press, the drag and the
+  release) and the vertical wheel. It ignores the other buttons and the
+  horizontal wheel.
 - A left click in the tree panel:
   - on a bead row selects the bead, as the keys do. A click on the expand
     arrow (`▸` `▾`) of a bead with children also collapses or expands the
@@ -3124,8 +3129,8 @@ applies to a terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
-  - on a terminal row (8.14) selects the terminal row. A click gives no
-    live focus.
+  - on a terminal row (8.14) selects the terminal row. A click in the
+    tree gives no live focus.
   - on the title row of the pull request section, or on a pull request row
     (8.16), selects that row. A click on the arrow of the title row also
     hides or shows the rows of the section.
@@ -3134,8 +3139,36 @@ applies to a terminal too.
 - A left click on the view tab that is not the current view, in the right
   panel title, does the same as `Tab` in the wide layout, with the same
   messages. In the narrow layout, the right panel stays on the screen, and
-  the next `Tab` goes back to the tree. Other clicks in the right panel have
-  no effect.
+  the next `Tab` goes back to the tree. The click does not give the live
+  focus.
+- Another left click in the right panel, also on the current tab, selects
+  the panel:
+  - in the Agent view of a live agent or of a terminal, it gives the live
+    focus (9.4), as `Enter` does.
+  - in the Agent view of an exited agent, it shows the message of `Enter`.
+    A click never resumes an agent.
+  - in the Details view, and on the start row of the project section, it
+    has no effect.
+- A drag of the separator in the wide layout changes the width of the tree
+  panel (9.2):
+  - A press of the left button on the separator, from the top border to
+    the rule above the status bar, starts the drag. The separator then has
+    the accent color.
+  - Each drag event puts the separator in the column of the mouse, or in
+    the nearest column that the percent of `ui.tree_width` gives. The
+    value stays from 10% to 90%, and the panels keep their minimum widths.
+    Of the values with the same column, the TUI keeps the value nearest to
+    the current one. A drag that started at another place has no effect.
+  - The release ends the drag and saves a changed width at once (10.1).
+    A terminal can lose the release outside its window. Then the next
+    press ends the drag, and the tick saves the width as after `<`.
+  - The agent pane of the shown session gets the new size through the pane
+    stream (8.7). The stream resizes a pane not more often than one time in
+    each interval (`resize_wait`), so a drag does not resize it at each
+    event.
+  - The narrow layout has no separator. While a dialog is open, during the
+    live focus and when the screen becomes narrow, the drag events have no
+    effect.
 - The wheel:
   - over the tree panel moves the selection one row for each wheel event,
     as `j` and `k` do.
@@ -3149,8 +3182,9 @@ applies to a terminal too.
 - A drag with the left button selects text (`select.rs`):
   - The press starts a selection in the content area of its panel: the
     area without the border and the padding column. The press also does
-    the click above. A press on a border, on the separator, on the panel
-    title or on the status bar starts no selection.
+    the click above, so a press in the Agent view also gives the live
+    focus. A press on a border, on the separator, on the panel title or
+    on the status bar starts no selection.
   - Each drag event moves the end of the selection. The selection stays
     in the content area of the panel of the press. A drag position out of
     the area goes to the nearest cell in the area. Above the area, the end
@@ -3191,13 +3225,17 @@ applies to a terminal too.
   - The status bar shows `Copied <n> lines to the clipboard.`, or
     `Sent <n> lines to the clipboard of the terminal (OSC 52).`.
 - During the live focus, the wheel over the right panel scrolls as above,
-  and a drag selects text. The TUI ignores all other mouse events. The
-  exit key stays the only way to end the focus.
+  and a drag selects text. A left click in the tree panel ends the focus
+  without a message, and then does the click as above: on a row, it
+  selects the row. The TUI ignores all other mouse events. In the narrow
+  layout, the tree panel is not on the screen during the focus, so the
+  exit key is the only way to end it.
 - While a dialog or an input other than the help is open, the TUI ignores
   mouse events. It also ignores them when the screen is too small to draw.
 - A panel has the columns from the outer border to the separator, and the
   rows from the top border to the rule above the status bar. The
-  separator, the rule and the status bar are in no panel. In the narrow
+  separator, the rule and the status bar are in no panel. The target of
+  the separator is `Target::Separator`. In the narrow
   layout, an event goes to the visible panel.
 - The function `hit::target` maps a screen position to a target. It uses
   the same functions as the view: `layout::compute` for the panels,
@@ -3332,8 +3370,8 @@ bell_on_waiting = true
 focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
 focus_capture_interval_ms = 33 # the same while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
-tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > wins until this value changes
-mouse = true                   # read the mouse: clicks select rows and tabs, a drag selects text, the wheel scrolls (9.9); false: the terminal keeps its own text selection
+tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > or a drag of the separator wins until this value changes
+mouse = true                   # read the mouse: clicks select rows, tabs and panels, a drag selects text, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off

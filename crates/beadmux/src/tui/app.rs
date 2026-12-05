@@ -63,7 +63,8 @@ const WHEEL_EVENTS_PER_KEY: i8 = 3;
 
 /// The wait after the last `<` or `>` before bdm saves the tree panel
 /// width. The tick is one second, so the save comes one to two seconds
-/// after the last key.
+/// after the last key. A drag of the separator uses the wait only when the
+/// release does not come.
 const TREE_WIDTH_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 
 /// The id of the project section: the section of the project sessions
@@ -145,8 +146,8 @@ fn labels_first(ids: &[BeadId]) -> String {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Key(KeyEvent),
-    /// A click, a drag or a wheel event (ARCHITECTURE 9.9). The main loop
-    /// does not send the mouse moves.
+    /// A mouse button or a wheel event (ARCHITECTURE 9.9). The main loop
+    /// does not send the mouse moves without a button.
     Mouse(MouseEvent),
     /// Text from a bracketed paste.
     Paste(String),
@@ -751,9 +752,12 @@ pub struct App {
     pub tree_percent: u16,
     /// The tree panel width in the TUI state file, or the start value.
     saved_tree_percent: u16,
-    /// The clock at the last `<` or `>` that changed the width, until bdm
-    /// saves the width.
+    /// The clock at the last `<`, `>` or drag that changed the width,
+    /// until bdm saves the width.
     tree_percent_changed: Option<DateTime<Utc>>,
+    /// A press of the left button on the separator started a drag, and the
+    /// release did not come yet.
+    separator_drag: bool,
     narrow_toggled: bool,
     pub tree: Option<BeadTree<AgentMark>>,
     pub tree_state: TreeState,
@@ -843,6 +847,7 @@ impl App {
             tree_percent,
             saved_tree_percent: tree_percent,
             tree_percent_changed: None,
+            separator_drag: false,
             ui: init.ui,
             clock: init.clock,
             local_offset: init.local_offset,
@@ -918,6 +923,11 @@ impl App {
 
     pub fn is_narrow(&self) -> bool {
         layout::is_narrow(self.screen)
+    }
+
+    /// True during a drag of the separator.
+    pub fn separator_drag(&self) -> bool {
+        self.separator_drag
     }
 
     /// True when the right panel is on the screen.
@@ -1591,12 +1601,9 @@ impl App {
 
     /// A mouse event. Returns false when the event has no effect. The help
     /// takes the wheel at each position. Other dialogs take no mouse
-    /// events. The live focus takes only the wheel over the right panel and
-    /// the text selection.
+    /// events. The live focus takes the wheel over the right panel and the
+    /// text selection, and a click in the tree panel ends the focus.
     fn on_mouse(&mut self, mouse: MouseEvent, cmds: &mut Vec<Cmd>) -> bool {
-        if !layout::fits(self.screen) {
-            return false;
-        }
         let up = match mouse.kind {
             MouseEventKind::ScrollUp => Some(true),
             MouseEventKind::ScrollDown => Some(false),
@@ -1605,6 +1612,9 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => return self.release(cmds),
             _ => return false,
         };
+        if !layout::fits(self.screen) {
+            return false;
+        }
         if matches!(self.overlay, Some(Overlay::Help { .. })) {
             let Some(up) = up else { return false };
             let max = help::max_scroll(self);
@@ -1633,27 +1643,39 @@ impl App {
         }
         match (up, target.panel()) {
             (Some(up), Some(Panel::Right)) => self.wheel_right(up, cmds),
+            (None, Some(Panel::Tree)) if self.focus.is_some() => {
+                self.focus = None;
+                self.click(target, cmds);
+            }
             _ if self.focus.is_some() => return cleared,
             (Some(up), Some(Panel::Tree)) => self.select_by(if up { -1 } else { 1 }),
             (Some(_), None) => return false,
-            (None, _) => return self.click(target) || cleared,
+            (None, _) => return self.click(target, cmds) || cleared,
         }
         true
     }
 
-    /// A drag with the left button: it moves the end of the selection. A
-    /// dialog that opened during the drag ends the selection.
+    /// A drag with the left button: it moves the separator after a press on
+    /// the separator, or else the end of the selection. A dialog that opened
+    /// during the drag ends the selection.
     fn drag(&mut self, column: u16, row: u16) -> bool {
+        if self.separator_drag {
+            return self.drag_separator(column);
+        }
         if self.overlay.is_some() {
             return self.selection.take().is_some_and(|s| s.is_active());
         }
         self.selection.as_mut().is_some_and(|s| s.drag(column, row))
     }
 
-    /// The release of the left button: it copies the selected text and
-    /// ends the selection. The text comes from the screen that the view
-    /// draws, so the copy has the text that the user sees.
+    /// The release of the left button: it ends a drag of the separator, or
+    /// copies the selected text and ends the selection. The text comes from
+    /// the screen that the view draws, so the copy has the text that the
+    /// user sees.
     fn release(&mut self, cmds: &mut Vec<Cmd>) -> bool {
+        if self.end_separator_drag(cmds) {
+            return true;
+        }
         let Some(selection) = self.selection.take().filter(Selection::is_active) else {
             return false;
         };
@@ -1694,9 +1716,14 @@ impl App {
 
     /// A left click. It selects a row of the tree panel, or changes the
     /// view with a tab of the right panel title. A click on the expand
-    /// arrow of a bead also expands or collapses the bead. A click never
-    /// starts an agent. Returns false when the click has no effect.
-    fn click(&mut self, target: Target) -> bool {
+    /// arrow of a bead also expands or collapses the bead. Another click in
+    /// the right panel gives the live focus to its agent or terminal. A
+    /// click on the separator starts a drag. A click never starts an agent.
+    /// Returns false when the click has no effect.
+    fn click(&mut self, target: Target, cmds: &mut Vec<Cmd>) -> bool {
+        // A press also ends a drag without a release, for example after a
+        // release outside the terminal window.
+        let dragged = std::mem::replace(&mut self.separator_drag, target == Target::Separator);
         match target {
             Target::ProjectTitle => self.select_top(),
             Target::ProjectSession(index) => {
@@ -1729,8 +1756,66 @@ impl App {
                     self.narrow_toggled = true;
                 }
             }
-            Target::Tab(_) | Target::Panel(_) | Target::Outside => return false,
+            Target::Separator => {}
+            Target::Tab(_) | Target::Panel(Panel::Right) => {
+                return self.click_right(cmds) || dragged;
+            }
+            Target::Panel(Panel::Tree) | Target::Outside => return dragged,
         }
+        true
+    }
+
+    /// A click in the right panel. In the Agent view, it gives the live
+    /// focus to the live agent or the terminal, as Enter does. On an exited
+    /// agent, it shows the message of Enter. Returns false when the click
+    /// has no effect.
+    fn click_right(&mut self, cmds: &mut Vec<Cmd>) -> bool {
+        if self.right_view() != PanelView::Agent {
+            return false;
+        }
+        if self.focus_terminal(cmds) {
+            return true;
+        }
+        let Some(id) = self.selected_id().cloned() else {
+            return false;
+        };
+        match self
+            .selected_session()
+            .map(|s| (s.session.name.clone(), s.is_live()))
+        {
+            Some((name, true)) => self.focus_session(id, name, cmds),
+            Some((_, false)) => self.no_live_agent(&id, true),
+            None => return false,
+        }
+        true
+    }
+
+    /// A drag with the left button after a press on the separator: the
+    /// separator moves to the mouse column, as near as the percent of
+    /// `ui.tree_width` and the minimum widths of the panels let it. Returns
+    /// false when the width does not change.
+    fn drag_separator(&mut self, column: u16) -> bool {
+        let active = self.overlay.is_none() && self.focus.is_none();
+        if !self.separator_drag || !active || !layout::fits(self.screen) || self.is_narrow() {
+            return false;
+        }
+        let width = column.saturating_sub(self.screen.x);
+        let percent = layout::tree_percent_at(self.screen.width, width, self.tree_percent);
+        if percent == self.tree_percent {
+            return false;
+        }
+        self.tree_percent = percent;
+        self.tree_percent_changed = Some(self.clock);
+        true
+    }
+
+    /// The release of the left button: it ends a drag of the separator and
+    /// saves a changed width at once. Returns false without a drag.
+    fn end_separator_drag(&mut self, cmds: &mut Vec<Cmd>) -> bool {
+        if !std::mem::take(&mut self.separator_drag) {
+            return false;
+        }
+        self.save_tree_width(true, cmds);
         true
     }
 
@@ -2252,7 +2337,8 @@ impl App {
 
     /// Asks for a write of the tree panel width when the last change is
     /// older than [`TREE_WIDTH_SAVE_DELAY`], or at once with `now`. A series
-    /// of `<` and `>` gives one write.
+    /// of `<` and `>` gives one write. A drag of the separator gives one
+    /// write at the release.
     fn save_tree_width(&mut self, now: bool, cmds: &mut Vec<Cmd>) {
         let Some(changed) = self.tree_percent_changed else {
             return;
@@ -2609,14 +2695,7 @@ impl App {
             .selected_session()
             .map(|s| (s.session.name.clone(), s.is_live()));
         if let Some((name, true)) = session {
-            if self.require_tmux() {
-                self.agent_scroll = 0;
-                self.pane_to_live_end(name.clone(), cmds);
-                self.show_agent();
-                // The Agent view must keep this session during the focus.
-                self.chosen.insert(id.clone(), name.clone());
-                self.focus = Some(Focus { bead: id, name });
-            }
+            self.focus_session(id, name, cmds);
             return;
         }
         if self.current_row().is_some_and(|r| r.has_children) {
@@ -2624,6 +2703,18 @@ impl App {
             return;
         }
         self.no_live_agent(&id, session.is_some());
+    }
+
+    /// Gives the live focus to the live agent session `name` of `id`.
+    fn focus_session(&mut self, id: BeadId, name: String, cmds: &mut Vec<Cmd>) {
+        if self.require_tmux() {
+            self.agent_scroll = 0;
+            self.pane_to_live_end(name.clone(), cmds);
+            self.show_agent();
+            // The Agent view must keep this session during the focus.
+            self.chosen.insert(id.clone(), name.clone());
+            self.focus = Some(Focus { bead: id, name });
+        }
     }
 
     /// `f`: the full-screen attach to the agent of the selected bead.

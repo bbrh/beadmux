@@ -999,8 +999,8 @@ impl StreamConfig {
 
 /// The wait before the next resize of the pane of `name`. `last` is the
 /// session and the time of the last resize. A pane gets one resize in each
-/// capture interval or less, so key repeats of `<` and `>` do not resize it
-/// at each key.
+/// capture interval or less, so key repeats of `<` and `>` and a drag of
+/// the separator do not resize it at each event.
 fn resize_wait(
     last: Option<&(String, Instant)>,
     name: &str,
