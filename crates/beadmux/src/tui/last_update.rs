@@ -52,7 +52,8 @@ pub fn last_updates(
     now: DateTime<Utc>,
 ) -> Vec<Option<LastUpdate>> {
     let mut agents: HashMap<&str, DateTime<Utc>> = HashMap::new();
-    for view in sessions {
+    // A review agent does not change the bead.
+    for view in sessions.iter().filter(|view| !view.session.is_review()) {
         let at = agents
             .entry(view.session.bead_id.as_str())
             .or_insert(view.last_activity);

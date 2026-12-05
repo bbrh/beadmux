@@ -21,7 +21,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Size;
 
 use super::app::App;
-use super::view;
+use super::{clipboard, view};
 
 static PANICKED: AtomicBool = AtomicBool::new(false);
 static HOOK: Once = Once::new();
@@ -151,6 +151,14 @@ impl Term {
     pub fn bell(&mut self) -> io::Result<()> {
         let mut out = stdout();
         out.write_all(b"\x07")?;
+        out.flush()
+    }
+
+    /// Sends `text` to the clipboard of the terminal with the OSC 52
+    /// sequence. The terminal can ignore the sequence.
+    pub fn set_clipboard(&mut self, text: &str) -> io::Result<()> {
+        let mut out = stdout();
+        out.write_all(clipboard::osc52(text).as_bytes())?;
         out.flush()
     }
 

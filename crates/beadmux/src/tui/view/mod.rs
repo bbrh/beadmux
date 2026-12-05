@@ -3,6 +3,7 @@
 mod agent;
 mod form;
 mod overlay;
+mod prs;
 mod status;
 mod tree;
 
@@ -16,12 +17,21 @@ use ratatui::widgets::{Block, BorderType, Widget};
 
 use super::app::App;
 use super::layout::{self, Areas};
+use super::pr_details::open_count;
 use super::text;
 use super::{details, hit, theme};
 
 /// Draws one frame.
 pub fn render(app: &App, frame: &mut Frame<'_>) {
     let area = frame.area();
+    if let Some(position) = draw(app, area, frame.buffer_mut()) {
+        frame.set_cursor_position(position);
+    }
+}
+
+/// Draws the screen into `buf`. Returns the cursor position, if any.
+/// `update` also uses it to read the selected text (9.9).
+pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     if !layout::fits(area) {
         let message = text::DocLine::new(vec![Span::styled(
             "The terminal is too small.",
@@ -29,12 +39,11 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
         )]);
         let lines = text::wrap(&[message], usize::from(area.width));
         for (y, line) in (area.y..area.bottom()).zip(&lines) {
-            frame.buffer_mut().set_line(area.x, y, line, area.width);
+            buf.set_line(area.x, y, line, area.width);
         }
-        return;
+        return None;
     }
     let areas = layout::compute(area, app.panel, app.tree_percent);
-    let buf = frame.buffer_mut();
     chrome(app, &areas, buf);
     let mut cursor = None;
     if let Some(rect) = areas.tree {
@@ -46,12 +55,13 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
         cursor = Some(position);
     }
     status::render(app, areas.status, buf);
+    if let Some(selection) = &app.selection {
+        selection.highlight(buf);
+    }
     if let Some(position) = overlay::render(app, area, buf) {
         cursor = Some(position);
     }
-    if let Some(position) = cursor {
-        frame.set_cursor_position(position);
-    }
+    cursor
 }
 
 fn set(buf: &mut Buffer, x: u16, y: u16, symbol: &str, style: Style) {
@@ -77,11 +87,17 @@ fn chrome(app: &App, areas: &Areas, buf: &mut Buffer) {
     let tree_title = |width: u16| fit(tree_title(app), width);
     match (areas.separator, areas.tree.is_some()) {
         (Some(sep), _) => {
-            set(buf, sep, area.y, "┬", theme::border());
+            // The separator that the mouse drags has the accent color.
+            let style = if app.separator_drag() {
+                theme::accent()
+            } else {
+                theme::border()
+            };
+            set(buf, sep, area.y, "┬", style);
             for y in area.y + 1..areas.rule {
-                set(buf, sep, y, "│", theme::border());
+                set(buf, sep, y, "│", style);
             }
-            set(buf, sep, areas.rule, "┴", theme::border());
+            set(buf, sep, areas.rule, "┴", style);
             buf.set_line(
                 area.x + 1,
                 area.y,
@@ -185,9 +201,16 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
     let Some(tabs) = hit::title_tabs(app, left, right) else {
         return;
     };
-    let (id, title) = match app.selected_bead() {
-        Some(bead) => (bead.id.to_string(), bead.title.clone()),
-        None => ("Project root".to_owned(), app.workspace.clone()),
+    let (id, title) = if app.pr_title_selected() {
+        let count = app.prs.list.as_ref().map(|l| l.len()).unwrap_or(0);
+        (prs::PR_TITLE.to_owned(), open_count(count))
+    } else if let Some(pr) = app.selected_pr() {
+        (format!("#{}", pr.number), pr.title.clone())
+    } else {
+        match app.selected_bead() {
+            Some(bead) => (bead.id.to_string(), bead.title.clone()),
+            None => ("Project root".to_owned(), app.workspace.clone()),
+        }
     };
     if let Some(line) = &tabs.line {
         let width = u16::try_from(line.width()).unwrap_or(0);
@@ -212,7 +235,7 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
 /// Draws the right panel. Returns the cursor of the agent pane while the
 /// agent has the live focus.
 fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let Some(id) = app.selected_id() else {
+    if app.selected_id().is_none() && !app.pr_section_selected() {
         let text = if app.tree.is_some() {
             "No bead is selected."
         } else {
@@ -225,11 +248,11 @@ fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             area.width,
         );
         return None;
-    };
+    }
     match app.right_view() {
         PanelView::Agent => agent::render(app, area, buf),
         PanelView::Details => {
-            let lines = details::lines(app, id, area.width);
+            let lines = details::selected_lines(app, area.width);
             let rows = lines
                 .iter()
                 .skip(app.detail_scroll)

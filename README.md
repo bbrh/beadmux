@@ -85,7 +85,8 @@ committed, or commits that are not in the base branch.
 - Agent status (starting, running, waiting, idle, exited) from Claude Code
   hooks. Pane parsing is the fallback.
 - Type into an agent in the right panel, without a change of layout. `Enter`
-  gives the keyboard to the agent, and `Ctrl-q` gives it back to the tree.
+  or a click on the agent gives the keyboard to the agent. `Ctrl-q` or a
+  click on the tree gives it back to the tree.
 - Attach full screen to the tmux session of an agent, and detach back to
   `bdm`.
 - Send a one-line prompt to an agent without a focus or an attach.
@@ -279,6 +280,31 @@ committed, or commits that are not in the base branch.
   description of the bead and the commit subjects. `bdm` shows the URL and
   adds the comment `PR: <url>` to the bead with `bd comments add`. See
   ARCHITECTURE 8.15.
+- The section `Pull requests` below `⌂ Project root` lists the open pull
+  requests of the repository: by default your pull requests (`gh pr list
+  --author @me`), and with `M` the pull requests of all authors. Each row
+  shows the checks (`✓` passing, `✕` failing, `◌` pending), the number, the
+  title, `draft` or the review decision, and the age of the last change.
+  A pull request of a session branch (`bead/<id>` or `bead/<id>-<n>`) also
+  has a row below its bead. A closed bead with an open pull request stays
+  in the tree. Select a row to see the branches, the author, the checks
+  and the URL in the right panel. `h` `l` and space on the section hide or
+  show its rows. `bdm` loads the list at the start, every 60 seconds, after
+  `u` and on `R`. Without `gh`, and in a repository without a GitHub
+  remote, the section does not show. Set `ui.pull_requests = "off"` to
+  remove the section. See ARCHITECTURE 8.16.
+- Review agents on a pull request: `s` on a pull request row starts an
+  agent that reviews the pull request, and `t` selects the agent first.
+  Each review agent runs in its own new worktree with the head commit of
+  the pull request checked out, without a branch. `bdm` fetches
+  `refs/pull/<n>/head` from `origin` when the repository does not have the
+  commit. The agent writes its findings to a comment on the bead of the
+  pull request, or to its terminal when the pull request has no bead. It
+  does not change the files, commit, push or write to the pull request.
+  The review agents of a pull request have a mark on its row, and the
+  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. The setting
+  `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
+  8.17.
 
 ## Supported agents
 
@@ -621,10 +647,11 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
-tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > wins until this value changes
-mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection
+tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > or a drag of the separator wins until this value changes
+mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
+pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no section, no call of gh)
 ```
 
 Examples of `ui.terminal_command`:
@@ -645,19 +672,20 @@ shows an error.
 | `j` `k` or `↓` `↑` | Move the selection |
 | `g` `G` or `Home` `End` | Go to the title row `⌂ Project root` or to the last bead |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the selection 13 rows down or up |
-| `h` `l` or `←` `→` | Collapse or expand a bead |
+| `h` `l` or `←` `→` | Collapse or expand a bead. On the section `Pull requests`, hide or show its rows (also space) |
 | `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
 | `/` | Filter the tree by id and title |
 | `a` | Show or hide closed beads |
+| `M` | Show your open pull requests or the open pull requests of all authors in the section `Pull requests` |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
-| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent |
+| `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent. On a pull request row, start a review agent in a new detached worktree (ARCHITECTURE 8.17) |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `t` | Select the agent in a menu, then start it on the selected bead or in the project root. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
+| `t` | Select the agent in a menu, then start it on the selected bead, in the project root, or as a review agent on the selected pull request. `j` `k` select the agent, `Enter` starts it as `s` does, `w` starts it in the project root, `Esc` closes the menu. The menu selects the default agent first. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |
@@ -684,19 +712,37 @@ shows an error.
 
 | Mouse | Action |
 | --- | --- |
-| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session or the start row. A click never starts an agent |
-| Click on `▸` `▾` | Collapse or expand the bead |
+| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal or a pull request. A click never starts an agent |
+| Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
+| Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
+| Drag in a panel | Select text in the panel. The release copies the text to the clipboard |
 | Wheel over the tree | Move the selection one row for each wheel step |
 | Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
 | Wheel while the help is open | Scroll the help |
+| Drag the line between the panels | Make the tree panel narrower or wider. Only on a screen of 100 columns or more. `bdm` keeps the width for the next start, as for `<` and `>` |
 
-During the focus on an agent, only the wheel over the right panel has an
-effect. The exit key stays the only way to end the focus. While a dialog is
-open, `bdm` ignores the mouse.
+During the focus on an agent, the wheel over the right panel scrolls, and a
+drag selects text. A click in the tree ends the focus and selects the row
+under the mouse. `bdm` ignores the other mouse events during the focus.
+While a dialog is open, `bdm` ignores the mouse.
 
-While `bdm` reads the mouse, a plain drag does not select text. Hold the
-modifier key of your terminal while you drag:
+A drag selects text in one panel only. The borders, the separator and the
+other panel are never in the selection. A drag out of the panel stops at
+the edge of the panel. The release copies the text to the system clipboard,
+and the status bar shows the number of lines. `bdm` copies only the text on
+the screen, and each screen row gives one line. Thus a long line that
+`bdm` wraps gives more than one line.
+
+To copy, `bdm` uses `pbcopy` on macOS, and `wl-copy`, `xclip` or `xsel` on
+Linux. When no program works, and in an SSH session, `bdm` sends the text
+to the terminal with the OSC 52 sequence. Some terminals accept the OSC 52
+sequence only after a change of a setting, for example "Applications in
+terminal may access clipboard" in iTerm2. In an outer tmux, the OSC 52
+sequence needs `set -g set-clipboard on`.
+
+To select text across the panels or in a dialog, use the selection of the
+terminal. Hold the modifier key of your terminal while you drag:
 
 | Terminal | Modifier |
 | --- | --- |
@@ -709,8 +755,8 @@ terminal keeps its own text selection.
 
 Inside an outer tmux, `bdm` gets the mouse events when its pane is the
 active pane. With `set -g mouse on` in the outer tmux, the default tmux key
-bindings also send the clicks and the wheel to `bdm`. The modifier key of
-the terminal selects text also through tmux.
+bindings also send the clicks, the drags and the wheel to `bdm`. The
+modifier key of the terminal selects text also through tmux.
 
 ### The events journal and the `bd serve` backend
 

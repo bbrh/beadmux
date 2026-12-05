@@ -193,10 +193,14 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                     theme::dim(),
                 ),
                 Line::styled(
-                    format!(
-                        "y keeps the branch {}. b also deletes it with git branch -d.",
-                        worktree.branch
-                    ),
+                    if worktree.branch.is_empty() {
+                        "The worktree of a review has no branch. y removes it.".to_owned()
+                    } else {
+                        format!(
+                            "y keeps the branch {}. b also deletes it with git branch -d.",
+                            worktree.branch
+                        )
+                    },
                     theme::dim(),
                 ),
             ]);

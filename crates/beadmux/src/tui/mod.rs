@@ -3,6 +3,7 @@
 //! background tasks, and this module runs the main loop.
 
 mod app;
+mod clipboard;
 mod details;
 mod editor;
 mod exec;
@@ -14,7 +15,9 @@ mod last_update;
 mod layout;
 mod mark;
 mod markdown;
+mod pr_details;
 mod screen;
+mod select;
 mod summary;
 mod terminal;
 #[cfg(test)]
@@ -145,6 +148,10 @@ async fn main_loop(
             match cmd {
                 Cmd::Quit => return Ok(()),
                 Cmd::Bell => term.bell()?,
+                Cmd::Copy(text) => {
+                    let msg = copy(term, &text).await;
+                    queue.extend(update(app, msg));
+                }
                 Cmd::Attach(name) => {
                     let Some(runtime) = runtime else { continue };
                     // The event stream reads stdin in a background thread.
@@ -225,6 +232,32 @@ async fn open_editor(
     let result = editor.edit(label, text).await;
     term.resume().context("cannot restore the TUI screen")?;
     Ok(Msg::EditorClosed { target, result })
+}
+
+/// Copies the selected text to the system clipboard: with a clipboard
+/// program, else with the OSC 52 sequence of the terminal (ARCHITECTURE
+/// 9.9). The terminal does not tell if it accepts the sequence.
+async fn copy(term: &mut Term, text: &str) -> Msg {
+    let rows = text.split('\n').count();
+    let lines = if rows == 1 {
+        "1 line".to_owned()
+    } else {
+        format!("{rows} lines")
+    };
+    match clipboard::to_program(text).await {
+        Ok(_) => Msg::ActionDone(format!("Copied {lines} to the clipboard.")),
+        Err(errors) => {
+            if !errors.is_empty() {
+                tracing::warn!(?errors, "no clipboard program works");
+            }
+            match term.set_clipboard(text) {
+                Ok(()) => Msg::ActionDone(format!(
+                    "Sent {lines} to the clipboard of the terminal (OSC 52)."
+                )),
+                Err(e) => Msg::ActionFailed(format!("Cannot copy the text: {e}")),
+            }
+        }
+    }
 }
 
 /// Gives the terminal to `tmux attach` until the user detaches.

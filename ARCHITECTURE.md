@@ -185,7 +185,9 @@ beadmux/
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
-│               ├── hit.rs      # the mouse targets: the tree lines and the view tabs (9.9)
+│               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
+│               ├── select.rs   # the text selection with the mouse (9.9)
+│               ├── clipboard.rs # the copy to the system clipboard: a clipboard program or OSC 52 (9.9)
 │               ├── keymap.rs
 │               ├── theme.rs
 │               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs, form.rs (the bead form)
@@ -211,6 +213,7 @@ input.
 | `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
 | `nucleo-matcher` | Fuzzy filter of the tree. |
 | `tui-input` | One-line input for prompts and the filter. |
+| `base64` | The text of the OSC 52 sequence that sets the clipboard of the terminal (9.9). |
 | `uuid` | The session id that `bdm` gives to Claude Code. |
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
@@ -1455,7 +1458,7 @@ attached, `PaneStream` runs `tmux resize-window -t <name> -x W -y H`.
 Claude Code then draws for the size of the panel. A control mode client
 does not count as an attached client (8.2). `PaneStream` resizes a pane
 not more often than one time in each interval, because a key repeat of `<`
-or `>` changes the size many times.
+or `>` and a drag of the separator (9.9) change the size many times.
 
 The scroll keys of the Agent view (9.3) have two modes:
 
@@ -2498,6 +2501,157 @@ Security and limits:
   code.
 - The executor runs the steps in a background task. An error opens the
   error dialog with the message of git or `gh`, for example a refused push.
+- After a success, the TUI loads the list of open pull requests again
+  (8.16).
+
+### 8.16 The open pull requests
+
+The work of a bead does not end at `u`: the pull request needs a review
+and a merge. The agent often closes its bead before `u`, so the bead can
+leave the tree. Thus the TUI lists the open pull requests in a section of
+the tree panel, and a pull request of a session branch also has a row
+below its bead.
+
+**The list.** `pr_list::list` in `beadmux-core` runs `gh pr list --state
+open --limit 50 --json number,title,url,headRefName,headRefOid,baseRefName,
+isDraft,isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt`
+in the project root, with the runner, the environment and the time limit of
+60 seconds of 8.15. The setting `ui.pull_requests` selects the list:
+
+| Value | List |
+| --- | --- |
+| `mine` (default) | The pull requests of the `gh` user: `--author @me`. |
+| `all` | The pull requests of all authors. |
+| `off` | No section, and no call of `gh`. |
+
+`M` changes the list between `mine` and `all` until the end of the TUI.
+The list has the newest change first. The title, the author and the branch
+names come from the git host, so `bdm` removes their control characters.
+The checks of the head commit give one summary: a failed, cancelled or
+timed out check gives `failing`, else a check that did not finish gives
+`pending`, else `passing`. A head commit without checks has no summary.
+
+**The link to a bead.** A pull request whose head branch is in the
+repository (not a fork) and below `bead/` can belong to a bead. The session
+record with that branch gives the bead first. Else the branch name
+`bead/<id>`, then `bead/<id>-<n>`, gives the bead when the snapshot has it.
+The full name wins, because a bead id can end with `-<digits>`. A closed
+bead with an open pull request stays in the tree, as a closed bead with an
+agent (`TreeFilter::keep`).
+
+**The loads.** `App::sync_prs` sends `Cmd::LoadPullRequests` at the start,
+60 seconds (`PR_INTERVAL`) after the last result, after a pull request of
+`u` and on `R`. One load runs at a time. A reload while a load runs
+loads the list again after the result, because the running load can miss
+the new pull request. A result for an old scope (after `M`) only ends the
+load. An error keeps the last list: the title shows
+`stale`, the status bar shows the error once, and the Details view of the
+title row shows it. A missing `gh`, and a repository without a remote on a
+GitHub host (`pr_list::is_unavailable`), remove the section and stop the
+loads until `R` or the next pull request of `u`.
+
+**The section.** The section is below the rows of `⌂ Project root` and above
+the rule:
+
+```
+▾ Pull requests · mine · 3 open
+  ✓ #57 prs should be manageable            review  1h
+  ✕ #51 Try a second store                   draft  2d
+```
+
+- The title row shows `▾` or `▸`, the list (`mine` or `all authors`) and
+  the count, or `loading…` before the first result. `h`, `l`, space and a
+  click on the arrow hide or show the rows. The rows below the beads stay.
+- A row shows the checks (`✓` green, `✕` red, `◌` amber, `·` without
+  checks), the number, the title, then on the right `draft` or the review
+  decision (`approved`, `changes`, `review`) and the age of the last
+  change. The right part follows the rule of the age column of 9.7.
+- The section and the project section share at most half of the tree
+  panel. The pull request rows get the room that the project rows do not
+  need, and at least half of the room. Each section shows a window of rows
+  around its selected row.
+- `j` `k` go from the last row of the project section to the title row of
+  the section, through its rows, and to the first bead.
+  `App::project_row` is `Some(ProjectRow::PrTitle)` on the title row and
+  `Some(ProjectRow::Pr)` on a row of the section. `App::selected_id` is
+  `None` there, so the bead keys do nothing. The agent keys work on the
+  review agents of the pull request (8.17).
+
+**The rows below a bead.** A pull request of a bead has a row below the
+bead row, after its terminal rows, with the same parts as a row of the
+section. `j` `k` and a click select it as a terminal row (8.14):
+`App::sub_row` is `SubRow::Pr(number)`. The bead keys work on its bead,
+and the agent keys on the review agents of the pull request (8.17).
+
+**The Details view.** On a pull request row, the right panel shows the
+number and the title, the state, the review decision, the checks, the
+author, the head and base branches, the bead, the age, the URL and the
+review agents. On the title row, it shows the list, the count, the number
+of pull requests with a bead, the last error and the keys.
+
+### 8.17 Review agents
+
+A review agent reviews one open pull request of the section 8.16. It does
+not change the files of its worktree, commit, push or write to the pull
+request.
+
+**The start.** `s` and `w` on a pull request row send `Cmd::StartReview`
+with the data of the pull request (`ReviewBrief`). `t` opens the agent
+menu first; `w` in the menu starts a review as `Enter` does. The executor
+checks the CLI and the sandbox as for a bead (8.12), then calls
+`Runtime::start_review`. The pull request must be in the last list.
+
+**The worktree.** Each review agent gets a new worktree in
+`agent.worktree_dir`, with the head commit (`headRefOid` of the list)
+checked out and no branch (`worktree::prepare_review`):
+
+1. When the repository does not have the commit, `git fetch --no-tags
+   origin refs/pull/<n>/head` gets it, with `GIT_TERMINAL_PROMPT=0`. This
+   also works for a pull request from a fork. When the commit is still
+   missing (the pull request has a new head), the start fails with
+   `CoreError::ReviewHead`, and `R` loads the list again.
+2. `git worktree add --detach <dir> <commit>`. A directory that exists
+   gives `CoreError::WorktreeConflict`.
+
+The session name is `bdm-pr<n>-<project dir>`, then `-2`, `-3`. A record
+of another session never gives its name to a review, also when it exited,
+because its worktree can stay. A live agent on the bead or on the pull
+request does not stop a start: the TUI asks first, as for a second agent
+on a bead. The record has `review` (`number`, `url`, `head_oid`), the bead
+id of the pull request (empty without a bead), and the worktree with an
+empty branch. `AgentSession::is_project` is false for a review also
+without a bead, so the sandbox, the configured `args` and the
+`permission_mode` apply as for a bead. `D` removes the worktree; there is
+no branch to delete. `u` and `bdm pr` refuse a review session.
+
+**The prompt.** The setting `agents.<id>.review_prompt` (default
+`DEFAULT_REVIEW_PROMPT`) has the placeholders `{number}`, `{title}`,
+`{url}`, `{head}`, `{base}`, `{commit}`, `{bead}` and `{findings}`
+(`agent::prompt::render_review_prompt`). With a bead, `{bead}` tells the
+agent to read the bead, and `{findings}` tells it to add the findings to
+the bead with one `bd comments add <id> "Review of #<n>..."`. Without a
+bead, `{findings}` tells it to write the findings in its terminal. The
+system prompt is `REVIEW_SYSTEM_PROMPT`. A resume gets the system prompt
+again and no prompt. `BEADS_ACTOR` gets `pr<n>` as `{id}` without a bead.
+
+**The TUI.** The row key of the review agents of a pull request is
+`#<n>` (`review_key`). `sessions_of`, `session_for`, `App::chosen` and
+`App::starting` use it like a bead id, and `label` gives `the pull
+request #<n>`. A review agent is not an agent of its bead: it does not
+count in the marks of the bead, in the `[ ]` of the bead, in the last
+update or in the work marker, and `bead_sessions` and the live check of a
+bead start leave it out. On a pull request row, `App::agent_owner` is the
+row key, so `⏎`, `f`, `p`, `x`, `r`, `D`, `[` `]` and the Agent view work
+on the review agents. The row shows their most urgent mark on the right,
+with the number when there is more than one (`◆×2`). The Agent view
+shows `review of #<n> at <commit>` in place of the branch.
+
+When the pull request is not in the list (it closed, or `M` changed the
+scope), its row and the keys of its review agents go away. The review
+agents keep their sessions and worktrees: the Agents section of the
+project summary shows the live ones as `review #<n>`, `bdm ls` shows all
+of them, and `bdm attach`, `bdm stop` and `bdm rm` take their session
+names.
 
 ## 9. TUI
 
@@ -2508,7 +2662,7 @@ The TUI uses one state value and a pure update function.
 ```rust
 enum Msg {                               // extract
     Key(KeyEvent),
-    Mouse(MouseEvent),                   // a click or a wheel event (9.9)
+    Mouse(MouseEvent),                   // a button or a wheel event (9.9)
     Paste(String),
     Resize(u16, u16),
     Tick(DateTime<Utc>),
@@ -2549,6 +2703,7 @@ enum Cmd {                               // extract
     LoadReady,
     Notify { title: String, body: String },
     Bell,
+    Copy(String),                        // the selected text to the system clipboard (9.9)
     LoadTerminalDirs,
     StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
@@ -2562,8 +2717,8 @@ fn view(app: &App, frame: &mut Frame);
 The main loop uses `tokio::select!` over the crossterm event stream, the `Msg`
 channel and a frame timer. It calls `update`, gives the `Cmd` values to the
 executor, and draws when the state changed. The main task handles
-`Cmd::Attach` and `Cmd::OpenEditor` itself, because the attach and the editor
-need the terminal. All other commands run in background tasks.
+`Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell` and `Cmd::Copy` itself,
+because they need the terminal. All other commands run in background tasks.
 
 Tests call `update` directly with messages. They do not need a terminal,
 `bd` or tmux.
@@ -2578,15 +2733,17 @@ Tests call `update` directly with messages. They do not need a terminal,
   that changes the width. The value stays from 10% to 90%. `update` and the
   view use the same `layout::compute` with this value, so the agent pane
   gets the size of the drawn panel (8.7).
+- A drag of the separator with the mouse also changes the width (9.9).
 - `bdm` keeps the last width in `ui.json` (10.1) for the next start. The
-  write comes one to two seconds after the last `<` or `>` of a series, or
-  at the quit. The file also keeps the value of `ui.tree_width` at the
+  write comes one to two seconds after the last `<` or `>` of a series, at
+  the release of the mouse button after a drag of the separator, or at the
+  quit. The file also keeps the value of `ui.tree_width` at the
   write. At the start, the saved width wins only when `ui.tree_width` did
   not change after the write. Thus a change of the setting has an effect at
   the next start. A missing or bad file is not an error: `bdm` uses
   `ui.tree_width`.
 - Below 100 columns, the TUI shows one panel at a time. `Tab` changes the
-  panel. `<` and `>` do not change this layout.
+  panel. `<`, `>` and the mouse do not change this layout.
 - The bottom line shows the key hints on the left, and the health of `bd`
   and `tmux` on the right.
 - The panels share one border. The style follows the aoe rules: rounded
@@ -2623,8 +2780,9 @@ screen (8.7). `Esc` goes back to the live end.
 
 `Enter` on a bead with a live agent gives the live focus to the agent. The
 layout does not change. `Enter` on a terminal row (8.14) gives the live
-focus to the terminal in the same way. The text below says agent, and it
-applies to a terminal too.
+focus to the terminal in the same way. A click in the Agent view does the
+same as `Enter` (9.9). The text below says agent, and it applies to a
+terminal too.
 
 - The right panel shows the Agent view. Its border and its header change to
   the accent color, and the header shows `LIVE`. The status bar shows
@@ -2652,10 +2810,11 @@ applies to a terminal too.
   to the live end.
 - When the agent shows its cursor, the TUI shows the terminal cursor at the
   same position in the right panel.
-- The user cannot change the selection while the focus is on. When the agent
-  exits, when its session goes away, or when its bead leaves the tree, the
-  focus ends with a message. The focus on a terminal ends with a message
-  when the terminal ends or its row is not selected.
+- The user cannot change the selection while the focus is on. A click in
+  the tree panel ends the focus first, and then selects the row (9.9).
+  When the agent exits, when its session goes away, or when its bead
+  leaves the tree, the focus ends with a message. The focus on a terminal
+  ends with a message when the terminal ends or its row is not selected.
 - On an exited agent, `Enter` shows a message that tells the user to press
   `r`. `Enter` does not resume the agent, because a resume starts a new
   process.
@@ -2790,8 +2949,8 @@ applies to a terminal too.
   the details of the old and the new parent. After a failure, the TUI shows
   the error, and the next `e` on the same bead opens the form with the same
   values.
-- The help overlay shows the keys in groups: Move, View, Agents, Beads and
-  General. It scrolls when the terminal is too small (the arrows, `PgUp`
+- The help overlay shows the keys in groups: Move, View, Agents, Beads,
+  Pull requests and General. It scrolls when the terminal is too small (the arrows, `PgUp`
   `PgDn`, `Home` `End`).
 - The other keys go to the search line of the help (`tui_input`). Each word
   of the query must match the key or the action of a row. A word of one
@@ -2841,8 +3000,9 @@ applies to a terminal too.
 
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
-  oldest first, the terminal rows of the section (8.14), and a rule. The
-  section does not scroll with the beads.
+  oldest first, the terminal rows of the section (8.14), then the pull
+  request section (8.16), and a rule. The sections do not scroll with the
+  beads.
 - The title row shows the git state of the project root (8.9):
   `⌂ Project root · main · 3 changed`. A clean project root shows no count.
   A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
@@ -2863,15 +3023,16 @@ applies to a terminal too.
   `+ Start an agent in the project root`. `Enter` and `s` on this row start
   a project session. While the first project session starts, the row shows
   `Starting an agent…`. While one more starts, the title shows it.
-- The section uses at most half of the tree panel. With more project
-  sessions and terminals than lines, the section shows a window of rows
-  that contains the selected terminal row, else the current project
-  session.
+- The section and the pull request section (8.16) use at most half of the
+  tree panel. With more project sessions and terminals than lines, the
+  section shows a window of rows that contains the selected terminal row,
+  else the current project session.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `k` on
-  the first bead selects the last row of the section, and `j` on the last
-  row selects the first bead. `App::project_row` is `None` in the tree,
+  the first bead selects the last row of the pull request section, else the
+  last row of the section, and `j` on the last row selects the title row of
+  the pull request section, else the first bead. `App::project_row` is `None` in the tree,
   `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
   on a session row or the start row, and `Some(ProjectRow::Terminal)` on a
   terminal row. `App::terminal_row` names the selected terminal, in the
@@ -2958,8 +3119,8 @@ applies to a terminal too.
   terminal keeps its own text selection.
 - The main loop sends `Msg::Mouse(MouseEvent)` to `update`. It drops
   `MouseEventKind::Moved`, because the capture reports each move of the
-  mouse. `update` uses only the press of the left button and the vertical
-  wheel. It ignores the drags, the releases, the other buttons and the
+  mouse. `update` uses only the left button (the press, the drag and the
+  release) and the vertical wheel. It ignores the other buttons and the
   horizontal wheel.
 - A left click in the tree panel:
   - on a bead row selects the bead, as the keys do. A click on the expand
@@ -2968,15 +3129,46 @@ applies to a terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
-  - on a terminal row (8.14) selects the terminal row. A click gives no
-    live focus.
+  - on a terminal row (8.14) selects the terminal row. A click in the
+    tree gives no live focus.
+  - on the title row of the pull request section, or on a pull request row
+    (8.16), selects that row. A click on the arrow of the title row also
+    hides or shows the rows of the section.
   - on the panel title, the rule of the project section, an empty line
     between root groups, the filter line or an empty area has no effect.
 - A left click on the view tab that is not the current view, in the right
   panel title, does the same as `Tab` in the wide layout, with the same
   messages. In the narrow layout, the right panel stays on the screen, and
-  the next `Tab` goes back to the tree. Other clicks in the right panel have
-  no effect.
+  the next `Tab` goes back to the tree. The click does not give the live
+  focus.
+- Another left click in the right panel, also on the current tab, selects
+  the panel:
+  - in the Agent view of a live agent or of a terminal, it gives the live
+    focus (9.4), as `Enter` does.
+  - in the Agent view of an exited agent, it shows the message of `Enter`.
+    A click never resumes an agent.
+  - in the Details view, and on the start row of the project section, it
+    has no effect.
+- A drag of the separator in the wide layout changes the width of the tree
+  panel (9.2):
+  - A press of the left button on the separator, from the top border to
+    the rule above the status bar, starts the drag. The separator then has
+    the accent color.
+  - Each drag event puts the separator in the column of the mouse, or in
+    the nearest column that the percent of `ui.tree_width` gives. The
+    value stays from 10% to 90%, and the panels keep their minimum widths.
+    Of the values with the same column, the TUI keeps the value nearest to
+    the current one. A drag that started at another place has no effect.
+  - The release ends the drag and saves a changed width at once (10.1).
+    A terminal can lose the release outside its window. Then the next
+    press ends the drag, and the tick saves the width as after `<`.
+  - The agent pane of the shown session gets the new size through the pane
+    stream (8.7). The stream resizes a pane not more often than one time in
+    each interval (`resize_wait`), so a drag does not resize it at each
+    event.
+  - The narrow layout has no separator. While a dialog is open, during the
+    live focus and when the screen becomes narrow, the drag events have no
+    effect.
 - The wheel:
   - over the tree panel moves the selection one row for each wheel event,
     as `j` and `k` do.
@@ -2987,14 +3179,63 @@ applies to a terminal too.
     because one key scrolls a half screen in Claude Code. A change of the
     direction starts the count again.
   - while the help is open, at each position, scrolls the help 3 lines.
-- During the live focus, the wheel over the right panel scrolls as above.
-  The TUI ignores all other mouse events. The exit key stays the only way
-  to end the focus.
+- A drag with the left button selects text (`select.rs`):
+  - The press starts a selection in the content area of its panel: the
+    area without the border and the padding column. The press also does
+    the click above, so a press in the Agent view also gives the live
+    focus. A press on a border, on the separator, on the panel title or
+    on the status bar starts no selection.
+  - Each drag event moves the end of the selection. The selection stays
+    in the content area of the panel of the press. A drag position out of
+    the area goes to the nearest cell in the area. Above the area, the end
+    goes to the start of the first row. Below the area, it goes to the end
+    of the last row. Thus the borders, the padding, the separator and the
+    other panel are never in the selection.
+  - The selection goes from the press to the end in the order of the
+    text, as in a terminal: the first row from the press, the full rows
+    between, the last row to the end. The view shows the selected cells in
+    reverse video. A cell that is already in reverse video becomes normal.
+  - The release copies the text and ends the selection. `update` draws
+    the screen with `view::draw` into a buffer and reads the selected
+    cells, so the copy has the text that the user sees. Each row gives one
+    line without the spaces at its end. The empty rows at the end are not
+    in the copy. A wide character is in the copy when its first cell is
+    selected. A long line that the view wraps gives one line for each row.
+  - A press and a release on the same cell select nothing. A selection
+    with only spaces copies nothing. A dialog that opens during the drag,
+    a resize, or the next press ends the selection without a copy.
+  - The selection uses screen positions. A scroll or new pane output
+    during the drag changes the text below the selection. The release
+    copies the text of that moment. A drag to an edge does not scroll the
+    panel.
+- `Cmd::Copy` gives the text to the system clipboard (`clipboard.rs`). The
+  main loop runs it, because it can need the terminal:
+  - First, a clipboard program reads the text from stdin: `pbcopy` on
+    macOS; on other systems `wl-copy` when `WAYLAND_DISPLAY` is set, then
+    `xclip -selection clipboard` and `xsel --clipboard --input` when
+    `DISPLAY` is set. The main loop waits for the program, at most 2
+    seconds. The first program that works stops the list.
+  - When no program works, or in an SSH session (`SSH_CONNECTION` or
+    `SSH_TTY` is set), the main loop writes the OSC 52 sequence
+    (`ESC ] 52 ; c ; <base64 text> BEL`) to the terminal. A program in an
+    SSH session would set the clipboard of the remote machine. The
+    terminal does not tell if it accepts the sequence. Some terminals
+    accept it only after a setting, and an outer tmux needs
+    `set-clipboard on`.
+  - The status bar shows `Copied <n> lines to the clipboard.`, or
+    `Sent <n> lines to the clipboard of the terminal (OSC 52).`.
+- During the live focus, the wheel over the right panel scrolls as above,
+  and a drag selects text. A left click in the tree panel ends the focus
+  without a message, and then does the click as above: on a row, it
+  selects the row. The TUI ignores all other mouse events. In the narrow
+  layout, the tree panel is not on the screen during the focus, so the
+  exit key is the only way to end it.
 - While a dialog or an input other than the help is open, the TUI ignores
   mouse events. It also ignores them when the screen is too small to draw.
 - A panel has the columns from the outer border to the separator, and the
   rows from the top border to the rule above the status bar. The
-  separator, the rule and the status bar are in no panel. In the narrow
+  separator, the rule and the status bar are in no panel. The target of
+  the separator is `Target::Separator`. In the narrow
   layout, an event goes to the visible panel.
 - The function `hit::target` maps a screen position to a target. It uses
   the same functions as the view: `layout::compute` for the panels,
@@ -3006,12 +3247,13 @@ applies to a terminal too.
 - Mouse events change the state only through `update`. Tests call `update`
   with `Msg::Mouse` and need no terminal. The tests draw the screen with
   the view and click at the drawn text.
-- The mouse capture stops the plain text selection of the terminal. Most
-  terminals select text with a modifier key and a drag while a program
-  reads the mouse (README). Inside an outer tmux, the program in the
-  active pane gets the mouse events also with the tmux option `mouse` off.
-  With `mouse` on, the default bindings of tmux send the clicks and the
-  wheel to a pane that reads the mouse. The TUI does not change the
+- The mouse capture stops the plain text selection of the terminal, so the
+  TUI has its own selection (above). Most terminals also select text with a
+  modifier key and a drag while a program reads the mouse (README). That
+  selection can go across the panels and the dialogs. Inside an outer
+  tmux, the program in the active pane gets the mouse events also with the
+  tmux option `mouse` off. With `mouse` on, the default bindings of tmux
+  send the clicks, the drags and the wheel to a pane that reads the mouse. The TUI does not change the
   `tmux.conf` of its own tmux server (8.2).
 
 ## 10. Persistence and start-up
@@ -3120,6 +3362,7 @@ args = []
 permission_mode = "default"    # Codex: the sandbox mode, refused in the sandbox; OpenCode: no effect
 # prompt = """..."""           # the prompt of a task (8.4); default: DEFAULT_PROMPT
 # epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
+# review_prompt = """..."""    # the prompt of a review agent (8.17); default: DEFAULT_REVIEW_PROMPT
 
 [ui]
 default_view = "agent"         # agent or details
@@ -3128,10 +3371,11 @@ bell_on_waiting = true
 focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
 focus_capture_interval_ms = 33 # the same while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
-tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > wins until this value changes
-mouse = true                   # read the mouse: clicks select rows and tabs, the wheel scrolls (9.9); false: the terminal keeps its own text selection
+tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > or a drag of the separator wins until this value changes
+mouse = true                   # read the mouse: clicks select rows, tabs and panels, a drag selects text, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
+pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off
 ```
 
 **Security rule**: a project file comes from the repository, and a repository

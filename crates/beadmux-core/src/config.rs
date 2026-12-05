@@ -84,6 +84,33 @@ On another branch, for example in a session in the project root, ask the operato
 Do not push. Do not merge into another branch.
 ";
 
+/// The default review prompt template of a review session (ARCHITECTURE
+/// 8.17). The placeholders are `{number}`, `{title}`, `{url}`, `{head}`,
+/// `{base}`, `{commit}`, `{bead}` and `{findings}` (see
+/// [`crate::agent::prompt`]).
+pub const DEFAULT_REVIEW_PROMPT: &str = "\
+You review pull request #{number}: \"{title}\" ({url}).
+The worktree has the head commit {commit} of the branch `{head}` checked out, without a branch. The base branch is `{base}`.
+{bead}
+
+Follow these steps:
+
+1. Read the commits and the change: `git log --oneline origin/{base}..HEAD` and `git diff origin/{base}...HEAD`. When `origin/{base}` does not exist, use `{base}`.
+2. Read the instructions of the repository (for example AGENTS.md or CLAUDE.md). Check the change against them.
+3. Find bugs, security problems, missing tests and unclear code. For each finding, give the file, the line, the problem and a fix. Give the most important findings first.
+4. You can run the build, the tests and the linters of the repository.
+
+Do not change the files of the worktree. Do not commit. Do not push. Do not write to the pull request.
+
+{findings}
+";
+
+/// The system prompt of a review session. `{number}` is the number of the
+/// pull request.
+pub const REVIEW_SYSTEM_PROMPT: &str = "\
+You run as a review agent under bdm, a terminal UI for beads. You review pull request #{number}. \
+The operator can see your terminal output and can send you prompts.";
+
 /// The default system prompt template. `{id}` and `{title}` are placeholders.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 You run as an agent under bdm, a terminal UI for beads. You work on bead {id}. \
@@ -392,6 +419,9 @@ pub struct AgentConfig {
     pub epic_prompt: Option<String>,
     /// The system prompt template, with the placeholders `{id}` and `{title}`.
     pub system_prompt: String,
+    /// The prompt template of a review session (ARCHITECTURE 8.17), with
+    /// the placeholders of [`DEFAULT_REVIEW_PROMPT`].
+    pub review_prompt: String,
     /// The `BEADS_ACTOR` value for the agent, with the placeholders `{id}`,
     /// `{agent}` and `{session}`. `None` does not set the variable.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,6 +437,7 @@ impl Default for AgentConfig {
             prompt: DEFAULT_PROMPT.to_string(),
             epic_prompt: None,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
+            review_prompt: DEFAULT_REVIEW_PROMPT.to_string(),
             actor: None,
         }
     }
@@ -421,6 +452,19 @@ pub enum PanelView {
     Agent,
     /// The details of the bead.
     Details,
+}
+
+/// The open pull requests that the TUI lists (`ui.pull_requests`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrScope {
+    /// The pull requests of the `gh` user (`gh pr list --author @me`).
+    #[default]
+    Mine,
+    /// The pull requests of all authors.
+    All,
+    /// No list, and no call of `gh`.
+    Off,
 }
 
 /// The permitted values of `ui.tree_width`, in percent of the screen width.
@@ -444,10 +488,12 @@ pub struct UiConfig {
     /// Show a desktop notification when an agent changes to `Waiting`.
     pub desktop_notify: bool,
     /// The start width of the tree panel, in percent of the screen width.
-    /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<` and
-    /// `>` wins until this value changes ([`crate::UiState`]).
+    /// The values are in [`TREE_WIDTH_RANGE`]. A saved width from `<`, `>`
+    /// or a drag of the separator wins until this value changes
+    /// ([`crate::UiState`]).
     pub tree_width: u16,
-    /// Read the mouse: clicks select rows and tabs, and the wheel scrolls.
+    /// Read the mouse: clicks select rows, tabs and panels, the wheel
+    /// scrolls, and a drag of the separator changes the tree panel width.
     /// With false, the terminal keeps its own text selection.
     pub mouse: bool,
     /// The program that opens a terminal window when `bdm` does not run
@@ -459,6 +505,9 @@ pub struct UiConfig {
     /// example `code --wait`. Only the global file can set it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// The open pull requests of the pull request section at the start. `M`
+    /// changes between `mine` and `all`.
+    pub pull_requests: PrScope,
 }
 
 impl Default for UiConfig {
@@ -474,6 +523,7 @@ impl Default for UiConfig {
             mouse: true,
             terminal_command: Vec::new(),
             editor: None,
+            pull_requests: PrScope::Mine,
         }
     }
 }
@@ -616,6 +666,7 @@ const UI_KEYS: &[&str] = &[
     "mouse",
     "terminal_command",
     "editor",
+    "pull_requests",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -624,6 +675,7 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "prompt",
     "epic_prompt",
     "system_prompt",
+    "review_prompt",
     "actor",
 ];
 /// `bd_path` starts a program. bdm sends the bead data to `http_addr`, and
@@ -921,6 +973,7 @@ mod tests {
             focus_exit_key = "ctrl-g"
             focus_capture_interval_ms = 50
             mouse = false
+            pull_requests = "all"
             [agents.claude]
             prompt = "project {id}"
         "#;
@@ -942,6 +995,7 @@ mod tests {
         assert_eq!(config.ui.focus_exit_key, "ctrl-g");
         assert_eq!(config.ui.focus_capture_interval_ms, 50);
         assert!(!config.ui.mouse);
+        assert_eq!(config.ui.pull_requests, PrScope::All);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, "project {id}");
         assert_eq!(claude.permission_mode.as_deref(), Some("acceptEdits"));
