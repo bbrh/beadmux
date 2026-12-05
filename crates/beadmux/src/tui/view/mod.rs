@@ -79,11 +79,17 @@ fn chrome(app: &App, areas: &Areas, buf: &mut Buffer) {
     let tree_title = |width: u16| fit(tree_title(app), width);
     match (areas.separator, areas.tree.is_some()) {
         (Some(sep), _) => {
-            set(buf, sep, area.y, "┬", theme::border());
+            // The separator that the mouse drags has the accent color.
+            let style = if app.separator_drag() {
+                theme::accent()
+            } else {
+                theme::border()
+            };
+            set(buf, sep, area.y, "┬", style);
             for y in area.y + 1..areas.rule {
-                set(buf, sep, y, "│", theme::border());
+                set(buf, sep, y, "│", style);
             }
-            set(buf, sep, areas.rule, "┴", theme::border());
+            set(buf, sep, areas.rule, "┴", style);
             buf.set_line(
                 area.x + 1,
                 area.y,

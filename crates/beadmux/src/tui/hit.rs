@@ -1,5 +1,6 @@
 //! The places on the screen that the mouse can hit (ARCHITECTURE 9.9): the
-//! lines of the tree panel and the view tabs of the right panel title.
+//! lines of the tree panel, the view tabs of the right panel title and the
+//! separator.
 //! `update` and the view use the same functions, so a click hits the row or
 //! the tab that the screen shows.
 
@@ -237,7 +238,10 @@ pub enum Target {
     /// Another place in a panel: a title, the rule, an empty line or an
     /// empty area.
     Panel(Panel),
-    /// Not in a panel: the separator, the rule or the status bar.
+    /// The separator between the panels in the wide layout, from the top
+    /// border to the rule above the status bar.
+    Separator,
+    /// Not in a panel: the rule or the status bar.
     Outside,
 }
 
@@ -254,7 +258,7 @@ impl Target {
             | Self::Bead { .. } => Some(Panel::Tree),
             Self::Tab(_) => Some(Panel::Right),
             Self::Panel(panel) => Some(*panel),
-            Self::Outside => None,
+            Self::Separator | Self::Outside => None,
         }
     }
 }
@@ -263,6 +267,7 @@ impl Target {
 pub fn target(app: &App, column: u16, row: u16) -> Target {
     let areas = app.areas();
     match areas.panel_at(column, row) {
+        None if areas.on_separator(column, row) => Target::Separator,
         None => Target::Outside,
         Some(Panel::Tree) => areas
             .tree
