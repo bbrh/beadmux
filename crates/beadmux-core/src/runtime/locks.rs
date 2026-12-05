@@ -22,11 +22,14 @@
 //! copy of the open files for a short time, also of the files with
 //! close-on-exec. Thus a released lock can stay for some hundred
 //! microseconds (seen on macOS). A busy try tries again for
-//! [`BUSY_RETRY`] before it gives up. All functions block the thread: the
-//! runtime calls them with [`crate::fsutil::blocking`].
+//! [`BUSY_RETRY`] before it gives up. When the holder releases the name in
+//! this time, the try also gives up, because the session of the holder has
+//! the name. All functions block the thread: the runtime calls them with
+//! [`crate::fsutil::blocking`].
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -113,6 +116,12 @@ pub(super) fn try_reserve(dir: &Path, name: &str, purpose: Purpose) -> Result<Op
     if !try_lock(&file, Mode::Exclusive).map_err(io_err("lock", &path))? {
         return Ok(None);
     }
+    // A holder that releases the name during the busy try removes the file.
+    // Its session uses the name now, so the lock on the old file holds
+    // nothing.
+    if !is_current(&file, &path).map_err(io_err("read the metadata of", &path))? {
+        return Ok(None);
+    }
     let content = match purpose {
         Purpose::Run(bead_id) => format!("{RUN_PREFIX}{bead_id}"),
         Purpose::Remove => REMOVE.to_owned(),
@@ -185,6 +194,16 @@ fn try_lock(file: &File, mode: Mode) -> std::io::Result<bool> {
     }
 }
 
+/// Tells whether `path` still names the open `file`.
+fn is_current(file: &File, path: &Path) -> std::io::Result<bool> {
+    let open = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(now) => Ok(now.dev() == open.dev() && now.ino() == open.ino()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 fn name_lock_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.{NAME_LOCK_EXT}"))
 }
@@ -205,6 +224,43 @@ fn open_lock_file(path: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_on_a_removed_file_is_not_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bdm-x.lock");
+        let file = open_lock_file(&path).unwrap();
+        assert!(is_current(&file, &path).unwrap());
+        fs::remove_file(&path).unwrap();
+        assert!(!is_current(&file, &path).unwrap());
+        // A new file with the same path is a different file.
+        let new = open_lock_file(&path).unwrap();
+        assert!(!is_current(&file, &path).unwrap());
+        assert!(is_current(&new, &path).unwrap());
+    }
+
+    #[test]
+    fn a_release_during_the_busy_try_keeps_the_name_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts = dir.path().join("starts");
+        let first = try_reserve(&starts, "bdm-x", Purpose::Run("x".to_owned()))
+            .unwrap()
+            .unwrap();
+        // The release comes while the second try waits (BUSY_RETRY is 100 ms).
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            first.release().unwrap();
+        });
+        let second = try_reserve(&starts, "bdm-x", Purpose::Run("x".to_owned())).unwrap();
+        releaser.join().unwrap();
+        assert!(second.is_none());
+        // A try after the release gets the name.
+        assert!(
+            try_reserve(&starts, "bdm-x", Purpose::Run("x".to_owned()))
+                .unwrap()
+                .is_some()
+        );
+    }
 
     #[test]
     fn a_name_has_one_holder_until_its_release() {
