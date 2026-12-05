@@ -30,6 +30,9 @@ pub type StartTimes = HashMap<BeadId, DateTime<Utc>>;
 pub struct TreeFilter {
     /// Show closed beads. A closed bead with a mark is always shown.
     pub show_closed: bool,
+    /// Closed beads that are shown also without `show_closed`, for example
+    /// the beads with an open pull request.
+    pub keep: HashSet<BeadId>,
     /// Show only beads that have a mark.
     pub agents_only: bool,
     /// A fuzzy query on the id and the title. Empty means no query.
@@ -272,9 +275,11 @@ impl<M: Copy + Ord> BeadTree<M> {
         self.match_count = 0;
         for node in &mut self.nodes {
             let marked = !node.marks.is_empty();
-            let mut matched =
-                (filter.show_closed || node.bead.status != BeadStatus::Closed || marked)
-                    && (!filter.agents_only || marked);
+            let mut matched = (filter.show_closed
+                || node.bead.status != BeadStatus::Closed
+                || marked
+                || filter.keep.contains(&node.bead.id))
+                && (!filter.agents_only || marked);
             if matched && let Some(pattern) = &pattern {
                 haystack.clear();
                 haystack.push_str(node.bead.id.as_str());
@@ -1058,6 +1063,12 @@ mod tests {
         let mut tree = tree;
         tree.set_marks(&Marks::new());
         assert!(!tree.is_visible(&id("ws1-eml")));
+        // A closed bead in `keep`, for example with an open pull request.
+        tree.set_filter(&TreeFilter {
+            keep: HashSet::from([id("ws1-eml")]),
+            ..TreeFilter::default()
+        });
+        assert!(tree.is_visible(&id("ws1-eml")));
     }
 
     #[test]

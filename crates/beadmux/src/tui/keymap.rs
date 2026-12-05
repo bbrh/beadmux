@@ -39,6 +39,10 @@ pub enum When {
     Views,
     /// The screen shows the tree panel and the right panel side by side.
     Wide,
+    /// The tree panel shows the pull request section.
+    PrList,
+    /// A row of the pull request section is selected.
+    PrSection,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -135,7 +139,22 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("o", "Reopen a closed bead", When::ClosedBead),
             ("+", "Create a new bead", When::Always),
             ("e", "Edit the bead in the form", When::Bead),
-            ("R", "Reload the beads", When::Always),
+            ("R", "Reload the beads and the pull requests", When::Always),
+        ],
+    ),
+    (
+        "Pull requests",
+        &[
+            (
+                "M",
+                "Show your pull requests or those of all authors",
+                When::PrList,
+            ),
+            (
+                "h l  space",
+                "Hide or show the rows of the pull request section",
+                When::PrSection,
+            ),
         ],
     ),
     (
@@ -218,6 +237,17 @@ pub const TERMINAL_HINTS: &[(&str, &str)] = &[
     ("x", "stop"),
     ("T", "new terminal"),
     ("tab", "view"),
+    ("q", "quit"),
+];
+
+/// The hints for a row of the pull request section and for a pull request
+/// row below a bead.
+pub const PR_HINTS: &[(&str, &str)] = &[
+    ("space", "hide or show"),
+    ("M", "mine or all"),
+    ("R", "reload"),
+    ("tab", "view"),
+    ("/", "filter"),
     ("q", "quit"),
 ];
 

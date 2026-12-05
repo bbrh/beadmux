@@ -1,8 +1,8 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
 //! last events journal record, the git data of the project summary, the
-//! terminals in the project root and the worktrees, and the pull requests
-//! of the session branches.
+//! terminals in the project root and the worktrees, the pull requests of
+//! the session branches and the list of the open pull requests.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -13,6 +13,7 @@ mod fsutil;
 pub mod journal_mark;
 pub mod notify;
 pub mod paths;
+pub mod pr_list;
 pub mod project_git;
 pub mod pull_request;
 pub mod runtime;

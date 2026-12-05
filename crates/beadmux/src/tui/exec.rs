@@ -11,6 +11,7 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
 };
+use beadmux_core::pr_list;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
@@ -23,7 +24,7 @@ use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, StreamTarget};
+use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, PrListError, StreamTarget};
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
@@ -441,6 +442,18 @@ impl Executor {
                         branch,
                         result,
                     });
+                });
+            }
+            Cmd::LoadPullRequests(scope) => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = pr_list::list(&SystemRunner::default(), &root, scope)
+                        .await
+                        .map_err(|e| PrListError {
+                            unavailable: pr_list::is_unavailable(&e),
+                            text: e.to_string(),
+                        });
+                    let _ = tx.send(Msg::PullRequests { scope, result });
                 });
             }
             Cmd::SendPrompt { name, text } => {

@@ -135,6 +135,19 @@ fn form_hints(form: &BeadForm) -> Hints {
 }
 
 fn bead_hints(app: &App) -> Hints {
+    if app.pr_section_selected() || app.selected_pr().is_some() {
+        let mut set = keymap::PR_HINTS.to_vec();
+        if !app.pr_section_selected() {
+            set.retain(|(key, _)| *key != "space");
+        }
+        if !app.is_narrow() {
+            set.retain(|(key, _)| *key != "tab");
+        }
+        return Hints {
+            set,
+            last: Some(keymap::HELP_HINT),
+        };
+    }
     let closed = app
         .selected_bead()
         .is_some_and(|b| b.status == BeadStatus::Closed);

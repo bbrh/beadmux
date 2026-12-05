@@ -194,6 +194,8 @@ fn usable(app: &App, when: When) -> bool {
             .any(|s| s.status == AgentStatus::Waiting),
         When::Views => app.is_narrow() || app.has_views(),
         When::Wide => !app.is_narrow(),
+        When::PrList => app.pr_section_shown(),
+        When::PrSection => app.pr_section_selected(),
     }
 }
 

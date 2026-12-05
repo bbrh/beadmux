@@ -9,7 +9,23 @@ use ratatui::text::{Line, Span};
 use super::app::{App, LoadedDetail, PROJECT_ID};
 use super::mark::AgentMark;
 use super::text::{self, DocLine};
-use super::{markdown, summary, theme};
+use super::{markdown, pr_details, summary, theme};
+
+/// The wrapped lines of the Details view of the selected row: a pull
+/// request, the title row of the pull request section, or the row of
+/// [`App::selected_id`].
+pub fn selected_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let document = if app.pr_title_selected() {
+        pr_details::list_document(app)
+    } else if let Some(pr) = app.selected_pr() {
+        pr_details::pr_document(app, pr)
+    } else if let Some(id) = app.selected_id() {
+        return lines(app, id, width);
+    } else {
+        Vec::new()
+    };
+    text::wrap(&document, usize::from(width))
+}
 
 /// The wrapped lines of the Details view. The project section shows the
 /// project summary.

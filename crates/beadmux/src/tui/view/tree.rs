@@ -19,6 +19,8 @@ use crate::tui::mark::AgentMark;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
+use super::prs::{self, PrRow};
+
 /// The title of the project section.
 const PROJECT_TITLE: &str = "Project root";
 /// The row of the project section without a project session.
@@ -81,9 +83,16 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(|r| text::width(r.id.as_str()))
         .max()
         .unwrap_or(0);
-    // A selected terminal row takes the selection from its bead row.
+    // A selected terminal row or pull request row takes the selection from
+    // its bead row.
     let terminal = app.selected_terminal().map(|t| t.name.as_str());
-    let selected = app.selected_id().filter(|_| terminal.is_none());
+    let pr = app
+        .selected_pr()
+        .filter(|_| !app.header_selected())
+        .map(|pr| pr.number);
+    let selected = app
+        .selected_id()
+        .filter(|_| terminal.is_none() && pr.is_none());
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
     let work = beads_with_work(&app.sessions);
@@ -95,7 +104,21 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         })
         .collect();
     let column = update_column(&parts, &updates, width);
-    for (y, line) in (area.y..area.bottom()).zip(&lines) {
+    let mut pr_rows: Vec<Option<PrRow>> = lines
+        .iter()
+        .map(|line| match *line {
+            TreeLine::BeadPr(i, j) => {
+                let list = app.prs_of(&rows[i].id);
+                let view = list.get(j)?;
+                let on = pr == Some(view.number) && app.selected_id() == Some(&rows[i].id);
+                let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
+                Some(PrRow::new(app, view, indent, on))
+            }
+            _ => None,
+        })
+        .collect();
+    let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    for ((y, line), pr_row) in (area.y..area.bottom()).zip(&lines).zip(&mut pr_rows) {
         let (line, band) = match *line {
             TreeLine::Bead(i) => {
                 let line = parts[i].take().map_or_else(Line::default, |parts| {
@@ -110,6 +133,11 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                 let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
                 let dir = dir_shown(&list, view, None);
                 (terminal_line(view, indent, dir, on, width), on)
+            }
+            TreeLine::BeadPr(..) => {
+                let Some(row) = pr_row.take() else { continue };
+                let on = row.selected();
+                (row.line(pr_columns, width), on)
             }
             _ => continue,
         };
@@ -166,7 +194,22 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
     let terminals = app.terminals_of(&PROJECT_ID);
     let terminal = app.selected_terminal().map(|t| t.name.as_str());
     let home = Some(app.project.root.as_path());
-    for (y, line) in (area.y..area.bottom()).zip(lines) {
+    let section = app.section_prs();
+    let selected_pr = app
+        .selected_pr()
+        .filter(|_| app.project_row() == Some(ProjectRow::Pr))
+        .map(|pr| pr.number);
+    let mut pr_rows: Vec<Option<PrRow>> = lines
+        .iter()
+        .map(|line| match *line {
+            TreeLine::PrRow(i) => section
+                .get(i)
+                .map(|pr| PrRow::new(app, pr, 2, selected_pr == Some(pr.number))),
+            _ => None,
+        })
+        .collect();
+    let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    for ((y, line), pr_row) in (area.y..area.bottom()).zip(lines).zip(&mut pr_rows) {
         let (line, selected) = match *line {
             TreeLine::ProjectTitle => {
                 let title = section_title(
@@ -193,8 +236,16 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                 let dir = dir_shown(&terminals, view, home);
                 (terminal_line(view, 2, dir, on, width), on)
             }
+            TreeLine::PrTitle => (prs::title_line(app, width), app.pr_title_selected()),
+            TreeLine::PrRow(_) => {
+                let Some(row) = pr_row.take() else { continue };
+                let on = row.selected();
+                (row.line(pr_columns, width), on)
+            }
             TreeLine::ProjectRule => (Line::styled("─".repeat(width), theme::border()), false),
-            TreeLine::Gap | TreeLine::Bead(_) | TreeLine::Terminal(..) => continue,
+            TreeLine::Gap | TreeLine::Bead(_) | TreeLine::Terminal(..) | TreeLine::BeadPr(..) => {
+                continue;
+            }
         };
         if selected {
             select_band(area.x, y, area.width, buf);

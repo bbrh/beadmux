@@ -423,6 +423,19 @@ pub enum PanelView {
     Details,
 }
 
+/// The open pull requests that the TUI lists (`ui.pull_requests`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrScope {
+    /// The pull requests of the `gh` user (`gh pr list --author @me`).
+    #[default]
+    Mine,
+    /// The pull requests of all authors.
+    All,
+    /// No list, and no call of `gh`.
+    Off,
+}
+
 /// The permitted values of `ui.tree_width`, in percent of the screen width.
 pub const TREE_WIDTH_RANGE: RangeInclusive<u16> = 10..=90;
 
@@ -459,6 +472,9 @@ pub struct UiConfig {
     /// example `code --wait`. Only the global file can set it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// The open pull requests of the pull request section at the start. `M`
+    /// changes between `mine` and `all`.
+    pub pull_requests: PrScope,
 }
 
 impl Default for UiConfig {
@@ -474,6 +490,7 @@ impl Default for UiConfig {
             mouse: true,
             terminal_command: Vec::new(),
             editor: None,
+            pull_requests: PrScope::Mine,
         }
     }
 }
@@ -616,6 +633,7 @@ const UI_KEYS: &[&str] = &[
     "mouse",
     "terminal_command",
     "editor",
+    "pull_requests",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -921,6 +939,7 @@ mod tests {
             focus_exit_key = "ctrl-g"
             focus_capture_interval_ms = 50
             mouse = false
+            pull_requests = "all"
             [agents.claude]
             prompt = "project {id}"
         "#;
@@ -942,6 +961,7 @@ mod tests {
         assert_eq!(config.ui.focus_exit_key, "ctrl-g");
         assert_eq!(config.ui.focus_capture_interval_ms, 50);
         assert!(!config.ui.mouse);
+        assert_eq!(config.ui.pull_requests, PrScope::All);
         let claude = config.agent_config("claude");
         assert_eq!(claude.prompt, "project {id}");
         assert_eq!(claude.permission_mode.as_deref(), Some("acceptEdits"));
