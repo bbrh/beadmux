@@ -311,9 +311,10 @@ the tmux panes, the `bead/<id>` branches and the review on the host.
   `~/.nvm`, needs the setting `agent.sandbox_read`.
 - The file tools of Claude Code (Read, Edit, Write) read and write only in
   the working directory, in each permission mode. `/add-dir` in the session
-  adds a directory. A Bash command cannot write the Claude Code settings
-  files `.claude/settings.json` and `.claude/settings.local.json`, also not
-  in the worktree.
+  does not add a directory for the file tools. The agent can read the other
+  paths of the sandbox with Bash commands. A Bash command cannot write the
+  Claude Code settings files `.claude/settings.json` and
+  `.claude/settings.local.json`, also not in the worktree.
 - The Bash commands can connect without a question only to the network
   domains of the setting `agent.sandbox_domains`. The default is no domain.
   A connection to another domain shows a question in the pane, and the

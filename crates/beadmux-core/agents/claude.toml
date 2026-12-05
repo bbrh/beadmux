@@ -123,7 +123,10 @@ network.allowedDomains = ["{domains}"]
 disableBypassPermissionsMode = "disable"
 # The file tools read and write only in the working directory, in each
 # permission mode. The write block also covers the Claude Code settings files.
-blockReadsOutsideWorkingDirectories = true
+# Claude Code reads the file tool read block only from --settings. Do not use
+# blockReadsOutsideWorkingDirectories: it also asks about each Bash command
+# with a path that Claude Code cannot resolve, for example "$D/a.ts".
+blockFileToolReadsOutsideWorkingDirectories = true
 blockWritesOutsideWorkingDirectories = true
 
 # Pane rules: the first match wins. Matching ignores case. The region is the

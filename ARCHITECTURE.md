@@ -1786,7 +1786,7 @@ network.allowedDomains = ["{domains}"]
 
 [sandbox.settings.permissions]
 disableBypassPermissionsMode = "disable"
-blockReadsOutsideWorkingDirectories = true
+blockFileToolReadsOutsideWorkingDirectories = true
 blockWritesOutsideWorkingDirectories = true
 ```
 
@@ -1841,11 +1841,19 @@ the working directory, the write paths, `~/.gitconfig`, `~/.config/git`,
 Without a home directory there are no read rules.
 
 **The file tools.** The sandbox fences only the Bash tool and its child
-processes. `blockReadsOutsideWorkingDirectories` and
+processes. `blockFileToolReadsOutsideWorkingDirectories` and
 `blockWritesOutsideWorkingDirectories` keep the reads and the writes of the
 file tools in the working directory, in each permission mode. The write
-block also covers the Claude Code settings files. `/add-dir` in the session
-adds a directory, by a decision of the operator. Claude Code also refuses a
+block also covers the Claude Code settings files. Claude Code reads the
+read block only from `--settings`. With it, only the start directory, the
+`--add-dir` flags and the `additionalDirectories` of `--settings` are
+working directories. `/add-dir` in the session and the user and project
+settings add no working directory for the two blocks. The read block does
+not limit the Bash tool, because the sandbox fences its reads.
+`blockReadsOutsideWorkingDirectories` is not used: it also makes Claude
+Code ask about each Bash command with a path that Claude Code cannot
+resolve, for example `"$D/a.ts"`, in each permission mode and also with
+`autoAllowBashIfSandboxed`. Claude Code also refuses a
 Bash write to `.claude/settings.json` and `.claude/settings.local.json` in
 the worktree, so the agent cannot widen its own sandbox through these
 files.

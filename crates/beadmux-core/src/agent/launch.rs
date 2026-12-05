@@ -765,7 +765,7 @@ mod tests {
             "permissions".to_string(),
             json!({
                 "disableBypassPermissionsMode": "disable",
-                "blockReadsOutsideWorkingDirectories": true,
+                "blockFileToolReadsOutsideWorkingDirectories": true,
                 "blockWritesOutsideWorkingDirectories": true,
             }),
         );
