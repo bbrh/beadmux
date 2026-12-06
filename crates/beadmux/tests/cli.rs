@@ -378,7 +378,11 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     );
 
     // An exited session without a worktree loses only its record.
-    let removed = fx.bdm_ok(&["rm", "bdm-root-project", "--yes"]);
+    let removed = fx.bdm_ok(&["rm", "bdm-root-project", "--delete-branch", "--yes"]);
+    assert!(
+        removed.contains("Branch: none (--delete-branch has no effect)"),
+        "{removed}"
+    );
     assert!(
         removed.contains("Removed the record of bdm-root-project."),
         "{removed}"

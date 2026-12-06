@@ -286,7 +286,7 @@ pub async fn remove(
         bail!("the agent session {name} runs. Stop it with `bdm stop {name}` first");
     }
     let Some(tree) = view.session.worktree.clone() else {
-        return forget(runtime, &view, yes).await;
+        return forget(runtime, &view, delete_branch, yes).await;
     };
     println!("Agent session: {name} {}", place(&view));
     println!("Worktree: {}", tree.path.display());
@@ -326,14 +326,22 @@ pub async fn remove(
 }
 
 /// `bdm remove` for an exited session without a worktree: removes only its
-/// record, after a confirmation.
-async fn forget(runtime: &Runtime, view: &SessionView, yes: bool) -> anyhow::Result<ExitCode> {
+/// record, after a confirmation. Such a session has no branch to delete.
+async fn forget(
+    runtime: &Runtime,
+    view: &SessionView,
+    delete_branch: bool,
+    yes: bool,
+) -> anyhow::Result<ExitCode> {
     let name = &view.session.name;
     println!("Agent session: {name} {}", place(view));
     println!(
         "Worktree: none (the agent ran in {})",
         view.session.workdir.display()
     );
+    if delete_branch {
+        println!("Branch: none (--delete-branch has no effect)");
+    }
     if !yes && !confirm(&format!("Remove the record of {name}?")).await? {
         println!("Nothing changed.");
         return Ok(ExitCode::SUCCESS);

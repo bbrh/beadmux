@@ -1886,7 +1886,8 @@ The launch plan of a project session differs from the plan of a bead:
 The record has an empty bead id, and the tmux session has no `@bdm_bead`
 option. A tmux session of the workspace without `@bdm_bead` and without a
 record becomes a project session at the reconciliation. `bdm attach`,
-`bdm stop` and `bdm resume` find a project session by its session name.
+`bdm stop`, `bdm resume` and `bdm remove` find a project session by its
+session name.
 `bdm ls` shows `(project)` in the BEAD column, and `null` as `bead_id` in the
 JSON output.
 
