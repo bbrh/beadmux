@@ -1294,7 +1294,7 @@ impl Runtime {
             .as_ref()
             .is_some_and(|sandbox| sandbox.uses(DENY_READ_ENTRIES_PLACEHOLDER))
         {
-            rules.add_deny_read_entries()?;
+            rules.add_deny_read_entries(inner.home.as_deref())?;
         }
         Ok(rules)
     }

@@ -515,6 +515,12 @@ Limits of the sandbox of Codex:
   or directory that you make there after the start is not denied until
   the next resume. A parent directory with many entries makes a long
   profile.
+- `bdm` always denies these credential paths, also when they do not exist
+  at the start: `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`,
+  `~/.gnupg`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`,
+  `~/.git-credentials`, `~/.config/gcloud` and `~/.azure`. `bdm` does not
+  deny a credential path that is a read or write path or that contains the
+  working directory.
 - The commands can write `$TMPDIR` and `/tmp`, so a project in one of these
   directories has no write protection.
 

@@ -2118,6 +2118,17 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   glob also blocks the read paths in the same directory (`~/.cargo`). Thus
   the list has only literal paths. Nobody checked a size limit of Codex
   for the list. All `-c` values are in the argument list of the start.
+  To decrease the risk of the snapshot, the list always has the paths of
+  `CREDENTIAL_PATHS` in the home directory, also when they do not exist:
+  `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`, `~/.gnupg`,
+  `~/.config/gh`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`,
+  `~/.config/gcloud` and `~/.azure`. A credential path that is a read or
+  write path, or that contains the working directory, is not denied. The
+  list has each path one time. Codex accepts a `deny` of a missing path:
+  a profile entry has no `missing_path_behavior` (no skip), Codex keeps the
+  logical path when `canonicalize` fails, and the Seatbelt `literal` and
+  `subpath` rules do not need the path (openai/codex 57a86aa,
+  `core/src/config/permissions.rs`, `sandboxing/src/seatbelt.rs`).
 - `git commit` in a worktree writes the administrative directory, which is
   a write path. Without an explicit entry, Codex adds the directory of a
   `.git` file as read-only.

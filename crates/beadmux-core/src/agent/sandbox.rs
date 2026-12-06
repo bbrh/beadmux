@@ -181,6 +181,24 @@ impl BdServer {
 /// Dolt server from this file before `dolt_server_port` of `metadata.json`.
 pub const PORT_FILE: &str = "dolt-server.port";
 
+/// The well-known credential paths in the home directory. The Codex deny
+/// list always has them, also when they do not exist at the start
+/// ([`SandboxRules::add_deny_read_entries`]).
+pub const CREDENTIAL_PATHS: [&str; 12] = [
+    ".ssh",
+    ".aws",
+    ".netrc",
+    ".docker",
+    ".kube",
+    ".gnupg",
+    ".config/gh",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".config/gcloud",
+    ".azure",
+];
+
 /// The home directory of the user, for the `~/` paths of the settings.
 pub fn home_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
@@ -389,7 +407,12 @@ impl SandboxRules {
     /// path wins. Hidden entries are included, and a symbolic link is denied
     /// at its own path. `bdm` lists the directories at each start and
     /// resume. An error of a listing fails the start.
-    pub fn add_deny_read_entries(&mut self) -> Result<()> {
+    ///
+    /// The list is a snapshot, so an entry made after the start is not
+    /// denied. Thus each path of [`CREDENTIAL_PATHS`] in `home` is also
+    /// denied, also when it does not exist. A credential path that is a read
+    /// or write path, or that contains the working directory, is not denied.
+    pub fn add_deny_read_entries(&mut self, home: Option<&Path>) -> Result<()> {
         let workdir = PathBuf::from(&self.workdir);
         let allowed = |path: &Path| {
             self.read
@@ -429,6 +452,14 @@ impl SandboxRules {
                     push_unique(&mut entries, name);
                 }
                 dir = next;
+            }
+        }
+        if let Some(home) = home {
+            for name in CREDENTIAL_PATHS {
+                let path = home.join(name);
+                if !allowed(&path) && !workdir.starts_with(&path) {
+                    push_unique(&mut entries, text(&path)?);
+                }
             }
         }
         self.deny_read_entries = entries;
@@ -883,7 +914,7 @@ mod tests {
     #[test]
     fn the_deny_entries_leave_out_the_ancestors_of_the_working_directory() {
         let (_dir, home, mut rules) = scratch_home();
-        rules.add_deny_read_entries().unwrap();
+        rules.add_deny_read_entries(None).unwrap();
         let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
         let mut expected = vec![
             path(".config"),
@@ -913,7 +944,7 @@ mod tests {
     fn a_working_directory_outside_the_denied_path_keeps_the_denied_path() {
         let (_dir, home, mut rules) = scratch_home();
         rules.workdir = "/srv/repo".to_owned();
-        rules.add_deny_read_entries().unwrap();
+        rules.add_deny_read_entries(None).unwrap();
         assert_eq!(rules.deny_read_entries, rules.deny_read);
         assert_eq!(rules.deny_read_entries[0], home.to_str().unwrap());
     }
@@ -925,11 +956,42 @@ mod tests {
         let missing = home.join("missing");
         rules.deny_read = vec![missing.to_str().unwrap().to_owned()];
         rules.workdir = missing.join("x").to_str().unwrap().to_owned();
-        let err = rules.add_deny_read_entries().unwrap_err();
+        let err = rules.add_deny_read_entries(Some(&home)).unwrap_err();
         assert!(
             matches!(&err, CoreError::SandboxList { path, .. } if *path == missing),
             "{err:?}"
         );
         assert!(rules.deny_read_entries.is_empty());
+    }
+
+    #[test]
+    fn the_credential_paths_are_denied_also_when_they_do_not_exist() {
+        let (_dir, home, mut rules) = scratch_home();
+        // An allowed credential path is not denied.
+        rules
+            .read
+            .push(home.join(".aws").to_str().unwrap().to_owned());
+        rules.add_deny_read_entries(Some(&home)).unwrap();
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        for name in CREDENTIAL_PATHS {
+            let count = rules
+                .deny_read_entries
+                .iter()
+                .filter(|entry| **entry == path(name))
+                .count();
+            let expected = usize::from(name != ".aws");
+            assert_eq!(count, expected, "{name}");
+        }
+        // `.ssh` and `.netrc` exist and are in the snapshot once only.
+        assert!(!home.join(".kube").exists());
+        // A credential path that contains the working directory is not denied.
+        let mut rules = SandboxRules {
+            workdir: path(".config/gh/repo"),
+            deny_read: vec![path(".config/gh/repo/denied")],
+            ..SandboxRules::default()
+        };
+        rules.add_deny_read_entries(Some(&home)).unwrap();
+        assert!(!rules.deny_read_entries.contains(&path(".config/gh")));
+        assert!(rules.deny_read_entries.contains(&path(".kube")));
     }
 }
