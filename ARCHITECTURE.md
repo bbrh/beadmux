@@ -167,6 +167,7 @@ beadmux/
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
+│   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
@@ -1600,10 +1601,13 @@ these steps:
    repository gives `CoreError::WorktreeConflict`.
 3. Only on request (`b` in the dialog, `--delete-branch`), run
    `git branch -d -- <branch>`, never `-D`. git refuses a branch with
-   commits that are not merged. The worktree is gone at this step, so the
-   refusal is not an error: the result is `BranchOutcome::NotDeleted` with
-   the message of git. `bdm remove` then exits with status 1. `bdm` deletes
-   only a branch under `bead/` (`CoreError::ForeignBranch`).
+   commits that are not merged into `HEAD` or into the upstream of the
+   branch, also after a squash merge. Then `bdm` deletes the branch of a
+   merged pull request (see below). Else the branch stays. The worktree is
+   gone at this step, so the refusal is not an error: the result is
+   `BranchOutcome::NotDeleted` with the message of `git branch -d`.
+   `bdm remove` then exits with status 1. `bdm` deletes only a branch under
+   `bead/` (`CoreError::ForeignBranch`).
 4. Stop the terminals that started in the worktree or below it (8.14).
    `RemovedWorktree::terminals` is the number that stopped.
 5. Remove the record, the hook record and the session files, as
@@ -1613,6 +1617,42 @@ Steps 2 and 3 hold the worktree lock. The removal holds the name lock of the
 session (8.10) from step 1 to the end, so a resume or a start, also in
 another process, cannot use the session or its worktree in the meantime.
 git runs without the state lock, as for a start.
+
+**The branch of a merged pull request.** A squash merge on the git host
+puts a new commit on the base branch, so `git branch -d` refuses the branch
+of the pull request. `bdm` runs `git branch -d` with `LC_ALL=C`. When git
+says that the branch is not fully merged, `MergedHeads::delete_branch` does
+these steps. git refuses a branch that a worktree has checked out, or that
+a rebase or a bisect in a worktree uses, before its merge check. So such a
+branch never gets to these steps, also when `git worktree list` does not
+show it.
+
+1. Get the heads of the pull requests that were merged into the base
+   branch, as the worktree checks do (see below). A call that is less than
+   60 seconds old gives the heads, so the deletion and the commit count use
+   the same heads.
+   `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh`, the
+   branch stays.
+2. Keep only the heads that the repository has.
+3. Keep a branch that a worktree has checked out
+   (`git worktree list --porcelain`).
+4. Read the branch head: `git show-ref --verify --hash refs/heads/<branch>`.
+   `show-ref` reads a full ref name, not a revision.
+5. Run `git rev-list --count --end-of-options <oid> ^<head>... --`. The
+   count is 0 only when a head has the branch head in its history. A commit
+   after the merge keeps the branch.
+6. Run `git update-ref --no-deref -d refs/heads/<branch> <oid>`. git
+   deletes the ref only when it still points to `<oid>`, so a new commit
+   after step 5 stops the deletion. `--no-deref` deletes a symbolic ref
+   itself, not its target.
+7. Remove the configuration `branch.<branch>` with
+   `git config --remove-section`, as `git branch -d` does. `git push -u`
+   writes the upstream there. A branch without an upstream has no section.
+
+These steps hold the worktree lock, so a start of `bdm` cannot check out
+the branch between step 3 and step 6. `gh` can run with the lock for up to
+10 seconds. A failed step keeps the branch, and the result is
+`BranchOutcome::NotDeleted` with the message of `git branch -d`.
 
 `git worktree add` runs the git hooks of the repository. A `post-checkout`
 hook can make the start slow: the hook of `bd` added about 10 seconds in a
@@ -1627,20 +1667,68 @@ with a worktree, live or exited, `Runtime::refresh_worktrees` reads:
   files with a change, staged or not staged. `untracked_files` counts the
   files that git does not track and does not ignore.
 - The commits that are not merged: `git --no-optional-locks rev-list --count
-  --end-of-options <base>..<branch> --`, where `<branch>` is the branch of
-  the record.
+  --cherry-pick --right-only --end-of-options <base>...<branch> ^<head>...
+  --`, where `<branch>` is the branch of the record, and each `<head>` is
+  the head of a merged pull request (see below).
 
 The base branch is the setting `agent.base_branch`, else the branch that the
 main worktree has checked out (the first entry of `git worktree list
 --porcelain`). The setting accepts each revision that git knows, for example
 `origin/main`. A project file can set it.
 
-`rev-list` counts the commits that are not in the history of the base
-branch. A squash merge and a rebase merge make new commits, so the count
-stays above 0 after such a merge, for example after a merge on GitHub. `git
-cherry` sees a rebase merge, but not a squash merge, so `bdm` does not use
-it. Set `agent.base_branch = "origin/main"` and run `git fetch` to see a
-fast-forward merge or a merge commit on the remote.
+A commit of the branch is merged when one of these is true:
+
+- The commit is in the history of the base branch, for example after a
+  fast-forward merge or a merge commit. Set
+  `agent.base_branch = "origin/main"` and run `git fetch` to see such a
+  merge on the remote.
+- The base branch has a commit with the same change since the merge base
+  (`--cherry-pick`, the patch id of `git cherry`). A rebase merge copies
+  each commit with the same change, so this rule sees it. A squash merge
+  of more than one commit makes one commit with another change, so this
+  rule does not see it.
+- The commit is in the history of the head of a pull request that was
+  merged into the base branch. The head stays known after a squash merge
+  and after a rebase merge. Thus a branch that started on another branch
+  of a merged pull request also does not count the commits of that branch.
+
+A commit after the merge counts again. The `^<head>` arguments come after
+`--end-of-options`, because git reads `--not` there as a revision.
+
+**The heads of the merged pull requests** (`crate::merged`). Each check round
+gets the heads from `MergedHeads::get`. It runs `gh pr list --state merged
+--base=<branch> --limit 100 --json headRefOid` in the project root, with the
+runner and the environment of 8.15, the time limit of a state check (10
+seconds) and the `gh` program of `RuntimeOptions::gh`. `<branch>` is the
+base branch without `refs/heads/`, `refs/remotes/origin/` or `origin/`.
+`gh` runs at most once in 60 seconds (`MERGED_INTERVAL`), and at once when
+the base branch changes. One call runs at a time. Each process starts
+without heads, so `bdm ls` and `bdm pr` run `gh` once for each run. The
+rules:
+
+- The heads come from the git host, so they are untrusted text. Only full
+  commit ids (40 or 64 hexadecimal digits) stay.
+- The repository can lack a head, for example a commit that was pushed from
+  another clone. A missing object stops `rev-list`, and `--ignore-missing`
+  in the count would also hide a missing branch or base. Thus each round
+  first runs `git rev-list --no-walk --ignore-missing <head>...` in the
+  project root, and the count uses only the heads that it gives.
+- `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh` or in a
+  repository without a GitHub remote, the count uses no heads, so the
+  commits of a squash merge stay in the count. A failed call keeps the
+  heads of the last call for the same base branch until the next call. The
+  log gets one entry for each new error: a debug entry when
+  `pr_list::is_unavailable` is true, else a warning.
+- Only the last 100 merged pull requests count. The list has all authors,
+  also with `ui.pull_requests = "mine"`.
+- The project summary (9.7) checks the worktrees without a session with the
+  heads of the last call, and runs no `gh`.
+- The removal of a worktree uses the same heads to delete the branch of a
+  merged pull request (see above).
+
+`--cherry-pick` computes a patch id for each commit of the base branch since
+the merge base when the branch has a commit to count. For a branch with a
+very old merge base in a large repository, this costs time at each check.
 
 The rules of the check:
 
@@ -1798,7 +1886,8 @@ JSON output.
 
 When a session has a worktree, the `bdm ls` table has the columns BRANCH,
 CHANGED and UNMERGED. CHANGED counts the changed files and the untracked
-files, and UNMERGED counts the commits that are not in the base branch (8.9).
+files, and UNMERGED counts the commits that are not merged into the base
+branch (8.9).
 `-` marks a session without a worktree, and `?` an unknown git state. The
 JSON output has the fields `changed_files`, `untracked_files`,
 `unmerged_commits` and `base`. They are `null` for a session without a
@@ -2505,7 +2594,7 @@ in the project root, with the runner, the environment and the time limit of
 | --- | --- |
 | `mine` (default) | The pull requests of the `gh` user: `--author @me`. |
 | `all` | The pull requests of all authors. |
-| `off` | No list, and no call of `gh`. The section shows only for the review agents of a pull request that is not in the list (8.17). |
+| `off` | No list, and no call of `gh`, also not for the merged pull requests of 8.9. The section shows only for the review agents of a pull request that is not in the list (8.17). |
 
 `M` changes the list between `mine` and `all` until the end of the TUI.
 The list has the newest change first. The title, the author and the branch
@@ -2843,9 +2932,10 @@ terminal too.
 - `D` on an exited session with a worktree asks `Remove the worktree of
   <name>? y/b/n`. The dialog shows the path and the last git state of the
   worktree. `y` removes the worktree and the record and keeps the branch.
-  `b` also deletes the branch with `git branch -d` (8.9). A git error opens
-  a dialog with the message of git. `D` on a live session, or on a session
-  without a worktree, shows a message.
+  `b` also deletes the branch with `git branch -d`, or as the branch of a
+  merged pull request (8.9). A git error opens a dialog with the message of
+  git. `D` on a live session, or on a session without a worktree, shows a
+  message.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
 - A start gives the bead the marker `◌` (`Starting`) at once. The session
@@ -3484,6 +3574,7 @@ project file cannot set other Codex keys with it.
 | Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
+| Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |

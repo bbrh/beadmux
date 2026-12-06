@@ -268,6 +268,7 @@ impl AppContext {
                 project_root: project_root.clone(),
                 workspace: workspace.path.clone(),
                 monitor_interval: DEFAULT_MONITOR_INTERVAL,
+                gh: PathBuf::from("gh"),
             };
             match Runtime::open(paths.clone(), config.clone(), agents, options).await {
                 Ok(runtime) => Some(runtime),
