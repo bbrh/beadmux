@@ -1077,12 +1077,13 @@ title in the prompt therefore cannot change the command. In a sandboxed
 session (8.13), the pane runs `<bdm> agent-exec --plan
 <data>/sessions/<name>/plan.json`. This command runs the argv above with
 `exec`, also without a shell. With the setting `agent.wrapper` (8.15), the
-pane of a bead session runs the wrapper elements, then `bdm agent-exec
---plan <file>`.
+pane of a bead session runs the wrapper elements, then `<wrapper_bdm>
+agent-exec --plan <file>`.
 
 The settings file adds hooks for this session only. It does not change the
 Claude Code settings of the user or of the project. Each hook calls the `bdm`
 binary with its absolute path from `std::env::current_exe()`, quoted for `sh`.
+In a wrapped session, the path is `agent.wrapper_bdm` (8.15).
 The command carries the event and the status, so `bdm hook` needs no table:
 
 ```json
@@ -2341,26 +2342,33 @@ environment of the wrapper, its network rules and its credentials.
 The pane argv of a wrapped bead session is:
 
 ```text
-<wrapper...> bdm agent-exec --plan <data>/sessions/<name>/plan.json
+<wrapper...> <wrapper_bdm> agent-exec --plan <data>/sessions/<name>/plan.json
 ```
 
 - A wrapped session always runs through `bdm agent-exec`, also without the
   sandbox. The bead text is only in the plan file, so no bead text goes
   through the wrapper. A wrapper that joins its arguments into a shell
-  string (for example `ssh`) gets only `bdm`, `agent-exec`, `--plan`, the
+  string (for example `ssh`) gets only `<wrapper_bdm>`, `agent-exec`, `--plan`, the
   path and the wrapper elements. Without the sandbox, the plan passes the
   `sandbox.env` names of the agent definition.
-- Inside the wrapper, `bdm` has no path. The `bdm` on the `PATH` of the
-  wrapper environment starts `agent-exec` and the hook commands, because
-  the path of the `bdm` of the host can be missing there, or can be a
-  binary for another system.
+- Inside the wrapper, `agent-exec` and the hook commands run `bdm` from
+  the absolute path of the global setting `agent.wrapper_bdm`. The default
+  is the path of `bdm` on the host (`bdm_exe`). `bdm` never finds itself
+  by name on the `PATH`: the agent can write a file named `bdm` into a
+  directory of the `PATH` (a sandbox write path, the worktree,
+  `~/.local/bin`), and Claude Code runs the hooks outside the sandbox. A
+  relative `agent.wrapper_bdm` is a configuration error. `bdm` refuses the
+  start (`WrapperBdmWritable`) when the path is in the working directory or
+  in a write path of the sandbox.
 - The pane command is argv elements only. tmux gets it with the same
   quoting as without a wrapper.
 - The contract: the wrapper environment gives the same paths as the host
   for the working directory (the worktree or the project root), the
   workspace (`BEADS_DIR`), the data directory with the plan file and the
-  settings file, and the configuration directory. It has `bdm` on the
-  `PATH`, a `bd` that reaches the workspace, the agent CLI and its login.
+  settings file, and the configuration directory. It has `bdm` at
+  `agent.wrapper_bdm` (default: the same path as on the host), a file that
+  the agent cannot write. It has a `bd` that reaches the workspace, the
+  agent CLI and its login.
   The hooks write to the data directory, so it must be writable there.
 - Layer 1 (the Claude Code sandbox settings, the Codex profile) stays on
   inside the wrapper, with the setting `agent.sandbox`. On Linux, the
@@ -2370,9 +2378,14 @@ The pane argv of a wrapped bead session is:
   operator.
 - `bdm` does not check the isolation of the wrapper.
 - A project session (no bead) never has a wrapper.
-- The session record keeps the wrapper of the start (`wrapper`). A resume
-  uses this wrapper, not the current setting. A session that `bdm` found
-  in tmux without a record resumes without a wrapper.
+- The session record keeps the wrapper of the start (`wrapper`, an
+  `Option`). A resume uses this wrapper, not the current setting. An
+  empty list means that the session started without a wrapper (or with
+  `--no-wrapper`). No value means that `bdm` does not know the wrapper: a
+  session that `bdm` found in tmux without a record, or a record of an
+  older `bdm`. A resume of such a session uses the current `agent.wrapper`
+  and stores it in the record. A resume never falls back to no wrapper,
+  because that runs the agent outside the environment of the operator.
 - `bdm start --no-wrapper` starts one bead session without the wrapper.
 - A stop kills the tmux pane. Processes in the wrapper environment can
   need the stop behavior of the wrapper. For example, `limactl shell` ends
@@ -2935,6 +2948,7 @@ sandbox_env = []               # more variables that pass bdm agent-exec; only t
 sandbox_sockets = []           # Unix sockets of the Bash commands of Claude Code on macOS, for example of the Dolt server (8.13); only the global file sets it
 sandbox_local_ports = false    # true: in the bd server mode with a local port, the sandbox opens all local ports (8.13); only the global file sets it
 wrapper = []                   # the command before the pane command of a bead agent, for example ["limactl", "shell", "myvm", "--"] (8.15); only the global file sets it
+wrapper_bdm = "<bdm_exe>"      # the absolute path of bdm inside the wrapper (8.15); default: the path on the host; only the global file sets it
 
 [agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
@@ -2976,7 +2990,8 @@ the keys `agent.sandbox_write`, `agent.sandbox_read`,
 `agent.sandbox_domains`, `agent.sandbox_env`, `agent.sandbox_sockets` and
 `agent.sandbox_local_ports` in `.bdm.toml`, with a warning, because they
 turn off or widen the sandbox (8.13). `bdm` also ignores `agent.wrapper`
-in `.bdm.toml`, with a warning, because it starts a program (8.15).
+and `agent.wrapper_bdm` in `.bdm.toml`, with a warning, because they start
+a program (8.15).
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global

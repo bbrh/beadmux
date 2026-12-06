@@ -34,6 +34,20 @@ pub enum CoreError {
         /// What is wrong.
         reason: String,
     },
+    /// The agent of a wrapped session can write the `bdm` of the wrapper
+    /// (setting `agent.wrapper_bdm`). The hook commands run that file
+    /// outside the sandbox, so `bdm` refuses the start.
+    #[error(
+        "the agent can write {} (in {}): set agent.wrapper_bdm to a path that the agent cannot write",
+        path.display(),
+        dir.display()
+    )]
+    WrapperBdmWritable {
+        /// The path of `bdm` inside the wrapper.
+        path: PathBuf,
+        /// The directory that the agent can write.
+        dir: PathBuf,
+    },
     /// A JSON file has a syntax error or a value of the wrong type.
     #[error("invalid JSON in {}: {source}", path.display())]
     Json {

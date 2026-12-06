@@ -509,12 +509,14 @@ devcontainer. Set a wrapper command in the global configuration file:
 [agent]
 wrapper = ["limactl", "shell", "myvm", "--"]
 # wrapper = ["docker", "exec", "-it", "agents", "--"]
+# The absolute path of bdm inside the wrapper. Default: the path on the host.
+wrapper_bdm = "/usr/local/bin/bdm"
 ```
 
 The tmux pane of a bead agent then runs:
 
 ```text
-limactl shell myvm -- bdm agent-exec --plan <data dir>/sessions/<name>/plan.json
+limactl shell myvm -- /usr/local/bin/bdm agent-exec --plan <data dir>/sessions/<name>/plan.json
 ```
 
 The wrapper environment must give these:
@@ -524,15 +526,21 @@ The wrapper environment must give these:
 - The workspace (`.beads`), the data directory of `bdm` with the plan file
   and the settings file, and the configuration directory, at the same paths.
   The data directory must be writable: the hooks write the status there.
-- `bdm` on the `PATH`. Inside the wrapper, `bdm` runs `agent-exec` and the
-  hook commands by name, not by the path of the host.
+- `bdm` at the path `agent.wrapper_bdm` (default: the same path as on the
+  host). Inside the wrapper, `agent-exec` and the hook commands run `bdm`
+  from this absolute path, never by name from the `PATH`. The agent must
+  not be able to write this file: the agent runs the hook commands outside
+  its sandbox.
 - A `bd` that reaches the workspace, for example through a Dolt server.
 - The agent CLI and its login.
 
 Rules and limits:
 
-- Only the global file sets `agent.wrapper`. `bdm` ignores it in
-  `.bdm.toml`, with a warning.
+- Only the global file sets `agent.wrapper` and `agent.wrapper_bdm`. `bdm`
+  ignores them in `.bdm.toml`, with a warning.
+- `agent.wrapper_bdm` must be an absolute path. `bdm` refuses the start
+  when the path is in the working directory or in a write path of the
+  sandbox.
 - `bdm start --no-wrapper <bead>` starts one bead agent without the
   wrapper.
 - Project sessions never use the wrapper.
@@ -540,7 +548,10 @@ Rules and limits:
   file. A wrapped session always runs through `bdm agent-exec`, also with
   `--no-sandbox`, so the agent gets the reduced environment.
 - The session record keeps the wrapper of the start. A resume uses that
-  wrapper, also when you change the setting.
+  wrapper, also when you change the setting. When the record does not know
+  the wrapper (a session that `bdm` found in tmux without a record, or a
+  record of an older `bdm`), a resume uses the current `agent.wrapper`. A
+  resume never removes the wrapper.
 - The sandbox of the agent stays on inside the wrapper. On Linux, the
   Claude Code sandbox needs bubblewrap with user namespaces. On Ubuntu
   24.04, bwrap needs an AppArmor profile, else it fails with

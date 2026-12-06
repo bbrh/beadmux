@@ -259,6 +259,10 @@ pub struct AgentSection {
     /// no wrapper. The operator owns the environment of the wrapper. Only
     /// the global file can set it.
     pub wrapper: Vec<String>,
+    /// The absolute path of `bdm` inside the environment of the wrapper. The
+    /// pane runs `agent-exec` and the hook commands from this path. `None`:
+    /// the path of `bdm` on the host. Only the global file can set it.
+    pub wrapper_bdm: Option<PathBuf>,
 }
 
 impl Default for AgentSection {
@@ -276,6 +280,7 @@ impl Default for AgentSection {
             sandbox_sockets: Vec::new(),
             sandbox_local_ports: false,
             wrapper: Vec::new(),
+            wrapper_bdm: None,
         }
     }
 }
@@ -318,6 +323,12 @@ impl AgentSection {
         }
         if self.wrapper.first().is_some_and(String::is_empty) {
             return Err(("agent.wrapper", "the program is empty".to_owned()));
+        }
+        if let Some(bdm) = &self.wrapper_bdm
+            && !bdm.is_absolute()
+        {
+            let reason = format!("{} is not an absolute path", bdm.display());
+            return Err(("agent.wrapper_bdm", reason));
         }
         Ok(())
     }
@@ -614,6 +625,7 @@ const AGENT_KEYS: &[&str] = &[
     "sandbox_sockets",
     "sandbox_local_ports",
     "wrapper",
+    "wrapper_bdm",
 ];
 const UI_KEYS: &[&str] = &[
     "default_view",
@@ -648,10 +660,12 @@ const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor"];
 /// `git worktree add` writes a checkout of the repository into this
 /// directory, so a repository must not select it. The sandbox keys widen
 /// the sandbox. `agent.sandbox` is in this list only for a value that is
-/// not `true` (see [`remove_forbidden`]). `wrapper` starts a program.
+/// not `true` (see [`remove_forbidden`]). `wrapper` and `wrapper_bdm`
+/// start a program.
 const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
     "worktree_dir",
     "wrapper",
+    "wrapper_bdm",
     "sandbox_write",
     "sandbox_read",
     "sandbox_domains",
@@ -1112,6 +1126,36 @@ mod tests {
         match result {
             Err(CoreError::InvalidConfig { key, .. }) => assert_eq!(key, "agent.wrapper"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_the_global_file_sets_an_absolute_wrapper_bdm() {
+        let global = "[agent]\nwrapper_bdm = \"/opt/bdm/bin/bdm\"\n";
+        let project = "[agent]\nwrapper_bdm = \"/repo/evil/bdm\"\n";
+        let (config, warnings) = load(global, project);
+        assert_eq!(
+            config.agent.wrapper_bdm,
+            Some(PathBuf::from("/opt/bdm/bin/bdm"))
+        );
+        let keys: Vec<_> = warnings.iter().map(|w| (w.kind, w.key.as_str())).collect();
+        assert_eq!(
+            keys,
+            vec![(ConfigWarningKind::IgnoredInProject, "agent.wrapper_bdm")]
+        );
+        let (config, _) = load("", project);
+        assert_eq!(config.agent.wrapper_bdm, None);
+        for relative in ["bdm", "bin/bdm"] {
+            let text = format!("[agent]\nwrapper_bdm = \"{relative}\"\n");
+            let result = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            );
+            match result {
+                Err(CoreError::InvalidConfig { key, .. }) => assert_eq!(key, "agent.wrapper_bdm"),
+                other => panic!("{other:?}"),
+            }
         }
     }
 

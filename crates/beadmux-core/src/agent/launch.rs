@@ -32,11 +32,16 @@
 //! A bead session with a wrapper ([`LaunchRequest::wrapper`], setting
 //! `agent.wrapper`) always runs through `bdm agent-exec`, also without a
 //! sandbox. The pane argv is the wrapper, then `bdm agent-exec --plan
-//! <file>`. Inside the wrapper, the name `bdm` without a path starts
-//! `agent-exec` and the hook commands, because the path of the `bdm` of the
-//! host can be missing there. The bead text is only in the plan file, so no
-//! bead text goes through the wrapper. A project session never has a
-//! wrapper.
+//! <file>`. Inside the wrapper, `agent-exec` and the hook commands run
+//! `bdm` from the absolute path [`LaunchRequest::wrapper_bdm`] (setting
+//! `agent.wrapper_bdm`, default: the path of `bdm` on the host). `bdm` never
+//! finds itself by name on the `PATH`, because the agent can write a file
+//! named `bdm` into a directory of the `PATH`, and the agent runs the hook
+//! commands outside the sandbox. For the same reason, the path must not be
+//! in the working directory or in a write path of the sandbox
+//! ([`CoreError::WrapperBdmWritable`]). The bead text is only in the plan
+//! file, so no bead text goes through the wrapper. A project session never
+//! has a wrapper.
 //!
 //! Each hook command in the settings file has this form:
 //!
@@ -73,9 +78,6 @@ pub const BEADS_ACTOR_ENV: &str = "BEADS_ACTOR";
 pub const HOOK_TIMEOUT_SECS: u64 = 10;
 /// The hidden subcommand of `bdm` that starts a sandboxed agent.
 pub const AGENT_EXEC_COMMAND: &str = "agent-exec";
-/// The `bdm` program inside a wrapper: the `bdm` on the `PATH` of the
-/// environment of the wrapper.
-pub const WRAPPED_BDM: &str = "bdm";
 
 /// Start a new agent session, or resume an old one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -119,6 +121,9 @@ pub struct LaunchRequest<'a> {
     /// The command before the pane command (setting `agent.wrapper`).
     /// Empty: no wrapper. A project session ignores it.
     pub wrapper: &'a [String],
+    /// The absolute path of `bdm` inside the wrapper (setting
+    /// `agent.wrapper_bdm`). `None`: `bdm_exe`.
+    pub wrapper_bdm: Option<&'a Path>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -128,7 +133,8 @@ pub struct LaunchPlan {
     pub argv: Vec<String>,
     /// What the tmux pane runs, without a shell: `argv`, or `<bdm>
     /// agent-exec --plan <exec_path>` for a sandboxed session. With a
-    /// wrapper: the wrapper, then `bdm agent-exec --plan <exec_path>`.
+    /// wrapper: the wrapper, then `<wrapper_bdm> agent-exec --plan
+    /// <exec_path>`.
     pub pane_argv: Vec<String>,
     /// The plan of `bdm agent-exec`. `Some` only for a sandboxed or a
     /// wrapped session.
@@ -280,7 +286,9 @@ impl LaunchPlan {
 
         let wrapped = !project && !req.wrapper.is_empty();
         let bdm_exe = if wrapped {
-            Path::new(WRAPPED_BDM)
+            let bdm = req.wrapper_bdm.unwrap_or(req.bdm_exe);
+            check_wrapper_bdm(bdm, req.project_root, sandbox.map(|(_, rules)| rules))?;
+            bdm
         } else {
             req.bdm_exe
         };
@@ -664,6 +672,31 @@ fn utf8(path: &Path) -> Result<&str> {
         .ok_or_else(|| CoreError::NonUtf8Path(path.to_path_buf()))
 }
 
+/// Refuses a `bdm` of a wrapper that is not absolute, or that the agent
+/// can write: a path in the working directory or in a write path of the
+/// sandbox. The hook commands run this file outside the sandbox.
+fn check_wrapper_bdm(bdm: &Path, workdir: &Path, rules: Option<&SandboxRules>) -> Result<()> {
+    if !bdm.is_absolute() {
+        return Err(CoreError::InvalidConfig {
+            path: PathBuf::new(),
+            key: "agent.wrapper_bdm".to_owned(),
+            reason: format!("{} is not an absolute path", bdm.display()),
+        });
+    }
+    let mut dirs = vec![workdir];
+    if let Some(rules) = rules {
+        dirs.push(Path::new(&rules.workdir));
+        dirs.extend(rules.write.iter().map(Path::new));
+    }
+    match dirs.into_iter().find(|dir| bdm.starts_with(dir)) {
+        Some(dir) => Err(CoreError::WrapperBdmWritable {
+            path: bdm.to_path_buf(),
+            dir: dir.to_path_buf(),
+        }),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -693,6 +726,7 @@ mod tests {
             mode,
             sandbox: None,
             wrapper: &[],
+            wrapper_bdm: None,
         })
         .unwrap()
     }
@@ -800,6 +834,7 @@ mod tests {
             mode: LaunchMode::Start,
             sandbox: None,
             wrapper: &[],
+            wrapper_bdm: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1473,6 +1508,7 @@ mod tests {
             mode: LaunchMode::Start,
             sandbox: None,
             wrapper: &[],
+            wrapper_bdm: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -1511,7 +1547,7 @@ mod tests {
         let exec_path = paths.session_plan_file(req.session_name);
         let mut expected = wrapper.to_vec();
         expected.extend([
-            WRAPPED_BDM.to_owned(),
+            "/usr/local/bin/bdm".to_owned(),
             AGENT_EXEC_COMMAND.to_owned(),
             "--plan".to_owned(),
             exec_path.to_str().unwrap().to_owned(),
@@ -1525,17 +1561,65 @@ mod tests {
         let exec = plan.exec.as_ref().unwrap();
         assert_eq!(exec.argv, plan.argv);
         assert!(exec.argv.iter().any(|arg| arg.contains("$(rm -rf ~)")));
-        // The hook commands inside the wrapper use the `bdm` of its PATH.
+        // Without `agent.wrapper_bdm`, the hook commands inside the wrapper
+        // use the absolute path of `bdm` on the host.
         assert_eq!(
             plan.settings,
-            hook_settings(&def, Path::new(WRAPPED_BDM)).unwrap()
+            hook_settings(&def, Path::new("/usr/local/bin/bdm")).unwrap()
         );
+
+        // `agent.wrapper_bdm` gives the absolute path inside the wrapper, for
+        // the pane and for the hook commands.
+        let inner = Path::new("/opt/bdm/bin/bdm");
+        req.wrapper_bdm = Some(inner);
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.pane_argv[wrapper.len()], "/opt/bdm/bin/bdm");
+        assert_eq!(plan.settings, hook_settings(&def, inner).unwrap());
+        let text = serde_json::to_string(&plan.settings).unwrap();
+        assert!(text.contains("/opt/bdm/bin/bdm"), "{text}");
+
+        // A relative path, or a path that the agent can write, is an error.
+        req.wrapper_bdm = Some(Path::new("bdm"));
+        assert!(matches!(
+            LaunchPlan::build(&req),
+            Err(CoreError::InvalidConfig { .. })
+        ));
+        req.wrapper_bdm = Some(Path::new("/repo/bin/bdm"));
+        assert!(matches!(
+            LaunchPlan::build(&req),
+            Err(CoreError::WrapperBdmWritable { .. })
+        ));
+        req.wrapper_bdm = None;
 
         // A project session never has a wrapper.
         req.bead_id = "";
         let project = LaunchPlan::build(&req).unwrap();
         assert_eq!(project.pane_argv, project.argv);
         assert!(project.exec.is_none());
+    }
+
+    #[test]
+    fn a_wrapped_session_refuses_a_bdm_in_a_sandbox_write_path() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("T");
+        let wrapper = ["env", "A=1"].map(str::to_owned);
+        let mut rules = rules();
+        rules.write.push("/home/u/.local/bin".to_owned());
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.wrapper = &wrapper;
+        req.sandbox = Some(&rules);
+        req.wrapper_bdm = Some(Path::new("/home/u/.local/bin/bdm"));
+        match LaunchPlan::build(&req) {
+            Err(CoreError::WrapperBdmWritable { dir, .. }) => {
+                assert_eq!(dir, PathBuf::from("/home/u/.local/bin"));
+            }
+            other => panic!("{other:?}"),
+        }
+        req.wrapper_bdm = Some(Path::new("/opt/bdm/bin/bdm"));
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.pane_argv[wrapper.len()], "/opt/bdm/bin/bdm");
     }
 
     #[test]
@@ -1589,6 +1673,7 @@ mod tests {
             mode,
             sandbox: None,
             wrapper: &[],
+            wrapper_bdm: None,
         }
     }
 
@@ -1908,6 +1993,7 @@ mod tests {
             mode: LaunchMode::Start,
             sandbox: None,
             wrapper: &[],
+            wrapper_bdm: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -1937,6 +2023,7 @@ mod tests {
             mode: LaunchMode::Start,
             sandbox: Some(&rules),
             wrapper: &[],
+            wrapper_bdm: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

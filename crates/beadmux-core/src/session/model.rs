@@ -49,9 +49,13 @@ pub struct AgentSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
     /// The wrapper command of the start (setting `agent.wrapper`). A resume
-    /// uses this wrapper, not the current setting. Empty: no wrapper.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub wrapper: Vec<String>,
+    /// uses this wrapper, not the current setting. `Some` with an empty list:
+    /// the session started without a wrapper. `None`: `bdm` does not know the
+    /// wrapper, for example for an adopted session or an old record. A resume
+    /// then uses the current setting `agent.wrapper`, so it does not run the
+    /// agent outside the environment of the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper: Option<Vec<String>>,
 }
 
 /// A git worktree that `bdm` made for one agent session.
@@ -225,6 +229,18 @@ pub fn is_valid_agent_session_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_record_tells_no_wrapper_from_an_unknown_wrapper() {
+        let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.wrapper, None);
+        session.wrapper = Some(Vec::new());
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(text.contains(r#""wrapper":[]"#), "{text}");
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.wrapper, Some(Vec::new()));
+    }
 
     #[test]
     fn urgency_order() {

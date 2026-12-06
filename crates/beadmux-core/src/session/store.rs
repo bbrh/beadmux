@@ -160,7 +160,7 @@ mod tests {
             ended_at: None,
             exit_code: None,
             worktree: None,
-            wrapper: Vec::new(),
+            wrapper: Some(Vec::new()),
         }
     }
 
