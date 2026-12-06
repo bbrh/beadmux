@@ -187,6 +187,7 @@ beadmux/
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
 │               ├── select.rs   # the text selection with the mouse (9.9)
 │               ├── clipboard.rs # the copy to the system clipboard: a clipboard program or OSC 52 (9.9)
+│               ├── terminal.rs # raw mode, the alternate screen, the mouse capture and the terminal title (9.9, 9.10)
 │               ├── keymap.rs
 │               ├── theme.rs
 │               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs, form.rs (the bead form)
@@ -3254,6 +3255,38 @@ terminal too.
   tmux option `mouse` off. With `mouse` on, the default bindings of tmux
   send the clicks, the drags and the wheel to a pane that reads the mouse. The TUI does not change the
   `tmux.conf` of its own tmux server (8.2).
+
+### 9.10 Terminal title
+
+- `terminal.rs` sets the terminal title when it takes the terminal: at the
+  start, and after each attach and each editor. The title is the project
+  name, then `bdm`, for example `myapp · bdm`. The name comes first,
+  because a narrow tab shows only the start of the title. Thus two `bdm`
+  windows of two projects have different titles.
+- The project name is the directory name of the project root: the function
+  `project_dir_name`, which also gives the session names (8.12). The name
+  has at most 40 characters. A project root below the git top level, for
+  example in a monorepo, gives the name of its own directory. A project
+  root in a linked worktree gives the name of the worktree directory, not
+  the name of the main worktree. Thus the title and the session names use
+  the same name, and the start needs no git call.
+- The function `terminal::title` removes the control characters
+  (`char::is_control`: C0, DEL and C1) from the name. ESC or BEL in a
+  directory name can end the OSC sequence and write other escape
+  sequences. A name without other characters gives the title `bdm`.
+- `enter` writes `CSI 22;0t` (XTWINOPS) first: the terminal puts the title
+  of the user on its title stack. Then `enter` writes the title with OSC 0
+  (crossterm `SetTitle`). `leave` writes `CSI 23;0t`: the terminal takes
+  the title of the user from the stack. The flag `TITLE` lets `leave` pop
+  only once for each push, also when the panic hook runs after an attach.
+  An attach calls `leave`, then `enter`, so the user has the own title
+  during the attach, and the TUI title comes back after the attach.
+- A terminal without the title stack ignores `CSI 22;0t` and `CSI 23;0t`.
+  Then the title `myapp · bdm` stays after the exit and during an attach,
+  until the shell or another program sets the title again.
+- Tests write `enter` and `leave` to a `Vec<u8>` and check the bytes: the
+  order of the sequences, one pop for each push, and one OSC sequence for a
+  directory name with ESC and BEL.
 
 ## 10. Persistence and start-up
 

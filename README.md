@@ -758,6 +758,18 @@ active pane. With `set -g mouse on` in the outer tmux, the default tmux key
 bindings also send the clicks, the drags and the wheel to `bdm`. The
 modifier key of the terminal selects text also through tmux.
 
+### The terminal title
+
+`bdm` sets the terminal title to the project name and `bdm`, for example
+`myapp · bdm`. Thus two `bdm` windows of two projects have different
+titles. The project name is the directory name of the project root, as in
+the session names. `bdm` removes the control characters from the name.
+
+At the exit and before an attach, `bdm` gives back your title. This needs a
+terminal with a title stack (the XTWINOPS sequences `CSI 22;0t` and
+`CSI 23;0t`). Other terminals keep the title `myapp · bdm` after the exit,
+until your shell or another program sets the title again.
+
 ### The events journal and the `bd serve` backend
 
 `bd` 1.3.4 can write a journal record for each change of a bead. When the

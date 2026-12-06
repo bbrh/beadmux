@@ -34,7 +34,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::terminal::WindowMode;
-use beadmux_core::{JournalMarkFile, UiStateFile};
+use beadmux_core::{JournalMarkFile, UiStateFile, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
@@ -72,6 +72,8 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         .or_else(|| workspace.prefix.clone())
         .unwrap_or_default();
     let ui_state = UiStateFile::for_workspace(&paths, &workspace.path);
+    // The terminal title uses the name of the session names.
+    let name = project_dir_name(&project_root);
     let project = ProjectInfo {
         root: project_root,
         workspace: workspace.path.clone(),
@@ -110,7 +112,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         journal_mark,
         tx,
     );
-    let result = match Term::enter(config.ui.mouse).context("cannot set up the terminal") {
+    let result = match Term::enter(config.ui.mouse, &name).context("cannot set up the terminal") {
         Ok(mut term) => {
             let runtime = runtime.as_ref();
             main_loop(&mut app, &mut term, &mut exec, runtime, &editor, &mut rx).await
