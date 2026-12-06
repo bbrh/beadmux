@@ -225,8 +225,9 @@ pub fn session_name_for_review(project_root: &Path, number: u64) -> String {
     }
 }
 
-/// The start of the directory name of the project root, for a session name.
-fn project_dir_name(project_root: &Path) -> String {
+/// The start of the directory name of the project root, for a session name
+/// and the terminal title of the TUI. The name can contain any character.
+pub fn project_dir_name(project_root: &Path) -> String {
     project_root
         .file_name()
         .map(|name| {
