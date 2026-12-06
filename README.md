@@ -457,6 +457,11 @@ Claude Code. These are the differences:
   project: `bdm` marks the working directory as untrusted for this session
   only. A trusted project configuration can widen the sandbox and add MCP
   servers. The `AGENTS.md` files still load.
+- Because the directory is untrusted, Codex shows a "Folder access" dialog
+  at each sandboxed start and resume. Attach to the session and select
+  "1. Open restricted". Codex does not run the start prompt before you
+  answer. Do not type a prompt into the dialog, because the text can select
+  choice 2.
 - Codex runs without its shared background server (`--no-daemon`). That
   server has the full environment of the shell that started it.
 - The agent gets `CODEX_HOME` next to the reduced environment, so Codex
