@@ -537,6 +537,11 @@ The VM:
   `build-essential`, Claude Code (the native build) and rustup for
   `agent`, and the `bd` version of the host (the Linux arm64 build from the
   GitHub release, after a check of its SHA-256 sum).
+- Ubuntu lets only programs with an AppArmor right make user namespaces.
+  The VM has the AppArmor profile `/etc/apparmor.d/bwrap`, which gives this
+  right only to `/usr/bin/bwrap`, the sandbox program of Claude Code.
+  AppArmor does not confine `bwrap` and its child programs. Other programs
+  of `agent` cannot make user namespaces.
 - A firewall in the VM, owned by root, drops each new connection to the
   host, the LAN and the other private networks: `10.0.0.0/8`,
   `172.16.0.0/12`, `192.168.0.0/16` (also `host.lima.internal`),

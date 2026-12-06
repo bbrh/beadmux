@@ -2417,6 +2417,38 @@ start:
 6. Install Claude Code (the native build, `https://claude.ai/install.sh`)
    and rustup (`https://sh.rustup.rs`) for `agent`, with
    `runuser -l agent`, when they are missing.
+7. Write the AppArmor profile `/etc/apparmor.d/bwrap` and load it with
+   `apparmor_parser -r`. Then run
+   `runuser -u agent -- bwrap --ro-bind / / --dev /dev --proc /proc true`.
+   When `bwrap` is not `/usr/bin/bwrap`, when the profile does not load, or
+   when the check fails, the script stops with an error.
+
+**The AppArmor profile of bwrap.** Ubuntu 24.04 sets
+`kernel.apparmor_restrict_unprivileged_userns = 1`. Then only a program
+with the AppArmor right `userns` can make a user namespace. Without this
+right, bubblewrap stops with `bwrap: setting up uid map: Permission
+denied`, and Claude Code stops because of `failIfUnavailable` (8.18). The
+profile comes from the Claude Code docs
+(<https://code.claude.com/docs/en/sandboxing>, "AppArmor"):
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+```
+
+The profile gives `userns` only to `/usr/bin/bwrap`. The sysctl stays 1, so
+other programs of `agent`, for example `unshare -U`, cannot make a user
+namespace. The profile is `unconfined`: AppArmor does not confine `bwrap`
+and the programs that `bwrap` starts. This is the same as a system without
+the restriction, but for `bwrap` only. The sandbox of these programs is
+bubblewrap, the firewall and the user `agent`. The profile
+`bwrap-userns-restrict` of the AppArmor project also confines the children
+(profile `unpriv_bwrap`), but `bdm` does not use it.
 
 Root does not write to a file of `agent`, because `agent` could replace
 that file with a symbolic link.
@@ -3084,7 +3116,11 @@ and `agent.sandbox_env` are paths and names of the host, so they do not
 apply in the VM.
 
 The sandbox of Claude Code on Linux uses bubblewrap and `socat`. The
-provision script installs both (8.15).
+provision script installs both, and gives `/usr/bin/bwrap` the AppArmor
+right `userns` (8.15). Without this right, bubblewrap cannot start, and
+Claude Code stops because the settings have `failIfUnavailable: true`. The
+seccomp filter of Claude Code is optional (it blocks Unix sockets), and
+the VM does not install it.
 
 **The record.** The record has `vm` (`VmPlace`): the VM name, the worktree
 in the VM and the branch. `workdir` is the project root on the host, the

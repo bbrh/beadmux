@@ -323,11 +323,69 @@ pub fn provision_script(spec: &VmSpec<'_>) -> String {
     ));
     line(&format!("  test -x /home/{user}/.cargo/bin/rustup"));
     line("fi");
+    line("");
+    bwrap_profile(&mut line);
     if spec.extra_provision.is_some() {
         line("");
         line("# The script of vm.provision runs next, as a separate provision script.");
     }
     out
+}
+
+/// The AppArmor profile file of `bwrap` in the VM.
+const BWRAP_PROFILE_FILE: &str = "/etc/apparmor.d/bwrap";
+
+/// The AppArmor profile of `/usr/bin/bwrap`, from the Claude Code docs
+/// (<https://code.claude.com/docs/en/sandboxing>). Ubuntu 24.04 lets only
+/// programs with the `userns` right make user namespaces
+/// (`kernel.apparmor_restrict_unprivileged_userns = 1`). This profile gives
+/// the right only to `bwrap`. The profile is `unconfined`, so AppArmor does
+/// not confine the programs that `bwrap` starts.
+const BWRAP_PROFILE: &[&str] = &[
+    "abi <abi/4.0>,",
+    "include <tunables/global>",
+    "",
+    "profile bwrap /usr/bin/bwrap flags=(unconfined) {",
+    "  userns,",
+    "  include if exists <local/bwrap>",
+    "}",
+];
+
+/// The command that the user `agent` runs at the end of the provision. It
+/// fails when `bwrap` cannot make a user namespace.
+const BWRAP_CHECK: &str = "runuser -u agent -- bwrap --ro-bind / / --dev /dev --proc /proc true";
+
+/// Step 7 of the provision script: the AppArmor profile of `bwrap` and a
+/// check of `bwrap` as the user `agent`.
+fn bwrap_profile(line: &mut impl FnMut(&str)) {
+    line("# 7. The sandbox of Claude Code (bubblewrap). Ubuntu lets only programs");
+    line("# with the AppArmor right userns make user namespaces. This profile gives");
+    line("# the right only to /usr/bin/bwrap. The sysctl stays on for the other");
+    line("# programs.");
+    line("if [ \"$(command -v bwrap)\" != /usr/bin/bwrap ]; then");
+    line("  echo 'bdm provision: bwrap is not /usr/bin/bwrap' >&2");
+    line("  exit 1");
+    line("fi");
+    line(&format!("cat > {BWRAP_PROFILE_FILE} <<'EOF'"));
+    for text in BWRAP_PROFILE {
+        line(text);
+    }
+    line("EOF");
+    line(&format!("chmod 644 {BWRAP_PROFILE_FILE}"));
+    line(&format!(
+        "if ! apparmor_parser -r {BWRAP_PROFILE_FILE}; then"
+    ));
+    line(&format!(
+        "  echo 'bdm provision: cannot load the AppArmor profile {BWRAP_PROFILE_FILE}' >&2"
+    ));
+    line("  exit 1");
+    line("fi");
+    line(&format!("if ! {BWRAP_CHECK}; then"));
+    line(&format!(
+        "  echo 'bdm provision: bwrap cannot make a user namespace as the user {AGENT_USER}' >&2"
+    ));
+    line("  exit 1");
+    line("fi");
 }
 
 #[cfg(test)]
@@ -540,6 +598,50 @@ mod tests {
             ),
             1,
             "{script}"
+        );
+    }
+
+    #[test]
+    fn the_provision_script_gives_userns_only_to_bwrap_and_checks_it() {
+        let bd = release();
+        let script = provision_script(&spec(&bd, &[]));
+        let profile = BWRAP_PROFILE.join("\n");
+        assert!(
+            script.contains(&format!(
+                "cat > /etc/apparmor.d/bwrap <<'EOF'\n{profile}\nEOF\n"
+            )),
+            "{script}"
+        );
+        assert_eq!(
+            lines_with(&script, "profile bwrap /usr/bin/bwrap flags=(unconfined) {"),
+            1
+        );
+        assert_eq!(lines_with(&script, "  userns,"), 1);
+        assert_eq!(
+            lines_with(
+                &script,
+                "if ! apparmor_parser -r /etc/apparmor.d/bwrap; then"
+            ),
+            1
+        );
+        let check =
+            "if ! runuser -u agent -- bwrap --ro-bind / / --dev /dev --proc /proc true; then";
+        assert_eq!(lines_with(&script, check), 1);
+        assert!(
+            rule_index(
+                &script,
+                "if ! apparmor_parser -r /etc/apparmor.d/bwrap; then"
+            ) < rule_index(&script, check)
+        );
+        assert!(
+            rule_index(
+                &script,
+                "useradd --create-home --shell /bin/bash --user-group agent"
+            ) < rule_index(&script, check)
+        );
+        assert_eq!(
+            lines_with(&script, "apparmor_restrict_unprivileged_userns"),
+            0
         );
     }
 }

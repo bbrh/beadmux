@@ -165,3 +165,30 @@ if [ ! -x /home/agent/.cargo/bin/rustup ]; then
   runuser -l agent -c "set -o pipefail; curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
   test -x /home/agent/.cargo/bin/rustup
 fi
+
+# 7. The sandbox of Claude Code (bubblewrap). Ubuntu lets only programs
+# with the AppArmor right userns make user namespaces. This profile gives
+# the right only to /usr/bin/bwrap. The sysctl stays on for the other
+# programs.
+if [ "$(command -v bwrap)" != /usr/bin/bwrap ]; then
+  echo 'bdm provision: bwrap is not /usr/bin/bwrap' >&2
+  exit 1
+fi
+cat > /etc/apparmor.d/bwrap <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+chmod 644 /etc/apparmor.d/bwrap
+if ! apparmor_parser -r /etc/apparmor.d/bwrap; then
+  echo 'bdm provision: cannot load the AppArmor profile /etc/apparmor.d/bwrap' >&2
+  exit 1
+fi
+if ! runuser -u agent -- bwrap --ro-bind / / --dev /dev --proc /proc true; then
+  echo 'bdm provision: bwrap cannot make a user namespace as the user agent' >&2
+  exit 1
+fi
