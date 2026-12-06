@@ -288,6 +288,8 @@ pub enum Cmd {
         name: String,
         delete_branch: bool,
     },
+    /// Removes the record of an exited session without a worktree.
+    ForgetSession(String),
     SendPrompt {
         name: String,
         text: String,
@@ -612,6 +614,12 @@ pub enum Overlay {
         worktree: Worktree,
         state: Option<WorktreeState>,
         terminals: usize,
+    },
+    /// Asks before `D` removes the record of an exited session without a
+    /// worktree, for example a project session.
+    ConfirmForget {
+        bead: BeadId,
+        name: String,
     },
     /// Asks before `q` quits bdm.
     ConfirmQuit,
@@ -2043,6 +2051,16 @@ impl App {
                     terminals,
                 }),
             },
+            Overlay::ConfirmForget { bead, name } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    let text = format!("Removing the agent on {}…", label(&bead));
+                    self.flash(Level::Info, text);
+                    cmds.push(Cmd::ForgetSession(name));
+                    None
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
+                _ => Some(Overlay::ConfirmForget { bead, name }),
+            },
             Overlay::ConfirmQuit => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                     self.quit(cmds);
@@ -2831,8 +2849,8 @@ impl App {
         }
     }
 
-    /// `D`: asks before it removes the worktree of the selected session.
-    /// Only an exited session with a worktree has one to remove.
+    /// `D`: asks before it removes the selected exited session: its worktree
+    /// and its record, or only its record when it has no worktree.
     fn confirm_remove(&mut self) {
         if !self.require_tmux() {
             return;
@@ -2853,13 +2871,19 @@ impl App {
             true => self.no_agent_text(&id),
             false => format!("No agent on {}.", label(&id)),
         };
-        let id = label(&id);
         let text = match session {
             None => missing,
-            Some((_, true, ..)) => {
-                format!("The agent on {id} runs. Stop it with x before you remove its worktree.")
+            Some((_, true, tree, _)) => {
+                let what = if tree.is_some() { "its worktree" } else { "it" };
+                format!(
+                    "The agent on {} runs. Stop it with x before you remove {what}.",
+                    label(&id)
+                )
             }
-            Some((name, false, None, _)) => format!("The agent {name} on {id} has no worktree."),
+            Some((name, false, None, _)) => {
+                self.overlay = Some(Overlay::ConfirmForget { bead: id, name });
+                return;
+            }
             Some((name, false, Some(worktree), state)) => {
                 let terminals = self.terminals_in(&worktree.path);
                 self.overlay = Some(Overlay::ConfirmRemove {

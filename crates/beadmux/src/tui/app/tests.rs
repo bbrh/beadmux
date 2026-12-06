@@ -408,14 +408,14 @@ fn exited_sessions() -> Arc<Vec<SessionView>> {
 }
 
 #[test]
-fn remove_asks_for_a_confirmation_only_for_an_exited_worktree() {
+fn remove_asks_for_a_confirmation_only_for_an_exited_session() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
     assert!(press(&mut app, 'D').is_empty());
     assert!(app.overlay.is_none());
     assert_eq!(
         flash_text(&app),
-        "The agent on bdtest-hkd.2 runs. Stop it with x before you remove its worktree."
+        "The agent on bdtest-hkd.2 runs. Stop it with x before you remove it."
     );
     select(&mut app, "bdtest-k2m");
     press(&mut app, 'D');
@@ -423,12 +423,21 @@ fn remove_asks_for_a_confirmation_only_for_an_exited_worktree() {
 
     update(&mut app, Msg::Sessions(exited_sessions()));
     select(&mut app, "bdtest-hkd.1");
-    press(&mut app, 'D');
+    assert!(press(&mut app, 'D').is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmForget { bead, name })
+            if bead.as_str() == "bdtest-hkd.1" && name == "bdm-bdtest-hkd_1"
+    ));
+    assert!(press(&mut app, 'b').is_empty(), "no branch to delete");
+    assert!(app.overlay.is_some());
+    assert!(press(&mut app, 'n').is_empty());
     assert!(app.overlay.is_none());
-    assert_eq!(
-        flash_text(&app),
-        "The agent bdm-bdtest-hkd_1 on bdtest-hkd.1 has no worktree."
-    );
+    press(&mut app, 'D');
+    let cmds = press(&mut app, 'y');
+    assert_eq!(cmds, [Cmd::ForgetSession("bdm-bdtest-hkd_1".to_owned())]);
+    assert!(app.overlay.is_none());
+    assert_eq!(flash_text(&app), "Removing the agent on bdtest-hkd.1…");
 
     select(&mut app, "bdtest-hkd.2");
     assert!(press(&mut app, 'D').is_empty());
@@ -2889,6 +2898,11 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
         })
     );
     update(&mut app, ctrl('q'));
+    assert!(press(&mut app, 'D').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "The agent on the project root runs. Stop it with x before you remove it."
+    );
     assert!(press(&mut app, 'x').is_empty());
     assert!(matches!(
         &app.overlay,
@@ -2915,6 +2929,15 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
         cmds.iter()
             .any(|c| matches!(c, Cmd::ResumeAgent { name, .. } if name == "bdm-root-demo"))
     );
+    // D removes the record of the exited project session.
+    assert!(press(&mut app, 'D').is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmForget { bead, name }) if *bead == PROJECT_ID && name == "bdm-root-demo"
+    ));
+    let cmds = press(&mut app, 'y');
+    assert_eq!(cmds, [Cmd::ForgetSession("bdm-root-demo".to_owned())]);
+    assert_eq!(flash_text(&app), "Removing the agent on the project root…");
     update(&mut app, Msg::Sessions(sessions()));
     assert!(app.project_selected() && app.selected_session().is_none());
     assert_eq!(app.right_view(), PanelView::Agent);

@@ -1629,6 +1629,12 @@ session (8.10) from step 1 to the end, so a resume or a start, also in
 another process, cannot use the session or its worktree in the meantime.
 git runs without the state lock, as for a start.
 
+An exited session without a worktree, for example a project session or a
+start with `--no-worktree`, has only its record to remove. For such a
+session, `D` and `bdm remove` call `Runtime::forget_session` after the
+confirmation. `forget_session` also kills a tmux session with a dead pane,
+and changes no files of the project.
+
 `git worktree add` runs the git hooks of the repository. A `post-checkout`
 hook can make the start slow: the hook of `bd` added about 10 seconds in a
 test. The git timeout is 300 seconds. The monitor continues while git works.
@@ -2839,8 +2845,11 @@ terminal too.
   <name>? y/b/n`. The dialog shows the path and the last git state of the
   worktree. `y` removes the worktree and the record and keeps the branch.
   `b` also deletes the branch with `git branch -d` (8.9). A git error opens
-  a dialog with the message of git. `D` on a live session, or on a session
-  without a worktree, shows a message.
+  a dialog with the message of git. `D` on an exited session without a
+  worktree, for example a project session, asks `Remove the agent on
+  <bead>? y/n`. `y` removes the record of the session with
+  `Runtime::forget_session`. `D` on a live session shows a message. The
+  status bar shows `D remove worktree` or `D remove` for an exited session.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
 - A start gives the bead the marker `◌` (`Starting`) at once. The session

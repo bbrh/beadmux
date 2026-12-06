@@ -376,6 +376,16 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
         stopped.contains("Stopped agent session bdm-root-project in the project root."),
         "{stopped}"
     );
+
+    // An exited session without a worktree loses only its record.
+    let removed = fx.bdm_ok(&["rm", "bdm-root-project", "--yes"]);
+    assert!(
+        removed.contains("Removed the record of bdm-root-project."),
+        "{removed}"
+    );
+    let sessions = fx.ls_json();
+    assert_eq!(sessions.as_array().map(Vec::len), Some(1), "{sessions}");
+    assert_eq!(sessions[0]["session"], "bdm-t-1_2");
 }
 
 #[test]

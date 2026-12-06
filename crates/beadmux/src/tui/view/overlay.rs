@@ -214,6 +214,32 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             );
             None
         }
+        Overlay::ConfirmForget { bead, name } => {
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw("Remove the agent on "),
+                    Span::styled(label(bead), theme::accent()),
+                    Span::raw("? y/n"),
+                ]),
+                Line::styled(
+                    format!("The record of {name} goes away, so r cannot resume it."),
+                    theme::dim(),
+                ),
+                Line::styled(
+                    "The agent has no worktree. The project files do not change.",
+                    theme::dim(),
+                ),
+            ];
+            dialog(
+                area,
+                buf,
+                " Remove agent ",
+                theme::ACCENT_BRIGHT,
+                72,
+                &lines,
+            );
+            None
+        }
         Overlay::ConfirmQuit => {
             let detail = match app.live_agents() {
                 0 => "No agent is live.".to_owned(),

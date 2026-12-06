@@ -398,6 +398,15 @@ impl Executor {
                     let _ = tx.send(Msg::WorktreeRemoved { name, result });
                 });
             }
+            Cmd::ForgetSession(name) => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.forget_session(&name).await {
+                        Ok(()) => Msg::ActionDone(format!("Removed the agent {name}.")),
+                        Err(e) => Msg::ActionFailed(format!("Cannot remove {name}: {e}")),
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
             Cmd::LoadTerminalDirs => {
                 let (root, tx) = (self.project_root.clone(), self.tx.clone());
                 tokio::spawn(async move {

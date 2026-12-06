@@ -188,7 +188,9 @@ committed, or commits that are not in the base branch.
   git keeps a worktree with changes or untracked files, and `bdm` shows the
   message of git. The branch stays, unless you ask `bdm` to delete it with
   `git branch -d` (never `-D`). The terminals in the worktree stop after
-  the removal. `bdm` never removes a worktree on its own.
+  the removal. `bdm` never removes a worktree on its own. For an exited
+  agent without a worktree, for example a project session, `D` and
+  `bdm remove` remove only the record, and the files do not change.
 - The git state of each worktree, also after the agent exits. The Agent view
   shows it after the branch, for example
   `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`. `changed` counts the
@@ -619,7 +621,7 @@ bdm ls                          # List the agent sessions, their branches, the g
 bdm attach <bead-id|session>    # Attach to the tmux session of an agent
 bdm stop <bead-id|session>      # Stop an agent
 bdm resume <bead-id|session>    # Resume an agent that exited
-bdm remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
+bdm remove <bead-id|session>    # Remove an exited agent: its record and its worktree (alias rm)
 bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
 bdm pr <bead-id|session>        # Push the branch of an agent and open a pull request with gh
 bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
@@ -694,7 +696,7 @@ shows an error.
 | `p` | Send a prompt to the selected agent. In the dialog, `Ctrl-g` opens the prompt in the editor |
 | `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
-| `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
+| `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged. For an agent without a worktree, for example a project session, `y` in the dialog removes only the record |
 | `u` | Push the branch of the selected agent and open a pull request. `j` `k` select the base branch, `Enter` pushes and opens the pull request, `Esc` closes the menu. The status bar shows `u pull request` for a branch with commits that are not in the base branch |
 | `c` | Claim the bead (`bd update --claim`) |
 | `m` | Change the status of the bead: open, in progress, blocked or deferred |
