@@ -21,6 +21,7 @@ mod git;
 mod lima;
 mod provision;
 mod quote;
+mod session;
 mod ssh;
 
 use std::path::{Path, PathBuf};
@@ -31,6 +32,10 @@ pub use dolt::{
 pub use git::{BeadRef, PROJECTS_DIR, REMOTE, VmProject, VmRemote};
 pub use lima::{Instance, Limactl, VmState, lima_yaml};
 pub use provision::{BdRelease, provision_script, provisioned_host_ports};
+pub use session::{
+    TOKEN_ENV, VM_AGENT, VM_CLAUDE, VM_HOME, VM_HOST_ADDRESS, VmLaunch, VmLaunchRequest,
+    VmSessionFiles,
+};
 pub use ssh::{LOGIN_SCRIPT, TOKEN_FILE, ensure_key, login_args, ssh_config, write_ssh_config};
 
 use crate::config::VmConfig;

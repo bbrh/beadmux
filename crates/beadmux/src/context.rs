@@ -13,7 +13,7 @@ use beadmux_beads::{
     BdCli, BdCliConfig, BeadsClient, BeadsError, HttpClient, HttpConfig, WhereInfo, bd_actor,
 };
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
-use beadmux_core::{AgentRegistry, BeadsBackend, Config, ConfigOverrides, Paths};
+use beadmux_core::{AgentRegistry, BeadsBackend, Config, ConfigOverrides, Paths, Runner};
 use beadmux_tmux::{Tmux, TmuxError};
 
 /// The oldest tmux version that `bdm` supports.
@@ -210,6 +210,8 @@ pub struct LoadOptions {
     pub agent: Option<String>,
     /// Sets `agent.sandbox = false` (`--no-sandbox`).
     pub no_sandbox: bool,
+    /// Overrides `agent.runner` (`--runner`).
+    pub runner: Option<Runner>,
 }
 
 impl LoadOptions {
@@ -220,6 +222,7 @@ impl LoadOptions {
             tmux_socket: self.socket.clone(),
             default_agent: self.agent.clone(),
             sandbox: self.no_sandbox.then_some(false),
+            runner: self.runner,
             ..ConfigOverrides::default()
         }
     }
@@ -476,6 +479,7 @@ mod tests {
             bd: Some("/x/bd".into()),
             agent: Some("codex".into()),
             no_sandbox: false,
+            runner: None,
         };
         let overrides = options.overrides();
         assert_eq!(overrides.tmux_socket.as_deref(), Some("s"));

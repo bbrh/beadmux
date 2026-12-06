@@ -48,6 +48,21 @@ pub struct AgentSession {
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// The place of a session in the VM of the agents (`agent.runner =
+    /// "vm"`). `None` for a session on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<Box<VmPlace>>,
+}
+
+/// The place of an agent session in the VM. The paths are paths of the VM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmPlace {
+    /// The name of the Lima instance (`vm.name` at the start).
+    pub name: String,
+    /// The worktree of the session in the VM.
+    pub worktree: String,
+    /// The branch of the worktree, for example `bead/bdtest-hkd_2`.
+    pub branch: String,
 }
 
 /// A git worktree that `bdm` made for one agent session.

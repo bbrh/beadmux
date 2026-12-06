@@ -2983,10 +2983,10 @@ host reads `metadata.json` and connects to its server, and 7.2, 7.3 and
   project are in `/home/agent/projects/<key>`. Without more isolation, an
   agent of project A can read the password file of project B. Thus the
   isolation between the projects in the VM depends on the Layer 1 sandbox
-  of the runner of the VM (`bdd-gyn.7`). It must deny reads of the
-  directories of the other projects in `/home/agent/projects`, and of
-  their `.beads/dolt-credentials`. `bdm` does not claim this isolation
-  before `bdd-gyn.7`.
+  of a session in the VM (8.18). The sandbox denies reads of
+  `/home/agent/projects` and allows reads only of the directory of the
+  project of the session, so an agent cannot read the
+  `.beads/dolt-credentials` of another project.
 - The port gives the VM the whole Dolt server. A later account without a
   password on the server is open to the VM. `bdm vm init`, `bdm vm start`
   and `bdm doctor` check only `root`; `bdm vm dolt` checks all accounts.
@@ -3001,8 +3001,117 @@ host reads `metadata.json` and connects to its server, and 7.2, 7.3 and
 - The connection between the VM and the server has no TLS. It stays in
   the machine.
 - The sandbox of Claude Code (8.13) blocks a connection of `bd` to a port
-  on another machine. A sandboxed agent in the VM needs a rule for
-  `host.lima.internal:<port>` from the runner of the VM (`bdd-gyn.7`).
+  on another machine. A session in the VM gets a rule for
+  `host.lima.internal:<port>` (8.18).
+
+### 8.18 Bead agent sessions in the VM
+
+With `agent.runner = "vm"` (global file, or `--runner vm`), a new bead
+agent session runs in the VM of 8.15 as the user `agent`. A project session
+always runs on the host. The default `"host"` keeps the behavior of 8.3. A
+project file cannot set `agent.runner`, and `bdm` shows a warning (11).
+
+**Conditions.** A session in the VM needs:
+
+- the sandbox (`agent.sandbox = true`). The sandbox keeps the projects in
+  the VM apart, so `--no-sandbox` together with the VM runner is an error;
+- the agent `claude`. The provision script installs only Claude Code;
+- the ssh config of the VM (`bdm vm init` or `bdm vm start`);
+- a workspace in the `bd` server mode with a port of `127.0.0.1`, and
+  `bdm vm dolt` (8.17).
+
+**Start.** `Runtime::start_agent_with` selects the session name as in 8.3.
+Then it does these steps:
+
+1. It pushes the base branch to the bare repository of the project (8.16).
+2. It runs `git worktree add` in the VM:
+   `/home/agent/projects/<key>/worktrees/<session>` on the branch
+   `bead/<session name without bdm->`, from `refs/heads/<base>`. The
+   branch is never the base branch: git refuses a push to a branch that a
+   worktree has checked out. When the directory exists, git does nothing.
+3. It builds the launch plan with the paths of the VM
+   (`VmSessionFiles::launch`) and writes the launch script to
+   `/home/agent/projects/<key>/bdm/sessions/<session>/launch.sh` through
+   the standard input of `ssh`.
+4. The tmux pane on the host runs
+   `ssh -F <data>/vm/<name>/ssh_config -t -- <name> exec sh '<launch script>'`.
+
+`bdm` makes each part of the pane command from the VM name, the project key
+and the session name. ssh joins its arguments into one shell string, so the
+prompt, the system prompt and the settings are only in the launch script.
+In the script, each value is a shell word in single quotes (`sh_quote`).
+The unit test `the_pane_argv_has_no_bead_text` checks a title with quotes,
+`$( )` and a line break.
+
+**The launch script.** The script stops when the token file of
+`bdm vm login` is empty or missing. It writes the settings file, reads the
+token, changes to the worktree, and runs
+`exec env -i <variables> /home/agent/.local/bin/claude <args>`. The agent
+gets only `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`, `TERM`,
+`CLAUDE_CODE_OAUTH_TOKEN` and the variables of the launch plan:
+`BDM_SESSION`, `BEADS_DIR`, `BEADS_ACTOR`, `DOLT_ROOT_PATH` and
+`BEADS_CREDENTIALS_FILE` (8.17).
+
+**How bdm gets into the VM.** It does not. The VM has no `bdm`: the launch
+script does the work of `bdm agent-exec` with `env -i`. A Linux build of
+`bdm` needs a cross linker on the host or a Rust toolchain in the VM. Both
+are large downloads, and a version of `bdm` in the VM must match the host.
+A shell script needs neither. Thus a session in the VM has no status hooks:
+the settings file has no `hooks`, and the status comes from the pane rules
+(8.6). The hook records of the VM are a later step.
+
+**The sandbox in the VM.** The settings file has the sandbox settings of
+the agent definition (8.13), with these lists (`VmSessionFiles::sandbox_rules`):
+
+| List | Paths |
+| --- | --- |
+| Work directory | The worktree in the VM. |
+| Write | `.beads` of the project and `.beads.gate.lock`, the Dolt root of the session, `objects`, `refs/heads/bead`, `logs/refs/heads/bead`, `packed-refs.lock` of the bare repository, and the administrative directory of the worktree. |
+| Deny write | `config.yaml`, `metadata.json`, `dolt-server.port`, `.env` and `dolt-credentials` of `.beads`; `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory; the `.git` file of the worktree. |
+| Deny read | `/home/agent` and `/home/agent/projects`. |
+| Read | `/home/agent/projects/<key>`, the worktree, the write paths, and `.gitconfig`, `.config/git`, `.cargo` and `.rustup` of `/home/agent`. |
+| Network | The domains of the agent definition, `agent.sandbox_domains`, `host.lima.internal:<port>` and `192.168.5.2:<port>`, with the port of the Dolt server. |
+
+The narrower path wins, so an agent can read its own project directory,
+but not the directory of another project, its `.beads/dolt-credentials`,
+or the Claude token. The unit test
+`an_agent_cannot_read_the_files_of_another_project` checks this rule.
+`sandbox.network.allowedDomains` of Claude Code accepts a host and a port.
+The address `192.168.5.2` is the address of `host.lima.internal` with the
+user-mode network of Lima: the sandbox can compare the address, not the
+name. `agent.sandbox_write`, `agent.sandbox_read`, `agent.sandbox_sockets`
+and `agent.sandbox_env` are paths and names of the host, so they do not
+apply in the VM.
+
+The sandbox of Claude Code on Linux uses bubblewrap and `socat`. The
+provision script installs both (8.15).
+
+**The record.** The record has `vm` (`VmPlace`): the VM name, the worktree
+in the VM and the branch. `workdir` is the project root on the host, the
+directory of the pane. tmux capture, send-keys and the live focus do not
+change, because the pane is on the host.
+
+**Resume.** A record with `vm` resumes in the VM, also when
+`agent.runner` is `"host"` now. `bdm` writes a new launch script with
+`--resume <uuid>` and starts the pane again. Claude Code finds the session
+in the same worktree. A change of `vm.name` after the start is an error.
+
+**Stop.** `bdm stop` kills the tmux session. ssh closes, and sshd sends
+SIGHUP to the agent. Then `bdm` runs `pkill -HUP -f '<settings file>'` in
+the VM. A failure of this step is only a warning in the log.
+
+**Limits.**
+
+- On Linux, the sandbox of Claude Code sends the network traffic of the
+  commands through its proxy, through `HTTP_PROXY` and `ALL_PROXY`. A
+  client that does not use these variables cannot connect. A manual check
+  must show that `bd` reaches the Dolt server from the sandbox in the VM.
+- The VM worktree stays after `bdm forget`, and `bdm` does not remove it.
+  `bdm vm sync` fetches the bead branches to the host (8.16).
+- A session that `bdm` finds in tmux without a record has no `vm`, so a
+  resume of it runs on the host.
+- The agent can read the Claude token through its own process, as on the
+  host.
 
 ## 9. TUI
 
@@ -3565,6 +3674,7 @@ sandbox_domains = []           # network domains of the Bash commands of Claude 
 sandbox_env = []               # more variables that pass bdm agent-exec; only the global file sets it
 sandbox_sockets = []           # Unix sockets of the Bash commands of Claude Code on macOS, for example of the Dolt server (8.13); only the global file sets it
 sandbox_local_ports = false    # true: in the bd server mode with a local port, the sandbox opens all local ports (8.13); only the global file sets it
+runner = "host"                # "host" or "vm": where new bead agent sessions run (8.18); --runner overrides it; only the global file sets it
 
 [agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
@@ -3773,8 +3883,8 @@ compares each `HttpClient` operation with the CLI.
 - Layer 2, in progress: one Lima VM for the agents. `bdm vm` makes,
   starts and stops the VM, and logs in Claude Code in it (8.15). The VM
   keeps a bare clone of each project, the host pushes the base branch and
-  fetches the bead branches (8.16). A runner that starts the agents in the
-  VM is planned.
+  fetches the bead branches (8.16). With `agent.runner = "vm"`, the bead
+  agent sessions run in the VM (8.18).
 
 **Exit check** (layer 1):
 

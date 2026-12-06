@@ -587,6 +587,7 @@ mod tests {
             ended_at: None,
             exit_code: None,
             worktree: None,
+            vm: None,
         }
     }
 

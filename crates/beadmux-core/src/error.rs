@@ -267,6 +267,13 @@ pub enum CoreError {
         hint: String,
     },
     /// The plan file of `bdm agent-exec` is not valid.
+    /// A bead agent session cannot start or resume in the VM of the
+    /// agents (`agent.runner = "vm"`).
+    #[error("bdm cannot run the agent in the VM: {0}")]
+    VmRunner(String),
+    /// A VM command of a session in the VM failed.
+    #[error(transparent)]
+    Vm(Box<crate::vm::VmError>),
     #[error("invalid agent plan {}: {reason}", path.display())]
     InvalidExecPlan {
         /// The plan file.
@@ -296,4 +303,13 @@ pub(crate) fn io_err(
 ) -> impl FnOnce(std::io::Error) -> CoreError {
     let path = path.into();
     move |source| CoreError::Io { op, path, source }
+}
+
+impl From<crate::vm::VmError> for CoreError {
+    fn from(err: crate::vm::VmError) -> Self {
+        match err {
+            crate::vm::VmError::Core(core) => core,
+            other => Self::Vm(Box::new(other)),
+        }
+    }
 }

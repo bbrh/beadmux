@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use beadmux_core::Runner;
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
@@ -41,6 +42,10 @@ struct Cli {
     /// `agent.sandbox`.
     #[arg(long, global = true)]
     no_sandbox: bool,
+    /// Where new bead agent sessions run: `host` or `vm`. Overrides
+    /// `agent.runner`.
+    #[arg(long, value_name = "RUNNER", global = true, value_parser = parse_runner)]
+    runner: Option<Runner>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -180,6 +185,15 @@ fn fail(err: &anyhow::Error) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// The value of `--runner`.
+fn parse_runner(text: &str) -> Result<Runner, String> {
+    match text {
+        "host" => Ok(Runner::Host),
+        "vm" => Ok(Runner::Vm),
+        other => Err(format!("{other:?} is not a runner. Use host or vm")),
+    }
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let options = LoadOptions {
         dir: match cli.dir {
@@ -190,6 +204,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         bd: cli.bd,
         agent: None,
         no_sandbox: cli.no_sandbox,
+        runner: cli.runner,
     };
     let Some(command) = cli.command else {
         let ctx = AppContext::load(&options).await?;
@@ -455,6 +470,10 @@ mod tests {
         let cli = Cli::parse_from(["bdm", "start", "x", "--no-sandbox"]);
         assert!(cli.no_sandbox);
         assert!(!Cli::parse_from(["bdm", "start", "x"]).no_sandbox);
+        let cli = Cli::parse_from(["bdm", "start", "x", "--runner", "vm"]);
+        assert_eq!(cli.runner, Some(Runner::Vm));
+        assert_eq!(Cli::parse_from(["bdm", "start", "x"]).runner, None);
+        assert!(Cli::try_parse_from(["bdm", "--runner", "box"]).is_err());
     }
 
     #[test]

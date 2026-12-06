@@ -501,9 +501,18 @@ Limits of the sandbox of Codex:
 ## The VM of the bead agents
 
 Layer 2 of the sandbox is one Lima VM for the bead agents on each machine.
-`bdm vm` makes this VM. A runner that starts the agents in the VM is
-planned. The VM needs macOS on Apple silicon and Lima 1.0 or later
-(`brew install lima`).
+`bdm vm` makes this VM. With `runner = "vm"` in the `[agent]` section of
+the global configuration file, or with `--runner vm`, `bdm` starts each
+new bead agent session in the VM (ARCHITECTURE 8.18). The VM needs macOS
+on Apple silicon and Lima 1.0 or later (`brew install lima`).
+
+A session in the VM needs `bdm vm init`, `bdm vm login`, a workspace in the
+`bd` server mode, and `bdm vm dolt` (see "bd in the VM"). Only Claude Code
+runs in the VM, always in its sandbox. The tmux pane stays on the host and
+runs `ssh`. The worktree of the session is in the VM, on the branch
+`bead/<session name without bdm->`; `bdm vm sync` fetches it to the host.
+A project session always runs on the host. A session in the VM has no
+status hooks yet, so its status comes from the pane text.
 
 ```bash
 bdm vm init                     # Make and start the VM, make the ssh key of the user agent, write the ssh config
@@ -675,7 +684,7 @@ Then, once for each project:
 
 `bd` in the VM needs `BEADS_DIR=/home/agent/projects/<project key>/.beads`
 and `BEADS_CREDENTIALS_FILE=/home/agent/projects/<project key>/.beads/dolt-credentials`.
-The runner of the VM sets them. `bdm doctor` shows the line `dolt server`
+The launch script of a session in the VM sets them. `bdm doctor` shows the line `dolt server`
 for a workspace in the server mode, and an error when the server does not
 run.
 
@@ -727,8 +736,8 @@ Limits:
   an agent of one project can read the files of the other projects in
   `/home/agent/projects`, also their `.beads/dolt-credentials`. The
   isolation between the projects in the VM depends on the sandbox of the
-  agents in the VM (the runner of the VM, planned): it must deny reads of
-  the directories of the other projects.
+  agents in the VM: it denies reads of `/home/agent/projects` and allows
+  reads only of the directory of the project of the session.
 - The port of a Dolt server gives the VM the whole server. Keep a password
   on each account of the server.
 
@@ -737,8 +746,7 @@ Limits:
 - A web dashboard or a daemon. For remote access, connect with SSH and run
   `bdm` or `tmux attach` there.
 - Containers, and a VM for each agent. One Lima VM for all agents exists
-  (`bdm vm`), with a clone of each project; a runner that starts the
-  agents in it is planned.
+  (`bdm vm`), with a clone of each project.
 - Plugins.
 - Edits of the design, the acceptance criteria, the notes, the labels and the
   dependencies in `bdm`. Use `bd edit` or `bd update`.

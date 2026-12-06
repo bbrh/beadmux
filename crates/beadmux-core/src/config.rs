@@ -20,9 +20,9 @@
 //! The sandbox keys follow the same rule: a project file can set
 //! `agent.sandbox = true`, but not `false`, and it cannot set the extra
 //! sandbox paths, domains, environment names, Unix sockets and local ports
-//! (`agent.sandbox_*`). The loader also ignores the `[vm]` keys in a project
-//! file: they select the VM of the agents and a script that runs as root in
-//! the VM.
+//! (`agent.sandbox_*`). The loader also ignores the `[vm]` keys and
+//! `agent.runner` in a project file: they select the VM of the agents, a
+//! script that runs as root in the VM, and where the agents run.
 //!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
@@ -259,6 +259,21 @@ pub struct AgentSection {
     /// server of the `bd` server mode uses a local port. Only the global
     /// file can set it.
     pub sandbox_local_ports: bool,
+    /// Where bead agent sessions run: on the host, or in the Lima VM of the
+    /// agents (ARCHITECTURE 8.18). A project session always runs on the
+    /// host. Only the global file can set it.
+    pub runner: Runner,
+}
+
+/// Where a bead agent session runs (`agent.runner`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runner {
+    /// On the host, in a tmux pane of the host.
+    #[default]
+    Host,
+    /// In the Lima VM of `[vm]`. The tmux pane on the host runs `ssh`.
+    Vm,
 }
 
 impl Default for AgentSection {
@@ -275,6 +290,7 @@ impl Default for AgentSection {
             sandbox_env: Vec::new(),
             sandbox_sockets: Vec::new(),
             sandbox_local_ports: false,
+            runner: Runner::Host,
         }
     }
 }
@@ -620,6 +636,8 @@ pub struct ConfigOverrides {
     pub default_agent: Option<String>,
     /// Overrides `agent.sandbox` (`--no-sandbox`).
     pub sandbox: Option<bool>,
+    /// Overrides `agent.runner` (`--runner`).
+    pub runner: Option<Runner>,
 }
 
 impl ConfigOverrides {
@@ -638,6 +656,9 @@ impl ConfigOverrides {
         }
         if let Some(v) = self.sandbox {
             config.agent.sandbox = v;
+        }
+        if let Some(v) = self.runner {
+            config.agent.runner = v;
         }
     }
 }
@@ -717,6 +738,7 @@ const AGENT_KEYS: &[&str] = &[
     "sandbox_env",
     "sandbox_sockets",
     "sandbox_local_ports",
+    "runner",
 ];
 const UI_KEYS: &[&str] = &[
     "default_view",
@@ -754,7 +776,7 @@ const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"]
 const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor"];
 /// `git worktree add` writes a checkout of the repository into this
 /// directory, so a repository must not select it. The sandbox keys widen
-/// the sandbox. `agent.sandbox` is in this list only for a value that is
+/// the sandbox. `runner` moves the agents into the VM or out of it. `agent.sandbox` is in this list only for a value that is
 /// not `true` (see [`remove_forbidden`]).
 const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
     "worktree_dir",
@@ -764,6 +786,7 @@ const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
     "sandbox_env",
     "sandbox_sockets",
     "sandbox_local_ports",
+    "runner",
 ];
 
 impl Config {
@@ -1448,6 +1471,28 @@ mod tests {
                 other => panic!("unexpected error {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_runner() {
+        assert_eq!(Config::default().agent.runner, Runner::Host);
+        let (config, warnings) = load("[agent]\nrunner = \"vm\"\n", "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.agent.runner, Runner::Vm);
+        let (config, warnings) = load("", "[agent]\nrunner = \"vm\"\n");
+        assert_eq!(config.agent.runner, Runner::Host);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "agent.runner");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInProject);
+        let (config, _) = load("[agent]\nrunner = \"vm\"\n", "[agent]\nrunner = \"host\"\n");
+        assert_eq!(config.agent.runner, Runner::Vm);
+        let overrides = ConfigOverrides {
+            runner: Some(Runner::Host),
+            ..ConfigOverrides::default()
+        };
+        let global = src("/g/config.toml", "[agent]\nrunner = \"vm\"\n");
+        let (config, _) = Config::from_sources(global, None, &overrides).unwrap();
+        assert_eq!(config.agent.runner, Runner::Host);
     }
 
     #[test]
