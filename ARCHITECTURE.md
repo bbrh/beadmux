@@ -1618,6 +1618,12 @@ session (8.10) from step 1 to the end, so a resume or a start, also in
 another process, cannot use the session or its worktree in the meantime.
 git runs without the state lock, as for a start.
 
+An exited session without a worktree, for example a project session or a
+start with `--no-worktree`, has only its record to remove. For such a
+session, `D` and `bdm remove` call `Runtime::forget_session` after the
+confirmation. `forget_session` also kills a tmux session with a dead pane,
+and changes no files of the project.
+
 **The branch of a merged pull request.** A squash merge on the git host
 puts a new commit on the base branch, so `git branch -d` refuses the branch
 of the pull request. `bdm` runs `git branch -d` with `LC_ALL=C`. When git
@@ -1880,7 +1886,8 @@ The launch plan of a project session differs from the plan of a bead:
 The record has an empty bead id, and the tmux session has no `@bdm_bead`
 option. A tmux session of the workspace without `@bdm_bead` and without a
 record becomes a project session at the reconciliation. `bdm attach`,
-`bdm stop` and `bdm resume` find a project session by its session name.
+`bdm stop`, `bdm resume` and `bdm remove` find a project session by its
+session name.
 `bdm ls` shows `(project)` in the BEAD column, and `null` as `bead_id` in the
 JSON output.
 
@@ -2937,8 +2944,11 @@ terminal too.
   worktree. `y` removes the worktree and the record and keeps the branch.
   `b` also deletes the branch with `git branch -d`, or as the branch of a
   merged pull request (8.9). A git error opens a dialog with the message of
-  git. `D` on a live session, or on a session without a worktree, shows a
-  message.
+  git. `D` on an exited session without a worktree, for example a project
+  session, asks `Remove the agent on <bead>? y/n`. `y` removes the record of
+  the session with `Runtime::forget_session`. `D` on a live session shows a
+  message. The status bar shows `D remove worktree` or `D remove` for an
+  exited session.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
 - A start gives the bead the marker `◌` (`Starting`) at once. The session

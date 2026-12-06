@@ -108,7 +108,9 @@ enum Command {
     },
     /// Remove the git worktree and the record of an exited agent session,
     /// after a confirmation. git keeps a worktree with changes or untracked
-    /// files. The branch stays, unless you give --delete-branch.
+    /// files. The branch stays, unless you give --delete-branch. For a
+    /// session without a worktree, for example a project session, bdm
+    /// removes only the record.
     #[command(visible_alias = "rm")]
     Remove {
         /// A session name, or a bead id with one exited agent session.

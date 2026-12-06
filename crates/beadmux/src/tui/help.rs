@@ -194,9 +194,6 @@ fn usable(app: &App, when: When) -> bool {
             tmux && (app.selected_terminal().is_some() || session.is_some_and(|s| s.is_live()))
         }
         When::Exited => tmux && session.is_some_and(|s| !s.is_live()),
-        When::ExitedWorktree => {
-            tmux && session.is_some_and(|s| !s.is_live() && s.session.worktree.is_some())
-        }
         When::PullRequest => session
             .and_then(|s| s.session.worktree.as_ref())
             .is_some_and(|tree| !app.pushing(&tree.branch)),
@@ -353,7 +350,7 @@ mod tests {
             Some(theme::ACCENT)
         );
         assert_eq!(
-            key_color(&app, "worktree", "Remove the worktree"),
+            key_color(&app, "worktree", "Remove the exited agent"),
             Some(theme::DIM),
             "a match that does nothing now"
         );
@@ -413,13 +410,17 @@ mod tests {
         update(&mut app, Msg::Sessions(Arc::new(sessions)));
         select(&mut app, "bdtest-k2m.1");
         assert_eq!(color(&app, "Resume the exited"), Some(theme::ACCENT));
-        assert_eq!(color(&app, "Remove the worktree"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Remove the exited agent"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Stop the agent"), Some(theme::DIM));
         assert_eq!(
             color(&app, "Next or previous agent"),
             Some(theme::DIM),
             "no agent waits"
         );
+        // An exited agent without a worktree, for example a project session.
+        let exited = session("bdtest-k2m.1", AgentStatus::Exited { code: Some(0) });
+        update(&mut app, Msg::Sessions(Arc::new(vec![exited])));
+        assert_eq!(color(&app, "Remove the exited agent"), Some(theme::ACCENT));
 
         press(&mut app, 'a');
         select(&mut app, "bdtest-a91");

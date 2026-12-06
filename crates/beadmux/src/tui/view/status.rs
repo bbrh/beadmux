@@ -104,6 +104,7 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
         Some(Overlay::ConfirmStopTerminal { .. }) => keymap::CONFIRM_STOP_TERMINAL_HINTS,
         Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,
+        Some(Overlay::ConfirmForget { .. }) => keymap::CONFIRM_FORGET_HINTS,
         Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
         Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
         Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
@@ -161,8 +162,12 @@ fn bead_hints(app: &App) -> Hints {
         None if closed => keymap::CLOSED_HINTS.to_vec(),
         None => keymap::BEAD_HINTS.to_vec(),
     };
-    if session.is_some_and(|view| !view.is_live() && view.session.worktree.is_some()) {
-        set.insert(1, keymap::REMOVE_WORKTREE_HINT);
+    match session {
+        Some(view) if !view.is_live() && view.session.worktree.is_some() => {
+            set.insert(1, keymap::REMOVE_WORKTREE_HINT);
+        }
+        Some(view) if !view.is_live() => set.insert(1, keymap::REMOVE_HINT),
+        _ => {}
     }
     // The commits of a review worktree are the commits of the pull request.
     if !pr_row && session.is_some_and(has_unmerged_commits) {

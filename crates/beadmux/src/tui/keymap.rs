@@ -24,8 +24,6 @@ pub enum When {
     Pane,
     /// tmux runs, and the selected row has an exited agent.
     Exited,
-    /// tmux runs, and the selected row has an exited agent with a worktree.
-    ExitedWorktree,
     /// The selected row has an agent with a worktree, and no pull request
     /// job of its branch runs.
     PullRequest,
@@ -114,8 +112,8 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("r", "Resume the exited agent", When::Exited),
             (
                 "D",
-                "Remove the worktree and the record of the exited agent",
-                When::ExitedWorktree,
+                "Remove the exited agent and its worktree",
+                When::Exited,
             ),
             (
                 "u",
@@ -277,6 +275,9 @@ pub const EXITED_HINTS: &[(&str, &str)] = &[
 /// The hint for an exited agent session with a worktree.
 pub const REMOVE_WORKTREE_HINT: (&str, &str) = ("D", "remove worktree");
 
+/// The hint for an exited agent session without a worktree.
+pub const REMOVE_HINT: (&str, &str) = ("D", "remove");
+
 /// The hint for an agent session with commits that are not in the base
 /// branch.
 pub const PULL_REQUEST_HINT: (&str, &str) = ("u", "pull request");
@@ -376,6 +377,10 @@ pub const CONFIRM_REMOVE_HINTS: &[(&str, &str)] = &[
     ("b", "remove, delete the branch"),
     ("n", "cancel"),
 ];
+
+/// The hints while the confirmation is open that removes an agent without a
+/// worktree.
+pub const CONFIRM_FORGET_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];
 
 /// The hints while the start confirmation is open.
 pub const CONFIRM_START_HINTS: &[(&str, &str)] = &[("y", "start the agent"), ("n", "cancel")];

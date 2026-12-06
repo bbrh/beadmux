@@ -570,6 +570,22 @@ fn remove_confirmation_dialog_and_its_hints() {
 }
 
 #[test]
+fn remove_dialog_and_hints_of_an_exited_project_session() {
+    let mut app = loaded(110, 14);
+    let mut view = session("", AgentStatus::Exited { code: Some(0) });
+    view.session.name = "bdm-root-demo".to_owned();
+    update(&mut app, Msg::Sessions(Arc::new(vec![view])));
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    let hints = draw(&app);
+    press(&mut app, 'D');
+    let dialog = draw(&app);
+    // The status bar is the line above the bottom border.
+    let status = hints.lines().rev().nth(1).unwrap_or_default().to_owned();
+    assert_snapshot!(format!("{status}\n{dialog}"));
+}
+
+#[test]
 fn quit_confirmation_dialog() {
     let mut app = loaded(110, 12);
     press(&mut app, 'q');
