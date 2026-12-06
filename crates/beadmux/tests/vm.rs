@@ -65,12 +65,27 @@ case "$1" in
 esac
 "#;
 
-/// Logs the call like `FAKE_SSH`, and keeps the standard input in
-/// `dolt-input.sql`.
+/// Logs the call like `FAKE_SSH`, and `DOLT_CLI_USER` and
+/// `DOLT_CLI_PASSWORD` in `dolt-env.log`. The login as `root` (`--user
+/// root`) fails with an access error, but works when `dolt-open-root`
+/// exists. `sql -r csv` keeps its input in `dolt-check.sql` and prints
+/// `dolt-check.out`, else the version 2.7.9. Another `sql` keeps its input
+/// in `dolt-input.sql`.
 const FAKE_DOLT: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 { printf 'dolt'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$d/calls.log"
-cat > "$d/dolt-input.sql"
+printf 'user=%s password=%s\n' "${DOLT_CLI_USER-}" "${DOLT_CLI_PASSWORD-}" >> "$d/dolt-env.log"
+case " $* " in
+  *" --user root "*)
+    if [ -f "$d/dolt-open-root" ]; then echo 1; exit 0; fi
+    echo "Error 1045 (28000): Access denied for user 'root'@'localhost' (using password: NO)" >&2
+    exit 1 ;;
+  *" -r csv "*)
+    cat > "$d/dolt-check.sql"
+    echo bdm_check
+    if [ -f "$d/dolt-check.out" ]; then cat "$d/dolt-check.out"; else echo 'version 2.7.9'; fi ;;
+  *) cat > "$d/dolt-input.sql" ;;
+esac
 "#;
 
 /// An extra provision script with quotes, spaces and `$`.
@@ -116,6 +131,12 @@ impl Fixture {
     }
 
     fn bdm_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.bdm_env(dir, args, &[])
+    }
+
+    /// `bdm <args>` in `dir` with the variables `env`. The variables of
+    /// the `dolt` CLI of the caller do not reach `bdm`.
+    fn bdm_env(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         Command::new(BDM)
             .arg("--bd")
             .arg(self.bin.join("bd"))
@@ -127,6 +148,9 @@ impl Fixture {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
             .env_remove("BDM_SESSION")
             .env_remove("TMUX")
+            .env_remove("DOLT_CLI_USER")
+            .env_remove("DOLT_CLI_PASSWORD")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()
             .expect("run bdm")
@@ -491,7 +515,17 @@ impl Fixture {
     /// The text of `bdm <args>` in `dir`: the exit status, the standard
     /// output and the error output.
     fn bdm_text(&self, dir: &Path, args: &[&str]) -> (bool, String, String) {
-        let output = self.bdm_in(dir, args);
+        self.bdm_text_env(dir, args, &[])
+    }
+
+    /// [`Self::bdm_text`] with the variables `env`.
+    fn bdm_text_env(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> (bool, String, String) {
+        let output = self.bdm_env(dir, args, env);
         (
             output.status.success(),
             String::from_utf8(output.stdout).expect("utf-8 stdout"),
@@ -597,6 +631,25 @@ fn dolt_refuses_a_closed_port_and_a_server_that_does_not_run() {
         "{calls:?}"
     );
 
+    // The port file of bd and metadata.json give different ports.
+    std::fs::write(project.join(".beads/dolt-server.port"), "39308\n").expect("port file");
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "the port file .beads/dolt-server.port gives the port 39308, and dolt_server_port of \
+             .beads/metadata.json gives the port 39307"
+        ),
+        "{err}"
+    );
+    let (ok, out, err) = fx.bdm_text(&project, &["vm", "start"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        err.contains("bdm: warning: the port file .beads/dolt-server.port gives the port 39308"),
+        "{err}"
+    );
+    std::fs::remove_file(project.join(".beads/dolt-server.port")).expect("port file");
+
     // A socket workspace cannot serve the VM.
     std::fs::write(
         project.join(".beads/metadata.json"),
@@ -625,7 +678,8 @@ fn dolt_refuses_a_closed_port_and_a_server_that_does_not_run() {
 }
 
 /// Needs a local TCP listener in place of the Dolt server, so it does not
-/// run in a sandbox that blocks local ports.
+/// run in a sandbox that blocks local ports. The fake `dolt` answers the
+/// checks of the server.
 #[test]
 fn dolt_makes_the_user_and_writes_the_bd_configuration_in_the_vm() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
@@ -639,24 +693,43 @@ fn dolt_makes_the_user_and_writes_the_bd_configuration_in_the_vm() {
     assert!(!err.contains("Dolt"), "{err}");
     fx.take_calls();
 
-    let (ok, out, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    // `vm init` checked the login as root once.
+    assert_eq!(
+        std::fs::read_to_string(fx.bin.join("dolt-env.log")).expect("dolt env"),
+        "user=root password=\n"
+    );
+    std::fs::remove_file(fx.bin.join("dolt-env.log")).expect("dolt env");
+    let admin = [("DOLT_CLI_PASSWORD", "admin-secret-1")];
+    let (ok, out, err) = fx.bdm_text_env(&project, &["vm", "dolt"], &admin);
     assert!(ok, "{out}{err}");
     let calls = fx.take_calls();
-    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls.len(), 5, "{calls:?}");
     assert_eq!(calls[0], "limactl [list] [--json]");
+    let server = format!("dolt [--host] [127.0.0.1] [--port] [{port}] [--no-tls]");
     assert_eq!(
         calls[1],
-        format!("dolt [--host] [127.0.0.1] [--port] [{port}] [--no-tls] [sql]")
+        format!("{server} [--user] [root] [sql] [-q] [SELECT 1]")
     );
+    assert_eq!(calls[2], format!("{server} [sql] [-r] [csv]"));
+    assert_eq!(calls[3], format!("{server} [sql]"));
     let ssh_config = fx.vm_file("ssh_config");
     assert!(
-        calls[2].starts_with(&format!(
+        calls[4].starts_with(&format!(
             "ssh [-F] [{}] [--] [test-vm] [set -eu\numask 077\nIFS= read -r password\n",
             ssh_config.display()
         )),
         "{}",
-        calls[2]
+        calls[4]
     );
+    // The check of root has an empty password. The other calls get the
+    // password of the administrator from the environment of bdm.
+    assert_eq!(
+        std::fs::read_to_string(fx.bin.join("dolt-env.log")).expect("dolt env"),
+        "user=root password=\nuser= password=admin-secret-1\nuser= password=admin-secret-1\n"
+    );
+    let check = std::fs::read_to_string(fx.bin.join("dolt-check.sql")).expect("dolt check");
+    assert!(check.contains("FROM mysql.user"), "{check}");
+    assert!(check.contains("LIKE 'srv'"), "{check}");
 
     let sql = std::fs::read_to_string(fx.bin.join("dolt-input.sql")).expect("dolt input");
     let user = sql
@@ -675,11 +748,16 @@ fn dolt_makes_the_user_and_writes_the_bd_configuration_in_the_vm() {
     assert_eq!(password.len(), 64);
     assert_eq!(
         sql.lines().nth(2),
-        Some(format!("GRANT ALL PRIVILEGES ON `srv`.* TO '{user}'@'%';").as_str())
+        Some(
+            format!("GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON `srv`.* TO '{user}'@'%';")
+                .as_str()
+        )
     );
-    // The password is in no argument.
+    // The passwords are in no argument.
     assert!(
-        calls.iter().all(|call| !call.contains(password)),
+        calls
+            .iter()
+            .all(|call| !call.contains(password) && !call.contains("admin-secret-1")),
         "{calls:?}"
     );
 
@@ -717,13 +795,93 @@ fn dolt_makes_the_user_and_writes_the_bd_configuration_in_the_vm() {
     for dir in [fx.data(), fx.base.join("config")] {
         for entry in walk(&dir) {
             let text = std::fs::read(&entry).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
             assert!(
-                !String::from_utf8_lossy(&text).contains(password),
+                !text.contains(password) && !text.contains("admin-secret-1"),
                 "{}",
                 entry.display()
             );
         }
     }
+
+    // Without the password of the administrator, bdm stops before the
+    // user.
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(
+        err.contains("DOLT_CLI_PASSWORD is not set or empty"),
+        "{err}"
+    );
+
+    // An old Dolt, an account without a password, and a name that matches
+    // another database: bdm makes no user.
+    for (out, text) in [
+        ("version 2.7.8\n", "runs Dolt \"2.7.8\""),
+        ("", "runs Dolt \"\""),
+        (
+            "version 2.7.9\naccount root@localhost\naccount @localhost\n",
+            "accounts without a password: root@localhost, @localhost",
+        ),
+        (
+            "version 2.8.0\ndatabase sXv\n",
+            "also matches these databases of the server: sXv",
+        ),
+    ] {
+        std::fs::write(fx.bin.join("dolt-check.out"), out).expect("check output");
+        fx.take_calls();
+        let (ok, _, err) = fx.bdm_text_env(&project, &["vm", "dolt"], &admin);
+        assert!(!ok);
+        assert!(err.contains(text), "{err}");
+        let calls = fx.take_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.ends_with("[sql]") || call.starts_with("ssh")),
+            "{calls:?}"
+        );
+    }
+    std::fs::remove_file(fx.bin.join("dolt-check.out")).expect("check output");
+
+    // A server that accepts root without a password: bdm refuses it, the
+    // start warns, and doctor shows an error.
+    std::fs::write(fx.bin.join("dolt-open-root"), "").expect("open root");
+    fx.take_calls();
+    let (ok, _, err) = fx.bdm_text_env(&project, &["vm", "dolt"], &admin);
+    assert!(!ok);
+    assert!(
+        err.contains(&format!(
+            "the Dolt server at 127.0.0.1:{port} accepts a login as root without a password"
+        )),
+        "{err}"
+    );
+    let calls = fx.take_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let (ok, out, err) = fx.bdm_text(&project, &["vm", "start"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        err.contains("bdm: warning: the Dolt server at 127.0.0.1:")
+            && err.contains("accepts a login as root without a password"),
+        "{err}"
+    );
+    let (ok, text, _) = fx.bdm_text(&project, &["doctor"]);
+    assert!(!ok, "{text}");
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("dolt server "))
+        .unwrap_or_else(|| panic!("no dolt server line\n{text}"));
+    assert!(
+        line.contains("error    the Dolt server at 127.0.0.1:")
+            && line.contains("accepts a login as root without a password"),
+        "{line}"
+    );
+    std::fs::remove_file(fx.bin.join("dolt-open-root")).expect("open root");
+    let (_, text, _) = fx.bdm_text(&project, &["doctor"]);
+    assert!(
+        text.contains(&format!(
+            "runs at 127.0.0.1:{port}, refuses root without a password"
+        )),
+        "{text}"
+    );
     drop(listener);
 }
 

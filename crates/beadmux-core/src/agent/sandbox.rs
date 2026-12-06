@@ -21,7 +21,8 @@
 //! command, or send the bead data elsewhere, out of reach: `commondir`,
 //! `gitdir`, `config.worktree` and `modules` of the administrative
 //! directory, the `.git` file of the worktree, and `config.yaml`,
-//! `metadata.json` and `.env` of the workspace. A session in the project root can write the common git
+//! `metadata.json`, the port file `dolt-server.port` and `.env` of the
+//! workspace. A session in the project root can write the common git
 //! directory, but not its `config`, `config.worktree`, `commondir`, `hooks`,
 //! `worktrees`, `modules` and `info`, and not the worktrees of the other
 //! sessions, the `.claude` directory and `.mcp.json`. git reads its
@@ -264,7 +265,9 @@ impl SandboxRules {
         let workspace = input.workspace;
         add(&mut rules.write, workspace)?;
         add(&mut rules.write, &suffixed(workspace, ".gate.lock"))?;
-        for name in ["config.yaml", "metadata.json", ".env"] {
+        // The port file gives the port of the Dolt server before
+        // `metadata.json` (`BdServer::of_workspace`).
+        for name in ["config.yaml", "metadata.json", PORT_FILE, ".env"] {
             add(&mut rules.deny_write, &workspace.join(name))?;
         }
         add(&mut rules.write, input.dolt_root)?;
@@ -480,6 +483,7 @@ mod tests {
             strings(&[
                 "/home/u/repo/.beads/config.yaml",
                 "/home/u/repo/.beads/metadata.json",
+                "/home/u/repo/.beads/dolt-server.port",
                 "/home/u/repo/.beads/.env",
                 "/home/u/repo/.git/worktrees/bdm-x_1/commondir",
                 "/home/u/repo/.git/worktrees/bdm-x_1/gitdir",
@@ -706,7 +710,16 @@ mod tests {
             ])
         );
         assert_eq!(
-            &rules.deny_write[3..],
+            &rules.deny_write[..4],
+            strings(&[
+                "/home/u/repo/sub/.beads/config.yaml",
+                "/home/u/repo/sub/.beads/metadata.json",
+                "/home/u/repo/sub/.beads/dolt-server.port",
+                "/home/u/repo/sub/.beads/.env",
+            ])
+        );
+        assert_eq!(
+            &rules.deny_write[4..],
             strings(&[
                 "/home/u/repo/.git/config",
                 "/home/u/repo/.git/config.worktree",

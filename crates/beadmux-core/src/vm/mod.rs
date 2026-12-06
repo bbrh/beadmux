@@ -25,7 +25,9 @@ mod ssh;
 
 use std::path::{Path, PathBuf};
 
-pub use dolt::{BEADS_CREDENTIALS_FILE_ENV, HostDolt, VM_DOLT_HOST, VmBd, check_firewall};
+pub use dolt::{
+    BEADS_CREDENTIALS_FILE_ENV, HostDolt, VM_DOLT_HOST, VmBd, check_firewall, check_root_login,
+};
 pub use git::{BeadRef, PROJECTS_DIR, REMOTE, VmProject, VmRemote};
 pub use lima::{Instance, Limactl, VmState, lima_yaml};
 pub use provision::{BdRelease, provision_script, provisioned_host_ports};
@@ -264,6 +266,87 @@ pub enum VmError {
         port: u16,
         /// True when `vm.dolt_ports` has the port.
         configured: bool,
+    },
+    /// The Dolt server accepts a login as `root` without a password. A
+    /// connection from the VM arrives from the loopback address of the
+    /// host, so the VM can also log in as `root`.
+    #[error(
+        "the Dolt server at 127.0.0.1:{port} accepts a login as root without a password. A \
+         connection from the VM arrives from the loopback address of the host, so an agent in \
+         the VM can log in as root and use all databases of the server. Set a root password, \
+         give it to bd on the host in ~/.config/beads/credentials (section [127.0.0.1:{port}]) \
+         or in BEADS_DOLT_PASSWORD, and run `bdm vm dolt` with the password in \
+         DOLT_CLI_PASSWORD. README.md (\"bd in the VM\") gives the steps"
+    )]
+    DoltOpenRoot {
+        /// The port of the Dolt server on the host.
+        port: u16,
+    },
+    /// `bdm vm dolt` has no password for the administrator of the Dolt
+    /// server.
+    #[error(
+        "`bdm vm dolt` connects to the Dolt server as DOLT_CLI_USER (default root) with the \
+         password in DOLT_CLI_PASSWORD, and DOLT_CLI_PASSWORD is not set or empty. Set it in the \
+         environment of `bdm vm dolt`, for example with `read -rs DOLT_CLI_PASSWORD && export \
+         DOLT_CLI_PASSWORD`"
+    )]
+    DoltAdminPassword,
+    /// The Dolt server has accounts without a password that are not
+    /// locked.
+    #[error(
+        "the Dolt server at 127.0.0.1:{port} has accounts without a password: {}. A connection \
+         from the VM arrives from the loopback address of the host, so an agent in the VM can \
+         log in as these accounts. Set a password for each account (ALTER USER '<user>'@'<host>' \
+         IDENTIFIED BY '<password>') or lock it (ALTER USER '<user>'@'<host>' ACCOUNT LOCK)",
+        accounts.join(", ")
+    )]
+    DoltPasswordless {
+        /// The port of the Dolt server on the host.
+        port: u16,
+        /// The accounts, as `<user>@<host>`.
+        accounts: Vec<String>,
+    },
+    /// The Dolt server is older than the first version that checks the
+    /// `FILE` privilege for the file functions.
+    #[error(
+        "the Dolt server at 127.0.0.1:{port} runs Dolt {version:?}. Before Dolt 2.7.9, each user \
+         with SELECT can read and write files of the host with LOAD_FILE() and SELECT ... INTO \
+         OUTFILE, also the Dolt user of the VM. Install Dolt 2.7.9 or later, and start the \
+         server again with `bd dolt stop` and `bd dolt start`"
+    )]
+    DoltOld {
+        /// The port of the Dolt server on the host.
+        port: u16,
+        /// `dolt_version()` of the server, empty when the output had none.
+        version: String,
+    },
+    /// The name of the project database, as a pattern of a GRANT, also
+    /// matches other databases of the server.
+    #[error(
+        "a GRANT can read `_` of a database name as a wildcard for one character, and the name \
+         of the project database {database} then also matches these databases of the server: \
+         {}. Give the project database a name that matches no other database, or use a Dolt \
+         server only for this project",
+        others.join(", ")
+    )]
+    DoltNameWildcard {
+        /// The project database.
+        database: String,
+        /// The other databases that the name matches.
+        others: Vec<String>,
+    },
+    /// The port file of `bd` and `dolt_server_port` of `metadata.json`
+    /// give different ports.
+    #[error(
+        "the port file .beads/dolt-server.port gives the port {file}, and dolt_server_port of \
+         .beads/metadata.json gives the port {metadata}. bd uses the port of the port file. Set \
+         one port with `bd dolt set port <port>`, or remove the port file of a stopped server"
+    )]
+    DoltPortMismatch {
+        /// The port of the port file.
+        file: u16,
+        /// The port of `metadata.json`.
+        metadata: u16,
     },
     /// The setup of the Dolt user or of the `bd` configuration in the VM
     /// failed.

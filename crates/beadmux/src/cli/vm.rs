@@ -8,7 +8,8 @@
 //! `init` and `sync` make the clone of the git project of the directory in
 //! the VM and push the base branch. `sync` also fetches the bead branches.
 //! `dolt` lets `bd` in the VM use the Dolt server of the project on the
-//! host (ARCHITECTURE 8.17). `init` and `start` check this server.
+//! host (ARCHITECTURE 8.17). `init` and `start` check this server, and warn
+//! when the VM can reach it and it accepts `root` without a password.
 //!
 //! The commands read `[vm]` only from the global configuration file. They
 //! run `limactl`, `ssh-keygen`, `ssh`, `git`, `bd` and `dolt` from the
@@ -131,20 +132,39 @@ async fn host_dolt(options: &LoadOptions, config: &Config) -> Option<(PathBuf, H
 }
 
 /// Shows a warning when the workspace of the directory uses the `bd` server
-/// mode, and its Dolt server does not run, or the firewall of the VM does
-/// not let its port through. Outside a workspace, it shows nothing.
+/// mode, and its port file and `metadata.json` give different ports, its
+/// Dolt server does not run, or the firewall of the VM does not let its
+/// port through. When the server runs and the VM can reach its port
+/// (`vm.dolt_ports` or the firewall of the VM has it), a server that
+/// accepts `root` without a password gives a warning too. Outside a
+/// workspace, it shows nothing.
 async fn dolt_warnings(options: &LoadOptions, config: &Config, files: &VmFiles) {
     let Some((_, host)) = host_dolt(options, config).await else {
         return;
     };
-    if let Err(err) = host.check_running().await {
+    if let Err(err) = host.check_port() {
         eprintln!("bdm: warning: {err}");
     }
+    let running = host.check_running().await;
+    if let Err(err) = &running {
+        eprintln!("bdm: warning: {err}");
+    }
+    let mut open = false;
     if let BdServer::Port {
         port: Some(port), ..
     } = &host.server
         && host.server.is_local_port()
-        && let Err(err) = vm::check_firewall(files, &config.vm.dolt_ports, *port)
+    {
+        let firewall = vm::check_firewall(files, &config.vm.dolt_ports, *port);
+        open = firewall.is_ok() || config.vm.dolt_ports.contains(port);
+        if let Err(err) = firewall {
+            eprintln!("bdm: warning: {err}");
+        }
+    }
+    if open
+        && matches!(running, Ok(Some(_)))
+        && let Some(port) = host.vm_port()
+        && let Err(err) = vm::check_root_login(port).await
     {
         eprintln!("bdm: warning: {err}");
     }
@@ -152,8 +172,10 @@ async fn dolt_warnings(options: &LoadOptions, config: &Config, files: &VmFiles) 
 
 /// Makes the Dolt user of the VM for the project of the directory, and
 /// writes the `bd` configuration of the project in the VM. The project must
-/// be a git project with a workspace in the `bd` server mode, the firewall
-/// of the VM must let its port through, and the server must run.
+/// be a git project with a workspace in the `bd` server mode, its port file
+/// and `metadata.json` must give the same port, the firewall of the VM must
+/// let its port through, and the server must run and refuse `root` without
+/// a password ([`VmBd::install`]).
 async fn dolt(options: &LoadOptions, config: &Config, files: &VmFiles) -> anyhow::Result<()> {
     let dir = std::fs::canonicalize(&options.dir)
         .with_context(|| format!("cannot open the directory {}", options.dir.display()))?;
@@ -173,6 +195,7 @@ async fn dolt(options: &LoadOptions, config: &Config, files: &VmFiles) -> anyhow
             toplevel.display()
         )
     })?;
+    host.check_port()?;
     let project = VmProject::of(&toplevel).await?;
     let bd = VmBd::new(files.name(), &project, &host)?;
     vm::check_firewall(files, &config.vm.dolt_ports, bd.port())?;

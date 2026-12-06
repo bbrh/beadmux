@@ -4,13 +4,17 @@
 //! The project database on the host uses the `bd` server mode: a Dolt
 //! sql-server on the loopback address of the host. The VM reaches it at
 //! `host.lima.internal:<port>`, and the firewall of the VM lets only the
-//! ports of `vm.dolt_ports` through. A Dolt user of the VM has rights only
-//! on the project database. `bdm vm dolt` makes this user with the `dolt`
-//! CLI of the host, and writes the `bd` configuration of the project in the
-//! VM. The password goes only through the standard input of `dolt` and of
-//! `ssh`, never into an argument or a file of the host.
+//! ports of `vm.dolt_ports` through. A connection from the VM arrives at the
+//! server from the loopback address, so the port gives the VM the whole
+//! server, not one database. Thus `bdm` refuses a server with an account
+//! without a password, for example `root`. A Dolt user of the VM has only
+//! the privileges that `bd` needs on the project database. `bdm vm dolt`
+//! makes this user with the `dolt` CLI of the host, and writes the `bd`
+//! configuration of the project in the VM. The passwords go only through
+//! the environment and the standard input of `dolt` and of `ssh`, never
+//! into an argument or a file of the host.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::Duration;
@@ -48,6 +52,32 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The time limit of `dolt sql` and of the ssh command.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The first Dolt version that checks the global `FILE` privilege for
+/// `LOAD_FILE()` and `SELECT ... INTO OUTFILE`. With an older server, each
+/// user with `SELECT` can read and write files of the host as the user of
+/// the server (ARCHITECTURE 8.17).
+const DOLT_MIN_VERSION: [u64; 3] = [2, 7, 9];
+
+/// The time limit of the login check with `dolt sql`.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The variable of the `dolt` CLI with the user of a connection.
+const DOLT_CLI_USER_ENV: &str = "DOLT_CLI_USER";
+
+/// The variable of the `dolt` CLI with the password of a connection.
+const DOLT_CLI_PASSWORD_ENV: &str = "DOLT_CLI_PASSWORD";
+
+/// The privileges of the Dolt user of the VM on the project database:
+/// the statements of `bd` on its tables, and `EXECUTE` for `dolt_commit`
+/// and the other version control procedures. Dolt refuses the procedures
+/// that use a remote or a backup, and the file functions, to a user
+/// without global privileges. The user gets no `TRIGGER`, `CREATE
+/// ROUTINE`, `ALTER ROUTINE` or `EVENT`: a trigger or a stored procedure
+/// of the user runs with the privileges of a later caller, for example
+/// `root` of the host `bd`. It gets no other DDL, so `bd` in the VM cannot
+/// change the schema (ARCHITECTURE 8.17).
+const VM_PRIVILEGES: &str = "SELECT, INSERT, UPDATE, DELETE, EXECUTE";
 
 /// The longest database name and project id that `bdm` accepts.
 const NAME_MAX: usize = 64;
@@ -90,6 +120,9 @@ pub struct HostDolt {
     pub database: Option<String>,
     /// `project_id` of `metadata.json`.
     pub project_id: Option<String>,
+    /// `dolt_server_port` of `metadata.json`. The port of `server` comes
+    /// from the port file first.
+    pub metadata_port: Option<u16>,
 }
 
 impl HostDolt {
@@ -110,11 +143,49 @@ impl HostDolt {
         if field("dolt_mode").is_some_and(|mode| mode.eq_ignore_ascii_case("proxied-server")) {
             return None;
         }
+        let metadata_port = match &meta["dolt_server_port"] {
+            serde_json::Value::Number(n) => n.as_u64(),
+            serde_json::Value::String(text) => text.trim().parse().ok(),
+            _ => None,
+        }
+        .and_then(|port| u16::try_from(port).ok());
         Some(Self {
             server,
             database: field("dolt_database"),
             project_id: field("project_id"),
+            metadata_port,
         })
+    }
+
+    /// The port of the server when it is a port of `127.0.0.1` (or
+    /// `localhost`), the only address that the VM reaches.
+    pub fn vm_port(&self) -> Option<u16> {
+        match &self.server {
+            BdServer::Port { host, port }
+                if loopback_ip(host) == Some(IpAddr::V4(Ipv4Addr::LOCALHOST)) =>
+            {
+                *port
+            }
+            _ => None,
+        }
+    }
+
+    /// Refuses a port file `dolt-server.port` with another port than
+    /// `dolt_server_port` of `metadata.json`. `bd` uses the port of the
+    /// port file, but a change of one of the two files can be a mistake.
+    pub fn check_port(&self) -> Result<(), VmError> {
+        match (&self.server, self.metadata_port) {
+            (
+                BdServer::Port {
+                    port: Some(file), ..
+                },
+                Some(metadata),
+            ) if *file != metadata => Err(VmError::DoltPortMismatch {
+                file: *file,
+                metadata,
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// Connects to the server, and closes the connection. `Ok(Some(address))`:
@@ -193,6 +264,113 @@ pub fn check_firewall(files: &VmFiles, configured: &[u16], port: u16) -> Result<
         port,
         configured: configured.contains(&port),
     })
+}
+
+/// Refuses a Dolt server on `127.0.0.1:<port>` that accepts a login as
+/// `root` without a password. A connection from the VM arrives from the
+/// loopback address of the host, so the VM could log in as `root` too.
+/// `dolt --host 127.0.0.1 --port <port> --no-tls --user root sql -q
+/// "SELECT 1"` runs with an empty `DOLT_CLI_PASSWORD`. Only an access error
+/// passes. A successful login gives [`VmError::DoltOpenRoot`], and each
+/// other error gives [`VmError::Dolt`], because `bdm` cannot tell.
+pub async fn check_root_login(port: u16) -> Result<(), VmError> {
+    root_login(OsStr::new(DOLT), port).await
+}
+
+/// [`check_root_login`] with the `dolt` program `program`.
+async fn root_login(program: &OsStr, port: u16) -> Result<(), VmError> {
+    let mut args = connection_args(port);
+    args.extend(["--user", "root", "sql", "-q", "SELECT 1"].map(OsString::from));
+    let env = [(DOLT_CLI_USER_ENV, "root"), (DOLT_CLI_PASSWORD_ENV, "")];
+    match run(program, &args, &env, None, LOGIN_TIMEOUT).await {
+        Ok(_) => Err(VmError::DoltOpenRoot { port }),
+        Err(message) if is_access_denied(&message) => Ok(()),
+        Err(message) => Err(VmError::Dolt {
+            action: format!("check the login as root without a password on 127.0.0.1:{port}"),
+            message,
+        }),
+    }
+}
+
+/// True for the error of a refused login: `Access denied for user ...`
+/// (MySQL error 1045) of the `dolt` CLI.
+fn is_access_denied(message: &str) -> bool {
+    message
+        .to_ascii_lowercase()
+        .contains("access denied for user")
+}
+
+/// The global arguments of `dolt` for the server on `127.0.0.1:<port>`.
+fn connection_args(port: u16) -> Vec<OsString> {
+    [
+        "--host".to_owned(),
+        "127.0.0.1".to_owned(),
+        "--port".to_owned(),
+        port.to_string(),
+        "--no-tls".to_owned(),
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect()
+}
+
+/// The password of the administrator of the Dolt server: the value of
+/// `DOLT_CLI_PASSWORD`. `dolt` reads the variable itself. `bdm` needs the
+/// value only to remove it from error outputs.
+fn admin_password(value: Option<OsString>) -> Result<String, VmError> {
+    value
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or(VmError::DoltAdminPassword)
+}
+
+/// Replaces each password of `secrets` in `message` with `<password>`.
+fn hide(message: String, secrets: &[&str]) -> String {
+    secrets
+        .iter()
+        .filter(|secret| !secret.is_empty())
+        .fold(message, |message, secret| {
+            message.replace(secret, "<password>")
+        })
+}
+
+/// The output of [`VmBd::check_sql`].
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ServerCheck {
+    /// The accounts without a password, as `<user>@<host>`.
+    accounts: Vec<String>,
+    /// The other databases that the name of the project database matches.
+    databases: Vec<String>,
+    /// `dolt_version()` of the server.
+    version: Option<String>,
+}
+
+impl ServerCheck {
+    /// Reads the csv output of `dolt sql -r csv`.
+    fn parse(output: &str) -> Self {
+        let mut check = Self::default();
+        for line in output.lines() {
+            let line = line.trim().trim_matches('"');
+            if let Some(account) = line.strip_prefix("account ") {
+                check.accounts.push(account.to_owned());
+            } else if let Some(database) = line.strip_prefix("database ") {
+                check.databases.push(database.to_owned());
+            } else if let Some(version) = line.strip_prefix("version ") {
+                check.version = Some(version.trim().to_owned());
+            }
+        }
+        check
+    }
+}
+
+/// True for a Dolt version of [`DOLT_MIN_VERSION`] or later. A version
+/// without three numbers is not new enough.
+fn is_new_dolt(version: &str) -> bool {
+    let numbers: Vec<u64> = version
+        .split('.')
+        .map_while(|part| part.parse().ok())
+        .collect();
+    numbers.len() >= 3 && numbers[..3] >= DOLT_MIN_VERSION[..]
 }
 
 /// The `bd` configuration of one project in the VM, and the Dolt user of
@@ -297,44 +475,82 @@ impl VmBd {
     /// the `bd` configuration and the password in the VM of `files`. It can
     /// run again: each run gives a new password.
     ///
-    /// 1. `dolt --host 127.0.0.1 --port <port> --no-tls sql` on the host
-    ///    reads the SQL of [`Self::user_sql`] on its standard input. `dolt`
-    ///    connects as `DOLT_CLI_USER` (default `root`) with
-    ///    `DOLT_CLI_PASSWORD` (default empty).
-    /// 2. `ssh -F <ssh config> -- <name> <script>` runs the script of
+    /// 1. [`check_root_login`]: the server must refuse `root` without a
+    ///    password.
+    /// 2. `DOLT_CLI_PASSWORD` must have the password of the administrator.
+    ///    `dolt` connects as `DOLT_CLI_USER` (default `root`) with it.
+    /// 3. `dolt --host 127.0.0.1 --port <port> --no-tls sql -r csv` reads the
+    ///    SQL of [`Self::check_sql`] on its standard input. A Dolt version
+    ///    older than [`DOLT_MIN_VERSION`] gives [`VmError::DoltOld`], an
+    ///    account without a password gives [`VmError::DoltPasswordless`], and another
+    ///    database that the name of the project database matches gives
+    ///    [`VmError::DoltNameWildcard`].
+    /// 4. `dolt --host 127.0.0.1 --port <port> --no-tls sql` reads the SQL
+    ///    of [`Self::user_sql`] on its standard input.
+    /// 5. `ssh -F <ssh config> -- <name> <script>` runs the script of
     ///    [`Self::write_script`] as `agent`. The script reads the password
     ///    on its standard input.
     pub async fn install(&self, files: &VmFiles) -> Result<(), VmError> {
+        check_root_login(self.port).await?;
+        let admin = admin_password(std::env::var_os(DOLT_CLI_PASSWORD_ENV))?;
         let password = new_password();
-        let sql = self.user_sql(&password);
-        let args: Vec<OsString> = [
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &self.port.to_string(),
-            "--no-tls",
-            "sql",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        // An error of `dolt` can show the statement, so the password goes.
-        let hide = |message: String| message.replace(&password, "<password>");
+        // An error of `dolt` can show the statement, so the passwords go.
+        let secrets = [password.as_str(), admin.as_str()];
+        let dolt_error = |action: String| {
+            move |message: String| VmError::Dolt {
+                action,
+                message: hide(message, &secrets),
+            }
+        };
+        let mut args = connection_args(self.port);
+        args.extend(["sql", "-r", "csv"].map(OsString::from));
+        let output = run(
+            DOLT.as_ref(),
+            &args,
+            &[],
+            Some(self.check_sql().as_bytes()),
+            SETUP_TIMEOUT,
+        )
+        .await
+        .map_err(dolt_error(format!(
+            "check the accounts and the databases of the Dolt server with `dolt sql` on \
+             127.0.0.1:{}",
+            self.port
+        )))?;
+        let check = ServerCheck::parse(&output);
+        let version = check.version.unwrap_or_default();
+        if !is_new_dolt(&version) {
+            return Err(VmError::DoltOld {
+                port: self.port,
+                version,
+            });
+        }
+        if !check.accounts.is_empty() {
+            return Err(VmError::DoltPasswordless {
+                port: self.port,
+                accounts: check.accounts,
+            });
+        }
+        if !check.databases.is_empty() {
+            return Err(VmError::DoltNameWildcard {
+                database: self.database.clone(),
+                others: check.databases,
+            });
+        }
+        let mut args = connection_args(self.port);
+        args.push("sql".into());
         run(
             DOLT.as_ref(),
             &args,
             &[],
-            Some(sql.as_bytes()),
+            Some(self.user_sql(&password).as_bytes()),
             SETUP_TIMEOUT,
         )
         .await
-        .map_err(|message| VmError::Dolt {
-            action: format!(
-                "make the Dolt user {} with `dolt sql` on 127.0.0.1:{}",
-                self.user, self.port
-            ),
-            message: hide(message),
-        })?;
+        .map_err(dolt_error(format!(
+            "make the Dolt user {} with `dolt sql` on 127.0.0.1:{}",
+            self.user, self.port
+        )))?;
         let args: Vec<OsString> = vec![
             "-F".into(),
             files.ssh_config().into_os_string(),
@@ -351,28 +567,47 @@ impl VmBd {
             SETUP_TIMEOUT,
         )
         .await
-        .map_err(|message| VmError::Dolt {
-            action: format!(
-                "write the bd configuration to {} in the VM {}",
-                self.project.beads_dir(),
-                files.name()
-            ),
-            message: hide(message),
-        })?;
+        .map_err(dolt_error(format!(
+            "write the bd configuration to {} in the VM {}",
+            self.project.beads_dir(),
+            files.name()
+        )))?;
         Ok(())
     }
 
-    /// The SQL that makes the Dolt user of the VM again, with rights only
-    /// on the project database. The user can connect from each host
-    /// (`'%'`), because the Dolt server listens only on the loopback
-    /// address, and Lima connects from there.
+    /// The SQL that gives the Dolt version of the server, the accounts of
+    /// the server without a password that are not locked, and the other
+    /// databases that the name of the project database matches as a
+    /// pattern (`_` is one character). A
+    /// MySQL GRANT reads `_` and `%` of a database name as wildcards. Dolt
+    /// 2.7.9 reads them as plain characters, and reads `\_` as two plain
+    /// characters too, so an escape gives a GRANT on another database. Thus
+    /// `bdm` does not escape `_`, but refuses a name that can match another
+    /// database. The name has no `%`.
+    fn check_sql(&self) -> String {
+        let database = &self.database;
+        format!(
+            "SELECT CONCAT('version ', dolt_version()) AS bdm_check\n\
+             UNION ALL SELECT CONCAT('account ', user, '@', host) FROM mysql.user \
+             WHERE authentication_string = '' AND account_locked <> 'Y'\n\
+             UNION ALL SELECT CONCAT('database ', schema_name) FROM information_schema.schemata \
+             WHERE schema_name LIKE '{database}' AND schema_name <> '{database}';\n"
+        )
+    }
+
+    /// The SQL that makes the Dolt user of the VM again, with the
+    /// privileges of [`VM_PRIVILEGES`] only on the project database. The
+    /// user can connect from each host (`'%'`), because the Dolt server
+    /// listens only on the loopback address, and Lima connects from there.
+    /// The user name has only ASCII letters, digits and `_`, and the
+    /// password only hex characters, so the single quotes need no escape.
     fn user_sql(&self, password: &str) -> String {
         let user = format!("'{}'@'%'", self.user);
         let database = &self.database;
         format!(
             "DROP USER IF EXISTS {user};\n\
              CREATE USER {user} IDENTIFIED BY '{password}';\n\
-             GRANT ALL PRIVILEGES ON `{database}`.* TO {user};\n"
+             GRANT {VM_PRIVILEGES} ON `{database}`.* TO {user};\n"
         )
     }
 
@@ -468,6 +703,7 @@ mod tests {
             server,
             database: database.map(str::to_owned),
             project_id: project_id.map(str::to_owned),
+            metadata_port: None,
         }
     }
 
@@ -522,20 +758,52 @@ mod tests {
             r#"{"dolt_mode": "server", "dolt_server_port": 3307, "dolt_database": "bdd",
                 "project_id": "46ecad62-08ee"}"#,
         );
+        let both = HostDolt::of_workspace(ws).unwrap();
         assert_eq!(
-            HostDolt::of_workspace(ws),
-            Some(host(
-                port("127.0.0.1", Some(3307)),
-                Some("bdd"),
-                Some("46ecad62-08ee")
-            ))
+            both,
+            HostDolt {
+                metadata_port: Some(3307),
+                ..host(
+                    port("127.0.0.1", Some(3307)),
+                    Some("bdd"),
+                    Some("46ecad62-08ee")
+                )
+            }
         );
+        assert_eq!(both.vm_port(), Some(3307));
+        both.check_port().unwrap();
+        // The port file wins, but bdm refuses two different ports.
+        std::fs::write(ws.join(PORT_FILE), "3399\n").unwrap();
+        let mismatch = HostDolt::of_workspace(ws).unwrap();
+        assert_eq!(mismatch.server, port("127.0.0.1", Some(3399)));
+        match mismatch.check_port() {
+            Err(err @ VmError::DoltPortMismatch { .. }) => {
+                let text = err.to_string();
+                assert!(text.contains("gives the port 3399"), "{text}");
+                assert!(text.contains("gives the port 3307"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+        std::fs::write(ws.join(PORT_FILE), "3307\n").unwrap();
+        HostDolt::of_workspace(ws).unwrap().check_port().unwrap();
         std::fs::write(ws.join(PORT_FILE), "3399\n").unwrap();
         write(r#"{"dolt_mode": "server"}"#);
+        let file_only = HostDolt::of_workspace(ws).unwrap();
+        assert_eq!(file_only, host(port("127.0.0.1", Some(3399)), None, None));
+        file_only.check_port().unwrap();
+        // The VM reaches only 127.0.0.1 of the host.
         assert_eq!(
-            HostDolt::of_workspace(ws),
-            Some(host(port("127.0.0.1", Some(3399)), None, None))
+            host(port("localhost", Some(1)), None, None).vm_port(),
+            Some(1)
         );
+        for server in [
+            port("::1", Some(3307)),
+            port("db.example", Some(3307)),
+            port("127.0.0.1", None),
+            BdServer::Socket(vec![PathBuf::from("/run/dolt.sock")]),
+        ] {
+            assert_eq!(host(server, None, None).vm_port(), None);
+        }
     }
 
     #[test]
@@ -582,7 +850,17 @@ mod tests {
         assert!(reason.contains("bd dolt set port"), "{reason}");
         let reason = refused(port("127.0.0.1", Some(3307)), None, None);
         assert!(reason.contains("bd dolt set database"), "{reason}");
-        for bad in ["a`b", "a'b", "a b", "a;b", "a.b", "", &"x".repeat(65)] {
+        for bad in [
+            "a`b",
+            "a'b",
+            "a b",
+            "a;b",
+            "a.b",
+            "a%b",
+            "a\\_b",
+            "",
+            &"x".repeat(65),
+        ] {
             let reason = refused(port("127.0.0.1", Some(3307)), Some(bad), None);
             assert!(reason.contains("database name"), "{bad}: {reason}");
         }
@@ -596,18 +874,187 @@ mod tests {
     fn the_sql_gives_the_user_rights_only_on_the_project_database() {
         let bd = bd();
         let user = bd.user().to_owned();
+        let hex = user.strip_prefix("bdm_vm_").unwrap();
+        assert!(
+            hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()),
+            "{user}"
+        );
+        // `_` of the database name stays a plain `_`: Dolt reads `\_` of a
+        // GRANT as two characters. `check_sql` refuses a name that matches
+        // another database.
         assert_eq!(
             bd.user_sql("0123abcd"),
             format!(
                 "DROP USER IF EXISTS '{user}'@'%';\n\
                  CREATE USER '{user}'@'%' IDENTIFIED BY '0123abcd';\n\
-                 GRANT ALL PRIVILEGES ON `my_db-1`.* TO '{user}'@'%';\n"
+                 GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON `my_db-1`.* TO '{user}'@'%';\n"
             )
         );
+        let sql = bd.user_sql("0123abcd");
+        for refused in [
+            "ALL", "TRIGGER", "ROUTINE", "EVENT", "CREATE,", "FILE", "\\",
+        ] {
+            assert!(!sql.contains(refused), "{refused}: {sql}");
+        }
         let password = new_password();
         assert_eq!(password.len(), 64);
         assert!(password.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(password, new_password());
+    }
+
+    #[test]
+    fn the_check_finds_accounts_without_a_password_and_matching_databases() {
+        let sql = bd().check_sql();
+        assert_eq!(
+            sql,
+            "SELECT CONCAT('version ', dolt_version()) AS bdm_check\n\
+             UNION ALL SELECT CONCAT('account ', user, '@', host) FROM mysql.user \
+             WHERE authentication_string = '' AND account_locked <> 'Y'\n\
+             UNION ALL SELECT CONCAT('database ', schema_name) FROM information_schema.schemata \
+             WHERE schema_name LIKE 'my_db-1' AND schema_name <> 'my_db-1';\n"
+        );
+        // The csv output of `dolt sql -r csv`.
+        assert_eq!(ServerCheck::parse(""), ServerCheck::default());
+        assert_eq!(
+            ServerCheck::parse("bdm_check\nversion 2.7.9\n"),
+            ServerCheck {
+                version: Some("2.7.9".to_owned()),
+                ..ServerCheck::default()
+            }
+        );
+        let output = "bdm_check\nversion 2.8.0\naccount root@localhost\n\"account a,b@%\"\n\
+                      database myXdb-1\n";
+        assert_eq!(
+            ServerCheck::parse(output),
+            ServerCheck {
+                accounts: vec!["root@localhost".to_owned(), "a,b@%".to_owned()],
+                databases: vec!["myXdb-1".to_owned()],
+                version: Some("2.8.0".to_owned()),
+            }
+        );
+        for new in ["2.7.9", "2.7.10", "2.8.0", "3.0.0", "10.0.0"] {
+            assert!(is_new_dolt(new), "{new}");
+        }
+        for old in ["2.7.8", "2.6.9", "1.88.2", "2.7", "", "x.y.z"] {
+            assert!(!is_new_dolt(old), "{old}");
+        }
+        let text = VmError::DoltOld {
+            port: 3307,
+            version: "2.7.8".to_owned(),
+        }
+        .to_string();
+        assert!(
+            text.contains("runs Dolt \"2.7.8\". Before Dolt 2.7.9"),
+            "{text}"
+        );
+        let text = VmError::DoltPasswordless {
+            port: 3307,
+            accounts: vec!["root@localhost".to_owned(), "@localhost".to_owned()],
+        }
+        .to_string();
+        assert!(
+            text.contains("accounts without a password: root@localhost, @localhost"),
+            "{text}"
+        );
+        let text = VmError::DoltNameWildcard {
+            database: "my_db".to_owned(),
+            others: vec!["myXdb".to_owned()],
+        }
+        .to_string();
+        assert!(text.contains("my_db then also matches"), "{text}");
+    }
+
+    #[test]
+    fn the_admin_password_comes_only_from_a_set_variable_and_stays_out_of_errors() {
+        assert_eq!(admin_password(Some("s3cret".into())).unwrap(), "s3cret");
+        for value in [None, Some(OsString::new())] {
+            assert!(matches!(
+                admin_password(value),
+                Err(VmError::DoltAdminPassword)
+            ));
+        }
+        assert!(
+            VmError::DoltAdminPassword
+                .to_string()
+                .contains("DOLT_CLI_PASSWORD")
+        );
+        assert_eq!(
+            hide("a s3cret b pw1 c".to_owned(), &["pw1", "s3cret", ""]),
+            "a <password> b <password> c"
+        );
+    }
+
+    /// Writes a fake `dolt` that logs its arguments and its
+    /// `DOLT_CLI_USER` and `DOLT_CLI_PASSWORD` to `<dir>/dolt.log`, prints
+    /// `stderr` on its error output, and exits with `code`.
+    fn fake_dolt(dir: &Path, stderr: &str, code: i32) -> PathBuf {
+        let path = dir.join("dolt");
+        let log = dir.join("dolt.log");
+        let script = format!(
+            "#!/bin/sh\n\
+             {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; \
+             printf ' user=%s password=%s set=%s\\n' \"$DOLT_CLI_USER\" \"$DOLT_CLI_PASSWORD\" \
+             \"${{DOLT_CLI_PASSWORD+yes}}\"; }} >> '{}'\n\
+             printf '%s\\n' '{stderr}' >&2\n\
+             exit {code}\n",
+            log.display()
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn the_root_login_without_a_password_must_fail_with_an_access_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let log = || std::fs::read_to_string(dir.join("dolt.log")).unwrap();
+
+        // The server refuses the login: the check passes.
+        let dolt = fake_dolt(
+            dir,
+            "Error 1045 (28000): Access denied for user 'root'@'localhost' (using password: NO)",
+            1,
+        );
+        root_login(dolt.as_os_str(), 3307).await.unwrap();
+        assert_eq!(
+            log(),
+            "[--host][127.0.0.1][--port][3307][--no-tls][--user][root][sql][-q][SELECT 1] \
+             user=root password= set=yes\n"
+        );
+
+        // The server accepts the login: bdm refuses the server.
+        let dolt = fake_dolt(dir, "", 0);
+        match root_login(dolt.as_os_str(), 3307).await {
+            Err(err @ VmError::DoltOpenRoot { port: 3307 }) => {
+                let text = err.to_string();
+                assert!(text.contains("accepts a login as root without a password"));
+                assert!(text.contains("[127.0.0.1:3307]"), "{text}");
+                assert!(text.contains("BEADS_DOLT_PASSWORD"), "{text}");
+                assert!(text.contains("DOLT_CLI_PASSWORD"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Another error: bdm cannot tell, so it refuses. The port is in
+        // the text, but it is not an access error.
+        let dolt = fake_dolt(
+            dir,
+            "failed to connect to the dolt sql-server at 127.0.0.1:1045: connection refused",
+            1,
+        );
+        match root_login(dolt.as_os_str(), 1045).await {
+            Err(VmError::Dolt { action, message }) => {
+                assert!(action.contains("without a password"), "{action}");
+                assert!(message.contains("connection refused"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let missing = dir.join("no-dolt");
+        assert!(matches!(
+            root_login(missing.as_os_str(), 3307).await,
+            Err(VmError::Dolt { .. })
+        ));
     }
 
     #[test]

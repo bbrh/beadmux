@@ -431,7 +431,10 @@ Limits:
   - On Linux, a Dolt server on another machine, or Codex: start with
     `--no-sandbox`.
   - A Dolt server with a password: add `BEADS_DOLT_PASSWORD` to
-    `agent.sandbox_env`.
+    `agent.sandbox_env`. The sandbox denies reads of the home directory, so
+    `bd` of the agent cannot read `~/.config/beads/credentials`. The agent
+    can then read the password, for example the root password of the
+    server.
 
 ### The sandbox of Codex
 
@@ -564,10 +567,20 @@ the VM connects to `host.lima.internal:<port>`, and Lima sends this
 connection to `127.0.0.1:<port>` of the Mac. A Dolt user of the VM has
 rights only on the database of the project.
 
+The connection from the VM arrives at the Dolt server from the loopback
+address of the Mac. Thus the port gives the VM the whole Dolt server, not
+one database. Each account that can log in from `localhost` without a
+password can also log in from the VM. A Dolt server that `bd` starts has
+the account `root@localhost` without a password. Thus the move to the
+server mode includes a root password, and `bdm vm dolt` refuses a server
+with an account without a password.
+
 `bdm` does not start the Dolt server and does not convert a database. To
 move a project from the embedded mode to the server mode:
 
-1. Stop the bead sessions of the project and close `bdm`.
+1. Stop the bead sessions of the project and close `bdm`. Stop the VM
+   (`bdm vm stop`): until step 5, the server accepts `root` without a
+   password.
 2. Note the issue prefix (`prefix` in the output of `bd where --json`).
 3. Make a backup outside the repository, and export all issues:
 
@@ -585,11 +598,36 @@ move a project from the embedded mode to the server mode:
    ```bash
    mv .beads "$B/beads-embedded"
    bd init --server --server-port 3307 --prefix <prefix> --skip-hooks --skip-agents
+   ```
+
+5. Set a root password, and give it to `bd` on the Mac in the credentials
+   file of `bd` (`~/.config/beads/credentials`, one section for each host
+   and port). The password goes through the standard input of `dolt`, not
+   through an argument. Use Dolt 2.7.9 or later (`dolt version`):
+
+   ```bash
+   PW=$(openssl rand -hex 24)
+   printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$PW" |
+     dolt --host 127.0.0.1 --port 3307 --no-tls --user root sql
+   mkdir -p ~/.config/beads
+   touch ~/.config/beads/credentials
+   chmod 600 ~/.config/beads/credentials
+   printf '[127.0.0.1:3307]\npassword = %s\n' "$PW" >> ~/.config/beads/credentials
+   ```
+
+   Keep the password in your password manager. `bd` reads the password
+   from `BEADS_DOLT_PASSWORD`, else from the section `[127.0.0.1:3307]` of
+   the credentials file (`bd dolt --help`). If
+   `SELECT user, host FROM mysql.user` shows more accounts without a
+   password, set a password for each of them too.
+6. Import the issues and compare them:
+
+   ```bash
    bd import "$B/issues.jsonl"
    bd list
    ```
 
-5. Compare `bd list` with the list before the move, and commit the changed
+7. Compare `bd list` with the list before the move, and commit the changed
    files of `.beads`. The Dolt history of the embedded database stays only
    in the backup. To go back, remove `.beads` and move `$B/beads` back to
    `.beads`.
@@ -601,25 +639,44 @@ Then, once for each project:
    `limactl delete <name>` and `bdm vm init` again.
 2. Start the Dolt server: `bd dolt start` in the project. `bdm vm init`,
    `bdm vm start` and `bdm doctor` show the command when the server does
-   not run.
-3. Run `bdm vm dolt` in the project. It makes the Dolt user
-   `bdm_vm_<hash>` with a new random password, and gives it all rights on
-   the project database and no other rights. `bdm` runs
-   `dolt --host 127.0.0.1 --port <port> --no-tls sql` and sends the SQL on
-   the standard input. `dolt` connects as `root` without a password, or as
-   `DOLT_CLI_USER` with `DOLT_CLI_PASSWORD`. Then `bdm` writes the `bd`
-   configuration to `/home/agent/projects/<project key>/.beads` in the VM:
-   `metadata.json` (`host.lima.internal`, the database, the user),
-   `dolt-server.port`, and the password in `dolt-credentials` (mode 600).
-   The password goes only through the standard input of `dolt` and `ssh`.
-   `bdm` does not keep it on the host. Run `bdm vm dolt` again to get a new
-   password.
+   not run. When `vm.dolt_ports` has the port, they also check that the
+   server refuses `root` without a password: `bdm vm init` and
+   `bdm vm start` show a warning, and `bdm doctor` an error.
+3. Run `bdm vm dolt` in the project, with the root password in
+   `DOLT_CLI_PASSWORD`:
+
+   ```bash
+   read -rs DOLT_CLI_PASSWORD && export DOLT_CLI_PASSWORD
+   bdm vm dolt
+   unset DOLT_CLI_PASSWORD
+   ```
+
+   `bdm` runs `dolt --host 127.0.0.1 --port <port> --no-tls sql` with argv
+   elements and sends the SQL on the standard input. It refuses the server
+   when `root` can log in without a password, when an account has no
+   password, when the server runs a Dolt older than 2.7.9, when
+   `.beads/dolt-server.port` and `dolt_server_port` of `metadata.json` give
+   different ports, or when the name of the project database, read as a
+   pattern (`_` is one character), also matches another database. Then it
+   connects as `DOLT_CLI_USER` (default `root`) with `DOLT_CLI_PASSWORD`,
+   and makes the Dolt user `bdm_vm_<hash>` with a new random password. The
+   user gets only `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `EXECUTE` on
+   the project database. Then `bdm` writes the `bd` configuration to
+   `/home/agent/projects/<project key>/.beads` in the VM: `metadata.json`
+   (`host.lima.internal`, the database, the user), `dolt-server.port`, and
+   the password in `dolt-credentials` (mode 600). The passwords go only
+   through the environment and the standard input of `dolt` and `ssh`.
+   `bdm` does not keep them on the host. Run `bdm vm dolt` again to get a
+   new password.
 
 `bd` in the VM needs `BEADS_DIR=/home/agent/projects/<project key>/.beads`
 and `BEADS_CREDENTIALS_FILE=/home/agent/projects/<project key>/.beads/dolt-credentials`.
 The runner of the VM sets them. `bdm doctor` shows the line `dolt server`
 for a workspace in the server mode, and an error when the server does not
 run.
+
+The Dolt user of the VM cannot change the schema of the database. Run the
+schema migrations of a new `bd` version with `bd` on the Mac first.
 
 `bdm vm login` runs `claude setup-token` in the VM as `agent`. Open the
 URL, log in, and paste the token that `claude setup-token` shows into the
@@ -659,9 +716,17 @@ Limits:
 - A change of `[vm]`, of the extra script or of the `bd` version needs
   `limactl delete <name>` and a new `bdm vm init`.
 - The agents can read the password of the Dolt user of the VM. With it,
-  they can change or delete the project database, but they cannot read
-  other databases of the server. Each process on the Mac that has the
-  password can also use it.
+  they can change or delete the data of the project database, but they
+  cannot read other databases of the server. Each process on the Mac that
+  has the password can also use it.
+- All projects in the VM run as the user `agent`. Without more isolation,
+  an agent of one project can read the files of the other projects in
+  `/home/agent/projects`, also their `.beads/dolt-credentials`. The
+  isolation between the projects in the VM depends on the sandbox of the
+  agents in the VM (the runner of the VM, planned): it must deny reads of
+  the directories of the other projects.
+- The port of a Dolt server gives the VM the whole server. Keep a password
+  on each account of the server.
 
 ## Not in version 1
 

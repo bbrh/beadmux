@@ -19,7 +19,9 @@
 //!
 //! In a workspace in the `bd` server mode, the command connects to the Dolt
 //! server on this machine (ARCHITECTURE 8.17). A server that does not
-//! answer gives an error with the start command, and the exit code 1.
+//! answer gives an error with the start command, and the exit code 1. When
+//! `vm.dolt_ports` has the port, a server that accepts `root` without a
+//! password, or a failed check, also gives an error and the exit code 1.
 //!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
@@ -30,7 +32,7 @@ use std::process::ExitCode;
 use beadmux_beads::{BdCli, BdCliConfig};
 use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
 use beadmux_core::agent::sandbox::{BdServer, home_dir, socket_paths};
-use beadmux_core::vm::{HostDolt, Limactl, VmError, VmState};
+use beadmux_core::vm::{HostDolt, Limactl, VmError, VmState, check_root_login};
 use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
@@ -102,7 +104,16 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
     }
     let dolt = match &workspace {
         Ok((workspace, _)) => match HostDolt::of_workspace(workspace) {
-            Some(host) => dolt_state(host.check_running().await),
+            Some(host) => {
+                let running = host.check_running().await;
+                let root = match (&running, host.vm_port()) {
+                    (Ok(Some(_)), Some(port)) if config.vm.dolt_ports.contains(&port) => {
+                        Some(check_root_login(port).await)
+                    }
+                    _ => None,
+                };
+                dolt_state(running, root)
+            }
             None => None,
         },
         Err(_) => None,
@@ -159,12 +170,19 @@ fn limactl_state(version: Result<String, VmError>) -> ToolState {
 }
 
 /// The line of the Dolt server from the result of
-/// [`HostDolt::check_running`]. `None`: `bdm` does not check the server.
-fn dolt_state(result: Result<Option<String>, VmError>) -> Option<ToolState> {
-    match result {
-        Ok(Some(address)) => Some(ToolState::Ok(format!("runs at {address}"))),
-        Ok(None) => None,
-        Err(err) => Some(ToolState::Error(err.to_string())),
+/// [`HostDolt::check_running`] and, for a port of `vm.dolt_ports`, of
+/// [`check_root_login`]. `None`: `bdm` does not check the server.
+fn dolt_state(
+    running: Result<Option<String>, VmError>,
+    root: Option<Result<(), VmError>>,
+) -> Option<ToolState> {
+    match (running, root) {
+        (Ok(Some(_)), Some(Err(err))) | (Err(err), _) => Some(ToolState::Error(err.to_string())),
+        (Ok(Some(address)), Some(Ok(()))) => Some(ToolState::Ok(format!(
+            "runs at {address}, refuses root without a password"
+        ))),
+        (Ok(Some(address)), None) => Some(ToolState::Ok(format!("runs at {address}"))),
+        (Ok(None), _) => None,
     }
 }
 
@@ -607,19 +625,22 @@ note: a note
             ToolState::Ok("2.1.0".into()),
             Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
         );
-        assert_eq!(dolt_state(Ok(None)), None);
-        report.dolt = dolt_state(Ok(Some("127.0.0.1:3307".into())));
+        assert_eq!(dolt_state(Ok(None), None), None);
+        report.dolt = dolt_state(Ok(Some("127.0.0.1:3307".into())), None);
         assert!(report.is_healthy());
         assert!(has_line(
             &report.render(),
             "dolt server",
             "ok       runs at 127.0.0.1:3307"
         ));
-        report.dolt = dolt_state(Err(VmError::DoltDown {
-            address: "127.0.0.1:3307".into(),
-            error: "Connection refused (os error 61)".into(),
-            start: "`bd dolt start` in the project".into(),
-        }));
+        report.dolt = dolt_state(
+            Err(VmError::DoltDown {
+                address: "127.0.0.1:3307".into(),
+                error: "Connection refused (os error 61)".into(),
+                start: "`bd dolt start` in the project".into(),
+            }),
+            None,
+        );
         assert!(!report.is_healthy());
         let text = report.render();
         assert!(

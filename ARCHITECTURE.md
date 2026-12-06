@@ -1866,7 +1866,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 
 | Session | Write | Deny write |
 | --- | --- | --- |
-| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json` and `.env` of the workspace |
+| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port` and `.env` of the workspace |
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 
@@ -2227,7 +2227,8 @@ note does not change the exit code.
   can replace the socket of a stopped Dolt server with a symbolic link to
   another socket. Thus put the socket of `agent.sandbox_sockets` in a
   directory that the agent cannot write.
-- `BdServer::of_workspace` reads only `metadata.json`. The variables
+- `BdServer::of_workspace` reads only `metadata.json` and the port file
+  `dolt-server.port`, which the agent cannot write. The variables
   `BEADS_DOLT_SERVER_*` of the operator do not reach the agent through
   `bdm agent-exec`, so `bdm` does not read them.
 - OpenCode has no `[sandbox]`. A bead start of OpenCode needs
@@ -2759,6 +2760,15 @@ VM connects to `host.lima.internal:<port>`. Lima sends this connection to
 on `127.0.0.1` of the Mac answers). `crates/beadmux-core/src/vm/dolt.rs`
 has the code.
 
+The connection from the VM arrives at the server from the loopback
+address of the Mac, so the server sees a connection from `localhost`.
+Thus the port gives the VM the whole Dolt server, not one database. Each
+account that can log in from `localhost` without a password, for example
+the account `root@localhost` that a new Dolt server makes, can also log in
+from the VM, and gets all databases of the server and the right to make
+users. Thus the server must have no account without a password, and the
+move to the server mode includes a root password (README).
+
 **The server.** `bdm` does not start the Dolt server and does not convert
 a database. The operator moves the project to the server mode (README
 gives the steps, with a backup of `.beads`) and starts the server with
@@ -2785,7 +2795,9 @@ the operator to add the port to `vm.dolt_ports`, or to make the VM again
 when the key has the port.
 
 **`bdm vm dolt`.** The command runs in the project. It needs a running VM,
-a git project and a workspace in the server mode:
+a git project and a workspace in the server mode. `HostDolt::check_port`
+refuses a port file with another port than `dolt_server_port` of
+`metadata.json`. Then:
 
 1. `VmBd::new` checks the server. It must be a port of `127.0.0.1` or
    `localhost`, because Lima connects `host.lima.internal` only to
@@ -2799,25 +2811,51 @@ a git project and a workspace in the server mode:
 3. `HostDolt::check_running` connects to `127.0.0.1:<port>` with a time
    limit of 2 seconds. No connection gives `VmError::DoltDown` with
    `bd dolt start`.
-4. `VmBd::install` makes a new random password: 64 hex characters from two
+4. `check_root_login` runs `dolt --host 127.0.0.1 --port <port> --no-tls
+   --user root sql -q "SELECT 1"` with an empty `DOLT_CLI_PASSWORD`. Only
+   an access error (`Access denied for user`, MySQL error 1045) passes. A
+   successful login gives `VmError::DoltOpenRoot`, with the steps to set a
+   root password. Each other error stops the command too, because `bdm`
+   cannot tell (fail closed).
+5. `DOLT_CLI_PASSWORD` of the environment of `bdm` must not be empty
+   (`VmError::DoltAdminPassword`). `dolt` reads it, and connects as
+   `DOLT_CLI_USER` (default `root`). `bdm` reads the value only to remove
+   it from error outputs.
+6. `dolt ... sql -r csv` reads this check on its standard input:
+
+   ```sql
+   SELECT CONCAT('version ', dolt_version()) AS bdm_check
+   UNION ALL SELECT CONCAT('account ', user, '@', host) FROM mysql.user
+     WHERE authentication_string = '' AND account_locked <> 'Y'
+   UNION ALL SELECT CONCAT('database ', schema_name) FROM information_schema.schemata
+     WHERE schema_name LIKE '<database>' AND schema_name <> '<database>';
+   ```
+
+   A Dolt version before 2.7.9 gives `VmError::DoltOld`, an account
+   without a password that is not locked gives `VmError::DoltPasswordless`
+   (Dolt has the locked account `event_scheduler@localhost` without a
+   password), and another database that the name matches gives
+   `VmError::DoltNameWildcard`. A missing version line counts as an old
+   version.
+7. `VmBd::install` makes a new random password: 64 hex characters from two
    version 4 UUIDs. It runs `dolt --host 127.0.0.1 --port <port> --no-tls
    sql` with argv elements, and sends this SQL on the standard input:
 
    ```sql
    DROP USER IF EXISTS 'bdm_vm_<hash>'@'%';
    CREATE USER 'bdm_vm_<hash>'@'%' IDENTIFIED BY '<password>';
-   GRANT ALL PRIVILEGES ON `<database>`.* TO 'bdm_vm_<hash>'@'%';
+   GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON `<database>`.* TO 'bdm_vm_<hash>'@'%';
    ```
 
    `<hash>` is the FNV-1a 64 hash (16 hex characters) of
    `<vm name>/<project key>`, so each VM has its own user for a project.
-   The user name has 23 characters. The host part is `%`, because the
-   server listens only on the loopback address, and the connections of
-   Lima come from there. `dolt` connects as `DOLT_CLI_USER` (default
-   `root`) with `DOLT_CLI_PASSWORD` (default empty) of the environment of
-   the operator. An error output of `dolt` can show the SQL, so `bdm`
-   replaces the password in it with `<password>`.
-5. It runs `ssh -F <ssh config> -- <name> <script>` with argv elements, and
+   The user name has 23 characters, only ASCII letters, digits and `_`,
+   and the password has only hex characters, so the quotes need no escape.
+   The host part is `%`, because the server listens only on the loopback
+   address, and the connections of Lima come from there. An error output
+   of `dolt` can show the SQL, so `bdm` replaces the passwords in it with
+   `<password>`.
+8. It runs `ssh -F <ssh config> -- <name> <script>` with argv elements, and
    sends the password and a line break on the standard input. The shell
    of `agent` runs the script. The script comes only from fixed text, the
    project key, the port, the user, and the checked database name and
@@ -2825,9 +2863,67 @@ a git project and a workspace in the server mode:
    `read -r`, stops when the password is empty, and writes each file
    through a new temporary file and `mv`, with `umask 077`.
 
-Each run makes the user again with a new password. The password goes only
-through the standard input of `dolt` and `ssh`: never into an argument, a
-file of the host, the repository or the configuration of `bdm`.
+Each run makes the user again with a new password, and `DROP USER` removes
+the grants of an older run. The passwords go only through the environment
+and the standard input of `dolt` and `ssh`: never into an argument, a file
+of the host, the repository, the configuration of `bdm` or an error text.
+
+**The privileges of the Dolt user of the VM.** Checked with Dolt 2.7.9 and
+the local `dolt --user <user> sql`, which uses the same privilege checks of
+go-mysql-server as `dolt sql-server` (a check through a server was not
+possible in the sandbox of this work):
+
+| Statement | `ALL PRIVILEGES ON db.*` | The grant of `bdm` | Effect on the host |
+| --- | --- | --- | --- |
+| `dolt_remote`, `dolt_push`, `dolt_pull`, `dolt_fetch`, `dolt_clone`, `dolt_backup`, `dolt_gc`, `dolt_undrop`, `dolt_purge_dropped_databases`, `dolt_update_column_tag` | refused | refused | `file://` remotes and backups read and write files as the user of the server; `dolt_remote('add', ..., 'file://...')` makes the directory |
+| `LOAD_FILE()`, `SELECT ... INTO OUTFILE` and `INTO DUMPFILE`, `LOAD DATA INFILE` | refused | refused | read or write a file |
+| `SET GLOBAL`, `SET PERSIST`, `dolt_replicate_to_remote` | refused (needs `SUPER`) | refused | replication to a remote |
+| `CREATE DATABASE` with the project database as the current database | allowed | refused | a new directory in the data directory of the server |
+| `CREATE TRIGGER`, `CREATE PROCEDURE`, `CREATE EVENT` | allowed | refused | see below |
+| `dolt_commit`, `dolt_add`, `dolt_branch`, `dolt_checkout`, `dolt_merge`, `dolt_reset`, `dolt_tag`, `dolt_conflicts_resolve`, `dolt_cherry_pick` | allowed | allowed (`EXECUTE`) | the project database only |
+| `SELECT`, `INSERT`, `UPDATE`, `DELETE`, also on `dolt_ignore`; `GET_LOCK` | allowed | allowed | the project database only |
+
+Dolt marks the procedures of the first row "admin only": they need the
+global `SUPER` privilege or `EXECUTE` on the procedure itself, so no grant
+on `db.*` gives them (go-mysql-server, `RoutineAdminCheck`; Dolt docs,
+"Access Control" of
+<https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures>).
+The file functions need the global `FILE` privilege, which no grant on
+`db.*` gives. Dolt checks `FILE` for `LOAD_FILE()` and `INTO OUTFILE` only
+since Dolt 2.7.9 (go-mysql-server pull request 4251; from the source, not
+tested with an older Dolt), and `dolt sql-server` has an empty
+`secure_file_priv`.
+With an older server, each user with `SELECT` can read and write the files
+of the host, so `bdm` refuses a server before 2.7.9.
+
+A trigger or a stored procedure runs with the privileges of the session
+that fires or calls it, not of its creator. Dolt checks the body of a
+trigger only at `CREATE TRIGGER`. Thus a user with `ALL PRIVILEGES ON
+db.*` can make a procedure that calls `dolt_remote('add', ...,
+'file:///...')` and a trigger that calls this procedure. The next `INSERT`
+of `root`, for example of `bd` on the host, then adds a `file://` remote
+(checked with Dolt 2.7.9: the remote and its directory appeared), and a
+`dolt_push` in the same body writes files of the host. Thus the user gets
+no `TRIGGER`, `CREATE ROUTINE`, `ALTER ROUTINE` or `EVENT`.
+
+`bd` 1.3.4 in the VM needs the statements on its tables, `dolt_commit` and
+`dolt_add`, and for some commands `dolt_branch`, `dolt_checkout`,
+`dolt_merge`, `dolt_reset` and `dolt_conflicts_resolve` (the `CALL`
+statements of the `bd` binary). The user gets no DDL (`CREATE`, `ALTER`,
+`DROP`, `INDEX`), so `bd` in the VM cannot run schema migrations. Run a new
+`bd` version on the host first. `bd dolt push`, `bd dolt pull` and
+`bd dolt remote` do not work in the VM; the host does the Dolt sync. Not
+checked against a real server: that `bd show`, `bd update --claim` and
+`bd close` in the VM need nothing more (manual check of `bdd-gyn.5`).
+
+**The GRANT and wildcards.** In a MySQL GRANT, `_` and `%` of a database
+name are wildcards, and `\_` is a plain `_`. Dolt 2.7.9 reads `_` and `%`
+of a GRANT as plain characters, and reads `` `proj\_db` `` as a database
+with the name `proj\_db`: the user then has no right on `proj_db`. Thus
+`bdm` does not escape `_`. The name has no `%` (only ASCII letters, digits,
+`_` and `-`), and the check of step 6 refuses a name that matches another
+database of the server as a pattern. A database that the operator makes
+later can still match the name, if a later Dolt reads `_` as a wildcard.
 
 **The `bd` configuration in the VM.** In
 `/home/agent/projects/<key>/.beads` (`VmProject::beads_dir`, mode 700):
@@ -2854,11 +2950,16 @@ The launch plan of a VM session puts them into the `env` of the plan file,
 which wins over the reduced environment of `bdm agent-exec`.
 
 **The checks.** In a workspace in the `bd` server mode, `bdm vm init` and
-`bdm vm start` show a warning when the Dolt server does not answer, with
-the start command, and when the firewall of the VM does not let its port
-through. `bdm doctor` shows the line `dolt server` for a server on this
+`bdm vm start` show a warning when the port file and `metadata.json` give
+different ports, when the Dolt server does not answer, with the start
+command, and when the firewall of the VM does not let its port through.
+When the server answers and `vm.dolt_ports` or the firewall of the VM has
+its port, `check_root_login` runs, and a failure gives a warning. `bdm doctor` shows the line `dolt server` for a server on this
 machine: `ok  runs at 127.0.0.1:<port>`, or `error` with the text of
-`VmError::DoltDown` and the exit code 1. For a socket, the start command
+`VmError::DoltDown` and the exit code 1. When `vm.dolt_ports` has the
+port, the line is `ok  runs at 127.0.0.1:<port>, refuses root without a
+password`, or `error` with the text of `check_root_login` and the exit
+code 1. For a socket, the start command
 is `dolt sql-server --socket <path>`. A server on another machine, a
 workspace without a port, and the `proxied-server` mode give no line.
 
@@ -2869,9 +2970,25 @@ host reads `metadata.json` and connects to its server, and 7.2, 7.3 and
 **Limits.**
 
 - The agents can read the password. With it, they can change or delete
-  the project database, but they cannot read other databases of the
-  server. Each process on the host that has the password can use the
-  user too.
+  the data of the project database, but they cannot read other databases
+  of the server. Each process on the host that has the password can use
+  the user too.
+- All projects in the VM run as the user `agent`, and the files of a
+  project are in `/home/agent/projects/<key>`. Without more isolation, an
+  agent of project A can read the password file of project B. Thus the
+  isolation between the projects in the VM depends on the Layer 1 sandbox
+  of the runner of the VM (`bdd-gyn.7`). It must deny reads of the
+  directories of the other projects in `/home/agent/projects`, and of
+  their `.beads/dolt-credentials`. `bdm` does not claim this isolation
+  before `bdd-gyn.7`.
+- The port gives the VM the whole Dolt server. A later account without a
+  password on the server is open to the VM. `bdm vm init`, `bdm vm start`
+  and `bdm doctor` check only `root`; `bdm vm dolt` checks all accounts.
+- `bd` on the host needs the root password: from
+  `~/.config/beads/credentials` or `BEADS_DOLT_PASSWORD`. A sandboxed
+  agent on the host cannot read the credentials file, so it needs
+  `BEADS_DOLT_PASSWORD` in `agent.sandbox_env` (8.13), and then it can
+  read the root password.
 - Dolt keeps the users in the privilege file of the server, by default
   `.doltcfg/privileges.db` in its data directory. A server with another
   privilege file needs `bdm vm dolt` again.
