@@ -89,6 +89,17 @@ pub fn is_narrow(area: Rect) -> bool {
     area.width < NARROW_WIDTH
 }
 
+/// The pane of the Agent view in the right panel content `right`: the rows
+/// below the status line.
+pub fn pane_area(right: Rect) -> Rect {
+    Rect::new(
+        right.x,
+        right.y + 1,
+        right.width,
+        right.height.saturating_sub(1),
+    )
+}
+
 /// The width of the tree panel in the wide layout, with its border:
 /// `tree_percent` of the screen width, but not less than
 /// [`MIN_TREE_WIDTH`] and not more than the screen width less

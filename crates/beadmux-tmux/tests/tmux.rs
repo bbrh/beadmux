@@ -618,6 +618,11 @@ async fn capture_with_state_returns_the_text_the_cursor_and_the_screen() {
         .await
         .expect("new session");
     send_line(tmux, "bdm-cur", "first").await;
+    // Wait for the line of cat, so its output does not come after "abc".
+    wait_for_capture(tmux, "bdm-cur", CaptureOpts::default(), |text| {
+        count_lines(text, "first") == 2
+    })
+    .await;
     tmux.send_literal("bdm-cur", "abc").await.expect("literal");
     let deadline = Instant::now() + WAIT;
     let (text, state) = loop {
@@ -633,6 +638,7 @@ async fn capture_with_state_returns_the_text_the_cursor_and_the_screen() {
     let cursor = state.cursor;
     assert_eq!((cursor.x, cursor.y, cursor.visible), (3, 2, true), "{text}");
     assert!(!state.alternate, "cat draws on the normal screen");
+    assert_eq!(state.history, 0, "the output fits on the screen");
     assert_eq!(text.lines().count(), 24, "{text:?}");
     assert_eq!(
         text.lines().take(3).collect::<Vec<_>>(),

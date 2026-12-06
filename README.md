@@ -734,7 +734,7 @@ shows an error.
 | Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
-| Drag in a panel | Select text in the panel. The release copies the text to the clipboard |
+| Drag in a panel | Select text in the panel. A drag past the top or the bottom edge scrolls the Details view or the agent output. The release copies the text to the clipboard |
 | Wheel over the tree | Move the selection one row for each wheel step |
 | Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
 | Wheel while the help is open | Scroll the help |
@@ -747,10 +747,15 @@ While a dialog is open, `bdm` ignores the mouse.
 
 A drag selects text in one panel only. The borders, the separator and the
 other panel are never in the selection. A drag out of the panel stops at
-the edge of the panel. The release copies the text to the system clipboard,
-and the status bar shows the number of lines. `bdm` copies only the text on
-the screen, and each screen row gives one line. Thus a long line that
-`bdm` wraps gives more than one line.
+the edge of the panel. In the Details view and in the agent output, keep
+the mouse above or below the panel to scroll it: the selection stays on
+its text and grows with the scroll. The scroll is faster after each
+second. The agent output scrolls up to the start of its history and down
+to the live end. The tree panel does not scroll. The release copies the
+text to the system clipboard, and the status bar shows the number of
+lines. The copy has all selected lines, also the lines that scrolled out
+of the panel. Each row that `bdm` shows gives one line. Thus a long line
+that `bdm` wraps gives more than one line.
 
 To copy, also with `y` and `Y`, `bdm` uses `pbcopy` on macOS, and
 `wl-copy`, `xclip` or `xsel` on Linux. When no program works, and in an SSH session, `bdm` sends the text

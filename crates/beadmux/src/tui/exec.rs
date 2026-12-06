@@ -1040,6 +1040,8 @@ struct FrameKey {
     body: FrameBody,
     cursor: Option<PaneCursor>,
     alternate: bool,
+    /// The history size of a capture. A mirror does not know it.
+    history: Option<u32>,
 }
 
 impl FrameKey {
@@ -1054,6 +1056,7 @@ impl FrameKey {
             text,
             cursor: self.cursor,
             alternate: self.alternate,
+            history: self.history,
         }
     }
 }
@@ -1256,6 +1259,7 @@ fn mirror_frame(mirror: &PaneMirror, target: &StreamTarget) -> FrameKey {
         body: FrameBody::Screen(screen::screen_text(screen)),
         cursor: target.focused.then(|| mirror.cursor()),
         alternate: screen.alternate_screen(),
+        history: None,
     }
 }
 
@@ -1278,6 +1282,7 @@ async fn capture_frame(runtime: &Runtime, target: &StreamTarget) -> Result<Frame
         body: FrameBody::Capture(raw),
         cursor: target.focused.then_some(state.cursor),
         alternate: state.alternate,
+        history: Some(state.history),
     })
 }
 

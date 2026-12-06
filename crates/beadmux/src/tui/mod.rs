@@ -47,6 +47,10 @@ use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
 
+/// The interval of the scroll timer while a selection drag is past the top
+/// or the bottom edge of a panel (ARCHITECTURE 9.9).
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// The time between two steps of the animation of the push marker.
 const ANIMATION_STEP: Duration = Duration::from_millis(500);
 
@@ -148,9 +152,12 @@ async fn main_loop(
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut edge_ticker = tokio::time::interval(EDGE_SCROLL_INTERVAL);
+    edge_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut animation = tokio::time::interval(ANIMATION_STEP);
     animation.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut animated = false;
+    let mut edge_scrolling = false;
     loop {
         while let Some(cmd) = queue.pop_front() {
             match cmd {
@@ -199,13 +206,21 @@ async fn main_loop(
             animation.reset();
         }
         animated = animates;
+        let edge_due = app.edge_scroll_due();
+        if edge_due && !edge_scrolling {
+            edge_ticker.reset();
+        }
+        edge_scrolling = edge_due;
+        // During a selection, a move without a button tells that the
+        // terminal lost the release (9.9).
+        let moves = app.selection.is_some();
         let msg = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
                 Some(Ok(Event::Resize(w, h))) => Msg::Resize(w, h),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
                 // The capture reports each move of the mouse.
-                Some(Ok(Event::Mouse(mouse))) if mouse.kind != MouseEventKind::Moved => {
+                Some(Ok(Event::Mouse(mouse))) if moves || mouse.kind != MouseEventKind::Moved => {
                     Msg::Mouse(mouse)
                 }
                 Some(Ok(_)) => continue,
@@ -214,6 +229,7 @@ async fn main_loop(
             },
             Some(msg) = rx.recv() => msg,
             _ = ticker.tick() => Msg::Tick(Utc::now()),
+            _ = edge_ticker.tick(), if edge_due => Msg::EdgeScroll,
             _ = animation.tick(), if animates => Msg::Animate,
         };
         queue.extend(update(app, msg));

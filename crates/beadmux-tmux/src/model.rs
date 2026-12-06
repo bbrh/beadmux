@@ -319,10 +319,13 @@ pub struct PaneState {
     /// The program in the pane uses the alternate screen. Such a pane has
     /// no history: the program keeps its own scroll position.
     pub alternate: bool,
+    /// The number of history lines above the visible part of the pane.
+    pub history: u32,
 }
 
 /// The `display-message` format for [`PaneState`].
-pub(crate) const STATE_FORMAT: &str = "#{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on}";
+pub(crate) const STATE_FORMAT: &str =
+    "#{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{history_size}";
 
 /// Parses the expanded [`STATE_FORMAT`].
 pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
@@ -331,9 +334,11 @@ pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
     let y = fields.next()?.parse().ok()?;
     let visible = fields.next()? == "1";
     let alternate = fields.next()? == "1";
+    let history = fields.next()?.parse().ok()?;
     fields.next().is_none().then_some(PaneState {
         cursor: PaneCursor { x, y, visible },
         alternate,
+        history,
     })
 }
 
@@ -479,28 +484,37 @@ mod tests {
     #[test]
     fn parse_states() {
         assert_eq!(
-            parse_state("3 7 1 0\n"),
+            parse_state("3 7 1 0 120\n"),
             Some(PaneState {
                 cursor: PaneCursor {
                     x: 3,
                     y: 7,
                     visible: true
                 },
-                alternate: false
+                alternate: false,
+                history: 120,
             })
         );
         assert_eq!(
-            parse_state("0 0 0 1"),
+            parse_state("0 0 0 1 0"),
             Some(PaneState {
                 cursor: PaneCursor {
                     x: 0,
                     y: 0,
                     visible: false
                 },
-                alternate: true
+                alternate: true,
+                history: 0,
             })
         );
-        for line in ["", "1 2 1", "a 2 1 0", "1 2 1 0 4", "-1 2 1 0"] {
+        for line in [
+            "",
+            "1 2 1 0",
+            "a 2 1 0 0",
+            "1 2 1 0 4 5",
+            "-1 2 1 0 0",
+            "1 2 1 0 -3",
+        ] {
             assert_eq!(parse_state(line), None, "{line:?}");
         }
     }

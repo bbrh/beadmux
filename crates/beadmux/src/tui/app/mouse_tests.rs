@@ -493,6 +493,7 @@ fn the_wheel_scrolls_the_pane_history_and_pages_an_alternate_screen() {
             text: Text::raw("> hi"),
             cursor: None,
             alternate: true,
+            history: None,
         },
     );
     let mut send = |up: bool| inputs(&wheel(&mut app, up, at));
@@ -813,6 +814,7 @@ fn the_live_focus_takes_the_selection_in_the_right_panel() {
             text: Text::raw("hello world\n> "),
             cursor: None,
             alternate: false,
+            history: None,
         },
     );
     update(&mut app, key(KeyCode::Enter));
@@ -842,7 +844,7 @@ async fn a_click_or_an_empty_selection_copies_nothing() {
     click(&mut app, (x, y));
     app.take_dirty();
     assert!(drag(&mut app, (x, y)).is_empty());
-    assert!(app.selection.is_some_and(|s| !s.is_active()));
+    assert!(app.selection.as_ref().is_some_and(|s| !s.is_active()));
     assert!(release(&mut app, (x, y)).is_empty());
     assert!(!app.take_dirty());
     assert!(app.selection.is_none());
@@ -1047,4 +1049,344 @@ fn the_narrow_layout_the_live_focus_and_dialogs_stop_the_drag() {
     assert!(!app.separator_drag());
     assert!(drag(&mut app, (70, 10)).is_empty());
     assert_eq!(separator(&app), 60);
+}
+
+/// Sends the scroll timer of a drag past an edge until the panel stops.
+/// Returns the number of the ticks that changed the state.
+fn edge_ticks(app: &mut App, max: usize) -> usize {
+    let mut changed = 0;
+    for _ in 0..max {
+        if !app.edge_scroll_due() {
+            break;
+        }
+        update(app, Msg::EdgeScroll);
+        if !app.take_dirty() {
+            break;
+        }
+        changed += 1;
+    }
+    changed
+}
+
+/// The rows of `area` on the drawn screen, without the spaces at the end.
+fn rows(app: &App, area: Rect) -> Vec<String> {
+    let buf = screen(app);
+    (area.y..area.bottom())
+        .map(|y| {
+            let row: String = (area.x..area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            row.trim_end().to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_move_without_a_button_ends_a_selection_that_lost_its_release() {
+    let mut app = details(120, 14).await;
+    let right = right_area(&app);
+    let start = locate(&app, "Description", right);
+    let below = (right.x + 5, app.areas().status.y);
+    click(&mut app, start);
+    drag(&mut app, below);
+    assert!(app.edge_scroll_due());
+    app.take_dirty();
+
+    // The release happened outside the window: the next event is a move.
+    let cmds = update(
+        &mut app,
+        mouse(MouseEventKind::Moved, (right.x + 5, right.y + 2)),
+    );
+    assert!(copied(&cmds).is_empty());
+    assert!(app.selection.is_none());
+    assert!(!app.edge_scroll_due(), "the timer stops");
+    assert!(app.take_dirty(), "the highlight goes away");
+    assert!(reversed(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_drag_past_the_bottom_edge_scrolls_the_details_view_and_copies_all_lines() {
+    let mut app = details(120, 14).await;
+    let right = right_area(&app);
+    assert_eq!(app.detail_max_scroll(), 4, "the view hides 4 lines");
+    assert!(find(&app, "No data loss", right).is_none());
+    let start = locate(&app, "Description", right);
+    click(&mut app, start);
+    assert!(!app.edge_scroll_due(), "a press does not scroll");
+
+    // Below the panel: the end goes to the end of the last row, and the
+    // timer scrolls the view to its end.
+    let below = (right.x + 5, app.areas().status.y);
+    drag(&mut app, below);
+    assert!(app.edge_scroll_due());
+    assert_eq!(app.detail_scroll, 0, "only the timer scrolls");
+    app.take_dirty();
+    assert_eq!(edge_ticks(&mut app, 20), 4, "one line in each tick");
+    assert_eq!(app.detail_scroll, 4);
+    assert!(app.edge_scroll_due(), "the drag is still past the edge");
+    update(&mut app, Msg::EdgeScroll);
+    assert!(!app.take_dirty(), "the end of the document");
+
+    // The press scrolled up 4 rows with its text. The last row is selected.
+    let (_, row) = locate(&app, "Description", right);
+    assert_eq!(row, start.1 - 4);
+    let (x, y) = locate(&app, "No data loss", right);
+    assert!(reversed(&app).contains(&(x, y)));
+    assert_eq!(reversed(&app).first(), Some(&(start.0, row)));
+    let cmds = release(&mut app, below);
+    assert_eq!(
+        copied(&cmds),
+        [concat!(
+            "Description\n",
+            "Store the sessions in redis.\n",
+            "\n",
+            "• one key per session\n",
+            "• a TTL of 24h\n",
+            "\n",
+            "Acceptance criteria\n",
+            "1. Tests pass\n",
+            "2. No data loss",
+        )]
+    );
+    assert!(!app.edge_scroll_due());
+    assert_eq!(
+        app.detail_scroll, 4,
+        "the view stays at the scroll position"
+    );
+}
+
+#[tokio::test]
+async fn a_drag_past_the_top_edge_scrolls_the_details_view_up() {
+    let mut app = details(120, 14).await;
+    let right = right_area(&app);
+    app.detail_scroll = 4;
+    let (x, y) = locate(&app, "Description", right);
+    click(&mut app, (x + 3, y));
+    // The wheel during the drag also keeps the selection on its text.
+    drag(&mut app, (x + 5, y));
+    wheel(&mut app, true, (x, y));
+    assert_eq!(app.detail_scroll, 1);
+    assert_eq!(
+        reversed(&app),
+        [(x + 3, y + 3), (x + 4, y + 3), (x + 5, y + 3)]
+    );
+
+    drag(&mut app, (x, 0));
+    assert_eq!(edge_ticks(&mut app, 20), 1);
+    assert_eq!(app.detail_scroll, 0);
+    let cmds = release(&mut app, (x, 0));
+    let text = copied(&cmds)[0];
+    assert!(
+        text.starts_with("bdtest-hkd.2 · task · ◐ in progress · P2 · alice\nlabels  backend\n"),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\nDesc"), "{text}");
+}
+
+#[tokio::test]
+async fn a_new_row_or_view_ends_a_selection_in_the_right_panel() {
+    let mut app = details(120, 14).await;
+    let right = right_area(&app);
+    let (x, y) = locate(&app, "Store the", right);
+    click(&mut app, (x, y));
+    drag(&mut app, (x + 4, y));
+    press(&mut app, 'j');
+    assert!(app.selection.is_none(), "another row");
+    assert!(reversed(&app).is_empty());
+    assert!(release(&mut app, (x + 4, y)).is_empty());
+
+    press(&mut app, 'k');
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    let (x, y) = locate(&app, "Store the", right);
+    click(&mut app, (x, y));
+    drag(&mut app, (x + 4, y));
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.right_view(), PanelView::Agent);
+    assert!(app.selection.is_none(), "another view");
+    assert!(release(&mut app, (x + 4, y)).is_empty());
+}
+
+#[test]
+fn a_drag_past_the_edge_of_the_tree_does_not_scroll() {
+    let mut app = loaded(120, 14);
+    let tree = tree_area(&app);
+    let at = locate(&app, "bdtest-hkd.1", tree);
+    click(&mut app, at);
+    let below = app.areas().status.y;
+    drag(&mut app, (at.0, below));
+    assert!(app.selection.as_ref().is_some_and(Selection::is_active));
+    assert!(!app.edge_scroll_due());
+    app.take_dirty();
+    update(&mut app, Msg::EdgeScroll);
+    assert!(!app.take_dirty());
+}
+
+const PANE: &str = "bdm-bdtest-hkd_1";
+
+/// A frame of the pane of bdtest-hkd.1 with the pane lines `lines`: a
+/// history line `hist <n>` for a negative line, else `line <n>`.
+fn pane_frame(scrollback: u32, history: Option<u32>, lines: Range<i64>) -> Msg {
+    let text: Vec<String> = lines
+        .map(|n| {
+            if n < 0 {
+                format!("hist {}", -n)
+            } else {
+                format!("line {n}")
+            }
+        })
+        .collect();
+    Msg::PaneFrame {
+        name: PANE.to_owned(),
+        scrollback,
+        text: Text::raw(text.join("\n")),
+        cursor: None,
+        alternate: false,
+        history,
+    }
+}
+
+/// The scroll back of the stream target.
+fn stream_scrollback(app: &App) -> Option<u32> {
+    app.stream.as_ref().map(|t| t.scrollback)
+}
+
+/// The Agent view of bdtest-hkd.1 with a pane of `height` lines.
+fn agent_pane(height: u16) -> (App, Rect) {
+    let mut app = loaded(120, height + 5);
+    select(&mut app, "bdtest-hkd.1");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    let pane = pane_area(right_area(&app));
+    let lines = i64::from(pane.height);
+    update(&mut app, pane_frame(0, None, 0..lines));
+    assert_eq!(stream_scrollback(&app), Some(0));
+    (app, pane)
+}
+
+#[test]
+fn a_drag_past_the_top_edge_scrolls_the_pane_history() {
+    let (mut app, pane) = agent_pane(8);
+    assert_eq!(rows(&app, pane)[0], "line 0");
+    let (x, y) = locate(&app, "line 2", pane);
+    click(&mut app, (x + 3, y));
+    // The status line of the Agent view is above the pane.
+    drag(&mut app, (x + 3, pane.y - 1));
+    assert!(app.edge_scroll_due());
+    update(&mut app, Msg::EdgeScroll);
+    assert_eq!(app.agent_scroll, 1);
+    assert_eq!(stream_scrollback(&app), Some(1));
+    // The next step waits for the frame of the history.
+    update(&mut app, Msg::EdgeScroll);
+    assert_eq!(app.agent_scroll, 1);
+    assert_eq!(rows(&app, pane)[0], "line 0", "the old frame");
+
+    update(&mut app, pane_frame(1, Some(2), -1..8));
+    assert_eq!(rows(&app, pane)[..2], ["hist 1", "line 0"]);
+    assert_eq!(
+        reversed(&app).last(),
+        Some(&(x + 3, y + 1)),
+        "the press moved down"
+    );
+    update(&mut app, Msg::EdgeScroll);
+    assert_eq!(app.agent_scroll, 2);
+    update(&mut app, pane_frame(2, Some(2), -2..8));
+    update(&mut app, Msg::EdgeScroll);
+    assert_eq!(app.agent_scroll, 2, "the top of the history");
+    assert_eq!(rows(&app, pane)[0], "hist 2");
+    assert_eq!(reversed(&app).first(), Some(&(pane.x, pane.y)));
+
+    let cmds = release(&mut app, (x + 3, pane.y - 1));
+    assert_eq!(copied(&cmds), ["hist 2\nhist 1\nline 0\nline 1\nline"]);
+    assert_eq!(stream_scrollback(&app), Some(2));
+}
+
+#[test]
+fn a_drag_past_the_bottom_edge_scrolls_the_pane_to_the_live_end() {
+    let (mut app, pane) = agent_pane(8);
+    app.agent_scroll = 5;
+    update(&mut app, Msg::Tick(clock()));
+    assert_eq!(stream_scrollback(&app), Some(5));
+    update(&mut app, pane_frame(5, Some(40), -5..8));
+    assert_eq!(rows(&app, pane)[0], "hist 5");
+
+    // The first press gives the live focus, and the pane goes to the live
+    // end. The selection starts on the text that the screen then shows.
+    let (x, y) = locate(&app, "hist 4", pane);
+    click(&mut app, (x + 2, y));
+    assert!(app.focus.is_some());
+    assert_eq!(app.agent_scroll, 0);
+    drag(&mut app, (x + 3, y));
+    assert_eq!(copied(&release(&mut app, (x + 3, y))), ["ne"]);
+    app.agent_scroll = 5;
+    update(&mut app, Msg::Tick(clock()));
+    update(&mut app, pane_frame(5, Some(40), -5..8));
+
+    // With the live focus, a press keeps the scroll position.
+    click(&mut app, (x + 2, y));
+    assert_eq!(app.agent_scroll, 5);
+    let below = (x, app.areas().status.y);
+    drag(&mut app, below);
+    update(&mut app, Msg::EdgeScroll);
+    assert_eq!(app.agent_scroll, 4);
+    assert_eq!(rows(&app, pane)[0], "hist 4", "the old frame has the line");
+    assert_eq!(
+        stream_scrollback(&app),
+        Some(4),
+        "the frame keeps the press"
+    );
+    update(&mut app, pane_frame(4, Some(40), -4..8));
+    update(&mut app, Msg::EdgeScroll);
+    assert_eq!(app.agent_scroll, 3);
+    assert_eq!(rows(&app, pane)[0], "hist 3", "the press is above the pane");
+    assert_eq!(stream_scrollback(&app), Some(4));
+    assert_eq!(edge_ticks(&mut app, 20), 3, "the frame has the lines");
+    assert_eq!(app.agent_scroll, 0, "the live end");
+    assert_eq!(rows(&app, pane)[0], "line 0");
+    assert_eq!(stream_scrollback(&app), Some(4));
+
+    let cmds = release(&mut app, below);
+    let lines: Vec<String> = (0..8).map(|n| format!("line {n}")).collect();
+    assert_eq!(
+        copied(&cmds),
+        [format!(
+            "st 4\nhist 3\nhist 2\nhist 1\n{}",
+            lines.join("\n")
+        )]
+    );
+    assert_eq!(stream_scrollback(&app), Some(0), "the live end again");
+}
+
+#[test]
+fn a_pane_in_the_alternate_screen_does_not_scroll_for_a_drag() {
+    let (mut app, pane) = agent_pane(8);
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: PANE.to_owned(),
+            scrollback: 0,
+            text: Text::raw("full\nscreen"),
+            cursor: None,
+            alternate: true,
+            history: None,
+        },
+    );
+    let (x, y) = locate(&app, "screen", pane);
+    click(&mut app, (x + 2, y));
+    drag(&mut app, (x, pane.y - 1));
+    update(&mut app, Msg::EdgeScroll);
+    assert_eq!(app.agent_scroll, 0);
+    assert!(app.stream.as_ref().is_some_and(|t| t.scrollback == 0));
+    let cmds = release(&mut app, (x, pane.y - 1));
+    assert_eq!(copied(&cmds), ["full\nscr"]);
+}
+
+#[test]
+fn a_press_on_the_status_line_selects_the_screen_text() {
+    let (mut app, pane) = agent_pane(8);
+    let right = right_area(&app);
+    click(&mut app, (right.x, right.y));
+    drag(&mut app, (right.x + 5, pane.y));
+    assert!(!app.edge_scroll_due());
+    let cmds = release(&mut app, (right.x + 5, pane.y));
+    let text = copied(&cmds)[0];
+    assert!(text.ends_with("\nline 0"), "{text}");
 }
