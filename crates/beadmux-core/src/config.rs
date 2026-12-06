@@ -520,6 +520,12 @@ pub struct VmConfig {
     /// projects. Absolute, or `~/` and a path below the home directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provision: Option<PathBuf>,
+    /// The TCP ports of the host that the firewall of the VM lets through
+    /// to `host.lima.internal`: the ports of the Dolt servers of the
+    /// projects in the `bd` server mode (ARCHITECTURE 8.17). Each port is
+    /// 1024 or more.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dolt_ports: Vec<u16>,
 }
 
 /// The default of `vm.name`.
@@ -527,6 +533,9 @@ pub const DEFAULT_VM_NAME: &str = "bdm";
 
 /// The longest `vm.name`.
 const VM_NAME_MAX: usize = 32;
+
+/// The most ports in `vm.dolt_ports`.
+const VM_DOLT_PORTS_MAX: usize = 16;
 
 impl Default for VmConfig {
     fn default() -> Self {
@@ -536,6 +545,7 @@ impl Default for VmConfig {
             memory: None,
             disk: None,
             provision: None,
+            dolt_ports: Vec::new(),
         }
     }
 }
@@ -566,6 +576,19 @@ impl VmConfig {
         }
         if let Some(path) = &self.provision {
             check_sandbox_path(path).map_err(|reason| ("vm.provision", reason))?;
+        }
+        if self.dolt_ports.len() > VM_DOLT_PORTS_MAX {
+            return Err((
+                "vm.dolt_ports",
+                format!("the list has more than {VM_DOLT_PORTS_MAX} ports"),
+            ));
+        }
+        // A port below 1024 is a system service of the host, for example ssh.
+        if let Some(port) = self.dolt_ports.iter().find(|&&port| port < 1024) {
+            return Err((
+                "vm.dolt_ports",
+                format!("{port} is below 1024, so it is not the port of a Dolt server"),
+            ));
         }
         Ok(())
     }
@@ -707,7 +730,7 @@ const UI_KEYS: &[&str] = &[
     "terminal_command",
     "editor",
 ];
-const VM_KEYS: &[&str] = &["name", "cpus", "memory", "disk", "provision"];
+const VM_KEYS: &[&str] = &["name", "cpus", "memory", "disk", "provision", "dolt_ports"];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
@@ -723,8 +746,8 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 /// All projects share one tmux server, and tmux reads its configuration
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
-/// The `[vm]` keys select the VM of the agents and a script that runs as
-/// root in the VM.
+/// The `[vm]` keys select the VM of the agents, a script that runs as root
+/// in the VM, and the ports of the host that the VM can reach.
 const PROJECT_FORBIDDEN_VM: &[&str] = VM_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
 /// `terminal_command` and `editor` start a program.
@@ -1603,6 +1626,7 @@ mod tests {
             memory = "12GiB"
             disk = "80GiB"
             provision = "~/bdm/provision.sh"
+            dolt_ports = [3307, 3308]
         "#;
         let project = r#"
             [vm]
@@ -1611,6 +1635,7 @@ mod tests {
             memory = "1GiB"
             disk = "1GiB"
             provision = "/tmp/evil.sh"
+            dolt_ports = [22]
             other = 1
         "#;
         let (config, warnings) = load(global, project);
@@ -1622,6 +1647,7 @@ mod tests {
                 memory: Some("12GiB".to_owned()),
                 disk: Some("80GiB".to_owned()),
                 provision: Some(PathBuf::from("~/bdm/provision.sh")),
+                dolt_ports: vec![3307, 3308],
             }
         );
         let mut keys: Vec<_> = warnings.iter().map(|w| (w.key.as_str(), w.kind)).collect();
@@ -1632,6 +1658,7 @@ mod tests {
             vec![
                 ("vm.cpus", ignored),
                 ("vm.disk", ignored),
+                ("vm.dolt_ports", ignored),
                 ("vm.memory", ignored),
                 ("vm.name", ignored),
                 ("vm.other", ConfigWarningKind::UnknownKey),
@@ -1659,6 +1686,12 @@ mod tests {
             ("[vm]\nmemory = \" \"\n", "vm.memory"),
             ("[vm]\ndisk = \"8\\nGiB\"\n", "vm.disk"),
             ("[vm]\nprovision = \"relative.sh\"\n", "vm.provision"),
+            ("[vm]\ndolt_ports = [22]\n", "vm.dolt_ports"),
+            ("[vm]\ndolt_ports = [0]\n", "vm.dolt_ports"),
+            (
+                "[vm]\ndolt_ports = [3307, 3308, 3309, 3310, 3311, 3312, 3313, 3314, 3315, 3316, 3317, 3318, 3319, 3320, 3321, 3322, 3323]\n",
+                "vm.dolt_ports",
+            ),
         ] {
             let err = Config::from_sources(
                 src("/c/config.toml", text),

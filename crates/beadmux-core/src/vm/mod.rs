@@ -8,11 +8,15 @@
 //! The VM has a bare repository for each project (`git`). The host pushes
 //! the base branch to it and fetches the bead branches from it.
 //!
+//! `bd` in the VM uses the Dolt server of the project on the host (`dolt`).
+//! The firewall of the VM lets the ports of `vm.dolt_ports` through.
+//!
 //! `bdm` runs `limactl`, `ssh-keygen`, `ssh` and `git` with argv elements. A
 //! value of the global configuration goes into the Lima YAML, the provision
 //! script, the ssh config and the remote command of ssh only in quoted form
 //! (`quote`).
 
+mod dolt;
 mod git;
 mod lima;
 mod provision;
@@ -21,9 +25,10 @@ mod ssh;
 
 use std::path::{Path, PathBuf};
 
+pub use dolt::{BEADS_CREDENTIALS_FILE_ENV, HostDolt, VM_DOLT_HOST, VmBd, check_firewall};
 pub use git::{BeadRef, PROJECTS_DIR, REMOTE, VmProject, VmRemote};
 pub use lima::{Instance, Limactl, VmState, lima_yaml};
-pub use provision::{BdRelease, provision_script};
+pub use provision::{BdRelease, provision_script, provisioned_host_ports};
 pub use ssh::{LOGIN_SCRIPT, TOKEN_FILE, ensure_key, login_args, ssh_config, write_ssh_config};
 
 use crate::config::VmConfig;
@@ -125,15 +130,16 @@ pub struct VmSpec<'a> {
     pub public_key: &'a str,
     /// The `bd` release of the VM.
     pub bd: &'a BdRelease,
-    /// The ports of the host that the firewall of the VM lets through, for
-    /// example the port of a Dolt server.
+    /// The ports of the host that the firewall of the VM lets through to
+    /// `host.lima.internal`: `vm.dolt_ports`.
     pub host_ports: &'a [u16],
     /// The text of the script of `vm.provision`.
     pub extra_provision: Option<&'a str>,
 }
 
 impl<'a> VmSpec<'a> {
-    /// The spec of `config`. The firewall lets no host port through.
+    /// The spec of `config`. The firewall lets the ports of
+    /// `vm.dolt_ports` through to the host.
     pub fn new(
         config: &'a VmConfig,
         public_key: &'a str,
@@ -146,7 +152,7 @@ impl<'a> VmSpec<'a> {
             disk: config.disk.as_deref(),
             public_key,
             bd,
-            host_ports: &[],
+            host_ports: &config.dolt_ports,
             extra_provision,
         }
     }
@@ -233,12 +239,65 @@ pub enum VmError {
         /// The error output of git, without control characters.
         message: String,
     },
+    /// `bd` in the VM cannot use the Dolt server of the workspace.
+    #[error("bd in the VM cannot use the Dolt server of the project: {0}")]
+    DoltVm(String),
+    /// No connection to the Dolt server of the workspace on the host.
+    #[error(
+        "the Dolt server of the project does not run at {address} ({error}). Start it with {start}"
+    )]
+    DoltDown {
+        /// The address: `127.0.0.1:<port>` or the path of the socket.
+        address: String,
+        /// The error of the connection.
+        error: String,
+        /// The command that starts the server, in backticks.
+        start: String,
+    },
+    /// The firewall of the VM does not let the port of the Dolt server
+    /// through.
+    #[error("{}", dolt_port_text(name, *port, *configured))]
+    DoltPortClosed {
+        /// The name of the VM.
+        name: String,
+        /// The port of the Dolt server on the host.
+        port: u16,
+        /// True when `vm.dolt_ports` has the port.
+        configured: bool,
+    },
+    /// The setup of the Dolt user or of the `bd` configuration in the VM
+    /// failed.
+    #[error("cannot {action}: {message}")]
+    Dolt {
+        /// What `bdm` tried to do.
+        action: String,
+        /// The error output, without control characters and without the
+        /// password.
+        message: String,
+    },
     /// The `bd` version of the host has no major, minor and patch number.
     #[error("the bd version {0:?} has no major, minor and patch number")]
     BdVersion(String),
     /// A file operation failed.
     #[error(transparent)]
     Core(#[from] CoreError),
+}
+
+/// The text of [`VmError::DoltPortClosed`].
+fn dolt_port_text(name: &str, port: u16, configured: bool) -> String {
+    let start =
+        format!("the firewall of the VM {name} does not let the port {port} of the host through");
+    if configured {
+        format!(
+            "{start}: vm.dolt_ports has the port, but the VM is older. Run `limactl delete {name}` \
+             and `bdm vm init` to make the VM again"
+        )
+    } else {
+        format!(
+            "{start}: add {port} to vm.dolt_ports in the global configuration file, then run \
+             `limactl delete {name}` and `bdm vm init` to make the VM again"
+        )
+    }
 }
 
 #[cfg(test)]

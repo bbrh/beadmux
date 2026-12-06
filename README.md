@@ -509,6 +509,7 @@ bdm vm stop                     # Stop the VM
 bdm vm status                   # Show the state of the VM and its files
 bdm vm login                    # Log in Claude Code in the VM as the user agent
 bdm vm sync                     # Make the clone of the git project in the VM, push the base branch, fetch the bead branches
+bdm vm dolt                     # Let bd in the VM use the Dolt server of the project (see "bd in the VM")
 ```
 
 The VM:
@@ -531,7 +532,8 @@ The VM:
   ranges `fc00::/7`, `fe80::/10` and `ff00::/8`. DNS goes only to the DNS
   server of the VM. IPv6 is off in the VM. Traffic to public addresses,
   for example `api.anthropic.com`, GitHub and crates.io, goes out. The
-  rules apply to all users of the VM.
+  rules apply to all users of the VM. The only open ports of the host are
+  the ports of `vm.dolt_ports`, for the Dolt servers of the projects.
 - The files of the VM are in `vm/<name>/` of the `bdm` data directory: the
   Lima config `lima.yaml`, a copy of the provision script `provision.sh`,
   the ssh key `id_ed25519` and the ssh config `ssh_config`.
@@ -554,6 +556,71 @@ directory, so code goes between the host and the VM only through git:
   `git fetch bdm-vm` does not work. To fetch by hand, run
   `GIT_SSH_COMMAND="ssh -F '<data>/vm/<name>/ssh_config'" git -c transfer.fsckObjects=true -c fetch.fsckObjects=true fetch bdm-vm`.
 
+### `bd` in the VM
+
+The VM has no `.beads` directory of the host, so `bd` in the VM uses the
+Dolt server mode of `bd`: a Dolt server on `127.0.0.1` of the Mac. `bd` in
+the VM connects to `host.lima.internal:<port>`, and Lima sends this
+connection to `127.0.0.1:<port>` of the Mac. A Dolt user of the VM has
+rights only on the database of the project.
+
+`bdm` does not start the Dolt server and does not convert a database. To
+move a project from the embedded mode to the server mode:
+
+1. Stop the bead sessions of the project and close `bdm`.
+2. Note the issue prefix (`prefix` in the output of `bd where --json`).
+3. Make a backup outside the repository, and export all issues:
+
+   ```bash
+   B="$HOME/beads-backup/$(basename "$PWD")-$(date +%Y%m%d-%H%M%S)"
+   mkdir -p "$B"
+   cp -a .beads "$B/beads"
+   bd export --all -o "$B/issues.jsonl"
+   ```
+
+4. Move the embedded workspace out of the project, and make a workspace in
+   the server mode. `bd` starts and manages its own Dolt server on the port
+   (here 3307) on `127.0.0.1`:
+
+   ```bash
+   mv .beads "$B/beads-embedded"
+   bd init --server --server-port 3307 --prefix <prefix> --skip-hooks --skip-agents
+   bd import "$B/issues.jsonl"
+   bd list
+   ```
+
+5. Compare `bd list` with the list before the move, and commit the changed
+   files of `.beads`. The Dolt history of the embedded database stays only
+   in the backup. To go back, remove `.beads` and move `$B/beads` back to
+   `.beads`.
+
+Then, once for each project:
+
+1. Add the port to `vm.dolt_ports` in the global file. The firewall gets
+   the ports when `bdm vm init` makes the VM. For a new port, run
+   `limactl delete <name>` and `bdm vm init` again.
+2. Start the Dolt server: `bd dolt start` in the project. `bdm vm init`,
+   `bdm vm start` and `bdm doctor` show the command when the server does
+   not run.
+3. Run `bdm vm dolt` in the project. It makes the Dolt user
+   `bdm_vm_<hash>` with a new random password, and gives it all rights on
+   the project database and no other rights. `bdm` runs
+   `dolt --host 127.0.0.1 --port <port> --no-tls sql` and sends the SQL on
+   the standard input. `dolt` connects as `root` without a password, or as
+   `DOLT_CLI_USER` with `DOLT_CLI_PASSWORD`. Then `bdm` writes the `bd`
+   configuration to `/home/agent/projects/<project key>/.beads` in the VM:
+   `metadata.json` (`host.lima.internal`, the database, the user),
+   `dolt-server.port`, and the password in `dolt-credentials` (mode 600).
+   The password goes only through the standard input of `dolt` and `ssh`.
+   `bdm` does not keep it on the host. Run `bdm vm dolt` again to get a new
+   password.
+
+`bd` in the VM needs `BEADS_DIR=/home/agent/projects/<project key>/.beads`
+and `BEADS_CREDENTIALS_FILE=/home/agent/projects/<project key>/.beads/dolt-credentials`.
+The runner of the VM sets them. `bdm doctor` shows the line `dolt server`
+for a workspace in the server mode, and an error when the server does not
+run.
+
 `bdm vm login` runs `claude setup-token` in the VM as `agent`. Open the
 URL, log in, and paste the token that `claude setup-token` shows into the
 prompt. The token stays in the VM, in `/home/agent/.config/bdm/claude-token`
@@ -573,6 +640,7 @@ name = "bdm"           # the name of the Lima instance
 # memory = "8GiB"      # default: the default of Lima
 # disk = "100GiB"      # default: the default of Lima
 # provision = "~/.config/bdm/vm-provision.sh"  # an extra script that runs as root in the VM, for example for the toolchains of your projects
+# dolt_ports = [3307]  # the ports of the Dolt servers on the Mac that the VM can reach (1024 or more)
 ```
 
 Limits:
@@ -590,6 +658,10 @@ Limits:
   warning when the VM has a mount or ssh agent forwarding.
 - A change of `[vm]`, of the extra script or of the `bd` version needs
   `limactl delete <name>` and a new `bdm vm init`.
+- The agents can read the password of the Dolt user of the VM. With it,
+  they can change or delete the project database, but they cannot read
+  other databases of the server. Each process on the Mac that has the
+  password can also use it.
 
 ## Not in version 1
 

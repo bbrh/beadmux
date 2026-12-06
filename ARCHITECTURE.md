@@ -164,7 +164,7 @@ beadmux/
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── notify.rs       # desktop notifications
-│   │       ├── vm/             # the Lima VM of the agents (8.15): lima.rs, provision.rs, ssh.rs, quote.rs; git.rs: the clone of a project (8.16)
+│   │       ├── vm/             # the Lima VM of the agents (8.15): lima.rs, provision.rs, ssh.rs, quote.rs; git.rs: the clone of a project (8.16); dolt.rs: bd in the VM (8.17)
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
@@ -2332,12 +2332,13 @@ or a test in a worktree can run code of the agent.
 Layer 2 of the sandbox is one Lima VM for each machine. The agents of a
 later runner (`agent.runner = "vm"`) run in this VM as the Linux user
 `agent`. This section tells how `bdm` makes the VM. 8.16 tells how the VM
-keeps a clone of each project. The Dolt server mode for `bd` in the VM and
-the start of agent sessions in the VM are later work.
+keeps a clone of each project. 8.17 tells how `bd` in the VM uses the Dolt
+server of the project on the host. The start of agent sessions in the VM
+is later work.
 
 **The commands.** `bdm vm` reads only the global configuration file,
-because only that file can set `[vm]` (11). It runs `limactl`, `ssh-keygen`
-and `ssh` from the `PATH`, with argv elements.
+because only that file can set `[vm]` (11). It runs `limactl`, `ssh-keygen`,
+`ssh`, `git`, `bd` and `dolt` from the `PATH`, with argv elements.
 
 | Command | Work |
 | --- | --- |
@@ -2346,6 +2347,12 @@ and `ssh` from the `PATH`, with argv elements.
 | `bdm vm stop` | Needs the instance. Runs `limactl stop <name>`. |
 | `bdm vm status` | Shows the name, the state, and the paths of `lima.yaml` and of the ssh config. Exit code 1 when `limactl` is missing or fails. |
 | `bdm vm login` | Needs a running instance. Writes the ssh config again and runs `ssh -F <ssh config> -t -- <name> <LOGIN_SCRIPT>`. |
+| `bdm vm sync` | The clone of the project (8.16). |
+| `bdm vm dolt` | The Dolt user of the VM and the `bd` configuration of the project in the VM (8.17). |
+
+In a workspace in the `bd` server mode, `bdm vm init` and `bdm vm start`
+also check the Dolt server of the project and the firewall port (8.17),
+and show warnings.
 
 **The files.** `VmFiles` (`vm/mod.rs`) gives the paths in
 `<data>/vm/<name>/`. The directory has the mode 700.
@@ -2440,8 +2447,8 @@ has these rules, in this order:
 7. The ports of `VmSpec::host_ports` to the set `host`, the IPv4 addresses
    of `host.lima.internal` (`getent ahostsv4`). The set and the rule exist
    only when there is a port. Without an address, the script then stops
-   with an error. `bdm vm init` gives no host port now. The Dolt child
-   (`bdd-gyn.5`) adds the port of the Dolt server.
+   with an error. The ports come from `vm.dolt_ports`: the ports of the
+   Dolt servers of the projects (8.17).
 8. Drop to the set `private4`: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`
    (carrier-grade NAT, also VPNs such as Tailscale), `127.0.0.0/8`,
    `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.168.0.0/16`
@@ -2557,8 +2564,9 @@ shows the line `vm`.
   put a secret into the script of `vm.provision`.
 - The agents cannot reach private networks, for example a company
   proxy, a private package registry, or a service on the LAN or on the
-  Mac. `bdm` has no setting that opens a private address now. A later
-  global setting can add one, next to `VmSpec::host_ports`.
+  Mac. Only `vm.dolt_ports` opens ports of the host (8.17). A later
+  global setting can open other private addresses, next to
+  `VmSpec::host_ports`.
 - The firewall does not filter vsock.
 - DNS to the DNS server of the VM is open. A command of an agent can send
   data out in DNS queries, as it can to any public address.
@@ -2594,7 +2602,8 @@ its remotes, so they give the same key.
 
 | Path | Content |
 | --- | --- |
-| `/home/agent/projects/<key>` | The project directory (`VmProject::dir`). The Dolt child (`bdd-gyn.5`) writes the `bd` configuration here. |
+| `/home/agent/projects/<key>` | The project directory (`VmProject::dir`). |
+| `/home/agent/projects/<key>/.beads` | The `bd` configuration of the project (`VmProject::beads_dir`, 8.17). |
 | `/home/agent/projects/<key>/repo.git` | The bare repository (`VmProject::repo`). |
 | `/home/agent/projects/<key>/worktrees/<session>` | The worktrees of the sessions (`VmProject::worktrees`). The VM start child (`bdd-gyn.7`) makes them with `git worktree add` from the bare repository. |
 
@@ -2739,6 +2748,138 @@ runs the real ssh or starts a VM.
   the bare repository. Then the start fails.
 - The host keeps the remote-tracking branch of a bead branch that an
   agent deleted, until the operator removes it.
+
+### 8.17 `bd` in the VM
+
+The VM mounts no project directory, so `bd` in the VM cannot open the
+embedded database in `.beads`. Thus `bd` in the VM uses the server mode of
+`bd`: a Dolt sql-server on the loopback address of the host. `bd` in the
+VM connects to `host.lima.internal:<port>`. Lima sends this connection to
+`127.0.0.1:<port>` of the host (checked with Lima 2.3 and `vz`: a server
+on `127.0.0.1` of the Mac answers). `crates/beadmux-core/src/vm/dolt.rs`
+has the code.
+
+**The server.** `bdm` does not start the Dolt server and does not convert
+a database. The operator moves the project to the server mode (README
+gives the steps, with a backup of `.beads`) and starts the server with
+`bd dolt start`. `HostDolt::of_workspace` reads `metadata.json` of the
+host workspace. `BdServer::of_workspace` (8.13) gives the address,
+`dolt_database` the database, and `project_id` the project id. In the
+`proxied-server` mode, `bd` starts its proxy only when it needs it, so
+`HostDolt` ignores this mode. As for `bd` 1.3.4, the port comes from the
+port file `.beads/dolt-server.port`, else from `dolt_server_port`. `bdm`
+does not read `BEADS_DOLT_SERVER_PORT` or the key `dolt.port` of the
+configuration files of `bd`.
+
+**The firewall port.** The global key `vm.dolt_ports` is the list of the
+ports. `VmSpec::new` gives it to the firewall (8.15, rule 7). One VM
+serves all projects, and each project can have its own server, so the key
+is a list: at most 16 ports, each 1024 or more. A lower port is a system
+service of the host, for example ssh. Only the global file can set the
+key (11). Lima keeps the provision script in the configuration of the
+instance and runs it at each start. Thus a new port needs a new VM:
+`limactl delete <name>` and `bdm vm init`. `check_firewall` reads the
+ports of the rule in the copy `<data>/vm/<name>/provision.sh`
+(`provisioned_host_ports`). When the port is not there, the error tells
+the operator to add the port to `vm.dolt_ports`, or to make the VM again
+when the key has the port.
+
+**`bdm vm dolt`.** The command runs in the project. It needs a running VM,
+a git project and a workspace in the server mode:
+
+1. `VmBd::new` checks the server. It must be a port of `127.0.0.1` or
+   `localhost`, because Lima connects `host.lima.internal` only to
+   `127.0.0.1`. A Unix socket, `::1` or another host is an error. The
+   workspace must give the port and `dolt_database`. The database name
+   goes into SQL and the project id goes into a shell script, so the
+   database name can have only ASCII letters, digits, `_` and `-`, and the
+   project id only ASCII letters, digits and `-`, each at most 64
+   characters.
+2. `check_firewall` checks the port.
+3. `HostDolt::check_running` connects to `127.0.0.1:<port>` with a time
+   limit of 2 seconds. No connection gives `VmError::DoltDown` with
+   `bd dolt start`.
+4. `VmBd::install` makes a new random password: 64 hex characters from two
+   version 4 UUIDs. It runs `dolt --host 127.0.0.1 --port <port> --no-tls
+   sql` with argv elements, and sends this SQL on the standard input:
+
+   ```sql
+   DROP USER IF EXISTS 'bdm_vm_<hash>'@'%';
+   CREATE USER 'bdm_vm_<hash>'@'%' IDENTIFIED BY '<password>';
+   GRANT ALL PRIVILEGES ON `<database>`.* TO 'bdm_vm_<hash>'@'%';
+   ```
+
+   `<hash>` is the FNV-1a 64 hash (16 hex characters) of
+   `<vm name>/<project key>`, so each VM has its own user for a project.
+   The user name has 23 characters. The host part is `%`, because the
+   server listens only on the loopback address, and the connections of
+   Lima come from there. `dolt` connects as `DOLT_CLI_USER` (default
+   `root`) with `DOLT_CLI_PASSWORD` (default empty) of the environment of
+   the operator. An error output of `dolt` can show the SQL, so `bdm`
+   replaces the password in it with `<password>`.
+5. It runs `ssh -F <ssh config> -- <name> <script>` with argv elements, and
+   sends the password and a line break on the standard input. The shell
+   of `agent` runs the script. The script comes only from fixed text, the
+   project key, the port, the user, and the checked database name and
+   project id, in single quotes (`sh_quote`). It reads the password with
+   `read -r`, stops when the password is empty, and writes each file
+   through a new temporary file and `mv`, with `umask 077`.
+
+Each run makes the user again with a new password. The password goes only
+through the standard input of `dolt` and `ssh`: never into an argument, a
+file of the host, the repository or the configuration of `bdm`.
+
+**The `bd` configuration in the VM.** In
+`/home/agent/projects/<key>/.beads` (`VmProject::beads_dir`, mode 700):
+
+| File | Content |
+| --- | --- |
+| `metadata.json` | `backend` and `database` `dolt`, `dolt_mode` `server`, `dolt_server_host` `host.lima.internal`, `dolt_server_user`, `dolt_database`, and the `project_id` of the host workspace. |
+| `dolt-server.port` | The port. `bd` 1.3.4 reads the port from this file first, and shows a warning for `dolt_server_port` in `metadata.json`. |
+| `dolt-credentials` | `[host.lima.internal:<port>]` and `password = <password>`, the credentials file of `bd`. Mode 600. |
+
+The files have the mode 600, and `agent` owns them. `bd` needs no
+`config.yaml`. A host that is not on this machine turns off the automatic
+start of a Dolt server in `bd`. `bd` reads the password from
+`BEADS_DOLT_PASSWORD`, else from the section `<host>:<port>` of the
+credentials file. The default credentials file
+(`~/.config/beads/credentials`) has one section for each host and port,
+but projects on one server have different users, so each project has its
+own file.
+
+**For the runner of the VM (`bdd-gyn.7`).** `VmProject::bd_env` gives
+`BEADS_DIR=/home/agent/projects/<key>/.beads` and
+`BEADS_CREDENTIALS_FILE=/home/agent/projects/<key>/.beads/dolt-credentials`.
+The launch plan of a VM session puts them into the `env` of the plan file,
+which wins over the reduced environment of `bdm agent-exec`.
+
+**The checks.** In a workspace in the `bd` server mode, `bdm vm init` and
+`bdm vm start` show a warning when the Dolt server does not answer, with
+the start command, and when the firewall of the VM does not let its port
+through. `bdm doctor` shows the line `dolt server` for a server on this
+machine: `ok  runs at 127.0.0.1:<port>`, or `error` with the text of
+`VmError::DoltDown` and the exit code 1. For a socket, the start command
+is `dolt sql-server --socket <path>`. A server on another machine, a
+workspace without a port, and the `proxied-server` mode give no line.
+
+**The host.** `BdCli` and the `http` backend need no change: `bd` on the
+host reads `metadata.json` and connects to its server, and 7.2, 7.3 and
+7.6 tell how `bdm` works in the server mode.
+
+**Limits.**
+
+- The agents can read the password. With it, they can change or delete
+  the project database, but they cannot read other databases of the
+  server. Each process on the host that has the password can use the
+  user too.
+- Dolt keeps the users in the privilege file of the server, by default
+  `.doltcfg/privileges.db` in its data directory. A server with another
+  privilege file needs `bdm vm dolt` again.
+- The connection between the VM and the server has no TLS. It stays in
+  the machine.
+- The sandbox of Claude Code (8.13) blocks a connection of `bd` to a port
+  on another machine. A sandboxed agent in the VM needs a rule for
+  `host.lima.internal:<port>` from the runner of the VM (`bdd-gyn.7`).
 
 ## 9. TUI
 
@@ -3327,6 +3468,7 @@ name = "bdm"                   # the name of the Lima instance: 1 to 32 letters,
 # memory = "8GiB"              # default: the default of Lima
 # disk = "100GiB"              # default: the default of Lima
 # provision = "~/.config/bdm/vm-provision.sh" # an extra script that runs as root in the VM after the script of bdm
+# dolt_ports = [3307]          # the ports of the host that the firewall of the VM lets through, for the Dolt servers (8.17); each port 1024 or more, at most 16
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
@@ -3357,8 +3499,9 @@ project file cannot set other Codex keys with it.
 beads has the same rule for `.beads/.env`. `bdm` also ignores the `[tmux]`
 section in `.bdm.toml`, with a warning, because all projects share one tmux
 server. `bdm` ignores the `[vm]` section in `.bdm.toml` too, with a
-warning: it selects the VM of the agents, and `vm.provision` selects a
-script that runs as root in the VM (8.15).
+warning: it selects the VM of the agents, `vm.provision` selects a
+script that runs as root in the VM (8.15), and `vm.dolt_ports` opens ports
+of the host to the VM (8.17).
 
 ## 12. Errors and logs
 

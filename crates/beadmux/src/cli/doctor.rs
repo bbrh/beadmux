@@ -17,6 +17,10 @@
 //! `vm.name` (ARCHITECTURE 8.15). A missing `limactl` gives a warning, but
 //! does not change the exit code.
 //!
+//! In a workspace in the `bd` server mode, the command connects to the Dolt
+//! server on this machine (ARCHITECTURE 8.17). A server that does not
+//! answer gives an error with the start command, and the exit code 1.
+//!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
 
@@ -26,7 +30,7 @@ use std::process::ExitCode;
 use beadmux_beads::{BdCli, BdCliConfig};
 use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
 use beadmux_core::agent::sandbox::{BdServer, home_dir, socket_paths};
-use beadmux_core::vm::{Limactl, VmError, VmState};
+use beadmux_core::vm::{HostDolt, Limactl, VmError, VmState};
 use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
@@ -96,6 +100,13 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             warnings.extend(server_warnings(&sandboxed, &server, allowed));
         }
     }
+    let dolt = match &workspace {
+        Ok((workspace, _)) => match HostDolt::of_workspace(workspace) {
+            Some(host) => dolt_state(host.check_running().await),
+            None => None,
+        },
+        Err(_) => None,
+    };
     let limactl = Limactl::default();
     let ((tools, agent_clis), version, vm_state) = tokio::join!(
         ToolReport::check_all(&bd, &config, &agents),
@@ -116,6 +127,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         sandbox: SandboxState::check(config.agent.sandbox),
         limactl,
         vm: format!("{} · {}", config.vm.name, vm_state.line()),
+        dolt,
         unsandboxed,
         agents: agent_clis,
         default_agent: config.agent.default.clone(),
@@ -143,6 +155,16 @@ fn limactl_state(version: Result<String, VmError>) -> ToolState {
             ToolState::Missing("install Lima 1.0 or later, for example `brew install lima`".into())
         }
         Err(err) => ToolState::Error(err.to_string()),
+    }
+}
+
+/// The line of the Dolt server from the result of
+/// [`HostDolt::check_running`]. `None`: `bdm` does not check the server.
+fn dolt_state(result: Result<Option<String>, VmError>) -> Option<ToolState> {
+    match result {
+        Ok(Some(address)) => Some(ToolState::Ok(format!("runs at {address}"))),
+        Ok(None) => None,
+        Err(err) => Some(ToolState::Error(err.to_string())),
     }
 }
 
@@ -245,6 +267,9 @@ struct Report {
     limactl: ToolState,
     /// The name and the state of the VM of the agents.
     vm: String,
+    /// The Dolt server of a workspace in the `bd` server mode, when `bdm`
+    /// checks it.
+    dolt: Option<ToolState>,
     /// The ids of the agents without a sandbox, when the sandbox is on.
     unsandboxed: Vec<String>,
     /// The id and the CLI state of each agent definition.
@@ -271,6 +296,7 @@ impl Report {
         tools.iter().all(|tool| tool.is_ok())
             && self.workspace.is_ok()
             && !matches!(self.sandbox, SandboxState::Missing(_))
+            && !matches!(self.dolt, Some(ToolState::Error(_)))
     }
 
     fn render(&self) -> String {
@@ -293,6 +319,9 @@ impl Report {
             Ok((workspace, root)) => {
                 lines.push(("workspace".to_owned(), path(workspace)));
                 lines.push(("project root".to_owned(), path(root)));
+                if let Some(dolt) = &self.dolt {
+                    lines.push(("dolt server".to_owned(), tool(dolt)));
+                }
             }
             Err(err) => lines.push(("workspace".to_owned(), format!("missing  {err}"))),
         }
@@ -405,6 +434,7 @@ mod tests {
             sandbox: SandboxState::Ok("Seatbelt (sandbox-exec)"),
             limactl: ToolState::Ok("limactl version 1.2.1".into()),
             vm: "bdm · Running · ssh 127.0.0.1:60022".into(),
+            dolt: None,
             unsandboxed: vec!["opencode".into()],
             default_agent: "claude".into(),
             workspace,
@@ -567,6 +597,38 @@ note: a note
         );
         assert!(
             has_line(&text, "vm", "bdm · limactl is not installed"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_dolt_server_that_does_not_run_is_an_error() {
+        let mut report = report(
+            ToolState::Ok("2.1.0".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        assert_eq!(dolt_state(Ok(None)), None);
+        report.dolt = dolt_state(Ok(Some("127.0.0.1:3307".into())));
+        assert!(report.is_healthy());
+        assert!(has_line(
+            &report.render(),
+            "dolt server",
+            "ok       runs at 127.0.0.1:3307"
+        ));
+        report.dolt = dolt_state(Err(VmError::DoltDown {
+            address: "127.0.0.1:3307".into(),
+            error: "Connection refused (os error 61)".into(),
+            start: "`bd dolt start` in the project".into(),
+        }));
+        assert!(!report.is_healthy());
+        let text = report.render();
+        assert!(
+            has_line(
+                &text,
+                "dolt server",
+                "error    the Dolt server of the project does not run at 127.0.0.1:3307 \
+                 (Connection refused (os error 61)). Start it with `bd dolt start` in the project"
+            ),
             "{text}"
         );
     }

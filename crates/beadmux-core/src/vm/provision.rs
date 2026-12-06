@@ -99,6 +99,21 @@ const PRIVATE_IPV6: &[&str] = &[
 /// The sysctl file that turns IPv6 off in the VM.
 const IPV6_SYSCTL_FILE: &str = "/etc/sysctl.d/60-bdm-agent.conf";
 
+/// The start of the firewall rule for the host ports.
+const HOST_PORTS_RULE: &str = "ip daddr @host tcp dport {";
+
+/// The host ports that the firewall of a provision script of `bdm` lets
+/// through: the ports of the rule `ip daddr @host tcp dport { ... } accept`.
+pub fn provisioned_host_ports(script: &str) -> Vec<u16> {
+    script
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix(HOST_PORTS_RULE))
+        .filter_map(|rest| rest.split_once('}'))
+        .flat_map(|(ports, _)| ports.split(','))
+        .filter_map(|port| port.trim().parse().ok())
+        .collect()
+}
+
 /// The provision script of `bdm`. It runs as root. The values of `spec`
 /// are in single quotes, and the host ports are numbers.
 pub fn provision_script(spec: &VmSpec<'_>) -> String {
@@ -220,7 +235,7 @@ pub fn provision_script(spec: &VmSpec<'_>) -> String {
     line("    ip daddr @dns meta l4proto { tcp, udp } th dport 53 accept");
     if !host_ports.is_empty() {
         line(&format!(
-            "    ip daddr @host tcp dport {{ {} }} accept",
+            "    {HOST_PORTS_RULE} {} }} accept",
             host_ports.join(", ")
         ));
     }
@@ -359,6 +374,14 @@ mod tests {
         insta::assert_snapshot!("provision_script", provision_script(&spec(&bd, &[])));
     }
 
+    #[test]
+    fn the_provision_script_with_a_dolt_port_matches_the_snapshot() {
+        let bd = release();
+        let script = provision_script(&spec(&bd, &[3307]));
+        assert_eq!(provisioned_host_ports(&script), [3307]);
+        insta::assert_snapshot!("provision_script_with_a_dolt_port", script);
+    }
+
     /// The index of the first line of `script` that is `rule` after the
     /// spaces at the start.
     fn rule_index(script: &str, rule: &str) -> usize {
@@ -377,7 +400,9 @@ mod tests {
         assert!(rule_index(&script, rule) < rule_index(&script, "ip daddr @private4 drop"));
         assert_eq!(lines_with(&script, "getent ahostsv4 host.lima.internal"), 1);
         assert_eq!(lines_with(&script, "elements = { $host_addrs }"), 1);
+        assert_eq!(provisioned_host_ports(&script), [3307, 3308]);
         let without = provision_script(&spec(&bd, &[]));
+        assert_eq!(provisioned_host_ports(&without), Vec::<u16>::new());
         assert_eq!(lines_with(&without, "tcp dport"), 0);
         assert_eq!(lines_with(&without, "@host"), 0);
         assert_eq!(lines_with(&without, "getent"), 0);

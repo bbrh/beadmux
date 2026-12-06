@@ -96,7 +96,8 @@ pub enum BdServer {
     /// is the real path, when it is different, because the sandbox can
     /// compare the real path.
     Socket(Vec<PathBuf>),
-    /// `dolt_server_host` (default `127.0.0.1`) and `dolt_server_port`.
+    /// `dolt_server_host` (default `127.0.0.1`), and the port of
+    /// `dolt-server.port` or of `dolt_server_port`.
     Port {
         /// The host name or the IP address.
         host: String,
@@ -109,7 +110,9 @@ impl BdServer {
     /// Reads the Dolt server of the workspace. A `dolt_mode` other than
     /// `embedded`, for example `server` or `proxied-server`, or a
     /// `dolt_server_host` on another machine, selects the server mode.
-    /// `None`: the embedded mode, or no readable `metadata.json`.
+    /// `None`: the embedded mode, or no readable `metadata.json`. As for
+    /// `bd`, the port file `<workspace>/dolt-server.port` wins over
+    /// `dolt_server_port`.
     pub fn of_workspace(workspace: &Path) -> Option<Self> {
         let bytes = std::fs::read(workspace.join("metadata.json")).ok()?;
         let meta: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -135,11 +138,14 @@ impl BdServer {
             }
             return Some(Self::Socket(paths));
         }
-        let port = match &meta["dolt_server_port"] {
+        let port_file = std::fs::read_to_string(workspace.join(PORT_FILE))
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        let port = port_file.or_else(|| match &meta["dolt_server_port"] {
             serde_json::Value::Number(n) => n.as_u64(),
             serde_json::Value::String(text) => text.trim().parse().ok(),
             _ => None,
-        };
+        });
         Some(Self::Port {
             host: host.unwrap_or("127.0.0.1").to_owned(),
             port: port
@@ -165,6 +171,10 @@ impl BdServer {
         }
     }
 }
+
+/// The port file of `bd` 1.3.4 in the workspace. `bd` reads the port of its
+/// Dolt server from this file before `dolt_server_port` of `metadata.json`.
+pub const PORT_FILE: &str = "dolt-server.port";
 
 /// The home directory of the user, for the `~/` paths of the settings.
 pub fn home_dir() -> Option<PathBuf> {
@@ -547,6 +557,13 @@ mod tests {
         let server = BdServer::of_workspace(ws).unwrap();
         assert!(server.is_local_port());
         assert_eq!(server.to_string(), "the port ::1:3308");
+        // The port file of bd wins over `dolt_server_port`.
+        std::fs::write(ws.join(PORT_FILE), "3310\n").unwrap();
+        assert_eq!(
+            BdServer::of_workspace(ws).unwrap().to_string(),
+            "the port ::1:3310"
+        );
+        std::fs::remove_file(ws.join(PORT_FILE)).unwrap();
         // A host on another machine selects a server without a mode.
         write(r#"{"dolt_server_host": "db.example", "dolt_server_port": "3307"}"#);
         let server = BdServer::of_workspace(ws).unwrap();

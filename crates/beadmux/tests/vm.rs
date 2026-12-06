@@ -1,6 +1,7 @@
 //! Tests of `bdm vm` and of the VM lines of `bdm doctor` with a fake
-//! `limactl`, a fake `ssh-keygen`, a fake `ssh` and a fake `bd`. The tests
-//! never run the real `limactl` and never start a VM. They need no tmux.
+//! `limactl`, a fake `ssh-keygen`, a fake `ssh`, a fake `bd` and a fake
+//! `dolt`. The tests never run the real `limactl` and never start a VM or
+//! a Dolt server. They need no tmux.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -53,11 +54,23 @@ cmd="$(printf '%s' "$last" | sed -e "s#/home/agent/#$d/vm-home/#g" -e 's/^git-up
 exec sh -c "$cmd"
 "#;
 
+/// `bd where` finds `.beads` only in the working directory.
 const FAKE_BD: &str = r#"#!/bin/sh
 case "$1" in
   version) echo '{"version": "1.3.4", "build": "fake"}' ;;
+  where)
+    if [ -d .beads ]; then printf '{"path": "%s/.beads"}\n' "$(pwd -P)"; exit 0; fi
+    echo 'fake bd: no beads workspace' >&2; exit 1 ;;
   *) echo "fake bd: unknown command $1" >&2; exit 1 ;;
 esac
+"#;
+
+/// Logs the call like `FAKE_SSH`, and keeps the standard input in
+/// `dolt-input.sql`.
+const FAKE_DOLT: &str = r#"#!/bin/sh
+d="$(dirname "$0")"
+{ printf 'dolt'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$d/calls.log"
+cat > "$d/dolt-input.sql"
 "#;
 
 /// An extra provision script with quotes, spaces and `$`.
@@ -82,6 +95,7 @@ impl Fixture {
         write_script(&bin.join("ssh-keygen"), FAKE_SSH_KEYGEN);
         write_script(&bin.join("ssh"), FAKE_SSH);
         write_script(&bin.join("bd"), FAKE_BD);
+        write_script(&bin.join("dolt"), FAKE_DOLT);
         let extra = base.join("extra provision.sh");
         std::fs::write(&extra, EXTRA).expect("extra script");
         std::fs::create_dir_all(base.join("config")).expect("config dir");
@@ -151,7 +165,7 @@ impl Fixture {
         let mut calls = Vec::new();
         // An argument of ssh has line breaks, so a call starts at a program name.
         for line in text.lines() {
-            if ["limactl", "ssh-keygen", "ssh"]
+            if ["limactl", "ssh-keygen", "ssh", "dolt"]
                 .iter()
                 .any(|p| line == *p || line.starts_with(&format!("{p} [")))
             {
@@ -445,4 +459,287 @@ fn init_and_sync_keep_a_clone_of_the_project_in_the_vm() {
     // Outside a git repository, init makes no clone, and sync fails.
     let err = fx.bdm_err(&["vm", "sync"]);
     assert!(err.contains("not in a git repository"), "{err}");
+}
+
+impl Fixture {
+    /// Adds `dolt_ports` to `[vm]` of the global configuration file.
+    fn set_dolt_ports(&self, ports: &[u16]) {
+        let path = self.base.join("config/config.toml");
+        let mut text = std::fs::read_to_string(&path).expect("config file");
+        let list: Vec<String> = ports.iter().map(u16::to_string).collect();
+        text.push_str(&format!("dolt_ports = [{}]\n", list.join(", ")));
+        std::fs::write(path, text).expect("config file");
+    }
+
+    /// A git project with a beads workspace in the server mode on
+    /// `127.0.0.1:<port>`.
+    fn server_project(&self, port: u16) -> PathBuf {
+        let project = self.base.join("server project");
+        std::fs::create_dir_all(project.join(".beads")).expect("project dir");
+        git(&project, &["init", "-q", "-b", "main"]);
+        std::fs::write(project.join("README.md"), "one\n").expect("write");
+        git(&project, &["add", "README.md"]);
+        git(&project, &["commit", "-q", "-m", "one"]);
+        let metadata = format!(
+            r#"{{"backend": "dolt", "dolt_mode": "server", "dolt_server_port": {port},
+                "dolt_database": "srv", "project_id": "0a1b2c3d-0000-4000-8000-000000000001"}}"#
+        );
+        std::fs::write(project.join(".beads/metadata.json"), metadata).expect("metadata");
+        project
+    }
+
+    /// The text of `bdm <args>` in `dir`: the exit status, the standard
+    /// output and the error output.
+    fn bdm_text(&self, dir: &Path, args: &[&str]) -> (bool, String, String) {
+        let output = self.bdm_in(dir, args);
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).expect("utf-8 stdout"),
+            String::from_utf8(output.stderr).expect("utf-8 stderr"),
+        )
+    }
+}
+
+#[test]
+fn doctor_shows_an_error_when_the_dolt_server_does_not_run() {
+    let fx = Fixture::new(true);
+    // Port 1 has no Dolt server. In a sandbox the connection fails with
+    // another error, with the same result.
+    let project = fx.server_project(1);
+    let (ok, text, _) = fx.bdm_text(&project, &["doctor"]);
+    assert!(!ok, "{text}");
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("dolt server "))
+        .unwrap_or_else(|| panic!("no dolt server line\n{text}"));
+    assert!(
+        line.contains("error    the Dolt server of the project does not run at 127.0.0.1:1 ("),
+        "{line}"
+    );
+    assert!(
+        line.ends_with("Start it with `bd dolt start` in the project"),
+        "{line}"
+    );
+
+    // The embedded mode gives no line.
+    std::fs::write(
+        project.join(".beads/metadata.json"),
+        r#"{"backend": "dolt", "dolt_mode": "embedded"}"#,
+    )
+    .expect("metadata");
+    let (_, text, _) = fx.bdm_text(&project, &["doctor"]);
+    assert!(!text.contains("dolt server"), "{text}");
+}
+
+#[test]
+fn dolt_refuses_a_closed_port_and_a_server_that_does_not_run() {
+    let fx = Fixture::new(true);
+    write_script(&fx.bin.join("ssh"), FAKE_SSH_RUN);
+    // No Dolt server listens on this port.
+    let project = fx.server_project(39307);
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(err.contains("the VM test-vm does not exist"), "{err}");
+
+    let (ok, out, err) = fx.bdm_text(&project, &["vm", "init"]);
+    assert!(ok, "{out}{err}");
+    // The start checks the Dolt server and the firewall.
+    assert!(
+        err.contains(
+            "bdm: warning: the Dolt server of the project does not run at 127.0.0.1:39307 ("
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "bdm: warning: the firewall of the VM test-vm does not let the port 39307 of the host \
+             through: add 39307 to vm.dolt_ports"
+        ),
+        "{err}"
+    );
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(err.contains("add 39307 to vm.dolt_ports"), "{err}");
+
+    // The configuration has the port, but the VM is older.
+    fx.set_dolt_ports(&[39307]);
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(
+        err.contains("vm.dolt_ports has the port, but the VM is older"),
+        "{err}"
+    );
+
+    // A new VM has the port in its firewall. The server does not run.
+    std::fs::remove_file(fx.bin.join("state")).expect("delete the fake VM");
+    let (ok, out, err) = fx.bdm_text(&project, &["vm", "init"]);
+    assert!(ok, "{out}{err}");
+    let script = std::fs::read_to_string(fx.vm_file("provision.sh")).expect("provision.sh");
+    assert!(
+        script
+            .lines()
+            .any(|line| line.trim() == "ip daddr @host tcp dport { 39307 } accept"),
+        "{script}"
+    );
+    assert!(!err.contains("firewall"), "{err}");
+    fx.take_calls();
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(
+        err.contains("Start it with `bd dolt start` in the project"),
+        "{err}"
+    );
+    let calls = fx.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| !call.starts_with("dolt") && !call.starts_with("ssh")),
+        "{calls:?}"
+    );
+
+    // A socket workspace cannot serve the VM.
+    std::fs::write(
+        project.join(".beads/metadata.json"),
+        r#"{"dolt_mode": "server", "dolt_server_socket": "/tmp/dolt.sock", "dolt_database": "srv"}"#,
+    )
+    .expect("metadata");
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(
+        err.contains("the VM can connect only to a TCP port"),
+        "{err}"
+    );
+
+    // The embedded mode.
+    std::fs::write(
+        project.join(".beads/metadata.json"),
+        r#"{"dolt_mode": "embedded"}"#,
+    )
+    .expect("metadata");
+    let (ok, _, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(!ok);
+    assert!(
+        err.contains("no beads workspace in the bd server mode"),
+        "{err}"
+    );
+}
+
+/// Needs a local TCP listener in place of the Dolt server, so it does not
+/// run in a sandbox that blocks local ports.
+#[test]
+fn dolt_makes_the_user_and_writes_the_bd_configuration_in_the_vm() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let port = listener.local_addr().expect("address").port();
+    let fx = Fixture::new(true);
+    write_script(&fx.bin.join("ssh"), FAKE_SSH_RUN);
+    fx.set_dolt_ports(&[port]);
+    let project = fx.server_project(port);
+    let (ok, out, err) = fx.bdm_text(&project, &["vm", "init"]);
+    assert!(ok, "{out}{err}");
+    assert!(!err.contains("Dolt"), "{err}");
+    fx.take_calls();
+
+    let (ok, out, err) = fx.bdm_text(&project, &["vm", "dolt"]);
+    assert!(ok, "{out}{err}");
+    let calls = fx.take_calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls[0], "limactl [list] [--json]");
+    assert_eq!(
+        calls[1],
+        format!("dolt [--host] [127.0.0.1] [--port] [{port}] [--no-tls] [sql]")
+    );
+    let ssh_config = fx.vm_file("ssh_config");
+    assert!(
+        calls[2].starts_with(&format!(
+            "ssh [-F] [{}] [--] [test-vm] [set -eu\numask 077\nIFS= read -r password\n",
+            ssh_config.display()
+        )),
+        "{}",
+        calls[2]
+    );
+
+    let sql = std::fs::read_to_string(fx.bin.join("dolt-input.sql")).expect("dolt input");
+    let user = sql
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("DROP USER IF EXISTS '"))
+        .and_then(|rest| rest.strip_suffix("'@'%';"))
+        .unwrap_or_else(|| panic!("{sql}"));
+    assert!(user.starts_with("bdm_vm_"), "{user}");
+    let password = sql
+        .lines()
+        .nth(1)
+        .and_then(|line| line.strip_prefix(&format!("CREATE USER '{user}'@'%' IDENTIFIED BY '")))
+        .and_then(|rest| rest.strip_suffix("';"))
+        .unwrap_or_else(|| panic!("{sql}"));
+    assert_eq!(password.len(), 64);
+    assert_eq!(
+        sql.lines().nth(2),
+        Some(format!("GRANT ALL PRIVILEGES ON `srv`.* TO '{user}'@'%';").as_str())
+    );
+    // The password is in no argument.
+    assert!(
+        calls.iter().all(|call| !call.contains(password)),
+        "{calls:?}"
+    );
+
+    let key = git(&project, &["config", "remote.bdm-vm.url"])
+        .strip_prefix("ssh://test-vm/home/agent/projects/")
+        .and_then(|rest| rest.strip_suffix("/repo.git"))
+        .expect("the project key")
+        .to_owned();
+    let beads = fx.bin.join("vm-home/projects").join(&key).join(".beads");
+    assert_eq!(mode(&beads), 0o700);
+    let read = |name: &str| {
+        let path = beads.join(name);
+        assert_eq!(mode(&path), 0o600, "{name}");
+        std::fs::read_to_string(path).expect("a file of the bd configuration")
+    };
+    assert_eq!(
+        read("dolt-credentials"),
+        format!("[host.lima.internal:{port}]\npassword = {password}\n")
+    );
+    assert_eq!(read("dolt-server.port"), format!("{port}\n"));
+    let meta: serde_json::Value = serde_json::from_str(&read("metadata.json")).expect("json");
+    assert_eq!(meta["dolt_mode"], "server");
+    assert_eq!(meta["dolt_server_host"], "host.lima.internal");
+    assert_eq!(meta["dolt_server_user"], user);
+    assert_eq!(meta["dolt_database"], "srv");
+    assert_eq!(meta["project_id"], "0a1b2c3d-0000-4000-8000-000000000001");
+    assert!(
+        out.contains(&format!(
+            "bd in the VM reads /home/agent/projects/{key}/.beads (BEADS_DIR) and the password in \
+             /home/agent/projects/{key}/.beads/dolt-credentials (BEADS_CREDENTIALS_FILE).\n"
+        )),
+        "{out}"
+    );
+    // The host keeps no password.
+    for dir in [fx.data(), fx.base.join("config")] {
+        for entry in walk(&dir) {
+            let text = std::fs::read(&entry).unwrap_or_default();
+            assert!(
+                !String::from_utf8_lossy(&text).contains(password),
+                "{}",
+                entry.display()
+            );
+        }
+    }
+    drop(listener);
+}
+
+/// The files below `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }

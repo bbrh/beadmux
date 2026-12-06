@@ -196,12 +196,18 @@ impl VmRemote {
     /// can run again.
     pub async fn ensure(&self, project_root: &Path) -> Result<(), VmError> {
         let action = || format!("make the repository {} in the VM", self.url_text());
-        run(&self.init_program, &self.init_args, &[], SETUP_TIMEOUT)
-            .await
-            .map_err(|message| VmError::Git {
-                action: action(),
-                message,
-            })?;
+        run(
+            &self.init_program,
+            &self.init_args,
+            &[],
+            None,
+            SETUP_TIMEOUT,
+        )
+        .await
+        .map_err(|message| VmError::Git {
+            action: action(),
+            message,
+        })?;
         let key = |name: &str| format!("remote.{REMOTE}.{name}");
         let settings: [(String, OsString); 4] = [
             (key("url"), self.url.clone()),
@@ -377,24 +383,30 @@ async fn git(
 ) -> Result<String, String> {
     let mut all: Vec<OsString> = vec!["-C".into(), dir.as_os_str().to_owned()];
     all.extend_from_slice(args);
-    run(OsStr::new("git"), &all, env, timeout).await
+    run(OsStr::new("git"), &all, env, None, timeout).await
 }
 
 /// Runs a command with argv elements and returns its standard output. The
-/// error is the error output without control characters. git gets the C
-/// locale, so its messages are in English.
-async fn run(
+/// command reads `input` on its standard input, else no input. The error is
+/// the error output without control characters. git gets the C locale, so
+/// its messages are in English.
+pub(super) async fn run(
     program: &OsStr,
     args: &[OsString],
     env: &[(&str, &str)],
+    input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<String, String> {
+    use tokio::io::AsyncWriteExt as _;
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
         .env("LC_ALL", "C")
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -402,15 +414,29 @@ async fn run(
         command.env_remove(key);
     }
     let name = program.to_string_lossy();
-    let output = match tokio::time::timeout(timeout, command.output()).await {
+    let work = async {
+        let mut child = command.spawn()?;
+        let mut written = Ok(());
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            written = stdin.write_all(input).await;
+            // The command sees the end of the input.
+            drop(stdin);
+        }
+        let output = child.wait_with_output().await?;
+        Ok::<_, std::io::Error>((output, written))
+    };
+    let (output, written) = match tokio::time::timeout(timeout, work).await {
         Err(_) => return Err(format!("{name} did not finish in {}s", timeout.as_secs())),
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!("{name} is not installed"));
         }
         Ok(Err(err)) => return Err(format!("{name}: {err}")),
-        Ok(Ok(output)) => output,
+        Ok(Ok(result)) => result,
     };
     if output.status.success() {
+        if let Err(err) = written {
+            return Err(format!("{name} did not read its input: {err}"));
+        }
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let message = clean_output(&output.stderr);

@@ -7,25 +7,28 @@
 //! as `agent`. After each start, `bdm` writes the ssh config of `agent`.
 //! `init` and `sync` make the clone of the git project of the directory in
 //! the VM and push the base branch. `sync` also fetches the bead branches.
+//! `dolt` lets `bd` in the VM use the Dolt server of the project on the
+//! host (ARCHITECTURE 8.17). `init` and `start` check this server.
 //!
 //! The commands read `[vm]` only from the global configuration file. They
-//! run `limactl`, `ssh-keygen`, `ssh` and `git` from the `PATH`, with argv
-//! elements.
+//! run `limactl`, `ssh-keygen`, `ssh`, `git`, `bd` and `dolt` from the
+//! `PATH`, with argv elements.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context as _;
 use beadmux_beads::{BdCli, BdCliConfig, BeadsClient as _};
-use beadmux_core::agent::sandbox::{expand_home, home_dir};
+use beadmux_core::agent::sandbox::{BdServer, expand_home, home_dir};
 use beadmux_core::vm::{
-    self, BdRelease, Limactl, VmError, VmFiles, VmProject, VmRemote, VmSpec, VmState,
+    self, BdRelease, HostDolt, Limactl, VmBd, VmError, VmFiles, VmProject, VmRemote, VmSpec,
+    VmState,
 };
 use beadmux_core::{Config, CoreError, Paths, worktree};
 use clap::Subcommand;
 
-use crate::context::{LoadOptions, bd_config};
+use crate::context::{LoadOptions, bd_config, discover};
 
 /// The program that makes the ssh key.
 const SSH_KEYGEN: &str = "ssh-keygen";
@@ -53,6 +56,12 @@ pub enum VmCommand {
     /// bdm-vm when they do not exist, push the base branch, and fetch the
     /// bead branches to refs/remotes/bdm-vm/bead/*.
     Sync,
+    /// Let bd in the VM use the Dolt server of the project on the host: make
+    /// a Dolt user for the VM with rights only on the project database, and
+    /// write the bd configuration and the password of this user in the VM.
+    /// The project must use the bd server mode with a port in
+    /// vm.dolt_ports.
+    Dolt,
 }
 
 /// The project work of a command.
@@ -80,11 +89,13 @@ pub async fn run(options: &LoadOptions, command: VmCommand) -> anyhow::Result<Ex
         VmCommand::Init => {
             init(options, &config, &files, &limactl).await?;
             project(options, &paths, &files, ProjectStep::Init).await?;
+            dolt_warnings(options, &config, &files).await;
             println!("Log in to Claude Code in the VM with `bdm vm login`.");
         }
         VmCommand::Start => {
             limactl.require(name).await?;
             start(&files, &limactl).await?;
+            dolt_warnings(options, &config, &files).await;
         }
         VmCommand::Stop => {
             limactl.require(name).await?;
@@ -103,8 +114,86 @@ pub async fn run(options: &LoadOptions, command: VmCommand) -> anyhow::Result<Ex
             running(&files, &limactl).await?;
             project(options, &paths, &files, ProjectStep::Sync).await?;
         }
+        VmCommand::Dolt => {
+            running(&files, &limactl).await?;
+            dolt(options, &config, &files).await?;
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The Dolt server of the workspace of the directory, when it uses the `bd`
+/// server mode. `None` outside a workspace.
+async fn host_dolt(options: &LoadOptions, config: &Config) -> Option<(PathBuf, HostDolt)> {
+    let (_, info) = discover(config, &options.dir).await.ok()?;
+    let host = HostDolt::of_workspace(&info.path)?;
+    Some((info.path, host))
+}
+
+/// Shows a warning when the workspace of the directory uses the `bd` server
+/// mode, and its Dolt server does not run, or the firewall of the VM does
+/// not let its port through. Outside a workspace, it shows nothing.
+async fn dolt_warnings(options: &LoadOptions, config: &Config, files: &VmFiles) {
+    let Some((_, host)) = host_dolt(options, config).await else {
+        return;
+    };
+    if let Err(err) = host.check_running().await {
+        eprintln!("bdm: warning: {err}");
+    }
+    if let BdServer::Port {
+        port: Some(port), ..
+    } = &host.server
+        && host.server.is_local_port()
+        && let Err(err) = vm::check_firewall(files, &config.vm.dolt_ports, *port)
+    {
+        eprintln!("bdm: warning: {err}");
+    }
+}
+
+/// Makes the Dolt user of the VM for the project of the directory, and
+/// writes the `bd` configuration of the project in the VM. The project must
+/// be a git project with a workspace in the `bd` server mode, the firewall
+/// of the VM must let its port through, and the server must run.
+async fn dolt(options: &LoadOptions, config: &Config, files: &VmFiles) -> anyhow::Result<()> {
+    let dir = std::fs::canonicalize(&options.dir)
+        .with_context(|| format!("cannot open the directory {}", options.dir.display()))?;
+    let toplevel = match worktree::toplevel(&dir).await {
+        Ok(toplevel) => toplevel,
+        Err(CoreError::NotGitRepository { .. }) => anyhow::bail!(
+            "{} is not in a git repository. Run `bdm vm dolt` in a git project",
+            dir.display()
+        ),
+        Err(err) => return Err(err.into()),
+    };
+    let (workspace, host) = host_dolt(options, config).await.ok_or_else(|| {
+        anyhow::anyhow!(
+            "the project {} has no beads workspace in the bd server mode \
+             (\"dolt_mode\": \"server\" in .beads/metadata.json). README.md gives the steps \
+             to move a project to the server mode",
+            toplevel.display()
+        )
+    })?;
+    let project = VmProject::of(&toplevel).await?;
+    let bd = VmBd::new(files.name(), &project, &host)?;
+    vm::check_firewall(files, &config.vm.dolt_ports, bd.port())?;
+    host.check_running().await?;
+    bd.install(files).await?;
+    println!(
+        "The Dolt user {} of the VM {} can use the database {} of the Dolt server \
+         127.0.0.1:{} ({}).",
+        bd.user(),
+        files.name(),
+        bd.database(),
+        bd.port(),
+        workspace.display()
+    );
+    println!(
+        "bd in the VM reads {} (BEADS_DIR) and the password in {} ({}).",
+        project.beads_dir(),
+        project.dolt_credentials(),
+        vm::BEADS_CREDENTIALS_FILE_ENV
+    );
+    Ok(())
 }
 
 async fn init(
