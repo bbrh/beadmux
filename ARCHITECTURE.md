@@ -2390,8 +2390,9 @@ start:
    `nftables` and `build-essential` when one of them is missing. Claude
    Code on Linux needs `bubblewrap` and `socat` for its sandbox (8.13), and
    Rust needs the linker of `build-essential`.
-2. Write the firewall to `/etc/nftables.conf`, load it with `nft -f` and
-   enable `nftables.service`.
+2. Turn IPv6 off except on `lo` (`/etc/sysctl.d/60-bdm-agent.conf`,
+   `sysctl -p`). Write the firewall to `/etc/nftables.conf`, load it with
+   `nft -f` and enable `nftables.service`.
 3. Make the user `agent` with a home directory and `/bin/bash`. Lock its
    password (`usermod --lock`), remove it from the groups `sudo`, `admin`
    and `wheel`, and give `/home/agent` the mode 700. The default user of
@@ -2412,16 +2413,74 @@ start:
 Root does not write to a file of `agent`, because `agent` could replace
 that file with a symbolic link.
 
-**The firewall.** The table `inet bdm_agent` has a set `host` with the
-IPv4 addresses of `host.lima.internal` (`getent ahostsv4`) and of the
-default gateway (`ip -4 route`). The chain `output` accepts packets of
-established connections, and new connections to `host` on port 53 (TCP
-and UDP), because the DNS server of Lima can be at the gateway. Then it
-accepts the host ports of `VmSpec::host_ports`, and drops all other
-packets to `host`. Other traffic goes out. `bdm vm init` gives no host
-port now. The Dolt child (`bdd-gyn.5`) adds the port of the Dolt server.
-Without an address, the script stops with an error. `agent` has no
-`CAP_NET_ADMIN`, so it cannot change the firewall.
+**The firewall.** The table `inet bdm_agent` closes the host, the LAN and
+the other private networks for new connections from the VM. Public
+addresses stay open. The chain `output` (hook `output`, policy `accept`)
+has these rules, in this order:
+
+1. `ct state established,related accept`: the packets of open
+   connections, for example the replies of an ssh connection from the
+   host.
+2. `oif "lo" accept`: loopback, for example the DNS stub of
+   systemd-resolved at `127.0.0.53`.
+3. `tcp sport 22 accept`: the packets of sshd. Only root can bind port
+   22. At the first provision, conntrack can start after Lima opened its
+   ssh connection. Conntrack then sees that connection as new, and this
+   rule keeps it open.
+4. `udp sport 68 udp dport 67 accept`: DHCP of the VM. Only root can bind
+   port 68.
+5. ICMPv6 router solicit, neighbor solicit and neighbor advert. Only the
+   kernel sends these packets, because `agent` has no `CAP_NET_RAW`.
+6. DNS (TCP and UDP port 53) to the set `dns`. The set has the IPv4
+   addresses of the `nameserver` lines of
+   `/run/systemd/resolve/resolv.conf` (the servers of systemd-resolved)
+   and of `/etc/resolv.conf`, without loopback. With the user-mode network
+   of Lima, this is the host resolver of Lima at `192.168.5.3`. Without a
+   DNS server, the script stops with an error.
+7. The ports of `VmSpec::host_ports` to the set `host`, the IPv4 addresses
+   of `host.lima.internal` (`getent ahostsv4`). The set and the rule exist
+   only when there is a port. Without an address, the script then stops
+   with an error. `bdm vm init` gives no host port now. The Dolt child
+   (`bdd-gyn.5`) adds the port of the Dolt server.
+8. Drop to the set `private4`: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`
+   (carrier-grade NAT, also VPNs such as Tailscale), `127.0.0.0/8`,
+   `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.168.0.0/16`
+   (also the network of Lima: `host.lima.internal` is `192.168.5.2`),
+   `198.18.0.0/15` (proxies on the host can give these addresses as DNS
+   answers), `224.0.0.0/4` (multicast) and `240.0.0.0/4` (reserved and
+   broadcast).
+9. Drop to the set `private6`: `::ffff:0:0/96` (IPv4-mapped),
+   `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64 can translate them to a
+   private IPv4 address), `fc00::/7` (ULA), `fe80::/10` (link-local),
+   `fec0::/10` (old site-local) and `ff00::/8` (multicast).
+
+Other packets go out, for example to `api.anthropic.com`, GitHub and
+crates.io. The rules apply to all users of the VM, also root. `agent` has
+no `CAP_NET_ADMIN`, so it cannot change the firewall or the sysctl
+settings. A drop sends no error back, so a connection to a closed address
+fails after a timeout. The sets have `flags interval` and `auto-merge`. A
+unit test checks that the ranges are network addresses that do not
+overlap.
+
+Lima connects ssh through vsock (`ssh.overVsock`, the default for `vz`
+from Lima 2.0) or through a port forward of its user-mode network. The
+firewall does not see vsock, and rule 1 or rule 3 lets the replies of the
+port forward through. The guest agent of Lima also uses vsock.
+
+At boot, `nftables.service` loads `/etc/nftables.conf` before the network
+starts, and `systemd-sysctl` loads the sysctl file. Then Lima runs the
+provision script, which writes both files again with the current
+addresses and loads them.
+
+**IPv6.** The provision script turns IPv6 off on all interfaces except
+`lo`. The user-mode network of Lima has no IPv6 route, and the host
+resolver of Lima gives only IPv4 addresses, so the VM loses no
+connection. Without IPv6, the VM has no link-local IPv6 address and uses
+no router advertisement, so it cannot reach the host or the LAN through
+IPv6. The IPv6 rules of the firewall stay as a second layer, for example
+when a later network (vzNAT) or the script of `vm.provision` turns IPv6
+on. With IPv6 on, public IPv6 addresses are open and the ranges of
+`private6` are closed.
 
 **`bd` in the VM.** `bdm vm init` runs `bd version --json` with
 `beads.bd_path` (or `--bd`) on the host. `BdRelease::linux_arm64` keeps the
@@ -2496,12 +2555,13 @@ shows the line `vm`.
   send it out, because the VM can reach the internet.
 - Lima puts the provision scripts on its cloud-init disk in the VM. Do not
   put a secret into the script of `vm.provision`.
-- The firewall covers IPv4 traffic to `host.lima.internal` and to the
-  gateway. The VM can reach the other addresses of the host through the
-  NAT of Lima, for example the LAN address of the Mac. A service of the
-  host that listens on all addresses is thus open to the VM. The firewall
-  does not filter vsock.
-- The firewall lets DNS (port 53) through to the host and the gateway.
+- The agents cannot reach private networks, for example a company
+  proxy, a private package registry, or a service on the LAN or on the
+  Mac. `bdm` has no setting that opens a private address now. A later
+  global setting can add one, next to `VmSpec::host_ports`.
+- The firewall does not filter vsock.
+- DNS to the DNS server of the VM is open. A command of an agent can send
+  data out in DNS queries, as it can to any public address.
 - The VM does not check the host key of its ssh port.
 - The default user of Lima has sudo without a password. `limactl shell`
   uses this user. Do not give it to an agent.

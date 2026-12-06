@@ -65,6 +65,40 @@ const PACKAGES: &[&str] = &[
     "build-essential",
 ];
 
+/// The IPv4 networks that the firewall closes for new connections: the
+/// host, the LAN, private and special networks. Lima uses 192.168.5.0/24.
+const PRIVATE_IPV4: &[&str] = &[
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    // Carrier-grade NAT, also used by VPNs such as Tailscale.
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.0.0.0/24",
+    "192.168.0.0/16",
+    // Proxies on the host can use this range for fake DNS answers.
+    "198.18.0.0/15",
+    // Multicast, reserved, and the broadcast address.
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+];
+
+/// The IPv6 networks that the firewall closes for new connections.
+const PRIVATE_IPV6: &[&str] = &[
+    "::ffff:0:0/96",
+    // NAT64 can translate an address of these ranges to a private IPv4 address.
+    "64:ff9b::/96",
+    "64:ff9b:1::/48",
+    "fc00::/7",
+    "fe80::/10",
+    "fec0::/10",
+    "ff00::/8",
+];
+
+/// The sysctl file that turns IPv6 off in the VM.
+const IPV6_SYSCTL_FILE: &str = "/etc/sysctl.d/60-bdm-agent.conf";
+
 /// The provision script of `bdm`. It runs as root. The values of `spec`
 /// are in single quotes, and the host ports are numbers.
 pub fn provision_script(spec: &VmSpec<'_>) -> String {
@@ -99,45 +133,99 @@ pub fn provision_script(spec: &VmSpec<'_>) -> String {
     line("  apt-get install -y --no-install-recommends \"${missing[@]}\"");
     line("fi");
     line("");
-    line("# 2. The firewall. Root owns it. It drops each new connection to the");
-    line("# host (host.lima.internal) and to the gateway, except DNS and the");
-    line("# allowed host ports. The DNS server of Lima can be at the gateway.");
-    line("host_addrs=\"$(getent ahostsv4 host.lima.internal | awk '{print $1}' || true)\"");
-    line("gateway=\"$(ip -4 route show default | awk 'NR == 1 {print $3}' || true)\"");
-    line("addrs=\"\"");
-    line("for addr in $host_addrs $gateway; do");
+    line("# 2. The network. Root owns the settings. IPv6 is off, except on lo:");
+    line("# the network of Lima has no IPv6 route, and IPv6 link-local addresses");
+    line("# can reach the host. The firewall also covers IPv6.");
+    line(&format!("cat > {IPV6_SYSCTL_FILE} <<'EOF'"));
+    line("# IPv6 is off in the VM of the bead agents, except on lo. bdm writes it.");
+    line("net.ipv6.conf.all.disable_ipv6 = 1");
+    line("net.ipv6.conf.default.disable_ipv6 = 1");
+    line("net.ipv6.conf.lo.disable_ipv6 = 0");
+    line("EOF");
+    line(&format!("chmod 644 {IPV6_SYSCTL_FILE}"));
+    line(&format!("sysctl -q -p {IPV6_SYSCTL_FILE}"));
+    line("");
+    line("# The firewall drops each new connection to the host, the LAN and the");
+    line("# other private and special networks. Exceptions: loopback, the replies");
+    line("# of sshd (only root can use port 22), DHCP, IPv6 neighbor discovery, DNS");
+    line("# to the DNS servers of the VM, and the allowed ports of");
+    line("# host.lima.internal. Public addresses stay open.");
+    line("# ipv4_list prints its IPv4 arguments, without loopback and duplicates,");
+    line("# as an nft list.");
+    line("ipv4_list() {");
+    line("  local list=\"\" addr");
+    line("  for addr in \"$@\"; do");
     line(
-        "  if [[ \"$addr\" =~ ^[0-9]+(\\.[0-9]+){3}$ ]] && [[ \", $addrs, \" != *\", $addr, \"* ]]; then",
+        "    if [[ \"$addr\" =~ ^[0-9]+(\\.[0-9]+){3}$ ]] && [[ \"$addr\" != 127.* ]] && [[ \", $list, \" != *\", $addr, \"* ]]; then",
     );
-    line("    addrs=\"${addrs:+$addrs, }$addr\"");
-    line("  fi");
-    line("done");
-    line("if [ -z \"$addrs\" ]; then");
-    line("  echo 'bdm provision: cannot find the address of the host and of the gateway' >&2");
+    line("      list=\"${list:+$list, }$addr\"");
+    line("    fi");
+    line("  done");
+    line("  printf '%s' \"$list\"");
+    line("}");
+    line("# systemd-resolved listens on 127.0.0.53 and sends the queries to the");
+    line("# servers in /run/systemd/resolve/resolv.conf.");
+    line(
+        "dns_servers=\"$(ipv4_list $({ cat /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null || true; } | awk '$1 == \"nameserver\" {print $2}'))\"",
+    );
+    line("if [ -z \"$dns_servers\" ]; then");
+    line("  echo 'bdm provision: cannot find the DNS server of the VM' >&2");
     line("  exit 1");
     line("fi");
+    let host_ports: Vec<String> = spec.host_ports.iter().map(u16::to_string).collect();
+    if !host_ports.is_empty() {
+        line(
+            "host_addrs=\"$(ipv4_list $(getent ahostsv4 host.lima.internal | awk '{print $1}' || true))\"",
+        );
+        line("if [ -z \"$host_addrs\" ]; then");
+        line("  echo 'bdm provision: cannot find the address of host.lima.internal' >&2");
+        line("  exit 1");
+        line("fi");
+    }
     line("cat > /etc/nftables.conf <<EOF");
     line("#!/usr/sbin/nft -f");
     line("# The firewall of the bead agents. The provision script of bdm writes it.");
     line("table inet bdm_agent");
     line("delete table inet bdm_agent");
     line("table inet bdm_agent {");
-    line("  set host {");
+    line("  set private4 {");
     line("    type ipv4_addr");
-    line("    elements = { $addrs }");
+    line("    flags interval");
+    line("    auto-merge");
+    line(&format!("    elements = {{ {} }}", PRIVATE_IPV4.join(", ")));
     line("  }");
+    line("  set private6 {");
+    line("    type ipv6_addr");
+    line("    flags interval");
+    line("    auto-merge");
+    line(&format!("    elements = {{ {} }}", PRIVATE_IPV6.join(", ")));
+    line("  }");
+    line("  set dns {");
+    line("    type ipv4_addr");
+    line("    elements = { $dns_servers }");
+    line("  }");
+    if !host_ports.is_empty() {
+        line("  set host {");
+        line("    type ipv4_addr");
+        line("    elements = { $host_addrs }");
+        line("  }");
+    }
     line("  chain output {");
     line("    type filter hook output priority filter; policy accept;");
     line("    ct state established,related accept");
-    line("    ip daddr @host meta l4proto { tcp, udp } th dport 53 accept");
-    if !spec.host_ports.is_empty() {
-        let ports: Vec<String> = spec.host_ports.iter().map(u16::to_string).collect();
+    line("    oif \"lo\" accept");
+    line("    tcp sport 22 accept");
+    line("    udp sport 68 udp dport 67 accept");
+    line("    icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept");
+    line("    ip daddr @dns meta l4proto { tcp, udp } th dport 53 accept");
+    if !host_ports.is_empty() {
         line(&format!(
             "    ip daddr @host tcp dport {{ {} }} accept",
-            ports.join(", ")
+            host_ports.join(", ")
         ));
     }
-    line("    ip daddr @host drop");
+    line("    ip daddr @private4 drop");
+    line("    ip6 daddr @private6 drop");
     line("  }");
     line("}");
     line("EOF");
@@ -271,17 +359,147 @@ mod tests {
         insta::assert_snapshot!("provision_script", provision_script(&spec(&bd, &[])));
     }
 
+    /// The index of the first line of `script` that is `rule` after the
+    /// spaces at the start.
+    fn rule_index(script: &str, rule: &str) -> usize {
+        script
+            .lines()
+            .position(|line| line.trim_start() == rule)
+            .unwrap_or_else(|| panic!("no rule {rule}\n{script}"))
+    }
+
     #[test]
     fn the_firewall_lets_the_host_ports_through() {
         let bd = release();
         let script = provision_script(&spec(&bd, &[3307, 3308]));
-        assert_eq!(
-            lines_with(&script, "ip daddr @host tcp dport { 3307, 3308 } accept"),
-            1
-        );
+        let rule = "ip daddr @host tcp dport { 3307, 3308 } accept";
+        assert_eq!(lines_with(&script, rule), 1);
+        assert!(rule_index(&script, rule) < rule_index(&script, "ip daddr @private4 drop"));
+        assert_eq!(lines_with(&script, "getent ahostsv4 host.lima.internal"), 1);
+        assert_eq!(lines_with(&script, "elements = { $host_addrs }"), 1);
         let without = provision_script(&spec(&bd, &[]));
         assert_eq!(lines_with(&without, "tcp dport"), 0);
-        assert_eq!(lines_with(&without, "ip daddr @host drop"), 1);
+        assert_eq!(lines_with(&without, "@host"), 0);
+        assert_eq!(lines_with(&without, "getent"), 0);
+    }
+
+    #[test]
+    fn the_firewall_closes_private_networks_and_lets_dns_through() {
+        let bd = release();
+        let script = provision_script(&spec(&bd, &[]));
+        let elements = |set: &str| {
+            let start = script
+                .find(&format!("  set {set} {{\n"))
+                .unwrap_or_else(|| panic!("no set {set}\n{script}"));
+            let line = script[start..]
+                .lines()
+                .find(|line| line.trim_start().starts_with("elements = {"))
+                .unwrap_or_else(|| panic!("no elements in {set}"));
+            line.to_owned()
+        };
+        let private4 = elements("private4");
+        for range in [
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "169.254.0.0/16",
+            "100.64.0.0/10",
+            "0.0.0.0/8",
+            "224.0.0.0/4",
+            "240.0.0.0/4",
+        ] {
+            assert!(
+                private4.contains(&format!(" {range},"))
+                    || private4.contains(&format!(" {range} }}")),
+                "{range}: {private4}"
+            );
+        }
+        let private6 = elements("private6");
+        for range in ["fc00::/7", "fe80::/10", "ff00::/8", "::ffff:0:0/96"] {
+            assert!(
+                private6.contains(&format!(" {range},"))
+                    || private6.contains(&format!(" {range} }}")),
+                "{range}: {private6}"
+            );
+        }
+        assert_eq!(elements("dns").trim(), "elements = { $dns_servers }");
+        assert_eq!(
+            lines_with(&script, "/run/systemd/resolve/resolv.conf /etc/resolv.conf"),
+            1
+        );
+
+        let dns = "ip daddr @dns meta l4proto { tcp, udp } th dport 53 accept";
+        assert_eq!(lines_with(&script, "dport 53"), 1);
+        let order = [
+            "type filter hook output priority filter; policy accept;",
+            "ct state established,related accept",
+            "oif \"lo\" accept",
+            "tcp sport 22 accept",
+            "udp sport 68 udp dport 67 accept",
+            "icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
+            dns,
+            "ip daddr @private4 drop",
+            "ip6 daddr @private6 drop",
+        ];
+        let first = rule_index(&script, order[0]);
+        for (offset, rule) in order.iter().enumerate() {
+            assert_eq!(
+                rule_index(&script, rule),
+                first + offset,
+                "{rule}\n{script}"
+            );
+        }
+
+        for setting in [
+            "net.ipv6.conf.all.disable_ipv6 = 1",
+            "net.ipv6.conf.default.disable_ipv6 = 1",
+            "net.ipv6.conf.lo.disable_ipv6 = 0",
+        ] {
+            assert_eq!(lines_with(&script, setting), 1, "{setting}");
+        }
+        assert_eq!(
+            lines_with(&script, "sysctl -q -p /etc/sysctl.d/60-bdm-agent.conf"),
+            1
+        );
+        assert_eq!(lines_with(&script, "systemctl enable nftables.service"), 1);
+    }
+
+    /// The first and the last address of `range`, a network with a prefix
+    /// length and no host bits.
+    fn network(range: &str) -> (std::net::IpAddr, u128, u128) {
+        let (addr, prefix) = range.split_once('/').unwrap();
+        let addr: std::net::IpAddr = addr.parse().unwrap();
+        let prefix: u32 = prefix.parse().unwrap();
+        let (bits, width) = match addr {
+            std::net::IpAddr::V4(v4) => (u128::from(u32::from(v4)), 32),
+            std::net::IpAddr::V6(v6) => (u128::from(v6), 128),
+        };
+        assert!(prefix >= 1 && prefix <= width, "{range}");
+        let host = if prefix == 128 {
+            0
+        } else {
+            (1u128 << (width - prefix)) - 1
+        };
+        assert_eq!(bits & host, 0, "{range} has host bits");
+        (addr, bits, bits | host)
+    }
+
+    #[test]
+    fn the_private_networks_are_valid_and_do_not_overlap() {
+        for (ranges, v4) in [(PRIVATE_IPV4, true), (PRIVATE_IPV6, false)] {
+            let mut networks: Vec<(u128, u128)> = ranges
+                .iter()
+                .map(|range| {
+                    let (addr, first, last) = network(range);
+                    assert_eq!(addr.is_ipv4(), v4, "{range}");
+                    (first, last)
+                })
+                .collect();
+            networks.sort_unstable();
+            for pair in networks.windows(2) {
+                assert!(pair[0].1 < pair[1].0, "{ranges:?}");
+            }
+        }
     }
 
     #[test]

@@ -524,8 +524,13 @@ The VM:
   `agent`, and the `bd` version of the host (the Linux arm64 build from the
   GitHub release, after a check of its SHA-256 sum).
 - A firewall in the VM, owned by root, drops each new connection to the
-  host (`host.lima.internal`) and to the Lima gateway, except DNS. Other
-  traffic, for example to `api.anthropic.com`, goes out.
+  host, the LAN and the other private networks: `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16` (also `host.lima.internal`),
+  `169.254.0.0/16`, `100.64.0.0/10`, multicast and broadcast, and the IPv6
+  ranges `fc00::/7`, `fe80::/10` and `ff00::/8`. DNS goes only to the DNS
+  server of the VM. IPv6 is off in the VM. Traffic to public addresses,
+  for example `api.anthropic.com`, GitHub and crates.io, goes out. The
+  rules apply to all users of the VM.
 - The files of the VM are in `vm/<name>/` of the `bdm` data directory: the
   Lima config `lima.yaml`, a copy of the provision script `provision.sh`,
   the ssh key `id_ed25519` and the ssh config `ssh_config`.
@@ -558,10 +563,10 @@ Limits:
   internet.
 - Lima puts the provision scripts on a disk in the VM. Do not put a secret
   into the script of `vm.provision`.
-- The firewall covers `host.lima.internal` and the gateway. The VM can
-  reach other addresses of your Mac through the NAT of Lima, for example
-  its LAN address. A service on your Mac that listens on all addresses is
-  thus open to the VM.
+- The agents cannot reach private networks, for example a company proxy,
+  a private package registry, or a service on your LAN or on your Mac.
+  `bdm` has no setting that opens a private address now. A later setting
+  can add one.
 - Lima also reads `~/.lima/_config/default.yaml` and `override.yaml`.
   These files can add mounts. `bdm vm status` and `bdm doctor` show a
   warning when the VM has a mount or ssh agent forwarding.
