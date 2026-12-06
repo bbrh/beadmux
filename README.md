@@ -63,7 +63,9 @@ Agent markers: `◌` starting, `●` running, `◆` waiting for input, `○` idl
 `✕` exited. The marker `◌` shows at once when you start an agent. A
 collapsed parent shows the number of agents in its subtree. `±` after an
 agent marker tells that a worktree of the bead has changes that are not
-committed, or commits that are not in the base branch.
+committed, or commits that are not in the base branch. A blinking `↑`
+replaces `±` while `bdm` pushes the branch of the bead and opens its pull
+request, until the list of pull requests loads again.
 
 ## Features in version 1
 
@@ -278,8 +280,9 @@ committed, or commits that are not in the base branch.
   `bdm` makes no second pull request. Else `gh pr create` opens a pull
   request with the title of the bead. The body has the bead id, the
   description of the bead and the commit subjects. `bdm` shows the URL and
-  adds the comment `PR: <url>` to the bead with `bd comments add`. See
-  ARCHITECTURE 8.15.
+  adds the comment `PR: <url>` to the bead with `bd comments add`. The tree
+  shows a blinking `↑` on the bead from `u` until the list of pull requests
+  loads again. See ARCHITECTURE 8.15.
 - The section `Pull requests` below `⌂ Project root` lists the open pull
   requests of the repository: by default your pull requests (`gh pr list
   --author @me`), and with `M` the pull requests of all authors. Each row

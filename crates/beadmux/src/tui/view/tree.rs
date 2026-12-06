@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use beadmux_beads::{BeadTree, MarkSummary, TreeRow};
+use beadmux_beads::{BeadId, BeadTree, MarkSummary, TreeRow};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::TerminalView;
 use beadmux_core::{AgentStatus, RootState};
@@ -99,8 +99,8 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let mut parts: Vec<Option<RowParts>> = rows
         .iter()
         .map(|row| {
-            let has_work = work.contains(row.id.as_str());
-            RowParts::new(tree, row, id_width, selected == Some(&row.id), has_work)
+            let work = work_mark(app, &work, &row.id);
+            RowParts::new(tree, row, id_width, selected == Some(&row.id), work)
         })
         .collect();
     let column = update_column(&parts, &updates, width);
@@ -165,6 +165,20 @@ fn beads_with_work(sessions: &[SessionView]) -> HashSet<&str> {
         .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()))
         .map(|view| view.session.bead_id.as_str())
         .collect()
+}
+
+/// The marker after the agent glyph of the bead `id`: the push marker while
+/// `bdm` pushes a branch of the bead and opens its pull request, else the
+/// worktree marker when the bead is in `work`.
+fn work_mark(app: &App, work: &HashSet<&str>, id: &BeadId) -> Option<Span<'static>> {
+    if app.sending_pr(id) {
+        let style = theme::push(app.animation);
+        Some(Span::styled(theme::PUSH_GLYPH.to_string(), style))
+    } else if work.contains(id.as_str()) {
+        Some(Span::styled(theme::WORK_GLYPH.to_string(), theme::work()))
+    } else {
+        None
+    }
 }
 
 /// Colors the selected row, with one column of the padding on each side.
@@ -488,7 +502,7 @@ impl RowParts {
         row: &TreeRow<AgentMark>,
         id_width: usize,
         selected: bool,
-        has_work: bool,
+        work: Option<Span<'static>>,
     ) -> Option<Self> {
         let bead = tree.bead(&row.id)?;
         let dimmed = row.dimmed;
@@ -524,7 +538,7 @@ impl RowParts {
             left,
             title: bead.title.clone(),
             title_style: tone(title_style),
-            marks: marks(&row.marks, &row.descendants, has_work),
+            marks: marks(&row.marks, &row.descendants, work),
             dimmed,
         })
     }
@@ -598,12 +612,12 @@ fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'s
 /// The agent glyph of the bead and the roll-up counts of its subtree, for
 /// example `● ●1 ◆1`. The glyph shows the most urgent session: `own` has
 /// the most urgent mark first. With more than one session, the number of
-/// sessions follows: `◆×2`. With `has_work`, the worktree marker follows
-/// the glyph: `✕±`.
+/// sessions follows: `◆×2`. The marker `work` follows the glyph: `✕±`, or
+/// `✕↑` during a push.
 fn marks(
     own: &[AgentMark],
     descendants: &MarkSummary<AgentMark>,
-    has_work: bool,
+    work: Option<Span<'static>>,
 ) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if let Some(mark) = own.first() {
@@ -613,9 +627,7 @@ fn marks(
         };
         spans.push(Span::styled(glyph, theme::agent(mark.0)));
     }
-    if has_work {
-        spans.push(Span::styled(theme::WORK_GLYPH.to_string(), theme::work()));
-    }
+    spans.extend(work);
     let mut groups: Vec<(char, usize, Style)> = Vec::new();
     for &(mark, count) in descendants.counts() {
         let glyph = mark.0.glyph();

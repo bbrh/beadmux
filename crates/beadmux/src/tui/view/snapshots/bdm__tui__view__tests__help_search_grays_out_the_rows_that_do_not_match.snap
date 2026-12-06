@@ -30,7 +30,7 @@ expression: terminal.backend().to_string()
 "│                  │ s           Start an agent on the bead, by default in a worktree     │                  │"
 "│                  │ w           Start an agent on the bead in the project root           │                  │"
 "│                  │ S           Start an agent on the next ready bead                    │                  │"
-"│                  ╰────────────────────────────────────────────────────────── ↓ 36 more ─╯                  │"
+"│                  ╰────────────────────────────────────────────────────────── ↓ 37 more ─╯                  │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
 "│ ↑↓ scroll  PgUp PgDn page  ^u clear  esc close                                                bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -47,6 +47,9 @@ use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
 
+/// The time between two steps of the animation of the push marker.
+const ANIMATION_STEP: Duration = Duration::from_millis(500);
+
 /// Runs the TUI until the user quits. The agents continue to run.
 pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
     let AppContext {
@@ -143,6 +146,9 @@ async fn main_loop(
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut animation = tokio::time::interval(ANIMATION_STEP);
+    animation.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut animated = false;
     loop {
         while let Some(cmd) = queue.pop_front() {
             match cmd {
@@ -184,6 +190,13 @@ async fn main_loop(
         if app.take_dirty() {
             term.draw(app)?;
         }
+        // An idle interval ticks at once. A new animation shows its first
+        // step for a full step.
+        let animates = app.animates();
+        if animates && !animated {
+            animation.reset();
+        }
+        animated = animates;
         let msg = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
@@ -199,6 +212,7 @@ async fn main_loop(
             },
             Some(msg) = rx.recv() => msg,
             _ = ticker.tick() => Msg::Tick(Utc::now()),
+            _ = animation.tick(), if animates => Msg::Animate,
         };
         queue.extend(update(app, msg));
         while let Ok(msg) = rx.try_recv() {

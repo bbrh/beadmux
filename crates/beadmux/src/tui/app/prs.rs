@@ -38,6 +38,16 @@ pub struct PrListError {
     pub unavailable: bool,
 }
 
+/// A pull request of `u`. The tree shows the push marker on the bead until
+/// the send ends.
+#[derive(Debug, Clone)]
+pub(super) struct PrSend {
+    pub bead: BeadId,
+    /// The job ended with a success, and the send waits for the first list
+    /// that loads after the job.
+    pub pushed: bool,
+}
+
 /// The open pull requests of the section.
 #[derive(Debug, Clone, Default)]
 pub struct PrEntry {
@@ -322,7 +332,8 @@ impl App {
         if scope != self.prs.scope {
             return;
         }
-        self.prs.loaded_at = (!std::mem::take(&mut self.prs.again)).then_some(self.clock);
+        let again = std::mem::take(&mut self.prs.again);
+        self.prs.loaded_at = (!again).then_some(self.clock);
         match result {
             Ok(list) => {
                 self.prs.list = Some(Arc::new(list));
@@ -340,6 +351,12 @@ impl App {
                 }
                 self.prs.error = Some(error.text);
             }
+        }
+        // Without a reload during the load, the load started after the end
+        // of each job, so the list has its pull request. A list that is not
+        // available loads no more.
+        if !again || !self.pr_section_shown() {
+            self.pr_sends.retain(|_, send| !send.pushed);
         }
         self.relink_prs();
     }

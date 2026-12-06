@@ -154,7 +154,15 @@ fn legend(key_width: usize) -> Vec<DocLine> {
         Span::styled(theme::WORK_GLYPH.to_string(), theme::work()),
         Span::styled(" changes or commits that are not merged", theme::dim()),
     ];
-    [agents, beads, worktree]
+    let push = vec![
+        Span::styled(text::pad("Push", key_width), theme::dim()),
+        Span::styled(theme::PUSH_GLYPH.to_string(), theme::push(0)),
+        Span::styled(
+            " bdm pushes the branch and opens the pull request",
+            theme::dim(),
+        ),
+    ];
+    [agents, beads, worktree, push]
         .into_iter()
         .map(|spans| DocLine::new(spans).indented(key_width))
         .collect()

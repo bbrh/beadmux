@@ -2501,7 +2501,8 @@ Security and limits:
 - The executor runs the steps in a background task. An error opens the
   error dialog with the message of git or `gh`, for example a refused push.
 - After a success, the TUI loads the list of open pull requests again
-  (8.16).
+  (8.16). The tree shows the marker `↑` on the bead from `u` to that list
+  (9.5).
 
 ### 8.16 The open pull requests
 
@@ -2665,6 +2666,7 @@ enum Msg {                               // extract
     Paste(String),
     Resize(u16, u16),
     Tick(DateTime<Utc>),
+    Animate,                             // a step of the push marker (9.5)
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
@@ -2714,10 +2716,11 @@ fn view(app: &App, frame: &mut Frame);
 ```
 
 The main loop uses `tokio::select!` over the crossterm event stream, the `Msg`
-channel and a frame timer. It calls `update`, gives the `Cmd` values to the
-executor, and draws when the state changed. The main task handles
-`Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell` and `Cmd::Copy` itself,
-because they need the terminal. All other commands run in background tasks.
+channel and a frame timer. While the tree shows the push marker (9.5), a
+second timer sends `Animate` every 500 ms. The main loop calls `update`,
+gives the `Cmd` values to the executor, and draws when the state changed.
+The main task handles `Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell` and
+`Cmd::Copy` itself, because they need the terminal. All other commands run in background tasks.
 
 Tests call `update` directly with messages. They do not need a terminal,
 `bd` or tmux.
@@ -2850,6 +2853,15 @@ terminal too.
   changes that are not committed or commits that are not in the base branch
   (8.9), for example `✕±`. An exited session counts too: its work stays in
   the worktree until the user removes it, for example with `D`.
+- The marker `↑` replaces `±` while `bdm` pushes a branch of the bead and
+  opens its pull request (`u`, 8.15), for example `✕↑`. These steps take
+  some seconds, and the row of the new pull request comes only with the
+  next list (8.16). Thus the marker stays until the first list that starts
+  after the end of the steps. A reload while a load runs (8.16) moves the
+  end to the next list. The marker blinks between bright and dim at each
+  `Animate`. A failed push removes the marker at once. Without the section
+  `Pull requests`, no list comes, so the marker goes at the end of the
+  steps.
 - `n` and `N` go through each waiting session, also through two waiting
   sessions on one bead.
 - `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
