@@ -186,13 +186,14 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
     Ok(ExitCode::SUCCESS)
 }
 
-/// Where a session works, for a message: `on bead <id>`, or `in the project
-/// root` for a project session.
+/// Where a session works, for a message: `on bead <id>`, `in the project
+/// root` for a project session, or `on the pull request #<n>` for a review
+/// session.
 fn place(view: &SessionView) -> String {
-    if view.session.is_project() {
-        "in the project root".to_owned()
-    } else {
-        format!("on bead {}", view.session.bead_id)
+    match &view.session.review {
+        Some(review) => format!("on the pull request #{}", review.number),
+        None if view.session.is_project() => "in the project root".to_owned(),
+        None => format!("on bead {}", view.session.bead_id),
     }
 }
 
@@ -289,11 +290,13 @@ pub async fn remove(
         bail!("the agent session {name} runs. Stop it with `bdm stop {name}` first");
     }
     let Some(tree) = view.session.worktree.clone() else {
-        return Err(CoreError::NoWorktree(name).into());
+        return forget(runtime, &view, delete_branch, yes).await;
     };
     println!("Agent session: {name} {}", place(&view));
     println!("Worktree: {}", tree.path.display());
-    if delete_branch {
+    if tree.branch.is_empty() {
+        println!("Branch: none (the worktree of a review is detached)");
+    } else if delete_branch {
         println!("Branch: {} (git branch -d deletes it)", tree.branch);
     } else {
         println!("Branch: {} (stays)", tree.branch);
@@ -307,6 +310,11 @@ pub async fn remove(
         .await
         .with_context(|| format!("cannot remove the worktree of {name}"))?;
     println!("Removed the worktree and the record of {name}.");
+    match removed.terminals {
+        0 => {}
+        1 => println!("Stopped the terminal in the worktree."),
+        n => println!("Stopped the {n} terminals in the worktree."),
+    }
     let branch = &removed.worktree.branch;
     match removed.branch {
         BranchOutcome::Kept => {
@@ -318,6 +326,35 @@ pub async fn remove(
             return Ok(ExitCode::FAILURE);
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `bdm remove` for an exited session without a worktree: removes only its
+/// record, after a confirmation. Such a session has no branch to delete.
+async fn forget(
+    runtime: &Runtime,
+    view: &SessionView,
+    delete_branch: bool,
+    yes: bool,
+) -> anyhow::Result<ExitCode> {
+    let name = &view.session.name;
+    println!("Agent session: {name} {}", place(view));
+    println!(
+        "Worktree: none (the agent ran in {})",
+        view.session.workdir.display()
+    );
+    if delete_branch {
+        println!("Branch: none (--delete-branch has no effect)");
+    }
+    if !yes && !confirm(&format!("Remove the record of {name}?")).await? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    runtime
+        .forget_session(name)
+        .await
+        .with_context(|| format!("cannot remove the record of {name}"))?;
+    println!("Removed the record of {name}.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -464,6 +501,7 @@ mod tests {
                 resumed_at: None,
                 ended_at: None,
                 exit_code: None,
+                review: None,
                 worktree: None,
                 wrapper: Some(Vec::new()),
             },

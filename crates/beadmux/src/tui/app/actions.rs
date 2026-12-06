@@ -1,11 +1,14 @@
-//! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`) and the keys
-//! of the help and the status menu.
+//! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`), the copy
+//! keys (`y`, `Y`), the keys of the status menu, and the keys and the
+//! search of the help.
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus};
-use crossterm::event::KeyCode;
+use crossterm::event::{Event, KeyCode, KeyEvent};
 use tui_input::Input;
+use tui_input::backend::crossterm::EventHandler;
 
 use super::{App, BeadAction, Cmd, Level, Overlay, STATUS_CHOICES, help};
+use crate::tui::summary;
 
 impl App {
     /// The selected bead and its status, or `None` without a selection.
@@ -32,6 +35,42 @@ impl App {
         };
         if !self.refuse_closed(&id, status) {
             self.bead_action(BeadAction::Claim(id), cmds);
+        }
+    }
+
+    /// `y`: copies the id of the selected bead.
+    pub(super) fn copy_id(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(bead) = self.selected_bead() else {
+            return;
+        };
+        let text = bead.id.as_str().to_owned();
+        cmds.push(Cmd::Copy {
+            label: text.clone(),
+            text,
+        });
+    }
+
+    /// `Y`: copies the path of the directory of the selected row: the
+    /// directory of the terminal, else the directory of the agent session,
+    /// else the project root.
+    pub(super) fn copy_dir(&mut self, cmds: &mut Vec<Cmd>) {
+        let dir = match self.selected_terminal() {
+            Some(terminal) => terminal.dir.clone(),
+            None => self
+                .selected_session()
+                .map_or(&self.project.root, |s| &s.session.workdir)
+                .clone(),
+        };
+        let label = summary::home_path(&dir, self.project.home.as_deref());
+        match dir.to_str() {
+            Some(text) => cmds.push(Cmd::Copy {
+                text: text.to_owned(),
+                label,
+            }),
+            None => self.flash(
+                Level::Error,
+                format!("Cannot copy {label}: the path is not valid UTF-8."),
+            ),
         }
     }
 
@@ -178,21 +217,57 @@ impl App {
         None
     }
 
-    pub(super) fn on_help_key(&mut self, scroll: usize, code: KeyCode) -> Option<Overlay> {
+    /// The keys of the help. The arrows and the page keys scroll. The other
+    /// keys go to the search, and the help scrolls to the first match.
+    pub(super) fn on_help_key(
+        &mut self,
+        scroll: usize,
+        mut query: Input,
+        key: KeyEvent,
+    ) -> Option<Overlay> {
         let max = help::max_scroll(self);
         let page = help::visible_rows(self.screen).saturating_sub(1).max(1);
-        let scroll = match code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => return None,
-            KeyCode::Char('j') | KeyCode::Down => scroll + 1,
-            KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
-            KeyCode::PageDown | KeyCode::Char(' ') => scroll + page,
+        let scroll = match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') => return None,
+            KeyCode::Down => scroll + 1,
+            KeyCode::Up => scroll.saturating_sub(1),
+            KeyCode::PageDown => scroll + page,
             KeyCode::PageUp => scroll.saturating_sub(page),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => max,
-            _ => scroll,
+            KeyCode::Home => 0,
+            KeyCode::End => max,
+            _ => match query.handle_event(&Event::Key(key)) {
+                Some(change) if change.value => self.scroll_to_match(scroll, query.value()),
+                _ => scroll,
+            },
         };
         Some(Overlay::Help {
             scroll: scroll.min(max),
+            query,
         })
+    }
+
+    /// Scrolls the open help to the first row that matches its query.
+    pub(super) fn follow_help_match(&mut self) {
+        if let Some(Overlay::Help { scroll, query }) = self.overlay.take() {
+            let scroll = self
+                .scroll_to_match(scroll, query.value())
+                .min(help::max_scroll(self));
+            self.overlay = Some(Overlay::Help { scroll, query });
+        }
+    }
+
+    /// The scroll position that shows the first row that matches the query.
+    /// A match on the screen keeps the scroll position. The line above the
+    /// match stays visible, because it is often the title of the group.
+    fn scroll_to_match(&self, scroll: usize, query: &str) -> usize {
+        let Some(first) = help::build(self, query).first_match else {
+            return scroll;
+        };
+        let visible = help::visible_rows(self.screen);
+        if (scroll..scroll + visible).contains(&first) {
+            scroll
+        } else {
+            first.saturating_sub(1)
+        }
     }
 }

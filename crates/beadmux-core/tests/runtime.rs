@@ -15,10 +15,10 @@ use beadmux_core::runtime::{
     BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
     OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
 };
-use beadmux_core::terminal::{self, OpenedTerminal, TerminalMode};
+use beadmux_core::terminal::{TerminalView, WindowMode};
 use beadmux_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
-    CoreError, HookRecord, HookStatus, Paths, RootState, SessionStore, WorktreeCounts,
+    CoreError, HookRecord, HookStatus, Paths, ReviewBrief, RootState, SessionStore, WorktreeCounts,
     WorktreeState,
 };
 use beadmux_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
@@ -45,10 +45,6 @@ const TITLE_AGENT: &str = r#"
 echo "fake agent ready"
 while IFS= read -r line; do printf '\033]2;%s\007' "$line"; echo "title: $line"; done
 "#;
-
-/// Asks for bracketed paste and shows each byte that it reads: ESC as `^[`
-/// and CR as `^M`.
-const PASTE_AGENT: &str = r"stty raw -echo; printf '\033[?2004hfake agent ready\r\n'; exec cat -uv";
 
 /// Writes its arguments, prints a message and exits with code 3.
 const FAILING_AGENT: &str = r#"
@@ -144,6 +140,7 @@ impl TestEnv {
             project_root: self.root.clone(),
             workspace: self.workspace.clone(),
             monitor_interval,
+            gh: self.agent.with_file_name("no-gh"),
         }
     }
 
@@ -347,6 +344,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         resumed_at: None,
         ended_at: None,
         exit_code: None,
+        review: None,
         worktree: None,
         wrapper: Some(Vec::new()),
     }
@@ -395,6 +393,18 @@ async fn wait_pane(runtime: &Runtime, name: &str, text: &str) -> String {
         assert!(Instant::now() < deadline, "{name}: no {text:?} in {pane:?}");
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Types `text` into the session, then presses `Enter`.
+async fn send_line(runtime: &Runtime, name: &str, text: &str) {
+    runtime
+        .send_literal(name, text)
+        .await
+        .expect("send literal");
+    runtime
+        .send_keys(name, &["Enter"])
+        .await
+        .expect("send Enter");
 }
 
 fn arg_after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
@@ -566,7 +576,7 @@ async fn stop_keeps_the_record_and_resume_starts_it_again() {
         .await
         .expect("resize of an exited session does nothing");
     assert!(matches!(
-        runtime.send_prompt("bdm-t_1", "hi").await,
+        runtime.send_literal("bdm-t_1", "hi").await,
         Err(CoreError::SessionNotLive(_))
     ));
 
@@ -629,43 +639,6 @@ async fn forget_removes_the_record_the_hook_record_and_the_settings() {
     ));
 }
 
-#[tokio::test]
-async fn send_prompt_types_the_text_and_presses_enter() {
-    let env = TestEnv::new(AGENT);
-    let runtime = env.open().await;
-    runtime
-        .start_agent("t.1", "One", (80, 24))
-        .await
-        .expect("start");
-    wait_pane(&runtime, "bdm-t_1", "fake agent ready").await;
-    runtime
-        .send_prompt("bdm-t_1", "hello 'world' $HOME")
-        .await
-        .expect("send prompt");
-    wait_pane(&runtime, "bdm-t_1", "got: hello 'world' $HOME").await;
-    assert!(matches!(
-        runtime.send_prompt("bdm-nothing", "x").await,
-        Err(CoreError::UnknownSession(_))
-    ));
-}
-
-#[tokio::test]
-async fn send_prompt_pastes_a_text_with_more_lines() {
-    let env = TestEnv::new(PASTE_AGENT);
-    let runtime = env.open().await;
-    runtime
-        .start_agent("t.1", "One", (80, 24))
-        .await
-        .expect("start");
-    wait_pane(&runtime, "bdm-t_1", "fake agent ready").await;
-    runtime
-        .send_prompt("bdm-t_1", "one\ntwo")
-        .await
-        .expect("send prompt");
-    // One paste, then Enter.
-    wait_pane(&runtime, "bdm-t_1", "^[[200~one^Mtwo^[[201~^M").await;
-}
-
 fn pane_title_of(runtime: &Runtime, name: &str) -> Option<String> {
     runtime
         .sessions()
@@ -677,7 +650,7 @@ fn pane_title_of(runtime: &Runtime, name: &str) -> Option<String> {
 
 /// Sets the pane title through the agent and waits for the label.
 async fn wait_pane_title(runtime: &Runtime, name: &str, title: &str, label: Option<&str>) {
-    runtime.send_prompt(name, title).await.expect("send prompt");
+    send_line(runtime, name, title).await;
     wait_pane(runtime, name, &format!("title: {title}")).await;
     let deadline = Instant::now() + WAIT;
     loop {
@@ -1483,42 +1456,151 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     );
 }
 
+fn terminals(runtime: &Runtime) -> Vec<TerminalView> {
+    runtime.terminals().borrow().to_vec()
+}
+
+async fn wait_terminals(runtime: &Runtime, check: impl Fn(&[TerminalView]) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        runtime.refresh().await.expect("refresh");
+        let list = terminals(runtime);
+        if check(&list) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timeout, last terminals: {list:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 #[tokio::test]
-async fn a_shell_terminal_is_a_tmux_session_but_not_an_agent_session() {
+async fn a_terminal_is_a_shell_session_of_the_workspace_but_not_an_agent_session() {
     let env = TestEnv::new(AGENT);
     let runtime = env.open().await;
-    let shell = TerminalMode::Shell;
-    let name = terminal::shell_session_name(&env.root);
-    for _ in 0..2 {
-        // The second terminal of the directory is the same shell.
-        let opened = runtime
-            .open_terminal(&env.root, &shell)
-            .await
-            .expect("open terminal");
-        assert_eq!(opened, OpenedTerminal::Shell(name.clone()));
-    }
+    let root = env.root.canonicalize().expect("canonical root");
+    let first = runtime
+        .start_terminal(&env.root, (70, 20))
+        .await
+        .expect("start terminal");
+    assert!(first.name.starts_with("bdmsh-project-"), "{first:?}");
+    assert_eq!(first.dir, root);
+    assert_eq!(first.bead_id, None);
+    // A second terminal in the same directory gets the next name.
+    let second = runtime
+        .start_terminal(&env.root, (70, 20))
+        .await
+        .expect("second terminal");
+    assert_eq!(second.name, format!("{}-2", first.name));
+    let names: Vec<String> = terminals(&runtime).into_iter().map(|t| t.name).collect();
+    assert_eq!(names, [first.name.clone(), second.name.clone()]);
+
     let panes = env.tmux.list_panes().await.expect("list panes");
-    let shells: Vec<_> = panes.iter().filter(|p| p.session_name == name).collect();
-    assert_eq!(shells.len(), 1, "{panes:?}");
-    assert_eq!(shells[0].project, None);
-    runtime.refresh().await.expect("refresh");
-    assert!(runtime.find_session(&name).is_none());
+    let pane = panes
+        .iter()
+        .find(|p| p.session_name == first.name)
+        .expect("terminal pane");
+    assert_eq!(pane.project, None);
+    assert!(runtime.find_session(&first.name).is_none());
     assert!(runtime.bead_sessions("").is_empty());
 
-    let command = TerminalMode::Command(vec!["true".to_owned()]);
-    let opened = runtime
-        .open_terminal(&env.root, &command)
+    // The pane operations of the Agent view work on a terminal.
+    runtime
+        .send_literal(&first.name, "echo term-$((40+2))")
+        .await
+        .expect("type");
+    runtime
+        .send_keys(&first.name, &["Enter"])
+        .await
+        .expect("enter");
+    wait_pane(&runtime, &first.name, "term-42").await;
+    runtime.resize(&first.name, 60, 15).await.expect("resize");
+    let size = env
+        .tmux
+        .display(&first.name, "#{window_width}x#{window_height}")
+        .await
+        .expect("size");
+    assert_eq!(size, "60x15");
+    runtime
+        .send_literal(&first.name, "sleep 30")
+        .await
+        .expect("type");
+    runtime
+        .send_keys(&first.name, &["Enter"])
+        .await
+        .expect("enter");
+    let name = first.name.clone();
+    wait_terminals(&runtime, |list| {
+        list.iter()
+            .any(|t| t.name == name && t.command.as_deref() == Some("sleep"))
+    })
+    .await;
+
+    // A second runtime of the same workspace sees the terminals. The
+    // terminals of another workspace stay out.
+    let other = env
+        .tmux
+        .new_shell_session(&beadmux_tmux::NewShell {
+            name: "bdmsh-other".to_owned(),
+            cwd: env.root.clone(),
+            width: 40,
+            height: 10,
+            user_options: vec![(
+                beadmux_tmux::OPTION_TERMINAL.to_owned(),
+                "0000000000000000".to_owned(),
+            )],
+        })
+        .await;
+    other.expect("terminal of another workspace");
+    let again = env.open().await;
+    let names: Vec<String> = terminals(&again).into_iter().map(|t| t.name).collect();
+    assert_eq!(names, [first.name.clone(), second.name.clone()]);
+
+    runtime.stop_terminal(&first.name).await.expect("stop");
+    assert!(!env.tmux.has_session(&first.name).await.expect("has"));
+    assert_eq!(terminals(&runtime).len(), 1);
+    let err = runtime
+        .stop_terminal("bdmsh-other")
+        .await
+        .expect_err("a terminal of another workspace");
+    assert!(matches!(err, CoreError::UnknownSession(_)), "{err:?}");
+    assert!(env.tmux.has_session("bdmsh-other").await.expect("has"));
+
+    // An exit of the shell ends the terminal.
+    runtime
+        .send_literal(&second.name, "exit")
+        .await
+        .expect("type");
+    runtime
+        .send_keys(&second.name, &["Enter"])
+        .await
+        .expect("enter");
+    wait_terminals(&runtime, <[TerminalView]>::is_empty).await;
+
+    let missing = env.root.join("missing");
+    let err = runtime
+        .start_terminal(&missing, (70, 20))
+        .await
+        .expect_err("no directory");
+    assert!(matches!(err, CoreError::TerminalDirMissing(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_window_runs_the_terminal_command_in_its_directory() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let command = WindowMode::Command(vec!["true".to_owned()]);
+    runtime
+        .open_window(&env.root, &command)
         .await
         .expect("terminal command");
-    assert_eq!(opened, OpenedTerminal::Window);
-    let missing = env.root.join("missing");
-    for mode in [shell, command] {
-        let err = runtime
-            .open_terminal(&missing, &mode)
-            .await
-            .expect_err("no directory");
-        assert!(matches!(err, CoreError::TerminalDirMissing(_)), "{err:?}");
-    }
+    let err = runtime
+        .open_window(&env.root.join("missing"), &command)
+        .await
+        .expect_err("no directory");
+    assert!(matches!(err, CoreError::TerminalDirMissing(_)), "{err:?}");
 }
 
 #[tokio::test]
@@ -1687,11 +1769,26 @@ async fn remove_worktree_removes_a_clean_worktree_and_the_record_of_an_exited_se
             "work",
         ],
     );
+    // A terminal in the worktree belongs to the bead, and the removal
+    // stops it. A terminal in the project root stays.
+    let inside = runtime
+        .start_terminal(&tree.path, (70, 20))
+        .await
+        .expect("terminal in the worktree");
+    assert_eq!(inside.bead_id.as_deref(), Some("t.1"));
+    let outside = runtime
+        .start_terminal(&env.root, (70, 20))
+        .await
+        .expect("terminal in the project root");
     let removed = runtime
         .remove_worktree("bdm-t_1", true)
         .await
         .expect("remove");
     assert_eq!(removed.worktree, tree);
+    assert_eq!(removed.terminals, 1);
+    assert!(!env.tmux.has_session(&inside.name).await.expect("has"));
+    let names: Vec<String> = terminals(&runtime).into_iter().map(|t| t.name).collect();
+    assert_eq!(names, [outside.name]);
     assert!(
         matches!(&removed.branch, BranchOutcome::NotDeleted(message) if message.contains("not fully merged")),
         "{:?}",
@@ -2279,7 +2376,7 @@ async fn pane_mirror_follows_the_output_a_resize_and_the_end_of_the_session() {
     let (rows, cols) = mirror.screen().size();
     assert_eq!((rows.get(), cols.get()), (10, 40));
 
-    runtime.send_prompt(&name, "hello").await.expect("prompt");
+    send_line(&runtime, &name, "hello").await;
     wait_mirror(&mut mirror, "got: hello").await;
     let cursor = mirror.cursor();
     assert_eq!((cursor.x, cursor.y, cursor.visible), (0, 3, true));
@@ -2332,7 +2429,7 @@ async fn pane_mirror_check_replaces_a_wrong_screen() {
     let name = view.session.name.clone();
     wait_pane(&runtime, &name, "fake agent ready").await;
     let mut mirror = runtime.mirror_pane(&name).await.expect("mirror");
-    runtime.send_prompt(&name, "a").await.expect("prompt");
+    send_line(&runtime, &name, "a").await;
     wait_mirror(&mut mirror, "end of a").await;
     let captured = runtime
         .capture(&name, CaptureRequest::default())
@@ -2773,4 +2870,67 @@ async fn a_server_mode_workspace_refuses_a_sandbox_without_a_rule_for_its_server
         runtime.check_bead_start(Some("codex")),
         Err(CoreError::SandboxBdServer { .. })
     ));
+}
+
+#[tokio::test]
+async fn a_review_runs_in_a_detached_worktree_and_each_review_gets_its_own() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    // A live agent on the bead does not stop a review.
+    runtime
+        .start_agent_with("t.1", &brief("One"), options(None, false))
+        .await
+        .expect("bead start");
+    let head = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    let review = ReviewBrief {
+        number: 7,
+        title: "One".to_owned(),
+        url: "https://example.test/pull/7".to_owned(),
+        head: "bead/t.1".to_owned(),
+        base: "main".to_owned(),
+        head_oid: head.clone(),
+    };
+    let view = runtime
+        .start_review("t.1", &review, options(None, false))
+        .await
+        .expect("review start")
+        .view;
+    assert_eq!(view.session.name, "bdm-pr7-project");
+    assert_eq!(view.session.bead_id, "t.1");
+    assert_eq!(view.session.review.as_ref().map(|r| r.number), Some(7));
+    let tree = view.session.worktree.clone().expect("worktree");
+    assert_eq!(tree.path, env.root.join(".bdm/worktrees/bdm-pr7-project"));
+    assert_eq!(tree.branch, "");
+    assert_eq!(view.session.workdir, tree.path);
+    assert_eq!(git(&tree.path, &["rev-parse", "HEAD"]).trim(), head);
+    // The review is not a session of the bead.
+    assert_eq!(runtime.bead_sessions("t.1").len(), 1);
+    let stored = env.store().load().expect("load");
+    let record = stored.iter().find(|r| r.name == "bdm-pr7-project");
+    assert_eq!(
+        record.and_then(|r| r.review.as_ref()).map(|r| r.number),
+        Some(7)
+    );
+
+    // A second review gets a new name and a new worktree, also when the
+    // first one exited, and also without a bead.
+    runtime.stop_agent("bdm-pr7-project").await.expect("stop");
+    let second = runtime
+        .start_review("", &review, options(None, false))
+        .await
+        .expect("second review")
+        .view;
+    assert_eq!(second.session.name, "bdm-pr7-project-2");
+    assert!(!second.session.is_project());
+    let second_tree = second.session.worktree.clone().expect("worktree");
+    assert_ne!(second_tree.path, tree.path);
+
+    // The worktree of a review has no branch to delete.
+    let removed = runtime
+        .remove_worktree("bdm-pr7-project", true)
+        .await
+        .expect("remove");
+    assert_eq!(removed.branch, BranchOutcome::Kept);
+    assert!(!tree.path.exists());
 }

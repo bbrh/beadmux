@@ -159,6 +159,7 @@ mod tests {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: None,
             worktree: None,
             wrapper: Some(Vec::new()),
         }

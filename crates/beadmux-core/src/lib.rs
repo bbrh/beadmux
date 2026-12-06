@@ -1,7 +1,9 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
-//! last events journal record, the git data of the project summary and the
-//! terminals in the project root and the worktrees.
+//! last events journal record, the git data of the project summary, the
+//! terminals in the project root and the worktrees, the pull requests of
+//! the session branches, the list of the open pull requests and the heads of
+//! the merged pull requests.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -10,9 +12,12 @@ pub mod config;
 pub mod error;
 mod fsutil;
 pub mod journal_mark;
+pub mod merged;
 pub mod notify;
 pub mod paths;
+pub mod pr_list;
 pub mod project_git;
+pub mod pull_request;
 pub mod runtime;
 pub mod session;
 pub mod terminal;
@@ -25,7 +30,7 @@ pub use agent::hook::{
     HookArgs, HookInput, HookOutcome, HookRecord, HookStatus, SkipReason, run_hook,
 };
 pub use agent::launch::{LaunchMode, LaunchPlan, LaunchRequest};
-pub use agent::prompt::{BeadBrief, BeadContent};
+pub use agent::prompt::{BeadBrief, BeadContent, ReviewBrief};
 pub use agent::status::{
     Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
 };
@@ -37,10 +42,10 @@ pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
 pub use project_git::ProjectGit;
 pub use session::model::{
-    AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name, session_name_for_bead,
-    session_name_for_project,
+    AgentSession, AgentStatus, Review, TmuxState, Worktree, is_valid_session_name,
+    project_dir_name, session_name_for_bead, session_name_for_project, session_name_for_review,
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;
 pub use ui_state::{UiState, UiStateFile};
-pub use worktree::{RootState, WorktreeCounts, WorktreeState};
+pub use worktree::{BaseBranch, RootState, WorktreeCounts, WorktreeState};

@@ -28,6 +28,8 @@ pub async fn run(ctx: &AppContext, json: bool) -> anyhow::Result<ExitCode> {
 
 /// The BEAD cell of a project session in the table.
 const PROJECT_CELL: &str = "(project)";
+/// The branch cell of the detached worktree of a review session.
+const DETACHED_CELL: &str = "(detached)";
 /// A cell without a value: the session has no worktree.
 const NONE_CELL: &str = "-";
 /// A cell with an unknown value: the git state of the worktree is unknown.
@@ -36,8 +38,11 @@ const UNKNOWN_CELL: &str = "?";
 /// One session in the JSON output.
 #[derive(Debug, Serialize)]
 struct JsonRow<'a> {
-    /// `null` for a project session.
+    /// `null` for a project session, and for a review session of a pull
+    /// request without a bead.
     bead_id: Option<&'a str>,
+    /// The number of the pull request of a review session, else `null`.
+    review: Option<u64>,
     session: &'a str,
     agent: &'a str,
     /// `starting`, `running`, `waiting`, `idle`, `exited` or `unknown`.
@@ -73,7 +78,8 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
             let session = &view.session;
             let counts = counts(view);
             JsonRow {
-                bead_id: (!session.is_project()).then_some(session.bead_id.as_str()),
+                bead_id: (!session.bead_id.is_empty()).then_some(session.bead_id.as_str()),
+                review: session.review.as_ref().map(|review| review.number),
                 session: &session.name,
                 agent: &session.agent,
                 status: view.status.label().to_lowercase(),
@@ -86,7 +92,11 @@ fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Resu
                 agent_session_id: session.agent_session_id.as_deref(),
                 workdir: &session.workdir,
                 worktree: session.worktree.as_ref().map(|tree| tree.path.as_path()),
-                branch: session.worktree.as_ref().map(|tree| tree.branch.as_str()),
+                branch: session
+                    .worktree
+                    .as_ref()
+                    .map(|tree| tree.branch.as_str())
+                    .filter(|branch| !branch.is_empty()),
                 changed_files: counts.map(|c| c.changed_files),
                 untracked_files: counts.map(|c| c.untracked_files),
                 unmerged_commits: counts.map(|c| c.unmerged_commits),
@@ -137,19 +147,20 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
             if view.attached {
                 status.push_str(", attached");
             }
-            let bead = if view.session.is_project() {
-                PROJECT_CELL
-            } else {
-                &view.session.bead_id
+            let bead = match &view.session.review {
+                Some(review) if view.session.bead_id.is_empty() => format!("#{}", review.number),
+                Some(review) => format!("{} #{}", view.session.bead_id, review.number),
+                None if view.session.is_project() => PROJECT_CELL.to_owned(),
+                None => view.session.bead_id.clone(),
             };
-            let mut row = vec![bead.to_owned(), view.session.name.clone()];
+            let mut row = vec![bead, view.session.name.clone()];
             if branches {
-                let branch = view
-                    .session
-                    .worktree
-                    .as_ref()
-                    .map(|tree| tree.branch.as_str());
-                row.push(branch.unwrap_or(NONE_CELL).to_owned());
+                let branch = match view.session.worktree.as_ref() {
+                    Some(tree) if tree.branch.is_empty() => DETACHED_CELL,
+                    Some(tree) => tree.branch.as_str(),
+                    None => NONE_CELL,
+                };
+                row.push(branch.to_owned());
                 row.extend(git_cells(view));
             }
             row.push(status);
@@ -217,6 +228,7 @@ mod tests {
                 resumed_at: None,
                 ended_at: None,
                 exit_code: None,
+                review: None,
                 worktree: None,
                 wrapper: Some(Vec::new()),
             },

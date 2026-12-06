@@ -3,6 +3,7 @@
 //! background tasks, and this module runs the main loop.
 
 mod app;
+mod clipboard;
 mod details;
 mod editor;
 mod exec;
@@ -14,7 +15,9 @@ mod last_update;
 mod layout;
 mod mark;
 mod markdown;
+mod pr_details;
 mod screen;
+mod select;
 mod summary;
 mod terminal;
 #[cfg(test)]
@@ -30,8 +33,8 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
-use beadmux_core::terminal::TerminalMode;
-use beadmux_core::{JournalMarkFile, UiStateFile};
+use beadmux_core::terminal::WindowMode;
+use beadmux_core::{JournalMarkFile, UiStateFile, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
@@ -43,6 +46,13 @@ use self::editor::Editor;
 use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
+
+/// The interval of the scroll timer while a selection drag is past the top
+/// or the bottom edge of a panel (ARCHITECTURE 9.9).
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The time between two steps of the animation of the push marker.
+const ANIMATION_STEP: Duration = Duration::from_millis(500);
 
 /// Runs the TUI until the user quits. The agents continue to run.
 pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
@@ -69,6 +79,8 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         .or_else(|| workspace.prefix.clone())
         .unwrap_or_default();
     let ui_state = UiStateFile::for_workspace(&paths, &workspace.path);
+    // The terminal title uses the name of the session names.
+    let name = project_dir_name(&project_root);
     let project = ProjectInfo {
         root: project_root,
         workspace: workspace.path.clone(),
@@ -92,7 +104,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
             .map(|rt| AgentChoice::all(rt.agents()))
             .unwrap_or_default(),
         default_agent: config.agent.default.clone(),
-        terminal: TerminalMode::detect(&config.ui),
+        window: WindowMode::detect(&config.ui),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
@@ -107,7 +119,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         journal_mark,
         tx,
     );
-    let result = match Term::enter(config.ui.mouse).context("cannot set up the terminal") {
+    let result = match Term::enter(config.ui.mouse, &name).context("cannot set up the terminal") {
         Ok(mut term) => {
             let runtime = runtime.as_ref();
             main_loop(&mut app, &mut term, &mut exec, runtime, &editor, &mut rx).await
@@ -140,11 +152,21 @@ async fn main_loop(
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut edge_ticker = tokio::time::interval(EDGE_SCROLL_INTERVAL);
+    edge_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut animation = tokio::time::interval(ANIMATION_STEP);
+    animation.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut animated = false;
+    let mut edge_scrolling = false;
     loop {
         while let Some(cmd) = queue.pop_front() {
             match cmd {
                 Cmd::Quit => return Ok(()),
                 Cmd::Bell => term.bell()?,
+                Cmd::Copy { text, label } => {
+                    let msg = copy(term, &text, &label).await;
+                    queue.extend(update(app, msg));
+                }
                 Cmd::Attach(name) => {
                     let Some(runtime) = runtime else { continue };
                     // The event stream reads stdin in a background thread.
@@ -177,13 +199,28 @@ async fn main_loop(
         if app.take_dirty() {
             term.draw(app)?;
         }
+        // An idle interval ticks at once. A new animation shows its first
+        // step for a full step.
+        let animates = app.animates();
+        if animates && !animated {
+            animation.reset();
+        }
+        animated = animates;
+        let edge_due = app.edge_scroll_due();
+        if edge_due && !edge_scrolling {
+            edge_ticker.reset();
+        }
+        edge_scrolling = edge_due;
+        // During a selection, a move without a button tells that the
+        // terminal lost the release (9.9).
+        let moves = app.selection.is_some();
         let msg = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
                 Some(Ok(Event::Resize(w, h))) => Msg::Resize(w, h),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
                 // The capture reports each move of the mouse.
-                Some(Ok(Event::Mouse(mouse))) if mouse.kind != MouseEventKind::Moved => {
+                Some(Ok(Event::Mouse(mouse))) if moves || mouse.kind != MouseEventKind::Moved => {
                     Msg::Mouse(mouse)
                 }
                 Some(Ok(_)) => continue,
@@ -192,6 +229,8 @@ async fn main_loop(
             },
             Some(msg) = rx.recv() => msg,
             _ = ticker.tick() => Msg::Tick(Utc::now()),
+            _ = edge_ticker.tick(), if edge_due => Msg::EdgeScroll,
+            _ = animation.tick(), if animates => Msg::Animate,
         };
         queue.extend(update(app, msg));
         while let Ok(msg) = rx.try_recv() {
@@ -225,6 +264,27 @@ async fn open_editor(
     let result = editor.edit(label, text).await;
     term.resume().context("cannot restore the TUI screen")?;
     Ok(Msg::EditorClosed { target, result })
+}
+
+/// Copies `text` to the system clipboard: with a clipboard program, else
+/// with the OSC 52 sequence of the terminal (ARCHITECTURE 9.9). `label`
+/// names the text in the message. The terminal does not tell if it accepts
+/// the sequence.
+async fn copy(term: &mut Term, text: &str, label: &str) -> Msg {
+    match clipboard::to_program(text).await {
+        Ok(_) => Msg::ActionDone(format!("Copied {label} to the clipboard.")),
+        Err(errors) => {
+            if !errors.is_empty() {
+                tracing::warn!(?errors, "no clipboard program works");
+            }
+            match term.set_clipboard(text) {
+                Ok(()) => Msg::ActionDone(format!(
+                    "Sent {label} to the clipboard of the terminal (OSC 52)."
+                )),
+                Err(e) => Msg::ActionFailed(format!("Cannot copy the text: {e}")),
+            }
+        }
+    }
 }
 
 /// Gives the terminal to `tmux attach` until the user detaches.

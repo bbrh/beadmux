@@ -260,6 +260,11 @@ async fn writes_send_the_actor_and_the_changes() {
     let new = NewBead {
         parent: Some(id.clone()),
         description: "Why".to_owned(),
+        design: " How ".to_owned(),
+        acceptance_criteria: "Done when".to_owned(),
+        notes: "Note".to_owned(),
+        assignee: "alice".to_owned(),
+        labels: vec!["ui".to_owned(), " core ".to_owned()],
         ..NewBead::task("New")
     };
     assert_eq!(client.create(&new).await.unwrap().as_str(), "ws1-new");
@@ -268,6 +273,11 @@ async fn writes_send_the_actor_and_the_changes() {
         title: Some("Renamed".to_owned()),
         parent: Some(None),
         description: Some(String::new()),
+        design: Some("How".to_owned()),
+        acceptance_criteria: Some(" ".to_owned()),
+        notes: Some(String::new()),
+        assignee: Some(String::new()),
+        labels: Some(Vec::new()),
         ..BeadEdit::default()
     };
     client.edit(&id, &edit).await.unwrap();
@@ -309,7 +319,9 @@ async fn writes_send_the_actor_and_the_changes() {
             "POST",
             "/v0/beads/issues",
             json!({"actor": "tester", "title": "New", "issue_type": "task", "priority": 2,
-                   "parent_id": "t-1", "description": "Why"}),
+                   "parent_id": "t-1", "description": "Why", "design": "How",
+                   "acceptance_criteria": "Done when", "notes": "Note", "assignee": "alice",
+                   "labels": ["core", "ui"]}),
         ),
         (
             "POST",
@@ -319,7 +331,9 @@ async fn writes_send_the_actor_and_the_changes() {
         (
             "PATCH",
             "/v0/beads/issues/t-1",
-            json!({"actor": "tester", "patch": {"title": "Renamed", "parent_id": "", "description": ""}}),
+            json!({"actor": "tester", "patch": {"title": "Renamed", "parent_id": "", "description": "",
+                   "design": "How", "acceptance_criteria": "", "notes": "", "assignee": "",
+                   "labels": []}}),
         ),
     ];
     let expected: Vec<(String, String, Value)> = expected

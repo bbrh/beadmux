@@ -1,21 +1,25 @@
 //! The tree panel.
 
 use std::collections::HashSet;
+use std::path::Path;
 
-use beadmux_beads::{BeadTree, MarkSummary, TreeRow};
+use beadmux_beads::{BeadId, BeadTree, MarkSummary, TreeRow};
 use beadmux_core::runtime::SessionView;
+use beadmux_core::terminal::TerminalView;
 use beadmux_core::{AgentStatus, RootState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::{App, Overlay, PROJECT_ID, ProjectRow};
+use crate::tui::app::{App, Overlay, PROJECT_ID, PrItem, ProjectRow};
 use crate::tui::hit::{self, TreeLine};
 use crate::tui::last_update::LastUpdate;
 use crate::tui::mark::AgentMark;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
+
+use super::prs::{self, PrRow};
 
 /// The title of the project section.
 const PROJECT_TITLE: &str = "Project root";
@@ -79,26 +83,65 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(|r| text::width(r.id.as_str()))
         .max()
         .unwrap_or(0);
-    let selected = app.selected_id();
+    // A selected terminal row or pull request row takes the selection from
+    // its bead row.
+    let terminal = app.selected_terminal().map(|t| t.name.as_str());
+    let pr = app
+        .selected_pr()
+        .filter(|_| !app.header_selected())
+        .map(PrItem::number);
+    let selected = app
+        .selected_id()
+        .filter(|_| terminal.is_none() && pr.is_none());
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
     let work = beads_with_work(&app.sessions);
     let mut parts: Vec<Option<RowParts>> = rows
         .iter()
         .map(|row| {
-            let has_work = work.contains(row.id.as_str());
-            RowParts::new(tree, row, id_width, selected == Some(&row.id), has_work)
+            let work = work_mark(app, &work, &row.id);
+            RowParts::new(tree, row, id_width, selected == Some(&row.id), work)
         })
         .collect();
     let column = update_column(&parts, &updates, width);
-    for (y, line) in (area.y..area.bottom()).zip(&lines) {
-        let TreeLine::Bead(i) = *line else {
-            continue;
+    let mut pr_rows: Vec<Option<PrRow>> = lines
+        .iter()
+        .map(|line| match *line {
+            TreeLine::BeadPr(i, j) => {
+                let list = app.prs_of(&rows[i].id);
+                let item = *list.get(j)?;
+                let on = pr == Some(item.number()) && app.selected_id() == Some(&rows[i].id);
+                let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
+                Some(PrRow::new(app, item, indent, on))
+            }
+            _ => None,
+        })
+        .collect();
+    let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    for ((y, line), pr_row) in (area.y..area.bottom()).zip(&lines).zip(&mut pr_rows) {
+        let (line, band) = match *line {
+            TreeLine::Bead(i) => {
+                let line = parts[i].take().map_or_else(Line::default, |parts| {
+                    parts.line(updates[i].as_ref(), column, width)
+                });
+                (line, selected == Some(&rows[i].id))
+            }
+            TreeLine::Terminal(i, j) => {
+                let list = app.terminals_of(&rows[i].id);
+                let Some(view) = list.get(j) else { continue };
+                let on = terminal == Some(view.name.as_str());
+                let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
+                let dir = dir_shown(&list, view, None);
+                (terminal_line(view, indent, dir, on, width), on)
+            }
+            TreeLine::BeadPr(..) => {
+                let Some(row) = pr_row.take() else { continue };
+                let on = row.selected();
+                (row.line(pr_columns, width), on)
+            }
+            _ => continue,
         };
-        let line = parts[i].take().map_or_else(Line::default, |parts| {
-            parts.line(updates[i].as_ref(), column, width)
-        });
-        if selected == Some(&rows[i].id) {
+        if band {
             select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
@@ -116,9 +159,26 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
 fn beads_with_work(sessions: &[SessionView]) -> HashSet<&str> {
     sessions
         .iter()
+        // The commits of a review worktree are the commits of the pull
+        // request, not work of the bead.
+        .filter(|view| !view.session.is_review())
         .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()))
         .map(|view| view.session.bead_id.as_str())
         .collect()
+}
+
+/// The marker after the agent glyph of the bead `id`: the push marker while
+/// `bdm` pushes a branch of the bead and opens its pull request, else the
+/// worktree marker when the bead is in `work`.
+fn work_mark(app: &App, work: &HashSet<&str>, id: &BeadId) -> Option<Span<'static>> {
+    if app.sending_pr(id) {
+        let style = theme::push(app.animation);
+        Some(Span::styled(theme::PUSH_GLYPH.to_string(), style))
+    } else if work.contains(id.as_str()) {
+        Some(Span::styled(theme::WORK_GLYPH.to_string(), theme::work()))
+    } else {
+        None
+    }
 }
 
 /// Colors the selected row, with one column of the padding on each side.
@@ -148,7 +208,25 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
         .collect();
     let columns = session_columns(&session_rows, width);
     let mut session_rows = session_rows.into_iter();
-    for (y, line) in (area.y..area.bottom()).zip(lines) {
+    let terminals = app.terminals_of(&PROJECT_ID);
+    let terminal = app.selected_terminal().map(|t| t.name.as_str());
+    let home = Some(app.project.root.as_path());
+    let section = app.section_prs();
+    let selected_pr = app
+        .selected_pr()
+        .filter(|_| app.project_row() == Some(ProjectRow::Pr))
+        .map(PrItem::number);
+    let mut pr_rows: Vec<Option<PrRow>> = lines
+        .iter()
+        .map(|line| match *line {
+            TreeLine::PrRow(i) => section
+                .get(i)
+                .map(|&pr| PrRow::new(app, pr, 2, selected_pr == Some(pr.number()))),
+            _ => None,
+        })
+        .collect();
+    let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    for ((y, line), pr_row) in (area.y..area.bottom()).zip(lines).zip(&mut pr_rows) {
         let (line, selected) = match *line {
             TreeLine::ProjectTitle => {
                 let title = section_title(
@@ -166,8 +244,25 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                 }
                 None => continue,
             },
+            TreeLine::ProjectTerminal(j) => {
+                let Some(view) = terminals.get(j) else {
+                    continue;
+                };
+                let on = app.project_row() == Some(ProjectRow::Terminal)
+                    && terminal == Some(view.name.as_str());
+                let dir = dir_shown(&terminals, view, home);
+                (terminal_line(view, 2, dir, on, width), on)
+            }
+            TreeLine::PrTitle => (prs::title_line(app, width), app.pr_title_selected()),
+            TreeLine::PrRow(_) => {
+                let Some(row) = pr_row.take() else { continue };
+                let on = row.selected();
+                (row.line(pr_columns, width), on)
+            }
             TreeLine::ProjectRule => (Line::styled("─".repeat(width), theme::border()), false),
-            TreeLine::Gap | TreeLine::Bead(_) => continue,
+            TreeLine::Gap | TreeLine::Bead(_) | TreeLine::Terminal(..) | TreeLine::BeadPr(..) => {
+                continue;
+            }
         };
         if selected {
             select_band(area.x, y, area.width, buf);
@@ -255,6 +350,47 @@ fn start_line(starting: bool, selected: bool) -> Line<'static> {
 /// The width of the left part of a session row: the indent and the status
 /// glyph.
 const SESSION_LEFT: usize = 4;
+
+/// The column of the `$` of a terminal row from the indent of its bead
+/// row: below the priority of the bead.
+const TERMINAL_INDENT: usize = 4;
+
+/// True when a terminal row shows its directory: the terminals of the row
+/// are in more than one directory, or the directory is not `home`.
+fn dir_shown(list: &[&TerminalView], terminal: &TerminalView, home: Option<&Path>) -> bool {
+    home.is_some_and(|home| terminal.dir != home) || list.iter().any(|t| t.dir != terminal.dir)
+}
+
+/// A terminal row: `$`, the label and, with `dir`, the directory name.
+/// `indent` is the column of the `$`. A long label hides the directory.
+fn terminal_line(
+    terminal: &TerminalView,
+    indent: usize,
+    dir: bool,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let room = width.saturating_sub(indent + 2);
+    let label = text::truncate(terminal.label(), room);
+    let style = if selected {
+        Style::new()
+            .fg(theme::ACCENT_BRIGHT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    let rest = room.saturating_sub(text::width(&label));
+    let mut spans = vec![
+        Span::raw(" ".repeat(indent)),
+        Span::styled("$ ", theme::accent()),
+        Span::styled(label, style),
+    ];
+    if dir {
+        let name = format!(" · {}", terminal.dir_name());
+        spans.push(Span::styled(text::truncate(&name, rest), theme::dim()));
+    }
+    Line::from(spans)
+}
 
 /// The parts of a project session row before the layout.
 struct SessionRow {
@@ -366,7 +502,7 @@ impl RowParts {
         row: &TreeRow<AgentMark>,
         id_width: usize,
         selected: bool,
-        has_work: bool,
+        work: Option<Span<'static>>,
     ) -> Option<Self> {
         let bead = tree.bead(&row.id)?;
         let dimmed = row.dimmed;
@@ -402,7 +538,7 @@ impl RowParts {
             left,
             title: bead.title.clone(),
             title_style: tone(title_style),
-            marks: marks(&row.marks, &row.descendants, has_work),
+            marks: marks(&row.marks, &row.descendants, work),
             dimmed,
         })
     }
@@ -476,12 +612,12 @@ fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'s
 /// The agent glyph of the bead and the roll-up counts of its subtree, for
 /// example `● ●1 ◆1`. The glyph shows the most urgent session: `own` has
 /// the most urgent mark first. With more than one session, the number of
-/// sessions follows: `◆×2`. With `has_work`, the worktree marker follows
-/// the glyph: `✕±`.
+/// sessions follows: `◆×2`. The marker `work` follows the glyph: `✕±`, or
+/// `✕↑` during a push.
 fn marks(
     own: &[AgentMark],
     descendants: &MarkSummary<AgentMark>,
-    has_work: bool,
+    work: Option<Span<'static>>,
 ) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if let Some(mark) = own.first() {
@@ -491,9 +627,7 @@ fn marks(
         };
         spans.push(Span::styled(glyph, theme::agent(mark.0)));
     }
-    if has_work {
-        spans.push(Span::styled(theme::WORK_GLYPH.to_string(), theme::work()));
-    }
+    spans.extend(work);
     let mut groups: Vec<(char, usize, Style)> = Vec::new();
     for &(mark, count) in descendants.counts() {
         let glyph = mark.0.glyph();

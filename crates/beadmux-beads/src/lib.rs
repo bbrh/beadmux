@@ -25,7 +25,7 @@ pub use http::{HttpClient, HttpConfig, bd_actor};
 pub use journal::{BeadChanges, Journal, JournalEvent, JournalRecord, JournalStop};
 pub use model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead,
-    NewBead, VersionInfo, WhereInfo, natural_cmp,
+    NewBead, VersionInfo, WhereInfo, clean_labels, natural_cmp,
 };
 pub use tree::{BeadTree, MarkSummary, Marks, StartTimes, TreeFilter, TreeRow, TreeState};
 pub use watch::{ReloadReason, WatchConfig, WatchError, WorkspaceWatcher};

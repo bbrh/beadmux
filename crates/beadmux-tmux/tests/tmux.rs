@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use beadmux_tmux::{
-    CaptureOpts, ControlClient, ControlEvent, NewSession, OPTION_AGENT, OPTION_BEAD,
-    OPTION_PROJECT, OuterTmux, PaneInfo, ScreenCapture, Tmux, TmuxError,
+    CaptureOpts, ControlClient, ControlEvent, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD,
+    OPTION_PROJECT, OPTION_TERMINAL, OPTION_WORKDIR, OuterTmux, PaneInfo, ScreenCapture, Tmux,
+    TmuxError,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -103,6 +104,12 @@ fn session_names(panes: &[PaneInfo]) -> Vec<&str> {
         .iter()
         .map(|pane| pane.session_name.as_str())
         .collect()
+}
+
+/// Types `text` into the pane, then presses `Enter`.
+async fn send_line(tmux: &Tmux, name: &str, text: &str) {
+    tmux.send_literal(name, text).await.expect("send literal");
+    tmux.send_keys(name, &["Enter"]).await.expect("send Enter");
 }
 
 fn count_lines(text: &str, line: &str) -> usize {
@@ -246,9 +253,7 @@ async fn exact_targets_do_not_match_prefixes() {
     assert!(!tmux.has_session("bdm-x").await.expect("has bdm-x"));
     assert!(tmux.has_session("bdm-x-1").await.expect("has bdm-x-1"));
 
-    tmux.send_text("bdm-x-1", "only one", Duration::from_millis(20))
-        .await
-        .expect("send text");
+    send_line(tmux, "bdm-x-1", "only one").await;
     wait_for_capture(tmux, "bdm-x-1", CaptureOpts::default(), |text| {
         count_lines(text, "only one") == 2
     })
@@ -296,7 +301,7 @@ async fn exact_targets_do_not_match_prefixes() {
         tmux.kill_session("bdm-x-1").await.err(),
         tmux.capture("bdm-x-1", &opts).await.err(),
         tmux.send_keys("bdm-x-1", &["Enter"]).await.err(),
-        tmux.send_text("bdm-x-1", "x", Duration::ZERO).await.err(),
+        tmux.send_literal("bdm-x-1", "x").await.err(),
         tmux.resize_window("bdm-x-1", 40, 10).await.err(),
         tmux.set_option("bdm-x-1", "@mark", "x").await.err(),
         tmux.display("bdm-x-1", "#{session_name}").await.err(),
@@ -449,7 +454,7 @@ async fn env_cwd_and_size_reach_the_program() {
 }
 
 #[tokio::test]
-async fn send_text_types_literal_text() {
+async fn send_literal_keeps_the_special_characters() {
     let server = TestServer::new();
     let dir = temp_dir();
     server
@@ -466,11 +471,7 @@ async fn send_text_types_literal_text() {
         "-l",
     ];
     for text in texts {
-        server
-            .tmux
-            .send_text("bdm-cat", text, Duration::from_millis(30))
-            .await
-            .expect("send text");
+        send_line(&server.tmux, "bdm-cat", text).await;
         // The terminal echoes the line, and cat prints it again.
         wait_for_capture(&server.tmux, "bdm-cat", CaptureOpts::default(), |capture| {
             count_lines(capture, text) == 2
@@ -616,9 +617,12 @@ async fn capture_with_state_returns_the_text_the_cursor_and_the_screen() {
     tmux.new_session(&spec("bdm-cur", dir.path(), &["cat", "-u"]))
         .await
         .expect("new session");
-    tmux.send_text("bdm-cur", "first", Duration::from_millis(20))
-        .await
-        .expect("send text");
+    send_line(tmux, "bdm-cur", "first").await;
+    // Wait for the line of cat, so its output does not come after "abc".
+    wait_for_capture(tmux, "bdm-cur", CaptureOpts::default(), |text| {
+        count_lines(text, "first") == 2
+    })
+    .await;
     tmux.send_literal("bdm-cur", "abc").await.expect("literal");
     let deadline = Instant::now() + WAIT;
     let (text, state) = loop {
@@ -634,6 +638,7 @@ async fn capture_with_state_returns_the_text_the_cursor_and_the_screen() {
     let cursor = state.cursor;
     assert_eq!((cursor.x, cursor.y, cursor.visible), (3, 2, true), "{text}");
     assert!(!state.alternate, "cat draws on the normal screen");
+    assert_eq!(state.history, 0, "the output fits on the screen");
     assert_eq!(text.lines().count(), 24, "{text:?}");
     assert_eq!(
         text.lines().take(3).collect::<Vec<_>>(),
@@ -1024,9 +1029,7 @@ while IFS= read -r line; do printf '\033[32m%s\033[0m \346\274\242\345\255\227 \
     assert!(!pane(&panes, "c").attached);
 
     // A control client does not stop the input of other tmux processes.
-    tmux.send_text("c", "hello", Duration::ZERO)
-        .await
-        .expect("send text");
+    send_line(tmux, "c", "hello").await;
     let expected = "\x1b[32mhello\x1b[0m 漢字 \\".as_bytes();
     wait_event(&mut client, &mut output, |_, output| {
         contains(output, expected).then_some(())
@@ -1127,28 +1130,60 @@ async fn shell_session_runs_in_its_directory_and_ends_with_its_shell() {
     let tmux = &server.tmux;
     let dir = temp_dir();
     let real = dir.path().canonicalize().expect("canonical path");
-    tmux.new_shell_session("bdmsh-x", dir.path())
+    let path = real.to_str().expect("UTF-8 path");
+    let shell = |name: &str, cwd: &Path| NewShell {
+        name: name.to_owned(),
+        cwd: cwd.to_path_buf(),
+        width: 70,
+        height: 20,
+        user_options: vec![
+            (OPTION_TERMINAL.to_owned(), "0123456789abcdef".to_owned()),
+            (OPTION_BEAD.to_owned(), "a.1".to_owned()),
+            (OPTION_WORKDIR.to_owned(), path.to_owned()),
+        ],
+    };
+    tmux.new_shell_session(&shell("bdmsh-x", dir.path()))
         .await
         .expect("new shell session");
-    let path = real.to_str().expect("UTF-8 path");
     wait_for_display(tmux, "bdmsh-x", "#{pane_current_path}", |value| {
         value == path
     })
     .await;
+    assert_eq!(
+        tmux.display("bdmsh-x", "#{window_width}x#{window_height}")
+            .await
+            .expect("size"),
+        "70x20"
+    );
+    let panes = tmux.list_panes().await.expect("list");
+    let pane = pane(&panes, "bdmsh-x");
+    assert_eq!(pane.terminal.as_deref(), Some("0123456789abcdef"));
+    assert_eq!(pane.bead.as_deref(), Some("a.1"));
+    assert_eq!(pane.workdir.as_deref(), Some(path));
+    assert_eq!(pane.project, None);
+    assert!(pane.created.is_some_and(|created| created > 0));
+    assert!(pane.command.is_some(), "{pane:?}");
+
     let err = tmux
-        .new_shell_session("bdmsh-x", dir.path())
+        .new_shell_session(&shell("bdmsh-x", dir.path()))
         .await
         .expect_err("the session exists");
     assert!(matches!(err, TmuxError::DuplicateSession(_)), "{err:?}");
     let err = tmux
-        .new_shell_session("bdmsh-y", &dir.path().join("missing"))
+        .new_shell_session(&shell("bdmsh-y", &dir.path().join("missing")))
         .await
         .expect_err("no directory");
     assert!(matches!(err, TmuxError::InvalidArgument(_)), "{err:?}");
 
-    tmux.send_text("bdmsh-x", "exit", Duration::from_millis(50))
-        .await
-        .expect("send exit");
+    send_line(tmux, "bdmsh-x", "sleep 30").await;
+    wait_for_panes(tmux, |panes| {
+        panes
+            .iter()
+            .any(|pane| pane.session_name == "bdmsh-x" && pane.command.as_deref() == Some("sleep"))
+    })
+    .await;
+    tmux.send_keys("bdmsh-x", &["C-c"]).await.expect("send C-c");
+    send_line(tmux, "bdmsh-x", "exit").await;
     wait_for_panes(tmux, |panes| {
         panes.iter().all(|pane| pane.session_name != "bdmsh-x")
     })

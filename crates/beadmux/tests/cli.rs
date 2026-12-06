@@ -42,6 +42,16 @@ echo "fake agent ready"
 while IFS= read -r line; do echo "got: $line"; done
 "#;
 
+/// Answers `--version` and `auth status`. The tests never run the real
+/// `gh`: `bin/gh` comes first on the `PATH` of `bdm`.
+const FAKE_GH: &str = r#"#!/bin/sh
+case "$*" in
+  --version) echo "gh version 9.9.9 (fake)" ;;
+  "auth status") printf 'github.com\n  \342\234\223 Logged in to github.com account test (fake)\n  - Token: gho_****\n' ;;
+  *) echo "fake gh: unknown command $*" >&2; exit 1 ;;
+esac
+"#;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     base: PathBuf,
@@ -59,6 +69,8 @@ impl Fixture {
         let bd = FAKE_BD.replace("@WS@", &workspace.display().to_string());
         write_script(&base.join("bd"), &bd);
         write_script(&base.join("agent.sh"), FAKE_AGENT);
+        std::fs::create_dir_all(base.join("bin")).expect("bin dir");
+        write_script(&base.join("bin/gh"), FAKE_GH);
         std::fs::create_dir_all(base.join("config")).expect("config dir");
         let agent = base.join("agent.sh");
         let config: String = ["claude", "codex", "opencode"]
@@ -93,8 +105,12 @@ impl Fixture {
     }
 
     fn bdm(&self, args: &[&str]) -> Output {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![self.base.join("bin")];
+        paths.extend(std::env::split_paths(&path));
         let mut command = Command::new(BDM);
         command
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
             .arg("--bd")
             .arg(self.base.join("bd"))
             .args(["--socket", &self.socket, "-C"])
@@ -262,6 +278,15 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     let doctor = fx.bdm_ok(&["doctor"]);
     assert!(doctor.contains("ok       9.9.9 (Fake Agent)"), "{doctor}");
     assert!(
+        doctor.contains("ok       gh version 9.9.9 (fake)"),
+        "{doctor}"
+    );
+    assert!(
+        doctor.contains("ok       Logged in to github.com account test (fake)"),
+        "{doctor}"
+    );
+    assert!(!doctor.contains("gho_"), "{doctor}");
+    assert!(
         doctor.contains(&fx.project.display().to_string()),
         "{doctor}"
     );
@@ -351,6 +376,20 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
         stopped.contains("Stopped agent session bdm-root-project in the project root."),
         "{stopped}"
     );
+
+    // An exited session without a worktree loses only its record.
+    let removed = fx.bdm_ok(&["rm", "bdm-root-project", "--delete-branch", "--yes"]);
+    assert!(
+        removed.contains("Branch: none (--delete-branch has no effect)"),
+        "{removed}"
+    );
+    assert!(
+        removed.contains("Removed the record of bdm-root-project."),
+        "{removed}"
+    );
+    let sessions = fx.ls_json();
+    assert_eq!(sessions.as_array().map(Vec::len), Some(1), "{sessions}");
+    assert_eq!(sessions[0]["session"], "bdm-t-1_2");
 }
 
 #[test]

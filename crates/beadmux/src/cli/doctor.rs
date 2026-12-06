@@ -13,11 +13,16 @@
 //! gives a note that names the files of its `sandbox.ignored_files` that
 //! exist in the project root, for example `.claude/settings.json`.
 //!
+//! The command also shows `gh` and `gh auth status`. Only `bdm pr` and the
+//! `u` key of the TUI need `gh`, so a missing `gh` gives a warning, not the
+//! exit code 1.
+//!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
+use std::time::Duration;
 
 use beadmux_beads::{BdCli, BdCliConfig};
 use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
@@ -91,9 +96,16 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             warnings.extend(server_warnings(&sandboxed, &server, allowed));
         }
     }
-    let (tools, agent_clis) = ToolReport::check_all(&bd, &config, &agents).await;
+    let ((tools, agent_clis), gh) = tokio::join!(
+        ToolReport::check_all(&bd, &config, &agents),
+        GhState::check()
+    );
+    if !gh.version.is_ok() {
+        warnings.push(GH_MISSING.to_owned());
+    }
     let report = Report {
         tools,
+        gh,
         sandbox: SandboxState::check(config.agent.sandbox),
         unsandboxed,
         agents: agent_clis,
@@ -199,6 +211,113 @@ impl SandboxState {
     }
 }
 
+/// The install hint of `gh`.
+const GH_INSTALL_HINT: &str = "install the GitHub CLI, for example `brew install gh`";
+/// The warning for a `gh` that does not work.
+const GH_MISSING: &str =
+    "bdm pr and the u key of the TUI need gh. Install gh and run `gh auth login`";
+/// The time limit of `gh --version`.
+const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// The time limit of `gh auth status`: it asks the host.
+const GH_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The state of `gh` and of its login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GhState {
+    /// The first line of `gh --version`.
+    version: ToolState,
+    /// The login line of `gh auth status`, or its error. `None` when `gh`
+    /// does not work.
+    auth: Option<Result<String, String>>,
+}
+
+impl GhState {
+    /// Runs `gh --version`, then `gh auth status`.
+    async fn check() -> Self {
+        let version = match run_gh(&["--version"], GH_VERSION_TIMEOUT).await {
+            Err(state) => state,
+            Ok((true, stdout, _)) => {
+                ToolState::Ok(first_line(&stdout).unwrap_or_else(|| "unknown".to_owned()))
+            }
+            Ok((false, stdout, stderr)) => ToolState::Error(
+                first_line(&stderr)
+                    .or_else(|| first_line(&stdout))
+                    .unwrap_or_else(|| "`gh --version` failed".to_owned()),
+            ),
+        };
+        if !version.is_ok() {
+            return Self {
+                version,
+                auth: None,
+            };
+        }
+        let auth = match run_gh(&["auth", "status"], GH_AUTH_TIMEOUT).await {
+            Err(ToolState::Error(err) | ToolState::Missing(err) | ToolState::Ok(err)) => Err(err),
+            Ok((success, stdout, stderr)) => auth_result(success, &stdout, &stderr),
+        };
+        Self {
+            version,
+            auth: Some(auth),
+        }
+    }
+}
+
+/// Runs `gh <args>` and returns the success, the stdout and the stderr. A
+/// missing `gh` gives `ToolState::Missing`, other start errors and the time
+/// limit `ToolState::Error`.
+async fn run_gh(args: &[&str], timeout: Duration) -> Result<(bool, String, String), ToolState> {
+    let mut command = tokio::process::Command::new("gh");
+    command
+        .args(args)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    match tokio::time::timeout(timeout, command.output()).await {
+        Err(_) => Err(ToolState::Error(format!(
+            "`gh {}` did not finish in {}s",
+            args.join(" "),
+            timeout.as_secs()
+        ))),
+        Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(ToolState::Missing(GH_INSTALL_HINT.to_owned()))
+        }
+        Ok(Err(err)) => Err(ToolState::Error(format!("cannot run `gh`: {err}"))),
+        Ok(Ok(output)) => Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )),
+    }
+}
+
+/// The result of `gh auth status`: the line `Logged in to ...` without its
+/// mark, else the first line of the error. The other lines can show a part
+/// of the token, so the report does not show them.
+fn auth_result(success: bool, stdout: &str, stderr: &str) -> Result<String, String> {
+    let all = || stdout.lines().chain(stderr.lines());
+    if success {
+        let line = all()
+            .map(|line| line.trim().trim_start_matches(['✓', '✔']).trim())
+            .find(|line| line.starts_with("Logged in"))
+            .unwrap_or("logged in");
+        return Ok(line.to_owned());
+    }
+    Err(first_line(stderr)
+        .or_else(|| first_line(stdout))
+        .unwrap_or_else(|| "`gh auth status` failed".to_owned()))
+}
+
+/// The first line that is not empty, without the spaces at its ends.
+fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
 /// True when a file `name` is in a directory of the `PATH`.
 fn on_path(name: &str) -> bool {
     std::env::var_os("PATH")
@@ -207,6 +326,8 @@ fn on_path(name: &str) -> bool {
 
 struct Report {
     tools: ToolReport,
+    /// `gh` and its login. Optional: it does not change the exit code.
+    gh: GhState,
     /// The sandbox program.
     sandbox: SandboxState,
     /// The ids of the agents without a sandbox, when the sandbox is on.
@@ -241,7 +362,13 @@ impl Report {
         let mut lines: Vec<(String, String)> = vec![
             ("bd".to_owned(), tool(&self.tools.bd)),
             ("tmux".to_owned(), tool(&self.tools.tmux)),
+            ("gh".to_owned(), tool(&self.gh.version)),
         ];
+        match &self.gh.auth {
+            Some(Ok(login)) => lines.push(("gh auth".to_owned(), format!("ok       {login}"))),
+            Some(Err(err)) => lines.push(("gh auth".to_owned(), format!("error    {err}"))),
+            None => {}
+        }
         lines.extend(self.agents.iter().map(|(id, state)| {
             let mut text = tool(state);
             if self.unsandboxed.contains(id) {
@@ -364,6 +491,10 @@ mod tests {
                 tmux: ToolState::Ok("3.8".into()),
                 claude,
             },
+            gh: GhState {
+                version: ToolState::Ok("gh version 2.83.0 (2025-11-04)".into()),
+                auth: Some(Ok("Logged in to github.com account op (keyring)".into())),
+            },
             sandbox: SandboxState::Ok("Seatbelt (sandbox-exec)"),
             unsandboxed: vec!["opencode".into()],
             default_agent: "claude".into(),
@@ -388,6 +519,8 @@ mod tests {
         let expected = "\
 bd              ok       1.0.5
 tmux            ok       3.8
+gh              ok       gh version 2.83.0 (2025-11-04)
+gh auth         ok       Logged in to github.com account op (keyring)
 agent claude    ok       2.1.0 (Claude Code)
 agent codex     missing  brew install codex
 agent opencode  ok       1.18.3  (no sandbox)
@@ -425,6 +558,54 @@ note: a note
             )
         );
         assert_eq!(ignored_files_note(&codex, root.path()), None);
+    }
+
+    #[test]
+    fn gh_is_optional_and_its_login_shows_without_the_token() {
+        let mut report = report(
+            ToolState::Ok("2.1.0".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        report.gh = GhState {
+            version: ToolState::Missing(GH_INSTALL_HINT.into()),
+            auth: None,
+        };
+        assert!(report.is_healthy());
+        let text = report.render();
+        assert!(
+            has_line(&text, "gh", &format!("missing  {GH_INSTALL_HINT}")),
+            "{text}"
+        );
+        assert!(!text.contains("gh auth"), "{text}");
+        report.gh = GhState {
+            version: ToolState::Ok("gh version 2.83.0".into()),
+            auth: Some(Err("You are not logged into any GitHub hosts.".into())),
+        };
+        assert!(report.is_healthy());
+        assert!(has_line(
+            &report.render(),
+            "gh auth",
+            "error    You are not logged into any GitHub hosts."
+        ));
+
+        let status = "github.com\n  \u{2713} Logged in to github.com account op (keyring)\n  \
+                      - Active account: true\n  - Token: gho_****\n";
+        assert_eq!(
+            auth_result(true, status, ""),
+            Ok("Logged in to github.com account op (keyring)".to_owned())
+        );
+        assert_eq!(auth_result(true, "", ""), Ok("logged in".to_owned()));
+        assert_eq!(
+            auth_result(
+                false,
+                "",
+                "\nYou are not logged into any GitHub hosts. To log in, run: gh auth login\n"
+            ),
+            Err(
+                "You are not logged into any GitHub hosts. To log in, run: gh auth login"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]

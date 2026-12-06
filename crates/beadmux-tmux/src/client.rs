@@ -11,9 +11,10 @@ use crate::control::ControlClient;
 use crate::error::{TmuxError, classify};
 use crate::escape;
 use crate::model::{
-    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_PANES_FORMAT, LIST_TITLES_FORMAT,
-    NewSession, PaneInfo, PaneState, STATE_FORMAT, TmuxVersion, is_valid_session_name,
-    parse_client_line, parse_pane_line, parse_state, parse_title_line,
+    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_COMMANDS_FORMAT, LIST_DATA_FORMAT,
+    LIST_PANES_FORMAT, LIST_TITLES_FORMAT, NewSession, NewShell, PaneInfo, PaneState, STATE_FORMAT,
+    TmuxVersion, is_valid_session_name, parse_client_line, parse_command_line, parse_data_line,
+    parse_pane_line, parse_state, parse_title_line,
 };
 
 /// Environment variables that tmux reads to find the current client.
@@ -122,45 +123,29 @@ impl Tmux {
         }
         args.extend(spec.argv.iter().map(|value| escape::arg(value)));
 
-        for (key, value) in [("remain-on-exit", "on"), ("window-size", "manual")] {
-            args.push(SEPARATOR.to_owned());
-            args.extend(strings(&["set-option", "-t", &target, key, value]));
-        }
-        for (key, value) in &spec.user_options {
-            if !key.starts_with('@') || key.len() < 2 {
-                return Err(invalid(format!(
-                    "the user option {key:?} does not start with @"
-                )));
-            }
-            args.push(SEPARATOR.to_owned());
-            args.extend(strings(&["set-option", "-t", &target, "--"]));
-            args.extend([escape::arg(key), escape::arg(value)]);
-        }
+        push_options(&mut args, &target, "on", &spec.user_options)?;
         self.run(args, Some(&spec.name)).await.map(drop)
     }
 
     /// Starts a detached session that runs the default shell of tmux in
-    /// `cwd`. The session gets `remain-on-exit off`, so it ends with its
-    /// shell. A session with the same name gives
-    /// [`TmuxError::DuplicateSession`].
-    pub async fn new_shell_session(&self, name: &str, cwd: &Path) -> Result<(), TmuxError> {
-        let target = pane_target(name)?;
-        let cwd = start_directory(cwd).await?;
-        let mut args = strings(&["new-session", "-d", "-s", name]);
-        args.extend(["-c".to_owned(), cwd, SEPARATOR.to_owned()]);
-        args.extend(strings(&[
-            "set-option",
-            "-t",
-            &target,
-            "remain-on-exit",
-            "off",
-        ]));
-        self.run(args, Some(name)).await.map(drop)
+    /// `spec.cwd`. The session gets `remain-on-exit off`, so it ends with
+    /// its shell, `window-size manual` and `spec.user_options`. A session
+    /// with the same name gives [`TmuxError::DuplicateSession`].
+    pub async fn new_shell_session(&self, spec: &NewShell) -> Result<(), TmuxError> {
+        let target = pane_target(&spec.name)?;
+        let cwd = start_directory(&spec.cwd).await?;
+        let mut args = strings(&["new-session", "-d", "-s", &spec.name]);
+        args.extend(strings(&["-x", &spec.width.to_string()]));
+        args.extend(strings(&["-y", &spec.height.to_string()]));
+        args.extend(["-c".to_owned(), cwd]);
+        push_options(&mut args, &target, "off", &spec.user_options)?;
+        self.run(args, Some(&spec.name)).await.map(drop)
     }
 
-    /// Lists all panes of all sessions, their titles, and the clients of
-    /// the sessions, with one tmux call (`list-panes -a`, `list-clients` and
-    /// `list-panes -a` again for the titles).
+    /// Lists all panes of all sessions, their titles, their terminal data,
+    /// and the clients of the sessions, with one tmux call (`list-panes -a`,
+    /// `list-clients`, and `list-panes -a` again for the titles, the data
+    /// and the program names).
     ///
     /// [`PaneInfo::attached`] counts only the clients that are not in
     /// control mode, so a [`ControlClient`] does not make a session
@@ -173,7 +158,10 @@ impl Tmux {
             LIST_CLIENTS_FORMAT,
             SEPARATOR,
         ]));
-        args.extend(strings(&["list-panes", "-a", "-F", LIST_TITLES_FORMAT]));
+        for format in [LIST_TITLES_FORMAT, LIST_DATA_FORMAT] {
+            args.extend(strings(&["list-panes", "-a", "-F", format, SEPARATOR]));
+        }
+        args.extend(strings(&["list-panes", "-a", "-F", LIST_COMMANDS_FORMAT]));
         let stdout = match self.run(args, None).await {
             Ok(stdout) => stdout,
             Err(TmuxError::NoServer) => return Ok(Vec::new()),
@@ -182,6 +170,8 @@ impl Tmux {
         let mut panes = Vec::new();
         let mut attached = HashSet::new();
         let mut titles = HashMap::new();
+        let mut data = HashMap::new();
+        let mut commands = HashMap::new();
         for line in stdout.lines().filter(|line| !line.is_empty()) {
             if let Some(pane) = parse_pane_line(line) {
                 panes.push(pane);
@@ -189,17 +179,25 @@ impl Tmux {
                 attached.insert(session.to_owned());
             } else if let Some((pane_id, title)) = parse_title_line(line) {
                 titles.entry(pane_id).or_insert(title);
+            } else if let Some(pane) = parse_data_line(line) {
+                data.entry(pane.pane_id).or_insert(pane);
+            } else if let Some((pane_id, command)) = parse_command_line(line) {
+                commands.entry(pane_id).or_insert(command);
             } else if !line.starts_with("client") {
                 tracing::debug!(line, "tmux: ignore a list-panes line");
             }
         }
+        let owned = |text: Option<&str>| text.map(str::to_owned);
         for pane in &mut panes {
+            let id = pane.pane_id.as_str();
             pane.attached = attached.contains(&pane.session_name);
-            pane.title = titles
-                .get(pane.pane_id.as_str())
-                .copied()
-                .flatten()
-                .map(str::to_owned);
+            pane.title = owned(titles.get(id).copied().flatten());
+            pane.command = owned(commands.get(id).copied().flatten());
+            if let Some(data) = data.get(id) {
+                pane.terminal = owned(data.terminal);
+                pane.created = data.created;
+                pane.workdir = owned(data.workdir);
+            }
         }
         Ok(panes)
     }
@@ -260,22 +258,6 @@ impl Tmux {
     pub async fn kill_session(&self, name: &str) -> Result<(), TmuxError> {
         let args = strings(&["kill-session", "-t", &session_target(name)?]);
         self.run(args, Some(name)).await.map(drop)
-    }
-
-    /// Types `text` literally into the pane, waits `enter_delay`, then sends
-    /// `Enter`.
-    pub async fn send_text(
-        &self,
-        name: &str,
-        text: &str,
-        enter_delay: Duration,
-    ) -> Result<(), TmuxError> {
-        let target = pane_target(name)?;
-        self.send_literal(name, text).await?;
-        tokio::time::sleep(enter_delay).await;
-        self.run(strings(&["send-keys", "-t", &target, "Enter"]), Some(name))
-            .await
-            .map(drop)
     }
 
     /// Types `text` literally into the pane (`send-keys -l`). No `Enter`
@@ -539,6 +521,32 @@ fn check_name(name: &str) -> Result<(), TmuxError> {
     } else {
         Err(invalid(format!("the session name {name:?} is not valid")))
     }
+}
+
+/// Adds the `set-option` commands of a new session to `args`:
+/// `remain-on-exit` with the value `remain`, `window-size manual` and the
+/// user options. Each user option key must start with `@`.
+fn push_options(
+    args: &mut Vec<String>,
+    target: &str,
+    remain: &str,
+    user_options: &[(String, String)],
+) -> Result<(), TmuxError> {
+    for (key, value) in [("remain-on-exit", remain), ("window-size", "manual")] {
+        args.push(SEPARATOR.to_owned());
+        args.extend(strings(&["set-option", "-t", target, key, value]));
+    }
+    for (key, value) in user_options {
+        if !key.starts_with('@') || key.len() < 2 {
+            return Err(invalid(format!(
+                "the user option {key:?} does not start with @"
+            )));
+        }
+        args.push(SEPARATOR.to_owned());
+        args.extend(strings(&["set-option", "-t", target, "--"]));
+        args.extend([escape::arg(key), escape::arg(value)]);
+    }
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> TmuxError {

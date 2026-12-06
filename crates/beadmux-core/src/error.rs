@@ -193,6 +193,18 @@ pub enum CoreError {
         /// The error output of git, or the cause.
         message: String,
     },
+    /// The head commit of a pull request is not in the repository after
+    /// `git fetch`, so the review cannot start.
+    #[error(
+        "the commit {oid} of the pull request #{number} is not in the repository after git fetch. \
+         The pull request can have a new head: load the list again with R"
+    )]
+    ReviewHead {
+        /// The number of the pull request.
+        number: u64,
+        /// The head commit from the list of the pull requests.
+        oid: String,
+    },
     /// The worktree directory of a new session exists, but `bdm` cannot use
     /// it.
     #[error("cannot use the worktree directory {}: {reason}", path.display())]

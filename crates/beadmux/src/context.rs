@@ -268,6 +268,7 @@ impl AppContext {
                 project_root: project_root.clone(),
                 workspace: workspace.path.clone(),
                 monitor_interval: DEFAULT_MONITOR_INTERVAL,
+                gh: PathBuf::from("gh"),
             };
             match Runtime::open(paths.clone(), config.clone(), agents, options).await {
                 Ok(runtime) => Some(runtime),
@@ -324,6 +325,15 @@ pub fn bd_config(config: &Config, dir: &Path) -> BdCliConfig {
         timeout: Duration::from_secs(config.beads.command_timeout_secs.max(1)),
         ..BdCliConfig::default()
     }
+}
+
+/// A `bd` CLI client for the workspace `workspace`, for the bead comment of
+/// a pull request. It runs `bd` also when the beads backend is `bd serve`.
+pub fn workspace_bd(config: &Config, workspace: &Path) -> BdCli {
+    BdCli::new(BdCliConfig {
+        beads_dir: Some(workspace.to_path_buf()),
+        ..bd_config(config, &project_root_of(workspace))
+    })
 }
 
 /// Runs `bd where` from `dir`. Returns a client for the workspace.

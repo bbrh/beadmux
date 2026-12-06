@@ -1,5 +1,6 @@
 //! The places on the screen that the mouse can hit (ARCHITECTURE 9.9): the
-//! lines of the tree panel and the view tabs of the right panel title.
+//! lines of the tree panel, the view tabs of the right panel title and the
+//! separator.
 //! `update` and the view use the same functions, so a click hits the row or
 //! the tab that the screen shows.
 
@@ -29,48 +30,88 @@ pub enum TreeLine {
     ProjectSession(usize),
     /// The start row of the project section without a session.
     ProjectStart,
-    /// The rule below the project section.
+    /// A terminal row of the project section: the position in the
+    /// terminals of the project section.
+    ProjectTerminal(usize),
+    /// The title row of the pull request section.
+    PrTitle,
+    /// A row of the pull request section: the position in
+    /// [`App::section_prs`].
+    PrRow(usize),
+    /// The rule below the sections above the beads.
     ProjectRule,
     /// The empty line between two groups of roots.
     Gap,
     /// A bead row: the position in [`App::rows`].
     Bead(usize),
+    /// A terminal row below a bead row: the position of the bead row in
+    /// [`App::rows`] and the position in the terminals of the bead.
+    Terminal(usize, usize),
+    /// A pull request row below a bead row: the position of the bead row in
+    /// [`App::rows`] and the position in [`App::prs_of`] the bead.
+    BeadPr(usize, usize),
 }
 
 impl TreeLine {
-    /// True for a line of the project section.
+    /// True for a line of the sections above the beads.
     pub fn in_project(self) -> bool {
         matches!(
             self,
-            Self::ProjectTitle | Self::ProjectSession(_) | Self::ProjectStart | Self::ProjectRule
+            Self::ProjectTitle
+                | Self::ProjectSession(_)
+                | Self::ProjectStart
+                | Self::ProjectTerminal(_)
+                | Self::PrTitle
+                | Self::PrRow(_)
+                | Self::ProjectRule
         )
     }
 }
 
-/// The lines of the tree panel from its top: the project section, then the
-/// bead lines from `App::tree_offset`, with the empty lines between the
-/// groups of roots. The list stops at the filter line. `rows` is
-/// [`App::rows`].
+/// The lines of the tree panel from its top: the project section, the pull
+/// request section, then the bead lines from `App::tree_offset`, with the
+/// empty lines between the groups of roots. The list stops at the filter
+/// line. `rows` is [`App::rows`].
 pub fn tree_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
     let mut lines = vec![TreeLine::ProjectTitle];
-    if app.sessions_of(&PROJECT_ID).is_empty() {
-        lines.push(TreeLine::ProjectStart);
-    } else {
-        lines.extend(app.project_window().map(TreeLine::ProjectSession));
+    let sessions = app.sessions_of(&PROJECT_ID).len();
+    // Without a session, the start row takes the place of the session rows.
+    let session_rows = sessions.max(1);
+    lines.extend(app.project_window().map(|i| match i {
+        _ if i >= session_rows => TreeLine::ProjectTerminal(i - session_rows),
+        _ if sessions == 0 => TreeLine::ProjectStart,
+        _ => TreeLine::ProjectSession(i),
+    }));
+    if app.pr_section_shown() {
+        lines.push(TreeLine::PrTitle);
+        lines.extend(app.pr_window().map(TreeLine::PrRow));
     }
     lines.push(TreeLine::ProjectRule);
-    let beads = rows
-        .iter()
-        .enumerate()
-        .flat_map(|(i, row)| {
-            let gap = row.gap_above.then_some(TreeLine::Gap);
-            gap.into_iter().chain([TreeLine::Bead(i)])
-        })
+    let beads = bead_lines(app, rows)
+        .into_iter()
         .skip(app.tree_offset)
         .take(app.tree_height());
     lines.extend(beads);
     let height = app.areas().tree.map_or(0, |r| usize::from(r.height));
     lines.truncate(height);
+    lines
+}
+
+/// All lines of the beads, before the scroll offset: each bead row with
+/// the empty line above it, and its terminal rows and its pull request rows
+/// below it.
+pub fn bead_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
+    let mut lines = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        if row.gap_above {
+            lines.push(TreeLine::Gap);
+        }
+        lines.push(TreeLine::Bead(i));
+        let terminals = app.terminals_of(&row.id).len();
+        lines.extend((0..terminals).map(|j| TreeLine::Terminal(i, j)));
+        let prs = app.prs_of(&row.id).len();
+        lines.extend((0..prs).map(|j| TreeLine::BeadPr(i, j)));
+    }
     lines
 }
 
@@ -97,11 +138,12 @@ pub struct TitleTabs {
 /// `right` (the corner). During the live focus, the `LIVE` badge replaces
 /// the tabs. `None` when the panel has no title: no row is selected.
 pub fn title_tabs(app: &App, left: u16, right: u16) -> Option<TitleTabs> {
-    if app.selected_bead().is_none() && !app.project_selected() {
+    if app.selected_bead().is_none() && !app.project_selected() && !app.pr_section_selected() {
         return None;
     }
     let view = app.right_view();
-    let has_agent = app.selected_session().is_some();
+    let terminal = app.selected_terminal().is_some();
+    let has_agent = terminal || app.selected_session().is_some();
     let tab = |name: &'static str, this: PanelView| {
         let unused = this == PanelView::Agent && !has_agent;
         let style = if unused {
@@ -126,7 +168,10 @@ pub fn title_tabs(app: &App, left: u16, right: u16) -> Option<TitleTabs> {
     } else {
         vec![
             (None, Span::raw(" ")),
-            tab("Agent", PanelView::Agent),
+            tab(
+                if terminal { "Terminal" } else { "Agent" },
+                PanelView::Agent,
+            ),
             (None, Span::styled(" │ ", theme::border())),
             tab("Details", PanelView::Details),
             (None, Span::raw(" ")),
@@ -166,6 +211,22 @@ pub enum Target {
     /// A project session row: the position in the project sessions.
     ProjectSession(usize),
     ProjectStart,
+    /// A terminal row of a bead, or of the project section with
+    /// [`PROJECT_ID`]: the bead and the terminal name.
+    Terminal {
+        bead: BeadId,
+        name: String,
+    },
+    /// The title row of the pull request section. `arrow`: the position is
+    /// on its expand arrow.
+    PrTitle {
+        arrow: bool,
+    },
+    /// A pull request row: of the section with `None`, else of the bead.
+    Pr {
+        bead: Option<BeadId>,
+        number: u64,
+    },
     /// A bead row. `arrow`: the position is on the expand arrow of a bead
     /// with children.
     Bead {
@@ -177,7 +238,10 @@ pub enum Target {
     /// Another place in a panel: a title, the rule, an empty line or an
     /// empty area.
     Panel(Panel),
-    /// Not in a panel: the separator, the rule or the status bar.
+    /// The separator between the panels in the wide layout, from the top
+    /// border to the rule above the status bar.
+    Separator,
+    /// Not in a panel: the rule or the status bar.
     Outside,
 }
 
@@ -188,10 +252,13 @@ impl Target {
             Self::ProjectTitle
             | Self::ProjectSession(_)
             | Self::ProjectStart
+            | Self::Terminal { .. }
+            | Self::PrTitle { .. }
+            | Self::Pr { .. }
             | Self::Bead { .. } => Some(Panel::Tree),
             Self::Tab(_) => Some(Panel::Right),
             Self::Panel(panel) => Some(*panel),
-            Self::Outside => None,
+            Self::Separator | Self::Outside => None,
         }
     }
 }
@@ -200,6 +267,7 @@ impl Target {
 pub fn target(app: &App, column: u16, row: u16) -> Target {
     let areas = app.areas();
     match areas.panel_at(column, row) {
+        None if areas.on_separator(column, row) => Target::Separator,
         None => Target::Outside,
         Some(Panel::Tree) => areas
             .tree
@@ -223,6 +291,33 @@ fn tree_target(app: &App, area: Rect, column: u16, row: u16) -> Option<Target> {
         TreeLine::ProjectTitle => Target::ProjectTitle,
         TreeLine::ProjectSession(i) => Target::ProjectSession(i),
         TreeLine::ProjectStart => Target::ProjectStart,
+        TreeLine::ProjectTerminal(j) => Target::Terminal {
+            bead: PROJECT_ID.clone(),
+            name: app.terminals_of(&PROJECT_ID).get(j)?.name.clone(),
+        },
+        TreeLine::Terminal(i, j) => {
+            let bead = rows.get(i)?.id.clone();
+            let name = app.terminals_of(&bead).get(j)?.name.clone();
+            Target::Terminal { bead, name }
+        }
+        TreeLine::PrTitle => {
+            let offset = column.checked_sub(area.x).map(usize::from);
+            Target::PrTitle {
+                arrow: offset.is_some_and(|c| arrow_columns(0).contains(&c)),
+            }
+        }
+        TreeLine::PrRow(i) => Target::Pr {
+            bead: None,
+            number: app.section_prs().get(i)?.number(),
+        },
+        TreeLine::BeadPr(i, j) => {
+            let bead = rows.get(i)?.id.clone();
+            let number = app.prs_of(&bead).get(j)?.number();
+            Target::Pr {
+                bead: Some(bead),
+                number,
+            }
+        }
         TreeLine::ProjectRule | TreeLine::Gap => return None,
         TreeLine::Bead(i) => {
             let bead = rows.get(i)?;

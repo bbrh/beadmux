@@ -107,31 +107,39 @@ pub trait BeadsClient: Send + Sync {
     async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError>;
 
     /// Runs `bd create --title=<title> --type=<type> --priority=<p>
-    /// [--parent=<id>] [--description=<text>] --json` and returns the id of
-    /// the new bead. The status of the new bead is `open`.
+    /// [--parent=<id>] [--description=<text>] [--design=<text>]
+    /// [--acceptance=<text>] [--notes=<text>] [--assignee=<name>]
+    /// [--labels=<label>]... --json` and returns the id of the new bead. The
+    /// status of the new bead is `open`.
     ///
     /// The client removes the spaces at the start and at the end of the
-    /// title, the type and the description. A blank title, a blank type or a
-    /// priority above [`NewBead::MAX_PRIORITY`] gives
-    /// [`BeadsError::InvalidNewBead`], and no `bd` process runs. A blank
-    /// description gives no `--description`. A parent that `bd` does not know
-    /// gives [`BeadsError::NotFound`] with the parent id.
+    /// title, the type, the text fields and the labels. A blank title, a
+    /// blank type or a priority above [`NewBead::MAX_PRIORITY`] gives
+    /// [`BeadsError::InvalidNewBead`], and no `bd` process runs. A blank text
+    /// field gives no flag. Each label is a quoted CSV field, because `bd`
+    /// reads the value of a label flag as CSV. `bd` also gives the new bead
+    /// the labels of the parent. A parent that `bd` does not know gives
+    /// [`BeadsError::NotFound`] with the parent id.
     ///
     /// No write check: after a [`BeadsError::Timeout`], the bead can exist,
     /// but the client does not know its id. The next reload shows it.
     async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError>;
 
     /// Runs `bd update [--title=<title>] [--type=<type>] [--priority=<p>]
-    /// [--parent=<id>] [--description=<text>] -- <id>` with a flag for each
-    /// field of `edit` that is not `None`.
+    /// [--parent=<id>] [--description=<text>] [--design=<text>]
+    /// [--acceptance=<text>] [--notes=<text>] [--assignee=<name>]
+    /// [--set-labels=<label>]... -- <id>` with a flag for each field of
+    /// `edit` that is not `None`.
     ///
     /// The client removes the spaces at the start and at the end of the
-    /// title, the type and the description. An edit with no field, a blank
-    /// title, a blank type or a priority above [`NewBead::MAX_PRIORITY`]
-    /// gives [`BeadsError::InvalidEdit`], and no `bd` process runs.
-    /// `Some(None)` as the parent gives `--parent=`, and `bd` removes the
-    /// parent. A blank description gives `--description=`, and `bd` removes
-    /// the description. The id of the bead does not change. A parent that
+    /// title, the type, the text fields and the labels. An edit with no
+    /// field, a blank title, a blank type or a priority above
+    /// [`NewBead::MAX_PRIORITY`] gives [`BeadsError::InvalidEdit`], and no
+    /// `bd` process runs. `Some(None)` as the parent gives `--parent=`, and
+    /// `bd` removes the parent. A blank text field gives an empty flag, for
+    /// example `--description=`, and `bd` removes the value. The labels
+    /// replace all labels: an empty list gives `--set-labels=`, and `bd`
+    /// removes all labels. The id of the bead does not change. A parent that
     /// `bd` does not know gives [`BeadsError::NotFound`] with the parent id.
     /// `bd` refuses a parent that makes a cycle.
     ///
@@ -148,7 +156,7 @@ pub(crate) enum Done {
     Status(BeadStatus),
     Closed,
     Reopened,
-    Edited(BeadEdit),
+    Edited(Box<BeadEdit>),
 }
 
 impl Done {

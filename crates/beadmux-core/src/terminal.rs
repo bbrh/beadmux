@@ -1,18 +1,23 @@
 //! Terminals in the project root and in the worktrees (ARCHITECTURE 8.14).
 //!
-//! `T` in the TUI opens a terminal in one directory: the project root, or a
-//! worktree from `git worktree list`. [`TerminalMode`] selects how: a new
-//! window in the tmux of the user, the program of `ui.terminal_command`, or
-//! a shell session in the tmux server of `bdm`.
+//! A terminal is a shell session for the user in the tmux server of `bdm`.
+//! It has a row in the tree of the TUI, below the bead of its worktree or
+//! in the project section, and it stays when the user leaves it or quits
+//! `bdm`. `T` in the TUI starts one in a directory: the project root, or a
+//! worktree from `git worktree list`. [`WindowMode`] opens a directory in a
+//! window outside `bdm` instead: a new window in the tmux of the user, or
+//! the program of `ui.terminal_command`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use beadmux_tmux::OuterTmux;
+use chrono::{DateTime, Utc};
 use tokio::process::Command;
 
 use crate::Result;
+use crate::agent::title::session_title;
 use crate::config::UiConfig;
 use crate::error::CoreError;
 use crate::fsutil::blocking;
@@ -65,54 +70,108 @@ impl TerminalDir {
     }
 }
 
-/// How `bdm` opens a terminal.
+/// A terminal of the workspace: a shell session in the tmux server of
+/// `bdm` with the user option `@bdm_terminal`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TerminalMode {
+pub struct TerminalView {
+    /// The tmux session name, for example `bdmsh-bdm-x_1-3f9a0c12-2`.
+    pub name: String,
+    /// The directory where the shell started.
+    pub dir: PathBuf,
+    /// The bead of the agent session whose worktree was `dir` at the
+    /// start. `None` for the project root and for other directories.
+    pub bead_id: Option<String>,
+    /// The start time of the session.
+    pub created_at: DateTime<Utc>,
+    /// The name of the program in the foreground of the pane, for example
+    /// `zsh` or `node`.
+    pub command: Option<String>,
+    /// The pane title that the program set, without control characters.
+    /// `None` when it is empty or the same as `command`.
+    pub title: Option<String>,
+    /// A tmux client is attached to the session.
+    pub attached: bool,
+}
+
+impl TerminalView {
+    /// The text of the terminal row: the pane title, else the program
+    /// name, else `shell`.
+    pub fn label(&self) -> &str {
+        self.title
+            .as_deref()
+            .or(self.command.as_deref())
+            .unwrap_or("shell")
+    }
+
+    /// The last part of the directory.
+    pub fn dir_name(&self) -> String {
+        dir_name(&self.dir)
+    }
+
+    /// The view of a shell session from its tmux data. `command` and
+    /// `title` are text from the programs in the pane.
+    pub(crate) fn from_tmux(data: TmuxTerminal<'_>) -> Self {
+        let command = data.command.and_then(|command| session_title(command, &[]));
+        let title = data.title.and_then(|title| {
+            let names: Vec<&str> = command.iter().map(String::as_str).collect();
+            session_title(title, &names)
+        });
+        Self {
+            name: data.name.to_owned(),
+            dir: PathBuf::from(data.dir),
+            bead_id: data.bead.map(str::to_owned),
+            created_at: DateTime::from_timestamp(data.created.unwrap_or(0), 0).unwrap_or_default(),
+            command,
+            title,
+            attached: data.attached,
+        }
+    }
+}
+
+/// The tmux data of one shell session, for [`TerminalView::from_tmux`].
+pub(crate) struct TmuxTerminal<'a> {
+    pub name: &'a str,
+    pub dir: &'a str,
+    pub bead: Option<&'a str>,
+    pub created: Option<i64>,
+    pub command: Option<&'a str>,
+    pub title: Option<&'a str>,
+    pub attached: bool,
+}
+
+/// How `bdm` opens a terminal window outside its own tmux server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowMode {
     /// A new window in the tmux of the user, because `bdm` runs inside tmux.
     OuterTmux(OuterTmux),
     /// The program of the setting `ui.terminal_command`, with its arguments.
     Command(Vec<String>),
-    /// A shell session in the tmux server of `bdm`. The caller attaches to
-    /// it full screen.
-    Shell,
 }
 
-impl TerminalMode {
+impl WindowMode {
     /// The mode of this process: inside tmux a new tmux window, else the
-    /// setting `ui.terminal_command`, else a shell session.
-    pub fn detect(ui: &UiConfig) -> Self {
+    /// setting `ui.terminal_command`. `None` when neither is available.
+    pub fn detect(ui: &UiConfig) -> Option<Self> {
         Self::select(OuterTmux::from_env(), &ui.terminal_command)
     }
 
     /// The mode for the tmux of the user `outer`, if any, and the setting
     /// `ui.terminal_command`.
-    pub fn select(outer: Option<OuterTmux>, command: &[String]) -> Self {
+    pub fn select(outer: Option<OuterTmux>, command: &[String]) -> Option<Self> {
         match outer {
-            Some(outer) => Self::OuterTmux(outer),
-            None if command.is_empty() => Self::Shell,
-            None => Self::Command(command.to_vec()),
+            Some(outer) => Some(Self::OuterTmux(outer)),
+            None if command.is_empty() => None,
+            None => Some(Self::Command(command.to_vec())),
         }
     }
 
-    /// Where the terminal opens, for the TUI.
+    /// What opens the window, for the TUI.
     pub fn label(&self) -> &'static str {
         match self {
-            Self::OuterTmux(_) => "in a new tmux window",
-            Self::Command(_) => "with ui.terminal_command",
-            Self::Shell => "full screen in the bdm tmux server",
+            Self::OuterTmux(_) => "a new tmux window",
+            Self::Command(_) => "ui.terminal_command",
         }
     }
-}
-
-/// What [`crate::runtime::Runtime::open_terminal`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OpenedTerminal {
-    /// A window of the tmux of the user, or the program of
-    /// `ui.terminal_command`, shows the terminal.
-    Window,
-    /// The shell session with this name runs in the tmux server of `bdm`.
-    /// The caller attaches to it.
-    Shell(String),
 }
 
 /// The directories for a terminal: the project root first, then the other
@@ -163,11 +222,18 @@ fn dirs_from(project_root: &Path, listed: Vec<Listed>) -> Vec<TerminalDir> {
     std::iter::once(root).chain(trees).collect()
 }
 
-/// The name of the shell session of `dir`: [`SHELL_SESSION_PREFIX`], the
-/// directory name and a hash of the path. The hash keeps two directories
-/// with the same name apart, also of two projects. Each character that is
-/// not an ASCII letter, a digit, `-` or `_` becomes `_`.
-pub fn shell_session_name(dir: &Path) -> String {
+/// The names for a new shell session in `dir`, in the order to try:
+/// [`SHELL_SESSION_PREFIX`], the directory name and a hash of the path,
+/// then the same name with `-2`, `-3` and so on. The hash keeps two
+/// directories with the same name apart, also of two projects. Each
+/// character that is not an ASCII letter, a digit, `-` or `_` becomes `_`.
+pub fn shell_session_names(dir: &Path) -> impl Iterator<Item = String> {
+    let base = shell_session_name(dir);
+    std::iter::once(base.clone()).chain((2u32..).map(move |n| format!("{base}-{n}")))
+}
+
+/// The first name of [`shell_session_names`].
+fn shell_session_name(dir: &Path) -> String {
     let name: String = dir
         .file_name()
         .map(|name| name.to_string_lossy())
@@ -307,14 +373,14 @@ mod tests {
         let command = vec!["open".to_owned(), "{dir}".to_owned()];
         let outer = OuterTmux::new("/tmp/tmux-1/default,1,0".into(), None);
         assert_eq!(
-            TerminalMode::select(Some(outer.clone()), &command),
-            TerminalMode::OuterTmux(outer)
+            WindowMode::select(Some(outer.clone()), &command),
+            Some(WindowMode::OuterTmux(outer))
         );
         assert_eq!(
-            TerminalMode::select(None, &command),
-            TerminalMode::Command(command.clone())
+            WindowMode::select(None, &command),
+            Some(WindowMode::Command(command.clone()))
         );
-        assert_eq!(TerminalMode::select(None, &[]), TerminalMode::Shell);
+        assert_eq!(WindowMode::select(None, &[]), None);
     }
 
     #[test]
@@ -328,10 +394,38 @@ mod tests {
         let root = shell_session_name(Path::new("/"));
         assert_eq!(root.len(), SHELL_SESSION_PREFIX.len() + SHELL_HASH_LEN);
         let long = shell_session_name(&Path::new("/x").join("é".repeat(100)));
-        for name in [a, root, long] {
+        let names: Vec<String> = shell_session_names(Path::new("/a/my app.v2"))
+            .take(3)
+            .collect();
+        assert_eq!(names, [a.clone(), format!("{a}-2"), format!("{a}-3")]);
+        for name in [a, root, long].into_iter().chain(names) {
             assert!(crate::is_valid_session_name(&name), "{name}");
             assert!(!name.starts_with("bdm-"), "{name}");
         }
+    }
+
+    #[test]
+    fn a_terminal_view_cleans_the_program_texts() {
+        let data = |command, title| TmuxTerminal {
+            name: "bdmsh-x-1",
+            dir: "/w/x",
+            bead: Some("x.1"),
+            created: Some(1_764_842_400),
+            command,
+            title,
+            attached: false,
+        };
+        let view = TerminalView::from_tmux(data(Some("node"), Some("npm run\tdev")));
+        assert_eq!(view.dir, PathBuf::from("/w/x"));
+        assert_eq!(view.bead_id.as_deref(), Some("x.1"));
+        assert_eq!(view.created_at.timestamp(), 1_764_842_400);
+        assert_eq!(view.label(), "npm run dev");
+        assert_eq!(view.dir_name(), "x");
+        let view = TerminalView::from_tmux(data(Some("zsh"), Some("zsh")));
+        assert_eq!((view.title.as_deref(), view.label()), (None, "zsh"));
+        let view = TerminalView::from_tmux(data(Some("a\u{1b}b"), None));
+        assert_eq!(view.label(), "a b");
+        assert_eq!(TerminalView::from_tmux(data(None, None)).label(), "shell");
     }
 
     #[test]

@@ -49,7 +49,6 @@ permission_mode_args = ["--permission-mode", "{mode}"]
 # permissions, also when the settings of the user give a different mode.
 project_permission_mode = "default"
 prompt_args = ["{prompt}"]
-send_enter_delay_ms = 150
 
 # Claude Code hook event -> agent status. Each entry gives one matcher group
 # with one hook command in the settings file.

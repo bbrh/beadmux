@@ -1,6 +1,7 @@
 //! The screen layout (ARCHITECTURE 9.2). `update` and the view use the same
 //! function, so the agent pane size agrees with the drawn panel.
 
+use beadmux_core::config::TREE_WIDTH_RANGE;
 use ratatui::layout::Rect;
 
 /// Below this width the TUI shows one panel at a time.
@@ -63,6 +64,12 @@ impl Areas {
         }
     }
 
+    /// True when a screen position is on the separator: its column, from
+    /// the top border to the rule above the status bar.
+    pub fn on_separator(&self, column: u16, row: u16) -> bool {
+        self.separator == Some(column) && (self.frame.y..=self.rule).contains(&row)
+    }
+
     /// The columns of the right panel title in the top border: the first
     /// column after the corner or the separator, and the column of the
     /// right corner. `None` when the right panel is not on the screen.
@@ -82,6 +89,17 @@ pub fn is_narrow(area: Rect) -> bool {
     area.width < NARROW_WIDTH
 }
 
+/// The pane of the Agent view in the right panel content `right`: the rows
+/// below the status line.
+pub fn pane_area(right: Rect) -> Rect {
+    Rect::new(
+        right.x,
+        right.y + 1,
+        right.width,
+        right.height.saturating_sub(1),
+    )
+}
+
 /// The width of the tree panel in the wide layout, with its border:
 /// `tree_percent` of the screen width, but not less than
 /// [`MIN_TREE_WIDTH`] and not more than the screen width less
@@ -92,6 +110,20 @@ pub fn tree_width(screen_width: u16, tree_percent: u16) -> u16 {
         .unwrap_or(u16::MAX)
         .min(screen_width.saturating_sub(MIN_RIGHT_WIDTH))
         .max(MIN_TREE_WIDTH)
+}
+
+/// The value of `ui.tree_width` that puts the separator nearest to the
+/// column `width` of a screen of `screen_width` columns. The value stays in
+/// [`TREE_WIDTH_RANGE`]. Of the values with the same distance, the value
+/// nearest to `current` wins. Thus a drag that cannot move the separator
+/// keeps `current`.
+pub fn tree_percent_at(screen_width: u16, width: u16, current: u16) -> u16 {
+    TREE_WIDTH_RANGE
+        .min_by_key(|&percent| {
+            let distance = tree_width(screen_width, percent).abs_diff(width);
+            (distance, percent.abs_diff(current))
+        })
+        .unwrap_or(current)
 }
 
 /// Calculates the areas. `panel` selects the visible panel of the narrow
@@ -205,6 +237,37 @@ mod tests {
             assert_eq!(areas.panel_at(40, 21), None);
             assert_eq!(areas.right_title(), title);
         }
+    }
+
+    #[test]
+    fn tree_percent_at_puts_the_separator_nearest_to_the_column() {
+        assert_eq!(tree_percent_at(120, 60, 40), 50);
+        assert_eq!(tree_width(120, 50), 60);
+        assert_eq!(tree_percent_at(120, 48, 40), 40, "no change");
+        // 160 columns: 26% gives 41 columns and 27% gives 43.
+        assert_eq!(tree_percent_at(160, 42, 20), 26);
+        assert_eq!(tree_percent_at(160, 42, 30), 27);
+        // The minimum widths and the range of `ui.tree_width`.
+        assert_eq!(tree_percent_at(120, 0, 40), 27);
+        assert_eq!(tree_width(120, 27), MIN_TREE_WIDTH);
+        assert_eq!(tree_percent_at(120, 119, 40), 67);
+        assert_eq!(tree_width(120, 67), 120 - MIN_RIGHT_WIDTH);
+        assert_eq!(tree_percent_at(1000, 0, 40), 10);
+        assert_eq!(tree_percent_at(1000, 999, 40), 90);
+        assert_eq!(tree_percent_at(120, 20, 15), 15, "keeps the current value");
+    }
+
+    #[test]
+    fn on_separator_takes_the_separator_column_to_the_rule() {
+        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40);
+        assert!(areas.on_separator(64, 0), "the top border");
+        assert!(areas.on_separator(64, 20));
+        assert!(areas.on_separator(64, 42), "the rule");
+        assert!(!areas.on_separator(64, 43), "the status bar");
+        assert!(!areas.on_separator(63, 20));
+        assert!(!areas.on_separator(65, 20));
+        let narrow = compute(Rect::new(0, 0, 80, 24), Panel::Tree, 40);
+        assert!(!narrow.on_separator(32, 10));
     }
 
     #[test]

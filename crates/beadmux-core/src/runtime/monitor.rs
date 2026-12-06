@@ -9,12 +9,14 @@
 //! The worktree checks (ARCHITECTURE 8.9) run in a second loop, because git
 //! can be slow. A check does not take the state lock. It keeps its results
 //! in `Inner::worktree_states`, and a tick copies them into its views. The
-//! same loop reads the git state of the project root.
+//! same loop reads the git state of the project root. The commit count of a
+//! round uses the heads of the merged pull requests ([`crate::merged`]),
+//! from a `gh` call at most once each minute.
 //!
 //! The file I/O of a tick (the session store and the hook records) runs on
 //! blocking threads, not on the async worker threads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +40,8 @@ use crate::session::model::{
     is_valid_session_name,
 };
 use crate::session::reconcile::{LiveRow, ReconciledSession, reconcile};
-use crate::worktree::{self, StateCheck, WorktreeState};
+use crate::terminal::{TerminalView, TmuxTerminal};
+use crate::worktree::{self, WorktreeState};
 use crate::{HookRecord, Result};
 
 /// The wait after a hook record event, so that a burst of hook events gives
@@ -131,9 +134,43 @@ impl Runtime {
         state
             .trackers
             .retain(|name, _| views.iter().any(|view| &view.session.name == name));
+        self.publish_terminals(&panes);
         state.panes = panes;
         self.publish(views);
         Ok(())
+    }
+
+    /// Publishes the terminals of this workspace in `panes` when the list
+    /// differs from the current list. The first pane of a session is the
+    /// pane of its shell.
+    fn publish_terminals(&self, panes: &[PaneInfo]) {
+        let key = self.inner.terminal_key.as_str();
+        let mut seen = HashSet::new();
+        let mut list: Vec<TerminalView> = panes
+            .iter()
+            .filter(|pane| pane.terminal.as_deref() == Some(key))
+            .filter(|pane| seen.insert(pane.session_name.as_str()))
+            .map(|pane| {
+                TerminalView::from_tmux(TmuxTerminal {
+                    name: &pane.session_name,
+                    dir: pane.workdir.as_deref().unwrap_or_default(),
+                    bead: pane.bead.as_deref(),
+                    created: pane.created,
+                    command: pane.command.as_deref(),
+                    title: pane.title.as_deref(),
+                    attached: pane.attached,
+                })
+            })
+            .collect();
+        list.sort_by(|a, b| (a.created_at, &a.name).cmp(&(b.created_at, &b.name)));
+        self.inner.terminals.send_if_modified(|current| {
+            if **current == list {
+                false
+            } else {
+                *current = Arc::new(list);
+                true
+            }
+        });
     }
 
     /// Calculates the status of one session with its tracker, and the time
@@ -328,12 +365,18 @@ impl Runtime {
             .collect();
         let mut results = Vec::with_capacity(targets.len());
         if !targets.is_empty() {
-            let check = StateCheck::load(
-                &self.inner.options.project_root,
-                self.inner.config.agent.base_branch.as_deref(),
-            )
-            .await
-            .map_err(|err| err.to_string());
+            let config = &self.inner.config;
+            let check = self
+                .inner
+                .merged
+                .state_check(
+                    &self.inner.gh,
+                    &self.inner.options.project_root,
+                    config.agent.base_branch.as_deref(),
+                    config.ui.pull_requests,
+                )
+                .await
+                .map_err(|err| err.to_string());
             for (name, tree) in targets {
                 let result = match &check {
                     Ok(check) => check.run(&tree).await.map_err(|err| err.to_string()),
@@ -586,6 +629,7 @@ mod tests {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
+            review: None,
             worktree: None,
             wrapper: Some(Vec::new()),
         }

@@ -2,6 +2,8 @@
 //! right.
 
 use beadmux_beads::BeadStatus;
+use beadmux_core::WorktreeState;
+use beadmux_core::runtime::SessionView;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -83,17 +85,26 @@ impl Hints {
 fn hint_set(app: &App) -> Hints {
     let set = match app.overlay {
         Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
-        Some(Overlay::Prompt { .. }) => keymap::PROMPT_HINTS,
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::AgentMenu { ref bead, .. }) if *bead == PROJECT_ID => {
             keymap::AGENT_MENU_PROJECT_HINTS
         }
         Some(Overlay::AgentMenu { .. }) => keymap::AGENT_MENU_HINTS,
-        Some(Overlay::TerminalMenu { .. }) => keymap::TERMINAL_MENU_HINTS,
+        Some(Overlay::TerminalMenu { .. }) => {
+            let mut set = keymap::TERMINAL_MENU_HINTS.to_vec();
+            if app.window.is_some() {
+                set.insert(2, keymap::TERMINAL_WINDOW_HINT);
+            }
+            return Hints { set, last: None };
+        }
+        Some(Overlay::PrMenu { .. }) => keymap::PR_MENU_HINTS,
+        Some(Overlay::ConfirmPr { .. }) => keymap::CONFIRM_PR_HINTS,
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
+        Some(Overlay::ConfirmStopTerminal { .. }) => keymap::CONFIRM_STOP_TERMINAL_HINTS,
         Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,
+        Some(Overlay::ConfirmForget { .. }) => keymap::CONFIRM_FORGET_HINTS,
         Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
         Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
         Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
@@ -106,8 +117,10 @@ fn hint_set(app: &App) -> Hints {
 /// The hints of the active field, then the hints of `⏎` and `esc`.
 fn form_hints(form: &BeadForm) -> Hints {
     let mut set = match form.field {
-        FormField::Title => keymap::FORM_TITLE_HINTS,
-        FormField::Description => keymap::FORM_DESCRIPTION_HINTS,
+        FormField::Title | FormField::Assignee | FormField::Labels => keymap::FORM_LINE_HINTS,
+        FormField::Description | FormField::Design | FormField::Acceptance | FormField::Notes => {
+            keymap::FORM_TEXT_HINTS
+        }
         FormField::Type => keymap::FORM_TYPE_HINTS,
         FormField::Priority => keymap::FORM_PRIORITY_HINTS,
         FormField::Parent => keymap::FORM_PARENT_HINTS,
@@ -122,11 +135,26 @@ fn form_hints(form: &BeadForm) -> Hints {
 }
 
 fn bead_hints(app: &App) -> Hints {
+    let pr_row = app.pr_section_selected() || app.selected_pr().is_some();
+    if pr_row && app.selected_session().is_none() {
+        let mut set = keymap::PR_HINTS.to_vec();
+        if !app.pr_section_selected() {
+            set.retain(|(key, _)| *key != "space");
+        }
+        if !app.is_narrow() {
+            set.retain(|(key, _)| *key != "tab");
+        }
+        return Hints {
+            set,
+            last: Some(keymap::HELP_HINT),
+        };
+    }
     let closed = app
         .selected_bead()
         .is_some_and(|b| b.status == BeadStatus::Closed);
     let session = app.selected_session();
     let mut set = match session {
+        None if app.selected_terminal().is_some() => keymap::TERMINAL_HINTS.to_vec(),
         Some(view) if view.is_live() => keymap::LIVE_HINTS.to_vec(),
         Some(_) => keymap::EXITED_HINTS.to_vec(),
         None if app.title_selected() => keymap::PROJECT_TITLE_HINTS.to_vec(),
@@ -134,14 +162,24 @@ fn bead_hints(app: &App) -> Hints {
         None if closed => keymap::CLOSED_HINTS.to_vec(),
         None => keymap::BEAD_HINTS.to_vec(),
     };
-    if session.is_some_and(|view| !view.is_live() && view.session.worktree.is_some()) {
-        set.insert(1, keymap::REMOVE_WORKTREE_HINT);
+    match session {
+        Some(view) if !view.is_live() && view.session.worktree.is_some() => {
+            set.insert(1, keymap::REMOVE_WORKTREE_HINT);
+        }
+        Some(view) if !view.is_live() => set.insert(1, keymap::REMOVE_HINT),
+        _ => {}
     }
-    if app.project_selected() {
-        // The project section is not a bead. Each project session has its
-        // own row.
+    // The commits of a review worktree are the commits of the pull request.
+    if !pr_row && session.is_some_and(has_unmerged_commits) {
+        // The last hint: it shows only when the others fit.
+        set.push(keymap::PULL_REQUEST_HINT);
+    }
+    if app.project_selected() || pr_row {
+        // The project section and a pull request are not beads.
         set.retain(|(key, _)| !matches!(*key, "w" | "c" | "m" | "C"));
-    } else if app.session_position().is_some_and(|(_, count)| count > 1) {
+    }
+    // Each project session has its own row, so it needs no `[ ]`.
+    if !app.project_selected() && app.session_position().is_some_and(|(_, count)| count > 1) {
         let at = set.len().min(3);
         set.insert(at, keymap::SESSIONS_HINT);
     }
@@ -149,6 +187,12 @@ fn bead_hints(app: &App) -> Hints {
         set,
         last: Some(keymap::HELP_HINT),
     }
+}
+
+/// True when the last worktree check found commits of the session branch
+/// that are not in the base branch.
+fn has_unmerged_commits(view: &SessionView) -> bool {
+    matches!(&view.worktree_state, Some(WorktreeState::Known(counts)) if counts.unmerged_commits > 0)
 }
 
 /// The hints that fit in `width` columns, as `key label` pairs.

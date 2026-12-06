@@ -1,6 +1,6 @@
 //! The terminal: raw mode, the alternate screen, the keyboard enhancement,
-//! the mouse capture, the panic hook, and the suspend and resume around an
-//! attach or the editor.
+//! the mouse capture, the terminal title, the panic hook, and the suspend
+//! and resume around an attach or the editor.
 
 use std::io::{self, Stdout, Write, stdout};
 use std::sync::Once;
@@ -13,7 +13,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode,
     enable_raw_mode, supports_keyboard_enhancement,
 };
 use ratatui::Terminal;
@@ -21,7 +21,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Size;
 
 use super::app::App;
-use super::view;
+use super::{clipboard, view};
 
 static PANICKED: AtomicBool = AtomicBool::new(false);
 static HOOK: Once = Once::new();
@@ -29,6 +29,28 @@ static HOOK: Once = Once::new();
 static ENHANCED: AtomicBool = AtomicBool::new(false);
 /// True while the terminal reports the mouse to bdm.
 static MOUSE: AtomicBool = AtomicBool::new(false);
+/// True while the title of the user is on the title stack of the terminal.
+static TITLE: AtomicBool = AtomicBool::new(false);
+
+/// XTWINOPS 22;0: puts the window title and the icon name on the title
+/// stack. A terminal without the title stack ignores it.
+const PUSH_TITLE: &[u8] = b"\x1b[22;0t";
+/// XTWINOPS 23;0: takes the window title and the icon name from the stack.
+const POP_TITLE: &[u8] = b"\x1b[23;0t";
+
+/// The terminal title of the TUI: the project name, then `bdm`, for example
+/// `myapp · bdm`. A narrow tab shows only the start. The name loses its
+/// control characters: ESC or BEL in a directory name can end the OSC
+/// sequence and write other escape sequences.
+pub fn title(project: &str) -> String {
+    let name: String = project.chars().filter(|c| !c.is_control()).collect();
+    let name = name.trim();
+    if name.is_empty() {
+        "bdm".to_owned()
+    } else {
+        format!("{name} · bdm")
+    }
+}
 
 /// True after a panic in any thread. The main loop then stops.
 pub fn panicked() -> bool {
@@ -56,16 +78,22 @@ fn restore() -> io::Result<()> {
     leave(&mut stdout()).and(popped).and(raw)
 }
 
-/// Writes the end of the TUI mode: the mouse capture, the bracketed paste
-/// and the alternate screen.
+/// Writes the end of the TUI mode: the mouse capture, the bracketed paste,
+/// the alternate screen and the terminal title. The pop gives back the title
+/// of the user only once for each push.
 fn leave(out: &mut impl Write) -> io::Result<()> {
     let mouse = if MOUSE.swap(false, Ordering::SeqCst) {
         execute!(out, DisableMouseCapture)
     } else {
         Ok(())
     };
-    execute!(out, DisableBracketedPaste, LeaveAlternateScreen, Show)?;
-    mouse
+    let screen = execute!(out, DisableBracketedPaste, LeaveAlternateScreen, Show);
+    let title = if TITLE.swap(false, Ordering::SeqCst) {
+        out.write_all(POP_TITLE).and_then(|()| out.flush())
+    } else {
+        Ok(())
+    };
+    screen.and(mouse).and(title)
 }
 
 fn pop_enhancement() -> io::Result<()> {
@@ -77,14 +105,20 @@ fn pop_enhancement() -> io::Result<()> {
 
 /// Takes the terminal for the TUI. With `mouse` (`ui.mouse`), the terminal
 /// reports the mouse, and its own text selection needs a modifier key.
-fn setup(mouse: bool) -> io::Result<()> {
+fn setup(mouse: bool, project: &str) -> io::Result<()> {
     enable_raw_mode()?;
-    enter(&mut stdout(), mouse)
+    enter(&mut stdout(), mouse, project)
 }
 
-/// Writes the start of the TUI mode. [`leave`] writes its end.
-fn enter(out: &mut impl Write, mouse: bool) -> io::Result<()> {
+/// Writes the start of the TUI mode. [`leave`] writes its end. [`title`]
+/// makes the terminal title from the project name `project`.
+fn enter(out: &mut impl Write, mouse: bool, project: &str) -> io::Result<()> {
     execute!(out, EnterAlternateScreen, EnableBracketedPaste, Hide)?;
+    if !TITLE.load(Ordering::SeqCst) {
+        out.write_all(PUSH_TITLE)?;
+        TITLE.store(true, Ordering::SeqCst);
+    }
+    execute!(out, SetTitle(title(project)))?;
     if mouse {
         MOUSE.store(true, Ordering::SeqCst);
         execute!(out, EnableMouseCapture)?;
@@ -101,18 +135,25 @@ pub struct Term {
     can_enhance: bool,
     /// The setting `ui.mouse`: a resume turns the mouse capture on again.
     mouse: bool,
+    /// The project name for the terminal title: a resume sets the title
+    /// again.
+    project: String,
 }
 
 impl Term {
-    pub fn enter(mouse: bool) -> io::Result<Self> {
+    /// Takes the terminal. `project` is the project name for the terminal
+    /// title.
+    pub fn enter(mouse: bool, project: &str) -> io::Result<Self> {
         install_panic_hook();
-        let terminal = setup(mouse).and_then(|()| Terminal::new(CrosstermBackend::new(stdout())));
+        let terminal =
+            setup(mouse, project).and_then(|()| Terminal::new(CrosstermBackend::new(stdout())));
         match terminal {
             Ok(terminal) => Ok(Self {
                 terminal,
                 active: true,
                 can_enhance: supports_keyboard_enhancement().unwrap_or(false),
                 mouse,
+                project: project.to_owned(),
             }),
             Err(e) => {
                 let _ = restore();
@@ -154,6 +195,14 @@ impl Term {
         out.flush()
     }
 
+    /// Sends `text` to the clipboard of the terminal with the OSC 52
+    /// sequence. The terminal can ignore the sequence.
+    pub fn set_clipboard(&mut self, text: &str) -> io::Result<()> {
+        let mut out = stdout();
+        out.write_all(clipboard::osc52(text).as_bytes())?;
+        out.flush()
+    }
+
     /// Gives the terminal back to the shell, for an attach or the editor.
     pub fn suspend(&mut self) -> io::Result<()> {
         self.active = false;
@@ -165,7 +214,7 @@ impl Term {
     /// screen. `Terminal::clear` is not used: it reads the cursor position,
     /// and that read can time out just after a tmux detach.
     pub fn resume(&mut self) -> io::Result<()> {
-        setup(self.mouse)?;
+        setup(self.mouse, &self.project)?;
         self.active = true;
         execute!(stdout(), Clear(ClearType::All))?;
         self.terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
@@ -183,17 +232,25 @@ impl Drop for Term {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use beadmux_core::project_dir_name;
+
     use super::*;
 
-    /// The only test that uses [`MOUSE`].
+    const TITLE_TEXT: &str = "myapp \u{b7} bdm";
+
+    /// The only test that uses [`MOUSE`] and [`TITLE`].
     #[test]
-    fn the_mouse_capture_ends_with_the_tui_mode() {
+    fn enter_and_leave_write_balanced_sequences() {
         let session = |mouse: bool| {
             let mut out = Vec::new();
-            enter(&mut out, mouse).unwrap();
+            enter(&mut out, mouse, "myapp").unwrap();
             assert_eq!(MOUSE.load(Ordering::SeqCst), mouse);
+            assert!(TITLE.load(Ordering::SeqCst));
             leave(&mut out).unwrap();
             assert!(!MOUSE.load(Ordering::SeqCst));
+            assert!(!TITLE.load(Ordering::SeqCst));
             String::from_utf8(out).unwrap()
         };
         let text = session(true);
@@ -206,11 +263,83 @@ mod tests {
             let off = at(&format!("\x1b[?{mode}l"));
             assert!(at("\x1b[?1049h") < on && on < off && off < at("\x1b[?1049l"));
         }
+        let push = at("\x1b[22;0t");
+        let set = at(&format!("\x1b]0;{TITLE_TEXT}\x07"));
+        let pop = at("\x1b[23;0t");
+        assert!(push < set && set < pop, "{text:?}");
+        assert_eq!(text.matches("\x1b[22;0t").count(), 1, "{text:?}");
+        assert_eq!(text.matches("\x1b[23;0t").count(), 1, "{text:?}");
+
         let text = session(false);
         assert!(text.contains("\x1b[?1049l"), "{text:?}");
         assert!(!text.contains("\x1b[?100"), "no mouse mode: {text:?}");
+        assert!(
+            text.contains(&format!("\x1b]0;{TITLE_TEXT}\x07")),
+            "{text:?}"
+        );
+
+        // A second leave, for example the panic hook after an attach, does
+        // not pop the title of the user.
         let mut out = Vec::new();
         leave(&mut out).unwrap();
-        assert!(!String::from_utf8(out).unwrap().contains("\x1b[?100"));
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("\x1b[?100"), "{text:?}");
+        assert!(!text.contains("\x1b[23;0t"), "{text:?}");
+
+        // An attach: leave, then enter. The title comes back each time.
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            enter(&mut out, false, "myapp").unwrap();
+            leave(&mut out).unwrap();
+        }
+        let text = String::from_utf8(out).unwrap();
+        let sequences: Vec<&str> = ["\x1b[22;0t", "\x1b]0;", "\x1b[23;0t"]
+            .iter()
+            .flat_map(|seq| text.match_indices(seq))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_values()
+            .collect();
+        assert_eq!(
+            sequences,
+            [
+                "\x1b[22;0t",
+                "\x1b]0;",
+                "\x1b[23;0t",
+                "\x1b[22;0t",
+                "\x1b]0;",
+                "\x1b[23;0t"
+            ],
+            "{text:?}"
+        );
+
+        // A directory name with ESC and BEL gives one OSC sequence.
+        let mut out = Vec::new();
+        let name = project_dir_name(Path::new("/src/my\x1b]2;evil\x07app\x1b[2J"));
+        enter(&mut out, false, &name).unwrap();
+        leave(&mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("\x1b]0;my]2;evilapp[2J \u{b7} bdm\x07"),
+            "{text:?}"
+        );
+        assert_eq!(text.matches('\x07').count(), 1, "{text:?}");
+        assert!(!text.contains("\x1b]2;"), "{text:?}");
+        assert!(!text.contains("\x1b[2J"), "{text:?}");
+    }
+
+    #[test]
+    fn the_title_has_the_name_first_and_no_control_characters() {
+        assert_eq!(title("myapp"), TITLE_TEXT);
+        assert_eq!(title(""), "bdm");
+        assert_eq!(title("\x1b\x07\n"), "bdm");
+        assert_eq!(title(" my app "), "my app \u{b7} bdm");
+        assert_eq!(title("a\x1b]0;b\x07c"), "a]0;bc \u{b7} bdm");
+        // C1 controls: CSI, ST and OSC in the 8-bit form.
+        assert_eq!(title("a\u{9b}b\u{9c}c\u{9d}d\u{7f}"), "abcd \u{b7} bdm");
+        let name = project_dir_name(Path::new("/src/my\x1bapp\x07"));
+        assert_eq!(title(&name), TITLE_TEXT);
+        for c in title("\x00\x1f x \u{80}\u{9f}").chars() {
+            assert!(!c.is_control(), "{c:?}");
+        }
     }
 }

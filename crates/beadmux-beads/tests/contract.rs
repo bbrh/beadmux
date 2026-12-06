@@ -413,6 +413,24 @@ async fn real_bd_writes_of_an_unknown_bead_are_not_found() {
     );
     assert_eq!(client.close(&missing, "x").await, not_found);
     assert_eq!(client.reopen(&missing).await, not_found);
+    assert_eq!(client.add_comment(&missing, "x").await, not_found);
+}
+
+#[tokio::test]
+async fn real_bd_add_comment_keeps_a_text_that_starts_with_a_dash() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let id = ws.create(&["Commented"]);
+    let client = BdCli::new(ws.config());
+    client
+        .add_comment(&id, "-PR: https://example.test/pull/1")
+        .await
+        .unwrap();
+    let comments = client.comments(&id).await.unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].text, "-PR: https://example.test/pull/1");
 }
 
 #[tokio::test]
@@ -425,6 +443,7 @@ async fn real_bd_create_makes_root_beads_and_children() {
     let epic = NewBead {
         issue_type: "epic".to_owned(),
         priority: 1,
+        labels: vec!["epic-label".to_owned()],
         ..NewBead::task("Epic")
     };
     let epic = client.create(&epic).await.unwrap();
@@ -434,6 +453,11 @@ async fn real_bd_create_makes_root_beads_and_children() {
         priority: 0,
         parent: Some(epic.clone()),
         description: "-d *text*".to_owned(),
+        design: "-g design".to_owned(),
+        acceptance_criteria: "-a done".to_owned(),
+        notes: "-n note".to_owned(),
+        assignee: "-u alice".to_owned(),
+        labels: vec!["b,c".to_owned(), "a\"q".to_owned()],
     };
     let child = client.create(&child).await.unwrap();
 
@@ -452,6 +476,22 @@ async fn real_bd_create_makes_root_beads_and_children() {
     assert_eq!(made.parent.as_ref(), Some(&epic));
     let detail = client.show(&child).await.unwrap();
     assert_eq!(detail.description.as_deref(), Some("-d *text*"));
+    assert_eq!(
+        (
+            detail.design.as_deref(),
+            detail.acceptance_criteria.as_deref(),
+            detail.notes.as_deref(),
+            detail.assignee.as_deref(),
+        ),
+        (
+            Some("-g design"),
+            Some("-a done"),
+            Some("-n note"),
+            Some("-u alice")
+        )
+    );
+    // `bd` adds the labels of the parent.
+    assert_eq!(detail.labels, ["a\"q", "b,c", "epic-label"]);
 
     let missing = BeadId::from("zz-missing");
     let orphan = NewBead {
@@ -490,6 +530,11 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
         priority: Some(0),
         parent: Some(Some(other.clone())),
         description: Some("-d *text*\nline two".to_owned()),
+        design: Some("-g design".to_owned()),
+        acceptance_criteria: Some("-a done".to_owned()),
+        notes: Some("-n note".to_owned()),
+        assignee: Some("-u alice".to_owned()),
+        labels: Some(vec!["b,c".to_owned(), "a\"q".to_owned()]),
     };
     client.edit(&child, &all).await.unwrap();
     let detail = client.show(&child).await.unwrap();
@@ -498,15 +543,45 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
     assert_eq!((detail.issue_type.as_str(), detail.priority), ("bug", 0));
     assert_eq!(detail.parent.as_ref(), Some(&other));
     assert_eq!(detail.description.as_deref(), Some("-d *text*\nline two"));
+    assert_eq!(
+        (
+            detail.design.as_deref(),
+            detail.acceptance_criteria.as_deref(),
+            detail.notes.as_deref(),
+            detail.assignee.as_deref(),
+        ),
+        (
+            Some("-g design"),
+            Some("-a done"),
+            Some("-n note"),
+            Some("-u alice")
+        )
+    );
+    assert_eq!(detail.labels, ["a\"q", "b,c"]);
 
     let remove = BeadEdit {
         parent: Some(None),
         description: Some(String::new()),
+        design: Some(String::new()),
+        acceptance_criteria: Some(String::new()),
+        notes: Some(String::new()),
+        assignee: Some(String::new()),
+        labels: Some(Vec::new()),
         ..BeadEdit::default()
     };
     client.edit(&child, &remove).await.unwrap();
     let detail = client.show(&child).await.unwrap();
     assert_eq!((detail.parent, detail.description), (None, None));
+    assert_eq!(
+        (
+            detail.design,
+            detail.acceptance_criteria,
+            detail.notes,
+            detail.assignee,
+        ),
+        (None, None, None, None)
+    );
+    assert!(detail.labels.is_empty());
     assert_eq!(detail.title, "-x --y", "a field without a change stays");
     let listed = client.list_all().await.unwrap();
     let made = listed.iter().find(|b| b.id == child).unwrap();
@@ -821,22 +896,68 @@ async fn real_bd_serve_matches_the_http_client() {
         priority: 0,
         parent: Some(epic.clone()),
         description: "-d *text*".to_owned(),
+        design: "-g design".to_owned(),
+        acceptance_criteria: "-a done".to_owned(),
+        notes: "-n note".to_owned(),
+        assignee: "alice".to_owned(),
+        labels: vec!["b,c".to_owned(), "a".to_owned()],
     };
     let made = client.create(&new).await.unwrap();
     let detail = cli.show(&made).await.unwrap();
     assert_eq!((detail.title.as_str(), detail.priority), ("-x --y", 0));
     assert_eq!(detail.parent.as_ref(), Some(&epic));
     assert_eq!(detail.description.as_deref(), Some("-d *text*"));
+    let texts = |d: &beadmux_beads::BeadDetail| {
+        (
+            d.design.clone(),
+            d.acceptance_criteria.clone(),
+            d.notes.clone(),
+            d.assignee.clone(),
+        )
+    };
+    let some = |s: &str| Some(s.to_owned());
+    assert_eq!(
+        texts(&detail),
+        (
+            some("-g design"),
+            some("-a done"),
+            some("-n note"),
+            some("alice")
+        )
+    );
+    assert!(
+        detail
+            .labels
+            .starts_with(&["a".to_owned(), "b,c".to_owned()]),
+        "{:?}",
+        detail.labels
+    );
     let edit = BeadEdit {
         title: Some("Renamed".to_owned()),
         parent: Some(None),
         description: Some(String::new()),
+        design: Some("New design".to_owned()),
+        labels: Some(vec!["x".to_owned()]),
         ..BeadEdit::default()
     };
     client.edit(&made, &edit).await.unwrap();
     let detail = cli.show(&made).await.unwrap();
     assert_eq!(detail.title, "Renamed");
     assert_eq!((detail.parent, detail.description), (None, None));
+    assert_eq!(detail.design.as_deref(), Some("New design"));
+    assert_eq!(detail.labels, ["x"]);
+    let remove = BeadEdit {
+        design: Some(String::new()),
+        acceptance_criteria: Some(String::new()),
+        notes: Some(String::new()),
+        assignee: Some(String::new()),
+        labels: Some(Vec::new()),
+        ..BeadEdit::default()
+    };
+    client.edit(&made, &remove).await.unwrap();
+    let detail = cli.show(&made).await.unwrap();
+    assert_eq!(texts(&detail), (None, None, None, None));
+    assert!(detail.labels.is_empty());
 
     // `bd serve` answers a PATCH with the parent of another prefix with 200
     // and removes the parent. The client checks the parent first.

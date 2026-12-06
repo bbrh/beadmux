@@ -12,6 +12,7 @@ mod doctor;
 mod hook;
 mod logging;
 mod ls;
+mod pr;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -111,13 +112,16 @@ enum Command {
     },
     /// Remove the git worktree and the record of an exited agent session,
     /// after a confirmation. git keeps a worktree with changes or untracked
-    /// files. The branch stays, unless you give --delete-branch.
+    /// files. The branch stays, unless you give --delete-branch. For a
+    /// session without a worktree, for example a project session, bdm
+    /// removes only the record.
     #[command(visible_alias = "rm")]
     Remove {
         /// A session name, or a bead id with one exited agent session.
         target: String,
-        /// Also delete the branch with `git branch -d`. git keeps a branch
-        /// that is not merged; then the exit status is 1.
+        /// Also delete the branch with `git branch -d`, or as the branch of
+        /// a merged pull request (gh). A branch that is not merged stays;
+        /// then the exit status is 1.
         #[arg(long)]
         delete_branch: bool,
         /// Remove without a confirmation. Without a terminal, bdm asks for
@@ -125,7 +129,20 @@ enum Command {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Check bd, tmux and the agent CLI, and show the paths of bdm.
+    /// Push the branch of an agent session to origin and open a pull
+    /// request with gh. An open pull request of the branch gets the push,
+    /// and bdm makes no second one. The URL goes to stdout, and the bead
+    /// gets the comment "PR: <url>".
+    Pr {
+        /// A session name, or a bead id with one agent session with a
+        /// worktree.
+        target: String,
+        /// The base branch of the pull request. The default is
+        /// agent.base_branch, else the branch of the main worktree.
+        #[arg(long, value_name = "BRANCH")]
+        base: Option<String>,
+    },
+    /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
@@ -245,6 +262,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         } => {
             let ctx = AppContext::load(&options).await?;
             agent::remove(&ctx, &target, delete_branch, yes).await
+        }
+        Command::Pr { target, base } => {
+            let ctx = AppContext::load(&options).await?;
+            pr::run(&ctx, &target, base).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
@@ -450,6 +471,22 @@ mod tests {
             Some(Command::Hook { args }) => assert_eq!(args.len(), 5),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn pr_takes_a_target_and_a_base() {
+        match Cli::parse_from(["bdm", "pr", "x-1", "--base", "release"]).command {
+            Some(Command::Pr { target, base }) => {
+                assert_eq!(target, "x-1");
+                assert_eq!(base.as_deref(), Some("release"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match Cli::parse_from(["bdm", "pr", "bdm-x-1"]).command {
+            Some(Command::Pr { base, .. }) => assert_eq!(base, None),
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["bdm", "pr"]).is_err());
     }
 
     #[test]
