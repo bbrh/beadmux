@@ -772,6 +772,7 @@ impl Runtime {
             }),
             worktree,
             wrapper: Some(wrapper),
+            sandbox: Some(rules.is_some()),
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -916,6 +917,7 @@ impl Runtime {
         record.ended_at = None;
         record.exit_code = None;
         record.wrapper = Some(wrapper);
+        record.sandbox = Some(rules.is_some());
         self.new_session(&record, plan, size).await?;
         let resumed = record.clone();
         inner
@@ -925,6 +927,7 @@ impl Runtime {
                     Some(stored) => {
                         stored.resumed_at = resumed.resumed_at;
                         stored.wrapper.clone_from(&resumed.wrapper);
+                        stored.sandbox = resumed.sandbox;
                         stored.ended_at = None;
                         stored.exit_code = None;
                     }
@@ -1719,6 +1722,7 @@ mod tests {
             review: None,
             worktree: None,
             wrapper,
+            sandbox: None,
         }
     }
 

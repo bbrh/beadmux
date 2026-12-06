@@ -347,6 +347,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         review: None,
         worktree: None,
         wrapper: Some(Vec::new()),
+        sandbox: None,
     }
 }
 
@@ -2517,6 +2518,7 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
         .await
         .expect("start")
         .view;
+    assert_eq!(view.session.sandbox, Some(true));
     let tree = view.session.worktree.expect("worktree").path;
 
     let session_dir = env.paths.data_dir().join("sessions/bdm-t_1");
@@ -2596,10 +2598,11 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     std::fs::remove_file(&plan_path).expect("remove plan");
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
-    runtime
+    let resumed = runtime
         .resume_agent("bdm-t_1", (80, 24))
         .await
         .expect("resume");
+    assert_eq!(resumed.session.sandbox, Some(true));
     assert_eq!(env.wait_argv("bdm-t_1").await[0], "agent-exec");
     let plan = read_json(&plan_path);
     assert_eq!(strings(&plan["argv"])[1], "--resume");
@@ -2610,9 +2613,13 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
     config.agent.sandbox = false;
     let open = open_sandboxed(&env, config).await;
-    open.resume_agent("bdm-t_1", (80, 24))
+    let resumed = open
+        .resume_agent("bdm-t_1", (80, 24))
         .await
         .expect("resume without the sandbox");
+    // The view comes from the store: the record keeps the sandbox of the
+    // last resume.
+    assert_eq!(resumed.session.sandbox, Some(false));
     assert_eq!(env.wait_argv("bdm-t_1").await[0], "--resume");
     assert!(!plan_path.exists());
     let settings = read_json(&session_dir.join("settings.json"));
@@ -2667,6 +2674,7 @@ async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
         .start_project_session((80, 24), false)
         .await
         .expect("project session");
+    assert_eq!(view.session.sandbox, Some(false));
     let argv = env.wait_argv(&view.session.name).await;
     assert_eq!(argv[0], "--session-id");
     let settings = read_json(

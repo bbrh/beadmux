@@ -1069,12 +1069,13 @@ async fn project_summary_shows_each_section_of_a_repository() {
     .await
     .unwrap();
 
-    let mut app = loaded(128, 34);
+    let mut app = loaded(128, 38);
     app.project = crate::tui::app::ProjectInfo {
         root: root.clone(),
         workspace: root.join(".beads"),
         backend: "bd CLI (bd)".to_owned(),
         home: Some(home),
+        ..app.project.clone()
     };
     let list = vec![
         running,

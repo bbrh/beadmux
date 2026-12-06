@@ -303,6 +303,8 @@ pub struct AgentSession {
     pub ended_at: Option<DateTime<Utc>>,
     pub exit_code: Option<i32>,
     pub worktree: Option<Worktree>,      // phase 2
+    pub wrapper: Option<Vec<String>>,    // the wrapper of the start (8.18); None: not known
+    pub sandbox: Option<bool>,           // the sandbox of the start or the last resume (8.13); None: not known
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -2352,6 +2354,12 @@ bead. An agent without `[sandbox]`, for example OpenCode, gives
 without the state lock, because git can be slow. `LaunchPlan::write_files`
 writes the settings file and, for a sandboxed session, the plan file.
 Without the sandbox, it deletes an old plan file of the session name.
+The session record keeps the sandbox of the start or of the last resume
+(`sandbox`, an `Option<bool>`). A resume uses the current setting, so a
+resume with `--no-sandbox` changes the value to `false`. No value means
+that `bdm` does not know the sandbox: a session that `bdm` found in tmux
+without a record, or a record of an older `bdm`. The project summary
+shows the value (9.7).
 
 **`bdm doctor`.** The line `sandbox` shows `ok` and the program, `missing`
 and a hint, or `off`. On macOS the program is `/usr/bin/sandbox-exec`. On
@@ -3297,7 +3305,21 @@ terminal too.
     Waiting, Idle, Exited, and Starting or Unknown when a session has it),
     then one line for each live session, the most urgent first: the bead
     id or `project root`, the agent, the status and the age.
-  - **Sandboxes**: `No sandbox`.
+  - **Sandboxes**: the sandbox setting of this `bdm` process (8.13):
+    `on for bead and review sessions`, or `off` after `agent.sandbox =
+    false` or `--no-sandbox`. With the sandbox on, one line for each
+    extra setting that is not empty: `write`, `read`, `domains`, `env`,
+    `sockets`, and `ports` for `agent.sandbox_local_ports`. Then the
+    wrapper (8.18): its argv elements, or `none`, and `agent.wrapper_bdm`
+    when it is set. An argv element with a space or another special
+    character gets single quotes. Then one line for each live session, in
+    the order of the Agents section: the bead id, `project root` or
+    `review #<n>`, the agent, and the `sandbox` value of the record:
+    `sandbox`, `no sandbox` or `sandbox unknown`. A wrapper of the record
+    follows as `wrapper <argv>`, and a bead or review session without the
+    `wrapper` value gets `wrapper unknown`. `bdm` does not check the
+    environment of the wrapper (8.18), so the section shows no VM or
+    container state.
   - **Worktrees**: the worktree directory, then one line for each worktree
     in it: the name, the branch, `live`, `exited` or `no session`, and the
     git state (8.9). The list comes from `git worktree list --porcelain`,
