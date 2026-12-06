@@ -497,15 +497,6 @@ impl Executor {
                     let _ = tx.send(Msg::PullRequests { scope, result });
                 });
             }
-            Cmd::SendPrompt { name, text } => {
-                self.spawn_agent_job(move |rt, tx| async move {
-                    let msg = match rt.send_prompt(&name, &text).await {
-                        Ok(()) => Msg::ActionDone(format!("Sent the prompt to {name}.")),
-                        Err(e) => Msg::ActionFailed(format!("Cannot send the prompt: {e}")),
-                    };
-                    let _ = tx.send(msg);
-                });
-            }
         }
     }
 

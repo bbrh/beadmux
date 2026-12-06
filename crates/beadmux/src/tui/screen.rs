@@ -218,7 +218,8 @@ sleep 30
             assert!(tokio::time::Instant::now() < deadline, "no start");
             tokio::time::sleep(Duration::from_millis(25)).await;
         };
-        runtime.send_prompt(&name, "go").await.expect("prompt");
+        runtime.send_literal(&name, "go").await.expect("literal");
+        runtime.send_keys(&name, &["Enter"]).await.expect("Enter");
         while !(mirror.screen().contents().contains("X at 8,5") && mirror.cursor().y == 9) {
             tokio::time::timeout_at(deadline, mirror.changed())
                 .await

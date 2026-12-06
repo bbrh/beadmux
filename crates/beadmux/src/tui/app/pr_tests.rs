@@ -23,8 +23,8 @@ fn plain(lines: &[ratatui::text::Line<'_>]) -> String {
     lines.join("\n")
 }
 
-fn numbers(list: &[&OpenPullRequest]) -> Vec<u64> {
-    list.iter().map(|pr| pr.number).collect()
+fn numbers(list: &[PrItem<'_>]) -> Vec<u64> {
+    list.iter().map(|pr| pr.number()).collect()
 }
 
 fn prs_msg(scope: PrScope, result: Result<Vec<OpenPullRequest>, PrListError>) -> Msg {
@@ -43,9 +43,9 @@ fn error(text: &str, unavailable: bool) -> PrListError {
 fn row(app: &App) -> String {
     match (app.project_row(), app.selected_pr()) {
         (Some(ProjectRow::PrTitle), _) => "title".to_owned(),
-        (Some(ProjectRow::Pr), Some(pr)) => format!("#{}", pr.number),
+        (Some(ProjectRow::Pr), Some(pr)) => format!("#{}", pr.number()),
         (Some(other), _) => format!("{other:?}"),
-        (None, Some(pr)) => format!("{} #{}", app.selected_id().unwrap(), pr.number),
+        (None, Some(pr)) => format!("{} #{}", app.selected_id().unwrap(), pr.number()),
         (None, None) => app.selected_id().map_or("", BeadId::as_str).to_owned(),
     }
 }
@@ -589,4 +589,185 @@ fn a_review_agent_belongs_to_its_pull_request_row_and_not_to_the_bead() {
     assert_eq!(app.session_position(), Some((2, 2)));
     let text = plain(&crate::tui::details::selected_lines(&app, 80));
     assert!(text.contains("reviews  2 agents, 2 live"), "{text}");
+}
+
+/// The sessions of [`sessions`] and `reviews`.
+fn with_reviews(app: &mut App, reviews: Vec<SessionView>) {
+    let mut list = sessions().as_ref().clone();
+    list.extend(reviews);
+    update(app, Msg::Sessions(Arc::new(list)));
+}
+
+#[test]
+fn a_pull_request_that_is_not_in_the_list_keeps_the_rows_of_its_reviews() {
+    let mut app = with_prs(120, 40);
+    with_reviews(
+        &mut app,
+        vec![
+            review_view(7, "bdtest-hkd.2", AgentStatus::Waiting),
+            review_view(5, "", AgentStatus::Exited { code: Some(0) }),
+        ],
+    );
+    let store = BeadId::from("bdtest-hkd.2");
+    assert_eq!(numbers(&app.section_prs()), [7, 8, 9, 12, 5]);
+    assert_eq!(numbers(&app.prs_of(&store)), [7, 12]);
+    select_row(&mut app, "bdtest-hkd.2 #7");
+
+    // The pull request closes: the rows stay after the rows of the list,
+    // and the selection stays on the row.
+    let list: Vec<OpenPullRequest> = open_prs().into_iter().filter(|pr| pr.number != 7).collect();
+    update(&mut app, prs_msg(PrScope::Mine, Ok(list)));
+    assert_eq!(numbers(&app.section_prs()), [8, 9, 12, 7, 5]);
+    assert_eq!(numbers(&app.prs_of(&store)), [12, 7]);
+    assert!(matches!(app.selected_pr(), Some(PrItem::Gone(gone)) if gone.number == 7));
+    assert_eq!(row(&app), "bdtest-hkd.2 #7");
+    assert_eq!(
+        app.selected_session().map(|s| s.session.name.as_str()),
+        Some("bdm-pr7-demo")
+    );
+    assert_eq!(app.agent_owner(), Some(review_key(7)));
+    let text = plain(&details::selected_lines(&app, 120));
+    assert!(text.starts_with("#7 not in the list"), "{text}");
+    assert!(text.contains("bead     bdtest-hkd.2"), "{text}");
+    assert!(
+        text.contains("url      https://example.test/demo/pull/7"),
+        "{text}"
+    );
+    assert!(text.contains("reviews  1 agent, live"), "{text}");
+
+    // A review needs a pull request of the list.
+    let cmds = press(&mut app, 's');
+    assert!(start_review_cmd(&cmds).is_none());
+    assert_eq!(
+        flash_text(&app),
+        "The pull request #7 is not in the list. Start a review on a pull request of the list."
+    );
+    press(&mut app, 't');
+    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+
+    // The rows go with the last review session.
+    with_reviews(
+        &mut app,
+        vec![review_view(5, "", AgentStatus::Exited { code: Some(0) })],
+    );
+    assert_eq!(row(&app), "bdtest-hkd.2");
+    assert_eq!(numbers(&app.section_prs()), [8, 9, 12, 5]);
+    select_row(&mut app, "#5");
+    with_reviews(&mut app, Vec::new());
+    assert_eq!(row(&app), "title");
+    assert_eq!(numbers(&app.section_prs()), [8, 9, 12]);
+}
+
+#[test]
+fn a_closed_bead_stays_while_its_pull_request_that_is_not_in_the_list_has_reviews() {
+    let mut app = with_prs(120, 40);
+    let typo = BeadId::from("bdtest-a91");
+    let shown = |app: &App| app.rows().iter().any(|r| r.id == typo);
+    with_reviews(
+        &mut app,
+        vec![review_view(
+            8,
+            "bdtest-a91",
+            AgentStatus::Exited { code: Some(0) },
+        )],
+    );
+    select_row(&mut app, "bdtest-a91 #8");
+
+    // The pull request merges: the closed bead and the row below it stay,
+    // and the selection stays on the row.
+    let list: Vec<OpenPullRequest> = open_prs().into_iter().filter(|pr| pr.number != 8).collect();
+    update(&mut app, prs_msg(PrScope::Mine, Ok(list)));
+    assert!(shown(&app));
+    assert_eq!(numbers(&app.prs_of(&typo)), [8]);
+    assert_eq!(row(&app), "bdtest-a91 #8");
+    assert!(matches!(app.selected_pr(), Some(PrItem::Gone(gone)) if gone.number == 8));
+
+    // Also when the list is not available.
+    update(
+        &mut app,
+        prs_msg(PrScope::Mine, Err(error("gh: not found", true))),
+    );
+    assert!(!app.pr_list_on());
+    assert!(shown(&app));
+    assert_eq!(row(&app), "bdtest-a91 #8");
+
+    // The closed bead leaves the tree with the last review record.
+    with_reviews(&mut app, Vec::new());
+    assert!(!shown(&app));
+}
+
+#[test]
+fn the_section_shows_the_reviews_also_when_the_list_is_off() {
+    let mut app = loaded(120, 30);
+    assert!(!app.pr_section_shown());
+    with_reviews(&mut app, vec![review_view(5, "", AgentStatus::Idle)]);
+    assert!(app.pr_section_shown());
+    assert!(!app.pr_list_on());
+    let lines = hit::tree_lines(&app, &app.rows());
+    assert!(lines.contains(&TreeLine::PrTitle));
+    assert!(lines.contains(&TreeLine::PrRow(0)));
+    let cmds = update(&mut app, Msg::Tick(clock()));
+    assert!(cmds.iter().all(|c| !matches!(c, Cmd::LoadPullRequests(_))));
+    select_row(&mut app, "#5");
+    assert_eq!(app.agent_owner(), Some(review_key(5)));
+    let text = plain(&details::selected_lines(&app, 120));
+    assert!(!text.contains("bead "), "{text}");
+
+    with_reviews(&mut app, Vec::new());
+    assert!(!app.pr_section_shown());
+    assert!(!app.pr_section_selected());
+}
+
+#[test]
+fn n_and_shift_n_go_to_the_waiting_review_agents() {
+    let mut app = with_prs(120, 40);
+    // `sessions` has a waiting agent on bdtest-hkd.1.
+    with_reviews(
+        &mut app,
+        vec![
+            review_view(9, "", AgentStatus::Waiting),
+            review_view(5, "", AgentStatus::Waiting),
+        ],
+    );
+    press(&mut app, 'g');
+    press(&mut app, 'n');
+    assert_eq!(row(&app), "#9");
+    assert_eq!(
+        app.selected_session().map(|s| s.session.name.as_str()),
+        Some("bdm-pr9-demo")
+    );
+    press(&mut app, 'n');
+    assert_eq!(row(&app), "#5", "a pull request that is not in the list");
+    press(&mut app, 'n');
+    assert_eq!(row(&app), "bdtest-hkd.1");
+    press(&mut app, 'n');
+    assert_eq!(row(&app), "#9", "the search wraps");
+    press(&mut app, 'N');
+    assert_eq!(row(&app), "bdtest-hkd.1");
+    press(&mut app, 'N');
+    assert_eq!(row(&app), "#5");
+
+    // From the title row of the section, and with the rows hidden.
+    select_row(&mut app, "title");
+    press(&mut app, 'h');
+    press(&mut app, 'n');
+    assert!(app.prs_open);
+    assert_eq!(row(&app), "#9");
+    select_row(&mut app, "title");
+    press(&mut app, 'N');
+    assert_eq!(row(&app), "bdtest-hkd.1");
+
+    // Two waiting reviews of a row below a bead: the row stays.
+    let mut second = review_view(7, "bdtest-hkd.2", AgentStatus::Waiting);
+    second.session.name = "bdm-pr7-demo-2".to_owned();
+    with_reviews(
+        &mut app,
+        vec![review_view(7, "bdtest-hkd.2", AgentStatus::Waiting), second],
+    );
+    select_row(&mut app, "bdtest-hkd.2 #7");
+    press(&mut app, '[');
+    assert_eq!(app.session_position(), Some((1, 2)));
+    press(&mut app, 'n');
+    assert_eq!(row(&app), "bdtest-hkd.2 #7");
+    assert_eq!(app.session_position(), Some((2, 2)));
 }

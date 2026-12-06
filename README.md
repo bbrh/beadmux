@@ -54,7 +54,7 @@ agent.
 │                                             │   ⎿ Updated src/session/store.rs with 42 additions │
 │                                             │                                                    │
 ├─────────────────────────────────────────────┴────────────────────────────────────────────────────┤
-│ s start  ⏎ focus  p prompt  x stop  c claim  C close  tab view  ? help              bd ✓  tmux ✓ │
+│ s start  ⏎ focus  x stop  c claim  C close  tab view  ? help                        bd ✓  tmux ✓ │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -89,7 +89,6 @@ committed, or commits that are not merged into the base branch.
   click on the tree gives it back to the tree.
 - Attach full screen to the tmux session of an agent, and detach back to
   `bdm`.
-- Send a one-line prompt to an agent without a focus or an attach.
 - Agents continue to run when `bdm` exits. `bdm` finds them again at the next
   start.
 - The tree updates when an agent or a person changes beads.
@@ -112,11 +111,9 @@ committed, or commits that are not merged into the base branch.
 - A long text in the editor (`Ctrl-g`). In a text field of the left column
   of the bead form, `Ctrl-g` opens the text in the editor. When the editor
   closes, the text of the file replaces the text of the field, and the form
-  stays open. In the prompt dialog (`p`), `Ctrl-g` opens the prompt in the
-  editor. When the editor closes, `bdm` sends the text to the agent as one
-  paste. An empty file cancels the prompt, as in `git commit`. The editor is `$VISUAL`, else
-  `$EDITOR`, else the setting `ui.editor`, else `vi`. `bdm` runs it as git
-  does, with `sh -c '<editor> "$1"'`, so a value with arguments, for example
+  stays open. The editor is `$VISUAL`, else `$EDITOR`, else the setting
+  `ui.editor`, else `vi`. `bdm` runs it as git does, with
+  `sh -c '<editor> "$1"'`, so a value with arguments, for example
   `code --wait`, works. The editor must wait until you close the file. Only
   the global configuration file can set `ui.editor`.
 - A project session: a Claude Code session in the project root, without a
@@ -300,8 +297,10 @@ committed, or commits that are not merged into the base branch.
   and the URL in the right panel. `h` `l` and space on the section hide or
   show its rows. `bdm` loads the list at the start, every 60 seconds, after
   `u` and on `R`. Without `gh`, and in a repository without a GitHub
-  remote, the section does not show. Set `ui.pull_requests = "off"` to
-  remove the section. See ARCHITECTURE 8.16.
+  remote, there is no list. Set `ui.pull_requests = "off"` to remove the
+  list and the calls of `gh`. Without a list, the section does not show,
+  but a pull request with review agents still shows its rows (see below).
+  See ARCHITECTURE 8.16.
 - Review agents on a pull request: `s` on a pull request row starts an
   agent that reviews the pull request, and `t` selects the agent first.
   Each review agent runs in its own new worktree with the head commit of
@@ -311,7 +310,10 @@ committed, or commits that are not merged into the base branch.
   pull request, or to its terminal when the pull request has no bead. It
   does not change the files, commit, push or write to the pull request.
   The review agents of a pull request have a mark on its row, and the
-  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. The setting
+  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. `n` `N` also go
+  to a waiting review agent. When the pull request closes, or `M` removes
+  it from the list, its rows stay as `#<n> not in the list` until `D`
+  removes its last review agent. The setting
   `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
   8.17.
 
@@ -660,7 +662,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
-pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no section, no call of gh, also not for the merged pull requests of the worktree state)
+pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh, also not for the merged pull requests of the worktree state; the section shows only for review agents of a pull request that is not in the list)
 ```
 
 Examples of `ui.terminal_command`:
@@ -700,7 +702,6 @@ shows an error.
 | `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
 | `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`) |
-| `p` | Send a prompt to the selected agent. In the dialog, `Ctrl-g` opens the prompt in the editor |
 | `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
 | `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`, or as the branch of a merged pull request. git keeps a worktree with changes or untracked files, and `bdm` keeps a branch that is not merged |
@@ -828,7 +829,7 @@ terminal UI. `bdm` does not try to match the aoe feature set.
 1. **Phase 0, beads browser**: tree, details panel, search and live reload.
    No agents.
 2. **Phase 1, version 1**: Claude Code agents in tmux, live output, status
-   detection, attach, prompt, persistence.
+   detection, attach, persistence.
 3. **Phase 2, isolation and flow**: a git worktree per agent session, bead
    actions (claim, status, close, reopen), more agents per bead,
    notifications, start an agent on the next ready bead.
