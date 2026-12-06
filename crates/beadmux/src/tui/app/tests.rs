@@ -1388,6 +1388,64 @@ fn id(s: &str) -> BeadId {
     BeadId::from(s)
 }
 
+/// The copy command of `text` with the label `label`.
+fn copy(text: &str, label: &str) -> Cmd {
+    Cmd::Copy {
+        text: text.to_owned(),
+        label: label.to_owned(),
+    }
+}
+
+#[test]
+fn y_copies_the_id_of_the_selected_bead() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    let cmds = press(&mut app, 'y');
+    assert_eq!(cmds, [copy("bdtest-hkd.1", "bdtest-hkd.1")]);
+    // A row of the project section has no bead.
+    press(&mut app, 'g');
+    assert!(press(&mut app, 'y').is_empty());
+}
+
+#[test]
+fn shift_y_copies_the_directory_of_the_selected_row() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let tree = "/home/test/demo/.bdm/worktrees/bdm-bdtest-hkd_2";
+    let mut app = loaded(120, 30);
+    let mut view = session("bdtest-hkd.2", AgentStatus::Running);
+    view.session.workdir = PathBuf::from(tree);
+    update(&mut app, Msg::Sessions(Arc::new(vec![view.clone()])));
+    update(&mut app, Msg::Terminals(testutil::terminals()));
+
+    // The directory of the agent session.
+    select(&mut app, "bdtest-hkd.2");
+    let cmds = press(&mut app, 'Y');
+    assert_eq!(cmds, [copy(tree, "~/demo/.bdm/worktrees/bdm-bdtest-hkd_2")]);
+    // The directory of the terminal row.
+    press(&mut app, 'j');
+    assert!(app.selected_terminal().is_some());
+    let dir = "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2";
+    assert_eq!(press(&mut app, 'Y'), [copy(dir, dir)]);
+    // A bead without an agent session, and the title row of the project
+    // section: the project root.
+    select(&mut app, "bdtest-hkd.1");
+    assert_eq!(press(&mut app, 'Y'), [copy("/home/test/demo", "~/demo")]);
+    press(&mut app, 'g');
+    assert!(app.title_selected());
+    assert_eq!(press(&mut app, 'Y'), [copy("/home/test/demo", "~/demo")]);
+
+    // A path that is not UTF-8 gives a message and no copy.
+    view.session.workdir = PathBuf::from(std::ffi::OsStr::from_bytes(b"/work/\xff"));
+    update(&mut app, Msg::Sessions(Arc::new(vec![view])));
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'Y').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "Cannot copy /work/\u{fffd}: the path is not valid UTF-8."
+    );
+}
+
 #[test]
 fn claim_reloads_after_a_success_and_shows_a_failure() {
     let mut app = loaded(120, 30);

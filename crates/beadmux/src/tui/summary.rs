@@ -82,7 +82,7 @@ fn count(value: u32, what: &str) -> Span<'static> {
 
 /// A path with `~` for the home directory. Control characters become
 /// spaces.
-fn home_path(path: &Path, home: Option<&Path>) -> String {
+pub fn home_path(path: &Path, home: Option<&Path>) -> String {
     let home = home.filter(|home| home.parent().is_some());
     let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),

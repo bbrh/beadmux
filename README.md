@@ -702,6 +702,8 @@ shows an error.
 | `o` | Reopen a closed bead |
 | `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
+| `y` | Copy the id of the selected bead to the clipboard |
+| `Y` | Copy the path of the directory of the selected agent or terminal to the clipboard. On a row without an agent or a terminal, copy the path of the project root |
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
@@ -734,8 +736,8 @@ and the status bar shows the number of lines. `bdm` copies only the text on
 the screen, and each screen row gives one line. Thus a long line that
 `bdm` wraps gives more than one line.
 
-To copy, `bdm` uses `pbcopy` on macOS, and `wl-copy`, `xclip` or `xsel` on
-Linux. When no program works, and in an SSH session, `bdm` sends the text
+To copy, also with `y` and `Y`, `bdm` uses `pbcopy` on macOS, and
+`wl-copy`, `xclip` or `xsel` on Linux. When no program works, and in an SSH session, `bdm` sends the text
 to the terminal with the OSC 52 sequence. Some terminals accept the OSC 52
 sequence only after a change of a setting, for example "Applications in
 terminal may access clipboard" in iTerm2. In an outer tmux, the OSC 52
