@@ -20,14 +20,10 @@ pub enum When {
     Start,
     /// tmux runs.
     Tmux,
-    /// tmux runs, and the selected row has a live agent.
-    Live,
     /// tmux runs, and the selected row is a terminal or has a live agent.
     Pane,
     /// tmux runs, and the selected row has an exited agent.
     Exited,
-    /// tmux runs, and the selected row has an exited agent with a worktree.
-    ExitedWorktree,
     /// The selected row has an agent with a worktree, and no pull request
     /// job of its branch runs.
     PullRequest,
@@ -112,13 +108,12 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (EXIT_KEY, "End the focus: keys go to bdm again", When::Pane),
             ("f", "Attach full screen (detach: ^b d)", When::Pane),
-            ("p", "Send a prompt to the agent", When::Live),
             ("x", "Stop the agent or the terminal", When::Pane),
             ("r", "Resume the exited agent", When::Exited),
             (
                 "D",
-                "Remove the worktree and the record of the exited agent",
-                When::ExitedWorktree,
+                "Remove the exited agent and its worktree",
+                When::Exited,
             ),
             (
                 "u",
@@ -129,6 +124,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "T",
                 "Start a terminal in the project root or a worktree",
                 When::Tmux,
+            ),
+            (
+                "Y",
+                "Copy the directory of the agent or the terminal",
+                When::Always,
             ),
         ],
     ),
@@ -141,6 +141,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("o", "Reopen a closed bead", When::ClosedBead),
             ("+", "Create a new bead", When::Always),
             ("e", "Edit the bead in the form", When::Bead),
+            ("y", "Copy the bead id", When::Bead),
             ("R", "Reload the beads and the pull requests", When::Always),
         ],
     ),
@@ -174,7 +175,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "^g",
-                "Open the text field or the prompt in the editor",
+                "Open the text field of the bead form in the editor",
                 When::Always,
             ),
             ("?", "Show this help", When::Always),
@@ -229,7 +230,6 @@ pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
 /// The hints for a bead with a live agent session.
 pub const LIVE_HINTS: &[(&str, &str)] = &[
     ("⏎", "focus"),
-    ("p", "prompt"),
     ("x", "stop"),
     ("f", "full screen"),
     ("tab", "view"),
@@ -275,6 +275,9 @@ pub const EXITED_HINTS: &[(&str, &str)] = &[
 /// The hint for an exited agent session with a worktree.
 pub const REMOVE_WORKTREE_HINT: (&str, &str) = ("D", "remove worktree");
 
+/// The hint for an exited agent session without a worktree.
+pub const REMOVE_HINT: (&str, &str) = ("D", "remove");
+
 /// The hint for an agent session with commits that are not in the base
 /// branch.
 pub const PULL_REQUEST_HINT: (&str, &str) = ("u", "pull request");
@@ -290,9 +293,6 @@ pub const CLOSED_HINTS: &[(&str, &str)] = &[
 
 /// The hints while the filter input is open.
 pub const FILTER_HINTS: &[(&str, &str)] = &[("⏎", "keep"), ("esc", "clear"), ("↑↓", "move")];
-
-/// The hints while the prompt input is open.
-pub const PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("^g", "editor"), ("esc", "cancel")];
 
 /// The hints while the input for the close reason is open.
 pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];
@@ -377,6 +377,10 @@ pub const CONFIRM_REMOVE_HINTS: &[(&str, &str)] = &[
     ("b", "remove, delete the branch"),
     ("n", "cancel"),
 ];
+
+/// The hints while the confirmation is open that removes an agent without a
+/// worktree.
+pub const CONFIRM_FORGET_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];
 
 /// The hints while the start confirmation is open.
 pub const CONFIRM_START_HINTS: &[(&str, &str)] = &[("y", "start the agent"), ("n", "cancel")];

@@ -15,9 +15,9 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
-use super::app::App;
+use super::app::{App, PrItem};
 use super::layout::{self, Areas};
-use super::pr_details::open_count;
+use super::pr_details::{NOT_LISTED, open_count};
 use super::text;
 use super::{details, hit, theme};
 
@@ -207,7 +207,11 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
         let count = app.prs.list.as_ref().map(|l| l.len()).unwrap_or(0);
         (prs::PR_TITLE.to_owned(), open_count(count))
     } else if let Some(pr) = app.selected_pr() {
-        (format!("#{}", pr.number), pr.title.clone())
+        let title = match pr {
+            PrItem::Open(pr) => pr.title.clone(),
+            PrItem::Gone(_) => NOT_LISTED.to_owned(),
+        };
+        (format!("#{}", pr.number()), title)
     } else {
         match app.selected_bead() {
             Some(bead) => (bead.id.to_string(), bead.title.clone()),

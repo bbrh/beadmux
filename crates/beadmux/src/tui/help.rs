@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::app::{App, review_key};
+use super::app::{App, PrItem, review_key};
 use super::keymap::{self, When};
 use super::text::{self, DocLine};
 use super::theme;
@@ -154,7 +154,15 @@ fn legend(key_width: usize) -> Vec<DocLine> {
         Span::styled(theme::WORK_GLYPH.to_string(), theme::work()),
         Span::styled(" changes or commits that are not merged", theme::dim()),
     ];
-    [agents, beads, worktree]
+    let push = vec![
+        Span::styled(text::pad("Push", key_width), theme::dim()),
+        Span::styled(theme::PUSH_GLYPH.to_string(), theme::push(0)),
+        Span::styled(
+            " bdm pushes the branch and opens the pull request",
+            theme::dim(),
+        ),
+    ];
+    [agents, beads, worktree, push]
         .into_iter()
         .map(|spans| DocLine::new(spans).indented(key_width))
         .collect()
@@ -178,17 +186,14 @@ fn usable(app: &App, when: When) -> bool {
         When::Review => {
             tmux && app
                 .selected_pr()
+                .and_then(PrItem::open)
                 .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
         }
         When::Tmux => tmux,
-        When::Live => tmux && session.is_some_and(|s| s.is_live()),
         When::Pane => {
             tmux && (app.selected_terminal().is_some() || session.is_some_and(|s| s.is_live()))
         }
         When::Exited => tmux && session.is_some_and(|s| !s.is_live()),
-        When::ExitedWorktree => {
-            tmux && session.is_some_and(|s| !s.is_live() && s.session.worktree.is_some())
-        }
         When::PullRequest => session
             .and_then(|s| s.session.worktree.as_ref())
             .is_some_and(|tree| !app.pushing(&tree.branch)),
@@ -199,7 +204,7 @@ fn usable(app: &App, when: When) -> bool {
             .any(|s| s.status == AgentStatus::Waiting),
         When::Views => app.is_narrow() || app.has_views(),
         When::Wide => !app.is_narrow(),
-        When::PrList => app.pr_section_shown(),
+        When::PrList => app.pr_list_on(),
         When::PrSection => app.pr_section_selected(),
     }
 }
@@ -345,7 +350,7 @@ mod tests {
             Some(theme::ACCENT)
         );
         assert_eq!(
-            key_color(&app, "worktree", "Remove the worktree"),
+            key_color(&app, "worktree", "Remove the exited agent"),
             Some(theme::DIM),
             "a match that does nothing now"
         );
@@ -405,13 +410,17 @@ mod tests {
         update(&mut app, Msg::Sessions(Arc::new(sessions)));
         select(&mut app, "bdtest-k2m.1");
         assert_eq!(color(&app, "Resume the exited"), Some(theme::ACCENT));
-        assert_eq!(color(&app, "Remove the worktree"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "Remove the exited agent"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Stop the agent"), Some(theme::DIM));
         assert_eq!(
             color(&app, "Next or previous agent"),
             Some(theme::DIM),
             "no agent waits"
         );
+        // An exited agent without a worktree, for example a project session.
+        let exited = session("bdtest-k2m.1", AgentStatus::Exited { code: Some(0) });
+        update(&mut app, Msg::Sessions(Arc::new(vec![exited])));
+        assert_eq!(color(&app, "Remove the exited agent"), Some(theme::ACCENT));
 
         press(&mut app, 'a');
         select(&mut app, "bdtest-a91");
@@ -452,11 +461,6 @@ mod tests {
         assert_eq!(color(&app, "Stop the agent"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Change the panel view"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Start a terminal"), Some(theme::ACCENT));
-        assert_eq!(
-            color(&app, "Send a prompt"),
-            Some(theme::DIM),
-            "a terminal row has no agent"
-        );
         assert_eq!(color(&app, "Push the branch"), Some(theme::DIM));
 
         let mut list = (*sessions()).clone();

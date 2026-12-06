@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::app::{App, LoadedDetail, PROJECT_ID};
+use super::app::{App, LoadedDetail, PROJECT_ID, PrItem};
 use super::mark::AgentMark;
 use super::text::{self, DocLine};
 use super::{markdown, pr_details, summary, theme};
@@ -18,7 +18,10 @@ pub fn selected_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let document = if app.pr_title_selected() {
         pr_details::list_document(app)
     } else if let Some(pr) = app.selected_pr() {
-        pr_details::pr_document(app, pr)
+        match pr {
+            PrItem::Open(pr) => pr_details::pr_document(app, pr),
+            PrItem::Gone(gone) => pr_details::gone_document(app, gone),
+        }
     } else if let Some(id) = app.selected_id() {
         return lines(app, id, width);
     } else {

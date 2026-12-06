@@ -74,6 +74,20 @@ pub fn work() -> Style {
 /// committed, or commits that are not in the base branch.
 pub const WORK_GLYPH: char = '±';
 
+/// The tree marker of a bead while `bdm` pushes its branch and opens its
+/// pull request. It replaces [`WORK_GLYPH`].
+pub const PUSH_GLYPH: char = '↑';
+
+/// The style of the push marker in the animation step `step`: the marker
+/// blinks between bright and dim.
+pub fn push(step: u32) -> Style {
+    if step.is_multiple_of(2) {
+        Style::new().fg(AMBER).add_modifier(Modifier::BOLD)
+    } else {
+        dim()
+    }
+}
+
 /// The style of an agent status glyph or label.
 pub fn agent(status: AgentStatus) -> Style {
     let color = match status {

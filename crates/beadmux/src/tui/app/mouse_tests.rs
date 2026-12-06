@@ -74,7 +74,7 @@ fn release(app: &mut App, at: (u16, u16)) -> Vec<Cmd> {
 fn copied(cmds: &[Cmd]) -> Vec<&str> {
     cmds.iter()
         .filter_map(|c| match c {
-            Cmd::Copy(text) => Some(text.as_str()),
+            Cmd::Copy { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect()
@@ -759,7 +759,13 @@ async fn a_selection_stays_in_the_content_area_of_its_panel() {
     click(&mut app, redis);
     drag(&mut app, (areas.separator.unwrap() - 3, key_row));
     let cmds = release(&mut app, (5, key_row));
-    assert_eq!(copied(&cmds), ["redis.\n\n•"]);
+    assert_eq!(
+        cmds,
+        [Cmd::Copy {
+            text: "redis.\n\n•".to_owned(),
+            label: "3 lines".to_owned(),
+        }]
+    );
 
     // Below the panel: the selection goes to the end of the last row. The
     // empty rows at the end are not in the copy.
@@ -819,7 +825,10 @@ fn the_live_focus_takes_the_selection_in_the_right_panel() {
     let cmds = release(&mut app, (x + 4, y));
     assert_eq!(
         cmds,
-        [Cmd::Copy("world".to_owned())],
+        [Cmd::Copy {
+            text: "world".to_owned(),
+            label: "1 line".to_owned(),
+        }],
         "no input to the agent"
     );
     assert!(app.focus.is_some());

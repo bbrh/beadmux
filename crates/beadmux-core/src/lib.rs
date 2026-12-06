@@ -2,7 +2,8 @@
 //! hook records, status detection, the session store, the TUI state, the
 //! last events journal record, the git data of the project summary, the
 //! terminals in the project root and the worktrees, the pull requests of
-//! the session branches and the list of the open pull requests.
+//! the session branches, the list of the open pull requests and the heads of
+//! the merged pull requests.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -11,6 +12,7 @@ pub mod config;
 pub mod error;
 mod fsutil;
 pub mod journal_mark;
+pub mod merged;
 pub mod notify;
 pub mod paths;
 pub mod pr_list;
@@ -41,7 +43,7 @@ pub use paths::Paths;
 pub use project_git::ProjectGit;
 pub use session::model::{
     AgentSession, AgentStatus, Review, TmuxState, Worktree, is_valid_session_name,
-    session_name_for_bead, session_name_for_project, session_name_for_review,
+    project_dir_name, session_name_for_bead, session_name_for_project, session_name_for_review,
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;
