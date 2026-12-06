@@ -1619,13 +1619,17 @@ git runs without the state lock, as for a start.
 
 **The branch of a merged pull request.** A squash merge on the git host
 puts a new commit on the base branch, so `git branch -d` refuses the branch
-of the pull request. When git refuses, `MergedHeads::delete_branch` does
-these steps:
+of the pull request. `bdm` runs `git branch -d` with `LC_ALL=C`. When git
+says that the branch is not fully merged, `MergedHeads::delete_branch` does
+these steps. git refuses a branch that a worktree has checked out, or that
+a rebase or a bisect in a worktree uses, before its merge check. So such a
+branch never gets to these steps, also when `git worktree list` does not
+show it.
 
 1. Get the heads of the pull requests that were merged into the base
    branch, as the worktree checks do (see below). A call that is less than
-   60 seconds old gives the heads, so the deletion agrees with the commit
-   count.
+   60 seconds old gives the heads, so the deletion and the commit count use
+   the same heads.
    `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh`, the
    branch stays.
 2. Keep only the heads that the repository has.
@@ -1636,9 +1640,10 @@ these steps:
 5. Run `git rev-list --count --end-of-options <oid> ^<head>... --`. The
    count is 0 only when a head has the branch head in its history. A commit
    after the merge keeps the branch.
-6. Run `git update-ref -d refs/heads/<branch> <oid>`. git deletes the ref
-   only when it still points to `<oid>`, so a new commit after step 5 stops
-   the deletion.
+6. Run `git update-ref --no-deref -d refs/heads/<branch> <oid>`. git
+   deletes the ref only when it still points to `<oid>`, so a new commit
+   after step 5 stops the deletion. `--no-deref` deletes a symbolic ref
+   itself, not its target.
 7. Remove the configuration `branch.<branch>` with
    `git config --remove-section`, as `git branch -d` does. `git push -u`
    writes the upstream there. A branch without an upstream has no section.
@@ -1646,11 +1651,7 @@ these steps:
 These steps hold the worktree lock, so a start of `bdm` cannot check out
 the branch between step 3 and step 6. `gh` can run with the lock for up to
 10 seconds. A failed step keeps the branch, and the result is
-`BranchOutcome::NotDeleted` with the message of `git branch -d`. git also
-refuses a branch in a rebase or a bisect in another worktree, but
-`git worktree list` does not show such a branch, so step 3 does not see it.
-Then the rebase cannot update the branch at its end, and the rebased
-commits stay on the detached `HEAD` of that worktree.
+`BranchOutcome::NotDeleted` with the message of `git branch -d`.
 
 `git worktree add` runs the git hooks of the repository. A `post-checkout`
 hook can make the start slow: the hook of `bd` added about 10 seconds in a
@@ -1700,7 +1701,9 @@ runner and the environment of 8.15, the time limit of a state check (10
 seconds) and the `gh` program of `RuntimeOptions::gh`. `<branch>` is the
 base branch without `refs/heads/`, `refs/remotes/origin/` or `origin/`.
 `gh` runs at most once in 60 seconds (`MERGED_INTERVAL`), and at once when
-the base branch changes. One call runs at a time. The rules:
+the base branch changes. One call runs at a time. Each process starts
+without heads, so `bdm ls` and `bdm pr` run `gh` once for each run. The
+rules:
 
 - The heads come from the git host, so they are untrusted text. Only full
   commit ids (40 or 64 hexadecimal digits) stay.

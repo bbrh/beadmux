@@ -202,7 +202,8 @@ committed, or commits that are not merged into the base branch.
   example on GitHub, makes new commits. So a commit also counts as merged
   when the base branch has a commit with the same change, or when it is in
   the head of one of the last 100 pull requests that were merged into the
-  base branch (`gh pr list --state merged`, at most one call each minute).
+  base branch (`gh pr list --state merged`: in the TUI at most one call
+  each minute, in `bdm ls` and `bdm pr` one call for each run).
   A commit after the merge counts again. Without `gh`, and with
   `ui.pull_requests = "off"`, the commits of a squash merge stay in the
   count. `git branch -d` refuses the branch after a squash merge. Then the

@@ -553,13 +553,23 @@ fn place(path: &Path) -> PathBuf {
 
 /// Deletes a branch of `bdm` with `git branch -d`, never `-D`. git refuses a
 /// branch that is not merged and a branch that a worktree has checked out.
-/// A branch outside `bead/` gives [`CoreError::ForeignBranch`].
+/// A branch outside `bead/` gives [`CoreError::ForeignBranch`]. git writes
+/// its messages in English, for [`is_not_merged`].
 pub(crate) async fn delete_branch(project_root: &Path, branch: &str) -> Result<()> {
     if !branch.starts_with(BRANCH_PREFIX) {
         return Err(CoreError::ForeignBranch(branch.to_owned()));
     }
     let args = ["branch".into(), "-d".into(), "--".into(), branch.into()];
-    git(project_root, &args).await.map(drop)
+    run_git_with(project_root, &args, GIT_TIMEOUT, C_LOCALE)
+        .await
+        .map(drop)
+}
+
+/// True when `err` is the refusal of [`delete_branch`] for a branch that is
+/// not merged. git refuses a branch that a worktree has checked out, or
+/// that a rebase or a bisect in a worktree uses, before this check.
+pub(crate) fn is_not_merged(err: &CoreError) -> bool {
+    matches!(err, CoreError::Git { message, .. } if message.contains("not fully merged"))
 }
 
 /// Deletes a branch of `bdm` whose head is in the history of one of `heads`,
@@ -611,8 +621,10 @@ pub(crate) async fn delete_merged_branch(
     if git(project_root, &args).await?.trim() != "0" {
         return Ok(false);
     }
+    // `--no-deref` deletes a symbolic ref itself, not its target.
     let args = [
         "update-ref".into(),
+        "--no-deref".into(),
         "-d".into(),
         reference.as_str().into(),
         oid.as_str().into(),
@@ -1062,6 +1074,9 @@ async fn git(dir: &Path, args: &[OsString]) -> Result<String> {
 /// The environment of a git command that can ask for credentials: git
 /// fails instead of a prompt on the terminal of the TUI.
 const NO_PROMPT: &[(&str, &str)] = &[("GIT_TERMINAL_PROMPT", "0")];
+
+/// The environment of a git command whose error text `bdm` reads.
+const C_LOCALE: &[(&str, &str)] = &[("LC_ALL", "C")];
 
 /// Runs `git -C <dir> <args>` and returns its stdout.
 pub(crate) async fn run_git(dir: &Path, args: &[OsString], timeout: Duration) -> Result<String> {
@@ -1749,6 +1764,38 @@ prunable gitdir file points to non-existent location
         let err = remove(&root, &other).await.unwrap_err();
         assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err:?}");
         assert!(other.is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_branch_in_a_bisect_is_not_refused_as_not_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+            .await
+            .unwrap()
+            .worktree;
+        for text in ["one", "two", "three"] {
+            std::fs::write(tree.path.join("x.txt"), format!("{text}\n")).unwrap();
+            run(&tree.path, &["add", "x.txt"]);
+            run(&tree.path, &["commit", "-q", "-m", text]);
+        }
+        // The bisect detaches `HEAD`, so `git worktree list` does not show
+        // the branch.
+        run(&tree.path, &["bisect", "start", "HEAD", "HEAD~2"]);
+        assert!(
+            list(&root)
+                .await
+                .unwrap()
+                .iter()
+                .all(|listed| listed.branch.as_deref() != Some(tree.branch.as_str()))
+        );
+
+        let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+        assert!(!is_not_merged(&err), "{err:?}");
+        run(&tree.path, &["bisect", "reset"]);
+        remove(&root, &tree.path).await.unwrap();
+        let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+        assert!(is_not_merged(&err), "{err:?}");
     }
 
     #[tokio::test]

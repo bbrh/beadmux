@@ -1438,8 +1438,9 @@ impl Runtime {
             Ok(()) => return Ok(BranchOutcome::Deleted),
             Err(err) => err,
         };
-        // git refuses the branch of a squash merge.
-        if matches!(refusal, CoreError::Git { .. }) {
+        // git refuses the branch of a squash merge as not merged. Other
+        // refusals, for example of a branch in a rebase, keep the branch.
+        if worktree::is_not_merged(&refusal) {
             let config = &inner.config;
             let merged = inner
                 .merged
