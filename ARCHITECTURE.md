@@ -1847,8 +1847,8 @@ blockWritesOutsideWorkingDirectories = true
 ```
 
 The list placeholders are `{workdir}`, `{deny_write_paths}`,
-`{write_paths}`, `{read_paths}`, `{deny_read_paths}`, `{domains}` and
-`{unix_sockets}`, the lists of `SandboxRules` (`agent/sandbox.rs`).
+`{write_paths}`, `{read_paths}`, `{deny_read_paths}`,
+`{deny_read_entries}`, `{domains}` and `{unix_sockets}`, the lists of `SandboxRules` (`agent/sandbox.rs`).
 `{workdir}` is a list with one element, the working directory.
 `{unix_sockets}` has the paths of `agent.sandbox_sockets`, each with its
 real path when it is different. In `settings` and `config`, an array
@@ -2067,7 +2067,7 @@ network.enabled = false
 "{deny_write_paths}" = "read"
 "{write_paths}" = "write"
 "{read_paths}" = "read"
-"{deny_read_paths}" = "deny"
+"{deny_read_entries}" = "deny"
 
 [sandbox.config.projects."{workdir}"]
 trust_level = "untrusted"
@@ -2096,6 +2096,28 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   use it, so `agent.sandbox_domains` has no effect on Codex. Nobody
   checked the proxy with `network.enabled = false`, so a sandboxed start
   refuses the feature ("The refused settings").
+- A `deny` entry removes all of `file-read*` in Seatbelt, also the
+  metadata. Codex has no mode that allows only the metadata
+  (`FileSystemAccessMode` has `read`, `write` and `deny`). git reads the
+  metadata of each ancestor of the working directory (`strbuf_realpath`),
+  so a `deny` of the home directory stops each git command. Thus the
+  profile uses `{deny_read_entries}`, not `{deny_read_paths}`.
+  `SandboxRules::add_deny_read_entries` replaces a denied path that is the
+  working directory or an ancestor of it. For each directory on the path
+  down to the working directory, it denies each entry (also hidden files
+  and symbolic links, at the link path) except the next directory on the
+  path. The walk stops at a directory that is a read or write path, for
+  example the project root. An entry that is a read or write path is not
+  denied. An entry that contains a read or write path (`~/.config`,
+  `~/Library`) is denied, and the narrower path wins. `bdm` lists the
+  directories at each start and resume. A listing error stops the start.
+  The cost: the names in these ancestors stay visible (`ls ~` works). The
+  limits: an entry that is made after the start is not denied, and the
+  list grows with the size of the ancestors. A glob `deny` can cover new
+  entries, but Codex applies glob entries after all other entries, so a
+  glob also blocks the read paths in the same directory (`~/.cargo`). Thus
+  the list has only literal paths. Nobody checked a size limit of Codex
+  for the list. All `-c` values are in the argument list of the start.
 - `git commit` in a worktree writes the administrative directory, which is
   a write path. Without an explicit entry, Codex adds the directory of a
   `.git` file as read-only.

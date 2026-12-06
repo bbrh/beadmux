@@ -462,6 +462,14 @@ Claude Code. These are the differences:
   "1. Open restricted". Codex does not run the start prompt before you
   answer. Do not type a prompt into the dialog, because the text can select
   choice 2.
+- Codex cannot allow only the metadata of a denied directory, and git
+  needs the metadata of each parent directory of the working directory.
+  Thus `bdm` does not deny the home directory itself. It denies each entry
+  of each parent directory of the working directory below the home
+  directory, also hidden files such as `~/.zshrc`, except the next
+  directory on the path and the read and write paths. The commands can
+  see the names in these parent directories (`ls ~` works), but cannot
+  read or write their contents.
 - Codex runs without its shared background server (`--no-daemon`). That
   server has the full environment of the shell that started it.
 - The agent gets `CODEX_HOME` next to the reduced environment, so Codex
@@ -501,6 +509,12 @@ Limits of the sandbox of Codex:
 - The commands can read `CODEX_HOME` when it is outside the home directory,
   for example the login in `auth.json`. Keep `CODEX_HOME` below the home
   directory.
+- The commands can see the names of the files and directories in each
+  parent directory of the working directory below the home directory.
+- `bdm` lists these parent directories at each start and resume. A file
+  or directory that you make there after the start is not denied until
+  the next resume. A parent directory with many entries makes a long
+  profile.
 - The commands can write `$TMPDIR` and `/tmp`, so a project in one of these
   directories has no write protection.
 

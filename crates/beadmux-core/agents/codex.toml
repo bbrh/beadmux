@@ -90,13 +90,18 @@ network.enabled = false
 
 # The more specific path wins. When one path is in two lists, the first of
 # these keys wins, so a denied write path stays readable.
+# Codex also denies the metadata of a denied directory, and git reads the
+# metadata of each ancestor of the working directory. Thus
+# {deny_read_entries} replaces the home directory with the entries of each
+# ancestor of the working directory, without the ancestors themselves. The
+# names in these ancestors stay visible (ARCHITECTURE 8.13).
 [sandbox.config.permissions.beadmux.filesystem]
 ":root" = "read"
 "{workdir}" = "write"
 "{deny_write_paths}" = "read"
 "{write_paths}" = "write"
 "{read_paths}" = "read"
-"{deny_read_paths}" = "deny"
+"{deny_read_entries}" = "deny"
 
 # Codex loads the `.codex/` configuration, hooks and rules of a trusted
 # project. They can widen the sandbox, and an MCP server runs outside it.

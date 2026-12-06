@@ -280,6 +280,16 @@ pub enum CoreError {
         /// What the operator can do.
         hint: String,
     },
+    /// `bdm` cannot list a directory for the deny list of a sandboxed
+    /// session. The start fails, so no directory stays readable by error.
+    #[error("cannot list {} for the sandbox deny list: {source}", path.display())]
+    SandboxList {
+        /// The directory.
+        path: PathBuf,
+        /// The cause.
+        #[source]
+        source: std::io::Error,
+    },
     /// The plan file of `bdm agent-exec` is not valid.
     #[error("invalid agent plan {}: {reason}", path.display())]
     InvalidExecPlan {

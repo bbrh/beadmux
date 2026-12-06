@@ -45,6 +45,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::config::AgentSection;
 use crate::error::{CoreError, Result};
 use crate::worktree::{BRANCH_PREFIX, GitDirs, worktrees_root};
@@ -70,6 +71,9 @@ pub struct SandboxRules {
     pub read: Vec<String>,
     /// The paths that the agent cannot read.
     pub deny_read: Vec<String>,
+    /// `deny_read` for a sandbox that cannot allow only the metadata of a
+    /// directory (Codex). Empty until [`Self::add_deny_read_entries`].
+    pub deny_read_entries: Vec<String>,
     /// The network domains that the agent can reach.
     pub domains: Vec<String>,
     /// The extra environment variables that the agent gets from the
@@ -373,6 +377,64 @@ impl SandboxRules {
         Ok(rules)
     }
 
+    /// Makes [`Self::deny_read_entries`] from [`Self::deny_read`]. git
+    /// reads the metadata of each ancestor of the working directory, but the
+    /// Codex sandbox denies also the metadata of a denied directory. Thus a
+    /// denied path that is the working directory or an ancestor of it is
+    /// replaced by the entries of each directory on the path down to the
+    /// working directory, without the next directory on the path. The walk
+    /// stops at a directory that the agent can read or write. An entry that
+    /// is a read or write path is not denied, because it has its own rule.
+    /// An entry that contains a read or write path is denied: the narrower
+    /// path wins. Hidden entries are included, and a symbolic link is denied
+    /// at its own path. `bdm` lists the directories at each start and
+    /// resume. An error of a listing fails the start.
+    pub fn add_deny_read_entries(&mut self) -> Result<()> {
+        let workdir = PathBuf::from(&self.workdir);
+        let allowed = |path: &Path| {
+            self.read
+                .iter()
+                .chain(&self.write)
+                .any(|item| Path::new(item) == path)
+        };
+        let mut entries = Vec::new();
+        for denied in &self.deny_read {
+            let mut dir = PathBuf::from(denied);
+            let Ok(below) = workdir.strip_prefix(&dir) else {
+                push_unique(&mut entries, denied.clone());
+                continue;
+            };
+            for part in below.components() {
+                if allowed(&dir) {
+                    break;
+                }
+                let next = dir.join(part);
+                let list = std::fs::read_dir(&dir).map_err(|source| CoreError::SandboxList {
+                    path: dir.clone(),
+                    source,
+                })?;
+                let mut names = Vec::new();
+                for entry in list {
+                    let entry = entry.map_err(|source| CoreError::SandboxList {
+                        path: dir.clone(),
+                        source,
+                    })?;
+                    let path = entry.path();
+                    if path != next && !allowed(&path) {
+                        names.push(text(&path)?);
+                    }
+                }
+                names.sort();
+                for name in names {
+                    push_unique(&mut entries, name);
+                }
+                dir = next;
+            }
+        }
+        self.deny_read_entries = entries;
+        Ok(())
+    }
+
     /// The list of a placeholder of
     /// [`crate::agent::def::SANDBOX_LIST_PLACEHOLDERS`].
     pub fn list(&self, placeholder: &str) -> Option<&[String]> {
@@ -382,6 +444,7 @@ impl SandboxRules {
             "{deny_write_paths}" => &self.deny_write,
             "{read_paths}" => &self.read,
             "{deny_read_paths}" => &self.deny_read,
+            DENY_READ_ENTRIES_PLACEHOLDER => &self.deny_read_entries,
             "{domains}" => &self.domains,
             "{unix_sockets}" => &self.unix_sockets,
             _ => return None,
@@ -775,5 +838,98 @@ mod tests {
             expand_home(Path::new("/abs"), None).unwrap(),
             Path::new("/abs")
         );
+    }
+
+    /// A scratch home directory: `~/Developer/2026/bdd` is the project,
+    /// with the worktree `.bdm/worktrees/x`, next to other entries.
+    fn scratch_home() -> (tempfile::TempDir, PathBuf, SandboxRules) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("u");
+        let project = home.join("Developer/2026/bdd");
+        let tree = project.join(".bdm/worktrees/x");
+        for sub in [
+            tree.as_path(),
+            &home.join(".ssh"),
+            &home.join(".cargo"),
+            &home.join(".config/git"),
+            &home.join("Documents"),
+            &home.join("Developer/other"),
+            &home.join("Developer/2026/old"),
+        ] {
+            std::fs::create_dir_all(sub).unwrap();
+        }
+        for file in [".zshrc", ".netrc", ".gitconfig", "Developer/notes.txt"] {
+            std::fs::write(home.join(file), "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("link")).unwrap();
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let rules = SandboxRules {
+            workdir: text(&tree),
+            write: vec![text(&tree)],
+            read: vec![
+                text(&project),
+                text(&tree),
+                text(&home.join(".gitconfig")),
+                text(&home.join(".config/git")),
+                text(&home.join(".cargo")),
+            ],
+            deny_read: vec![text(&home), "/elsewhere".to_owned()],
+            ..SandboxRules::default()
+        };
+        (dir, home, rules)
+    }
+
+    #[test]
+    fn the_deny_entries_leave_out_the_ancestors_of_the_working_directory() {
+        let (_dir, home, mut rules) = scratch_home();
+        rules.add_deny_read_entries().unwrap();
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        let mut expected = vec![
+            path(".config"),
+            path(".netrc"),
+            path(".ssh"),
+            path(".zshrc"),
+            path("Documents"),
+        ];
+        if cfg!(unix) {
+            expected.push(path("link"));
+        }
+        expected.extend([
+            path("Developer/notes.txt"),
+            path("Developer/other"),
+            path("Developer/2026/old"),
+            "/elsewhere".to_owned(),
+        ]);
+        // Not the ancestors, not the allowed paths, and nothing inside the
+        // project root, which the agent can read.
+        assert_eq!(rules.deny_read_entries, expected);
+        assert_eq!(rules.list("{deny_read_entries}"), Some(expected.as_slice()));
+        // The other lists do not change.
+        assert_eq!(rules.deny_read[0], home.to_str().unwrap());
+    }
+
+    #[test]
+    fn a_working_directory_outside_the_denied_path_keeps_the_denied_path() {
+        let (_dir, home, mut rules) = scratch_home();
+        rules.workdir = "/srv/repo".to_owned();
+        rules.add_deny_read_entries().unwrap();
+        assert_eq!(rules.deny_read_entries, rules.deny_read);
+        assert_eq!(rules.deny_read_entries[0], home.to_str().unwrap());
+    }
+
+    #[test]
+    fn a_listing_error_fails() {
+        let (_dir, home, mut rules) = scratch_home();
+        // The first directory on the path does not exist.
+        let missing = home.join("missing");
+        rules.deny_read = vec![missing.to_str().unwrap().to_owned()];
+        rules.workdir = missing.join("x").to_str().unwrap().to_owned();
+        let err = rules.add_deny_read_entries().unwrap_err();
+        assert!(
+            matches!(&err, CoreError::SandboxList { path, .. } if *path == missing),
+            "{err:?}"
+        );
+        assert!(rules.deny_read_entries.is_empty());
     }
 }

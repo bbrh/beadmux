@@ -57,6 +57,7 @@ pub use mirror::{MirrorStats, PaneMirror};
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
+use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox};
 use crate::agent::prompt::BeadBrief;
@@ -1276,7 +1277,7 @@ impl Runtime {
             .as_ref()
             .map(|sandbox| sandbox.domains.as_slice())
             .unwrap_or_default();
-        SandboxRules::for_session(&SandboxInput {
+        let mut rules = SandboxRules::for_session(&SandboxInput {
             home: inner.home.as_deref(),
             project_root: &inner.options.project_root,
             workdir,
@@ -1287,7 +1288,15 @@ impl Runtime {
             section: &inner.config.agent,
             agent_domains,
             bd_server: BdServer::of_workspace(&inner.options.workspace).as_ref(),
-        })
+        })?;
+        if def
+            .sandbox
+            .as_ref()
+            .is_some_and(|sandbox| sandbox.uses(DENY_READ_ENTRIES_PLACEHOLDER))
+        {
+            rules.add_deny_read_entries()?;
+        }
+        Ok(rules)
     }
 
     /// The directory of the name lock files of the workspace.

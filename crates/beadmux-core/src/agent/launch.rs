@@ -1385,7 +1385,10 @@ mod tests {
         // A path in two lists: the denied write and the write win.
         rules.read.push("/repo/.beads/config.yaml".to_owned());
         rules.read.push("/repo/.beads".to_owned());
-        rules.deny_read.push("/repo/.git/objects".to_owned());
+        // Codex gets the entries of the ancestors, not the home directory.
+        rules.deny_read_entries = ["/home/u/.ssh", "/home/u/.zshrc", "/repo/.git/objects"]
+            .map(str::to_owned)
+            .to_vec();
         rules.env.push("CODEX_HOME".to_owned());
         let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
         req.sandbox = Some(&rules);
@@ -1411,7 +1414,8 @@ mod tests {
             "/repo/.git/objects" = "write"
             "/home/u/repo" = "read"
             "/home/u/.cargo" = "read"
-            "/home/u" = "deny"
+            "/home/u/.ssh" = "deny"
+            "/home/u/.zshrc" = "deny"
             [projects."/repo"]
             trust_level = "untrusted"
             "#,
