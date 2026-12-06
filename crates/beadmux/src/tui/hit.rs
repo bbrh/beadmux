@@ -308,11 +308,11 @@ fn tree_target(app: &App, area: Rect, column: u16, row: u16) -> Option<Target> {
         }
         TreeLine::PrRow(i) => Target::Pr {
             bead: None,
-            number: app.section_prs().get(i)?.number,
+            number: app.section_prs().get(i)?.number(),
         },
         TreeLine::BeadPr(i, j) => {
             let bead = rows.get(i)?.id.clone();
-            let number = app.prs_of(&bead).get(j)?.number;
+            let number = app.prs_of(&bead).get(j)?.number();
             Target::Pr {
                 bead: Some(bead),
                 number,

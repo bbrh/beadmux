@@ -46,10 +46,6 @@ echo "fake agent ready"
 while IFS= read -r line; do printf '\033]2;%s\007' "$line"; echo "title: $line"; done
 "#;
 
-/// Asks for bracketed paste and shows each byte that it reads: ESC as `^[`
-/// and CR as `^M`.
-const PASTE_AGENT: &str = r"stty raw -echo; printf '\033[?2004hfake agent ready\r\n'; exec cat -uv";
-
 /// Writes its arguments, prints a message and exits with code 3.
 const FAILING_AGENT: &str = r#"
 dir="$BDM_DATA_DIR/argv"
@@ -397,6 +393,18 @@ async fn wait_pane(runtime: &Runtime, name: &str, text: &str) -> String {
     }
 }
 
+/// Types `text` into the session, then presses `Enter`.
+async fn send_line(runtime: &Runtime, name: &str, text: &str) {
+    runtime
+        .send_literal(name, text)
+        .await
+        .expect("send literal");
+    runtime
+        .send_keys(name, &["Enter"])
+        .await
+        .expect("send Enter");
+}
+
 fn arg_after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     let index = argv.iter().position(|arg| arg == flag)?;
     argv.get(index + 1).map(String::as_str)
@@ -566,7 +574,7 @@ async fn stop_keeps_the_record_and_resume_starts_it_again() {
         .await
         .expect("resize of an exited session does nothing");
     assert!(matches!(
-        runtime.send_prompt("bdm-t_1", "hi").await,
+        runtime.send_literal("bdm-t_1", "hi").await,
         Err(CoreError::SessionNotLive(_))
     ));
 
@@ -629,43 +637,6 @@ async fn forget_removes_the_record_the_hook_record_and_the_settings() {
     ));
 }
 
-#[tokio::test]
-async fn send_prompt_types_the_text_and_presses_enter() {
-    let env = TestEnv::new(AGENT);
-    let runtime = env.open().await;
-    runtime
-        .start_agent("t.1", "One", (80, 24))
-        .await
-        .expect("start");
-    wait_pane(&runtime, "bdm-t_1", "fake agent ready").await;
-    runtime
-        .send_prompt("bdm-t_1", "hello 'world' $HOME")
-        .await
-        .expect("send prompt");
-    wait_pane(&runtime, "bdm-t_1", "got: hello 'world' $HOME").await;
-    assert!(matches!(
-        runtime.send_prompt("bdm-nothing", "x").await,
-        Err(CoreError::UnknownSession(_))
-    ));
-}
-
-#[tokio::test]
-async fn send_prompt_pastes_a_text_with_more_lines() {
-    let env = TestEnv::new(PASTE_AGENT);
-    let runtime = env.open().await;
-    runtime
-        .start_agent("t.1", "One", (80, 24))
-        .await
-        .expect("start");
-    wait_pane(&runtime, "bdm-t_1", "fake agent ready").await;
-    runtime
-        .send_prompt("bdm-t_1", "one\ntwo")
-        .await
-        .expect("send prompt");
-    // One paste, then Enter.
-    wait_pane(&runtime, "bdm-t_1", "^[[200~one^Mtwo^[[201~^M").await;
-}
-
 fn pane_title_of(runtime: &Runtime, name: &str) -> Option<String> {
     runtime
         .sessions()
@@ -677,7 +648,7 @@ fn pane_title_of(runtime: &Runtime, name: &str) -> Option<String> {
 
 /// Sets the pane title through the agent and waits for the label.
 async fn wait_pane_title(runtime: &Runtime, name: &str, title: &str, label: Option<&str>) {
-    runtime.send_prompt(name, title).await.expect("send prompt");
+    send_line(runtime, name, title).await;
     wait_pane(runtime, name, &format!("title: {title}")).await;
     let deadline = Instant::now() + WAIT;
     loop {
@@ -2402,7 +2373,7 @@ async fn pane_mirror_follows_the_output_a_resize_and_the_end_of_the_session() {
     let (rows, cols) = mirror.screen().size();
     assert_eq!((rows.get(), cols.get()), (10, 40));
 
-    runtime.send_prompt(&name, "hello").await.expect("prompt");
+    send_line(&runtime, &name, "hello").await;
     wait_mirror(&mut mirror, "got: hello").await;
     let cursor = mirror.cursor();
     assert_eq!((cursor.x, cursor.y, cursor.visible), (0, 3, true));
@@ -2455,7 +2426,7 @@ async fn pane_mirror_check_replaces_a_wrong_screen() {
     let name = view.session.name.clone();
     wait_pane(&runtime, &name, "fake agent ready").await;
     let mut mirror = runtime.mirror_pane(&name).await.expect("mirror");
-    runtime.send_prompt(&name, "a").await.expect("prompt");
+    send_line(&runtime, &name, "a").await;
     wait_mirror(&mut mirror, "end of a").await;
     let captured = runtime
         .capture(&name, CaptureRequest::default())

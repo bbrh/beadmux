@@ -179,7 +179,7 @@ pub enum Msg {
     BeadActionDone(BeadAction, Result<(), String>),
     /// `bd create` is complete: the id of the new bead, or the error text.
     BeadCreated(NewBead, Result<BeadId, String>),
-    /// An agent action (stop, resume, prompt, attach) is complete.
+    /// An agent action (stop, resume, attach) is complete.
     ActionDone(String),
     ActionFailed(String),
     /// The editor of `Cmd::OpenEditor` closed.
@@ -292,14 +292,10 @@ pub enum Cmd {
         name: String,
         delete_branch: bool,
     },
-    SendPrompt {
-        name: String,
-        text: String,
-    },
     /// Gives the terminal to `tmux attach` (the full-screen attach).
     Attach(String),
-    /// Gives the terminal to the editor with `text` (`Ctrl-g`). `label`, a
-    /// bead id or a session name, is a part of the file name.
+    /// Gives the terminal to the editor with `text` (`Ctrl-g`). `label`, the
+    /// bead id and the field, is a part of the file name.
     OpenEditor {
         target: EditorTarget,
         label: String,
@@ -377,8 +373,6 @@ fn lines_label(text: &str) -> String {
 pub enum EditorTarget {
     /// A multi-line field of the bead form.
     Form(FormField),
-    /// The input of the prompt dialog.
-    Prompt,
 }
 
 /// `Ctrl-g`: opens the text of the field in the editor.
@@ -602,11 +596,6 @@ pub enum Overlay {
         query: Input,
     },
     Filter(Input),
-    Prompt {
-        bead: BeadId,
-        name: String,
-        input: Input,
-    },
     ConfirmStop {
         bead: BeadId,
         name: String,
@@ -1058,7 +1047,7 @@ impl App {
     /// its review sessions.
     pub fn selected_session(&self) -> Option<&SessionView> {
         if let Some(pr) = self.selected_pr() {
-            return self.session_for(&review_key(pr.number));
+            return self.session_for(&review_key(pr.number()));
         }
         if self.title_selected() || self.sub_row.is_some() {
             return None;
@@ -1070,7 +1059,7 @@ impl App {
     /// else the selected bead or the project.
     pub fn agent_owner(&self) -> Option<BeadId> {
         match self.selected_pr() {
-            Some(pr) => Some(review_key(pr.number)),
+            Some(pr) => Some(review_key(pr.number())),
             None => self.selected_id().cloned(),
         }
     }
@@ -1358,7 +1347,7 @@ impl App {
             self.select_last_project_row();
             return;
         }
-        let last = self.section_prs().last().map(|pr| pr.number);
+        let last = self.section_prs().last().map(|pr| pr.number());
         match last {
             Some(number) => {
                 self.project_row = Some(ProjectRow::Pr);
@@ -1840,8 +1829,8 @@ impl App {
     }
 
     /// Inserts pasted text into the open input. A line break becomes a
-    /// space, so a paste cannot send a prompt. With the live focus, the
-    /// text goes to the agent as one paste.
+    /// space, because the input has one line. With the live focus, the text
+    /// goes to the agent as one paste.
     fn on_paste(&mut self, pasted: String, cmds: &mut Vec<Cmd>) {
         if let Some(focus) = &self.focus {
             let name = focus.name.clone();
@@ -1861,9 +1850,7 @@ impl App {
                 self.filter.query = input.value().to_owned();
                 self.apply_filter();
             }
-            Some(Overlay::Prompt { input, .. } | Overlay::CloseReason { input, .. }) => {
-                insert(input);
-            }
+            Some(Overlay::CloseReason { input, .. }) => insert(input),
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
@@ -1985,33 +1972,6 @@ impl App {
                         self.apply_filter();
                     }
                     Some(Overlay::Filter(input))
-                }
-            },
-            Overlay::Prompt {
-                bead,
-                name,
-                mut input,
-            } => match key.code {
-                KeyCode::Esc => None,
-                _ if is_editor_key(key) => {
-                    cmds.push(Cmd::OpenEditor {
-                        target: EditorTarget::Prompt,
-                        label: format!("{name}-prompt"),
-                        text: input.value().to_owned(),
-                    });
-                    Some(Overlay::Prompt { bead, name, input })
-                }
-                KeyCode::Enter => {
-                    let text = input.value().trim().to_owned();
-                    if text.is_empty() {
-                        return Some(Overlay::Prompt { bead, name, input });
-                    }
-                    self.send_prompt(&bead, name, text, cmds);
-                    None
-                }
-                _ => {
-                    input.handle_event(&Event::Key(key));
-                    Some(Overlay::Prompt { bead, name, input })
                 }
             },
             Overlay::ConfirmStop { bead, name } => match key.code {
@@ -2151,7 +2111,6 @@ impl App {
             KeyCode::Char('Y') => self.copy_dir(cmds),
             KeyCode::Enter => self.enter(cmds),
             KeyCode::Char('f') => self.attach(cmds),
-            KeyCode::Char('p') => self.open_prompt(),
             KeyCode::Char('x') => self.confirm_stop(),
             KeyCode::Char('D') => self.confirm_remove(),
             KeyCode::Char('u') => self.load_pr_bases(cmds),
@@ -2188,7 +2147,9 @@ impl App {
     }
 
     /// `n` and `N`: selects the next or the previous waiting agent session.
-    /// The sessions of the selected bead come before the next bead.
+    /// The sessions of the selected row come before the next row. The
+    /// review agents of the pull request section come after the project
+    /// section and before the first bead.
     fn jump_waiting(&mut self, forward: bool) {
         let waiting_of = |app: &Self, id: &BeadId| -> Vec<String> {
             app.sessions_of(id)
@@ -2197,7 +2158,8 @@ impl App {
                 .map(|s| s.session.name.clone())
                 .collect()
         };
-        if let Some(id) = self.selected_id().cloned() {
+        let owner = self.agent_owner();
+        if let Some(id) = owner.clone() {
             let names: Vec<String> = self
                 .sessions_of(&id)
                 .iter()
@@ -2223,37 +2185,47 @@ impl App {
                 })
             };
             if let Some(name) = next.cloned() {
-                self.select_row(&id);
+                self.select_owner(&id);
                 self.chosen.insert(id, name);
                 self.agent_scroll = 0;
                 return;
             }
         }
-        // All rows in display order, with all beads expanded. The search
-        // wraps at the end.
-        let mut order: Vec<BeadId> = vec![PROJECT_ID.clone()];
+        // All rows in display order, with all beads and the pull request
+        // section expanded. `None` is the title row of the pull request
+        // section. The search wraps at the end.
+        let mut order: Vec<Option<BeadId>> = vec![Some(PROJECT_ID.clone()), None];
+        order.extend(
+            self.pr_items()
+                .into_iter()
+                .map(|pr| Some(review_key(pr.number()))),
+        );
         if let Some(tree) = &self.tree {
             let mut all = TreeState::new();
             all.expand_all(tree);
-            order.extend(tree.rows(&all).into_iter().map(|row| row.id));
+            order.extend(tree.rows(&all).into_iter().map(|row| Some(row.id)));
         }
         if !forward {
             order.reverse();
         }
         let len = order.len();
-        let first = self
-            .selected_id()
-            .and_then(|id| order.iter().position(|o| o == id))
+        let current = if self.pr_title_selected() {
+            Some(None)
+        } else {
+            owner.map(Some)
+        };
+        let first = current
+            .and_then(|current| order.iter().position(|o| *o == current))
             .map_or(0, |i| i + 1);
         let found = (0..len)
-            .map(|k| &order[(first + k) % len])
+            .filter_map(|k| order[(first + k) % len].as_ref())
             .find(|id| !waiting_of(self, id).is_empty())
             .cloned();
         let Some(id) = found else {
             self.flash(Level::Info, "No agent waits for input.");
             return;
         };
-        self.select_row(&id);
+        self.select_owner(&id);
         let waiting = waiting_of(self, &id);
         let name = if forward {
             waiting.first()
@@ -2262,6 +2234,21 @@ impl App {
         };
         if let Some(name) = name {
             self.chosen.insert(id, name.clone());
+        }
+    }
+
+    /// Selects the row of the row key `id`: a bead, the project section, or
+    /// a pull request. A pull request row that is selected stays, below its
+    /// bead or in the section. Else the section shows its rows and selects
+    /// the pull request.
+    fn select_owner(&mut self, id: &BeadId) {
+        match review_number(id) {
+            Some(_) if self.agent_owner().as_ref() == Some(id) => {}
+            Some(number) => {
+                self.expand_prs();
+                self.select_section_pr(number);
+            }
+            None => self.select_row(id),
         }
     }
 
@@ -2426,6 +2413,10 @@ impl App {
         let Some(pr) = self.selected_pr() else {
             return;
         };
+        let PrItem::Open(pr) = pr else {
+            self.flash(Level::Info, not_listed_text(pr.number()));
+            return;
+        };
         let (id, title) = (review_key(pr.number), pr.title.clone());
         self.start_or_ask(id, title, None, None, cmds);
     }
@@ -2440,7 +2431,11 @@ impl App {
             return;
         };
         let title = match self.selected_pr() {
-            Some(pr) => pr.title.clone(),
+            Some(PrItem::Open(pr)) => pr.title.clone(),
+            Some(PrItem::Gone(gone)) => {
+                self.flash(Level::Info, not_listed_text(gone.number));
+                return;
+            }
             None => self
                 .selected_bead()
                 .map(|b| b.title.clone())
@@ -2782,27 +2777,9 @@ impl App {
         None
     }
 
-    fn open_prompt(&mut self) {
-        if let Some((bead, name)) = self.live_session() {
-            self.overlay = Some(Overlay::Prompt {
-                bead,
-                name,
-                input: Input::default(),
-            });
-        }
-    }
-
-    /// Sends `text` to the agent session `name` on `bead`.
-    fn send_prompt(&mut self, bead: &BeadId, name: String, text: String, cmds: &mut Vec<Cmd>) {
-        let message = format!("Sending the prompt to {}…", label(bead));
-        self.flash(Level::Info, message);
-        cmds.push(Cmd::SendPrompt { name, text });
-    }
-
-    /// Puts the text of the editor into its field. In the prompt dialog,
-    /// sends the text, or cancels the prompt when the text is empty. After
-    /// a failure, the field keeps its text.
-    fn on_editor_closed(&mut self, target: EditorTarget, result: EditResult, cmds: &mut Vec<Cmd>) {
+    /// Puts the text of the editor into its field. After a failure, the
+    /// field keeps its text.
+    fn on_editor_closed(&mut self, target: EditorTarget, result: EditResult) {
         let text = match result {
             EditResult::Text(text) => text,
             EditResult::AtOnce => {
@@ -2818,14 +2795,6 @@ impl App {
             (EditorTarget::Form(field), Some(Overlay::BeadForm(mut form))) => {
                 form.set_text(field, &text);
                 self.overlay = Some(Overlay::BeadForm(form));
-            }
-            (EditorTarget::Prompt, Some(Overlay::Prompt { bead, name, .. })) => {
-                let text = text.trim();
-                if text.is_empty() {
-                    self.flash(Level::Info, "The prompt is empty. bdm sent nothing.");
-                } else {
-                    self.send_prompt(&bead, name, text.to_owned(), cmds);
-                }
             }
             (_, overlay) => {
                 self.overlay = overlay;
@@ -3266,6 +3235,7 @@ impl App {
         list.push(view);
         self.sessions = Arc::new(list);
         self.apply_marks();
+        self.relink_prs();
         if warnings.is_empty() {
             self.flash(Level::Info, format!("{text}."));
         } else {
@@ -3284,7 +3254,7 @@ impl App {
         self.sync_sub_row();
         self.sync_pr_row();
         let selected = self.selected_id().cloned();
-        let selected_pr = self.selected_pr().map(|pr| pr.number);
+        let selected_pr = self.selected_pr().map(PrItem::number);
         if selected != self.selected || selected_pr != self.selected_pr_number {
             self.selected_pr_number = selected_pr;
             self.detail_scroll = 0;
@@ -3361,7 +3331,7 @@ impl App {
             (Some(SubRow::Pr(number)), Some(row)) => self
                 .prs_of(&row.id)
                 .iter()
-                .position(|pr| pr.number == number)
+                .position(|pr| pr.number() == number)
                 .map(|j| TreeLine::BeadPr(index, j)),
             _ => None,
         }
@@ -3507,7 +3477,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
-        Msg::EditorClosed { target, result } => app.on_editor_closed(target, result, &mut cmds),
+        Msg::EditorClosed { target, result } => app.on_editor_closed(target, result),
         Msg::WorktreeRemoved { name, result } => app.on_worktree_removed(&name, result),
         Msg::PaneFrame {
             name,
@@ -3579,8 +3549,8 @@ mod prs;
 mod terminals;
 
 pub use form::{BeadForm, FormField};
-use prs::review_brief;
-pub use prs::{PrEntry, PrListError};
+pub use prs::{GonePr, PrEntry, PrItem, PrListError};
+use prs::{not_listed_text, review_brief};
 
 #[cfg(test)]
 mod mouse_tests;

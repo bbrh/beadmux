@@ -1,14 +1,15 @@
 //! The rows of the pull request section and the pull request rows below a
-//! bead (ARCHITECTURE 8.16).
+//! bead (ARCHITECTURE 8.16), also of a pull request that is not in the list
+//! and has review agents (8.17).
 
 use beadmux_core::AgentStatus;
 use beadmux_core::pr_list::{OpenPullRequest, ReviewDecision};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::{App, review_key};
+use crate::tui::app::{App, PrItem, review_key};
 use crate::tui::mark::AgentMark;
-use crate::tui::pr_details::{checks_glyph, open_count, scope_label};
+use crate::tui::pr_details::{NOT_LISTED, checks_glyph, open_count, scope_label};
 use crate::tui::text;
 use crate::tui::theme;
 
@@ -39,6 +40,9 @@ pub fn title_line(app: &App, width: usize) -> Line<'static> {
         (None, Some(_)) => spans.extend([sep(), Span::styled("error", theme::error())]),
         (None, None) if app.prs.loading => {
             spans.extend([sep(), Span::styled("loading…", theme::faint())]);
+        }
+        (None, None) if app.prs.unavailable.is_some() => {
+            spans.extend([sep(), Span::styled("not available", theme::dim())]);
         }
         (None, None) => {}
     }
@@ -83,6 +87,8 @@ pub struct PrRow {
     checks: (char, Style),
     number: String,
     title: String,
+    /// The title is dim: the row of a pull request that is not in the list.
+    dim: bool,
     state: (&'static str, Style),
     age: String,
     /// The mark of the review agents: the most urgent status, and the
@@ -100,17 +106,31 @@ pub struct Columns {
 }
 
 impl PrRow {
-    /// A row of `pr`. `indent` is the column of the checks glyph.
-    pub fn new(app: &App, pr: &OpenPullRequest, indent: usize, selected: bool) -> Self {
-        Self {
+    /// A row of `item`. `indent` is the column of the checks glyph. A pull
+    /// request that is not in the list has no checks, state and age.
+    pub fn new(app: &App, item: PrItem<'_>, indent: usize, selected: bool) -> Self {
+        let number = item.number();
+        let row = Self {
             indent,
-            checks: checks_glyph(pr.checks),
-            number: format!("#{}", pr.number),
-            title: pr.title.clone(),
-            state: state_label(pr),
-            age: text::coarse_age(app.clock - pr.updated_at),
-            mark: review_mark(app, pr.number),
+            checks: checks_glyph(None),
+            number: format!("#{number}"),
+            title: NOT_LISTED.to_owned(),
+            dim: true,
+            state: ("", theme::faint()),
+            age: String::new(),
+            mark: review_mark(app, number),
             selected,
+        };
+        match item {
+            PrItem::Open(pr) => Self {
+                checks: checks_glyph(pr.checks),
+                title: pr.title.clone(),
+                dim: false,
+                state: state_label(pr),
+                age: text::coarse_age(app.clock - pr.updated_at),
+                ..row
+            },
+            PrItem::Gone(_) => row,
         }
     }
 
@@ -158,15 +178,16 @@ impl PrRow {
         let room = width.saturating_sub(self.left_width() + right_width + sep);
         let title = text::truncate(&self.title, room);
         let gap = room.saturating_sub(text::width(&title)) + sep;
+        let title_style = if self.dim { theme::dim() } else { Style::new() };
         let (number_style, title_style) = if self.selected {
             (
                 Style::new()
                     .fg(theme::ACCENT_BRIGHT)
                     .add_modifier(Modifier::BOLD),
-                Style::new().add_modifier(Modifier::BOLD),
+                title_style.add_modifier(Modifier::BOLD),
             )
         } else {
-            (theme::accent(), Style::new())
+            (theme::accent(), title_style)
         };
         let mut spans = vec![
             Span::raw(" ".repeat(self.indent)),

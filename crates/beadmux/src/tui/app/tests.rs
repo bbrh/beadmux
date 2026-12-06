@@ -542,30 +542,13 @@ fn stop_asks_for_a_confirmation() {
 }
 
 #[test]
-fn prompt_sends_the_typed_text() {
+fn p_does_nothing_on_a_live_agent() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.1");
-    press(&mut app, 'p');
-    assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
-    assert!(
-        update(&mut app, key(KeyCode::Enter)).is_empty(),
-        "an empty prompt stays open"
-    );
-    assert!(app.overlay.is_some());
-    type_text(&mut app, "yes, go on q");
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    assert_eq!(
-        cmds,
-        [Cmd::SendPrompt {
-            name: "bdm-bdtest-hkd_1".to_owned(),
-            text: "yes, go on q".to_owned(),
-        }]
-    );
+    assert!(press(&mut app, 'p').is_empty());
     assert!(app.overlay.is_none());
-    press(&mut app, 'p');
-    press(&mut app, 'x');
-    update(&mut app, key(KeyCode::Esc));
-    assert!(app.overlay.is_none(), "esc cancels the prompt");
+    assert!(app.focus.is_none());
+    assert!(app.flash.is_none());
 }
 
 #[test]
@@ -794,7 +777,7 @@ fn agent_keys_without_tmux_show_the_reason() {
     let mut app = App::new(init);
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     select(&mut app, "bdtest-k2m.1");
-    for c in ['s', 'p', 'x', 'r'] {
+    for c in ['s', 'x', 'r'] {
         app.flash = None;
         assert!(press(&mut app, c).is_empty(), "key {c}");
         assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Error));
@@ -1716,12 +1699,6 @@ fn brackets_change_the_selected_session() {
         [Cmd::StopAgent("bdm-bdtest-hkd_2".to_owned())]
     );
     press(&mut app, ']');
-    press(&mut app, 'p');
-    assert!(matches!(
-        &app.overlay,
-        Some(Overlay::Prompt { name, .. }) if name == "bdm-bdtest-hkd_2-2"
-    ));
-    update(&mut app, key(KeyCode::Esc));
     assert_eq!(
         press(&mut app, 'f'),
         [Cmd::Attach("bdm-bdtest-hkd_2-2".to_owned())]
@@ -2550,7 +2527,7 @@ fn edit_form_offers_the_ancestors_as_the_parent() {
 
 /// Runs the editor of the one `Cmd::OpenEditor` in `cmds`, as the main
 /// loop does, and gives the result to `update`.
-async fn run_editor(app: &mut App, editor: &Editor, cmds: &[Cmd]) -> Vec<Cmd> {
+async fn run_editor(app: &mut App, editor: &Editor, cmds: &[Cmd]) {
     let [
         Cmd::OpenEditor {
             target,
@@ -2568,7 +2545,7 @@ async fn run_editor(app: &mut App, editor: &Editor, cmds: &[Cmd]) -> Vec<Cmd> {
             target: *target,
             result,
         },
-    )
+    );
 }
 
 #[tokio::test]
@@ -2639,52 +2616,6 @@ async fn ctrl_g_puts_the_text_of_the_editor_into_the_description() {
 }
 
 #[tokio::test]
-async fn ctrl_g_sends_the_text_of_the_editor_as_one_prompt() {
-    let dir = tempfile::tempdir().unwrap();
-    let body = r#"printf 'first line\nsecond line\n' > "$1""#;
-    let two_lines = testutil::visual(
-        dir.path(),
-        testutil::fake_editor(dir.path(), "two.sh", body),
-    );
-    let body = r#": > "$1""#;
-    let empty = testutil::visual(
-        dir.path(),
-        testutil::fake_editor(dir.path(), "empty.sh", body),
-    );
-    let mut app = loaded(120, 30);
-    select(&mut app, "bdtest-hkd.1");
-    press(&mut app, 'p');
-    type_text(&mut app, "draft");
-    let cmds = update(&mut app, ctrl('g'));
-    assert_eq!(
-        cmds,
-        [Cmd::OpenEditor {
-            target: EditorTarget::Prompt,
-            label: "bdm-bdtest-hkd_1-prompt".to_owned(),
-            text: "draft".to_owned(),
-        }]
-    );
-    assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
-    let cmds = run_editor(&mut app, &two_lines, &cmds).await;
-    assert_eq!(
-        cmds,
-        [Cmd::SendPrompt {
-            name: "bdm-bdtest-hkd_1".to_owned(),
-            text: "first line\nsecond line".to_owned(),
-        }]
-    );
-    assert!(app.overlay.is_none());
-
-    press(&mut app, 'p');
-    type_text(&mut app, "draft");
-    let cmds = update(&mut app, ctrl('g'));
-    let cmds = run_editor(&mut app, &empty, &cmds).await;
-    assert!(cmds.is_empty(), "an empty file sends nothing: {cmds:?}");
-    assert!(app.overlay.is_none(), "an empty file cancels the prompt");
-    assert_eq!(flash_text(&app), "The prompt is empty. bdm sent nothing.");
-}
-
-#[tokio::test]
 async fn a_failed_editor_keeps_the_text_and_tells_why() {
     let dir = tempfile::tempdir().unwrap();
     let script = testutil::fake_editor(dir.path(), "fail.sh", r#"echo new > "$1"; exit 3"#);
@@ -2707,23 +2638,6 @@ async fn a_failed_editor_keeps_the_text_and_tells_why() {
     run_editor(&mut app, &at_once, &cmds).await;
     assert_eq!(form(&app).description.value(), before);
     assert_eq!(flash_text(&app), editor::AT_ONCE_HINT);
-
-    // The prompt dialog stays open with its text.
-    update(&mut app, key(KeyCode::Esc));
-    select(&mut app, "bdtest-hkd.1");
-    press(&mut app, 'p');
-    type_text(&mut app, "draft");
-    let cmds = update(&mut app, ctrl('g'));
-    assert!(run_editor(&mut app, &failing, &cmds).await.is_empty());
-    assert!(matches!(
-        &app.overlay,
-        Some(Overlay::Prompt { input, .. }) if input.value() == "draft"
-    ));
-    assert!(
-        flash_text(&app).contains("exit status: 3"),
-        "{}",
-        flash_text(&app)
-    );
 }
 
 #[test]
@@ -3135,7 +3049,7 @@ fn the_agent_keys_on_the_title_row_ask_for_a_session_row() {
     assert_eq!(selected_name(&app), "bdm-root-demo");
 
     press(&mut app, 'g');
-    for c in ['p', 'f', 'r', 'D', ']'] {
+    for c in ['f', 'r', 'D', ']'] {
         assert!(press(&mut app, c).is_empty(), "key {c}");
         assert!(app.overlay.is_none(), "key {c}");
         assert_eq!(
