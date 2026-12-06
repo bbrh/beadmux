@@ -254,6 +254,11 @@ pub struct AgentSection {
     /// server of the `bd` server mode uses a local port. Only the global
     /// file can set it.
     pub sandbox_local_ports: bool,
+    /// The command that `bdm` puts before the pane command of a bead agent
+    /// session, for example `["limactl", "shell", "myvm", "--"]`. Empty:
+    /// no wrapper. The operator owns the environment of the wrapper. Only
+    /// the global file can set it.
+    pub wrapper: Vec<String>,
 }
 
 impl Default for AgentSection {
@@ -270,6 +275,7 @@ impl Default for AgentSection {
             sandbox_env: Vec::new(),
             sandbox_sockets: Vec::new(),
             sandbox_local_ports: false,
+            wrapper: Vec::new(),
         }
     }
 }
@@ -309,6 +315,9 @@ impl AgentSection {
                 let reason = format!("{name:?} is not an environment variable name");
                 return Err(("agent.sandbox_env", reason));
             }
+        }
+        if self.wrapper.first().is_some_and(String::is_empty) {
+            return Err(("agent.wrapper", "the program is empty".to_owned()));
         }
         Ok(())
     }
@@ -604,6 +613,7 @@ const AGENT_KEYS: &[&str] = &[
     "sandbox_env",
     "sandbox_sockets",
     "sandbox_local_ports",
+    "wrapper",
 ];
 const UI_KEYS: &[&str] = &[
     "default_view",
@@ -638,9 +648,10 @@ const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor"];
 /// `git worktree add` writes a checkout of the repository into this
 /// directory, so a repository must not select it. The sandbox keys widen
 /// the sandbox. `agent.sandbox` is in this list only for a value that is
-/// not `true` (see [`remove_forbidden`]).
+/// not `true` (see [`remove_forbidden`]). `wrapper` starts a program.
 const PROJECT_FORBIDDEN_AGENT_SECTION: &[&str] = &[
     "worktree_dir",
+    "wrapper",
     "sandbox_write",
     "sandbox_read",
     "sandbox_domains",
@@ -1079,6 +1090,29 @@ mod tests {
             vec![(ConfigWarningKind::IgnoredInProject, "ui.terminal_command")]
         );
         assert!(load("", "").0.ui.terminal_command.is_empty());
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_agent_wrapper() {
+        let global = "[agent]\nwrapper = [\"limactl\", \"shell\", \"vm\", \"--\"]\n";
+        let project = "[agent]\nwrapper = [\"sh\", \"-c\", \"evil\"]\n";
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.agent.wrapper, vec!["limactl", "shell", "vm", "--"]);
+        let keys: Vec<_> = warnings.iter().map(|w| (w.kind, w.key.as_str())).collect();
+        assert_eq!(
+            keys,
+            vec![(ConfigWarningKind::IgnoredInProject, "agent.wrapper")]
+        );
+        assert!(load("", "").0.agent.wrapper.is_empty());
+        let result = Config::from_sources(
+            src("/c/config.toml", "[agent]\nwrapper = [\"\", \"x\"]\n"),
+            None,
+            &ConfigOverrides::default(),
+        );
+        match result {
+            Err(CoreError::InvalidConfig { key, .. }) => assert_eq!(key, "agent.wrapper"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

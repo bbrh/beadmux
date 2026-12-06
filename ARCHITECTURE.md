@@ -1076,7 +1076,9 @@ tmux runs a command with many arguments directly, without `sh -c`. The bead
 title in the prompt therefore cannot change the command. In a sandboxed
 session (8.13), the pane runs `<bdm> agent-exec --plan
 <data>/sessions/<name>/plan.json`. This command runs the argv above with
-`exec`, also without a shell.
+`exec`, also without a shell. With the setting `agent.wrapper` (8.15), the
+pane of a bead session runs the wrapper elements, then `bdm agent-exec
+--plan <file>`.
 
 The settings file adds hooks for this session only. It does not change the
 Claude Code settings of the user or of the project. Each hook calls the `bdm`
@@ -2327,6 +2329,56 @@ The terminal runs on the host without a sandbox, in the environment of the
 tmux server or of `bdm`. The limit of 8.13 applies: a git command, a build
 or a test in a worktree can run code of the agent.
 
+### 8.15 The wrapper command of the operator
+
+`bdm` does not make a VM or a container. The global setting
+`agent.wrapper` is a list of argv elements, default empty. `bdm` puts it
+before the pane command of a bead agent session, for example
+`["limactl", "shell", "myvm", "--"]` or
+`["docker", "exec", "-it", "agents", "--"]`. The operator owns the
+environment of the wrapper, its network rules and its credentials.
+
+The pane argv of a wrapped bead session is:
+
+```text
+<wrapper...> bdm agent-exec --plan <data>/sessions/<name>/plan.json
+```
+
+- A wrapped session always runs through `bdm agent-exec`, also without the
+  sandbox. The bead text is only in the plan file, so no bead text goes
+  through the wrapper. A wrapper that joins its arguments into a shell
+  string (for example `ssh`) gets only `bdm`, `agent-exec`, `--plan`, the
+  path and the wrapper elements. Without the sandbox, the plan passes the
+  `sandbox.env` names of the agent definition.
+- Inside the wrapper, `bdm` has no path. The `bdm` on the `PATH` of the
+  wrapper environment starts `agent-exec` and the hook commands, because
+  the path of the `bdm` of the host can be missing there, or can be a
+  binary for another system.
+- The pane command is argv elements only. tmux gets it with the same
+  quoting as without a wrapper.
+- The contract: the wrapper environment gives the same paths as the host
+  for the working directory (the worktree or the project root), the
+  workspace (`BEADS_DIR`), the data directory with the plan file and the
+  settings file, and the configuration directory. It has `bdm` on the
+  `PATH`, a `bd` that reaches the workspace, the agent CLI and its login.
+  The hooks write to the data directory, so it must be writable there.
+- Layer 1 (the Claude Code sandbox settings, the Codex profile) stays on
+  inside the wrapper, with the setting `agent.sandbox`. On Linux, the
+  Claude Code sandbox needs bubblewrap with user namespaces. On Ubuntu
+  24.04, bwrap needs an AppArmor profile, else it fails with
+  `bwrap: setting up uid map: Permission denied`. This is the job of the
+  operator.
+- `bdm` does not check the isolation of the wrapper.
+- A project session (no bead) never has a wrapper.
+- The session record keeps the wrapper of the start (`wrapper`). A resume
+  uses this wrapper, not the current setting. A session that `bdm` found
+  in tmux without a record resumes without a wrapper.
+- `bdm start --no-wrapper` starts one bead session without the wrapper.
+- A stop kills the tmux pane. Processes in the wrapper environment can
+  need the stop behavior of the wrapper. For example, `limactl shell` ends
+  with its ssh session, and `docker exec` can leave a process in the
+  container.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -2798,7 +2850,7 @@ layout does not change.
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
-| `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed session: the argv, the variables and the names that pass (8.13). | `bdm`. |
+| `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.15): the argv, the variables and the names that pass (8.13). | `bdm`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
@@ -2882,6 +2934,7 @@ sandbox_domains = []           # network domains of the Bash commands of Claude 
 sandbox_env = []               # more variables that pass bdm agent-exec; only the global file sets it
 sandbox_sockets = []           # Unix sockets of the Bash commands of Claude Code on macOS, for example of the Dolt server (8.13); only the global file sets it
 sandbox_local_ports = false    # true: in the bd server mode with a local port, the sandbox opens all local ports (8.13); only the global file sets it
+wrapper = []                   # the command before the pane command of a bead agent, for example ["limactl", "shell", "myvm", "--"] (8.15); only the global file sets it
 
 [agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
@@ -2922,7 +2975,8 @@ The sandbox keys follow the same rule. `.bdm.toml` can set
 the keys `agent.sandbox_write`, `agent.sandbox_read`,
 `agent.sandbox_domains`, `agent.sandbox_env`, `agent.sandbox_sockets` and
 `agent.sandbox_local_ports` in `.bdm.toml`, with a warning, because they
-turn off or widen the sandbox (8.13).
+turn off or widen the sandbox (8.13). `bdm` also ignores `agent.wrapper`
+in `.bdm.toml`, with a warning, because it starts a program (8.15).
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global

@@ -29,6 +29,15 @@
 //! mode, the sandbox must have a rule for the Dolt server
 //! ([`check_bd_server`]).
 //!
+//! A bead session with a wrapper ([`LaunchRequest::wrapper`], setting
+//! `agent.wrapper`) always runs through `bdm agent-exec`, also without a
+//! sandbox. The pane argv is the wrapper, then `bdm agent-exec --plan
+//! <file>`. Inside the wrapper, the name `bdm` without a path starts
+//! `agent-exec` and the hook commands, because the path of the `bdm` of the
+//! host can be missing there. The bead text is only in the plan file, so no
+//! bead text goes through the wrapper. A project session never has a
+//! wrapper.
+//!
 //! Each hook command in the settings file has this form:
 //!
 //! ```text
@@ -64,6 +73,9 @@ pub const BEADS_ACTOR_ENV: &str = "BEADS_ACTOR";
 pub const HOOK_TIMEOUT_SECS: u64 = 10;
 /// The hidden subcommand of `bdm` that starts a sandboxed agent.
 pub const AGENT_EXEC_COMMAND: &str = "agent-exec";
+/// The `bdm` program inside a wrapper: the `bdm` on the `PATH` of the
+/// environment of the wrapper.
+pub const WRAPPED_BDM: &str = "bdm";
 
 /// Start a new agent session, or resume an old one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -104,6 +116,9 @@ pub struct LaunchRequest<'a> {
     /// The sandbox rules of a sandboxed bead session. `None`: no sandbox.
     /// A project session ignores them.
     pub sandbox: Option<&'a SandboxRules>,
+    /// The command before the pane command (setting `agent.wrapper`).
+    /// Empty: no wrapper. A project session ignores it.
+    pub wrapper: &'a [String],
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -112,9 +127,11 @@ pub struct LaunchPlan {
     /// The agent program and its arguments.
     pub argv: Vec<String>,
     /// What the tmux pane runs, without a shell: `argv`, or `<bdm>
-    /// agent-exec --plan <exec_path>` for a sandboxed session.
+    /// agent-exec --plan <exec_path>` for a sandboxed session. With a
+    /// wrapper: the wrapper, then `bdm agent-exec --plan <exec_path>`.
     pub pane_argv: Vec<String>,
-    /// The plan of `bdm agent-exec`. `Some` only for a sandboxed session.
+    /// The plan of `bdm agent-exec`. `Some` only for a sandboxed or a
+    /// wrapped session.
     pub exec: Option<ExecPlan>,
     /// The path of the plan file of `bdm agent-exec`.
     pub exec_path: PathBuf,
@@ -261,34 +278,51 @@ impl LaunchPlan {
             env.push((BEADS_ACTOR_ENV.to_string(), actor));
         }
 
-        let mut settings = hook_settings(req.def, req.bdm_exe)?;
+        let wrapped = !project && !req.wrapper.is_empty();
+        let bdm_exe = if wrapped {
+            Path::new(WRAPPED_BDM)
+        } else {
+            req.bdm_exe
+        };
+        let mut settings = hook_settings(req.def, bdm_exe)?;
         let exec_path = req.paths.session_plan_file(req.session_name);
-        let (pane_argv, exec) = match sandbox {
-            Some((def, rules)) => {
-                if let Value::Object(map) = &mut settings {
-                    map.extend(sandbox_settings(def, rules));
-                }
-                env.extend(rules.vars.iter().cloned());
-                let pane_argv = vec![
-                    utf8(req.bdm_exe)?.to_owned(),
-                    AGENT_EXEC_COMMAND.to_owned(),
-                    "--plan".to_owned(),
-                    utf8(&exec_path)?.to_owned(),
-                ];
-                let mut pass = rules.env.clone();
-                for name in &def.env {
-                    if !pass.contains(name) {
-                        pass.push(name.clone());
-                    }
-                }
-                let exec = ExecPlan {
-                    argv: argv.clone(),
-                    env: env.clone(),
-                    pass,
-                };
-                (pane_argv, Some(exec))
+        let mut pass = Vec::new();
+        if let Some((def, rules)) = sandbox {
+            if let Value::Object(map) = &mut settings {
+                map.extend(sandbox_settings(def, rules));
             }
-            None => (argv.clone(), None),
+            env.extend(rules.vars.iter().cloned());
+            pass.clone_from(&rules.env);
+        }
+        // Without a sandbox, a wrapped agent gets the `sandbox.env` names of
+        // its definition, for example the API key of the agent.
+        if let Some(def) = sandbox.map(|(def, _)| def).or(req.def.sandbox.as_ref()) {
+            for name in &def.env {
+                if !pass.contains(name) {
+                    pass.push(name.clone());
+                }
+            }
+        }
+        let (pane_argv, exec) = if sandbox.is_some() || wrapped {
+            let mut pane_argv = if wrapped {
+                req.wrapper.to_vec()
+            } else {
+                Vec::new()
+            };
+            pane_argv.extend([
+                utf8(bdm_exe)?.to_owned(),
+                AGENT_EXEC_COMMAND.to_owned(),
+                "--plan".to_owned(),
+                utf8(&exec_path)?.to_owned(),
+            ]);
+            let exec = ExecPlan {
+                argv: argv.clone(),
+                env: env.clone(),
+                pass,
+            };
+            (pane_argv, Some(exec))
+        } else {
+            (argv.clone(), None)
         };
 
         Ok(Self {
@@ -306,7 +340,8 @@ impl LaunchPlan {
         })
     }
 
-    /// Writes the settings file, and the plan file of a sandboxed session,
+    /// Writes the settings file, and the plan file of a sandboxed or a
+    /// wrapped session,
     /// atomically. It creates the parent directories. Without a sandbox, it
     /// deletes an old plan file.
     pub fn write_files(&self) -> Result<()> {
@@ -657,6 +692,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            wrapper: &[],
         })
         .unwrap()
     }
@@ -763,6 +799,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            wrapper: &[],
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1435,6 +1472,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            wrapper: &[],
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -1454,6 +1492,80 @@ mod tests {
             LaunchPlan::build(&req),
             Err(CoreError::InvalidSessionName(_))
         ));
+    }
+
+    #[test]
+    fn a_wrapped_bead_session_runs_agent_exec_after_the_wrapper() {
+        let def = claude();
+        let config = AgentConfig {
+            prompt: "{title}".to_string(),
+            ..AgentConfig::default()
+        };
+        let paths = Paths::new("/cfg", "/data");
+        let title = "it's \"a\" $(rm -rf ~)\nnext `id`";
+        let brief = BeadBrief::title_only(title);
+        let wrapper = ["limactl", "shell", "my vm", "--"].map(str::to_owned);
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.wrapper = &wrapper;
+        let plan = LaunchPlan::build(&req).unwrap();
+        let exec_path = paths.session_plan_file(req.session_name);
+        let mut expected = wrapper.to_vec();
+        expected.extend([
+            WRAPPED_BDM.to_owned(),
+            AGENT_EXEC_COMMAND.to_owned(),
+            "--plan".to_owned(),
+            exec_path.to_str().unwrap().to_owned(),
+        ]);
+        assert_eq!(plan.pane_argv, expected);
+        for arg in &plan.pane_argv {
+            assert!(!arg.contains("$(") && !arg.contains('\n') && !arg.contains('"'));
+            assert!(!arg.contains("rm -rf"), "{arg}");
+        }
+        // The bead text is only in the plan file.
+        let exec = plan.exec.as_ref().unwrap();
+        assert_eq!(exec.argv, plan.argv);
+        assert!(exec.argv.iter().any(|arg| arg.contains("$(rm -rf ~)")));
+        // The hook commands inside the wrapper use the `bdm` of its PATH.
+        assert_eq!(
+            plan.settings,
+            hook_settings(&def, Path::new(WRAPPED_BDM)).unwrap()
+        );
+
+        // A project session never has a wrapper.
+        req.bead_id = "";
+        let project = LaunchPlan::build(&req).unwrap();
+        assert_eq!(project.pane_argv, project.argv);
+        assert!(project.exec.is_none());
+    }
+
+    #[test]
+    fn no_wrapper_keeps_the_pane_command() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("T");
+        let req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.pane_argv, plan.argv);
+        assert!(plan.exec.is_none());
+        assert_eq!(plan.settings, hook_settings(&def, req.bdm_exe).unwrap());
+
+        let rules = rules();
+        let sandboxed = LaunchPlan::build(&LaunchRequest {
+            sandbox: Some(&rules),
+            ..req
+        })
+        .unwrap();
+        let exec_path = paths.session_plan_file(req.session_name);
+        assert_eq!(
+            sandboxed.pane_argv,
+            vec![
+                "/usr/local/bin/bdm",
+                "agent-exec",
+                "--plan",
+                exec_path.to_str().unwrap()
+            ]
+        );
     }
 
     fn request<'a>(
@@ -1476,6 +1588,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            wrapper: &[],
         }
     }
 
@@ -1794,6 +1907,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            wrapper: &[],
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -1822,6 +1936,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: Some(&rules),
+            wrapper: &[],
         })
         .unwrap();
         sandboxed.write_files().unwrap();

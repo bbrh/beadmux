@@ -86,6 +86,8 @@ pub struct StartArgs {
     pub size: Option<PaneSize>,
     /// The agent id. `None`: the setting `agent.default`.
     pub agent: Option<String>,
+    /// Start a bead agent without the setting `agent.wrapper`.
+    pub no_wrapper: bool,
 }
 
 /// `bdm start <bead>` starts an agent on a bead. `bdm start --next` starts
@@ -137,6 +139,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         worktree: args.worktree,
         allow_more: args.another,
         agent: args.agent.clone(),
+        no_wrapper: args.no_wrapper,
     };
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
@@ -167,6 +170,7 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
         worktree: None,
         allow_more: args.another,
         agent: args.agent.clone(),
+        no_wrapper: false,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -461,6 +465,7 @@ mod tests {
                 ended_at: None,
                 exit_code: None,
                 worktree: None,
+                wrapper: Vec::new(),
             },
             status,
             attached: false,

@@ -386,6 +386,7 @@ sandbox_domains = []   # network domains for the Bash commands of Claude Code, f
 sandbox_env = []       # more environment variables that the agent gets, for example "ANTHROPIC_API_KEY"
 sandbox_sockets = []   # Unix sockets that the Bash commands can connect to, on macOS only, for example "/opt/dolt/dolt.sock"
 sandbox_local_ports = false  # true: in the bd server mode with a local port, the Bash commands can connect to all local ports
+wrapper = []           # a command before each bead agent, for example ["limactl", "shell", "myvm", "--"] (see "The wrapper command")
 ```
 
 Limits:
@@ -497,6 +498,58 @@ Limits of the sandbox of Codex:
   directory.
 - The commands can write `$TMPDIR` and `/tmp`, so a project in one of these
   directories has no write protection.
+
+## The wrapper command
+
+`bdm` does not make a VM or a container. You can run each bead agent in an
+environment that you own, for example a Lima VM, a Docker container or a
+devcontainer. Set a wrapper command in the global configuration file:
+
+```toml
+[agent]
+wrapper = ["limactl", "shell", "myvm", "--"]
+# wrapper = ["docker", "exec", "-it", "agents", "--"]
+```
+
+The tmux pane of a bead agent then runs:
+
+```text
+limactl shell myvm -- bdm agent-exec --plan <data dir>/sessions/<name>/plan.json
+```
+
+The wrapper environment must give these:
+
+- The working directory of the session (the worktree, or the project root)
+  at the same path as on the host. Use a shared folder.
+- The workspace (`.beads`), the data directory of `bdm` with the plan file
+  and the settings file, and the configuration directory, at the same paths.
+  The data directory must be writable: the hooks write the status there.
+- `bdm` on the `PATH`. Inside the wrapper, `bdm` runs `agent-exec` and the
+  hook commands by name, not by the path of the host.
+- A `bd` that reaches the workspace, for example through a Dolt server.
+- The agent CLI and its login.
+
+Rules and limits:
+
+- Only the global file sets `agent.wrapper`. `bdm` ignores it in
+  `.bdm.toml`, with a warning.
+- `bdm start --no-wrapper <bead>` starts one bead agent without the
+  wrapper.
+- Project sessions never use the wrapper.
+- No bead text goes through the wrapper. The bead text is only in the plan
+  file. A wrapped session always runs through `bdm agent-exec`, also with
+  `--no-sandbox`, so the agent gets the reduced environment.
+- The session record keeps the wrapper of the start. A resume uses that
+  wrapper, also when you change the setting.
+- The sandbox of the agent stays on inside the wrapper. On Linux, the
+  Claude Code sandbox needs bubblewrap with user namespaces. On Ubuntu
+  24.04, bwrap needs an AppArmor profile, else it fails with
+  `bwrap: setting up uid map: Permission denied`. You must configure this.
+- `bdm` does not check the isolation of the wrapper. The network rules and
+  the credentials of the wrapper environment are your job.
+- A stop kills the tmux pane. A process in the wrapper environment can
+  continue. `limactl shell` ends with its ssh session. `docker exec` can
+  leave a process in the container.
 
 ## Not in version 1
 

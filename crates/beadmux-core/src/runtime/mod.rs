@@ -116,6 +116,8 @@ pub struct StartOptions {
     pub allow_more: bool,
     /// The agent definition id. `None` uses the setting `agent.default`.
     pub agent: Option<String>,
+    /// Start a bead agent without the setting `agent.wrapper`.
+    pub no_wrapper: bool,
 }
 
 /// The result of [`Runtime::start_agent_with`].
@@ -629,6 +631,11 @@ impl Runtime {
             None
         };
         let new_id = Uuid::new_v4().to_string();
+        let wrapper = if bead_id.is_empty() || options.no_wrapper {
+            Vec::new()
+        } else {
+            inner.config.agent.wrapper.clone()
+        };
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -642,6 +649,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Start,
             sandbox: rules.as_ref(),
+            wrapper: &wrapper,
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
 
@@ -656,6 +664,7 @@ impl Runtime {
             ended_at: None,
             exit_code: None,
             worktree,
+            wrapper,
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -778,6 +787,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Resume,
             sandbox: rules.as_ref(),
+            wrapper: &record.wrapper,
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;

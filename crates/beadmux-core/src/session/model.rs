@@ -48,6 +48,10 @@ pub struct AgentSession {
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// The wrapper command of the start (setting `agent.wrapper`). A resume
+    /// uses this wrapper, not the current setting. Empty: no wrapper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapper: Vec<String>,
 }
 
 /// A git worktree that `bdm` made for one agent session.

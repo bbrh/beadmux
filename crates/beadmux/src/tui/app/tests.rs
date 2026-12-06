@@ -268,6 +268,7 @@ fn start_produces_a_command_with_the_pane_size() {
             worktree: None,
             allow_more: false,
             agent: None,
+            no_wrapper: false,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -1761,6 +1762,7 @@ fn a_second_agent_needs_a_confirmation() {
         worktree: None,
         allow_more: true,
         agent: None,
+        no_wrapper: false,
     };
     assert_eq!(
         start_options(&cmds),
@@ -3198,6 +3200,7 @@ fn t_opens_the_agent_menu_and_starts_the_selected_agent() {
         worktree: None,
         allow_more: false,
         agent: Some("codex".to_owned()),
+        no_wrapper: false,
     };
     assert_eq!(
         start_options(&cmds),
