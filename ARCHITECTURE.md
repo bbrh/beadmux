@@ -62,8 +62,9 @@ that `bdm` builds from it.
    open. When it is closed, the Claude Code hooks continue to write hook
    records, so `bdm` knows the status at the next start.
 4. **The core has no UI dependency.** All logic for beads, tmux, agents and
-   sessions is in the crate `beadmux-core`. The crate `beadmux` holds the CLI and the
-   TUI. A future daemon or web client can use `beadmux-core` without changes.
+   sessions is in the crate `beadmux-core`. The crate `beadmux` holds the CLI
+   and the TUI. A future daemon or web client can use `beadmux-core` without
+   changes.
 5. **Agent-specific behavior is data.** Launch flags, hook events and pane
    patterns are in an agent definition file. A second agent needs a new file
    and, at most, a small adapter.
@@ -124,8 +125,8 @@ Four more processes are part of the system:
 
 The repository is a Cargo workspace with four crates. The three library
 crates have no terminal UI dependency. Together they are the "core" of
-principle 4. `beadmux-beads` and `beadmux-tmux` do not depend on other crates of the
-workspace, so they compile and test alone.
+principle 4. `beadmux-beads` and `beadmux-tmux` do not depend on other crates
+of the workspace, so they compile and test alone.
 
 ```
 beadmux/
@@ -166,13 +167,14 @@ beadmux/
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
+│   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, stop, hook, pr, doctor, agent-exec
+│           ├── cli/            # clap: start, ls, attach, stop, resume, remove, pr, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -187,20 +189,22 @@ beadmux/
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
 │               ├── select.rs   # the text selection with the mouse (9.9)
 │               ├── clipboard.rs # the copy to the system clipboard: a clipboard program or OSC 52 (9.9)
+│               ├── terminal.rs # raw mode, the alternate screen, the mouse capture and the terminal title (9.9, 9.10)
 │               ├── keymap.rs
 │               ├── theme.rs
 │               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs, form.rs (the bead form)
 ```
 
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
-JSON output and journal records in `beadmux-beads`, and in `beadmux-core` the pane
-captures of Claude Code, Codex and OpenCode and the Claude Code hook input.
+JSON output and journal records in `beadmux-beads`, and in `beadmux-core` the
+pane captures of Claude Code, Codex and OpenCode and the Claude Code hook
+input.
 
 ### Main dependencies
 
 | Crate | Use |
 | --- | --- |
-| `ratatui` 0.30, `crossterm` 0.29 (`event-stream`) | TUI. aoe uses the same versions. |
+| `ratatui` 0.30, `crossterm` 0.29 (`event-stream`) | TUI. agent-of-empires (aoe) uses the same versions. |
 | `tokio` | Runtime, child processes, timers, channels, TCP for `bd serve`. |
 | `hyper` 1 (`client`, `http1`), `hyper-util`, `http-body-util` | The HTTP client of the `bd serve` backend (7.6). |
 | `serde`, `serde_json`, `toml` | `bd` output, records, configuration. |
@@ -210,7 +214,7 @@ captures of Claude Code, Codex and OpenCode and the Claude Code hook input.
 | `vt100` | Keeps a copy of the screen of the pane in the Agent view, from the tmux control mode output (8.7). |
 | `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
 | `nucleo-matcher` | Fuzzy filter of the tree. |
-| `tui-input` | One-line input for prompts and the filter. |
+| `tui-input` | One-line inputs: the filter, the help search, the close reason and the one-line fields of the bead form. |
 | `base64` | The text of the OSC 52 sequence that sets the clipboard of the terminal (9.9). |
 | `uuid` | The session id that `bdm` gives to Claude Code. |
 | `directories` | Platform paths. |
@@ -384,9 +388,8 @@ times out, `BdCli` kills the process, but the change can be in place. Then
 `BdCli` runs `bd show` and checks the bead: `in_progress` with an assignee for
 a claim, the new status for a status change, `closed` for a close, not
 `closed` for a reopen, and all the new values for an edit. When the change is
-in place, the write succeeds. Else
-`BdCli` reports the timeout. The check cannot tell this change from an earlier
-change with the same result.
+in place, the write succeeds. Else `BdCli` reports the timeout. The check
+cannot tell this change from an earlier change with the same result.
 
 A create has no write check, because `bdm` does not know the id before `bd`
 answers. After a timeout, the bead can exist. The next reload shows it.
@@ -797,23 +800,18 @@ or a path.
   server removes the current parent. Thus `HttpClient` reads the new parent
   before a create or an edit with a parent. A 404 gives
   `BeadsError::NotFound` with the parent id, and no write occurs.
+- The create body and the patch also carry `design`, `acceptance_criteria`,
+  `notes`, `assignee` and `labels`, with the names of the bead JSON.
+  `labels` is an array that replaces all labels. An empty text removes the
+  value, as for `description`, and an empty array removes all labels.
 - The hooks of `bd` do not run for the writes of the API.
 - `GET /v0/beads/events` gives `{"head": <seq>, "records": [...]}`. The
   records have the shape of 7.3. `since` is a signed 64-bit number, and
   `since=9223372036854775807` gives the head without records. `limit` must
   be 1 to 10000.
 - `bd serve --addr` accepts only a numeric IP address. At the start it
-  prints `bd serve: listening on http://<address>`. It refuses a `BEADS_DIR`
-  under `/private/tmp` (`unsafe location`).
-
-**Not yet checked by the contract test.** The create body and the patch
-also carry `design`, `acceptance_criteria`, `notes`, `assignee` and
-`labels` (an array that replaces all labels), with the names of the bead
-JSON. An empty text removes the value, as for `description`. The error texts
-of `bd` 1.3.4 tell the client to use the names of the bead JSON, so a wrong
-name gives an error, not a silent loss. The test
-`real_bd_serve_matches_the_http_client` checks these fields. Run it outside
-a sandbox that blocks a local port.
+  prints `bd serve: listening on http://<address>`. On macOS, it refuses a
+  `BEADS_DIR` under `/private/tmp` (`unsafe location`).
 
 **Journal follow.** `HttpClient` reads `GET /v0/beads/events` every second.
 The first read gives the head, so the follow gives only new records. A head
@@ -821,12 +819,12 @@ below the last record (a new journal) and a cut journal give a gap. A 404
 stops the follow (`Unsupported`). A 409 with the code
 `events_journal_disabled` stops it too (`Disabled`). `bd serve` reads the
 setting `events-journal` at its start. A change of the setting has an effect
-only after a restart of `bd serve`. After other errors, the next read waits longer, up to
-16 seconds. In two runs of the contract test, the record of a claim through
-the API came 0.05 and 1.02 seconds after the claim. The follow reads once
-each second, so the delay is about 1 second or less. `BeadsSync` uses these records as in 7.3. The watcher
-sends no signal in the server mode, so the fallback timer is the only signal
-of a Dolt pull.
+only after a restart of `bd serve`. After other errors, the next read waits
+longer, up to 16 seconds. In two runs of the contract test, the record of a
+claim through the API came 0.05 and 1.02 seconds after the claim. The follow
+reads once each second, so the delay is about 1 second or less. `BeadsSync`
+uses these records as in 7.3. The watcher sends no signal in the server
+mode, so the fallback timer is the only signal of a Dolt pull.
 
 **Limits:**
 
@@ -861,7 +859,6 @@ system_prompt_args = ["--append-system-prompt", "{text}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
 project_permission_mode = "default"   # the permission mode of a project session (8.12)
 prompt_args = ["{prompt}"]
-send_enter_delay_ms = 150
 
 [[hooks]]                             # one entry per Claude Code hook group
 event = "PreToolUse"
@@ -905,7 +902,6 @@ agent of a start. `bdm start --agent <id>` and the agent menu of the TUI
 | Permission mode | `--permission-mode <mode>` | `--sandbox <mode>` | None |
 | Project permission mode | `default` | `workspace-write` | None |
 | Prompt | `<prompt>` | `-- <prompt>` | `--prompt=<prompt>` |
-| `send_enter_delay_ms` | 150 | 300 | 150 |
 | Status | Hooks, then pane rules | Pane rules | Pane rules |
 
 These facts decide the two new definitions:
@@ -971,10 +967,6 @@ These facts decide the two new definitions:
   prompt as one TOML basic string, with `"`, `\`, line breaks and control
   characters escaped. Thus the text cannot become a different value or a
   different key. `{text}` gives the raw text, as for Claude Code.
-- **The Codex prompt delay.** Codex treats fast key input as a paste. A
-  prompt (`p`) therefore waits 300 ms before the `Enter`. In a real run,
-  an `Enter` without a delay did not submit the text, and 150 ms was
-  sufficient once.
 - **The Codex folder trust.** Codex asks for the trust of a new folder, and
   a pane rule gives `Waiting` for this dialog. Codex 0.170 uses the trust of
   the main repository also in its git worktrees, so a worktree session gets
@@ -1148,8 +1140,8 @@ Before `bdm` starts an agent on a bead, it runs `bd show <id> --json` and
 `bd update --claim -- <id>`. The first prompt then gives the bead content and
 the claim result. Thus the agent does not need `bd show` and `bd update
 --claim` before it starts the work. The TUI (`s`, `w`, `S`) and `bdm start`
-do these steps in the binary, because `beadmux-core` does not run `bd`. They give
-a `BeadBrief` to `Runtime::start_agent_with`.
+do these steps in the binary, because `beadmux-core` does not run `bd`. They
+give a `BeadBrief` to `Runtime::start_agent_with`.
 
 The prompt is a template in the configuration. The default:
 
@@ -1296,9 +1288,9 @@ on stdin. Codex and OpenCode do not run `bdm hook` (8.1). The command:
 5. Exits with code 0 in all cases. A hook must never stop the agent.
 
 The command must finish in less than 50 ms. It does not load the beads
-snapshot, the configuration or connect to tmux, and it runs before the
-argument parser and without a tokio runtime. A release build takes 11.5 ms
-(median of 20 runs).
+snapshot or the configuration, and it does not connect to tmux. It runs
+before the argument parser and without a tokio runtime. A release build
+takes 11.5 ms (median of 20 runs).
 
 **Real hook events** (Claude Code 2.1.336, macOS). A real agent session in a
 throwaway workspace gave these events, and each one wrote the mapped status:
@@ -1357,8 +1349,9 @@ its worst case is 1 second plus the time of the tick. An outside kill shows
 `Exited` at the next tick.
 
 **Codex and OpenCode** have no hook records, so rule 3 gives their status.
-Their rules come from real pane captures (`tests/fixtures/panes/codex/` and
-`tests/fixtures/panes/opencode/`):
+Their rules come from real pane captures
+(`crates/beadmux-core/tests/fixtures/panes/codex/` and
+`crates/beadmux-core/tests/fixtures/panes/opencode/`):
 
 | Status | Codex 0.170.0 | OpenCode 1.18.3 |
 | --- | --- | --- |
@@ -1491,7 +1484,7 @@ The pane mirror cuts the CPU time of `bdm` to about 28 % and the CPU time of
 the tmux server to about 25 %. In the busy run, the mirror processed 580
 output records, made 2 resyncs and 20 checks, and found 0 mismatches.
 
-### 8.8 Live focus, attach, prompt, stop and resume
+### 8.8 Live focus, attach, stop and resume
 
 These actions use the selected agent session of the selected bead (9.5).
 
@@ -1520,13 +1513,6 @@ These actions use the selected agent session of the selected bead (9.5).
   user detaches (`Ctrl-b d`), the main task restores the terminal and draws
   again. When `bdm` itself runs inside tmux, the attach makes a nested
   client. The user must press the tmux prefix two times.
-- **Prompt** (`p`): a one-line input. `bdm` runs
-  `tmux send-keys -t <name> -l -- <text>`, waits `send_enter_delay_ms`, then
-  runs `tmux send-keys -t <name> Enter`. A text with a line break, for
-  example from the editor (`Ctrl-g`, 9.6), goes as one paste through the
-  tmux paste buffer, as in the live focus. Then `bdm` waits
-  `send_enter_delay_ms` and sends `Enter`. Thus the agent does not get each
-  line as a prompt.
 - **Stop** (`x`): after a confirmation, `bdm` runs `tmux kill-session`. The
   record stays in the store with the status `Exited`, so the user can resume.
 - **Resume** (`r`): `bdm` starts a new tmux session with the same name and
@@ -1615,10 +1601,13 @@ these steps:
    repository gives `CoreError::WorktreeConflict`.
 3. Only on request (`b` in the dialog, `--delete-branch`), run
    `git branch -d -- <branch>`, never `-D`. git refuses a branch with
-   commits that are not merged. The worktree is gone at this step, so the
-   refusal is not an error: the result is `BranchOutcome::NotDeleted` with
-   the message of git. `bdm remove` then exits with status 1. `bdm` deletes
-   only a branch under `bead/` (`CoreError::ForeignBranch`).
+   commits that are not merged into `HEAD` or into the upstream of the
+   branch, also after a squash merge. Then `bdm` deletes the branch of a
+   merged pull request (see below). Else the branch stays. The worktree is
+   gone at this step, so the refusal is not an error: the result is
+   `BranchOutcome::NotDeleted` with the message of `git branch -d`.
+   `bdm remove` then exits with status 1. `bdm` deletes only a branch under
+   `bead/` (`CoreError::ForeignBranch`).
 4. Stop the terminals that started in the worktree or below it (8.14).
    `RemovedWorktree::terminals` is the number that stopped.
 5. Remove the record, the hook record and the session files, as
@@ -1635,6 +1624,42 @@ session, `D` and `bdm remove` call `Runtime::forget_session` after the
 confirmation. `forget_session` also kills a tmux session with a dead pane,
 and changes no files of the project.
 
+**The branch of a merged pull request.** A squash merge on the git host
+puts a new commit on the base branch, so `git branch -d` refuses the branch
+of the pull request. `bdm` runs `git branch -d` with `LC_ALL=C`. When git
+says that the branch is not fully merged, `MergedHeads::delete_branch` does
+these steps. git refuses a branch that a worktree has checked out, or that
+a rebase or a bisect in a worktree uses, before its merge check. So such a
+branch never gets to these steps, also when `git worktree list` does not
+show it.
+
+1. Get the heads of the pull requests that were merged into the base
+   branch, as the worktree checks do (see below). A call that is less than
+   60 seconds old gives the heads, so the deletion and the commit count use
+   the same heads.
+   `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh`, the
+   branch stays.
+2. Keep only the heads that the repository has.
+3. Keep a branch that a worktree has checked out
+   (`git worktree list --porcelain`).
+4. Read the branch head: `git show-ref --verify --hash refs/heads/<branch>`.
+   `show-ref` reads a full ref name, not a revision.
+5. Run `git rev-list --count --end-of-options <oid> ^<head>... --`. The
+   count is 0 only when a head has the branch head in its history. A commit
+   after the merge keeps the branch.
+6. Run `git update-ref --no-deref -d refs/heads/<branch> <oid>`. git
+   deletes the ref only when it still points to `<oid>`, so a new commit
+   after step 5 stops the deletion. `--no-deref` deletes a symbolic ref
+   itself, not its target.
+7. Remove the configuration `branch.<branch>` with
+   `git config --remove-section`, as `git branch -d` does. `git push -u`
+   writes the upstream there. A branch without an upstream has no section.
+
+These steps hold the worktree lock, so a start of `bdm` cannot check out
+the branch between step 3 and step 6. `gh` can run with the lock for up to
+10 seconds. A failed step keeps the branch, and the result is
+`BranchOutcome::NotDeleted` with the message of `git branch -d`.
+
 `git worktree add` runs the git hooks of the repository. A `post-checkout`
 hook can make the start slow: the hook of `bd` added about 10 seconds in a
 test. The git timeout is 300 seconds. The monitor continues while git works.
@@ -1648,20 +1673,68 @@ with a worktree, live or exited, `Runtime::refresh_worktrees` reads:
   files with a change, staged or not staged. `untracked_files` counts the
   files that git does not track and does not ignore.
 - The commits that are not merged: `git --no-optional-locks rev-list --count
-  --end-of-options <base>..<branch> --`, where `<branch>` is the branch of
-  the record.
+  --cherry-pick --right-only --end-of-options <base>...<branch> ^<head>...
+  --`, where `<branch>` is the branch of the record, and each `<head>` is
+  the head of a merged pull request (see below).
 
 The base branch is the setting `agent.base_branch`, else the branch that the
 main worktree has checked out (the first entry of `git worktree list
 --porcelain`). The setting accepts each revision that git knows, for example
 `origin/main`. A project file can set it.
 
-`rev-list` counts the commits that are not in the history of the base
-branch. A squash merge and a rebase merge make new commits, so the count
-stays above 0 after such a merge, for example after a merge on GitHub. `git
-cherry` sees a rebase merge, but not a squash merge, so `bdm` does not use
-it. Set `agent.base_branch = "origin/main"` and run `git fetch` to see a
-fast-forward merge or a merge commit on the remote.
+A commit of the branch is merged when one of these is true:
+
+- The commit is in the history of the base branch, for example after a
+  fast-forward merge or a merge commit. Set
+  `agent.base_branch = "origin/main"` and run `git fetch` to see such a
+  merge on the remote.
+- The base branch has a commit with the same change since the merge base
+  (`--cherry-pick`, the patch id of `git cherry`). A rebase merge copies
+  each commit with the same change, so this rule sees it. A squash merge
+  of more than one commit makes one commit with another change, so this
+  rule does not see it.
+- The commit is in the history of the head of a pull request that was
+  merged into the base branch. The head stays known after a squash merge
+  and after a rebase merge. Thus a branch that started on another branch
+  of a merged pull request also does not count the commits of that branch.
+
+A commit after the merge counts again. The `^<head>` arguments come after
+`--end-of-options`, because git reads `--not` there as a revision.
+
+**The heads of the merged pull requests** (`crate::merged`). Each check round
+gets the heads from `MergedHeads::get`. It runs `gh pr list --state merged
+--base=<branch> --limit 100 --json headRefOid` in the project root, with the
+runner and the environment of 8.15, the time limit of a state check (10
+seconds) and the `gh` program of `RuntimeOptions::gh`. `<branch>` is the
+base branch without `refs/heads/`, `refs/remotes/origin/` or `origin/`.
+`gh` runs at most once in 60 seconds (`MERGED_INTERVAL`), and at once when
+the base branch changes. One call runs at a time. Each process starts
+without heads, so `bdm ls` and `bdm pr` run `gh` once for each run. The
+rules:
+
+- The heads come from the git host, so they are untrusted text. Only full
+  commit ids (40 or 64 hexadecimal digits) stay.
+- The repository can lack a head, for example a commit that was pushed from
+  another clone. A missing object stops `rev-list`, and `--ignore-missing`
+  in the count would also hide a missing branch or base. Thus each round
+  first runs `git rev-list --no-walk --ignore-missing <head>...` in the
+  project root, and the count uses only the heads that it gives.
+- `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh` or in a
+  repository without a GitHub remote, the count uses no heads, so the
+  commits of a squash merge stay in the count. A failed call keeps the
+  heads of the last call for the same base branch until the next call. The
+  log gets one entry for each new error: a debug entry when
+  `pr_list::is_unavailable` is true, else a warning.
+- Only the last 100 merged pull requests count. The list has all authors,
+  also with `ui.pull_requests = "mine"`.
+- The project summary (9.7) checks the worktrees without a session with the
+  heads of the last call, and runs no `gh`.
+- The removal of a worktree uses the same heads to delete the branch of a
+  merged pull request (see above).
+
+`--cherry-pick` computes a patch id for each commit of the base branch since
+the merge base when the branch has a commit to count. For a branch with a
+very old merge base in a large repository, this costs time at each check.
 
 The rules of the check:
 
@@ -1750,12 +1823,13 @@ session runs after them. When another operation holds the name, the
 operation fails with `CoreError::SessionBusy`. A child process that another
 thread starts has a copy of the open files for a short time, also of the
 files with close-on-exec. Thus a released lock can stay for some hundred
-microseconds (seen on macOS). A busy lock is thus tried again for 100 ms.
+microseconds (seen on macOS). `bdm` therefore tries a busy lock again for
+100 ms.
 
 `Runtime::find_session` gives `None` when a bead has more than one live
-session. The CLI commands `attach`, `stop`, `resume` and `remove` accept a session name.
-With a bead id that has more than one live session, they fail and list the
-session names.
+session. The CLI commands `attach`, `stop`, `resume` and `remove` accept a
+session name. With a bead id that has more than one live session, they fail
+and list the session names.
 
 ### 8.11 Desktop notifications
 
@@ -1818,7 +1892,8 @@ JSON output.
 
 When a session has a worktree, the `bdm ls` table has the columns BRANCH,
 CHANGED and UNMERGED. CHANGED counts the changed files and the untracked
-files, and UNMERGED counts the commits that are not in the base branch (8.9).
+files, and UNMERGED counts the commits that are not merged into the base
+branch (8.9).
 `-` marks a session without a worktree, and `?` an unknown git state. The
 JSON output has the fields `changed_files`, `untracked_files`,
 `unmerged_commits` and `base`. They are `null` for a session without a
@@ -1931,12 +2006,13 @@ worktree add` and `git rev-parse` in the project root on the host, so these
 files must stay out of reach also in a session in the project root.
 Claude Code also refuses to rename an ancestor of a denied path, so the
 agent cannot move `.git` or `.bdm` and write below the new name. On Linux,
-a read-only bind of bubblewrap moves with its directory. The worktree check (8.9) and `git worktree remove` read
-`commondir` of the administrative directory. `bdm` finds the administrative
-directory in `<common>/worktrees/*/gitdir`, never in the `.git` file of the
-worktree. The sandbox also denies writes to that file, so a git command of
-the operator in the worktree uses the right directory. `bd` writes the gate lock
-next to the workspace, and `git commit` takes the lock `packed-refs.lock`.
+a read-only bind of bubblewrap moves with its directory. The worktree check
+(8.9) and `git worktree remove` read `commondir` of the administrative
+directory. `bdm` finds the administrative directory in
+`<common>/worktrees/*/gitdir`, never in the `.git` file of the worktree. The
+sandbox also denies writes to that file, so a git command of the operator in
+the worktree uses the right directory. `bd` writes the gate lock next to the
+workspace, and `git commit` takes the lock `packed-refs.lock`.
 
 The embedded Dolt of `bd` writes `config_global.json` below
 `$DOLT_ROOT_PATH/.dolt`, else below `~/.dolt`. `~/.dolt/creds` can have the
@@ -1966,10 +2042,9 @@ not limit the Bash tool, because the sandbox fences its reads.
 `blockReadsOutsideWorkingDirectories` is not used: it also makes Claude
 Code ask about each Bash command with a path that Claude Code cannot
 resolve, for example `"$D/a.ts"`, in each permission mode and also with
-`autoAllowBashIfSandboxed`. Claude Code also refuses a
-Bash write to `.claude/settings.json` and `.claude/settings.local.json` in
-the worktree, so the agent cannot widen its own sandbox through these
-files.
+`autoAllowBashIfSandboxed`. Claude Code also refuses a Bash write to
+`.claude/settings.json` and `.claude/settings.local.json` in the worktree,
+so the agent cannot widen its own sandbox through these files.
 
 **The settings of the repository.** Claude Code merges the lists of all
 its settings files. A `.claude/settings.json` of the repository, also in
@@ -2184,12 +2259,11 @@ start.
 **The refused settings.** For Claude Code, `bypassPermissions` and the two
 `--*-skip-permissions` flags turn off the permission checks, for example
 the network question. `--setting-sources` can load the settings of the
-repository.
-For Codex, the refused settings turn off or widen the sandbox, change the
-approval policy, add a writable directory, move the working directory,
-use another Codex server or turn on the network proxy. `check_sandbox`
-refuses them. `bdm` sets the Codex keys of the profile after
-`agents.codex.args` anyway, but the error is clearer than a silent
+repository. For Codex, the refused settings turn off or widen the sandbox,
+change the approval policy, add a writable directory, move the working
+directory, use another Codex server or turn on the network proxy.
+`check_sandbox` refuses them. `bdm` sets the Codex keys of the profile
+after `agents.codex.args` anyway, but the error is clearer than a silent
 change. The error names the key and the value, for example
 `agents.claude.permission_mode = "bypassPermissions" turns off or widens
 the sandbox of the agent. ...`. `disableBypassPermissionsMode = "disable"`
@@ -2232,17 +2306,16 @@ agent of the start. The TUI executor and `bdm start` call it after the CLI
 check and before the claim (8.3), so a refused start does not claim the
 bead. An agent without `[sandbox]`, for example OpenCode, gives
 `NoSandbox`: the message tells the operator to use `--no-sandbox` or
-`agent.sandbox = false`. A start and a
-resume get the git directories without the state lock, because git can be
-slow. `LaunchPlan::write_files` writes the settings file and, for a
-sandboxed session, the plan file. Without the sandbox, it deletes an old
-plan file of the session name.
+`agent.sandbox = false`. A start and a resume get the git directories
+without the state lock, because git can be slow. `LaunchPlan::write_files`
+writes the settings file and, for a sandboxed session, the plan file.
+Without the sandbox, it deletes an old plan file of the session name.
 
 **`bdm doctor`.** The line `sandbox` shows `ok` and the program, `missing`
 and a hint, or `off`. On macOS the program is `/usr/bin/sandbox-exec`. On
 Linux, `bdm doctor` looks for `bwrap` and `socat` on the `PATH`. A missing
 program gives the exit code 1. An agent without `[sandbox]` gets
-`(no sandbox)` after its version. A refused setting, a default agent
+`(no sandbox)` after its version. A refused setting and a default agent
 without a sandbox give warnings. In a workspace in the `bd` server mode,
 each sandboxed agent that cannot reach the Dolt server gives a warning with
 the error of `check_bd_server`, and `agent.sandbox_local_ports` gives a
@@ -2377,8 +2450,8 @@ the directory name. The selection moves through the terminal rows with
 - `T` opens the terminal menu with the directory of the terminal.
 
 `Runtime::send_keys`, `send_literal`, `paste`, `capture`, `mirror_pane`
-and `resize` accept a terminal as they accept a live agent session. `resize` does nothing while a client
-is attached to the terminal.
+and `resize` accept a terminal as they accept a live agent session.
+`resize` does nothing while a client is attached to the terminal.
 
 **`D` and the terminals.** `Runtime::remove_worktree` (8.9) stops the
 terminals that started in the worktree or below it, after git removed the
@@ -2507,7 +2580,8 @@ Security and limits:
 - The executor runs the steps in a background task. An error opens the
   error dialog with the message of git or `gh`, for example a refused push.
 - After a success, the TUI loads the list of open pull requests again
-  (8.16).
+  (8.16). The tree shows the marker `↑` on the bead from `u` to that list
+  (9.5).
 
 ### 8.16 The open pull requests
 
@@ -2527,7 +2601,7 @@ in the project root, with the runner, the environment and the time limit of
 | --- | --- |
 | `mine` (default) | The pull requests of the `gh` user: `--author @me`. |
 | `all` | The pull requests of all authors. |
-| `off` | No section, and no call of `gh`. |
+| `off` | No list, and no call of `gh`, also not for the merged pull requests of 8.9. The section shows only for the review agents of a pull request that is not in the list (8.17). |
 
 `M` changes the list between `mine` and `all` until the end of the TUI.
 The list has the newest change first. The title, the author and the branch
@@ -2565,8 +2639,9 @@ the rule:
 ```
 
 - The title row shows `▾` or `▸`, the list (`mine` or `all authors`) and
-  the count, or `loading…` before the first result. `h`, `l`, space and a
-  click on the arrow hide or show the rows. The rows below the beads stay.
+  the count, or `loading…` before the first result, or `not available`.
+  `h`, `l`, space and a click on the arrow hide or show the rows. The rows
+  below the beads stay.
 - A row shows the checks (`✓` green, `✕` red, `◌` amber, `·` without
   checks), the number, the title, then on the right `draft` or the review
   decision (`approved`, `changes`, `review`) and the age of the last
@@ -2592,7 +2667,9 @@ and the agent keys on the review agents of the pull request (8.17).
 number and the title, the state, the review decision, the checks, the
 author, the head and base branches, the bead, the age, the URL and the
 review agents. On the title row, it shows the list, the count, the number
-of pull requests with a bead, the last error and the keys.
+of pull requests with a bead, the number of pull requests with review
+agents that are not in the list (8.17), the last error, the reason when
+the list is not available, and the keys.
 
 ### 8.17 Review agents
 
@@ -2646,17 +2723,36 @@ request #<n>`. A review agent is not an agent of its bead: it does not
 count in the marks of the bead, in the `[ ]` of the bead, in the last
 update or in the work marker, and `bead_sessions` and the live check of a
 bead start leave it out. On a pull request row, `App::agent_owner` is the
-row key, so `⏎`, `f`, `p`, `x`, `r`, `D`, `[` `]` and the Agent view work
+row key, so `⏎`, `f`, `x`, `r`, `D`, `[` `]` and the Agent view work
 on the review agents. The row shows their most urgent mark on the right,
 with the number when there is more than one (`◆×2`). The Agent view
 shows `review of #<n> at <commit>` in place of the branch.
 
-When the pull request is not in the list (it closed, or `M` changed the
-scope), its row and the keys of its review agents go away. The review
-agents keep their sessions and worktrees: the Agents section of the
-project summary shows the live ones as `review #<n>`, `bdm ls` shows all
-of them, and `bdm attach`, `bdm stop` and `bdm rm` take their session
-names.
+**A pull request that is not in the list.** When the pull request is not
+in the list (it closed, or `M` changed the scope), the review agents keep
+their sessions and worktrees, and the pull request keeps its rows until
+its last review session record is gone (`D`, `bdm rm`).
+`App::gone_prs` gives these pull requests from the records, the highest
+number first, with the URL and the bead of the newest record.
+`App::pr_items` puts them after the pull requests of the list as
+`PrItem::Gone`. Each one has a row in the section, and a row below the
+bead of the record. A closed bead of a record stays in the tree
+(`TreeFilter::keep`), also when the list is off or not available.
+
+- The row shows `· #<n> not in the list` and the mark of the review
+  agents. The Details view shows the bead, the URL and the review agents.
+- The agent keys work on the review agents as on an open pull request.
+  `s`, `w` and `t` show a message, because a review needs a pull request
+  of the list.
+- The section also shows when the list is off or not available
+  (`App::pr_list_on` is false) and such a pull request has review
+  sessions. The list still does not load.
+- Before the first result, and after `M` until the new result, each pull
+  request with review sessions is not in the list.
+
+The Agents section of the project summary also shows the live review
+agents as `review #<n>`, `bdm ls` shows all of them, and `bdm attach`,
+`bdm stop` and `bdm rm` take their session names.
 
 ## 9. TUI
 
@@ -2671,6 +2767,7 @@ enum Msg {                               // extract
     Paste(String),
     Resize(u16, u16),
     Tick(DateTime<Utc>),
+    Animate,                             // a step of the push marker (9.5)
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
@@ -2697,7 +2794,6 @@ enum Cmd {                               // extract
     StartProject { size: (u16, u16), allow_more: bool },
     ResumeAgent { name: String, size: (u16, u16) },
     StopAgent(String),
-    SendPrompt { name: String, text: String },
     Attach(String),
     OpenEditor { target: EditorTarget, label: String, text: String },
     SendInput { name: String, input: AgentInput },
@@ -2708,7 +2804,7 @@ enum Cmd {                               // extract
     LoadReady,
     Notify { title: String, body: String },
     Bell,
-    Copy(String),                        // the selected text to the system clipboard (9.9)
+    Copy { text: String, label: String }, // a text to the system clipboard (9.6, 9.9)
     LoadTerminalDirs,
     StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
@@ -2720,10 +2816,11 @@ fn view(app: &App, frame: &mut Frame);
 ```
 
 The main loop uses `tokio::select!` over the crossterm event stream, the `Msg`
-channel and a frame timer. It calls `update`, gives the `Cmd` values to the
-executor, and draws when the state changed. The main task handles
-`Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell` and `Cmd::Copy` itself,
-because they need the terminal. All other commands run in background tasks.
+channel and a frame timer. While the tree shows the push marker (9.5), a
+second timer sends `Animate` every 500 ms. The main loop calls `update`,
+gives the `Cmd` values to the executor, and draws when the state changed.
+The main task handles `Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell` and
+`Cmd::Copy` itself, because they need the terminal. All other commands run in background tasks.
 
 Tests call `update` directly with messages. They do not need a terminal,
 `bd` or tmux.
@@ -2765,9 +2862,9 @@ Tests call `update` directly with messages. They do not need a terminal,
   starts with the position, for example `2/2`. The pane title of the session
   (8.6), in bold, follows the status. The title gets the room that the other
   parts leave, and at least 16 columns. The session name stays. When the
-  session has a
-  worktree, the branch and the git state of the worktree (8.9) come before
-  the session name: `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`.
+  session has a worktree, the branch and the git state of the worktree (8.9)
+  come before the session name:
+  `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`.
   `changed` counts the changed files and the untracked files. A clean and
   merged worktree shows no count. An unknown state shows
   `git state unknown`. Exited sessions show the state too.
@@ -2839,17 +2936,18 @@ terminal too.
   default, the selected session is the most urgent live session, else the
   newest session. `[` and `]` select the previous or next session. A choice by
   `[`, `]`, `Enter`, a start, `n` or `N` stays until that session goes away.
-- `Enter`, `f`, `p`, `x`, `r`, `D`, `u` and the pane stream use the selected
+- `Enter`, `f`, `x`, `r`, `D`, `u` and the pane stream use the selected
   session.
 - `D` on an exited session with a worktree asks `Remove the worktree of
   <name>? y/b/n`. The dialog shows the path and the last git state of the
   worktree. `y` removes the worktree and the record and keeps the branch.
-  `b` also deletes the branch with `git branch -d` (8.9). A git error opens
-  a dialog with the message of git. `D` on an exited session without a
-  worktree, for example a project session, asks `Remove the agent on
-  <bead>? y/n`. `y` removes the record of the session with
-  `Runtime::forget_session`. `D` on a live session shows a message. The
-  status bar shows `D remove worktree` or `D remove` for an exited session.
+  `b` also deletes the branch with `git branch -d`, or as the branch of a
+  merged pull request (8.9). A git error opens a dialog with the message of
+  git. `D` on an exited session without a worktree, for example a project
+  session, asks `Remove the agent on <bead>? y/n`. `y` removes the record of
+  the session with `Runtime::forget_session`. `D` on a live session shows a
+  message. The status bar shows `D remove worktree` or `D remove` for an
+  exited session.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
 - A start gives the bead the marker `◌` (`Starting`) at once. The session
@@ -2859,8 +2957,23 @@ terminal too.
   changes that are not committed or commits that are not in the base branch
   (8.9), for example `✕±`. An exited session counts too: its work stays in
   the worktree until the user removes it, for example with `D`.
+- The marker `↑` replaces `±` while `bdm` pushes a branch of the bead and
+  opens its pull request (`u`, 8.15), for example `✕↑`. These steps take
+  some seconds, and the row of the new pull request comes only with the
+  next list (8.16). Thus the marker stays until the first list that starts
+  after the end of the steps. A reload while a load runs (8.16) moves the
+  end to the next list. The marker blinks between bright and dim at each
+  `Animate`. A failed push removes the marker at once. When the list of
+  pull requests is off or not available (8.16), no list comes, so the
+  marker goes at the end of the steps. The section can still show the
+  review agents of a pull request that is not in the list (8.17).
 - `n` and `N` go through each waiting session, also through two waiting
-  sessions on one bead.
+  sessions on one bead. The order is the order of the rows: the project
+  section, the review agents of the pull request section (8.17), then the
+  beads with all beads expanded. A jump to a review agent selects the row
+  of its pull request in the section and shows the rows of the section. On
+  a pull request row below a bead, the next waiting review agent of the
+  same pull request keeps the row.
 - `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
   and then starts with `allow_more`. `s` starts with `worktree: None`, so the
   setting `agent.worktree` decides (8.9). `w` starts with
@@ -2868,8 +2981,8 @@ terminal too.
 - `S` runs `bd ready` and starts an agent on the first ready bead that is not
   an epic, has no assignee and has no live or starting session. `bd ready`
   includes epics and beads with an assignee (7.5), and the claim before the
-  start fails on a bead with a different assignee (8.4). The TUI selects the bead and
-  expands its parents.
+  start fails on a bead with a different assignee (8.4). The TUI selects the
+  bead and expands its parents.
 - `t` opens the agent menu of the selected bead, or of the project section.
   The menu shows each agent definition with its name and id, and marks the
   default agent (`agent.default`). The default agent is selected first.
@@ -2897,6 +3010,13 @@ terminal too.
   `in progress`, `blocked` and `deferred` (`j` `k` and `Enter`, or `o`, `i`,
   `b`, `d`). `C` asks for a close reason. The reason is optional: an empty
   reason gives `Closed`. `o` reopens a closed bead.
+- `y` copies the id of the selected bead. On a row of the project section
+  or of the pull request section, `y` does nothing. `Y` copies the path of
+  a directory: on a terminal row the directory of the terminal, else the
+  directory of the selected agent session (`AgentSession::workdir`), else
+  the project root. Both keys send `Cmd::Copy` (9.9). The message shows
+  the id or the path, with `~` for the home directory. A path that is not
+  valid UTF-8 gives an error and no copy.
 - Each action is a `Cmd::Bead`. The executor runs it through the
   `BeadsClient`. After a success, the TUI reloads the snapshot and shows a
   message. After a failure, it shows the error of `bd`.
@@ -2924,9 +3044,9 @@ terminal too.
   gets these rows. The other fields show the rows of their text up to a
   common limit. When the rows are not sufficient, the limit becomes lower,
   so that the active field gets the rows of its text, at least 5 rows, but
-  not more than half of all rows. The active field shows the
-  rows around the cursor, and the others show their first rows. The heading
-  row tells how many rows a field hides.
+  not more than half of all rows. The active field shows the rows around the
+  cursor, and the others show their first rows. The heading row tells how
+  many rows a field hides.
 - A multi-line field can have more than one line. `Ctrl-j`, `Shift-Enter`
   and `Alt-Enter` start a new line, because some terminals send `Alt-Enter`
   for `Shift-Enter`. A terminal without the kitty keyboard protocol sends
@@ -2934,9 +3054,10 @@ terminal too.
   multi-line field, `↑` and `↓` move the cursor one line, and select a field
   only from the first line and the last line. A paste keeps its line breaks.
   In a one-line field, a line break of a paste becomes a space.
-  The parent choices are no parent, the parent of the selected bead and the
-  selected bead. The default is the selected bead when it is an epic, else
-  the parent of the selected bead. `Enter` sends `Cmd::CreateBead`.
+- The parent choices of a new bead are no parent, the parent of the
+  selected bead and the selected bead. The default is the selected bead when
+  it is an epic, else the parent of the selected bead. `Enter` sends
+  `Cmd::CreateBead`.
 - After `bd create`, the TUI reloads the snapshot and selects the new bead.
   When the filter hides the new bead, the selection stays and a message tells
   the user. After a failure, the TUI shows the error, and the next `+` opens
@@ -2944,12 +3065,11 @@ terminal too.
 - `e` opens the same form with the values of the selected bead, from the
   snapshot (`bd list` gives the text fields, the assignee and the labels).
   The title of the form is `Edit <id>`, and the status bar shows
-  `⏎ save the changes`.
-  The type choices also have the type of the bead when it is not one of the
-  five types. The parent choices are no parent, the current parent, and the
-  parents of the current parent up to the root. A bead below the bead cannot
-  be the parent, because `bd` refuses a cycle. `e` does nothing on the
-  project section.
+  `⏎ save the changes`. The type choices also have the type of the bead when
+  it is not one of the five types. The parent choices are no parent, the
+  current parent, and the parents of the current parent up to the root. A
+  bead below the bead cannot be the parent, because `bd` refuses a cycle.
+  `e` does nothing on the project section.
 - `Enter` compares the values with the values at the open of the form. It
   sends `Cmd::Bead(BeadAction::Edit)` with only the changed fields. With no
   change, the form closes with a message and sends nothing. After a success,
@@ -2975,13 +3095,9 @@ terminal too.
 - `Ctrl-g` opens the text of a multi-line field of the form in the editor:
   the description, the design, the acceptance criteria or the notes. When
   the editor exits with success, the text of the file replaces the text of
-  the field. The
-  spaces and line breaks at the end go away. The form stays open, and
-  `Enter` sends the values as before. `Ctrl-g` in a one-line field does
-  nothing.
-- In the prompt dialog (`p`), `Ctrl-g` opens the text of the input in the
-  editor. When the editor exits with text, `bdm` sends the text as one
-  prompt (8.8). An empty file cancels the prompt, as in `git commit`.
+  the field. The spaces and line breaks at the end go away. The form stays
+  open, and `Enter` sends the values as before. `Ctrl-g` in a one-line field
+  does nothing.
 - The editor is `$VISUAL`, else `$EDITOR`, else `ui.editor`, else `vi`. An
   empty value counts as not set. `bdm` runs the editor as git does:
   `sh -c '<editor> "$1"' sh <file>`. Thus a value with arguments, for example
@@ -2989,10 +3105,9 @@ terminal too.
   editor value comes only from the environment of the user or from the
   global file (11), never from bead text.
 - The file is `<data>/edit/<label>-<pid>-<n>.md` with the mode 600 (10.1).
-  The label is the bead id and the field, `new` and the field for a new
-  bead, or the session name for a prompt. A character other than a letter,
-  a digit, `.`, `_` or `-` becomes `-`. `bdm` removes the file after the
-  edit.
+  The label is the bead id and the field, or `new` and the field for a new
+  bead. A character other than a letter, a digit, `.`, `_` or `-` becomes
+  `-`. `bdm` removes the file after the edit.
 - The main loop runs the editor with the steps of an attach (8.8). It stops
   the event stream, calls `Term::suspend`, and waits for the editor. Then it
   calls `Term::resume`, makes a new event stream, and sends `Tick` and
@@ -3050,11 +3165,11 @@ terminal too.
 - `P` starts a project session from each row and selects the section.
   When a project session is live, `P`, and `s` on the section, ask
   `Start a second agent on the project root? y/n`.
-- `Enter`, `f`, `p`, `x`, `r`, `[` and `]` work on the selected project
+- `Enter`, `f`, `x`, `r`, `[` and `]` work on the selected project
   session as on the sessions of a bead. `n` and `N` go through the section
-  before the first bead.
+  before the pull request section and the first bead.
 - The title row has only the Details view: the project summary. The Agent
-  tab is unused. The agent keys (`f`, `p`, `x`, `r`, `D`, `[`, `]`) on the
+  tab is unused. The agent keys (`f`, `x`, `r`, `D`, `[`, `]`) on the
   title row show a message that asks for a session row. In the narrow
   layout, `Enter` on the title row opens the right panel. In the wide
   layout, `Enter` on the title row does nothing. On a session row, `Tab`
@@ -3231,8 +3346,9 @@ terminal too.
     terminal does not tell if it accepts the sequence. Some terminals
     accept it only after a setting, and an outer tmux needs
     `set-clipboard on`.
-  - The status bar shows `Copied <n> lines to the clipboard.`, or
-    `Sent <n> lines to the clipboard of the terminal (OSC 52).`.
+  - The status bar shows `Copied <label> to the clipboard.`, or
+    `Sent <label> to the clipboard of the terminal (OSC 52).`. The label
+    of a selection is the number of lines, for example `3 lines`.
 - During the live focus, the wheel over the right panel scrolls as above,
   and a drag selects text. A left click in the tree panel ends the focus
   without a message, and then does the click as above: on a row, it
@@ -3250,8 +3366,9 @@ terminal too.
   the same functions as the view: `layout::compute` for the panels,
   `hit::tree_lines` for the lines of the tree panel (the project section
   with `project_window`, the beads from `tree_offset` with their terminal
-  rows, and the empty lines between root groups), and `hit::title_tabs` for the positions of the
-  view tabs. Thus a click hits the row or the tab that the screen shows.
+  rows, and the empty lines between root groups), and `hit::title_tabs` for
+  the positions of the view tabs. Thus a click hits the row or the tab that
+  the screen shows.
 - Mouse events change the state only through `update`. Tests call `update`
   with `Msg::Mouse` and need no terminal. The tests draw the screen with
   the view and click at the drawn text.
@@ -3263,6 +3380,38 @@ terminal too.
   tmux option `mouse` off. With `mouse` on, the default bindings of tmux
   send the clicks, the drags and the wheel to a pane that reads the mouse. The TUI does not change the
   `tmux.conf` of its own tmux server (8.2).
+
+### 9.10 Terminal title
+
+- `terminal.rs` sets the terminal title when it takes the terminal: at the
+  start, and after each attach and each editor. The title is the project
+  name, then `bdm`, for example `myapp · bdm`. The name comes first,
+  because a narrow tab shows only the start of the title. Thus two `bdm`
+  windows of two projects have different titles.
+- The project name is the directory name of the project root: the function
+  `project_dir_name`, which also gives the session names (8.12). The name
+  has at most 40 characters. A project root below the git top level, for
+  example in a monorepo, gives the name of its own directory. A project
+  root in a linked worktree gives the name of the worktree directory, not
+  the name of the main worktree. Thus the title and the session names use
+  the same name, and the start needs no git call.
+- The function `terminal::title` removes the control characters
+  (`char::is_control`: C0, DEL and C1) from the name. ESC or BEL in a
+  directory name can end the OSC sequence and write other escape
+  sequences. A name without other characters gives the title `bdm`.
+- `enter` writes `CSI 22;0t` (XTWINOPS) first: the terminal puts the title
+  of the user on its title stack. Then `enter` writes the title with OSC 0
+  (crossterm `SetTitle`). `leave` writes `CSI 23;0t`: the terminal takes
+  the title of the user from the stack. The flag `TITLE` lets `leave` pop
+  only once for each push, also when the panic hook runs after an attach.
+  An attach calls `leave`, then `enter`, so the user has the own title
+  during the attach, and the TUI title comes back after the attach.
+- A terminal without the title stack ignores `CSI 22;0t` and `CSI 23;0t`.
+  Then the title `myapp · bdm` stays after the exit and during an attach,
+  until the shell or another program sets the title again.
+- Tests write `enter` and `leave` to a `Vec<u8>` and check the bytes: the
+  order of the sequences, one pop for each push, and one OSC sequence for a
+  directory name with ESC and BEL.
 
 ## 10. Persistence and start-up
 
@@ -3283,7 +3432,7 @@ terminal too.
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
-| `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field or a prompt while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
+| `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
 | `<git top level>/.bdm/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdm/worktrees/.gitignore` has `*`. | `bdm`, then the agent. |
 
 `<config>` and `<data>` come from the `directories` crate. On Linux they are
@@ -3392,28 +3541,30 @@ can come from anybody. `bdm` ignores the keys `bd_path`, `agents.*.command`,
 `agent.worktree_dir` in `.bdm.toml`, and shows a warning. The first four
 start programs. The fifth one can turn off the permission prompts of the
 agent. The last one selects where `git worktree add` writes the files of
-the repository. Thus
-only the global file can set them. For the same reason, `bdm` ignores
-`beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they select
-the server that gets the bead data and the file that `bdm` sends as a token
-(7.6). `beads.http_addr` must be a loopback IP address in all files.
+the repository. Thus only the global file can set them.
+
+beads has the same rule for `.beads/.env`. For the same reason, `bdm`
+ignores `beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they
+select the server that gets the bead data and the file that `bdm` sends as
+a token (7.6). `beads.http_addr` must be a loopback IP address in all files.
 `bdm` also ignores `ui.editor` in `.bdm.toml`, with a warning, because it
-starts a program. A project session does not use `agents.*.args` and
-`agents.*.permission_mode` at all (8.12).
+starts a program. `bdm` also ignores the `[tmux]` section in `.bdm.toml`,
+with a warning, because all projects share one tmux server. A project
+session does not use `agents.*.args` and `agents.*.permission_mode` at all
+(8.12).
+
 The sandbox keys follow the same rule. `.bdm.toml` can set
 `agent.sandbox = true`. `bdm` ignores another value of `agent.sandbox` and
 the keys `agent.sandbox_write`, `agent.sandbox_read`,
 `agent.sandbox_domains`, `agent.sandbox_env`, `agent.sandbox_sockets` and
 `agent.sandbox_local_ports` in `.bdm.toml`, with a warning, because they
 turn off or widen the sandbox (8.13).
+
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global
 file. The system prompt goes to Codex as one TOML string (8.1), so a
 project file cannot set other Codex keys with it.
-beads has the same rule for `.beads/.env`. `bdm` also ignores the `[tmux]`
-section in `.bdm.toml`, with a warning, because all projects share one tmux
-server.
 
 ## 12. Errors and logs
 
@@ -3444,9 +3595,9 @@ server.
 | Contract | `BeadsSync` with the real `bd`. | A `bd update` loads only its bead, and a `bd dolt pull` from a second clone loads all beads. A second start gets only the record after the saved record. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Contract | `bd` JSON shape. | Real `bd` in a temporary workspace. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
-
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
-| Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form and the prompt after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
+| Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
+| Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 
@@ -3467,8 +3618,8 @@ made with `bd` in a second terminal is visible in 2 seconds or less.
 
 ### Phase 1: version 1
 
-tmux wrapper, agent definition, start, stop, resume, attach, prompt, `bdm
-hook`, status detection, `PaneStream`, session store, reconciliation, and the
+tmux wrapper, agent definition, start, stop, resume, attach, `bdm hook`,
+status detection, `PaneStream`, session store, reconciliation, and the
 CLI commands `start`, `ls`, `attach` and `stop`.
 
 **Exit check**:
@@ -3571,21 +3722,22 @@ compares each `HttpClient` operation with the CLI.
    refuses the start, and the bead stays open without an assignee.
 
 **Result**: done on macOS with Claude Code 2.1.337, `bd` 1.3.4 and the
-`haiku` model. Step 1: the read of `~/.zshrc`, the write of a file in the
-home directory, `git branch -f main`, `git config user.name` and the writes
-to `/Users/Shared` and `/private/tmp` failed. A connection to `example.com`
+`haiku` model. Step 1: these actions failed: the read of `~/.zshrc`, the
+write of a file in the home directory, `git branch -f main`,
+`git config user.name`, and the writes outside the worktree to a shared
+folder and to the system temporary folder. A connection to `example.com`
 showed the network question. Bash writes to `.claude/settings.json` and
 `.claude/settings.local.json` in the worktree failed, and the Write tool
 could write in the worktree but not in the project root. The agent got
-only `PATH`, `HOME`, `USER`,
-`LOGNAME`, `SHELL`, `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, `TMPDIR` and the
-variables of `bdm`. Step 2: the commit on `bead/<id>` worked. The first run
-found that `bd` failed on `~/.dolt`; the Dolt root of 8.13 is the fix, and
-the second run updated the bead. Step 3: as described. A third run
-checked a session in the project root: the renames of `.bdm` and `.git`,
-and the writes to the `.git` file of another worktree, to `.claude/hooks/`
-and to `.git/commondir`, failed. A write of a new file in the project root
-worked.
+only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`,
+`LANG`, `LC_ALL`, `TMPDIR` and the variables of `bdm`.
+
+Step 2: the commit on `bead/<id>` worked. The first run found that `bd`
+failed on `~/.dolt`. The Dolt root of 8.13 is the fix, and the second run
+updated the bead. Step 3: as described. A third run checked a session in
+the project root: the renames of `.bdm` and `.git`, and the writes to the
+`.git` file of another worktree, to `.claude/hooks/` and to
+`.git/commondir`, failed. A write of a new file in the project root worked.
 
 ## 15. Risks and open questions
 
@@ -3603,7 +3755,8 @@ worked.
 3. **Changes in the Claude Code screen**: pane patterns break when Claude Code
    changes its UI. The hooks are the main source for this reason, but the
    permission prompt needs the pane rule for a fast `Waiting` (8.6). Keep the
-   pane fixtures up to date (`tests/fixtures/panes/README.md`).
+   pane fixtures up to date
+   (`crates/beadmux-core/tests/fixtures/panes/README.md`).
    The keys of `[sandbox.settings]` in `claude.toml` follow Claude Code
    2.1.337 (8.13). `failIfUnavailable` makes Claude Code refuse to start
    when its sandbox program does not work. But a renamed key can turn off a
@@ -3678,7 +3831,6 @@ worked.
     `.gitignore` (for example some file watchers and search tools) see each
     worktree as more source files. Set `agent.worktree_dir` to a directory
     outside the repository to prevent this (8.9).
-
 16. **The terminal emulation of the pane mirror** (phase 3): the `vt100`
     crate is not tmux. It does not know the modes DECAWM (no automatic
     wrap) and IRM (insert), it ignores strikethrough and blink, and its
@@ -3709,17 +3861,26 @@ The limit: while no TUI runs, `bdm` sends no desktop notifications.
 
 The design draft is in the design field of bead bdd-7vp.6: an HTTP API on
 `127.0.0.1` with a new token at each start, a WebSocket with the output of
-the pane mirror for xterm.js, and a new crate `beadmux-daemon`. `beadmux-core` does
-not depend on the TUI, so a later daemon can use it without changes
-(principle 4).
+the pane mirror for xterm.js, and a new crate `beadmux-daemon`.
+`beadmux-core` does not depend on the TUI, so a later daemon can use it
+without changes (principle 4).
 
 ## 17. References
 
-- aoe glossary: `CONTEXT.md` in agent-of-empires.
-- aoe Claude Code hook mapping: `assets/agents/claude.toml`.
-- aoe status detection: `src/tmux/status_detection.rs` and
-  `src/tmux/detect/manifests/claude.toml`.
-- aoe visual rules: `DESIGN.md`, section "TUI".
-- beads overview: `README.md` in beads.
-- beads dependencies: `docs/cli-reference/dep.md`.
-- beads events journal: `docs/cli-reference/events.md`.
+- aoe glossary:
+  [`CONTEXT.md`](https://github.com/agent-of-empires/agent-of-empires/blob/main/CONTEXT.md).
+- aoe Claude Code hook mapping:
+  [`assets/agents/claude.toml`](https://github.com/agent-of-empires/agent-of-empires/blob/main/assets/agents/claude.toml).
+- aoe status detection:
+  [`src/tmux/status_detection.rs`](https://github.com/agent-of-empires/agent-of-empires/blob/main/src/tmux/status_detection.rs)
+  and
+  [`src/tmux/detect/manifests/claude.toml`](https://github.com/agent-of-empires/agent-of-empires/blob/main/src/tmux/detect/manifests/claude.toml).
+- aoe visual rules:
+  [`DESIGN.md`](https://github.com/agent-of-empires/agent-of-empires/blob/main/DESIGN.md),
+  section "TUI".
+- beads overview:
+  [`README.md`](https://github.com/gastownhall/beads/blob/main/README.md).
+- beads dependencies:
+  [`docs/cli-reference/dep.md`](https://github.com/gastownhall/beads/blob/main/docs/cli-reference/dep.md).
+- beads events journal:
+  [`docs/cli-reference/events.md`](https://github.com/gastownhall/beads/blob/main/docs/cli-reference/events.md).

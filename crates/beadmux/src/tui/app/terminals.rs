@@ -90,7 +90,10 @@ impl App {
             .terminals_of(id)
             .into_iter()
             .map(|t| SubRow::Terminal(t.name.clone()));
-        let prs = self.prs_of(id).into_iter().map(|pr| SubRow::Pr(pr.number));
+        let prs = self
+            .prs_of(id)
+            .into_iter()
+            .map(|pr| SubRow::Pr(pr.number()));
         terminals.chain(prs).collect()
     }
 

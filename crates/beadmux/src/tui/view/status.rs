@@ -85,7 +85,6 @@ impl Hints {
 fn hint_set(app: &App) -> Hints {
     let set = match app.overlay {
         Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
-        Some(Overlay::Prompt { .. }) => keymap::PROMPT_HINTS,
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::AgentMenu { ref bead, .. }) if *bead == PROJECT_ID => {

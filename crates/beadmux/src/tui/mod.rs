@@ -34,7 +34,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::terminal::WindowMode;
-use beadmux_core::{JournalMarkFile, UiStateFile};
+use beadmux_core::{JournalMarkFile, UiStateFile, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
@@ -46,6 +46,9 @@ use self::editor::Editor;
 use self::exec::Executor;
 use self::terminal::Term;
 use crate::context::{AppContext, ToolState};
+
+/// The time between two steps of the animation of the push marker.
+const ANIMATION_STEP: Duration = Duration::from_millis(500);
 
 /// Runs the TUI until the user quits. The agents continue to run.
 pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
@@ -72,6 +75,8 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         .or_else(|| workspace.prefix.clone())
         .unwrap_or_default();
     let ui_state = UiStateFile::for_workspace(&paths, &workspace.path);
+    // The terminal title uses the name of the session names.
+    let name = project_dir_name(&project_root);
     let project = ProjectInfo {
         root: project_root,
         workspace: workspace.path.clone(),
@@ -110,7 +115,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         journal_mark,
         tx,
     );
-    let result = match Term::enter(config.ui.mouse).context("cannot set up the terminal") {
+    let result = match Term::enter(config.ui.mouse, &name).context("cannot set up the terminal") {
         Ok(mut term) => {
             let runtime = runtime.as_ref();
             main_loop(&mut app, &mut term, &mut exec, runtime, &editor, &mut rx).await
@@ -143,13 +148,16 @@ async fn main_loop(
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut animation = tokio::time::interval(ANIMATION_STEP);
+    animation.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut animated = false;
     loop {
         while let Some(cmd) = queue.pop_front() {
             match cmd {
                 Cmd::Quit => return Ok(()),
                 Cmd::Bell => term.bell()?,
-                Cmd::Copy(text) => {
-                    let msg = copy(term, &text).await;
+                Cmd::Copy { text, label } => {
+                    let msg = copy(term, &text, &label).await;
                     queue.extend(update(app, msg));
                 }
                 Cmd::Attach(name) => {
@@ -184,6 +192,13 @@ async fn main_loop(
         if app.take_dirty() {
             term.draw(app)?;
         }
+        // An idle interval ticks at once. A new animation shows its first
+        // step for a full step.
+        let animates = app.animates();
+        if animates && !animated {
+            animation.reset();
+        }
+        animated = animates;
         let msg = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
@@ -199,6 +214,7 @@ async fn main_loop(
             },
             Some(msg) = rx.recv() => msg,
             _ = ticker.tick() => Msg::Tick(Utc::now()),
+            _ = animation.tick(), if animates => Msg::Animate,
         };
         queue.extend(update(app, msg));
         while let Ok(msg) = rx.try_recv() {
@@ -234,25 +250,20 @@ async fn open_editor(
     Ok(Msg::EditorClosed { target, result })
 }
 
-/// Copies the selected text to the system clipboard: with a clipboard
-/// program, else with the OSC 52 sequence of the terminal (ARCHITECTURE
-/// 9.9). The terminal does not tell if it accepts the sequence.
-async fn copy(term: &mut Term, text: &str) -> Msg {
-    let rows = text.split('\n').count();
-    let lines = if rows == 1 {
-        "1 line".to_owned()
-    } else {
-        format!("{rows} lines")
-    };
+/// Copies `text` to the system clipboard: with a clipboard program, else
+/// with the OSC 52 sequence of the terminal (ARCHITECTURE 9.9). `label`
+/// names the text in the message. The terminal does not tell if it accepts
+/// the sequence.
+async fn copy(term: &mut Term, text: &str, label: &str) -> Msg {
     match clipboard::to_program(text).await {
-        Ok(_) => Msg::ActionDone(format!("Copied {lines} to the clipboard.")),
+        Ok(_) => Msg::ActionDone(format!("Copied {label} to the clipboard.")),
         Err(errors) => {
             if !errors.is_empty() {
                 tracing::warn!(?errors, "no clipboard program works");
             }
             match term.set_clipboard(text) {
                 Ok(()) => Msg::ActionDone(format!(
-                    "Sent {lines} to the clipboard of the terminal (OSC 52)."
+                    "Sent {label} to the clipboard of the terminal (OSC 52)."
                 )),
                 Err(e) => Msg::ActionFailed(format!("Cannot copy the text: {e}")),
             }

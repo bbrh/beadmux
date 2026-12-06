@@ -32,12 +32,15 @@ Type "s"
 Wait+Screen@30s /2 agents/
 Sleep 2s
 
-# Send a prompt to the selected agent.
-Type "p"
+# Type a prompt into the selected agent with the live focus, then end the
+# focus.
+Enter
 Sleep 1s
 Type "Use pdf-lib for the invoice."
 Enter
-Sleep 3s
+Sleep 1s
+Ctrl+Q
+Sleep 2s
 
 Show
 Screenshot docs/screenshot.png

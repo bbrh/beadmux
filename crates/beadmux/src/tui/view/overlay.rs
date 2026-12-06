@@ -1,5 +1,5 @@
-//! Dialogs over the main screen: help, prompt and close reason inputs, the
-//! status menu, the agent menu, the terminal menu, the base branch menu of
+//! Dialogs over the main screen: help, the close reason input, the status
+//! menu, the agent menu, the terminal menu, the base branch menu of
 //! a pull request, the bead form, confirmations and errors.
 
 use beadmux_beads::BeadId;
@@ -22,10 +22,6 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     match app.overlay.as_ref()? {
         Overlay::Filter(_) => None,
         Overlay::Help { scroll, query } => Some(help(app, *scroll, query, area, buf)),
-        Overlay::Prompt { bead, input, .. } => {
-            let title = format!(" Prompt for {} ", label(bead));
-            Some(input_dialog(area, buf, &title, input, ""))
-        }
         Overlay::CloseReason { bead, input } => {
             let title = format!(" Close {bead} ");
             Some(input_dialog(area, buf, &title, input, "Reason (optional)"))

@@ -19,7 +19,6 @@ resume_args = ["--session", "{session_id}"]
 # OpenCode has no flag for a system prompt or for a permission mode.
 # The `=` form keeps a prompt that starts with `-` a prompt.
 prompt_args = ["--prompt={prompt}"]
-send_enter_delay_ms = 150
 
 # No [[hooks]]: OpenCode has plugins, but no hook commands. The pane rules
 # give the status.

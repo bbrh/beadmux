@@ -20,8 +20,6 @@ pub enum When {
     Start,
     /// tmux runs.
     Tmux,
-    /// tmux runs, and the selected row has a live agent.
-    Live,
     /// tmux runs, and the selected row is a terminal or has a live agent.
     Pane,
     /// tmux runs, and the selected row has an exited agent.
@@ -110,7 +108,6 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (EXIT_KEY, "End the focus: keys go to bdm again", When::Pane),
             ("f", "Attach full screen (detach: ^b d)", When::Pane),
-            ("p", "Send a prompt to the agent", When::Live),
             ("x", "Stop the agent or the terminal", When::Pane),
             ("r", "Resume the exited agent", When::Exited),
             (
@@ -128,6 +125,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Start a terminal in the project root or a worktree",
                 When::Tmux,
             ),
+            (
+                "Y",
+                "Copy the directory of the agent or the terminal",
+                When::Always,
+            ),
         ],
     ),
     (
@@ -139,6 +141,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("o", "Reopen a closed bead", When::ClosedBead),
             ("+", "Create a new bead", When::Always),
             ("e", "Edit the bead in the form", When::Bead),
+            ("y", "Copy the bead id", When::Bead),
             ("R", "Reload the beads and the pull requests", When::Always),
         ],
     ),
@@ -172,7 +175,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "^g",
-                "Open the text field or the prompt in the editor",
+                "Open the text field of the bead form in the editor",
                 When::Always,
             ),
             ("?", "Show this help", When::Always),
@@ -227,7 +230,6 @@ pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
 /// The hints for a bead with a live agent session.
 pub const LIVE_HINTS: &[(&str, &str)] = &[
     ("⏎", "focus"),
-    ("p", "prompt"),
     ("x", "stop"),
     ("f", "full screen"),
     ("tab", "view"),
@@ -291,9 +293,6 @@ pub const CLOSED_HINTS: &[(&str, &str)] = &[
 
 /// The hints while the filter input is open.
 pub const FILTER_HINTS: &[(&str, &str)] = &[("⏎", "keep"), ("esc", "clear"), ("↑↓", "move")];
-
-/// The hints while the prompt input is open.
-pub const PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("^g", "editor"), ("esc", "cancel")];
 
 /// The hints while the input for the close reason is open.
 pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];

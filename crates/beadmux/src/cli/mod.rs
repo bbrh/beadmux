@@ -115,8 +115,9 @@ enum Command {
     Remove {
         /// A session name, or a bead id with one exited agent session.
         target: String,
-        /// Also delete the branch with `git branch -d`. git keeps a branch
-        /// that is not merged; then the exit status is 1.
+        /// Also delete the branch with `git branch -d`, or as the branch of
+        /// a merged pull request (gh). A branch that is not merged stays;
+        /// then the exit status is 1.
         #[arg(long)]
         delete_branch: bool,
         /// Remove without a confirmation. Without a terminal, bdm asks for
