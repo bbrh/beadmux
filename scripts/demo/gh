@@ -1,0 +1,106 @@
+#!/bin/sh
+# A fake `gh` for the demo of bdm (scripts/demo.sh). It knows only the calls
+# of bdm and of the demo agent, and keeps the pull requests in a file next
+# to its directory. The remote `origin` of the demo is a local bare
+# repository, so a merge is a squash commit in that repository.
+set -eu
+
+STATE="$(cd "$(dirname "$0")/.." && pwd)/gh-prs"
+touch "$STATE"
+TAB=$(printf '\t')
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+url() { printf 'https://git.example.com/demo/project/pull/%s' "$1"; }
+origin() { git remote get-url origin; }
+
+# Prints the value of the flag `--<name>=<value>` or `--<name> <value>`.
+flag() {
+  name=$1
+  shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      "--$name="*) printf '%s' "${1#--"$name"=}"; return ;;
+      "--$name") printf '%s' "${2:-}"; return ;;
+    esac
+    shift
+  done
+}
+
+# The state file has one line for each pull request:
+# number, state, head, base, head commit, update time, title.
+list() {
+  state=$1
+  first=1
+  printf '['
+  while IFS="$TAB" read -r n st head base oid at title; do
+    [ "$st" = "$state" ] || continue
+    [ $first -eq 1 ] || printf ','
+    first=0
+    printf '{"number":%s,"title":"%s","url":"%s","headRefName":"%s",' \
+      "$n" "$(esc "$title")" "$(url "$n")" "$head"
+    printf '"headRefOid":"%s","baseRefName":"%s","isDraft":false,' "$oid" "$base"
+    printf '"isCrossRepository":false,"author":{"login":"demo"},'
+    printf '"reviewDecision":"REVIEW_REQUIRED",'
+    printf '"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],'
+    printf '"updatedAt":"%s"}' "$at"
+  done < "$STATE"
+  printf ']\n'
+}
+
+case "${1:-} ${2:-}" in
+  "auth status")
+    echo "git.example.com"
+    echo "  ✓ Logged in to git.example.com account demo (demo)"
+    ;;
+  "pr view")
+    branch=$3
+    found=$(awk -F "$TAB" -v b="$branch" '$3 == b { r = $1 FS $2 } END { print r }' "$STATE")
+    if [ -z "$found" ]; then
+      echo "no pull requests found for branch \"$branch\"" >&2
+      exit 1
+    fi
+    printf '{"url":"%s","state":"%s"}\n' "$(url "${found%%"$TAB"*}")" "${found#*"$TAB"}"
+    ;;
+  "pr create")
+    shift 2
+    base=$(flag base "$@")
+    head=$(flag head "$@")
+    title=$(flag title "$@")
+    oid=$(git -C "$(origin)" rev-parse "refs/heads/$head")
+    n=$(($(wc -l < "$STATE") + 1))
+    printf '%s\tOPEN\t%s\t%s\t%s\t%s\t%s\n' "$n" "$head" "$base" "$oid" "$(now)" "$title" >> "$STATE"
+    echo "Creating pull request for $head into $base"
+    url "$n"
+    echo
+    ;;
+  "pr list")
+    shift 2
+    list "$(flag state "$@" | tr '[:lower:]' '[:upper:]')"
+    ;;
+  "pr merge")
+    n=$3
+    line=$(awk -F "$TAB" -v n="$n" '$1 == n && $2 == "OPEN"' "$STATE")
+    if [ -z "$line" ]; then
+      echo "pull request #$n is not open" >&2
+      exit 1
+    fi
+    IFS="$TAB" read -r _ _ head base oid _ title <<EOF
+$line
+EOF
+    repo=$(origin)
+    tree=$(git -C "$repo" merge-tree --write-tree "refs/heads/$base" "$oid" | head -n 1)
+    commit=$(git -C "$repo" -c user.name=demo -c user.email=demo@example.com \
+      commit-tree "$tree" -p "refs/heads/$base" -m "$title (#$n)")
+    git -C "$repo" update-ref "refs/heads/$base" "$commit"
+    at=$(now)
+    awk -F "$TAB" -v OFS="$TAB" -v n="$n" -v at="$at" \
+      '$1 == n { $2 = "MERGED"; $6 = at } { print }' "$STATE" > "$STATE.new"
+    mv "$STATE.new" "$STATE"
+    echo "✓ Squashed and merged pull request #$n ($title)"
+    ;;
+  *)
+    echo "gh (demo): unknown command: $*" >&2
+    exit 1
+    ;;
+esac

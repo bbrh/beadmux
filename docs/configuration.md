@@ -1,0 +1,117 @@
+# Configuration
+
+Settings are in `config.toml` in the `bdm` config directory
+(`~/.config/bdm` on Linux, `~/Library/Application Support/bdm` on macOS).
+[ARCHITECTURE.md](../ARCHITECTURE.md) section 11 lists all settings. The
+settings of the TUI, the tmux server and the worktrees:
+
+```toml
+[tmux]
+user_config = false     # true: the bdm tmux server reads ~/.tmux.conf
+control_mode = true     # false: the Agent view captures the pane every 100 ms, not through tmux control mode
+
+[agent]
+worktree = true         # false: new bead agent sessions run in the project root
+worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
+# base_branch = "main"  # the base branch for the commits that are not merged (default: the branch of the main worktree)
+
+[ui]
+desktop_notify = false  # true: a desktop notification when an agent waits for input
+tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > or a drag of the separator wins until this value changes
+mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
+terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
+# editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
+pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh, also not for the merged pull requests of the worktree state; the section shows only for review agents of a pull request that is not in the list)
+```
+
+Examples of `ui.terminal_command`:
+
+```toml
+[ui]
+terminal_command = ["open", "-a", "Terminal", "{dir}"]     # macOS Terminal
+# terminal_command = ["wezterm", "start", "--cwd", "{dir}"]
+# terminal_command = ["kitty", "--directory", "{dir}"]
+```
+
+`bdm` runs the program in the directory, without a shell. The program gets
+no stdin and no output. An exit with an error status in the first 2 seconds
+shows an error.
+
+The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
+
+## Requirements in detail
+
+- macOS or Linux. The development and the manual tests are on macOS 26.
+  Linux is tested only in CI (`ubuntu-latest`).
+- tmux 3.2 or later.
+- `bd` (beads) 1.3.4 or later, with a workspace in the project (`bd init`).
+  Older versions from 1.0 work without the events journal and the
+  `bd serve` backend. The contract tests ran with `bd` 1.0.5 and `bd` 1.3.4.
+  For more than five busy agents, use the server mode (`bd init --server`)
+  and set `beads.reload_interval_secs = 2`
+  ([ARCHITECTURE.md](../ARCHITECTURE.md) 7.2).
+- The CLI of each agent that you use on the `PATH`: Claude Code (`claude`,
+  the default), Codex (`codex`) or OpenCode (`opencode`). Log in to the agent
+  before you start it in `bdm`.
+- On Linux, `bwrap` (bubblewrap) and `socat` for the sandbox of Claude Code,
+  and `bwrap` for the sandbox of Codex. macOS has the sandbox program
+  `sandbox-exec`.
+- For Shift-Enter in the live focus and in the bead form: a terminal with the
+  kitty keyboard protocol (kitty, Ghostty, WezTerm, or iTerm2 with the
+  protocol on). In other terminals, Shift-Enter is `Enter`. When `bdm` runs
+  inside your own tmux, add `set -s extended-keys always` and
+  `set -s extended-keys-format csi-u` to `~/.tmux.conf`. These settings
+  change the keys of all programs in that tmux server.
+- Optional: the GitHub CLI `gh`, for `bdm pr` and the `u` key. Log in with
+  `gh auth login`, and give the repository a remote `origin`. `bdm doctor`
+  shows `gh` and its login, and a missing `gh` gives only a warning.
+- Rust 1.90 or later to build `bdm`.
+
+To install `bdm` from a clone, not from the repository URL:
+
+```sh
+git clone https://github.com/bbrh/beadmux
+cd beadmux
+cargo install --path crates/beadmux --locked
+```
+
+## The events journal and the `bd serve` backend
+
+`bd` 1.3.4 can write a journal record for each change of a bead. When the
+journal is on, `bdm` loads only the changed beads after a change, not all
+beads. Turn the journal on in the workspace:
+
+```bash
+bd config set events-journal true
+```
+
+Without the journal, `bdm` loads all beads after each change, as before.
+The setting `beads.journal = false` stops the journal follow of `bdm`.
+
+By default, `bdm` runs the `bd` CLI for each command. The `http` backend
+sends HTTP requests to `bd serve` instead. To use it:
+
+1. Use the server mode in a git repository: `bd init --server`.
+2. Turn the events journal on (see above).
+3. Start `bd serve` in the project on a fixed loopback port, and keep it
+   running, for example in a tmux window or under launchd or systemd.
+   `bdm` does not start `bd serve`.
+
+   ```bash
+   bd serve --addr 127.0.0.1:8411
+   ```
+
+4. Add these settings to the global `config.toml`:
+
+   ```toml
+   [beads]
+   backend = "http"
+   http_addr = "127.0.0.1:8411"           # a loopback address; only the global file sets it
+   # http_token_file = "/path/to/token"   # only when bd serve runs with --auth-token-file
+   ```
+
+At the start, `bdm` checks that `bd serve` serves the workspace of the
+current directory. Else `bdm` shows a warning and runs `bd`. Thus the other
+projects use the CLI. `bdm` ignores `http_addr` and `http_token_file` in a
+`.bdm.toml`, because a repository must not select where `bdm` sends the bead
+data. [ARCHITECTURE.md](../ARCHITECTURE.md) 7.3 and 7.6 give the details.

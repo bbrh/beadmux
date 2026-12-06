@@ -1,7 +1,8 @@
 # Architecture
 
 This document gives the design of beadmux. [README.md](README.md) gives the
-purpose and the features. Read the README first.
+purpose, and [docs/guide.md](docs/guide.md) gives the features. Read them
+first.
 
 ## 1. Glossary
 
@@ -3518,7 +3519,7 @@ terminal too.
   the view and click at the drawn text.
 - The mouse capture stops the plain text selection of the terminal, so the
   TUI has its own selection (above). Most terminals also select text with a
-  modifier key and a drag while a program reads the mouse (README). That
+  modifier key and a drag while a program reads the mouse (docs/keys.md). That
   selection can go across the panels and the dialogs. Inside an outer
   tmux, the program in the active pane gets the mouse events also with the
   tmux option `mouse` off. With `mouse` on, the default bindings of tmux

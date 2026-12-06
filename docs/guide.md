@@ -1,0 +1,330 @@
+# The beadmux guide
+
+This guide tells what `bdm` does. [keys.md](keys.md) lists all keys and the
+mouse actions. [configuration.md](configuration.md) lists the settings.
+[ARCHITECTURE.md](../ARCHITECTURE.md) gives the design.
+
+## The screen
+
+`bdm` opens the beads workspace of the current directory. The left panel
+shows the tree of beads. A bead with an agent has a status marker. The right
+panel shows the description of the selected bead, or the live terminal
+output of its agent.
+
+```
+┌ beads · 9 open · 2 agents ──────────────────┬ bdtest-hkd.2 · Session store ──── Agent │ Details ┐
+│ ▾ ○ P1 bdtest-hkd    Epic: auth        ●1 ◆1│ ● Running · claude · 4m                            │
+│     ◐ P2 bdtest-hkd.2  Session store       ●│                                                    │
+│     ○ P2 bdtest-hkd.1  Login form          ◆│ > Implement the session store with redis           │
+│     ⊘ P3 bdtest-hkd.3  Logout button        │                                                    │
+│ ▸ ○ P2 bdtest-k2m    Epic: billing          │ ● Read(src/session/store.rs)                       │
+│   ✓ P4 bdtest-a91    Fix typo in footer     │ ● Update(src/session/store.rs)                     │
+│                                             │   ⎿ Updated src/session/store.rs with 42 additions │
+│                                             │                                                    │
+├─────────────────────────────────────────────┴────────────────────────────────────────────────────┤
+│ s start  ⏎ focus  x stop  c claim  C close  tab view  ? help                        bd ✓  tmux ✓ │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Bead markers: `○` open, `◐` in progress, `⊘` blocked, `◌` deferred, `✓` closed.
+Agent markers: `◌` starting, `●` running, `◆` waiting for input, `○` idle,
+`✕` exited. The marker `◌` shows at once when you start an agent. A
+collapsed parent shows the number of agents in its subtree. `±` after an
+agent marker tells that a worktree of the bead has changes that are not
+committed, or commits that are not merged into the base branch. A blinking
+`↑` replaces `±` while `bdm` pushes the branch of the bead and opens its
+pull request, until the list of pull requests loads again.
+
+- A tree of beads from the beads parent-child hierarchy. Each row shows the
+  status, the priority, the id and the title. A bead with an open blocker shows
+  as blocked.
+- The tree shows the beads in three groups, with an empty line between them:
+  the beads in progress, the newest agent first; the other open beads, by
+  priority; and the closed beads, the oldest change first.
+- An agent marker on each bead that has an agent. A collapsed parent shows a
+  count of the agents below it.
+- A right panel with two views:
+  - **Details**: description, design, acceptance criteria, notes,
+    dependencies and comments of the bead.
+  - **Agent**: the live terminal output of the agent on the bead.
+- The tree updates when an agent or a person changes beads.
+- The time of the last change of each bead, at the right side of its row.
+  `bd 5m` shows a change of the bead record. `ag 2h` shows the last hook
+  event of an agent session on the bead. The newer change wins. The age is
+  in minutes, hours or days. When the tree panel is too narrow for the
+  titles, the tree hides the times.
+
+## Agents
+
+- Start a Claude Code agent on a bead with one key. The agent runs in its own
+  tmux session. Before the start, `bdm` claims the bead. The first prompt
+  gives the bead content, so the agent does not need to read the bead first.
+- Agent status (starting, running, waiting, idle, exited) from Claude Code
+  hooks. Pane parsing is the fallback.
+- Type into an agent in the right panel, without a change of layout. `Enter`
+  or a click on the agent gives the keyboard to the agent. `Ctrl-q` or a
+  click on the tree gives it back to the tree.
+- Attach full screen to the tmux session of an agent, and detach back to
+  `bdm`.
+- Agents continue to run when `bdm` exits. `bdm` finds them again at the next
+  start.
+- More than one agent session on a bead. `[` and `]` select the session.
+- Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
+  skips epics, beads with an assignee and beads with a live agent.
+- A desktop notification when an agent waits for input (setting
+  `ui.desktop_notify`, macOS and Linux).
+- A separate configuration for the tmux server of `bdm`, so your
+  `~/.tmux.conf` cannot change the agent panes (setting `tmux.user_config`).
+- The Agent view follows the agent through tmux control mode and a copy of
+  its screen. The output of the agent shows at once, and `bdm` runs no
+  tmux command for the Agent view while the agent writes nothing. The
+  setting `tmux.control_mode = false` goes back to a capture of the pane
+  every 100 ms.
+- Codex and OpenCode agents, next to Claude Code. `bdm start <id> --agent
+  <id>` and the `t` key select the agent of one start. See [agents.md](agents.md).
+- A commit permission in the prompt of a task. The agent commits its work
+  on the session branch `bead/<id>` without a question, then closes the
+  bead. Before the first commit, the agent checks the branch. On another
+  branch, for example in a session in the project root (`w`), the agent asks
+  you before a commit. Before a commit, the agent runs the quality gates of
+  the repository, and it adds only the files of the work. The agent does not
+  push and does not merge into another branch. The setting
+  `agents.<id>.prompt` replaces the prompt, also in `.bdm.toml`. See
+  ARCHITECTURE 8.4.
+- An epic prompt. A start on an epic (`s` in the TUI, or `bdm start <epic
+  id>`) gives the agent the epic prompt instead of the prompt of a task.
+  Claude Code then works as a coordinator: it claims each child, starts one
+  subagent for each child, and closes the epic after the last child. Each
+  subagent makes one commit on the session branch and closes its child. The
+  coordinator adds the comment `<child id> <title>: committed <hash>` to the
+  epic for each child. It runs subagents at the same time only for children
+  that change different files and do not depend on each other. When a child
+  is not clear, the coordinator asks you in its session. Codex and OpenCode
+  do the children one at a time, each with a claim, a commit and a close.
+  The setting `agents.<id>.epic_prompt` replaces the epic prompt, also in
+  `.bdm.toml`. See ARCHITECTURE 8.4.
+
+## Bead actions
+
+- Bead actions in the UI: claim, change the status, close with a reason, and
+  reopen.
+- Create a bead in the UI (`+`). The form fills the screen above the status
+  bar. The title is at the top. The left column has the description, the
+  design, the acceptance criteria and the notes. The right column has the
+  type, the priority, the parent, the assignee and the labels. A narrow
+  terminal shows the right column below the text fields. The parent is the
+  selected bead when it is an epic, else the parent of the selected bead.
+  `bdm` selects the new bead in the tree.
+- Edit a bead in the UI (`e`). The same form shows all these fields of the
+  selected bead. The parent choices are no parent, the current parent, and
+  the parents of the current parent up to the root. `bdm` sends only the
+  changed fields to `bd update`.
+- A long text in the editor (`Ctrl-g`). In a text field of the left column
+  of the bead form, `Ctrl-g` opens the text in the editor. When the editor
+  closes, the text of the file replaces the text of the field, and the form
+  stays open. The editor is `$VISUAL`, else `$EDITOR`, else the setting
+  `ui.editor`, else `vi`. `bdm` runs it as git does, with
+  `sh -c '<editor> "$1"'`, so a value with arguments, for example
+  `code --wait`, works. The editor must wait until you close the file. Only
+  the global configuration file can set `ui.editor`.
+
+## The project root
+
+- A project session: a Claude Code session in the project root, without a
+  bead (`P`, or `bdm start --project`). It gets no prompt and never has a
+  worktree. It does not use the settings `agents.<id>.args` and
+  `agents.<id>.permission_mode`, and it starts with the permission mode
+  `default`. Thus the agent always asks for permissions. The section
+  `⌂ Project root` above the beads shows one row for each project session.
+  Without a project session, the section shows the row
+  `+ Start an agent in the project root`: `Enter` or `s` on this row starts
+  one. The rows of the section:
+
+  ```text
+  ⌂ Project root · main · 3 changed
+    ○ Worktrees and sandboxing for new agents   Idle     4m
+    ◆ claude · started 09:12                    Waiting 12m
+  ```
+
+  The title row shows the branch of the project root and the number of
+  files with changes that are not committed, the untracked files included.
+  A session row shows the status glyph, the label, the status, and the time
+  since the last activity of the agent. The label is the pane title that
+  the agent sets, for example the task title of Claude Code, without the
+  status glyph of the agent. Without a pane title, the label is the agent
+  and the start time in local time. In a narrow tree, the rows hide the
+  time first. The Agent view shows the pane title after the status, also
+  for a bead session. The tmux session name stays in the Agent view.
+- A project summary. The title row `⌂ Project root` is a row of its own:
+  `g`, `Home`, and `k` on the first row below the title row select it. `j`
+  on the title row selects the first session row, or the start row. When the title
+  row is selected, the right panel shows the project summary. On a session
+  row of the section, `Tab` changes the right panel between the agent and
+  the summary. In the narrow layout, `Enter` on the title row opens the
+  right panel. The summary is read-only, and `PgUp` `PgDn` scroll it. It has
+  these sections:
+
+  ```text
+  Path       root ~/demo · beads ~/demo/.beads · backend bd CLI (bd)
+  Git        top level, remotes, branch, upstream (ahead and behind),
+             files (changed, staged, untracked), last commit, lines (+ −)
+  Agents     ● 1 Running · ◆ 1 Waiting · ○ 1 Idle · ✕ 0 Exited, then one
+             line for each live session: bead or project root, agent,
+             status, age
+  Sandboxes  No sandbox
+  Worktrees  each worktree in the worktree directory: name, branch,
+             live, exited or no session, and the git state
+  ```
+
+  `bdm` reads the git data when the summary opens, and again each 5
+  seconds while it is open. git runs without optional locks and with a time
+  limit. A git error shows as a line in its section, and the other sections
+  stay. The remote URLs show without the user name and the password or
+  token. The worktree list comes from `git worktree list`, so it also shows
+  the worktrees without a session record. The worktrees with work come
+  first.
+
+## Worktrees
+
+- A git worktree for each new bead agent session, with its own branch
+  `bead/<id>`. Thus two agents do not change the same files. The `w` key and
+  `bdm start --no-worktree` start an agent in the project root. The setting
+  `agent.worktree = false` stops the worktrees. When the project is not in a
+  git repository, the agent runs in the project root and `bdm` shows a
+  warning. A project session never has a worktree. The worktrees are in
+  `.bdm/worktrees/` below the git top level, and git ignores this directory.
+  The setting `agent.worktree_dir` selects another directory, for example a
+  directory next to the project. A symbolic link in the repository cannot
+  move a relative worktree directory outside the repository or into `.git`:
+  `bdm` then refuses the start. Stop and resume keep the worktree. The `D`
+  key and `bdm remove` remove the worktree and the record of an exited
+  agent after a confirmation, with `git worktree remove` without `--force`.
+  git keeps a worktree with changes or untracked files, and `bdm` shows the
+  message of git. The branch stays, unless you ask `bdm` to delete it with
+  `git branch -d` (never `-D`). When git refuses the branch of a squash
+  merge, `bdm` deletes the branch only when the head of a merged pull
+  request has the branch head (see below). The terminals in the worktree
+  stop after the removal. `bdm` never removes a worktree on its own. For an
+  exited agent without a worktree, for example a project session, `D` and
+  `bdm remove` remove only the record, and the files do not change.
+- The git state of each worktree, also after the agent exits. The Agent view
+  shows it after the branch, for example
+  `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`. `changed` counts the
+  changed files and the untracked files. `not in main` counts the commits of
+  the branch that are not merged into the base branch. A clean and merged
+  worktree shows no count. The tree shows `±` on the bead, and `bdm ls` shows the
+  columns CHANGED and UNMERGED. The base branch is the setting
+  `agent.base_branch`, else the branch of the main worktree. `bdm` checks the
+  worktrees every 5 seconds, and when an agent becomes idle or exits. A
+  missing worktree shows `git state unknown`. The changes in the work tree
+  of a git submodule do not count. A squash merge or a rebase merge, for
+  example on GitHub, makes new commits. So a commit also counts as merged
+  when the base branch has a commit with the same change, or when it is in
+  the head of one of the last 100 pull requests that were merged into the
+  base branch (`gh pr list --state merged`: in the TUI at most one call
+  each minute, in `bdm ls` and `bdm pr` one call for each run).
+  A commit after the merge counts again. Without `gh`, and with
+  `ui.pull_requests = "off"`, the commits of a squash merge stay in the
+  count. `git branch -d` refuses the branch after a squash merge. Then the
+  removal (`D`, `bdm remove --delete-branch`) deletes the branch with
+  `git update-ref -d` when the head of a merged pull request has the branch
+  head. Without `gh`, the branch stays. See ARCHITECTURE 8.9.
+
+## Pull requests and review agents
+
+- A pull request of a session branch (`u`, or `bdm pr`). The agent does not
+  push: `bdm` pushes the branch on the host with your git and `gh` login.
+  The sandbox and the prompt of the agent stay the same, so the agent gets
+  no access to the git host and no token. `u` opens a menu of base
+  branches: first the base branch, then the local branches, then the
+  branches of `origin`. `bdm` refuses a branch without commits that are not
+  in the base branch. For changes that are not committed, the TUI asks for
+  a confirmation and `bdm pr` writes a warning: the pull request does not
+  contain them. `bdm` runs `git push -u origin <branch>` in the project
+  root. When the branch has an open pull request, the push updates it and
+  `bdm` makes no second pull request. Else `gh pr create` opens a pull
+  request with the title of the bead. The body has the bead id, the
+  description of the bead and the commit subjects. `bdm` shows the URL and
+  adds the comment `PR: <url>` to the bead with `bd comments add`. The tree
+  shows a blinking `↑` on the bead from `u` until the list of pull requests
+  loads again. See ARCHITECTURE 8.15.
+- The section `Pull requests` below `⌂ Project root` lists the open pull
+  requests of the repository: by default your pull requests (`gh pr list
+  --author @me`), and with `M` the pull requests of all authors. Each row
+  shows the checks (`✓` passing, `✕` failing, `◌` pending), the number, the
+  title, `draft` or the review decision, and the age of the last change.
+  A pull request of a session branch (`bead/<id>` or `bead/<id>-<n>`) also
+  has a row below its bead. A closed bead with an open pull request stays
+  in the tree. Select a row to see the branches, the author, the checks
+  and the URL in the right panel. `h` `l` and space on the section hide or
+  show its rows. `bdm` loads the list at the start, every 60 seconds, after
+  `u` and on `R`. Without `gh`, and in a repository without a GitHub
+  remote, there is no list. Set `ui.pull_requests = "off"` to remove the
+  list and the calls of `gh`. Without a list, the section does not show,
+  but a pull request with review agents still shows its rows (see below).
+  See ARCHITECTURE 8.16.
+- Review agents on a pull request: `s` on a pull request row starts an
+  agent that reviews the pull request, and `t` selects the agent first.
+  Each review agent runs in its own new worktree with the head commit of
+  the pull request checked out, without a branch. `bdm` fetches
+  `refs/pull/<n>/head` from `origin` when the repository does not have the
+  commit. The agent writes its findings to a comment on the bead of the
+  pull request, or to its terminal when the pull request has no bead. It
+  does not change the files, commit, push or write to the pull request.
+  The review agents of a pull request have a mark on its row, and the
+  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. `n` `N` also go
+  to a waiting review agent. When the pull request closes, or `M` removes
+  it from the list, its rows stay as `#<n> not in the list` until `D`
+  removes its last review agent. The setting
+  `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
+  8.17.
+
+## Terminals
+
+- Terminals in the project root and in the worktrees (`T`), for example
+  to run the web server of a worktree. A menu shows the project root and
+  each worktree from `git worktree list`, with its branch. `Enter` starts a
+  shell in the tmux server of `bdm`. The terminal has a row in the tree:
+  below the bead of its worktree, or in the section `⌂ Project root`. The
+  row shows the program that runs in it, for example `$ node`. Select the
+  row to see the live output in the right panel. `Enter` gives the
+  keyboard to the terminal, `f` attaches full screen, and `x` stops it.
+  You can start more than one terminal in a directory. A terminal stays
+  when you leave it or quit `bdm`, until its shell exits. `D` stops the
+  terminals of the worktree that it removes. In the menu, `w` opens the
+  directory in a window outside `bdm` instead: a new window in your tmux
+  when `bdm` runs inside tmux, else the program of the setting
+  `ui.terminal_command`. See ARCHITECTURE 8.14.
+
+## The beads backend
+
+- When the `bd` events journal is on, `bdm` loads only the changed beads
+  after a change. See [configuration.md](configuration.md#the-events-journal-and-the-bd-serve-backend).
+- An optional backend that sends HTTP requests to `bd serve` instead of
+  running the `bd` CLI.
+
+## Commands
+
+```bash
+bdm                             # Open the TUI for the beads workspace of the current directory
+bdm start <bead-id>             # Start a Claude Code agent on a bead in a new git worktree, without the TUI
+bdm start <bead-id> --no-worktree  # Start the agent in the project root (--worktree: always a worktree)
+bdm start <bead-id> --another   # Start one more agent on a bead that has a live agent
+bdm start <bead-id> --agent codex  # Start a different agent: claude, codex or opencode (setting agent.default)
+bdm start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
+bdm start --next                # Start an agent on the next ready bead
+bdm start --project             # Start a project session: the project root, no bead
+bdm ls                          # List the agent sessions, their branches, the git state of their worktrees and their status
+bdm attach <bead-id|session>    # Attach to the tmux session of an agent
+bdm stop <bead-id|session>      # Stop an agent
+bdm resume <bead-id|session>    # Resume an agent that exited
+bdm remove <bead-id|session>    # Remove an exited agent: its record and its worktree (alias rm)
+bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
+bdm pr <bead-id|session>        # Push the branch of an agent and open a pull request with gh
+bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
+bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
+```
+
+When a bead has more than one live agent, give the session name. `bdm ls`
+shows the session names. For a project session, always give the session
+name, for example `bdm attach bdm-root-myapp`.

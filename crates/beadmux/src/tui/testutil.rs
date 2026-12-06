@@ -35,7 +35,7 @@ fn ago(minutes: i64) -> DateTime<Utc> {
     clock() - chrono::TimeDelta::minutes(minutes)
 }
 
-/// The graph of the README mockup, with two more beads. The `updated_at`
+/// The graph of the mockup in docs/guide.md, with two more beads. The `updated_at`
 /// times give each age unit in the tree.
 pub fn beads() -> Vec<Bead> {
     let mut epic = bead("bdtest-hkd", "Epic: auth");
