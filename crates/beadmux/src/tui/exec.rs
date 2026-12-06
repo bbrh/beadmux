@@ -186,7 +186,7 @@ impl Executor {
     /// terminal.
     pub fn run(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Quit | Cmd::Bell | Cmd::Copy(_) | Cmd::Attach(_) | Cmd::OpenEditor { .. } => {}
+            Cmd::Quit | Cmd::Bell | Cmd::Copy { .. } | Cmd::Attach(_) | Cmd::OpenEditor { .. } => {}
             Cmd::ReloadBeads => {
                 // A full channel already holds a reload request.
                 let _ = self.reload.try_send(());

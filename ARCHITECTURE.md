@@ -2707,7 +2707,7 @@ enum Cmd {                               // extract
     LoadReady,
     Notify { title: String, body: String },
     Bell,
-    Copy(String),                        // the selected text to the system clipboard (9.9)
+    Copy { text: String, label: String }, // a text to the system clipboard (9.6, 9.9)
     LoadTerminalDirs,
     StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
@@ -2898,6 +2898,13 @@ terminal too.
   `in progress`, `blocked` and `deferred` (`j` `k` and `Enter`, or `o`, `i`,
   `b`, `d`). `C` asks for a close reason. The reason is optional: an empty
   reason gives `Closed`. `o` reopens a closed bead.
+- `y` copies the id of the selected bead. On a row of the project section
+  or of the pull request section, `y` does nothing. `Y` copies the path of
+  a directory: on a terminal row the directory of the terminal, else the
+  directory of the selected agent session (`AgentSession::workdir`), else
+  the project root. Both keys send `Cmd::Copy` (9.9). The message shows
+  the id or the path, with `~` for the home directory. A path that is not
+  valid UTF-8 gives an error and no copy.
 - Each action is a `Cmd::Bead`. The executor runs it through the
   `BeadsClient`. After a success, the TUI reloads the snapshot and shows a
   message. After a failure, it shows the error of `bd`.
@@ -3227,8 +3234,9 @@ terminal too.
     terminal does not tell if it accepts the sequence. Some terminals
     accept it only after a setting, and an outer tmux needs
     `set-clipboard on`.
-  - The status bar shows `Copied <n> lines to the clipboard.`, or
-    `Sent <n> lines to the clipboard of the terminal (OSC 52).`.
+  - The status bar shows `Copied <label> to the clipboard.`, or
+    `Sent <label> to the clipboard of the terminal (OSC 52).`. The label
+    of a selection is the number of lines, for example `3 lines`.
 - During the live focus, the wheel over the right panel scrolls as above,
   and a drag selects text. A left click in the tree panel ends the focus
   without a message, and then does the click as above: on a row, it

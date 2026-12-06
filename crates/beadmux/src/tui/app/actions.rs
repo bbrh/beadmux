@@ -1,5 +1,6 @@
-//! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`), the keys
-//! of the status menu, and the keys and the search of the help.
+//! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`), the copy
+//! keys (`y`, `Y`), the keys of the status menu, and the keys and the
+//! search of the help.
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus};
 use crossterm::event::{Event, KeyCode, KeyEvent};
@@ -7,6 +8,7 @@ use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
 use super::{App, BeadAction, Cmd, Level, Overlay, STATUS_CHOICES, help};
+use crate::tui::summary;
 
 impl App {
     /// The selected bead and its status, or `None` without a selection.
@@ -33,6 +35,42 @@ impl App {
         };
         if !self.refuse_closed(&id, status) {
             self.bead_action(BeadAction::Claim(id), cmds);
+        }
+    }
+
+    /// `y`: copies the id of the selected bead.
+    pub(super) fn copy_id(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(bead) = self.selected_bead() else {
+            return;
+        };
+        let text = bead.id.as_str().to_owned();
+        cmds.push(Cmd::Copy {
+            label: text.clone(),
+            text,
+        });
+    }
+
+    /// `Y`: copies the path of the directory of the selected row: the
+    /// directory of the terminal, else the directory of the agent session,
+    /// else the project root.
+    pub(super) fn copy_dir(&mut self, cmds: &mut Vec<Cmd>) {
+        let dir = match self.selected_terminal() {
+            Some(terminal) => terminal.dir.clone(),
+            None => self
+                .selected_session()
+                .map_or(&self.project.root, |s| &s.session.workdir)
+                .clone(),
+        };
+        let label = summary::home_path(&dir, self.project.home.as_deref());
+        match dir.to_str() {
+            Some(text) => cmds.push(Cmd::Copy {
+                text: text.to_owned(),
+                label,
+            }),
+            None => self.flash(
+                Level::Error,
+                format!("Cannot copy {label}: the path is not valid UTF-8."),
+            ),
         }
     }
 

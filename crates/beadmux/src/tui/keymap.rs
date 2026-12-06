@@ -127,6 +127,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Start a terminal in the project root or a worktree",
                 When::Tmux,
             ),
+            (
+                "Y",
+                "Copy the directory of the agent or the terminal",
+                When::Always,
+            ),
         ],
     ),
     (
@@ -138,6 +143,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("o", "Reopen a closed bead", When::ClosedBead),
             ("+", "Create a new bead", When::Always),
             ("e", "Edit the bead in the form", When::Bead),
+            ("y", "Copy the bead id", When::Bead),
             ("R", "Reload the beads and the pull requests", When::Always),
         ],
     ),

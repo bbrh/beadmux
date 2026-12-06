@@ -249,9 +249,13 @@ pub enum Msg {
 pub enum Cmd {
     Quit,
     Bell,
-    /// Copies the selected text to the system clipboard (ARCHITECTURE
-    /// 9.9). The main loop runs it, because it can need the terminal.
-    Copy(String),
+    /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
+    /// names the text in the message, for example `2 lines`. The main loop
+    /// runs it, because it can need the terminal.
+    Copy {
+        text: String,
+        label: String,
+    },
     ReloadBeads,
     LoadDetail(BeadId),
     /// Reads the git data of the project summary.
@@ -354,6 +358,14 @@ pub enum Cmd {
     },
     /// Lists the open pull requests of `scope` with `gh pr list`.
     LoadPullRequests(PrScope),
+}
+
+/// The number of lines of `text` in a message: `1 line`, `3 lines`.
+fn lines_label(text: &str) -> String {
+    match text.split('\n').count() {
+        1 => "1 line".to_owned(),
+        rows => format!("{rows} lines"),
+    }
 }
 
 /// The text field that the editor changes (`Ctrl-g`).
@@ -1673,7 +1685,8 @@ impl App {
             view::draw(self, self.screen, &mut buf);
             let text = selection.text(&buf);
             if !text.trim().is_empty() {
-                cmds.push(Cmd::Copy(text));
+                let label = lines_label(&text);
+                cmds.push(Cmd::Copy { text, label });
             }
         }
         true
@@ -2094,6 +2107,8 @@ impl App {
             KeyCode::Char('o') => self.reopen(cmds),
             KeyCode::Char('+') => self.open_new_bead(),
             KeyCode::Char('e') => self.open_edit_bead(),
+            KeyCode::Char('y') => self.copy_id(cmds),
+            KeyCode::Char('Y') => self.copy_dir(cmds),
             KeyCode::Enter => self.enter(cmds),
             KeyCode::Char('f') => self.attach(cmds),
             KeyCode::Char('x') => self.confirm_stop(),
