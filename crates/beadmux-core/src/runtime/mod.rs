@@ -192,10 +192,12 @@ fn name_key(bead_id: &str, review: Option<&Review>) -> String {
 pub enum BranchOutcome {
     /// The caller did not ask for a deletion, so the branch stays.
     Kept,
-    /// `git branch -d` deleted the branch.
+    /// `git branch -d` deleted the branch, or `git update-ref -d` deleted
+    /// the branch of a merged pull request.
     Deleted,
     /// `git branch -d` refused, for example because the branch has commits
-    /// that are not merged. The branch stays. The text is the error.
+    /// that are not merged, and no merged pull request has the branch head.
+    /// The branch stays. The text is the error of `git branch -d`.
     NotDeleted(String),
 }
 
@@ -958,6 +960,8 @@ impl Runtime {
     /// the worktree and removes the record of the session like
     /// [`Runtime::forget_session`]. With `delete_branch`,
     /// `git branch -d` (never `-D`) then deletes the branch of the worktree.
+    /// When git refuses, the branch of a merged pull request goes too
+    /// ([`crate::merged::MergedHeads::delete_branch`]), so `gh` can run.
     ///
     /// git refuses a worktree with changes that are not committed or with
     /// untracked files: the error has the message of git, and the worktree
@@ -1438,7 +1442,9 @@ impl Runtime {
     }
 
     /// Removes the worktree `tree`, then on request its branch. The git
-    /// mutex and the worktree lock order this git work with the starts.
+    /// mutex and the worktree lock order this git work with the starts, so
+    /// a start cannot check out the branch of a merged pull request between
+    /// the check and the deletion.
     async fn remove_tree(&self, tree: &Worktree, delete_branch: bool) -> Result<BranchOutcome> {
         let inner = &self.inner;
         let _git = inner.git.lock().await;
@@ -1450,13 +1456,33 @@ impl Runtime {
         if !delete_branch || tree.branch.is_empty() {
             return Ok(BranchOutcome::Kept);
         }
-        Ok(match worktree::delete_branch(root, &tree.branch).await {
-            Ok(()) => BranchOutcome::Deleted,
-            Err(err) => {
-                tracing::warn!(branch = %tree.branch, %err, "branch not deleted");
-                BranchOutcome::NotDeleted(err.to_string())
+        let refusal = match worktree::delete_branch(root, &tree.branch).await {
+            Ok(()) => return Ok(BranchOutcome::Deleted),
+            Err(err) => err,
+        };
+        // git refuses the branch of a squash merge.
+        if matches!(refusal, CoreError::Git { .. }) {
+            let config = &inner.config;
+            let merged = inner
+                .merged
+                .delete_branch(
+                    &inner.gh,
+                    root,
+                    config.agent.base_branch.as_deref(),
+                    config.ui.pull_requests,
+                    &tree.branch,
+                )
+                .await;
+            match merged {
+                Ok(true) => return Ok(BranchOutcome::Deleted),
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(branch = %tree.branch, %err, "merged pull requests not checked");
+                }
             }
-        })
+        }
+        tracing::warn!(branch = %tree.branch, err = %refusal, "branch not deleted");
+        Ok(BranchOutcome::NotDeleted(refusal.to_string()))
     }
 
     /// Makes the detached worktree of a review session with the git lock

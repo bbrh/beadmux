@@ -19,8 +19,10 @@
 //! outside the repository.
 //!
 //! `bdm` removes a worktree only on a request of the user, with `git
-//! worktree remove` without `--force` ([`remove`]), and a branch only with
-//! `git branch -d`, never `-D` ([`delete_branch`]).
+//! worktree remove` without `--force` ([`remove`]). It deletes a branch with
+//! `git branch -d`, never `-D` ([`delete_branch`]), or with `git update-ref
+//! -d` when the head of a merged pull request has the branch head in its
+//! history ([`delete_merged_branch`]).
 //!
 //! [`StateCheck`] reads the git state of a worktree: the files with changes
 //! that are not committed, and the commits of the branch that are not merged
@@ -560,6 +562,101 @@ pub(crate) async fn delete_branch(project_root: &Path, branch: &str) -> Result<(
     git(project_root, &args).await.map(drop)
 }
 
+/// Deletes a branch of `bdm` whose head is in the history of one of `heads`,
+/// the heads of the merged pull requests ([`crate::merged`]). `git branch
+/// -d` refuses such a branch after a squash merge. Returns false, and the
+/// branch stays, when no head has the branch head in its history, or when a
+/// worktree has the branch checked out. `git update-ref -d` deletes the ref
+/// only when it still points to the checked head, so a new commit after the
+/// check stops the deletion with an error. Then the configuration
+/// `branch.<branch>` goes, as with `git branch -d`.
+pub(crate) async fn delete_merged_branch(
+    project_root: &Path,
+    branch: &str,
+    heads: &[String],
+) -> Result<bool> {
+    if !branch.starts_with(BRANCH_PREFIX) {
+        return Err(CoreError::ForeignBranch(branch.to_owned()));
+    }
+    let heads = present_heads(project_root, heads).await?;
+    if heads.is_empty() {
+        return Ok(false);
+    }
+    let listed = list(project_root).await?;
+    if listed
+        .iter()
+        .any(|tree| tree.branch.as_deref() == Some(branch))
+    {
+        return Ok(false);
+    }
+    // `show-ref --verify` reads the full ref name, not a revision.
+    let reference = format!("refs/heads/{branch}");
+    let args = [
+        "show-ref".into(),
+        "--verify".into(),
+        "--hash".into(),
+        reference.as_str().into(),
+    ];
+    let oid = git(project_root, &args).await?.trim().to_owned();
+    if !is_commit_id(&oid) {
+        return Ok(false);
+    }
+    // The count is 0 when a head has the branch head in its history.
+    let mut args: Vec<OsString> = ["rev-list", "--count", "--end-of-options", &oid]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.extend(heads.iter().map(|head| format!("^{head}").into()));
+    args.push("--".into());
+    if git(project_root, &args).await?.trim() != "0" {
+        return Ok(false);
+    }
+    let args = [
+        "update-ref".into(),
+        "-d".into(),
+        reference.as_str().into(),
+        oid.as_str().into(),
+    ];
+    git(project_root, &args).await?;
+    let section = format!("branch.{branch}");
+    let args = ["config".into(), "--remove-section".into(), section.into()];
+    // A branch without an upstream has no section.
+    if let Err(err) = git(project_root, &args).await {
+        tracing::debug!(branch, %err, "no configuration of the branch removed");
+    }
+    tracing::info!(branch, head = %oid, "branch of a merged pull request deleted");
+    Ok(true)
+}
+
+/// The commits of `heads` that the repository has. A value that is not a
+/// full commit id does not stay. `git rev-list --no-walk --ignore-missing`
+/// gives the others. A missing commit would stop a later `rev-list`, and
+/// `--ignore-missing` there would also hide a missing branch.
+async fn present_heads(project_root: &Path, heads: &[String]) -> Result<Vec<String>> {
+    let heads: Vec<&String> = heads.iter().filter(|oid| is_commit_id(oid)).collect();
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<OsString> = [
+        NO_OPTIONAL_LOCKS,
+        "rev-list",
+        "--no-walk",
+        "--ignore-missing",
+        "--end-of-options",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    args.extend(heads.into_iter().map(OsString::from));
+    args.push("--".into());
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    Ok(text
+        .lines()
+        .filter(|line| is_commit_id(line))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// `git rev-parse --show-toplevel`, with `--no-optional-locks` and the time
 /// limit of a state check.
 pub(crate) async fn toplevel(project_root: &Path) -> Result<PathBuf> {
@@ -735,38 +832,13 @@ impl StateCheck {
     }
 
     /// Uses the heads of `merged` in the commit count when they are for the
-    /// base branch of the check. The heads that the repository does not have
-    /// do not stay: `git rev-list --no-walk --ignore-missing` gives the
-    /// others. A head that is not in the repository would stop the count,
-    /// and `--ignore-missing` in the count would also hide a missing branch.
+    /// base branch of the check. Only the heads that the repository has stay
+    /// ([`present_heads`]).
     pub(crate) async fn use_merged(&mut self, project_root: &Path, merged: &Merged) -> Result<()> {
-        let heads: Vec<&String> = merged
-            .heads
-            .iter()
-            .filter(|oid| is_commit_id(oid))
-            .collect();
-        if merged.base != self.base || heads.is_empty() {
-            self.merged.clear();
-            return Ok(());
+        self.merged.clear();
+        if merged.base == self.base {
+            self.merged = present_heads(project_root, &merged.heads).await?;
         }
-        let mut args: Vec<OsString> = [
-            NO_OPTIONAL_LOCKS,
-            "rev-list",
-            "--no-walk",
-            "--ignore-missing",
-            "--end-of-options",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        args.extend(heads.into_iter().map(OsString::from));
-        args.push("--".into());
-        let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
-        self.merged = text
-            .lines()
-            .filter(|line| is_commit_id(line))
-            .map(str::to_owned)
-            .collect();
         Ok(())
     }
 
@@ -1677,6 +1749,110 @@ prunable gitdir file points to non-existent location
         let err = remove(&root, &other).await.unwrap_err();
         assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err:?}");
         assert!(other.is_dir());
+    }
+
+    #[tokio::test]
+    async fn the_branch_of_a_merged_pull_request_goes_and_a_later_commit_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let merged = prepare(&root, default_dir(), "bdm-x", "x")
+            .await
+            .unwrap()
+            .worktree;
+        let later = prepare(&root, default_dir(), "bdm-y", "y")
+            .await
+            .unwrap()
+            .worktree;
+        // Two commits on each branch, then a squash merge of each pull
+        // request. The branch of y gets a third commit after the merge.
+        let mut heads = Vec::new();
+        for tree in [&merged, &later] {
+            let name = format!("{}.txt", tree.branch.replace('/', "-"));
+            for text in ["one", "two"] {
+                std::fs::write(tree.path.join(&name), format!("{text}\n")).unwrap();
+                run(&tree.path, &["add", &name]);
+                run(&tree.path, &["commit", "-q", "-m", text]);
+            }
+            heads.push(stdout(&tree.path, &["rev-parse", "HEAD"]).await);
+            run(&root, &["merge", "-q", "--squash", &tree.branch]);
+            run(&root, &["commit", "-q", "-m", "squash"]);
+        }
+        std::fs::write(later.path.join("y.txt"), "three\n").unwrap();
+        run(&later.path, &["add", "y.txt"]);
+        run(&later.path, &["commit", "-q", "-m", "three"]);
+        // `git push -u` writes the upstream of the branch.
+        let remote = format!("branch.{}.remote", merged.branch);
+        run(&root, &["config", &remote, "origin"]);
+        let upstream = format!("branch.{}.merge", merged.branch);
+        let reference = format!("refs/heads/{}", merged.branch);
+        run(&root, &["config", &upstream, &reference]);
+
+        // A worktree has the branch checked out.
+        assert!(
+            !delete_merged_branch(&root, &merged.branch, &heads)
+                .await
+                .unwrap()
+        );
+        remove(&root, &merged.path).await.unwrap();
+        remove(&root, &later.path).await.unwrap();
+        for tree in [&merged, &later] {
+            let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+            assert!(
+                matches!(&err, CoreError::Git { message, .. } if message.contains("not fully merged")),
+                "{err:?}"
+            );
+        }
+
+        // No head, a head that the repository does not have, a value that is
+        // not a commit id, and a head without the branch head in its history
+        // keep the branch.
+        let main = stdout(&root, &["rev-parse", "main"]).await;
+        for wrong in [
+            vec![],
+            vec!["1".repeat(40)],
+            vec!["--all".to_owned()],
+            vec![main],
+        ] {
+            assert!(
+                !delete_merged_branch(&root, &merged.branch, &wrong)
+                    .await
+                    .unwrap(),
+                "{wrong:?}"
+            );
+        }
+        // A commit after the merge keeps the branch.
+        assert!(
+            !delete_merged_branch(&root, &later.branch, &heads)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            branches(&root).await.unwrap(),
+            HashSet::from([merged.branch.clone(), later.branch.clone()])
+        );
+
+        // The head of the merged pull request has the branch head: the branch
+        // and its upstream go.
+        assert!(
+            delete_merged_branch(&root, &merged.branch, &heads)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            branches(&root).await.unwrap(),
+            HashSet::from([later.branch.clone()])
+        );
+        let args = [OsString::from("config"), OsString::from(&remote)];
+        assert!(run_git(&root, &args, STATE_TIMEOUT).await.is_err());
+        // A branch that does not exist gives the error of git.
+        let err = delete_merged_branch(&root, &merged.branch, &heads)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Git { .. }), "{err:?}");
+        assert!(matches!(
+            delete_merged_branch(&root, "main", &heads).await,
+            Err(CoreError::ForeignBranch(_))
+        ));
     }
 
     /// Commits `.bdm` in the repository `root` as a symbolic link to `target`.

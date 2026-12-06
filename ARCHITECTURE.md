@@ -1616,10 +1616,13 @@ these steps:
    repository gives `CoreError::WorktreeConflict`.
 3. Only on request (`b` in the dialog, `--delete-branch`), run
    `git branch -d -- <branch>`, never `-D`. git refuses a branch with
-   commits that are not merged. The worktree is gone at this step, so the
-   refusal is not an error: the result is `BranchOutcome::NotDeleted` with
-   the message of git. `bdm remove` then exits with status 1. `bdm` deletes
-   only a branch under `bead/` (`CoreError::ForeignBranch`).
+   commits that are not merged into `HEAD` or into the upstream of the
+   branch, also after a squash merge. Then `bdm` deletes the branch of a
+   merged pull request (see below). Else the branch stays. The worktree is
+   gone at this step, so the refusal is not an error: the result is
+   `BranchOutcome::NotDeleted` with the message of `git branch -d`.
+   `bdm remove` then exits with status 1. `bdm` deletes only a branch under
+   `bead/` (`CoreError::ForeignBranch`).
 4. Stop the terminals that started in the worktree or below it (8.14).
    `RemovedWorktree::terminals` is the number that stopped.
 5. Remove the record, the hook record and the session files, as
@@ -1629,6 +1632,41 @@ Steps 2 and 3 hold the worktree lock. The removal holds the name lock of the
 session (8.10) from step 1 to the end, so a resume or a start, also in
 another process, cannot use the session or its worktree in the meantime.
 git runs without the state lock, as for a start.
+
+**The branch of a merged pull request.** A squash merge on the git host
+puts a new commit on the base branch, so `git branch -d` refuses the branch
+of the pull request. When git refuses, `MergedHeads::delete_branch` does
+these steps:
+
+1. Get the heads of the pull requests that were merged into the base
+   branch, as the worktree checks do (see below). A call that is less than
+   60 seconds old gives the heads, so the deletion agrees with the commit
+   count.
+   `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh`, the
+   branch stays.
+2. Keep only the heads that the repository has.
+3. Keep a branch that a worktree has checked out
+   (`git worktree list --porcelain`).
+4. Read the branch head: `git show-ref --verify --hash refs/heads/<branch>`.
+   `show-ref` reads a full ref name, not a revision.
+5. Run `git rev-list --count --end-of-options <oid> ^<head>... --`. The
+   count is 0 only when a head has the branch head in its history. A commit
+   after the merge keeps the branch.
+6. Run `git update-ref -d refs/heads/<branch> <oid>`. git deletes the ref
+   only when it still points to `<oid>`, so a new commit after step 5 stops
+   the deletion.
+7. Remove the configuration `branch.<branch>` with
+   `git config --remove-section`, as `git branch -d` does. `git push -u`
+   writes the upstream there. A branch without an upstream has no section.
+
+These steps hold the worktree lock, so a start of `bdm` cannot check out
+the branch between step 3 and step 6. `gh` can run with the lock for up to
+10 seconds. A failed step keeps the branch, and the result is
+`BranchOutcome::NotDeleted` with the message of `git branch -d`. git also
+refuses a branch in a rebase or a bisect in another worktree, but
+`git worktree list` does not show such a branch, so step 3 does not see it.
+Then the rebase cannot update the branch at its end, and the rebased
+commits stay on the detached `HEAD` of that worktree.
 
 `git worktree add` runs the git hooks of the repository. A `post-checkout`
 hook can make the start slow: the hook of `bd` added about 10 seconds in a
@@ -1697,8 +1735,8 @@ the base branch changes. One call runs at a time. The rules:
   also with `ui.pull_requests = "mine"`.
 - The project summary (9.7) checks the worktrees without a session with the
   heads of the last call, and runs no `gh`.
-- `git branch -d` (the removal, see above) does not use the heads, so it
-  still refuses a branch after a squash merge.
+- The removal of a worktree uses the same heads to delete the branch of a
+  merged pull request (see above).
 
 `--cherry-pick` computes a patch id for each commit of the base branch since
 the merge base when the branch has a commit to count. For a branch with a
@@ -2886,9 +2924,10 @@ terminal too.
 - `D` on an exited session with a worktree asks `Remove the worktree of
   <name>? y/b/n`. The dialog shows the path and the last git state of the
   worktree. `y` removes the worktree and the record and keeps the branch.
-  `b` also deletes the branch with `git branch -d` (8.9). A git error opens
-  a dialog with the message of git. `D` on a live session, or on a session
-  without a worktree, shows a message.
+  `b` also deletes the branch with `git branch -d`, or as the branch of a
+  merged pull request (8.9). A git error opens a dialog with the message of
+  git. `D` on a live session, or on a session without a worktree, shows a
+  message.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
 - A start gives the bead the marker `◌` (`Starting`) at once. The session

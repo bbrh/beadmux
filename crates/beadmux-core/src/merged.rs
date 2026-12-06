@@ -6,7 +6,9 @@
 //! stays known: a commit in its history is merged work. [`merged_heads`] runs
 //! `gh pr list --state merged` in the project root with the `gh` login of the
 //! user. [`MergedHeads`] keeps the result, so the worktree checks call `gh`
-//! at most once in [`MERGED_INTERVAL`].
+//! at most once in [`MERGED_INTERVAL`]. The removal of a worktree uses the
+//! same heads to delete the branch of a merged pull request
+//! ([`MergedHeads::delete_branch`]).
 //!
 //! The heads come from the git host, so they are untrusted text. Only full
 //! commit ids stay, so a head never becomes a flag of git.
@@ -20,7 +22,7 @@ use serde::Deserialize;
 use crate::config::PrScope;
 use crate::pr_list::is_unavailable;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
-use crate::worktree::{REMOTE, STATE_TIMEOUT, StateCheck, is_commit_id};
+use crate::worktree::{self, REMOTE, STATE_TIMEOUT, StateCheck, is_commit_id};
 
 /// The most merged pull requests that [`merged_heads`] reads.
 pub const MERGED_LIMIT: u32 = 100;
@@ -191,6 +193,29 @@ impl MergedHeads {
             tracing::debug!(%err, "the commit count does not use the merged pull requests");
         }
         Ok(check)
+    }
+
+    /// Deletes the branch `branch` when the head of a pull request that was
+    /// merged into the base branch has the branch head in its history
+    /// ([`worktree::delete_merged_branch`]). The heads come from
+    /// [`Self::get`], so they agree with the commit count of the worktree
+    /// checks. `base` is the setting `agent.base_branch`. [`PrScope::Off`]
+    /// runs no `gh` and keeps the branch. Returns false when the branch
+    /// stays.
+    pub(crate) async fn delete_branch<R: Runner>(
+        &self,
+        runner: &R,
+        project_root: &Path,
+        base: Option<&str>,
+        scope: PrScope,
+        branch: &str,
+    ) -> crate::Result<bool> {
+        if scope == PrScope::Off {
+            return Ok(false);
+        }
+        let base = worktree::base_branch(project_root, base).await?;
+        let merged = self.get(runner, project_root, &base, Instant::now()).await;
+        worktree::delete_merged_branch(project_root, branch, &merged.heads).await
     }
 
     /// The heads of the last call, without a call of `gh`.
@@ -471,5 +496,80 @@ esac
         std::fs::write(merged_tree.path.join("x.txt"), "three").unwrap();
         git(&merged_tree.path, &["commit", "-q", "-a", "-m", "three"]);
         assert_eq!(count(&cache, &runner, &root, mine, &merged_tree).await, 1);
+    }
+
+    #[tokio::test]
+    async fn the_removal_deletes_the_branch_of_a_squash_merged_pull_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("README.md"), "test\n").unwrap();
+        git(&root, &["add", "README.md"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        // Both pull requests were squash-merged. The branch of y got a commit
+        // after the merge.
+        let merged_tree = worktree_with(&root, "x", &["one", "two"]).await;
+        let later_tree = worktree_with(&root, "y", &["one", "two"]).await;
+        let mut heads = Vec::new();
+        for tree in [&merged_tree, &later_tree] {
+            heads.push(git(&tree.path, &["rev-parse", "HEAD"]));
+            git(&root, &["merge", "-q", "--squash", &tree.branch]);
+            git(&root, &["commit", "-q", "-m", &tree.branch]);
+        }
+        std::fs::write(later_tree.path.join("y.txt"), "three").unwrap();
+        git(&later_tree.path, &["commit", "-q", "-a", "-m", "three"]);
+        for tree in [&merged_tree, &later_tree] {
+            worktree::remove(&root, &tree.path).await.unwrap();
+            let err = worktree::delete_branch(&root, &tree.branch).await;
+            assert!(err.is_err(), "git branch -d refuses {}", tree.branch);
+        }
+        let gh = base.join("gh");
+        std::fs::write(&gh, FAKE_GH).unwrap();
+        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
+        std::fs::write(base.join("merged.json"), output(&heads)).unwrap();
+        let runner = SystemRunner::with_gh(&gh);
+        let branches = || {
+            git(
+                &root,
+                &["branch", "--list", "bead/*", "--format=%(refname:short)"],
+            )
+        };
+        let both = "bead/x\nbead/y";
+        let mine = PrScope::Mine;
+
+        // Without gh, and with `ui.pull_requests = "off"`, the branch stays.
+        let missing = SystemRunner::with_gh(base.join("no-gh"));
+        let cache = MergedHeads::default();
+        let deleted = cache
+            .delete_branch(&missing, &root, None, mine, &merged_tree.branch)
+            .await;
+        assert!(!deleted.unwrap());
+        let deleted = cache
+            .delete_branch(&runner, &root, None, PrScope::Off, &merged_tree.branch)
+            .await;
+        assert!(!deleted.unwrap());
+        assert!(!base.join("gh.log").exists(), "off runs no gh");
+        assert_eq!(branches(), both);
+
+        // With the heads of gh, the branch of the merged pull request goes,
+        // and the branch with a commit after the merge stays.
+        let cache = MergedHeads::default();
+        let deleted = cache
+            .delete_branch(&runner, &root, None, mine, &later_tree.branch)
+            .await;
+        assert!(!deleted.unwrap());
+        let deleted = cache
+            .delete_branch(&runner, &root, None, mine, &merged_tree.branch)
+            .await;
+        assert!(deleted.unwrap());
+        assert_eq!(branches(), "bead/y");
+        let log = std::fs::read_to_string(base.join("gh.log")).unwrap();
+        assert_eq!(
+            log, "pr list --state merged --base=main --limit 100 --json headRefOid\n",
+            "the second deletion uses the last heads"
+        );
     }
 }
