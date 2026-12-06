@@ -140,6 +140,7 @@ impl TestEnv {
             project_root: self.root.clone(),
             workspace: self.workspace.clone(),
             monitor_interval,
+            gh: self.agent.with_file_name("no-gh"),
         }
     }
 

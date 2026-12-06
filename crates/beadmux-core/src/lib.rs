@@ -2,7 +2,8 @@
 //! hook records, status detection, the session store, the TUI state, the
 //! last events journal record, the git data of the project summary, the
 //! terminals in the project root and the worktrees, the pull requests of
-//! the session branches and the list of the open pull requests.
+//! the session branches, the list of the open pull requests and the heads of
+//! the merged pull requests.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -11,6 +12,7 @@ pub mod config;
 pub mod error;
 mod fsutil;
 pub mod journal_mark;
+pub mod merged;
 pub mod notify;
 pub mod paths;
 pub mod pr_list;

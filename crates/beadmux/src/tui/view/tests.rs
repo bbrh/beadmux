@@ -1039,6 +1039,7 @@ async fn project_summary_shows_each_section_of_a_repository() {
         std::path::Path::new(beadmux_core::worktree::DEFAULT_WORKTREE_DIR),
         None,
         &known,
+        &beadmux_core::merged::Merged::default(),
     )
     .await
     .unwrap();

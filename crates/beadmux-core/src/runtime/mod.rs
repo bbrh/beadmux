@@ -69,7 +69,9 @@ use crate::agent::prompt::{BeadBrief, ReviewBrief};
 use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
+use crate::merged::MergedHeads;
 use crate::paths::{canonical_path, workspace_hash};
+use crate::pull_request::SystemRunner;
 use crate::session::model::Review;
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
@@ -110,6 +112,9 @@ pub struct RuntimeOptions {
     pub workspace: PathBuf,
     /// The time between two monitor ticks. The default is 1 second.
     pub monitor_interval: Duration,
+    /// The `gh` program for the heads of the merged pull requests
+    /// ([`crate::merged`]): a name on the `PATH` or a path.
+    pub gh: PathBuf,
 }
 
 /// The options of [`Runtime::start_agent_with`] and
@@ -187,10 +192,12 @@ fn name_key(bead_id: &str, review: Option<&Review>) -> String {
 pub enum BranchOutcome {
     /// The caller did not ask for a deletion, so the branch stays.
     Kept,
-    /// `git branch -d` deleted the branch.
+    /// `git branch -d` deleted the branch, or `git update-ref -d` deleted
+    /// the branch of a merged pull request.
     Deleted,
     /// `git branch -d` refused, for example because the branch has commits
-    /// that are not merged. The branch stays. The text is the error.
+    /// that are not merged, and no merged pull request has the branch head.
+    /// The branch stays. The text is the error of `git branch -d`.
     NotDeleted(String),
 }
 
@@ -282,6 +289,10 @@ struct Inner {
     worktree_wake: Notify,
     /// The git state of the project root from the last check.
     root_state: watch::Sender<Option<RootState>>,
+    /// The runner of `gh` for the heads of the merged pull requests.
+    gh: SystemRunner,
+    /// The heads of the merged pull requests for the worktree checks.
+    merged: MergedHeads,
     /// The home directory, for the read rules of the sandbox.
     home: Option<PathBuf>,
 }
@@ -366,6 +377,7 @@ impl Runtime {
         let (sessions, _) = watch::channel(Arc::new(Vec::new()));
         let (terminals, _) = watch::channel(Arc::new(Vec::new()));
         let (root_state, _) = watch::channel(None);
+        let gh = SystemRunner::with_gh(options.gh.clone());
         let runtime = Runtime {
             inner: Arc::new(Inner {
                 paths,
@@ -385,6 +397,8 @@ impl Runtime {
                 worktree_states: std::sync::Mutex::new(HashMap::new()),
                 worktree_wake: Notify::new(),
                 root_state,
+                gh,
+                merged: MergedHeads::default(),
                 home: home_dir(),
             }),
         };
@@ -439,9 +453,11 @@ impl Runtime {
 
     /// Reads the git state of the project root and of the worktree of each
     /// session now. Publishes them in [`Runtime::root_state`] and in
-    /// [`SessionView::worktree_state`] (ARCHITECTURE 8.9). git runs without
-    /// the lock of the monitor. A missing worktree or a git error gives
-    /// [`WorktreeState::Unknown`] and a log entry, not an error.
+    /// [`SessionView::worktree_state`] (ARCHITECTURE 8.9). The commit count
+    /// uses the heads of the merged pull requests ([`crate::merged`]), so it
+    /// can run `gh`. git runs without the lock of the monitor. A missing
+    /// worktree or a git error gives [`WorktreeState::Unknown`] and a log
+    /// entry, not an error.
     pub async fn refresh_worktrees(&self) {
         self.check_worktrees().await;
     }
@@ -467,6 +483,7 @@ impl Runtime {
             &agent.worktree_dir,
             agent.base_branch.as_deref(),
             &known,
+            &self.inner.merged.last(),
         )
         .await
     }
@@ -943,6 +960,8 @@ impl Runtime {
     /// the worktree and removes the record of the session like
     /// [`Runtime::forget_session`]. With `delete_branch`,
     /// `git branch -d` (never `-D`) then deletes the branch of the worktree.
+    /// When git refuses, the branch of a merged pull request goes too
+    /// ([`crate::merged::MergedHeads::delete_branch`]), so `gh` can run.
     ///
     /// git refuses a worktree with changes that are not committed or with
     /// untracked files: the error has the message of git, and the worktree
@@ -1401,7 +1420,9 @@ impl Runtime {
     }
 
     /// Removes the worktree `tree`, then on request its branch. The git
-    /// mutex and the worktree lock order this git work with the starts.
+    /// mutex and the worktree lock order this git work with the starts, so
+    /// a start cannot check out the branch of a merged pull request between
+    /// the check and the deletion.
     async fn remove_tree(&self, tree: &Worktree, delete_branch: bool) -> Result<BranchOutcome> {
         let inner = &self.inner;
         let _git = inner.git.lock().await;
@@ -1413,13 +1434,34 @@ impl Runtime {
         if !delete_branch || tree.branch.is_empty() {
             return Ok(BranchOutcome::Kept);
         }
-        Ok(match worktree::delete_branch(root, &tree.branch).await {
-            Ok(()) => BranchOutcome::Deleted,
-            Err(err) => {
-                tracing::warn!(branch = %tree.branch, %err, "branch not deleted");
-                BranchOutcome::NotDeleted(err.to_string())
+        let refusal = match worktree::delete_branch(root, &tree.branch).await {
+            Ok(()) => return Ok(BranchOutcome::Deleted),
+            Err(err) => err,
+        };
+        // git refuses the branch of a squash merge as not merged. Other
+        // refusals, for example of a branch in a rebase, keep the branch.
+        if worktree::is_not_merged(&refusal) {
+            let config = &inner.config;
+            let merged = inner
+                .merged
+                .delete_branch(
+                    &inner.gh,
+                    root,
+                    config.agent.base_branch.as_deref(),
+                    config.ui.pull_requests,
+                    &tree.branch,
+                )
+                .await;
+            match merged {
+                Ok(true) => return Ok(BranchOutcome::Deleted),
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(branch = %tree.branch, %err, "merged pull requests not checked");
+                }
             }
-        })
+        }
+        tracing::warn!(branch = %tree.branch, err = %refusal, "branch not deleted");
+        Ok(BranchOutcome::NotDeleted(refusal.to_string()))
     }
 
     /// Makes the detached worktree of a review session with the git lock
