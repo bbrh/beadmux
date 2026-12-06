@@ -1,8 +1,9 @@
 //! The pull request section and the pull request rows (ARCHITECTURE 8.16):
 //! the section above the beads lists the open pull requests, and a pull
-//! request of a bead also has a row below the bead.
+//! request of a bead also has a row below the bead. A pull request with
+//! review sessions keeps its rows when it is not in the list (8.17).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -26,6 +27,51 @@ pub(super) fn review_brief(pr: &OpenPullRequest) -> ReviewBrief {
     }
 }
 
+/// A pull request that is not in the last list but has review sessions
+/// (ARCHITECTURE 8.17): it closed, or `M` changed the scope. The newest
+/// review session record gives its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GonePr<'a> {
+    pub number: u64,
+    pub url: &'a str,
+    /// The bead of the review session record. Empty without a bead.
+    pub bead: &'a str,
+}
+
+/// A pull request row: an open pull request of the last list, or a pull
+/// request with review sessions that is not in the list.
+#[derive(Debug, Clone, Copy)]
+pub enum PrItem<'a> {
+    Open(&'a OpenPullRequest),
+    Gone(GonePr<'a>),
+}
+
+impl<'a> PrItem<'a> {
+    pub fn number(self) -> u64 {
+        match self {
+            Self::Open(pr) => pr.number,
+            Self::Gone(gone) => gone.number,
+        }
+    }
+
+    /// The pull request of the last list. `None` for a pull request that
+    /// is not in the list.
+    pub fn open(self) -> Option<&'a OpenPullRequest> {
+        match self {
+            Self::Open(pr) => Some(pr),
+            Self::Gone(_) => None,
+        }
+    }
+}
+
+/// The message for a review start on a pull request that is not in the
+/// list.
+pub(super) fn not_listed_text(number: u64) -> String {
+    format!(
+        "The pull request #{number} is not in the list. Start a review on a pull request of the list."
+    )
+}
+
 /// The time between two loads of the list.
 pub const PR_INTERVAL: TimeDelta = TimeDelta::seconds(60);
 
@@ -34,7 +80,9 @@ pub const PR_INTERVAL: TimeDelta = TimeDelta::seconds(60);
 pub struct PrListError {
     pub text: String,
     /// `gh` is not installed, or the repository has no remote on a GitHub
-    /// host ([`pr_list::is_unavailable`]). The TUI then shows no section.
+    /// host ([`pr_list::is_unavailable`]). The TUI then shows no list. The
+    /// section shows only for the review agents of a pull request that is
+    /// not in the list.
     pub unavailable: bool,
 }
 
@@ -52,7 +100,7 @@ pub(super) struct PrSend {
 #[derive(Debug, Clone, Default)]
 pub struct PrEntry {
     /// The pull requests that the section lists. [`PrScope::Off`] gives no
-    /// section and no call of `gh`.
+    /// list and no call of `gh`.
     pub scope: PrScope,
     pub loading: bool,
     /// The clock when the last result came.
@@ -64,7 +112,7 @@ pub struct PrEntry {
     pub list: Option<Arc<Vec<OpenPullRequest>>>,
     /// The error of the last load. The last list stays.
     pub error: Option<String>,
-    /// The reason when the list is not available: no section, and no load
+    /// The reason when the list is not available: no list, and no load
     /// until `R` or a new pull request.
     pub unavailable: Option<String>,
     /// The bead of each pull request with a session branch, by number.
@@ -91,9 +139,18 @@ impl PrEntry {
 }
 
 impl App {
-    /// True when the tree panel shows the pull request section.
-    pub fn pr_section_shown(&self) -> bool {
+    /// True when the list of open pull requests is on: the setting is not
+    /// off, and `gh` and a GitHub remote are available. Only then does the
+    /// list load.
+    pub fn pr_list_on(&self) -> bool {
         self.prs.scope != PrScope::Off && self.prs.unavailable.is_none()
+    }
+
+    /// True when the tree panel shows the pull request section: the list
+    /// is on, or a pull request that is not in the list has review
+    /// sessions.
+    pub fn pr_section_shown(&self) -> bool {
+        self.pr_list_on() || !self.gone_prs().is_empty()
     }
 
     /// True when a row of the pull request section is selected.
@@ -106,42 +163,89 @@ impl App {
         self.project_row == Some(ProjectRow::PrTitle)
     }
 
+    /// The pull requests with review sessions that are not in the last
+    /// list, the highest number first. The rows of these pull requests stay
+    /// until their review sessions are gone.
+    pub fn gone_prs(&self) -> Vec<GonePr<'_>> {
+        let listed: HashSet<u64> = self.prs.all().iter().map(|pr| pr.number).collect();
+        let mut newest = BTreeMap::new();
+        for view in self.sessions.iter() {
+            let session = &view.session;
+            let Some(review) = &session.review else {
+                continue;
+            };
+            if listed.contains(&review.number) {
+                continue;
+            }
+            let gone = GonePr {
+                number: review.number,
+                url: &review.url,
+                bead: &session.bead_id,
+            };
+            newest
+                .entry(review.number)
+                .and_modify(|(at, old)| {
+                    if session.created_at > *at {
+                        (*at, *old) = (session.created_at, gone);
+                    }
+                })
+                .or_insert((session.created_at, gone));
+        }
+        newest.into_values().rev().map(|(_, gone)| gone).collect()
+    }
+
+    /// All pull request rows of the section, also when the section is
+    /// collapsed: the pull requests of the list, then the pull requests
+    /// that are not in the list.
+    pub fn pr_items(&self) -> Vec<PrItem<'_>> {
+        let open = self.prs.all().iter().map(PrItem::Open);
+        open.chain(self.gone_prs().into_iter().map(PrItem::Gone))
+            .collect()
+    }
+
     /// The pull request rows of the section: all pull requests, or none
     /// when the section is collapsed.
-    pub fn section_prs(&self) -> &[OpenPullRequest] {
-        if self.pr_section_shown() && self.prs_open {
-            self.prs.all()
+    pub fn section_prs(&self) -> Vec<PrItem<'_>> {
+        if self.prs_open {
+            self.pr_items()
         } else {
-            &[]
+            Vec::new()
         }
     }
 
-    /// The pull requests of a bead, the newest change first.
-    pub fn prs_of(&self, id: &BeadId) -> Vec<&OpenPullRequest> {
-        if !self.pr_section_shown() || *id == PROJECT_ID {
+    /// The pull requests of a bead: the pull requests of the list, the
+    /// newest change first, then the pull requests with review sessions of
+    /// the bead that are not in the list.
+    pub fn prs_of(&self, id: &BeadId) -> Vec<PrItem<'_>> {
+        if *id == PROJECT_ID {
             return Vec::new();
         }
-        self.prs
+        let open = self
+            .prs
             .all()
             .iter()
             .filter(|pr| self.prs.bead_of(pr.number) == Some(id))
-            .collect()
+            .map(PrItem::Open);
+        let gone = self
+            .gone_prs()
+            .into_iter()
+            .filter(|gone| gone.bead == id.as_str())
+            .map(PrItem::Gone);
+        open.chain(gone).collect()
     }
 
     /// The selected pull request row: a row of the section, or a row below
     /// the selected bead.
-    pub fn selected_pr(&self) -> Option<&OpenPullRequest> {
+    pub fn selected_pr(&self) -> Option<PrItem<'_>> {
         let Some(SubRow::Pr(number)) = self.sub_row else {
             return None;
         };
-        match self.project_row {
-            Some(ProjectRow::Pr) => self.section_prs().iter().find(|pr| pr.number == number),
-            None => {
-                let id = self.tree_state.selected()?;
-                self.prs_of(id).into_iter().find(|pr| pr.number == number)
-            }
-            Some(_) => None,
-        }
+        let list = match self.project_row {
+            Some(ProjectRow::Pr) => self.section_prs(),
+            None => self.prs_of(self.tree_state.selected()?),
+            Some(_) => return None,
+        };
+        list.into_iter().find(|pr| pr.number() == number)
     }
 
     /// The rows of the project section and of the pull request section on
@@ -171,7 +275,7 @@ impl App {
             (Some(ProjectRow::Pr), Some(SubRow::Pr(number))) => self
                 .section_prs()
                 .iter()
-                .position(|pr| pr.number == *number),
+                .position(|pr| pr.number() == *number),
             _ => None,
         };
         let first = (anchor.unwrap_or(0) + 1).saturating_sub(shown);
@@ -185,7 +289,7 @@ impl App {
     }
 
     /// Selects a row of the pull request section.
-    fn select_section_pr(&mut self, number: u64) {
+    pub(super) fn select_section_pr(&mut self, number: u64) {
         self.project_row = Some(ProjectRow::Pr);
         self.select_sub(Some(SubRow::Pr(number)));
     }
@@ -197,7 +301,11 @@ impl App {
             return None;
         };
         (self.project_row == Some(ProjectRow::Pr))
-            .then(|| self.section_prs().iter().position(|pr| pr.number == number))
+            .then(|| {
+                self.section_prs()
+                    .iter()
+                    .position(|pr| pr.number() == number)
+            })
             .flatten()
     }
 
@@ -209,7 +317,7 @@ impl App {
             Some(i) => i + 1,
             None => 0,
         };
-        match self.section_prs().get(next).map(|pr| pr.number) {
+        match self.section_prs().get(next).map(|pr| pr.number()) {
             Some(number) => {
                 self.select_section_pr(number);
                 true
@@ -224,8 +332,7 @@ impl App {
         let previous = self
             .section_index()
             .and_then(|i| i.checked_sub(1))
-            .and_then(|i| self.section_prs().get(i))
-            .map(|pr| pr.number);
+            .and_then(|i| self.section_prs().get(i).map(|pr| pr.number()));
         match previous {
             Some(number) => {
                 self.select_section_pr(number);
@@ -276,7 +383,7 @@ impl App {
             PrScope::Mine => PrScope::All,
             PrScope::All => PrScope::Mine,
             PrScope::Off => {
-                let text = "The pull request section is off. Set ui.pull_requests to mine or all.";
+                let text = "The list of pull requests is off. Set ui.pull_requests to mine or all.";
                 self.flash(Level::Info, text);
                 return;
             }
@@ -310,7 +417,7 @@ impl App {
     /// result. One load at a time.
     pub(super) fn sync_prs(&mut self, cmds: &mut Vec<Cmd>) {
         let entry = &self.prs;
-        if !self.pr_section_shown() || entry.loading {
+        if !self.pr_list_on() || entry.loading {
             return;
         }
         let due = entry
@@ -355,7 +462,7 @@ impl App {
         // Without a reload during the load, the load started after the end
         // of each job, so the list has its pull request. A list that is not
         // available loads no more.
-        if !again || !self.pr_section_shown() {
+        if !again || !self.pr_list_on() {
             self.pr_sends.retain(|_, send| !send.pushed);
         }
         self.relink_prs();
@@ -363,7 +470,9 @@ impl App {
 
     /// Links each pull request with a session branch to its bead: the bead
     /// of the session record with that branch, else the bead of the branch
-    /// name. A closed bead with an open pull request stays in the tree.
+    /// name. A closed bead with an open pull request stays in the tree. A
+    /// closed bead with a pull request that is not in the list and has
+    /// review sessions stays too (8.17), also when the list is off.
     pub(super) fn relink_prs(&mut self) {
         let mut links = HashMap::new();
         for pr in self.prs.all() {
@@ -388,11 +497,17 @@ impl App {
                 links.insert(pr.number, bead);
             }
         }
-        let keep: HashSet<BeadId> = if self.pr_section_shown() {
+        let mut keep: HashSet<BeadId> = if self.pr_list_on() {
             links.values().cloned().collect()
         } else {
             HashSet::new()
         };
+        keep.extend(
+            self.gone_prs()
+                .into_iter()
+                .filter(|gone| !gone.bead.is_empty())
+                .map(|gone| BeadId::from(gone.bead)),
+        );
         self.prs.links = links;
         if keep != self.filter.keep {
             self.filter.keep = keep;

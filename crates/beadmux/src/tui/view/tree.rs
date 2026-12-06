@@ -12,7 +12,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::{App, Overlay, PROJECT_ID, ProjectRow};
+use crate::tui::app::{App, Overlay, PROJECT_ID, PrItem, ProjectRow};
 use crate::tui::hit::{self, TreeLine};
 use crate::tui::last_update::LastUpdate;
 use crate::tui::mark::AgentMark;
@@ -89,7 +89,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let pr = app
         .selected_pr()
         .filter(|_| !app.header_selected())
-        .map(|pr| pr.number);
+        .map(PrItem::number);
     let selected = app
         .selected_id()
         .filter(|_| terminal.is_none() && pr.is_none());
@@ -109,10 +109,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(|line| match *line {
             TreeLine::BeadPr(i, j) => {
                 let list = app.prs_of(&rows[i].id);
-                let view = list.get(j)?;
-                let on = pr == Some(view.number) && app.selected_id() == Some(&rows[i].id);
+                let item = *list.get(j)?;
+                let on = pr == Some(item.number()) && app.selected_id() == Some(&rows[i].id);
                 let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
-                Some(PrRow::new(app, view, indent, on))
+                Some(PrRow::new(app, item, indent, on))
             }
             _ => None,
         })
@@ -215,13 +215,13 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
     let selected_pr = app
         .selected_pr()
         .filter(|_| app.project_row() == Some(ProjectRow::Pr))
-        .map(|pr| pr.number);
+        .map(PrItem::number);
     let mut pr_rows: Vec<Option<PrRow>> = lines
         .iter()
         .map(|line| match *line {
             TreeLine::PrRow(i) => section
                 .get(i)
-                .map(|pr| PrRow::new(app, pr, 2, selected_pr == Some(pr.number))),
+                .map(|&pr| PrRow::new(app, pr, 2, selected_pr == Some(pr.number()))),
             _ => None,
         })
         .collect();

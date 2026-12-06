@@ -54,7 +54,7 @@ agent.
 │                                             │   ⎿ Updated src/session/store.rs with 42 additions │
 │                                             │                                                    │
 ├─────────────────────────────────────────────┴────────────────────────────────────────────────────┤
-│ s start  ⏎ focus  p prompt  x stop  c claim  C close  tab view  ? help              bd ✓  tmux ✓ │
+│ s start  ⏎ focus  x stop  c claim  C close  tab view  ? help                        bd ✓  tmux ✓ │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -91,7 +91,6 @@ request, until the list of pull requests loads again.
   click on the tree gives it back to the tree.
 - Attach full screen to the tmux session of an agent, and detach back to
   `bdm`.
-- Send a one-line prompt to an agent without a focus or an attach.
 - Agents continue to run when `bdm` exits. `bdm` finds them again at the next
   start.
 - The tree updates when an agent or a person changes beads.
@@ -114,11 +113,9 @@ request, until the list of pull requests loads again.
 - A long text in the editor (`Ctrl-g`). In a text field of the left column
   of the bead form, `Ctrl-g` opens the text in the editor. When the editor
   closes, the text of the file replaces the text of the field, and the form
-  stays open. In the prompt dialog (`p`), `Ctrl-g` opens the prompt in the
-  editor. When the editor closes, `bdm` sends the text to the agent as one
-  paste. An empty file cancels the prompt, as in `git commit`. The editor is `$VISUAL`, else
-  `$EDITOR`, else the setting `ui.editor`, else `vi`. `bdm` runs it as git
-  does, with `sh -c '<editor> "$1"'`, so a value with arguments, for example
+  stays open. The editor is `$VISUAL`, else `$EDITOR`, else the setting
+  `ui.editor`, else `vi`. `bdm` runs it as git does, with
+  `sh -c '<editor> "$1"'`, so a value with arguments, for example
   `code --wait`, works. The editor must wait until you close the file. Only
   the global configuration file can set `ui.editor`.
 - A project session: a Claude Code session in the project root, without a
@@ -294,8 +291,10 @@ request, until the list of pull requests loads again.
   and the URL in the right panel. `h` `l` and space on the section hide or
   show its rows. `bdm` loads the list at the start, every 60 seconds, after
   `u` and on `R`. Without `gh`, and in a repository without a GitHub
-  remote, the section does not show. Set `ui.pull_requests = "off"` to
-  remove the section. See ARCHITECTURE 8.16.
+  remote, there is no list. Set `ui.pull_requests = "off"` to remove the
+  list and the calls of `gh`. Without a list, the section does not show,
+  but a pull request with review agents still shows its rows (see below).
+  See ARCHITECTURE 8.16.
 - Review agents on a pull request: `s` on a pull request row starts an
   agent that reviews the pull request, and `t` selects the agent first.
   Each review agent runs in its own new worktree with the head commit of
@@ -305,7 +304,10 @@ request, until the list of pull requests loads again.
   pull request, or to its terminal when the pull request has no bead. It
   does not change the files, commit, push or write to the pull request.
   The review agents of a pull request have a mark on its row, and the
-  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. The setting
+  agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. `n` `N` also go
+  to a waiting review agent. When the pull request closes, or `M` removes
+  it from the list, its rows stay as `#<n> not in the list` until `D`
+  removes its last review agent. The setting
   `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
   8.17.
 
@@ -654,7 +656,7 @@ tree_width = 40         # the start width of the tree panel, in percent of the s
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
-pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no section, no call of gh)
+pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh; the section shows only for review agents of a pull request that is not in the list)
 ```
 
 Examples of `ui.terminal_command`:
@@ -694,7 +696,6 @@ shows an error.
 | `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
 | `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`) |
-| `p` | Send a prompt to the selected agent. In the dialog, `Ctrl-g` opens the prompt in the editor |
 | `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
 | `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`. git keeps a worktree with changes or untracked files, and a branch that is not merged |
@@ -705,6 +706,8 @@ shows an error.
 | `o` | Reopen a closed bead |
 | `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
+| `y` | Copy the id of the selected bead to the clipboard |
+| `Y` | Copy the path of the directory of the selected agent or terminal to the clipboard. On a row without an agent or a terminal, copy the path of the project root |
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
@@ -737,8 +740,8 @@ and the status bar shows the number of lines. `bdm` copies only the text on
 the screen, and each screen row gives one line. Thus a long line that
 `bdm` wraps gives more than one line.
 
-To copy, `bdm` uses `pbcopy` on macOS, and `wl-copy`, `xclip` or `xsel` on
-Linux. When no program works, and in an SSH session, `bdm` sends the text
+To copy, also with `y` and `Y`, `bdm` uses `pbcopy` on macOS, and
+`wl-copy`, `xclip` or `xsel` on Linux. When no program works, and in an SSH session, `bdm` sends the text
 to the terminal with the OSC 52 sequence. Some terminals accept the OSC 52
 sequence only after a change of a setting, for example "Applications in
 terminal may access clipboard" in iTerm2. In an outer tmux, the OSC 52
@@ -760,6 +763,18 @@ Inside an outer tmux, `bdm` gets the mouse events when its pane is the
 active pane. With `set -g mouse on` in the outer tmux, the default tmux key
 bindings also send the clicks, the drags and the wheel to `bdm`. The
 modifier key of the terminal selects text also through tmux.
+
+### The terminal title
+
+`bdm` sets the terminal title to the project name and `bdm`, for example
+`myapp · bdm`. Thus two `bdm` windows of two projects have different
+titles. The project name is the directory name of the project root, as in
+the session names. `bdm` removes the control characters from the name.
+
+At the exit and before an attach, `bdm` gives back your title. This needs a
+terminal with a title stack (the XTWINOPS sequences `CSI 22;0t` and
+`CSI 23;0t`). Other terminals keep the title `myapp · bdm` after the exit,
+until your shell or another program sets the title again.
 
 ### The events journal and the `bd serve` backend
 
@@ -822,7 +837,7 @@ terminal UI. `bdm` does not try to match the aoe feature set.
 1. **Phase 0, beads browser**: tree, details panel, search and live reload.
    No agents.
 2. **Phase 1, version 1**: Claude Code agents in tmux, live output, status
-   detection, attach, prompt, persistence.
+   detection, attach, persistence.
 3. **Phase 2, isolation and flow**: a git worktree per agent session, bead
    actions (claim, status, close, reopen), more agents per bead,
    notifications, start an agent on the next ready bead.

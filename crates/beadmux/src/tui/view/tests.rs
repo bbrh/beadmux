@@ -237,17 +237,15 @@ fn help_search_grays_out_the_rows_that_do_not_match() {
 }
 
 #[test]
-fn filter_line_and_prompt_dialog() {
+fn filter_line_while_typing_and_kept() {
     let mut app = loaded(110, 14);
     press(&mut app, '/');
     type_text(&mut app, "log");
-    let filter = draw(&app);
+    let typing = draw(&app);
     update(&mut app, key(KeyCode::Enter));
     select(&mut app, "bdtest-hkd.1");
-    press(&mut app, 'p');
-    type_text(&mut app, "yes");
-    let prompt = draw(&app);
-    assert_snapshot!(format!("{filter}\n{prompt}"));
+    let kept = draw(&app);
+    assert_snapshot!(format!("{typing}\n{kept}"));
 }
 
 #[test]
@@ -491,6 +489,28 @@ fn a_pull_request_row_shows_the_mark_of_its_review_agents() {
         // The pull request rows have the mark, the bead row does not.
         assert_eq!(tree.contains("#8"), tree.contains(waiting), "{tree:?}");
     }
+}
+
+#[test]
+fn a_pull_request_that_is_not_in_the_list_keeps_a_row_with_its_review_mark() {
+    let mut app = testutil::with_prs(110, 24);
+    let mut list = testutil::sessions().as_ref().clone();
+    let mut review = session("", AgentStatus::Waiting);
+    review.session.name = "bdm-pr5-demo".to_owned();
+    review.session.review = Some(beadmux_core::Review {
+        number: 5,
+        url: "https://example.test/demo/pull/5".to_owned(),
+        head_oid: format!("{:040x}", 5),
+    });
+    list.push(review);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let frame = draw(&app);
+    // The status bar names the pull request too, without the glyph.
+    let rows: Vec<&str> = frame.lines().filter(|line| line.contains("· #5")).collect();
+    assert_eq!(rows.len(), 1, "{frame}");
+    let tree = rows[0].split('│').nth(1).unwrap_or_default();
+    assert!(tree.contains("· #5 not in the list"), "{tree:?}");
+    assert!(tree.contains(AgentStatus::Waiting.glyph()), "{tree:?}");
 }
 
 #[test]

@@ -163,7 +163,7 @@ fn enter_focuses_a_terminal_and_f_and_x_act_on_it() {
     assert!(app.focus.is_none());
 
     assert_eq!(press(&mut app, 'f'), [Cmd::Attach(NODE.to_owned())]);
-    press(&mut app, 'p');
+    assert!(press(&mut app, 'r').is_empty());
     assert_eq!(
         flash_text(&app),
         "A terminal row has no agent. Select the row of the agent above it."

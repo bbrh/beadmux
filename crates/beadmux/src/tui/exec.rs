@@ -186,7 +186,7 @@ impl Executor {
     /// terminal.
     pub fn run(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Quit | Cmd::Bell | Cmd::Copy(_) | Cmd::Attach(_) | Cmd::OpenEditor { .. } => {}
+            Cmd::Quit | Cmd::Bell | Cmd::Copy { .. } | Cmd::Attach(_) | Cmd::OpenEditor { .. } => {}
             Cmd::ReloadBeads => {
                 // A full channel already holds a reload request.
                 let _ = self.reload.try_send(());
@@ -494,15 +494,6 @@ impl Executor {
                             text: e.to_string(),
                         });
                     let _ = tx.send(Msg::PullRequests { scope, result });
-                });
-            }
-            Cmd::SendPrompt { name, text } => {
-                self.spawn_agent_job(move |rt, tx| async move {
-                    let msg = match rt.send_prompt(&name, &text).await {
-                        Ok(()) => Msg::ActionDone(format!("Sent the prompt to {name}.")),
-                        Err(e) => Msg::ActionFailed(format!("Cannot send the prompt: {e}")),
-                    };
-                    let _ = tx.send(msg);
                 });
             }
         }

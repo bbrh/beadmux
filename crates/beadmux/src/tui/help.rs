@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::app::{App, review_key};
+use super::app::{App, PrItem, review_key};
 use super::keymap::{self, When};
 use super::text::{self, DocLine};
 use super::theme;
@@ -186,10 +186,10 @@ fn usable(app: &App, when: When) -> bool {
         When::Review => {
             tmux && app
                 .selected_pr()
+                .and_then(PrItem::open)
                 .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
         }
         When::Tmux => tmux,
-        When::Live => tmux && session.is_some_and(|s| s.is_live()),
         When::Pane => {
             tmux && (app.selected_terminal().is_some() || session.is_some_and(|s| s.is_live()))
         }
@@ -207,7 +207,7 @@ fn usable(app: &App, when: When) -> bool {
             .any(|s| s.status == AgentStatus::Waiting),
         When::Views => app.is_narrow() || app.has_views(),
         When::Wide => !app.is_narrow(),
-        When::PrList => app.pr_section_shown(),
+        When::PrList => app.pr_list_on(),
         When::PrSection => app.pr_section_selected(),
     }
 }
@@ -460,11 +460,6 @@ mod tests {
         assert_eq!(color(&app, "Stop the agent"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Change the panel view"), Some(theme::ACCENT));
         assert_eq!(color(&app, "Start a terminal"), Some(theme::ACCENT));
-        assert_eq!(
-            color(&app, "Send a prompt"),
-            Some(theme::DIM),
-            "a terminal row has no agent"
-        );
         assert_eq!(color(&app, "Push the branch"), Some(theme::DIM));
 
         let mut list = (*sessions()).clone();

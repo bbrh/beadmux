@@ -34,7 +34,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::terminal::WindowMode;
-use beadmux_core::{JournalMarkFile, UiStateFile};
+use beadmux_core::{JournalMarkFile, UiStateFile, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
@@ -75,6 +75,8 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         .or_else(|| workspace.prefix.clone())
         .unwrap_or_default();
     let ui_state = UiStateFile::for_workspace(&paths, &workspace.path);
+    // The terminal title uses the name of the session names.
+    let name = project_dir_name(&project_root);
     let project = ProjectInfo {
         root: project_root,
         workspace: workspace.path.clone(),
@@ -113,7 +115,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         journal_mark,
         tx,
     );
-    let result = match Term::enter(config.ui.mouse).context("cannot set up the terminal") {
+    let result = match Term::enter(config.ui.mouse, &name).context("cannot set up the terminal") {
         Ok(mut term) => {
             let runtime = runtime.as_ref();
             main_loop(&mut app, &mut term, &mut exec, runtime, &editor, &mut rx).await
@@ -154,8 +156,8 @@ async fn main_loop(
             match cmd {
                 Cmd::Quit => return Ok(()),
                 Cmd::Bell => term.bell()?,
-                Cmd::Copy(text) => {
-                    let msg = copy(term, &text).await;
+                Cmd::Copy { text, label } => {
+                    let msg = copy(term, &text, &label).await;
                     queue.extend(update(app, msg));
                 }
                 Cmd::Attach(name) => {
@@ -248,25 +250,20 @@ async fn open_editor(
     Ok(Msg::EditorClosed { target, result })
 }
 
-/// Copies the selected text to the system clipboard: with a clipboard
-/// program, else with the OSC 52 sequence of the terminal (ARCHITECTURE
-/// 9.9). The terminal does not tell if it accepts the sequence.
-async fn copy(term: &mut Term, text: &str) -> Msg {
-    let rows = text.split('\n').count();
-    let lines = if rows == 1 {
-        "1 line".to_owned()
-    } else {
-        format!("{rows} lines")
-    };
+/// Copies `text` to the system clipboard: with a clipboard program, else
+/// with the OSC 52 sequence of the terminal (ARCHITECTURE 9.9). `label`
+/// names the text in the message. The terminal does not tell if it accepts
+/// the sequence.
+async fn copy(term: &mut Term, text: &str, label: &str) -> Msg {
     match clipboard::to_program(text).await {
-        Ok(_) => Msg::ActionDone(format!("Copied {lines} to the clipboard.")),
+        Ok(_) => Msg::ActionDone(format!("Copied {label} to the clipboard.")),
         Err(errors) => {
             if !errors.is_empty() {
                 tracing::warn!(?errors, "no clipboard program works");
             }
             match term.set_clipboard(text) {
                 Ok(()) => Msg::ActionDone(format!(
-                    "Sent {lines} to the clipboard of the terminal (OSC 52)."
+                    "Sent {label} to the clipboard of the terminal (OSC 52)."
                 )),
                 Err(e) => Msg::ActionFailed(format!("Cannot copy the text: {e}")),
             }
