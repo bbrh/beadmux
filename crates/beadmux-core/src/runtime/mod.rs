@@ -63,6 +63,7 @@ pub use mirror::{MirrorStats, PaneMirror};
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
+use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox};
 use crate::agent::prompt::{BeadBrief, ReviewBrief};
@@ -130,6 +131,8 @@ pub struct StartOptions {
     pub allow_more: bool,
     /// The agent definition id. `None` uses the setting `agent.default`.
     pub agent: Option<String>,
+    /// Start a bead agent without the setting `agent.wrapper`.
+    pub no_wrapper: bool,
 }
 
 /// The result of [`Runtime::start_agent_with`].
@@ -728,6 +731,11 @@ impl Runtime {
             None
         };
         let new_id = Uuid::new_v4().to_string();
+        let wrapper = if bead_id.is_empty() || options.no_wrapper {
+            Vec::new()
+        } else {
+            inner.config.agent.wrapper.clone()
+        };
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -742,6 +750,8 @@ impl Runtime {
             mode: LaunchMode::Start,
             sandbox: rules.as_ref(),
             review,
+            wrapper: &wrapper,
+            wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
 
@@ -761,6 +771,7 @@ impl Runtime {
                 head_oid: review.head_oid.clone(),
             }),
             worktree,
+            wrapper: Some(wrapper),
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -867,6 +878,11 @@ impl Runtime {
         } else {
             None
         };
+        // A record without the wrapper of the start (an adopted session or
+        // an old record) uses the current setting. It never falls back to
+        // no wrapper, because that runs the agent outside the environment of
+        // the operator.
+        let wrapper = resume_wrapper(&record, &inner.config.agent.wrapper);
         // The agent finds its old session only in the old working directory.
         // The plan comes before the kill of the dead pane, so a session that
         // cannot resume keeps its last output.
@@ -890,6 +906,8 @@ impl Runtime {
             mode: LaunchMode::Resume,
             sandbox: rules.as_ref(),
             review: review.as_ref(),
+            wrapper: &wrapper,
+            wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;
@@ -897,6 +915,7 @@ impl Runtime {
         record.resumed_at = Some(Utc::now());
         record.ended_at = None;
         record.exit_code = None;
+        record.wrapper = Some(wrapper);
         self.new_session(&record, plan, size).await?;
         let resumed = record.clone();
         inner
@@ -905,6 +924,7 @@ impl Runtime {
                 match records.iter_mut().find(|r| r.name == resumed.name) {
                     Some(stored) => {
                         stored.resumed_at = resumed.resumed_at;
+                        stored.wrapper.clone_from(&resumed.wrapper);
                         stored.ended_at = None;
                         stored.exit_code = None;
                     }
@@ -1518,7 +1538,7 @@ impl Runtime {
             .as_ref()
             .map(|sandbox| sandbox.domains.as_slice())
             .unwrap_or_default();
-        SandboxRules::for_session(&SandboxInput {
+        let mut rules = SandboxRules::for_session(&SandboxInput {
             home: inner.home.as_deref(),
             project_root: &inner.options.project_root,
             workdir,
@@ -1529,7 +1549,15 @@ impl Runtime {
             section: &inner.config.agent,
             agent_domains,
             bd_server: BdServer::of_workspace(&inner.options.workspace).as_ref(),
-        })
+        })?;
+        if def
+            .sandbox
+            .as_ref()
+            .is_some_and(|sandbox| sandbox.uses(DENY_READ_ENTRIES_PLACEHOLDER))
+        {
+            rules.add_deny_read_entries(inner.home.as_deref())?;
+        }
+        Ok(rules)
     }
 
     /// The directory of the name lock files of the workspace.
@@ -1657,4 +1685,59 @@ fn path_text(path: &Path) -> Result<String> {
     path.to_str()
         .map(str::to_owned)
         .ok_or_else(|| CoreError::NonUtf8Path(path.to_path_buf()))
+}
+
+/// The wrapper of a resume: the wrapper of the start in the record. A
+/// project session has no wrapper. A record without this information gets
+/// the current setting `agent.wrapper`, never "no wrapper".
+fn resume_wrapper(record: &AgentSession, current: &[String]) -> Vec<String> {
+    if record.is_project() {
+        return Vec::new();
+    }
+    match &record.wrapper {
+        Some(wrapper) => wrapper.clone(),
+        None => current.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn record(bead_id: &str, wrapper: Option<Vec<String>>) -> AgentSession {
+        AgentSession {
+            name: "bdm-x_1".to_owned(),
+            bead_id: bead_id.to_owned(),
+            agent: "claude".to_owned(),
+            workdir: PathBuf::from("/repo"),
+            agent_session_id: None,
+            created_at: Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap(),
+            resumed_at: None,
+            ended_at: None,
+            exit_code: None,
+            review: None,
+            worktree: None,
+            wrapper,
+        }
+    }
+
+    #[test]
+    fn a_resume_never_drops_the_wrapper_silently() {
+        let current = ["limactl", "shell", "vm", "--"].map(str::to_owned);
+        let old = vec!["env".to_owned(), "A=1".to_owned()];
+        // The record keeps the wrapper of the start.
+        let kept = record("x.1", Some(old.clone()));
+        assert_eq!(resume_wrapper(&kept, &current), old);
+        // A start without a wrapper (or with --no-wrapper) stays without one.
+        let none = record("x.1", Some(Vec::new()));
+        assert!(resume_wrapper(&none, &current).is_empty());
+        // An unknown wrapper (an adopted session) uses the current setting.
+        let unknown = record("x.1", None);
+        assert_eq!(resume_wrapper(&unknown, &current), current.to_vec());
+        assert!(resume_wrapper(&unknown, &[]).is_empty());
+        // A project session never has a wrapper.
+        let project = record("", None);
+        assert!(resume_wrapper(&project, &current).is_empty());
+    }
 }

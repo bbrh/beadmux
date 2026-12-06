@@ -154,15 +154,22 @@ pub struct AgentDef {
 /// placeholder in this order. The order follows the rules of
 /// [`crate::agent::sandbox::SandboxRules`]: a denied write wins over a
 /// write, a write includes a read, and a read wins over a denied read.
-pub const SANDBOX_LIST_PLACEHOLDERS: [&str; 7] = [
+pub const SANDBOX_LIST_PLACEHOLDERS: [&str; 8] = [
     "{workdir}",
     "{deny_write_paths}",
     "{write_paths}",
     "{read_paths}",
     "{deny_read_paths}",
+    DENY_READ_ENTRIES_PLACEHOLDER,
     "{domains}",
     "{unix_sockets}",
 ];
+
+/// The placeholder of the deny list without the ancestors of the working
+/// directory ([`crate::agent::sandbox::SandboxRules::deny_read_entries`]).
+/// `bdm` lists the directories for this list only when the sandbox of the
+/// agent uses the placeholder.
+pub const DENY_READ_ENTRIES_PLACEHOLDER: &str = "{deny_read_entries}";
 
 /// The placeholder of the Unix sockets of `agent.sandbox_sockets`.
 pub const UNIX_SOCKETS_PLACEHOLDER: &str = "{unix_sockets}";
@@ -244,6 +251,25 @@ pub struct SandboxDef {
 }
 
 impl SandboxDef {
+    /// True when `settings` or `config` has the list placeholder
+    /// `placeholder`, as an array element or as a table key.
+    pub fn uses(&self, placeholder: &str) -> bool {
+        fn has(value: &serde_json::Value, placeholder: &str) -> bool {
+            match value {
+                serde_json::Value::String(text) => text == placeholder,
+                serde_json::Value::Array(items) => items.iter().any(|item| has(item, placeholder)),
+                serde_json::Value::Object(map) => map
+                    .iter()
+                    .any(|(key, item)| key == placeholder || has(item, placeholder)),
+                _ => false,
+            }
+        }
+        self.settings
+            .values()
+            .chain(self.config.values())
+            .any(|value| has(value, placeholder))
+    }
+
     /// The first configured argument or permission mode that this sandbox
     /// refuses, as (key, value). `args` are the values of
     /// `agents.<id>.args`, `mode` the value of `agents.<id>.permission_mode`.

@@ -57,6 +57,14 @@ pub struct AgentSession {
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// The wrapper command of the start (setting `agent.wrapper`). A resume
+    /// uses this wrapper, not the current setting. `Some` with an empty list:
+    /// the session started without a wrapper. `None`: `bdm` does not know the
+    /// wrapper, for example for an adopted session or an old record. A resume
+    /// then uses the current setting `agent.wrapper`, so it does not run the
+    /// agent outside the environment of the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper: Option<Vec<String>>,
 }
 
 /// The pull request of a review session.
@@ -268,6 +276,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_record_tells_no_wrapper_from_an_unknown_wrapper() {
+        let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.wrapper, None);
+        session.wrapper = Some(Vec::new());
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(text.contains(r#""wrapper":[]"#), "{text}");
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.wrapper, Some(Vec::new()));
+    }
+
+    #[test]
     fn urgency_order() {
         let ordered = [
             AgentStatus::Waiting,
@@ -410,5 +430,19 @@ mod tests {
         let back: AgentSession =
             serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
         assert_eq!(back, session);
+    }
+
+    #[test]
+    fn a_record_with_the_removed_vm_field_loads() {
+        // Records of the stopped Layer 2 can have a `vm` field.
+        let json = r#"{
+            "name": "bdm-x_1", "bead_id": "x.1", "agent": "claude",
+            "workdir": "/repo", "agent_session_id": null,
+            "created_at": "2026-12-04T10:00:00Z",
+            "vm": {"name": "bdm", "worktree": "/w", "branch": "bead/x_1"}
+        }"#;
+        let session: AgentSession = serde_json::from_str(json).unwrap();
+        assert_eq!(session.name, "bdm-x_1");
+        assert!(!serde_json::to_string(&session).unwrap().contains("\"vm\""));
     }
 }

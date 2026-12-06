@@ -159,6 +159,7 @@ pub fn reconcile(
             exit_code: None,
             review: None,
             worktree: row.worktree.clone(),
+            wrapper: None,
         };
         if let TmuxState::Dead { code } = tmux {
             mark_ended(&mut session, code, now);
@@ -207,6 +208,7 @@ mod tests {
             exit_code: None,
             review: None,
             worktree: None,
+            wrapper: Some(Vec::new()),
         }
     }
 
@@ -287,6 +289,8 @@ mod tests {
         assert_eq!(adopted.session.bead_id, "y.2");
         assert_eq!(adopted.session.workdir, PathBuf::from("/repo"));
         assert_eq!(adopted.session.agent_session_id, Some(id));
+        // bdm does not know the wrapper of an adopted session.
+        assert_eq!(adopted.session.wrapper, None);
         assert_eq!(adopted.session.created_at, live_created());
         assert!(out.changed);
     }

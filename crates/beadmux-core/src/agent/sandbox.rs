@@ -21,7 +21,8 @@
 //! command, or send the bead data elsewhere, out of reach: `commondir`,
 //! `gitdir`, `config.worktree` and `modules` of the administrative
 //! directory, the `.git` file of the worktree, and `config.yaml`,
-//! `metadata.json` and `.env` of the workspace. A session in the project root can write the common git
+//! `metadata.json`, the port file `dolt-server.port` and `.env` of the
+//! workspace. A session in the project root can write the common git
 //! directory, but not its `config`, `config.worktree`, `commondir`, `hooks`,
 //! `worktrees`, `modules` and `info`, and not the worktrees of the other
 //! sessions, the `.claude` directory and `.mcp.json`. git reads its
@@ -44,6 +45,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::config::AgentSection;
 use crate::error::{CoreError, Result};
 use crate::worktree::{BRANCH_PREFIX, GitDirs, worktrees_root};
@@ -69,6 +71,9 @@ pub struct SandboxRules {
     pub read: Vec<String>,
     /// The paths that the agent cannot read.
     pub deny_read: Vec<String>,
+    /// `deny_read` for a sandbox that cannot allow only the metadata of a
+    /// directory (Codex). Empty until [`Self::add_deny_read_entries`].
+    pub deny_read_entries: Vec<String>,
     /// The network domains that the agent can reach.
     pub domains: Vec<String>,
     /// The extra environment variables that the agent gets from the
@@ -96,7 +101,8 @@ pub enum BdServer {
     /// is the real path, when it is different, because the sandbox can
     /// compare the real path.
     Socket(Vec<PathBuf>),
-    /// `dolt_server_host` (default `127.0.0.1`) and `dolt_server_port`.
+    /// `dolt_server_host` (default `127.0.0.1`), and the port of
+    /// `dolt-server.port` or of `dolt_server_port`.
     Port {
         /// The host name or the IP address.
         host: String,
@@ -109,7 +115,9 @@ impl BdServer {
     /// Reads the Dolt server of the workspace. A `dolt_mode` other than
     /// `embedded`, for example `server` or `proxied-server`, or a
     /// `dolt_server_host` on another machine, selects the server mode.
-    /// `None`: the embedded mode, or no readable `metadata.json`.
+    /// `None`: the embedded mode, or no readable `metadata.json`. As for
+    /// `bd`, the port file `<workspace>/dolt-server.port` wins over
+    /// `dolt_server_port`.
     pub fn of_workspace(workspace: &Path) -> Option<Self> {
         let bytes = std::fs::read(workspace.join("metadata.json")).ok()?;
         let meta: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -135,11 +143,14 @@ impl BdServer {
             }
             return Some(Self::Socket(paths));
         }
-        let port = match &meta["dolt_server_port"] {
+        let port_file = std::fs::read_to_string(workspace.join(PORT_FILE))
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        let port = port_file.or_else(|| match &meta["dolt_server_port"] {
             serde_json::Value::Number(n) => n.as_u64(),
             serde_json::Value::String(text) => text.trim().parse().ok(),
             _ => None,
-        };
+        });
         Some(Self::Port {
             host: host.unwrap_or("127.0.0.1").to_owned(),
             port: port
@@ -165,6 +176,28 @@ impl BdServer {
         }
     }
 }
+
+/// The port file of `bd` 1.3.4 in the workspace. `bd` reads the port of its
+/// Dolt server from this file before `dolt_server_port` of `metadata.json`.
+pub const PORT_FILE: &str = "dolt-server.port";
+
+/// The well-known credential paths in the home directory. The Codex deny
+/// list always has them, also when they do not exist at the start
+/// ([`SandboxRules::add_deny_read_entries`]).
+pub const CREDENTIAL_PATHS: [&str; 12] = [
+    ".ssh",
+    ".aws",
+    ".netrc",
+    ".docker",
+    ".kube",
+    ".gnupg",
+    ".config/gh",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".config/gcloud",
+    ".azure",
+];
 
 /// The home directory of the user, for the `~/` paths of the settings.
 pub fn home_dir() -> Option<PathBuf> {
@@ -254,7 +287,9 @@ impl SandboxRules {
         let workspace = input.workspace;
         add(&mut rules.write, workspace)?;
         add(&mut rules.write, &suffixed(workspace, ".gate.lock"))?;
-        for name in ["config.yaml", "metadata.json", ".env"] {
+        // The port file gives the port of the Dolt server before
+        // `metadata.json` (`BdServer::of_workspace`).
+        for name in ["config.yaml", "metadata.json", PORT_FILE, ".env"] {
             add(&mut rules.deny_write, &workspace.join(name))?;
         }
         add(&mut rules.write, input.dolt_root)?;
@@ -360,6 +395,77 @@ impl SandboxRules {
         Ok(rules)
     }
 
+    /// Makes [`Self::deny_read_entries`] from [`Self::deny_read`]. git
+    /// reads the metadata of each ancestor of the working directory, but the
+    /// Codex sandbox denies also the metadata of a denied directory. Thus a
+    /// denied path that is the working directory or an ancestor of it is
+    /// replaced by the entries of each directory on the path down to the
+    /// working directory, without the next directory on the path. The walk
+    /// stops at a directory that the agent can read or write. An entry that
+    /// is a read or write path is not denied, because it has its own rule.
+    /// An entry that contains a read or write path is denied: the narrower
+    /// path wins. Hidden entries are included, and a symbolic link is denied
+    /// at its own path. `bdm` lists the directories at each start and
+    /// resume. An error of a listing fails the start.
+    ///
+    /// The list is a snapshot, so an entry made after the start is not
+    /// denied. Thus each path of [`CREDENTIAL_PATHS`] in `home` is also
+    /// denied, also when it does not exist. A credential path that is a read
+    /// or write path, or that contains the working directory, is not denied.
+    pub fn add_deny_read_entries(&mut self, home: Option<&Path>) -> Result<()> {
+        let workdir = PathBuf::from(&self.workdir);
+        let allowed = |path: &Path| {
+            self.read
+                .iter()
+                .chain(&self.write)
+                .any(|item| Path::new(item) == path)
+        };
+        let mut entries = Vec::new();
+        for denied in &self.deny_read {
+            let mut dir = PathBuf::from(denied);
+            let Ok(below) = workdir.strip_prefix(&dir) else {
+                push_unique(&mut entries, denied.clone());
+                continue;
+            };
+            for part in below.components() {
+                if allowed(&dir) {
+                    break;
+                }
+                let next = dir.join(part);
+                let list = std::fs::read_dir(&dir).map_err(|source| CoreError::SandboxList {
+                    path: dir.clone(),
+                    source,
+                })?;
+                let mut names = Vec::new();
+                for entry in list {
+                    let entry = entry.map_err(|source| CoreError::SandboxList {
+                        path: dir.clone(),
+                        source,
+                    })?;
+                    let path = entry.path();
+                    if path != next && !allowed(&path) {
+                        names.push(text(&path)?);
+                    }
+                }
+                names.sort();
+                for name in names {
+                    push_unique(&mut entries, name);
+                }
+                dir = next;
+            }
+        }
+        if let Some(home) = home {
+            for name in CREDENTIAL_PATHS {
+                let path = home.join(name);
+                if !allowed(&path) && !workdir.starts_with(&path) {
+                    push_unique(&mut entries, text(&path)?);
+                }
+            }
+        }
+        self.deny_read_entries = entries;
+        Ok(())
+    }
+
     /// The list of a placeholder of
     /// [`crate::agent::def::SANDBOX_LIST_PLACEHOLDERS`].
     pub fn list(&self, placeholder: &str) -> Option<&[String]> {
@@ -369,6 +475,7 @@ impl SandboxRules {
             "{deny_write_paths}" => &self.deny_write,
             "{read_paths}" => &self.read,
             "{deny_read_paths}" => &self.deny_read,
+            DENY_READ_ENTRIES_PLACEHOLDER => &self.deny_read_entries,
             "{domains}" => &self.domains,
             "{unix_sockets}" => &self.unix_sockets,
             _ => return None,
@@ -470,6 +577,7 @@ mod tests {
             strings(&[
                 "/home/u/repo/.beads/config.yaml",
                 "/home/u/repo/.beads/metadata.json",
+                "/home/u/repo/.beads/dolt-server.port",
                 "/home/u/repo/.beads/.env",
                 "/home/u/repo/.git/worktrees/bdm-x_1/commondir",
                 "/home/u/repo/.git/worktrees/bdm-x_1/gitdir",
@@ -547,6 +655,13 @@ mod tests {
         let server = BdServer::of_workspace(ws).unwrap();
         assert!(server.is_local_port());
         assert_eq!(server.to_string(), "the port ::1:3308");
+        // The port file of bd wins over `dolt_server_port`.
+        std::fs::write(ws.join(PORT_FILE), "3310\n").unwrap();
+        assert_eq!(
+            BdServer::of_workspace(ws).unwrap().to_string(),
+            "the port ::1:3310"
+        );
+        std::fs::remove_file(ws.join(PORT_FILE)).unwrap();
         // A host on another machine selects a server without a mode.
         write(r#"{"dolt_server_host": "db.example", "dolt_server_port": "3307"}"#);
         let server = BdServer::of_workspace(ws).unwrap();
@@ -689,7 +804,16 @@ mod tests {
             ])
         );
         assert_eq!(
-            &rules.deny_write[3..],
+            &rules.deny_write[..4],
+            strings(&[
+                "/home/u/repo/sub/.beads/config.yaml",
+                "/home/u/repo/sub/.beads/metadata.json",
+                "/home/u/repo/sub/.beads/dolt-server.port",
+                "/home/u/repo/sub/.beads/.env",
+            ])
+        );
+        assert_eq!(
+            &rules.deny_write[4..],
             strings(&[
                 "/home/u/repo/.git/config",
                 "/home/u/repo/.git/config.worktree",
@@ -745,5 +869,129 @@ mod tests {
             expand_home(Path::new("/abs"), None).unwrap(),
             Path::new("/abs")
         );
+    }
+
+    /// A scratch home directory: `~/Developer/2026/bdd` is the project,
+    /// with the worktree `.bdm/worktrees/x`, next to other entries.
+    fn scratch_home() -> (tempfile::TempDir, PathBuf, SandboxRules) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("u");
+        let project = home.join("Developer/2026/bdd");
+        let tree = project.join(".bdm/worktrees/x");
+        for sub in [
+            tree.as_path(),
+            &home.join(".ssh"),
+            &home.join(".cargo"),
+            &home.join(".config/git"),
+            &home.join("Documents"),
+            &home.join("Developer/other"),
+            &home.join("Developer/2026/old"),
+        ] {
+            std::fs::create_dir_all(sub).unwrap();
+        }
+        for file in [".zshrc", ".netrc", ".gitconfig", "Developer/notes.txt"] {
+            std::fs::write(home.join(file), "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("link")).unwrap();
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let rules = SandboxRules {
+            workdir: text(&tree),
+            write: vec![text(&tree)],
+            read: vec![
+                text(&project),
+                text(&tree),
+                text(&home.join(".gitconfig")),
+                text(&home.join(".config/git")),
+                text(&home.join(".cargo")),
+            ],
+            deny_read: vec![text(&home), "/elsewhere".to_owned()],
+            ..SandboxRules::default()
+        };
+        (dir, home, rules)
+    }
+
+    #[test]
+    fn the_deny_entries_leave_out_the_ancestors_of_the_working_directory() {
+        let (_dir, home, mut rules) = scratch_home();
+        rules.add_deny_read_entries(None).unwrap();
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        let mut expected = vec![
+            path(".config"),
+            path(".netrc"),
+            path(".ssh"),
+            path(".zshrc"),
+            path("Documents"),
+        ];
+        if cfg!(unix) {
+            expected.push(path("link"));
+        }
+        expected.extend([
+            path("Developer/notes.txt"),
+            path("Developer/other"),
+            path("Developer/2026/old"),
+            "/elsewhere".to_owned(),
+        ]);
+        // Not the ancestors, not the allowed paths, and nothing inside the
+        // project root, which the agent can read.
+        assert_eq!(rules.deny_read_entries, expected);
+        assert_eq!(rules.list("{deny_read_entries}"), Some(expected.as_slice()));
+        // The other lists do not change.
+        assert_eq!(rules.deny_read[0], home.to_str().unwrap());
+    }
+
+    #[test]
+    fn a_working_directory_outside_the_denied_path_keeps_the_denied_path() {
+        let (_dir, home, mut rules) = scratch_home();
+        rules.workdir = "/srv/repo".to_owned();
+        rules.add_deny_read_entries(None).unwrap();
+        assert_eq!(rules.deny_read_entries, rules.deny_read);
+        assert_eq!(rules.deny_read_entries[0], home.to_str().unwrap());
+    }
+
+    #[test]
+    fn a_listing_error_fails() {
+        let (_dir, home, mut rules) = scratch_home();
+        // The first directory on the path does not exist.
+        let missing = home.join("missing");
+        rules.deny_read = vec![missing.to_str().unwrap().to_owned()];
+        rules.workdir = missing.join("x").to_str().unwrap().to_owned();
+        let err = rules.add_deny_read_entries(Some(&home)).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::SandboxList { path, .. } if *path == missing),
+            "{err:?}"
+        );
+        assert!(rules.deny_read_entries.is_empty());
+    }
+
+    #[test]
+    fn the_credential_paths_are_denied_also_when_they_do_not_exist() {
+        let (_dir, home, mut rules) = scratch_home();
+        // An allowed credential path is not denied.
+        rules
+            .read
+            .push(home.join(".aws").to_str().unwrap().to_owned());
+        rules.add_deny_read_entries(Some(&home)).unwrap();
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        for name in CREDENTIAL_PATHS {
+            let count = rules
+                .deny_read_entries
+                .iter()
+                .filter(|entry| **entry == path(name))
+                .count();
+            let expected = usize::from(name != ".aws");
+            assert_eq!(count, expected, "{name}");
+        }
+        // `.ssh` and `.netrc` exist and are in the snapshot once only.
+        assert!(!home.join(".kube").exists());
+        // A credential path that contains the working directory is not denied.
+        let mut rules = SandboxRules {
+            workdir: path(".config/gh/repo"),
+            deny_read: vec![path(".config/gh/repo/denied")],
+            ..SandboxRules::default()
+        };
+        rules.add_deny_read_entries(Some(&home)).unwrap();
+        assert!(!rules.deny_read_entries.contains(&path(".config/gh")));
+        assert!(rules.deny_read_entries.contains(&path(".kube")));
     }
 }

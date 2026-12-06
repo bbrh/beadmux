@@ -1110,11 +1110,14 @@ tmux runs a command with many arguments directly, without `sh -c`. The bead
 title in the prompt therefore cannot change the command. In a sandboxed
 session (8.13), the pane runs `<bdm> agent-exec --plan
 <data>/sessions/<name>/plan.json`. This command runs the argv above with
-`exec`, also without a shell.
+`exec`, also without a shell. With the setting `agent.wrapper` (8.18), the
+pane of a bead session runs the wrapper elements, then `<wrapper_bdm>
+agent-exec --plan <file>`.
 
 The settings file adds hooks for this session only. It does not change the
 Claude Code settings of the user or of the project. Each hook calls the `bdm`
 binary with its absolute path from `std::env::current_exe()`, quoted for `sh`.
+In a wrapped session, the path is `agent.wrapper_bdm` (8.18).
 The command carries the event and the status, so `bdm hook` needs no table:
 
 ```json
@@ -1975,8 +1978,8 @@ blockWritesOutsideWorkingDirectories = true
 ```
 
 The list placeholders are `{workdir}`, `{deny_write_paths}`,
-`{write_paths}`, `{read_paths}`, `{deny_read_paths}`, `{domains}` and
-`{unix_sockets}`, the lists of `SandboxRules` (`agent/sandbox.rs`).
+`{write_paths}`, `{read_paths}`, `{deny_read_paths}`,
+`{deny_read_entries}`, `{domains}` and `{unix_sockets}`, the lists of `SandboxRules` (`agent/sandbox.rs`).
 `{workdir}` is a list with one element, the working directory.
 `{unix_sockets}` has the paths of `agent.sandbox_sockets`, each with its
 real path when it is different. In `settings` and `config`, an array
@@ -1996,7 +1999,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 
 | Session | Write | Deny write |
 | --- | --- | --- |
-| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json` and `.env` of the workspace |
+| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port` and `.env` of the workspace |
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 
@@ -2195,7 +2198,7 @@ network.enabled = false
 "{deny_write_paths}" = "read"
 "{write_paths}" = "write"
 "{read_paths}" = "read"
-"{deny_read_paths}" = "deny"
+"{deny_read_entries}" = "deny"
 
 [sandbox.config.projects."{workdir}"]
 trust_level = "untrusted"
@@ -2224,6 +2227,39 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   use it, so `agent.sandbox_domains` has no effect on Codex. Nobody
   checked the proxy with `network.enabled = false`, so a sandboxed start
   refuses the feature ("The refused settings").
+- A `deny` entry removes all of `file-read*` in Seatbelt, also the
+  metadata. Codex has no mode that allows only the metadata
+  (`FileSystemAccessMode` has `read`, `write` and `deny`). git reads the
+  metadata of each ancestor of the working directory (`strbuf_realpath`),
+  so a `deny` of the home directory stops each git command. Thus the
+  profile uses `{deny_read_entries}`, not `{deny_read_paths}`.
+  `SandboxRules::add_deny_read_entries` replaces a denied path that is the
+  working directory or an ancestor of it. For each directory on the path
+  down to the working directory, it denies each entry (also hidden files
+  and symbolic links, at the link path) except the next directory on the
+  path. The walk stops at a directory that is a read or write path, for
+  example the project root. An entry that is a read or write path is not
+  denied. An entry that contains a read or write path (`~/.config`,
+  `~/Library`) is denied, and the narrower path wins. `bdm` lists the
+  directories at each start and resume. A listing error stops the start.
+  The cost: the names in these ancestors stay visible (`ls ~` works). The
+  limits: an entry that is made after the start is not denied, and the
+  list grows with the size of the ancestors. A glob `deny` can cover new
+  entries, but Codex applies glob entries after all other entries, so a
+  glob also blocks the read paths in the same directory (`~/.cargo`). Thus
+  the list has only literal paths. Nobody checked a size limit of Codex
+  for the list. All `-c` values are in the argument list of the start.
+  To decrease the risk of the snapshot, the list always has the paths of
+  `CREDENTIAL_PATHS` in the home directory, also when they do not exist:
+  `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`, `~/.gnupg`,
+  `~/.config/gh`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`,
+  `~/.config/gcloud` and `~/.azure`. A credential path that is a read or
+  write path, or that contains the working directory, is not denied. The
+  list has each path one time. Codex accepts a `deny` of a missing path:
+  a profile entry has no `missing_path_behavior` (no skip), Codex keeps the
+  logical path when `canonicalize` fails, and the Seatbelt `literal` and
+  `subpath` rules do not need the path (openai/codex 57a86aa,
+  `core/src/config/permissions.rs`, `sandboxing/src/seatbelt.rs`).
 - `git commit` in a worktree writes the administrative directory, which is
   a write path. Without an explicit entry, Codex adds the directory of a
   `.git` file as read-only.
@@ -2355,7 +2391,8 @@ note does not change the exit code.
   can replace the socket of a stopped Dolt server with a symbolic link to
   another socket. Thus put the socket of `agent.sandbox_sockets` in a
   directory that the agent cannot write.
-- `BdServer::of_workspace` reads only `metadata.json`. The variables
+- `BdServer::of_workspace` reads only `metadata.json` and the port file
+  `dolt-server.port`, which the agent cannot write. The variables
   `BEADS_DOLT_SERVER_*` of the operator do not reach the agent through
   `bdm agent-exec`, so `bdm` does not read them.
 - OpenCode has no `[sandbox]`. A bead start of OpenCode needs
@@ -2759,6 +2796,68 @@ bead of the record. A closed bead of a record stays in the tree
 The Agents section of the project summary also shows the live review
 agents as `review #<n>`, `bdm ls` shows all of them, and `bdm attach`,
 `bdm stop` and `bdm rm` take their session names.
+
+### 8.18 The wrapper command of the operator
+
+`bdm` does not make a VM or a container. The global setting
+`agent.wrapper` is a list of argv elements, default empty. `bdm` puts it
+before the pane command of a bead agent session, for example
+`["limactl", "shell", "myvm", "--"]` or
+`["docker", "exec", "-it", "agents", "--"]`. The operator owns the
+environment of the wrapper, its network rules and its credentials.
+
+The pane argv of a wrapped bead session is:
+
+```text
+<wrapper...> <wrapper_bdm> agent-exec --plan <data>/sessions/<name>/plan.json
+```
+
+- A wrapped session always runs through `bdm agent-exec`, also without the
+  sandbox. The bead text is only in the plan file, so no bead text goes
+  through the wrapper. A wrapper that joins its arguments into a shell
+  string (for example `ssh`) gets only `<wrapper_bdm>`, `agent-exec`, `--plan`, the
+  path and the wrapper elements. Without the sandbox, the plan passes the
+  `sandbox.env` names of the agent definition.
+- Inside the wrapper, `agent-exec` and the hook commands run `bdm` from
+  the absolute path of the global setting `agent.wrapper_bdm`. The default
+  is the path of `bdm` on the host (`bdm_exe`). `bdm` never finds itself
+  by name on the `PATH`: the agent can write a file named `bdm` into a
+  directory of the `PATH` (a sandbox write path, the worktree,
+  `~/.local/bin`), and Claude Code runs the hooks outside the sandbox. A
+  relative `agent.wrapper_bdm` is a configuration error. `bdm` refuses the
+  start (`WrapperBdmWritable`) when the path is in the working directory or
+  in a write path of the sandbox.
+- The pane command is argv elements only. tmux gets it with the same
+  quoting as without a wrapper.
+- The contract: the wrapper environment gives the same paths as the host
+  for the working directory (the worktree or the project root), the
+  workspace (`BEADS_DIR`), the data directory with the plan file and the
+  settings file, and the configuration directory. It has `bdm` at
+  `agent.wrapper_bdm` (default: the same path as on the host), a file that
+  the agent cannot write. It has a `bd` that reaches the workspace, the
+  agent CLI and its login.
+  The hooks write to the data directory, so it must be writable there.
+- Layer 1 (the Claude Code sandbox settings, the Codex profile) stays on
+  inside the wrapper, with the setting `agent.sandbox`. On Linux, the
+  Claude Code sandbox needs bubblewrap with user namespaces. On Ubuntu
+  24.04, bwrap needs an AppArmor profile, else it fails with
+  `bwrap: setting up uid map: Permission denied`. This is the job of the
+  operator.
+- `bdm` does not check the isolation of the wrapper.
+- A project session (no bead) never has a wrapper.
+- The session record keeps the wrapper of the start (`wrapper`, an
+  `Option`). A resume uses this wrapper, not the current setting. An
+  empty list means that the session started without a wrapper (or with
+  `--no-wrapper`). No value means that `bdm` does not know the wrapper: a
+  session that `bdm` found in tmux without a record, or a record of an
+  older `bdm`. A resume of such a session uses the current `agent.wrapper`
+  and stores it in the record. A resume never falls back to no wrapper,
+  because that runs the agent outside the environment of the operator.
+- `bdm start --no-wrapper` starts one bead session without the wrapper.
+- A stop kills the tmux pane. Processes in the wrapper environment can
+  need the stop behavior of the wrapper. For example, `limactl shell` ends
+  with its ssh session, and `docker exec` can leave a process in the
+  container.
 
 ## 9. TUI
 
@@ -3473,7 +3572,7 @@ terminal too.
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
-| `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed session: the argv, the variables and the names that pass (8.13). | `bdm`. |
+| `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
@@ -3557,6 +3656,8 @@ sandbox_domains = []           # network domains of the Bash commands of Claude 
 sandbox_env = []               # more variables that pass bdm agent-exec; only the global file sets it
 sandbox_sockets = []           # Unix sockets of the Bash commands of Claude Code on macOS, for example of the Dolt server (8.13); only the global file sets it
 sandbox_local_ports = false    # true: in the bd server mode with a local port, the sandbox opens all local ports (8.13); only the global file sets it
+wrapper = []                   # the command before the pane command of a bead agent, for example ["limactl", "shell", "myvm", "--"] (8.18); only the global file sets it
+wrapper_bdm = "<bdm_exe>"      # the absolute path of bdm inside the wrapper (8.18); default: the path on the host; only the global file sets it
 
 [agents.claude]                # also [agents.codex] and [agents.opencode]
 command = "claude"
@@ -3603,7 +3704,9 @@ The sandbox keys follow the same rule. `.bdm.toml` can set
 the keys `agent.sandbox_write`, `agent.sandbox_read`,
 `agent.sandbox_domains`, `agent.sandbox_env`, `agent.sandbox_sockets` and
 `agent.sandbox_local_ports` in `.bdm.toml`, with a warning, because they
-turn off or widen the sandbox (8.13).
+turn off or widen the sandbox (8.13). `bdm` also ignores `agent.wrapper`
+and `agent.wrapper_bdm` in `.bdm.toml`, with a warning, because they start
+a program (8.18).
 
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
@@ -3751,8 +3854,8 @@ compares each `HttpClient` operation with the CLI.
   directory, and a reduced environment through `bdm agent-exec` (8.13).
   `--no-sandbox` and `agent.sandbox = false` turn it off. A Codex session
   gets a Codex permission profile with the same paths and no network.
-- Layer 2, planned: a runner that starts the agents in a Lima virtual
-  machine.
+- Layer 2 (a VM made by `bdm`) was stopped on 2026-12-06. `bdm` does not
+  make a VM. A wrapper command of the operator (bdd-gyn.16) replaces it.
 
 **Exit check** (layer 1):
 

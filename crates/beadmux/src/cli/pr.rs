@@ -135,6 +135,7 @@ mod tests {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: format!("bead/{name}"),
                 }),
+                wrapper: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,

@@ -453,6 +453,7 @@ sandbox_domains = []   # network domains for the Bash commands of Claude Code, f
 sandbox_env = []       # more environment variables that the agent gets, for example "ANTHROPIC_API_KEY"
 sandbox_sockets = []   # Unix sockets that the Bash commands can connect to, on macOS only, for example "/opt/dolt/dolt.sock"
 sandbox_local_ports = false  # true: in the bd server mode with a local port, the Bash commands can connect to all local ports
+wrapper = []           # a command before each bead agent, for example ["limactl", "shell", "myvm", "--"] (see "The wrapper command")
 ```
 
 Limits:
@@ -499,7 +500,10 @@ Limits:
   - On Linux, a Dolt server on another machine, or Codex: start with
     `--no-sandbox`.
   - A Dolt server with a password: add `BEADS_DOLT_PASSWORD` to
-    `agent.sandbox_env`.
+    `agent.sandbox_env`. The sandbox denies reads of the home directory, so
+    `bd` of the agent cannot read `~/.config/beads/credentials`. The agent
+    can then read the password, for example the root password of the
+    server.
 
 ### The sandbox of Codex
 
@@ -521,6 +525,19 @@ Claude Code. These are the differences:
   project: `bdm` marks the working directory as untrusted for this session
   only. A trusted project configuration can widen the sandbox and add MCP
   servers. The `AGENTS.md` files still load.
+- Because the directory is untrusted, Codex shows a "Folder access" dialog
+  at each sandboxed start and resume. Attach to the session and select
+  "1. Open restricted". Codex does not run the start prompt before you
+  answer. Do not type a prompt into the dialog, because the text can select
+  choice 2.
+- Codex cannot allow only the metadata of a denied directory, and git
+  needs the metadata of each parent directory of the working directory.
+  Thus `bdm` does not deny the home directory itself. It denies each entry
+  of each parent directory of the working directory below the home
+  directory, also hidden files such as `~/.zshrc`, except the next
+  directory on the path and the read and write paths. The commands can
+  see the names in these parent directories (`ls ~` works), but cannot
+  read or write their contents.
 - Codex runs without its shared background server (`--no-daemon`). That
   server has the full environment of the shell that started it.
 - The agent gets `CODEX_HOME` next to the reduced environment, so Codex
@@ -560,15 +577,90 @@ Limits of the sandbox of Codex:
 - The commands can read `CODEX_HOME` when it is outside the home directory,
   for example the login in `auth.json`. Keep `CODEX_HOME` below the home
   directory.
+- The commands can see the names of the files and directories in each
+  parent directory of the working directory below the home directory.
+- `bdm` lists these parent directories at each start and resume. A file
+  or directory that you make there after the start is not denied until
+  the next resume. A parent directory with many entries makes a long
+  profile.
+- `bdm` always denies these credential paths, also when they do not exist
+  at the start: `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`,
+  `~/.gnupg`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`,
+  `~/.git-credentials`, `~/.config/gcloud` and `~/.azure`. `bdm` does not
+  deny a credential path that is a read or write path or that contains the
+  working directory.
 - The commands can write `$TMPDIR` and `/tmp`, so a project in one of these
   directories has no write protection.
+
+## The wrapper command
+
+`bdm` does not make a VM or a container. You can run each bead agent in an
+environment that you own, for example a Lima VM, a Docker container or a
+devcontainer. Set a wrapper command in the global configuration file:
+
+```toml
+[agent]
+wrapper = ["limactl", "shell", "myvm", "--"]
+# wrapper = ["docker", "exec", "-it", "agents", "--"]
+# The absolute path of bdm inside the wrapper. Default: the path on the host.
+wrapper_bdm = "/usr/local/bin/bdm"
+```
+
+The tmux pane of a bead agent then runs:
+
+```text
+limactl shell myvm -- /usr/local/bin/bdm agent-exec --plan <data dir>/sessions/<name>/plan.json
+```
+
+The wrapper environment must give these:
+
+- The working directory of the session (the worktree, or the project root)
+  at the same path as on the host. Use a shared folder.
+- The workspace (`.beads`), the data directory of `bdm` with the plan file
+  and the settings file, and the configuration directory, at the same paths.
+  The data directory must be writable: the hooks write the status there.
+- `bdm` at the path `agent.wrapper_bdm` (default: the same path as on the
+  host). Inside the wrapper, `agent-exec` and the hook commands run `bdm`
+  from this absolute path, never by name from the `PATH`. The agent must
+  not be able to write this file: the agent runs the hook commands outside
+  its sandbox.
+- A `bd` that reaches the workspace, for example through a Dolt server.
+- The agent CLI and its login.
+
+Rules and limits:
+
+- Only the global file sets `agent.wrapper` and `agent.wrapper_bdm`. `bdm`
+  ignores them in `.bdm.toml`, with a warning.
+- `agent.wrapper_bdm` must be an absolute path. `bdm` refuses the start
+  when the path is in the working directory or in a write path of the
+  sandbox.
+- `bdm start --no-wrapper <bead>` starts one bead agent without the
+  wrapper.
+- Project sessions never use the wrapper.
+- No bead text goes through the wrapper. The bead text is only in the plan
+  file. A wrapped session always runs through `bdm agent-exec`, also with
+  `--no-sandbox`, so the agent gets the reduced environment.
+- The session record keeps the wrapper of the start. A resume uses that
+  wrapper, also when you change the setting. When the record does not know
+  the wrapper (a session that `bdm` found in tmux without a record, or a
+  record of an older `bdm`), a resume uses the current `agent.wrapper`. A
+  resume never removes the wrapper.
+- The sandbox of the agent stays on inside the wrapper. On Linux, the
+  Claude Code sandbox needs bubblewrap with user namespaces. On Ubuntu
+  24.04, bwrap needs an AppArmor profile, else it fails with
+  `bwrap: setting up uid map: Permission denied`. You must configure this.
+- `bdm` does not check the isolation of the wrapper. The network rules and
+  the credentials of the wrapper environment are your job.
+- A stop kills the tmux pane. A process in the wrapper environment can
+  continue. `limactl shell` ends with its ssh session. `docker exec` can
+  leave a process in the container.
 
 ## Not in version 1
 
 - A web dashboard or a daemon. For remote access, connect with SSH and run
   `bdm` or `tmux attach` there.
-- Containers or virtual machines. A runner that starts the agents in a Lima
-  virtual machine is planned.
+- Containers or virtual machines. `bdm` does not make a VM. A wrapper
+  command of the operator will start the agent (bdd-gyn.16).
 - Plugins.
 - Edits of the design, the acceptance criteria, the notes, the labels and the
   dependencies in `bdm`. Use `bd edit` or `bd update`.

@@ -81,6 +81,10 @@ enum Command {
         /// codex or opencode. Overrides `agent.default`.
         #[arg(long, value_name = "ID")]
         agent: Option<String>,
+        /// Start a bead agent without the wrapper command of the setting
+        /// `agent.wrapper`.
+        #[arg(long, conflicts_with = "project")]
+        no_wrapper: bool,
     },
     /// List the agent sessions of the workspace.
     Ls {
@@ -216,6 +220,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             another,
             size,
             agent,
+            no_wrapper,
         } => {
             let target = start_target(bead, next, project)?;
             // The tool check and the runtime then use this agent.
@@ -230,6 +235,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 another,
                 size,
                 agent,
+                no_wrapper,
             };
             agent::start(&ctx, &args).await
         }
@@ -319,9 +325,11 @@ mod tests {
                 worktree,
                 no_worktree,
                 agent,
+                no_wrapper,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
                 assert_eq!(agent, None);
+                assert!(!no_wrapper);
                 assert!(!project);
                 assert_eq!(
                     size,
@@ -336,6 +344,15 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(Cli::try_parse_from(["bdm", "start", "x", "--size", "0x3"]).is_err());
+        let cli = Cli::parse_from(["bdm", "start", "x", "--no-wrapper"]);
+        assert!(matches!(
+            cli.command,
+            Some(Command::Start {
+                no_wrapper: true,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["bdm", "start", "--project", "--no-wrapper"]).is_err());
     }
 
     /// Parses a `bdm start` command line into (bead, next, worktree, another).

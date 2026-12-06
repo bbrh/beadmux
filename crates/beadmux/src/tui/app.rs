@@ -2175,6 +2175,7 @@ impl App {
                         worktree,
                         allow_more: true,
                         agent,
+                        no_wrapper: false,
                     };
                     self.push_start(bead, title, options, cmds);
                     None
@@ -2827,6 +2828,7 @@ impl App {
             worktree,
             allow_more: false,
             agent,
+            no_wrapper: false,
         };
         self.push_start(id, title, options, cmds);
     }
