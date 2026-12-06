@@ -618,6 +618,11 @@ async fn capture_with_state_returns_the_text_the_cursor_and_the_screen() {
         .await
         .expect("new session");
     send_line(tmux, "bdm-cur", "first").await;
+    // Wait for the line of cat, so its output does not come after "abc".
+    wait_for_capture(tmux, "bdm-cur", CaptureOpts::default(), |text| {
+        count_lines(text, "first") == 2
+    })
+    .await;
     tmux.send_literal("bdm-cur", "abc").await.expect("literal");
     let deadline = Instant::now() + WAIT;
     let (text, state) = loop {
