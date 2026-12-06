@@ -508,6 +508,7 @@ bdm vm start                    # Start the VM and write the ssh config again
 bdm vm stop                     # Stop the VM
 bdm vm status                   # Show the state of the VM and its files
 bdm vm login                    # Log in Claude Code in the VM as the user agent
+bdm vm sync                     # Make the clone of the git project in the VM, push the base branch, fetch the bead branches
 ```
 
 The VM:
@@ -535,6 +536,23 @@ The VM:
   Lima config `lima.yaml`, a copy of the provision script `provision.sh`,
   the ssh key `id_ed25519` and the ssh config `ssh_config`.
   `ssh -F <data>/vm/<name>/ssh_config <name>` connects as `agent`.
+
+The VM keeps a bare clone of each project in
+`/home/agent/projects/<project key>/repo.git`. The VM mounts no project
+directory, so code goes between the host and the VM only through git:
+
+- `bdm vm init` in a git project, and `bdm vm sync`, make the clone in the
+  VM and the git remote `bdm-vm` in the project. Then they push the base
+  branch (`agent.base_branch`, else the branch of the main worktree) to
+  the VM with `--force`. Only the host writes the base branch in the VM.
+- `bdm vm sync` also fetches the branches `bead/*` of the VM to
+  `refs/remotes/bdm-vm/bead/*`. git checks each object
+  (`transfer.fsckObjects`), and a broken object stops the fetch. The fetch
+  takes no tags and writes no local branch.
+- Each push and fetch starts on the host, through the ssh config of
+  `agent`. The remote `bdm-vm` holds no ssh command, so a plain
+  `git fetch bdm-vm` does not work. To fetch by hand, run
+  `GIT_SSH_COMMAND="ssh -F '<data>/vm/<name>/ssh_config'" git -c transfer.fsckObjects=true -c fetch.fsckObjects=true fetch bdm-vm`.
 
 `bdm vm login` runs `claude setup-token` in the VM as `agent`. Open the
 URL, log in, and paste the token that `claude setup-token` shows into the
@@ -578,7 +596,8 @@ Limits:
 - A web dashboard or a daemon. For remote access, connect with SSH and run
   `bdm` or `tmux attach` there.
 - Containers, and a VM for each agent. One Lima VM for all agents exists
-  (`bdm vm`); a runner that starts the agents in it is planned.
+  (`bdm vm`), with a clone of each project; a runner that starts the
+  agents in it is planned.
 - Plugins.
 - Edits of the design, the acceptance criteria, the notes, the labels and the
   dependencies in `bdm`. Use `bd edit` or `bd update`.

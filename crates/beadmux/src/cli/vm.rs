@@ -5,10 +5,12 @@
 //! `limactl create` and `limactl start`. `start`, `stop` and `status` work
 //! on the instance of `vm.name`. `login` runs `claude setup-token` in the VM
 //! as `agent`. After each start, `bdm` writes the ssh config of `agent`.
+//! `init` and `sync` make the clone of the git project of the directory in
+//! the VM and push the base branch. `sync` also fetches the bead branches.
 //!
-//! The commands read only the global configuration file: only that file
-//! can set `[vm]`. They run `limactl`, `ssh-keygen` and `ssh` from the
-//! `PATH`, with argv elements.
+//! The commands read `[vm]` only from the global configuration file. They
+//! run `limactl`, `ssh-keygen`, `ssh` and `git` from the `PATH`, with argv
+//! elements.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -17,8 +19,10 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use beadmux_beads::{BdCli, BdCliConfig, BeadsClient as _};
 use beadmux_core::agent::sandbox::{expand_home, home_dir};
-use beadmux_core::vm::{self, BdRelease, Limactl, VmError, VmFiles, VmSpec, VmState};
-use beadmux_core::{Config, Paths};
+use beadmux_core::vm::{
+    self, BdRelease, Limactl, VmError, VmFiles, VmProject, VmRemote, VmSpec, VmState,
+};
+use beadmux_core::{Config, CoreError, Paths, worktree};
 use clap::Subcommand;
 
 use crate::context::{LoadOptions, bd_config};
@@ -33,7 +37,8 @@ const SSH: &str = "ssh";
 pub enum VmCommand {
     /// Make and start the VM: write the Lima config and the provision
     /// script, make the ssh key of the user agent, run `limactl create` and
-    /// `limactl start`, and write the ssh config.
+    /// `limactl start`, and write the ssh config. In a git project, also make
+    /// the clone of the project in the VM and push the base branch.
     Init,
     /// Start the VM and write the ssh config again.
     Start,
@@ -44,6 +49,21 @@ pub enum VmCommand {
     /// Run `claude setup-token` in the VM as the user agent. The token stays
     /// in the VM, in a file with the mode 600.
     Login,
+    /// Make the clone of the git project in the VM and the git remote
+    /// bdm-vm when they do not exist, push the base branch, and fetch the
+    /// bead branches to refs/remotes/bdm-vm/bead/*.
+    Sync,
+}
+
+/// The project work of a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectStep {
+    /// `init`: the clone and the push, when the directory is in a git
+    /// repository.
+    Init,
+    /// `sync`: the clone, the push and the fetch. The directory must be in a
+    /// git repository.
+    Sync,
 }
 
 /// Runs the command.
@@ -57,7 +77,11 @@ pub async fn run(options: &LoadOptions, command: VmCommand) -> anyhow::Result<Ex
     let limactl = Limactl::default();
     let name = files.name();
     match command {
-        VmCommand::Init => init(options, &config, &files, &limactl).await?,
+        VmCommand::Init => {
+            init(options, &config, &files, &limactl).await?;
+            project(options, &paths, &files, ProjectStep::Init).await?;
+            println!("Log in to Claude Code in the VM with `bdm vm login`.");
+        }
         VmCommand::Start => {
             limactl.require(name).await?;
             start(&files, &limactl).await?;
@@ -75,6 +99,10 @@ pub async fn run(options: &LoadOptions, command: VmCommand) -> anyhow::Result<Ex
             }
         }
         VmCommand::Login => login(&files, &limactl).await?,
+        VmCommand::Sync => {
+            running(&files, &limactl).await?;
+            project(options, &paths, &files, ProjectStep::Sync).await?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -119,9 +147,7 @@ async fn init(
         release.version
     );
     limactl.create(name, &files.lima_yaml()).await?;
-    start(files, limactl).await?;
-    println!("Log in to Claude Code in the VM with `bdm vm login`.");
-    Ok(())
+    start(files, limactl).await
 }
 
 fn write(path: &Path, text: &str) -> anyhow::Result<()> {
@@ -145,7 +171,8 @@ async fn start(files: &VmFiles, limactl: &Limactl) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn login(files: &VmFiles, limactl: &Limactl) -> anyhow::Result<()> {
+/// Needs a running instance, and writes its ssh config again.
+async fn running(files: &VmFiles, limactl: &Limactl) -> anyhow::Result<()> {
     let name = files.name();
     let instance = limactl.require(name).await?;
     if !instance.is_running() {
@@ -156,6 +183,83 @@ async fn login(files: &VmFiles, limactl: &Limactl) -> anyhow::Result<()> {
         .into());
     }
     vm::write_ssh_config(files, &instance)?;
+    Ok(())
+}
+
+/// Makes the clone of the git project of the directory in the VM and the
+/// git remote `bdm-vm`, and pushes the base branch: `agent.base_branch` of
+/// the global file and of `.bdm.toml` in the git top level, else the branch
+/// of the main worktree. `sync` also fetches the bead branches.
+async fn project(
+    options: &LoadOptions,
+    paths: &Paths,
+    files: &VmFiles,
+    step: ProjectStep,
+) -> anyhow::Result<()> {
+    let dir = std::fs::canonicalize(&options.dir)
+        .with_context(|| format!("cannot open the directory {}", options.dir.display()))?;
+    let toplevel = match worktree::toplevel(&dir).await {
+        Ok(toplevel) => toplevel,
+        Err(CoreError::NotGitRepository { .. }) => {
+            let text = format!(
+                "{} is not in a git repository, so the VM has no clone of a project. \
+                 Run `bdm vm sync` in a git project",
+                dir.display()
+            );
+            if step == ProjectStep::Sync {
+                anyhow::bail!(text);
+            }
+            println!("{text}.");
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let again = "the clone of the project in the VM is not complete. \
+                 Correct the problem, then run `bdm vm sync` in the project";
+    let (config, warnings) = Config::load(paths, Some(&toplevel), &options.overrides())?;
+    for warning in warnings.iter().filter(|w| w.path != paths.config_file()) {
+        eprintln!("bdm: warning: {warning}");
+    }
+    let base = worktree::base_branch(&toplevel, config.agent.base_branch.as_deref()).await?;
+    let project = VmProject::of(&toplevel).await?;
+    let remote = VmRemote::ssh(files, &project)?;
+    remote.ensure(&toplevel).await.context(again)?;
+    println!(
+        "The clone of {} in the VM {} is {}. The git remote is {}.",
+        toplevel.display(),
+        files.name(),
+        project.repo(),
+        vm::REMOTE
+    );
+    remote.push_base(&toplevel, &base).await.context(again)?;
+    println!("Pushed the base branch {base} to the VM.");
+    if step == ProjectStep::Sync {
+        let refs = remote.fetch_beads(&toplevel).await?;
+        println!(
+            "Fetched the bead branches: {} in refs/remotes/{}/{}.",
+            refs.len(),
+            vm::REMOTE,
+            worktree::BRANCH_PREFIX
+        );
+        for bead in refs {
+            let short = bead.commit.get(..12).unwrap_or(&bead.commit);
+            println!("  {}/{}  {short}", vm::REMOTE, printable(&bead.branch));
+        }
+    }
+    Ok(())
+}
+
+/// The text with each control character as `?`. An agent in the VM
+/// selects the names of the bead branches.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+async fn login(files: &VmFiles, limactl: &Limactl) -> anyhow::Result<()> {
+    let name = files.name();
+    running(files, limactl).await?;
     let status = tokio::process::Command::new(SSH)
         .args(vm::login_args(files))
         .status()

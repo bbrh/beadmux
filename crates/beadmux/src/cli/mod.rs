@@ -125,7 +125,8 @@ enum Command {
     },
     /// Check bd, tmux and the agent CLI, and show the paths of bdm.
     Doctor,
-    /// Make, start, stop and log in to the Lima VM of the bead agents.
+    /// Make, start, stop and log in to the Lima VM of the bead agents, and
+    /// keep the clone of a project in it.
     Vm {
         #[command(subcommand)]
         command: VmCommand,
@@ -464,6 +465,7 @@ mod tests {
             ("stop", VmCommand::Stop),
             ("status", VmCommand::Status),
             ("login", VmCommand::Login),
+            ("sync", VmCommand::Sync),
         ] {
             match Cli::parse_from(["bdm", "vm", arg]).command {
                 Some(Command::Vm { command }) => assert_eq!(command, expected),

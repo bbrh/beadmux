@@ -164,7 +164,7 @@ beadmux/
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── notify.rs       # desktop notifications
-│   │       ├── vm/             # the Lima VM of the agents (8.15): lima.rs, provision.rs, ssh.rs, quote.rs
+│   │       ├── vm/             # the Lima VM of the agents (8.15): lima.rs, provision.rs, ssh.rs, quote.rs; git.rs: the clone of a project (8.16)
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
@@ -2331,9 +2331,9 @@ or a test in a worktree can run code of the agent.
 
 Layer 2 of the sandbox is one Lima VM for each machine. The agents of a
 later runner (`agent.runner = "vm"`) run in this VM as the Linux user
-`agent`. This section tells how `bdm` makes the VM. The clone of each
-project in the VM, the Dolt server mode for `bd` in the VM and the start
-of agent sessions in the VM are later work.
+`agent`. This section tells how `bdm` makes the VM. 8.16 tells how the VM
+keeps a clone of each project. The Dolt server mode for `bd` in the VM and
+the start of agent sessions in the VM are later work.
 
 **The commands.** `bdm vm` reads only the global configuration file,
 because only that file can set `[vm]` (11). It runs `limactl`, `ssh-keygen`
@@ -2569,6 +2569,176 @@ shows the line `vm`.
   `bdm vm init`. A change of `vm.provision`, `[vm]` or the `bd` version
   needs `limactl delete <name>` and a new `bdm vm init`.
 - Claude Code updates itself in the VM. rustup and `bd` do not.
+
+### 8.16 The clone of a project in the VM
+
+In the VM runner, the VM owns the worktrees of the agents. The VM mounts
+no project directory. The host gives code to the VM and gets code back
+only through git. `crates/beadmux-core/src/vm/git.rs` has the transport.
+The firewall of the VM blocks new connections from the VM to the host
+(8.15), so each push and each fetch starts on the host. ssh from the host
+into the VM works.
+
+**The project key.** `VmProject` names a project in the VM. The key is a
+slug of the name of the main worktree directory, a `-`, and the
+FNV-1a 64 hash (16 hex characters, as `workspace_hash`) of the canonical
+common git directory, for example `beadmux-0123456789abcdef`. For a bare
+repository, the name is the directory name without `.git`. The slug has
+lowercase ASCII letters, digits and `_`, one `-` for each run of other
+characters, at most 32 characters, and `project` when it is empty. Thus
+the key is stable for a repository, unique on the host, and one safe path
+element. All worktrees of a repository share the common git directory and
+its remotes, so they give the same key.
+
+**The directories in the VM.** For each project:
+
+| Path | Content |
+| --- | --- |
+| `/home/agent/projects/<key>` | The project directory (`VmProject::dir`). The Dolt child (`bdd-gyn.5`) writes the `bd` configuration here. |
+| `/home/agent/projects/<key>/repo.git` | The bare repository (`VmProject::repo`). |
+| `/home/agent/projects/<key>/worktrees/<session>` | The worktrees of the sessions (`VmProject::worktrees`). The VM start child (`bdd-gyn.7`) makes them with `git worktree add` from the bare repository. |
+
+**The remote.** The host repository has the remote `bdm-vm` (`REMOTE`):
+
+```ini
+[remote "bdm-vm"]
+	url = ssh://<vm name>/home/agent/projects/<key>/repo.git
+	fetch = +refs/heads/bead/*:refs/remotes/bdm-vm/bead/*
+	tagOpt = --no-tags
+	skipFetchAll = true
+```
+
+The host of the URL is the VM name, which is the host alias of the ssh
+config of `agent` (8.15). The remote holds no ssh command. A
+`core.sshCommand` in `.git/config` would apply to all remotes, and git
+runs it through a shell. A plain `git fetch bdm-vm` of the operator uses
+the normal ssh of the operator, which does not know the host alias, so it
+fails. `skipFetchAll` keeps the remote out of `git fetch --all` and
+`git remote update`. To fetch by hand, run:
+
+```sh
+GIT_SSH_COMMAND="ssh -F '<data>/vm/<name>/ssh_config'" \
+  git -c transfer.fsckObjects=true -c fetch.fsckObjects=true fetch bdm-vm
+```
+
+**The ssh command.** For each push and fetch, `bdm` sets
+`GIT_SSH_COMMAND` to `ssh -F '<data>/vm/<name>/ssh_config'` and
+`GIT_SSH_VARIANT` to `ssh` in the environment of git. git gives
+`GIT_SSH_COMMAND` to `sh`, so the path is a shell word in single quotes
+(`sh_quote`). A path that is relative, not UTF-8, or with a control
+character is an error (`VmError::SshCommandPath`). `GIT_SSH_COMMAND` wins
+over `GIT_SSH` and `core.sshCommand`. The value goes only into the
+environment of one git process, never into a file.
+
+**The setup.** `VmRemote::ensure` can run again:
+
+1. It runs `ssh -F <ssh_config> -- <vm name> <script>` with argv
+   elements. sshd gives the script to the shell of `agent`. The script
+   comes only from the project key, in single quotes:
+
+   ```sh
+   set -eu
+   umask 077
+   mkdir -p '/home/agent/projects/<key>'
+   if [ ! -d '/home/agent/projects/<key>/repo.git' ]; then git init --bare --quiet '/home/agent/projects/<key>/repo.git'; fi
+   ```
+
+2. It sets the four keys of the remote with
+   `git config --replace-all remote.bdm-vm.<key> <value>`.
+
+`bdm vm init` does the setup and the push for the git repository of the
+directory (`-C`, else the current directory), after the start of the VM.
+Outside a git repository, it shows a note and makes no clone.
+`bdm vm sync` needs a running VM and a git repository. It writes the ssh
+config again, does the setup and the push, and fetches the bead branches.
+It is also the way to add a second project, or to try again after an
+error. The VM start child (`bdd-gyn.7`) calls `VmProject::of`,
+`VmRemote::ssh`, `ensure` and `push_base` before each start. The VM work
+child (`bdd-gyn.8`) calls `fetch_beads` after `Idle` and `Exited`.
+
+**The push.** `VmRemote::push_base` runs:
+
+```sh
+git -C <project root> push --force --no-verify --no-signed --no-follow-tags \
+  --recurse-submodules=no <url> refs/heads/<base>:refs/heads/<base>
+```
+
+The base branch is `agent.base_branch`, else the branch of the main
+worktree (`worktree::base_branch`). `bdm vm init` and `bdm vm sync` read
+`agent.base_branch` from the global file and from `.bdm.toml` in the git
+top level. Only the host writes the base branch in the VM, so the push
+uses `--force`: a rewrite of the base branch on the host replaces it in
+the VM. `--no-verify` stops the `pre-push` hook of the host, because a
+push happens before each start. The push sends no tags and no submodules.
+A base name that is empty, starts with `-`, or has `:`, `*`, `?`, `[`,
+`\`, `^`, `~`, a space or a control character is an error
+(`VmError::BaseBranch`), so the refspec cannot be a pattern. A worktree in
+the VM must not check out the base branch, because `git receive-pack`
+refuses to change a branch that a worktree has checked out.
+
+**The fetch.** `VmRemote::fetch_beads` runs:
+
+```sh
+git -C <project root> -c transfer.fsckObjects=true -c fetch.fsckObjects=true \
+  fetch --no-tags --no-prune --no-recurse-submodules <url> \
+  '+refs/heads/bead/*:refs/remotes/bdm-vm/bead/*'
+```
+
+Then it lists the remote-tracking branches with `git for-each-ref` and
+returns them (`BeadRef`).
+
+- `transfer.fsckObjects` makes git check each object that it receives.
+  `fetch.fsckObjects` wins over `transfer.fsckObjects` when the host
+  configuration sets it, so `bdm` sets both on the command line, and a
+  `false` of the host does not turn the check off. A broken or malformed
+  object stops the fetch, and git changes no ref. The error output then
+  contains `fsck`, and the error is `VmError::BrokenObject`.
+- `--no-tags`: a tag of the VM does not go into `refs/tags` of the host,
+  so a tag cannot make a name such as `main` ambiguous.
+- Only `refs/heads/bead/*` goes into `refs/remotes/bdm-vm/bead/*`. The
+  fetch writes no local branch, and the host never checks out a branch of
+  the VM by itself. git checks the ref names.
+- `--no-prune`: when an agent deletes its branch in the VM, the host keeps
+  the last fetched commit.
+- `--no-recurse-submodules`: git does not go into submodules of the host.
+- `push_base` and `fetch_beads` use the URL, not the remote name, so
+  `remote.bdm-vm.pushurl`, `uploadpack`, `receivepack`, `vcs` or `mirror`
+  have no effect on them.
+
+**No code of the VM on the host.** A fetch on the host runs no hook of the
+fetch. The host reads only its own configuration, so `core.fsmonitor`,
+`core.hooksPath` or a hook in the VM repository has no effect on the host.
+The commands of the VM side (`git-upload-pack`, `git-receive-pack`, the
+`.bashrc` of `agent`, the hooks of the bare repository) run in the VM as
+`agent`. The host reads their output only through the git protocol and
+the error output of ssh. `bdm` runs git with `LC_ALL=C`, removes
+`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR`, and
+replaces each control character of the error output with a space. A
+reference-transaction hook of the host runs for the ref updates, as for
+each fetch; it is a hook of the operator.
+
+**Tests.** The tests use `VmRemote::local`, a bare repository on the host
+with a file path URL, in place of the VM. They cover the setup, a push and
+a forced push after a rewrite, a fetch of `bead/*` without tags, a fetch
+with a broken commit (a malformed author line, written with
+`git hash-object -t commit --literally -w`) and a `fetch.fsckObjects =
+false` in the host configuration, the project key, and the quoting of the
+ssh command with a fake `ssh` shell function. `crates/beadmux/tests/vm.rs`
+runs `bdm vm init` and `bdm vm sync` with a fake `ssh` on the `PATH` that
+runs the remote command with `sh` below a temporary directory. No test
+runs the real ssh or starts a VM.
+
+**Limits.**
+
+- git on the host parses the protocol data of the VM side, which an agent
+  controls. `transfer.fsckObjects` checks the objects, but a bug in git
+  can still matter. Keep git up to date on the host.
+- An agent can send a very large pack to fill the disk of the host. The
+  fetch has a time limit of 600 seconds, but no size limit.
+- An agent can make a push fail, for example with a `pre-receive` hook in
+  the bare repository. Then the start fails.
+- The host keeps the remote-tracking branch of a bead branch that an
+  agent deleted, until the operator removes it.
 
 ## 9. TUI
 
@@ -3224,7 +3394,8 @@ script that runs as root in the VM (8.15).
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form and the prompt after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Unit, snapshot | The VM of the agents (8.15): the Lima config, the provision script and the ssh config, the quoting of values with quotes, spaces and line breaks, the `bd` release, the output of `limactl list --json`, and the `[vm]` keys of a project file. | `insta` snapshots, and a fake `limactl` and a fake `ssh-keygen` in a temporary directory. |
-| Integration | `bdm vm init`, `start`, `stop`, `status` and `login`, and the lines `limactl` and `vm` of `bdm doctor`. | The `bdm` binary with a fake `limactl`, `ssh-keygen`, `ssh` and `bd` on the `PATH`. No tmux, no real `limactl` and no VM. |
+| Integration | `bdm vm init`, `start`, `stop`, `status`, `login` and `sync`, and the lines `limactl` and `vm` of `bdm doctor`. | The `bdm` binary with a fake `limactl`, `ssh-keygen`, `ssh` and `bd` on the `PATH`. For `sync`, the fake `ssh` runs the remote command with `sh` below a temporary directory. No tmux, no real `limactl` and no VM. |
+| Unit | The clone of a project in the VM (8.16): the setup of the bare repository and of the remote `bdm-vm`, the push of the base branch, the fetch of the bead branches with `transfer.fsckObjects`, a fetch of a broken object, the project key and the ssh command. | A local bare repository with a file path URL in place of the VM. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 
 The tests never start the real `claude` or the real `limactl`, never
@@ -3334,8 +3505,10 @@ compares each `HttpClient` operation with the CLI.
   `--no-sandbox` and `agent.sandbox = false` turn it off. A Codex session
   gets a Codex permission profile with the same paths and no network.
 - Layer 2, in progress: one Lima VM for the agents. `bdm vm` makes,
-  starts and stops the VM, and logs in Claude Code in it (8.15). A runner
-  that starts the agents in the VM is planned.
+  starts and stops the VM, and logs in Claude Code in it (8.15). The VM
+  keeps a bare clone of each project, the host pushes the base branch and
+  fetches the bead branches (8.16). A runner that starts the agents in the
+  VM is planned.
 
 **Exit check** (layer 1):
 

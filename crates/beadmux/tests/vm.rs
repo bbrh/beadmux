@@ -41,6 +41,18 @@ d="$(dirname "$0")"
 { printf 'ssh'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$d/calls.log"
 "#;
 
+/// Logs the call like `FAKE_SSH`, then runs the remote command (the last
+/// argument) on the host with `sh`, with `/home/agent/` as `<bin>/vm-home/`.
+/// It runs `git-upload-pack` and `git-receive-pack` as `git upload-pack` and
+/// `git receive-pack`.
+const FAKE_SSH_RUN: &str = r#"#!/bin/sh
+d="$(dirname "$0")"
+{ printf 'ssh'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$d/calls.log"
+for last; do :; done
+cmd="$(printf '%s' "$last" | sed -e "s#/home/agent/#$d/vm-home/#g" -e 's/^git-upload-pack /git upload-pack /' -e 's/^git-receive-pack /git receive-pack /')"
+exec sh -c "$cmd"
+"#;
+
 const FAKE_BD: &str = r#"#!/bin/sh
 case "$1" in
   version) echo '{"version": "1.3.4", "build": "fake"}' ;;
@@ -86,11 +98,15 @@ impl Fixture {
     }
 
     fn bdm(&self, args: &[&str]) -> Output {
+        self.bdm_in(&self.base, args)
+    }
+
+    fn bdm_in(&self, dir: &Path, args: &[&str]) -> Output {
         Command::new(BDM)
             .arg("--bd")
             .arg(self.bin.join("bd"))
             .arg("-C")
-            .arg(&self.base)
+            .arg(dir)
             .args(args)
             .env("BDM_CONFIG_DIR", self.base.join("config"))
             .env("BDM_DATA_DIR", self.data())
@@ -147,6 +163,36 @@ impl Fixture {
         }
         calls
     }
+}
+
+/// Runs git in `dir` and returns its standard output. The test fails when
+/// git fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("utf-8")
+        .trim()
+        .to_owned()
 }
 
 fn write_script(path: &Path, body: &str) {
@@ -298,4 +344,105 @@ fn doctor_shows_limactl_and_the_vm() {
         "{text}"
     );
     assert!(!text.contains("limactl is not installed"), "{text}");
+}
+
+#[test]
+fn init_and_sync_keep_a_clone_of_the_project_in_the_vm() {
+    let fx = Fixture::new(true);
+    write_script(&fx.bin.join("ssh"), FAKE_SSH_RUN);
+    let project = fx.base.join("my project");
+    std::fs::create_dir(&project).expect("project dir");
+    git(&project, &["init", "-q", "-b", "main"]);
+    std::fs::write(project.join("README.md"), "one\n").expect("write");
+    git(&project, &["add", "README.md"]);
+    git(&project, &["commit", "-q", "-m", "one"]);
+
+    let out = String::from_utf8(fx.bdm_in(&project, &["vm", "init"]).stdout).expect("utf-8");
+    let url = git(&project, &["config", "remote.bdm-vm.url"]);
+    let repo = url
+        .strip_prefix("ssh://test-vm")
+        .expect("the URL has the host alias of the VM");
+    let key = repo
+        .strip_prefix("/home/agent/projects/")
+        .and_then(|rest| rest.strip_suffix("/repo.git"))
+        .expect("the repository is in the project directory");
+    assert!(key.starts_with("my-project-"), "{key}");
+    assert!(
+        out.contains(&format!(
+            "The clone of {} in the VM test-vm is {repo}. The git remote is bdm-vm.\n\
+             Pushed the base branch main to the VM.\n",
+            project.display()
+        )),
+        "{out}"
+    );
+    assert_eq!(
+        git(&project, &["config", "remote.bdm-vm.fetch"]),
+        "+refs/heads/bead/*:refs/remotes/bdm-vm/bead/*"
+    );
+    let ssh_config = fx.vm_file("ssh_config");
+    let calls: Vec<String> = fx
+        .take_calls()
+        .into_iter()
+        .filter(|call| call.starts_with("ssh "))
+        .collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    // The setup of the repository runs through the ssh config of bdm.
+    assert!(
+        calls[0].starts_with(&format!(
+            "ssh [-F] [{}] [--] [test-vm] [set -eu\numask 077\nmkdir -p '/home/agent/projects/{key}'\n",
+            ssh_config.display()
+        )),
+        "{}",
+        calls[0]
+    );
+    // git runs GIT_SSH_COMMAND: the path with a space stays one argument.
+    assert!(
+        calls[1].starts_with(&format!("ssh [-F] [{}] ", ssh_config.display())),
+        "{}",
+        calls[1]
+    );
+    assert!(
+        calls[1].ends_with(&format!("[test-vm] [git-receive-pack '{repo}']")),
+        "{}",
+        calls[1]
+    );
+    let vm_repo = fx.bin.join("vm-home/projects").join(key).join("repo.git");
+    let head = git(&project, &["rev-parse", "main"]);
+    assert_eq!(git(&vm_repo, &["rev-parse", "refs/heads/main"]), head);
+
+    // An agent commits on its bead branch in the VM.
+    let tree = git(&vm_repo, &["rev-parse", "main^{tree}"]);
+    let work = git(
+        &vm_repo,
+        &["commit-tree", "-p", "main", "-m", "work", &tree],
+    );
+    git(&vm_repo, &["update-ref", "refs/heads/bead/bdd-7", &work]);
+    let out = fx.bdm_in(&project, &["vm", "sync"]);
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains(&format!(
+            "Fetched the bead branches: 1 in refs/remotes/bdm-vm/bead/.\n  bdm-vm/bead/bdd-7  {}\n",
+            &work[..12]
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        git(&project, &["rev-parse", "refs/remotes/bdm-vm/bead/bdd-7"]),
+        work
+    );
+    assert!(
+        fx.take_calls()
+            .iter()
+            .any(|call| call.ends_with(&format!("[test-vm] [git-upload-pack '{repo}']"))),
+        "the fetch runs through the ssh config of bdm"
+    );
+
+    // Outside a git repository, init makes no clone, and sync fails.
+    let err = fx.bdm_err(&["vm", "sync"]);
+    assert!(err.contains("not in a git repository"), "{err}");
 }

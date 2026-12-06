@@ -5,10 +5,15 @@
 //! and runs `limactl create` and `limactl start`. After each start, `bdm`
 //! writes an ssh config for the user `agent`.
 //!
-//! `bdm` runs `limactl`, `ssh-keygen` and `ssh` with argv elements. A value
-//! of the global configuration goes into the Lima YAML, the provision script
-//! and the ssh config only in quoted form (`quote`).
+//! The VM has a bare repository for each project (`git`). The host pushes
+//! the base branch to it and fetches the bead branches from it.
+//!
+//! `bdm` runs `limactl`, `ssh-keygen`, `ssh` and `git` with argv elements. A
+//! value of the global configuration goes into the Lima YAML, the provision
+//! script, the ssh config and the remote command of ssh only in quoted form
+//! (`quote`).
 
+mod git;
 mod lima;
 mod provision;
 mod quote;
@@ -16,6 +21,7 @@ mod ssh;
 
 use std::path::{Path, PathBuf};
 
+pub use git::{BeadRef, PROJECTS_DIR, REMOTE, VmProject, VmRemote};
 pub use lima::{Instance, Limactl, VmState, lima_yaml};
 pub use provision::{BdRelease, provision_script};
 pub use ssh::{LOGIN_SCRIPT, TOKEN_FILE, ensure_key, login_args, ssh_config, write_ssh_config};
@@ -195,6 +201,37 @@ pub enum VmError {
         path: PathBuf,
         /// What is wrong.
         reason: String,
+    },
+    /// A path cannot go into the value of `GIT_SSH_COMMAND`.
+    #[error("the path {} cannot go into GIT_SSH_COMMAND: {reason}", path.display())]
+    SshCommandPath {
+        /// The path.
+        path: PathBuf,
+        /// What is wrong.
+        reason: String,
+    },
+    /// The base branch cannot go into the refspec of the push.
+    #[error("bdm does not push the base branch {0:?} to the VM: it is not a plain branch name")]
+    BaseBranch(String),
+    /// A git or ssh command of the clone in the VM failed.
+    #[error("cannot {action}: {message}")]
+    Git {
+        /// What `bdm` tried to do.
+        action: String,
+        /// The error output, without control characters.
+        message: String,
+    },
+    /// The check of the fetched objects (`transfer.fsckObjects`) found a
+    /// broken or malformed object, so git did not fetch.
+    #[error(
+        "the VM repository {url} has a broken or malformed object, so bdm did not fetch \
+         the bead branches: {message}"
+    )]
+    BrokenObject {
+        /// The URL of the VM repository.
+        url: String,
+        /// The error output of git, without control characters.
+        message: String,
     },
     /// The `bd` version of the host has no major, minor and patch number.
     #[error("the bd version {0:?} has no major, minor and patch number")]
