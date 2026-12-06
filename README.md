@@ -603,12 +603,15 @@ move a project from the embedded mode to the server mode:
 5. Set a root password, and give it to `bd` on the Mac in the credentials
    file of `bd` (`~/.config/beads/credentials`, one section for each host
    and port). The password goes through the standard input of `dolt`, not
-   through an argument. Use Dolt 2.7.9 or later (`dolt version`):
+   through an argument. `DOLT_CLI_PASSWORD=` (set and empty) gives `dolt`
+   the empty password of `root`. Without it, `dolt` asks for a password,
+   and the prompt fails because the standard input is a pipe. Use Dolt
+   2.7.9 or later (`dolt version`):
 
    ```bash
    PW=$(openssl rand -hex 24)
    printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$PW" |
-     dolt --host 127.0.0.1 --port 3307 --no-tls --user root sql
+     DOLT_CLI_USER=root DOLT_CLI_PASSWORD= dolt --host 127.0.0.1 --port 3307 --no-tls sql
    mkdir -p ~/.config/beads
    touch ~/.config/beads/credentials
    chmod 600 ~/.config/beads/credentials
@@ -658,8 +661,9 @@ Then, once for each project:
    `.beads/dolt-server.port` and `dolt_server_port` of `metadata.json` give
    different ports, or when the name of the project database, read as a
    pattern (`_` is one character), also matches another database. Then it
-   connects as `DOLT_CLI_USER` (default `root`) with `DOLT_CLI_PASSWORD`,
-   and makes the Dolt user `bdm_vm_<hash>` with a new random password. The
+   connects as `DOLT_CLI_USER` with `DOLT_CLI_PASSWORD`. When
+   `DOLT_CLI_USER` is not set or empty, `bdm` uses the user `root`. It
+   makes the Dolt user `bdm_vm_<hash>` with a new random password. The
    user gets only `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `EXECUTE` on
    the project database. Then `bdm` writes the `bd` configuration to
    `/home/agent/projects/<project key>/.beads` in the VM: `metadata.json`

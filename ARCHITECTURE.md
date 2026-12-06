@@ -2818,9 +2818,14 @@ refuses a port file with another port than `dolt_server_port` of
    root password. Each other error stops the command too, because `bdm`
    cannot tell (fail closed).
 5. `DOLT_CLI_PASSWORD` of the environment of `bdm` must not be empty
-   (`VmError::DoltAdminPassword`). `dolt` reads it, and connects as
-   `DOLT_CLI_USER` (default `root`). `bdm` reads the value only to remove
-   it from error outputs.
+   (`VmError::DoltAdminPassword`). `dolt` connects as `DOLT_CLI_USER` with
+   this password. Dolt 2.7.9 has no default user when it gets a password:
+   it stops with "When a password is provided, a user must also be
+   provided". Thus `bdm` uses the user `root` when `DOLT_CLI_USER` is not
+   set or empty. `bdm` gives the user and the password to each `dolt`
+   command of steps 6 and 7 in `DOLT_CLI_USER` and `DOLT_CLI_PASSWORD` of
+   its environment (`admin_sql`), not in an argument. `bdm` reads the
+   password only to remove it from error outputs.
 6. `dolt ... sql -r csv` reads this check on its standard input:
 
    ```sql
@@ -2834,8 +2839,9 @@ refuses a port file with another port than `dolt_server_port` of
    A Dolt version before 2.7.9 gives `VmError::DoltOld`, an account
    without a password that is not locked gives `VmError::DoltPasswordless`
    (Dolt has the locked account `event_scheduler@localhost` without a
-   password), and another database that the name matches gives
-   `VmError::DoltNameWildcard`. A missing version line counts as an old
+   password, and a server that `bd` starts has the account
+   `__dolt_local_user__@localhost` with a password), and another database
+   that the name matches gives `VmError::DoltNameWildcard`. A missing version line counts as an old
    version.
 7. `VmBd::install` makes a new random password: 64 hex characters from two
    version 4 UUIDs. It runs `dolt --host 127.0.0.1 --port <port> --no-tls

@@ -66,15 +66,27 @@ esac
 "#;
 
 /// Logs the call like `FAKE_SSH`, and `DOLT_CLI_USER` and
-/// `DOLT_CLI_PASSWORD` in `dolt-env.log`. The login as `root` (`--user
-/// root`) fails with an access error, but works when `dolt-open-root`
-/// exists. `sql -r csv` keeps its input in `dolt-check.sql` and prints
-/// `dolt-check.out`, else the version 2.7.9. Another `sql` keeps its input
-/// in `dolt-input.sql`.
+/// `DOLT_CLI_PASSWORD` in `dolt-env.log`. Like `dolt` 2.7.9, it fails with
+/// a password and no user (no `--user` and no `DOLT_CLI_USER`), and with a
+/// user and no password. The login as `root` (`--user root`) fails with an
+/// access error, but works when `dolt-open-root` exists. `sql -r csv` keeps
+/// its input in `dolt-check.sql` and prints `dolt-check.out`, else the
+/// version 2.7.9. Another `sql` keeps its input in `dolt-input.sql`.
 const FAKE_DOLT: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 { printf 'dolt'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$d/calls.log"
 printf 'user=%s password=%s\n' "${DOLT_CLI_USER-}" "${DOLT_CLI_PASSWORD-}" >> "$d/dolt-env.log"
+user=
+for a in "$@"; do case "$a" in --user|-u) user=yes ;; esac; done
+if [ -n "${DOLT_CLI_USER+x}" ]; then user=yes; fi
+if [ -n "${DOLT_CLI_PASSWORD+x}" ] && [ -z "$user" ]; then
+  echo 'Failed to parse credentials: When a password is provided, a user must also be provided. Use the --user flag to provide a username' >&2
+  exit 1
+fi
+if [ -n "$user" ] && [ -z "${DOLT_CLI_PASSWORD+x}" ]; then
+  echo 'Enter password: Failed to parse credentials: inappropriate ioctl for device' >&2
+  exit 1
+fi
 case " $* " in
   *" --user root "*)
     if [ -f "$d/dolt-open-root" ]; then echo 1; exit 0; fi
@@ -722,10 +734,11 @@ fn dolt_makes_the_user_and_writes_the_bd_configuration_in_the_vm() {
         calls[4]
     );
     // The check of root has an empty password. The other calls get the
-    // password of the administrator from the environment of bdm.
+    // password of the administrator from the environment of bdm, and the
+    // user root, because DOLT_CLI_USER is not set.
     assert_eq!(
         std::fs::read_to_string(fx.bin.join("dolt-env.log")).expect("dolt env"),
-        "user=root password=\nuser= password=admin-secret-1\nuser= password=admin-secret-1\n"
+        "user=root password=\nuser=root password=admin-secret-1\nuser=root password=admin-secret-1\n"
     );
     let check = std::fs::read_to_string(fx.bin.join("dolt-check.sql")).expect("dolt check");
     assert!(check.contains("FROM mysql.user"), "{check}");
@@ -802,6 +815,22 @@ fn dolt_makes_the_user_and_writes_the_bd_configuration_in_the_vm() {
                 entry.display()
             );
         }
+    }
+
+    // bdm keeps a DOLT_CLI_USER of its environment, and uses root for an
+    // empty one.
+    for (user, logged) in [("dba", "dba"), ("", "root")] {
+        std::fs::remove_file(fx.bin.join("dolt-env.log")).expect("dolt env");
+        let env = [admin[0], ("DOLT_CLI_USER", user)];
+        let (ok, out, err) = fx.bdm_text_env(&project, &["vm", "dolt"], &env);
+        assert!(ok, "{out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(fx.bin.join("dolt-env.log")).expect("dolt env"),
+            format!(
+                "user=root password=\nuser={logged} password=admin-secret-1\n\
+                 user={logged} password=admin-secret-1\n"
+            )
+        );
     }
 
     // Without the password of the administrator, bdm stops before the

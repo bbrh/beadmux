@@ -314,14 +314,61 @@ fn connection_args(port: u16) -> Vec<OsString> {
     .collect()
 }
 
-/// The password of the administrator of the Dolt server: the value of
-/// `DOLT_CLI_PASSWORD`. `dolt` reads the variable itself. `bdm` needs the
-/// value only to remove it from error outputs.
-fn admin_password(value: Option<OsString>) -> Result<String, VmError> {
-    value
-        .and_then(|value| value.into_string().ok())
-        .filter(|value| !value.is_empty())
-        .ok_or(VmError::DoltAdminPassword)
+/// The user of the administrator when `DOLT_CLI_USER` is not set or empty.
+const DEFAULT_ADMIN_USER: &str = "root";
+
+/// The administrator of the Dolt server for `bdm vm dolt`.
+#[derive(Debug, PartialEq, Eq)]
+struct DoltAdmin {
+    /// `DOLT_CLI_USER`, or `root` when it is not set, empty or not UTF-8.
+    /// With a password, `dolt` 2.7.9 needs a user, and it has no default.
+    user: String,
+    /// `DOLT_CLI_PASSWORD`, not empty.
+    password: String,
+}
+
+impl DoltAdmin {
+    /// The administrator of the environment of `bdm`.
+    fn from_env() -> Result<Self, VmError> {
+        Self::from_values(
+            std::env::var_os(DOLT_CLI_USER_ENV),
+            std::env::var_os(DOLT_CLI_PASSWORD_ENV),
+        )
+    }
+
+    /// The administrator of the values of `DOLT_CLI_USER` and
+    /// `DOLT_CLI_PASSWORD`. A password that is not set, empty or not UTF-8
+    /// gives [`VmError::DoltAdminPassword`].
+    fn from_values(user: Option<OsString>, password: Option<OsString>) -> Result<Self, VmError> {
+        let text = |value: Option<OsString>| {
+            value
+                .and_then(|value| value.into_string().ok())
+                .filter(|value| !value.is_empty())
+        };
+        let password = text(password).ok_or(VmError::DoltAdminPassword)?;
+        let user = text(user).unwrap_or_else(|| DEFAULT_ADMIN_USER.to_owned());
+        Ok(Self { user, password })
+    }
+}
+
+/// Runs `dolt --host 127.0.0.1 --port <port> --no-tls <args>` with the
+/// `dolt` program `program` as `admin`, and sends `input` on its standard
+/// input. The user and the password go only into `DOLT_CLI_USER` and
+/// `DOLT_CLI_PASSWORD` of the environment of `dolt`.
+async fn admin_sql(
+    program: &OsStr,
+    port: u16,
+    args: &[&str],
+    admin: &DoltAdmin,
+    input: &str,
+) -> Result<String, String> {
+    let mut argv = connection_args(port);
+    argv.extend(args.iter().map(OsString::from));
+    let env = [
+        (DOLT_CLI_USER_ENV, admin.user.as_str()),
+        (DOLT_CLI_PASSWORD_ENV, admin.password.as_str()),
+    ];
+    run(program, &argv, &env, Some(input.as_bytes()), SETUP_TIMEOUT).await
 }
 
 /// Replaces each password of `secrets` in `message` with `<password>`.
@@ -478,7 +525,8 @@ impl VmBd {
     /// 1. [`check_root_login`]: the server must refuse `root` without a
     ///    password.
     /// 2. `DOLT_CLI_PASSWORD` must have the password of the administrator.
-    ///    `dolt` connects as `DOLT_CLI_USER` (default `root`) with it.
+    ///    `dolt` connects with it as `DOLT_CLI_USER`. When `DOLT_CLI_USER`
+    ///    is not set or empty, `bdm` sets it to `root` for `dolt`.
     /// 3. `dolt --host 127.0.0.1 --port <port> --no-tls sql -r csv` reads the
     ///    SQL of [`Self::check_sql`] on its standard input. A Dolt version
     ///    older than [`DOLT_MIN_VERSION`] gives [`VmError::DoltOld`], an
@@ -492,24 +540,23 @@ impl VmBd {
     ///    on its standard input.
     pub async fn install(&self, files: &VmFiles) -> Result<(), VmError> {
         check_root_login(self.port).await?;
-        let admin = admin_password(std::env::var_os(DOLT_CLI_PASSWORD_ENV))?;
+        let admin = DoltAdmin::from_env()?;
         let password = new_password();
         // An error of `dolt` can show the statement, so the passwords go.
-        let secrets = [password.as_str(), admin.as_str()];
+        let secrets = [password.as_str(), admin.password.as_str()];
         let dolt_error = |action: String| {
             move |message: String| VmError::Dolt {
                 action,
                 message: hide(message, &secrets),
             }
         };
-        let mut args = connection_args(self.port);
-        args.extend(["sql", "-r", "csv"].map(OsString::from));
-        let output = run(
-            DOLT.as_ref(),
-            &args,
-            &[],
-            Some(self.check_sql().as_bytes()),
-            SETUP_TIMEOUT,
+        let dolt = OsStr::new(DOLT);
+        let output = admin_sql(
+            dolt,
+            self.port,
+            &["sql", "-r", "csv"],
+            &admin,
+            &self.check_sql(),
         )
         .await
         .map_err(dolt_error(format!(
@@ -537,20 +584,12 @@ impl VmBd {
                 others: check.databases,
             });
         }
-        let mut args = connection_args(self.port);
-        args.push("sql".into());
-        run(
-            DOLT.as_ref(),
-            &args,
-            &[],
-            Some(self.user_sql(&password).as_bytes()),
-            SETUP_TIMEOUT,
-        )
-        .await
-        .map_err(dolt_error(format!(
-            "make the Dolt user {} with `dolt sql` on 127.0.0.1:{}",
-            self.user, self.port
-        )))?;
+        admin_sql(dolt, self.port, &["sql"], &admin, &self.user_sql(&password))
+            .await
+            .map_err(dolt_error(format!(
+                "make the Dolt user {} with `dolt sql` on 127.0.0.1:{}",
+                self.user, self.port
+            )))?;
         let args: Vec<OsString> = vec![
             "-F".into(),
             files.ssh_config().into_os_string(),
@@ -966,17 +1005,32 @@ mod tests {
 
     #[test]
     fn the_admin_password_comes_only_from_a_set_variable_and_stays_out_of_errors() {
-        assert_eq!(admin_password(Some("s3cret".into())).unwrap(), "s3cret");
+        let admin = |user: &str| DoltAdmin {
+            user: user.to_owned(),
+            password: "s3cret".to_owned(),
+        };
+        // Without DOLT_CLI_USER, the user is root.
+        for user in [None, Some(OsString::new())] {
+            assert_eq!(
+                DoltAdmin::from_values(user, Some("s3cret".into())).unwrap(),
+                admin("root")
+            );
+        }
+        assert_eq!(
+            DoltAdmin::from_values(Some("dba".into()), Some("s3cret".into())).unwrap(),
+            admin("dba")
+        );
         for value in [None, Some(OsString::new())] {
             assert!(matches!(
-                admin_password(value),
+                DoltAdmin::from_values(Some("dba".into()), value),
                 Err(VmError::DoltAdminPassword)
             ));
         }
+        let text = VmError::DoltAdminPassword.to_string();
+        assert!(text.contains("DOLT_CLI_PASSWORD"), "{text}");
         assert!(
-            VmError::DoltAdminPassword
-                .to_string()
-                .contains("DOLT_CLI_PASSWORD")
+            text.contains("root when DOLT_CLI_USER is not set"),
+            "{text}"
         );
         assert_eq!(
             hide("a s3cret b pw1 c".to_owned(), &["pw1", "s3cret", ""]),
@@ -985,7 +1039,10 @@ mod tests {
     }
 
     /// Writes a fake `dolt` that logs its arguments and its
-    /// `DOLT_CLI_USER` and `DOLT_CLI_PASSWORD` to `<dir>/dolt.log`, prints
+    /// `DOLT_CLI_USER` and `DOLT_CLI_PASSWORD` to `<dir>/dolt.log`, and
+    /// keeps its standard input in `<dir>/dolt.in`. Like `dolt` 2.7.9, it
+    /// fails with a password and no user (no `--user` and no
+    /// `DOLT_CLI_USER`), and with a user and no password. Else it prints
     /// `stderr` on its error output, and exits with `code`.
     fn fake_dolt(dir: &Path, stderr: &str, code: i32) -> PathBuf {
         let path = dir.join("dolt");
@@ -994,14 +1051,106 @@ mod tests {
             "#!/bin/sh\n\
              {{ for a in \"$@\"; do printf '[%s]' \"$a\"; done; \
              printf ' user=%s password=%s set=%s\\n' \"$DOLT_CLI_USER\" \"$DOLT_CLI_PASSWORD\" \
-             \"${{DOLT_CLI_PASSWORD+yes}}\"; }} >> '{}'\n\
+             \"${{DOLT_CLI_PASSWORD+yes}}\"; }} >> '{log}'\n\
+             cat > '{input}'\n\
+             {DOLT_CREDENTIALS}\
              printf '%s\\n' '{stderr}' >&2\n\
              exit {code}\n",
-            log.display()
+            log = log.display(),
+            input = dir.join("dolt.in").display(),
         );
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    /// The credential checks of `dolt` 2.7.9, in `sh`. `DOLT_CLI_USER` and
+    /// `DOLT_CLI_PASSWORD` count when they are set, also when they are
+    /// empty.
+    const DOLT_CREDENTIALS: &str = "user=\n\
+         for a in \"$@\"; do case \"$a\" in --user|-u) user=yes ;; esac; done\n\
+         if [ -n \"${DOLT_CLI_USER+x}\" ]; then user=yes; fi\n\
+         if [ -n \"${DOLT_CLI_PASSWORD+x}\" ] && [ -z \"$user\" ]; then \
+         echo 'Failed to parse credentials: When a password is provided, a user must also be \
+         provided. Use the --user flag to provide a username' >&2; exit 1; fi\n\
+         if [ -n \"$user\" ] && [ -z \"${DOLT_CLI_PASSWORD+x}\" ]; then \
+         echo 'Enter password: Failed to parse credentials: inappropriate ioctl for device' >&2; \
+         exit 1; fi\n";
+
+    #[test]
+    fn the_fake_dolt_needs_a_user_with_a_password_like_dolt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dolt = fake_dolt(tmp.path(), "", 0);
+        let call = |env: &[(&str, &str)], args: &[&str]| {
+            let mut command = std::process::Command::new(&dolt);
+            command
+                .args(args)
+                .env_remove(DOLT_CLI_USER_ENV)
+                .env_remove(DOLT_CLI_PASSWORD_ENV)
+                .envs(env.iter().copied())
+                .stdin(std::process::Stdio::null());
+            let output = command.output().unwrap();
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        };
+        let (ok, err) = call(&[(DOLT_CLI_PASSWORD_ENV, "x")], &["sql"]);
+        assert!(!ok);
+        assert!(err.contains("a user must also be provided"), "{err}");
+        let (ok, err) = call(&[(DOLT_CLI_USER_ENV, "root")], &["sql"]);
+        assert!(!ok);
+        assert!(err.contains("inappropriate ioctl for device"), "{err}");
+        for (env, args) in [
+            (&[][..], &["sql"][..]),
+            (
+                &[(DOLT_CLI_PASSWORD_ENV, "")][..],
+                &["--user", "root", "sql"][..],
+            ),
+            (
+                &[(DOLT_CLI_USER_ENV, ""), (DOLT_CLI_PASSWORD_ENV, "x")][..],
+                &["sql"][..],
+            ),
+            (
+                &[(DOLT_CLI_USER_ENV, "root"), (DOLT_CLI_PASSWORD_ENV, "x")][..],
+                &["sql"][..],
+            ),
+        ] {
+            assert!(call(env, args).0, "{env:?} {args:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_admin_sql_gives_dolt_the_user_and_the_password_in_the_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let dolt = fake_dolt(dir, "", 0);
+        for (user, logged) in [(None, "root"), (Some(""), "root"), (Some("dba"), "dba")] {
+            let admin =
+                DoltAdmin::from_values(user.map(OsString::from), Some("adm1n".into())).unwrap();
+            admin_sql(
+                dolt.as_os_str(),
+                3307,
+                &["sql", "-r", "csv"],
+                &admin,
+                "SELECT 2;\n",
+            )
+            .await
+            .unwrap();
+            let log = std::fs::read_to_string(dir.join("dolt.log")).unwrap();
+            std::fs::remove_file(dir.join("dolt.log")).unwrap();
+            assert_eq!(
+                log,
+                format!(
+                    "[--host][127.0.0.1][--port][3307][--no-tls][sql][-r][csv] \
+                     user={logged} password=adm1n set=yes\n"
+                )
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("dolt.in")).unwrap(),
+                "SELECT 2;\n"
+            );
+        }
     }
 
     #[tokio::test]

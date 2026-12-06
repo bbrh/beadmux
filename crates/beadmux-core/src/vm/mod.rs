@@ -285,10 +285,10 @@ pub enum VmError {
     /// `bdm vm dolt` has no password for the administrator of the Dolt
     /// server.
     #[error(
-        "`bdm vm dolt` connects to the Dolt server as DOLT_CLI_USER (default root) with the \
-         password in DOLT_CLI_PASSWORD, and DOLT_CLI_PASSWORD is not set or empty. Set it in the \
-         environment of `bdm vm dolt`, for example with `read -rs DOLT_CLI_PASSWORD && export \
-         DOLT_CLI_PASSWORD`"
+        "`bdm vm dolt` connects to the Dolt server as DOLT_CLI_USER with the password in \
+         DOLT_CLI_PASSWORD (it uses the user root when DOLT_CLI_USER is not set or empty), and \
+         DOLT_CLI_PASSWORD is not set or empty. Set it in the environment of `bdm vm dolt`, for \
+         example with `read -rs DOLT_CLI_PASSWORD && export DOLT_CLI_PASSWORD`"
     )]
     DoltAdminPassword,
     /// The Dolt server has accounts without a password that are not
