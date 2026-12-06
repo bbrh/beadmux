@@ -15,6 +15,7 @@ use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
 use beadmux_core::terminal::{self, OpenedTerminal, TerminalDir};
+use beadmux_core::vm::Limactl;
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, ProjectGit, RootState, UiStateFile, project_git,
 };
@@ -95,6 +96,8 @@ impl Executor {
             project_root: project_root.clone(),
             worktree_dir: config.agent.worktree_dir.clone(),
             base_branch: config.agent.base_branch.clone(),
+            vm_name: config.vm.name.clone(),
+            limactl: Limactl::default(),
         };
         let (stream, stream_rx) = watch::channel(None);
         let sync_config = SyncConfig {
@@ -789,6 +792,10 @@ struct SummarySource {
     worktree_dir: PathBuf,
     /// The setting `agent.base_branch`.
     base_branch: Option<String>,
+    /// The setting `vm.name`.
+    vm_name: String,
+    /// The `limactl` of the state of the VM.
+    limactl: Limactl,
 }
 
 impl SummarySource {
@@ -805,11 +812,13 @@ impl SummarySource {
     }
 }
 
-/// Reads the git data of the project summary for each request.
+/// Reads the git data of the project summary and the state of the VM of
+/// the agents for each request.
 async fn summary_loader(source: SummarySource, mut requests: mpsc::Receiver<()>, tx: MsgSender) {
     while requests.recv().await.is_some() {
-        let msg = Msg::SummaryLoaded(source.load().await);
-        if tx.send(msg).is_err() {
+        let (git, vm) = tokio::join!(source.load(), source.limactl.state(&source.vm_name));
+        let vm = Msg::VmLoaded(source.vm_name.clone(), vm);
+        if tx.send(vm).is_err() || tx.send(Msg::SummaryLoaded(git)).is_err() {
             return;
         }
     }

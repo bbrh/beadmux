@@ -12,6 +12,7 @@ mod doctor;
 mod hook;
 mod logging;
 mod ls;
+mod vm;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
 use agent::{PaneSize, StartArgs, StartTarget};
+use vm::VmCommand;
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
 #[derive(Debug, Parser)]
@@ -123,6 +125,11 @@ enum Command {
     },
     /// Check bd, tmux and the agent CLI, and show the paths of bdm.
     Doctor,
+    /// Make, start, stop and log in to the Lima VM of the bead agents.
+    Vm {
+        #[command(subcommand)]
+        command: VmCommand,
+    },
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
     Hook {
@@ -190,6 +197,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     };
     match command {
         Command::Doctor => doctor::run(&options).await,
+        Command::Vm { command } => vm::run(&options, command).await,
         Command::Start {
             bead,
             next,
@@ -446,6 +454,24 @@ mod tests {
         let cli = Cli::parse_from(["bdm", "start", "x", "--no-sandbox"]);
         assert!(cli.no_sandbox);
         assert!(!Cli::parse_from(["bdm", "start", "x"]).no_sandbox);
+    }
+
+    #[test]
+    fn vm_takes_a_subcommand() {
+        for (arg, expected) in [
+            ("init", VmCommand::Init),
+            ("start", VmCommand::Start),
+            ("stop", VmCommand::Stop),
+            ("status", VmCommand::Status),
+            ("login", VmCommand::Login),
+        ] {
+            match Cli::parse_from(["bdm", "vm", arg]).command {
+                Some(Command::Vm { command }) => assert_eq!(command, expected),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(Cli::try_parse_from(["bdm", "vm"]).is_err());
+        assert!(Cli::try_parse_from(["bdm", "vm", "delete"]).is_err());
     }
 
     #[test]

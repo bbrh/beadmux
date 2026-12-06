@@ -131,6 +131,13 @@ impl Paths {
         self.session_dir(session).join("dolt")
     }
 
+    /// `<data>/vm/<name>`, the files of the Lima VM `<name>` of the agents:
+    /// the Lima config, the provision script, the ssh key and the ssh
+    /// config (ARCHITECTURE 8.15).
+    pub fn vm_dir(&self, name: &str) -> PathBuf {
+        self.data_dir.join("vm").join(name)
+    }
+
     /// `<data>/projects/<hash>`. The hash comes from the canonical workspace path.
     pub fn project_dir(&self, workspace: &Path) -> PathBuf {
         self.data_dir
@@ -251,6 +258,7 @@ mod tests {
         assert_eq!(paths.log_file(), Path::new("/d/logs/bdm.log"));
         assert_eq!(paths.tmux_conf_file(), Path::new("/d/tmux.conf"));
         assert_eq!(paths.edit_dir(), Path::new("/d/edit"));
+        assert_eq!(paths.vm_dir("bdm"), Path::new("/d/vm/bdm"));
         assert_eq!(
             paths.hook_record_file("bdm-x_1"),
             Path::new("/d/hooks/bdm-x_1.json")

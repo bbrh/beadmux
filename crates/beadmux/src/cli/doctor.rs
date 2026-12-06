@@ -13,6 +13,10 @@
 //! gives a note that names the files of its `sandbox.ignored_files` that
 //! exist in the project root, for example `.claude/settings.json`.
 //!
+//! The command shows the version of `limactl` and the state of the VM of
+//! `vm.name` (ARCHITECTURE 8.15). A missing `limactl` gives a warning, but
+//! does not change the exit code.
+//!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
 
@@ -22,6 +26,7 @@ use std::process::ExitCode;
 use beadmux_beads::{BdCli, BdCliConfig};
 use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
 use beadmux_core::agent::sandbox::{BdServer, home_dir, socket_paths};
+use beadmux_core::vm::{Limactl, VmError, VmState};
 use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
@@ -91,10 +96,26 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             warnings.extend(server_warnings(&sandboxed, &server, allowed));
         }
     }
-    let (tools, agent_clis) = ToolReport::check_all(&bd, &config, &agents).await;
+    let limactl = Limactl::default();
+    let ((tools, agent_clis), version, vm_state) = tokio::join!(
+        ToolReport::check_all(&bd, &config, &agents),
+        limactl.version(),
+        limactl.state(&config.vm.name)
+    );
+    let limactl = limactl_state(version);
+    if let ToolState::Missing(hint) = &limactl {
+        warnings.push(format!(
+            "limactl is not installed, so the VM of the agents (bdm vm) does not work: {hint}"
+        ));
+    }
+    if let VmState::Exists(instance) = &vm_state {
+        warnings.extend(instance.problems());
+    }
     let report = Report {
         tools,
         sandbox: SandboxState::check(config.agent.sandbox),
+        limactl,
+        vm: format!("{} · {}", config.vm.name, vm_state.line()),
         unsandboxed,
         agents: agent_clis,
         default_agent: config.agent.default.clone(),
@@ -112,6 +133,17 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// The state of `limactl` from the result of `limactl --version`.
+fn limactl_state(version: Result<String, VmError>) -> ToolState {
+    match version {
+        Ok(version) => ToolState::Ok(version),
+        Err(VmError::LimactlMissing) => {
+            ToolState::Missing("install Lima 1.0 or later, for example `brew install lima`".into())
+        }
+        Err(err) => ToolState::Error(err.to_string()),
+    }
 }
 
 /// The warnings about the Dolt server of the `bd` server mode for the
@@ -209,6 +241,10 @@ struct Report {
     tools: ToolReport,
     /// The sandbox program.
     sandbox: SandboxState,
+    /// `limactl`, the program of the VM of the agents.
+    limactl: ToolState,
+    /// The name and the state of the VM of the agents.
+    vm: String,
     /// The ids of the agents without a sandbox, when the sandbox is on.
     unsandboxed: Vec<String>,
     /// The id and the CLI state of each agent definition.
@@ -251,6 +287,8 @@ impl Report {
         }));
         lines.push(("default agent".to_owned(), self.default_agent_text()));
         lines.push(("sandbox".to_owned(), self.sandbox_text()));
+        lines.push(("limactl".to_owned(), tool(&self.limactl)));
+        lines.push(("vm".to_owned(), self.vm.clone()));
         match &self.workspace {
             Ok((workspace, root)) => {
                 lines.push(("workspace".to_owned(), path(workspace)));
@@ -365,6 +403,8 @@ mod tests {
                 claude,
             },
             sandbox: SandboxState::Ok("Seatbelt (sandbox-exec)"),
+            limactl: ToolState::Ok("limactl version 1.2.1".into()),
+            vm: "bdm · Running · ssh 127.0.0.1:60022".into(),
             unsandboxed: vec!["opencode".into()],
             default_agent: "claude".into(),
             workspace,
@@ -393,6 +433,8 @@ agent codex     missing  brew install codex
 agent opencode  ok       1.18.3  (no sandbox)
 default agent   claude
 sandbox         ok       Seatbelt (sandbox-exec)
+limactl         ok       limactl version 1.2.1
+vm              bdm · Running · ssh 127.0.0.1:60022
 workspace       /repo/.beads
 project root    /repo
 config file     /nonexistent/c/config.toml (not found)
@@ -494,6 +536,39 @@ note: a note
             port: Some(3307),
         };
         assert_eq!(server_warnings(&defs, &remote, true).len(), 2);
+    }
+
+    #[test]
+    fn a_missing_limactl_is_a_warning_and_keeps_the_report_healthy() {
+        let missing = limactl_state(Err(VmError::LimactlMissing));
+        assert!(
+            matches!(&missing, ToolState::Missing(hint) if hint.contains("brew install lima")),
+            "{missing:?}"
+        );
+        assert_eq!(
+            limactl_state(Ok("limactl version 2.0.0".into())),
+            ToolState::Ok("limactl version 2.0.0".into())
+        );
+        let mut report = report(
+            ToolState::Ok("2.1.0".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        report.limactl = missing;
+        report.vm = format!("bdm · {}", VmState::NoLimactl.line());
+        assert!(report.is_healthy());
+        let text = report.render();
+        assert!(
+            has_line(
+                &text,
+                "limactl",
+                "missing  install Lima 1.0 or later, for example `brew install lima`"
+            ),
+            "{text}"
+        );
+        assert!(
+            has_line(&text, "vm", "bdm · limactl is not installed"),
+            "{text}"
+        );
     }
 
     #[test]

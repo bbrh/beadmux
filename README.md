@@ -156,7 +156,7 @@ committed, or commits that are not in the base branch.
   Agents     ● 1 Running · ◆ 1 Waiting · ○ 1 Idle · ✕ 0 Exited, then one
              line for each live session: bead or project root, agent,
              status, age
-  Sandboxes  No sandbox
+  Sandboxes  No sandbox, and the state of the VM of the agents (bdm vm)
   Worktrees  each worktree in the worktree directory: name, branch,
              live, exited or no session, and the git state
   ```
@@ -495,12 +495,85 @@ Limits of the sandbox of Codex:
 - The commands can write `$TMPDIR` and `/tmp`, so a project in one of these
   directories has no write protection.
 
+## The VM of the bead agents
+
+Layer 2 of the sandbox is one Lima VM for the bead agents on each machine.
+`bdm vm` makes this VM. A runner that starts the agents in the VM is
+planned. The VM needs macOS on Apple silicon and Lima 1.0 or later
+(`brew install lima`).
+
+```bash
+bdm vm init                     # Make and start the VM, make the ssh key of the user agent, write the ssh config
+bdm vm start                    # Start the VM and write the ssh config again
+bdm vm stop                     # Stop the VM
+bdm vm status                   # Show the state of the VM and its files
+bdm vm login                    # Log in Claude Code in the VM as the user agent
+```
+
+The VM:
+
+- Lima with the `vz` VM type and an Ubuntu 24.04 LTS image for arm64.
+- No directory of the host in the VM (`mounts: []`), no ssh agent
+  forwarding, and no port of the VM on the host.
+- The agents run as the Linux user `agent`. This user has no password and
+  no sudo. Only the ssh key of `bdm` can log in as `agent`, and root owns
+  the key file. The default user of Lima has sudo, so no agent runs as
+  that user.
+- The VM has `git`, `curl`, `bubblewrap`, `socat`, `nftables` and
+  `build-essential`, Claude Code (the native build) and rustup for
+  `agent`, and the `bd` version of the host (the Linux arm64 build from the
+  GitHub release, after a check of its SHA-256 sum).
+- A firewall in the VM, owned by root, drops each new connection to the
+  host (`host.lima.internal`) and to the Lima gateway, except DNS. Other
+  traffic, for example to `api.anthropic.com`, goes out.
+- The files of the VM are in `vm/<name>/` of the `bdm` data directory: the
+  Lima config `lima.yaml`, a copy of the provision script `provision.sh`,
+  the ssh key `id_ed25519` and the ssh config `ssh_config`.
+  `ssh -F <data>/vm/<name>/ssh_config <name>` connects as `agent`.
+
+`bdm vm login` runs `claude setup-token` in the VM as `agent`. Open the
+URL, log in, and paste the token that `claude setup-token` shows into the
+prompt. The token stays in the VM, in `/home/agent/.config/bdm/claude-token`
+with the mode 600. `bdm` does not keep it on the host.
+
+`bdm doctor` shows the version of `limactl` and the state of the VM, and a
+warning when `limactl` is not installed. The project summary shows the
+state of the VM in its Sandboxes section.
+
+The settings are in the global file only. `bdm` ignores `[vm]` in
+`.bdm.toml`, with a warning:
+
+```toml
+[vm]
+name = "bdm"           # the name of the Lima instance
+# cpus = 4             # default: the default of Lima
+# memory = "8GiB"      # default: the default of Lima
+# disk = "100GiB"      # default: the default of Lima
+# provision = "~/.config/bdm/vm-provision.sh"  # an extra script that runs as root in the VM, for example for the toolchains of your projects
+```
+
+Limits:
+
+- The agent can read the Claude token in the VM, and the VM can reach the
+  internet.
+- Lima puts the provision scripts on a disk in the VM. Do not put a secret
+  into the script of `vm.provision`.
+- The firewall covers `host.lima.internal` and the gateway. The VM can
+  reach other addresses of your Mac through the NAT of Lima, for example
+  its LAN address. A service on your Mac that listens on all addresses is
+  thus open to the VM.
+- Lima also reads `~/.lima/_config/default.yaml` and `override.yaml`.
+  These files can add mounts. `bdm vm status` and `bdm doctor` show a
+  warning when the VM has a mount or ssh agent forwarding.
+- A change of `[vm]`, of the extra script or of the `bd` version needs
+  `limactl delete <name>` and a new `bdm vm init`.
+
 ## Not in version 1
 
 - A web dashboard or a daemon. For remote access, connect with SSH and run
   `bdm` or `tmux attach` there.
-- Containers or virtual machines. A runner that starts the agents in a Lima
-  virtual machine is planned.
+- Containers, and a VM for each agent. One Lima VM for all agents exists
+  (`bdm vm`); a runner that starts the agents in it is planned.
 - Plugins.
 - Edits of the design, the acceptance criteria, the notes, the labels and the
   dependencies in `bdm`. Use `bd edit` or `bd update`.
@@ -520,6 +593,8 @@ Limits of the sandbox of Codex:
 - The CLI of each agent that you use on the `PATH`: Claude Code (`claude`,
   the default), Codex (`codex`) or OpenCode (`opencode`). Log in to the agent
   before you start it in `bdm`.
+- For the VM of the bead agents (optional): macOS on Apple silicon and Lima
+  1.0 or later (`limactl`).
 - On Linux, `bwrap` (bubblewrap) and `socat` for the sandbox of Claude Code,
   and `bwrap` for the sandbox of Codex. macOS has the sandbox program
   `sandbox-exec`.
@@ -567,7 +642,8 @@ bdm stop <bead-id|session>      # Stop an agent
 bdm resume <bead-id|session>    # Resume an agent that exited
 bdm remove <bead-id|session>    # Remove the worktree and the record of an exited agent (alias rm)
 bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
-bdm doctor                      # Check bd, tmux, the sandbox and the CLI of each agent definition
+bdm doctor                      # Check bd, tmux, the sandbox, limactl and the CLI of each agent definition
+bdm vm init                     # Make and start the Lima VM of the bead agents (see "The VM of the bead agents")
 ```
 
 When a bead has more than one live agent, give the session name. `bdm ls`

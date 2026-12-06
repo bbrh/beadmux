@@ -1,7 +1,8 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
-//! last events journal record, the git data of the project summary and the
-//! terminals in the project root and the worktrees.
+//! last events journal record, the git data of the project summary, the
+//! terminals in the project root and the worktrees, and the Lima VM of the
+//! agents.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -18,6 +19,7 @@ pub mod session;
 pub mod terminal;
 pub mod tmux_conf;
 pub mod ui_state;
+pub mod vm;
 pub mod worktree;
 
 pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};

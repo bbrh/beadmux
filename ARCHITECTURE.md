@@ -164,12 +164,13 @@ beadmux/
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── notify.rs       # desktop notifications
+│   │       ├── vm/             # the Lima VM of the agents (8.15): lima.rs, provision.rs, ssh.rs, quote.rs
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, stop, hook, doctor, agent-exec
+│           ├── cli/            # clap: start, ls, attach, stop, hook, doctor, agent-exec, vm
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), tests.rs, mouse_tests.rs
@@ -2326,6 +2327,189 @@ The terminal runs on the host without a sandbox, in the environment of the
 tmux server or of `bdm`. The limit of 8.13 applies: a git command, a build
 or a test in a worktree can run code of the agent.
 
+### 8.15 The VM of the bead agents
+
+Layer 2 of the sandbox is one Lima VM for each machine. The agents of a
+later runner (`agent.runner = "vm"`) run in this VM as the Linux user
+`agent`. This section tells how `bdm` makes the VM. The clone of each
+project in the VM, the Dolt server mode for `bd` in the VM and the start
+of agent sessions in the VM are later work.
+
+**The commands.** `bdm vm` reads only the global configuration file,
+because only that file can set `[vm]` (11). It runs `limactl`, `ssh-keygen`
+and `ssh` from the `PATH`, with argv elements.
+
+| Command | Work |
+| --- | --- |
+| `bdm vm init` | Refuses a name that `limactl list --json` shows. Reads the `bd` version of the host, reads the script of `vm.provision`, makes the ssh key, writes `lima.yaml` and `provision.sh`, runs `limactl create --tty=false --name=<name> <lima.yaml>`, then does the work of `start`. |
+| `bdm vm start` | Needs the instance. Runs `limactl start --tty=false --timeout=30m <name>`. Lima waits for the provision scripts. Then `bdm` writes the ssh config. |
+| `bdm vm stop` | Needs the instance. Runs `limactl stop <name>`. |
+| `bdm vm status` | Shows the name, the state, and the paths of `lima.yaml` and of the ssh config. Exit code 1 when `limactl` is missing or fails. |
+| `bdm vm login` | Needs a running instance. Writes the ssh config again and runs `ssh -F <ssh config> -t -- <name> <LOGIN_SCRIPT>`. |
+
+**The files.** `VmFiles` (`vm/mod.rs`) gives the paths in
+`<data>/vm/<name>/`. The directory has the mode 700.
+
+| File | Content |
+| --- | --- |
+| `lima.yaml` | The Lima config. `limactl create` reads it. |
+| `provision.sh` | A copy of the provision script of `bdm`, for the review. `lima.yaml` contains the script. |
+| `id_ed25519`, `id_ed25519.pub` | The ssh key of the user `agent`. |
+| `ssh_config` | The ssh config of the user `agent`, mode 600. The later children use it with `ssh -F <ssh_config> <name>`. |
+
+**The Lima config.** `lima_yaml` (`vm/lima.rs`) writes a complete config,
+not a template of Lima. The default template of Lima mounts the home
+directory, so `bdm` does not use it.
+
+- `vmType: vz` and `arch: aarch64`, with the Ubuntu 24.04 LTS cloud image
+  for arm64. Thus the VM needs macOS on Apple silicon and Lima 1.0 or
+  later.
+- `cpus`, `memory` and `disk` only when `[vm]` sets them. Else Lima uses
+  its defaults.
+- `mounts: []`: no directory of the host in the VM.
+- `containerd` off, `propagateProxyEnv: false`.
+- `ssh.loadDotSSHPubKeys: false`, so the keys of `~/.ssh` of the operator
+  do not go into the VM. `ssh.forwardAgent: false`, `forwardX11: false`.
+- `portForwards`: two rules, for the guest IP `127.0.0.1` and `0.0.0.0`,
+  with `guestPortRange: [1, 65535]`, `proto: any` and `ignore: true`. Lima
+  does not forward a port of the VM to the host.
+- `provision`: the script of `bdm` (`mode: system`), then the script of
+  `vm.provision` (`mode: system`) when it is set. Lima runs the scripts in
+  this order, as root, at each start of the VM.
+
+Lima also reads `~/.lima/_config/default.yaml` and `override.yaml`, and
+these files can add mounts. `Instance::problems` reads the `config` of the
+instance in `limactl list --json`. A mount or `ssh.forwardAgent: true`
+gives a warning in `bdm vm status`, `bdm vm start` and `bdm doctor`.
+
+**The provision script.** `provision_script` (`vm/provision.rs`) writes a
+bash script with `set -euo pipefail`. Each step can run again at the next
+start:
+
+1. Install `git`, `curl`, `ca-certificates`, `bubblewrap`, `socat`,
+   `nftables` and `build-essential` when one of them is missing. Claude
+   Code on Linux needs `bubblewrap` and `socat` for its sandbox (8.13), and
+   Rust needs the linker of `build-essential`.
+2. Write the firewall to `/etc/nftables.conf`, load it with `nft -f` and
+   enable `nftables.service`.
+3. Make the user `agent` with a home directory and `/bin/bash`. Lock its
+   password (`usermod --lock`), remove it from the groups `sudo`, `admin`
+   and `wheel`, and give `/home/agent` the mode 700. The default user of
+   Lima has sudo without a password, so no agent runs as that user.
+4. Write the public key to `/etc/bdm/agent_authorized_keys`, a file of
+   root. Add a `Match User agent` block at the end of
+   `/etc/ssh/sshd_config`, between `# BEGIN bdm agent` and
+   `# END bdm agent`: `AuthorizedKeysFile` is the file of root, and
+   agent forwarding, TCP forwarding, socket forwarding, X11 forwarding and
+   tunnels are off. A `Match` block continues to the end of the file, so
+   the block goes last and not into `sshd_config.d`. Then `sshd -t` and
+   `systemctl try-reload-or-restart ssh.service`.
+5. Install `bd` (see below).
+6. Install Claude Code (the native build, `https://claude.ai/install.sh`)
+   and rustup (`https://sh.rustup.rs`) for `agent`, with
+   `runuser -l agent`, when they are missing.
+
+Root does not write to a file of `agent`, because `agent` could replace
+that file with a symbolic link.
+
+**The firewall.** The table `inet bdm_agent` has a set `host` with the
+IPv4 addresses of `host.lima.internal` (`getent ahostsv4`) and of the
+default gateway (`ip -4 route`). The chain `output` accepts packets of
+established connections, and new connections to `host` on port 53 (TCP
+and UDP), because the DNS server of Lima can be at the gateway. Then it
+accepts the host ports of `VmSpec::host_ports`, and drops all other
+packets to `host`. Other traffic goes out. `bdm vm init` gives no host
+port now. The Dolt child (`bdd-gyn.5`) adds the port of the Dolt server.
+Without an address, the script stops with an error. `agent` has no
+`CAP_NET_ADMIN`, so it cannot change the firewall.
+
+**`bd` in the VM.** `bdm vm init` runs `bd version --json` with
+`beads.bd_path` (or `--bd`) on the host. `BdRelease::linux_arm64` keeps the
+major, minor and patch numbers, so a suffix such as `-rc1` goes away, and
+only digits and dots go into the URL. The archive is
+`https://github.com/gastownhall/beads/releases/download/v<version>/beads_<version>_linux_arm64.tar.gz`,
+and the `bd` binary is at the top of the archive. The script downloads the
+archive and `checksums.txt` of the same release, checks the SHA-256 sum
+with `sha256sum --check --strict`, and installs `bd` to
+`/usr/local/bin/bd`. `/usr/local/share/bdm/bd-version` keeps the
+installed version, so the next start downloads nothing. A new `bd` on the
+host needs a new `bdm vm init`. The tests use a fixed version and never
+download.
+
+**The ssh key and the ssh config.** When `id_ed25519` does not exist,
+`ensure_key` runs `ssh-keygen -q -t ed25519 -N "" -C bdm-vm-<name> -f
+<data>/vm/<name>/id_ed25519` with argv elements. `-N ""` is an empty argv
+element, not a shell word. A stale `id_ed25519.pub` goes first, because
+`ssh-keygen` asks before it replaces a file. The public key must be one
+line with `ssh-ed25519`, a base64 key and a comment of printable
+characters. The provision script installs it (step 4).
+
+After each `limactl start`, `write_ssh_config` reads `sshAddress` (default
+`127.0.0.1`) and `sshLocalPort` from `limactl list --json`, because Lima
+can select a new port at a start. The address must be an IP address. The
+config has the host alias `<name>`, `User agent`, the `IdentityFile` of
+the key, `IdentitiesOnly yes`, `IdentityAgent none`,
+`PreferredAuthentications publickey`, `BatchMode yes`, `ForwardAgent no`
+and `ForwardX11 no`. The VM gets a new host key at each `bdm vm init`, and
+its ssh port is on a loopback address, so the config has
+`StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null`, as the ssh
+config of Lima. `ssh -F` reads only this file, not `~/.ssh/config`.
+
+**Quoting.** A value of the global configuration goes into a generated
+file only in quoted form (`vm/quote.rs`):
+
+| Value | File | Form |
+| --- | --- | --- |
+| `vm.memory`, `vm.disk` | `lima.yaml` | A YAML double-quoted scalar. `"` and `\` get a backslash. A control character, U+2028, U+2029 and U+FEFF become `\uXXXX`. |
+| The provision scripts | `lima.yaml` | A literal block scalar (`\|`, `\|-` or `\|+` for the line breaks at the end) with 6 spaces before each line. A script with a control character other than tab and line break, or a first line with text that starts with a space or a tab, is a double-quoted scalar. |
+| The public key, the `bd` version and URLs | `provision.sh` | A shell word in single quotes. Each `'` becomes `'\''`. The host ports are numbers. |
+| The path of the key | `ssh_config` | In double quotes, with `%` as `%%`. A path with `"`, a control character, or a relative path is an error, because ssh has no escape for `"`. |
+| `vm.name` | argv, paths, `ssh_config` | Not quoted: 1 to 32 ASCII letters, digits, `.`, `_` and `-`, with a letter or a digit at the start and at the end. The configuration refuses other names. |
+
+`vm.cpus` is a number. The tests cover a memory value with quotes, spaces
+and a line break, a script with quotes, spaces and `$`, a key with `'`,
+and a key path with spaces and `%`.
+
+**`bdm vm login`.** The command runs the fixed text `LOGIN_SCRIPT` in the
+VM as `agent`. ssh gives the remote command to the shell of `agent`, so no
+value of the configuration goes into this text. The script runs
+`/home/agent/.local/bin/claude setup-token`. The operator opens the URL,
+logs in, and pastes the token that `claude setup-token` shows into the
+prompt of the script (`read -s`). With `umask 077`, the script writes the
+token to `/home/agent/.config/bdm/claude-token` (`TOKEN_FILE`) with the
+mode 600, through a temporary file and `mv`. The token goes through the
+terminal of the operator, but `bdm` does not keep it on the host. An empty
+token changes nothing. The VM start child (`bdd-gyn.7`) reads this file.
+
+**`bdm doctor` and the project summary.** `bdm doctor` shows the line
+`limactl` (`limactl --version`, or `missing` with an install hint) and the
+line `vm` with the name and the state, for example
+`bdm · Running · ssh 127.0.0.1:60022` or `bdm · not created. Run bdm vm
+init`. A missing `limactl` gives a warning, but does not change the exit
+code: the VM is optional. The summary loader of the TUI reads the state
+with the git data, and the Sandboxes section of the project summary (9.7)
+shows the line `vm`.
+
+**Limits.**
+
+- `agent` can read the Claude token in the VM. A command of an agent can
+  send it out, because the VM can reach the internet.
+- Lima puts the provision scripts on its cloud-init disk in the VM. Do not
+  put a secret into the script of `vm.provision`.
+- The firewall covers IPv4 traffic to `host.lima.internal` and to the
+  gateway. The VM can reach the other addresses of the host through the
+  NAT of Lima, for example the LAN address of the Mac. A service of the
+  host that listens on all addresses is thus open to the VM. The firewall
+  does not filter vsock.
+- The firewall lets DNS (port 53) through to the host and the gateway.
+- The VM does not check the host key of its ssh port.
+- The default user of Lima has sudo without a password. `limactl shell`
+  uses this user. Do not give it to an agent.
+- The provision script and the extra script go into the VM at
+  `bdm vm init`. A change of `vm.provision`, `[vm]` or the `bd` version
+  needs `limactl delete <name>` and a new `bdm vm init`.
+- Claude Code updates itself in the VM. rustup and `bd` do not.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -2677,7 +2861,10 @@ layout does not change.
     Waiting, Idle, Exited, and Starting or Unknown when a session has it),
     then one line for each live session, the most urgent first: the bead
     id or `project root`, the agent, the status and the age.
-  - **Sandboxes**: `No sandbox`.
+  - **Sandboxes**: `No sandbox`, then the line `vm` with the name and the
+    state of the VM of the agents (8.15), for example `bdm · not created.
+    Run bdm vm init`. The summary loader reads the state with
+    `limactl list --json` at each load of the git data.
   - **Worktrees**: the worktree directory, then one line for each worktree
     in it: the name, the branch, `live`, `exited` or `no session`, and the
     git state (8.9). The list comes from `git worktree list --porcelain`,
@@ -2801,6 +2988,9 @@ layout does not change.
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
+| `<data>/vm/<name>/lima.yaml`, `provision.sh` | The Lima config and a copy of the provision script of the VM of the agents (8.15). | `bdm vm init`. |
+| `<data>/vm/<name>/id_ed25519`, `id_ed25519.pub` | The ssh key of the user `agent` in the VM. | `ssh-keygen`, through `bdm vm init`. |
+| `<data>/vm/<name>/ssh_config` | The ssh config of the user `agent` in the VM, mode 600. | `bdm vm init`, `bdm vm start`, `bdm vm login`. |
 | `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field or a prompt while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
 | `<git top level>/.bdm/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdm/worktrees/.gitignore` has `*`. | `bdm`, then the agent. |
 
@@ -2900,6 +3090,13 @@ tree_width = 40                # the start width of the tree panel, in percent (
 mouse = true                   # read the mouse: clicks select rows and tabs, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
+
+[vm]                           # the Lima VM of the agents (8.15); only the global file can set [vm]
+name = "bdm"                   # the name of the Lima instance: 1 to 32 letters, digits, ".", "_" and "-"
+# cpus = 4                     # default: the default of Lima
+# memory = "8GiB"              # default: the default of Lima
+# disk = "100GiB"              # default: the default of Lima
+# provision = "~/.config/bdm/vm-provision.sh" # an extra script that runs as root in the VM after the script of bdm
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
@@ -2929,7 +3126,9 @@ file. The system prompt goes to Codex as one TOML string (8.1), so a
 project file cannot set other Codex keys with it.
 beads has the same rule for `.beads/.env`. `bdm` also ignores the `[tmux]`
 section in `.bdm.toml`, with a warning, because all projects share one tmux
-server.
+server. `bdm` ignores the `[vm]` section in `.bdm.toml` too, with a
+warning: it selects the VM of the agents, and `vm.provision` selects a
+script that runs as root in the VM (8.15).
 
 ## 12. Errors and logs
 
@@ -2964,9 +3163,12 @@ server.
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form and the prompt after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
+| Unit, snapshot | The VM of the agents (8.15): the Lima config, the provision script and the ssh config, the quoting of values with quotes, spaces and line breaks, the `bd` release, the output of `limactl list --json`, and the `[vm]` keys of a project file. | `insta` snapshots, and a fake `limactl` and a fake `ssh-keygen` in a temporary directory. |
+| Integration | `bdm vm init`, `start`, `stop`, `status` and `login`, and the lines `limactl` and `vm` of `bdm doctor`. | The `bdm` binary with a fake `limactl`, `ssh-keygen`, `ssh` and `bd` on the `PATH`. No tmux, no real `limactl` and no VM. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 
-The tests never start the real `claude`, and never show a real desktop
+The tests never start the real `claude` or the real `limactl`, never
+start a VM, and never show a real desktop
 notification.
 
 ## 14. Phases
@@ -3071,8 +3273,9 @@ compares each `HttpClient` operation with the CLI.
   directory, and a reduced environment through `bdm agent-exec` (8.13).
   `--no-sandbox` and `agent.sandbox = false` turn it off. A Codex session
   gets a Codex permission profile with the same paths and no network.
-- Layer 2, planned: a runner that starts the agents in a Lima virtual
-  machine.
+- Layer 2, in progress: one Lima VM for the agents. `bdm vm` makes,
+  starts and stops the VM, and logs in Claude Code in it (8.15). A runner
+  that starts the agents in the VM is planned.
 
 **Exit check** (layer 1):
 

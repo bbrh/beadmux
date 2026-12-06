@@ -1,0 +1,153 @@
+---
+source: crates/beadmux-core/src/vm/lima.rs
+expression: "lima_yaml(&spec, &provision_script(&spec))"
+---
+# The Lima VM of the bead agents. bdm vm init wrote this file.
+vmType: vz
+arch: aarch64
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: aarch64
+cpus: 4
+memory: "8GiB"
+disk: "100GiB"
+# No directory of the host in the VM.
+mounts: []
+containerd:
+  system: false
+  user: false
+propagateProxyEnv: false
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+  forwardX11: false
+  forwardX11Trusted: false
+# No port of the VM on the host.
+portForwards:
+  - guestIP: "127.0.0.1"
+    guestPortRange: [1, 65535]
+    proto: any
+    ignore: true
+  - guestIP: "0.0.0.0"
+    guestPortRange: [1, 65535]
+    proto: any
+    ignore: true
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      # The provision script of the Lima VM of the bead agents. bdm vm init
+      # wrote it. Lima runs it as root at each start of the VM.
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+
+      agent_key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTheSnapshot bdm-vm-bdm'
+      bd_version='1.3.4'
+      bd_archive='beads_1.3.4_linux_arm64.tar.gz'
+      bd_url='https://github.com/gastownhall/beads/releases/download/v1.3.4/beads_1.3.4_linux_arm64.tar.gz'
+      bd_checksums_url='https://github.com/gastownhall/beads/releases/download/v1.3.4/checksums.txt'
+
+      # 1. The packages.
+      packages=(git curl ca-certificates bubblewrap socat nftables build-essential)
+      missing=()
+      for package in "${packages[@]}"; do
+        status="$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)"
+        if [ "$status" != "install ok installed" ]; then missing+=("$package"); fi
+      done
+      if [ "${#missing[@]}" -gt 0 ]; then
+        apt-get update
+        apt-get install -y --no-install-recommends "${missing[@]}"
+      fi
+
+      # 2. The firewall. Root owns it. It drops each new connection to the
+      # host (host.lima.internal) and to the gateway, except DNS and the
+      # allowed host ports. The DNS server of Lima can be at the gateway.
+      host_addrs="$(getent ahostsv4 host.lima.internal | awk '{print $1}' || true)"
+      gateway="$(ip -4 route show default | awk 'NR == 1 {print $3}' || true)"
+      addrs=""
+      for addr in $host_addrs $gateway; do
+        if [[ "$addr" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [[ ", $addrs, " != *", $addr, "* ]]; then
+          addrs="${addrs:+$addrs, }$addr"
+        fi
+      done
+      if [ -z "$addrs" ]; then
+        echo 'bdm provision: cannot find the address of the host and of the gateway' >&2
+        exit 1
+      fi
+      cat > /etc/nftables.conf <<EOF
+      #!/usr/sbin/nft -f
+      # The firewall of the bead agents. The provision script of bdm writes it.
+      table inet bdm_agent
+      delete table inet bdm_agent
+      table inet bdm_agent {
+        set host {
+          type ipv4_addr
+          elements = { $addrs }
+        }
+        chain output {
+          type filter hook output priority filter; policy accept;
+          ct state established,related accept
+          ip daddr @host meta l4proto { tcp, udp } th dport 53 accept
+          ip daddr @host drop
+        }
+      }
+      EOF
+      chmod 644 /etc/nftables.conf
+      nft -f /etc/nftables.conf
+      systemctl enable nftables.service
+
+      # 3. The user agent: no password, no sudo, a private home directory.
+      if ! id -u agent >/dev/null 2>&1; then
+        useradd --create-home --shell /bin/bash --user-group agent
+      fi
+      usermod --lock agent
+      for group in sudo admin wheel; do
+        if [[ " $(id -nG agent) " == *" $group "* ]]; then gpasswd --delete agent "$group"; fi
+      done
+      chmod 700 /home/agent
+
+      # 4. The ssh login of agent. Root owns the key file, so agent cannot add keys.
+      install -d -m 755 -o root -g root /etc/bdm
+      printf '%s\n' "$agent_key" > /etc/bdm/agent_authorized_keys
+      chmod 644 /etc/bdm/agent_authorized_keys
+      # A Match block ends only at the end of the file, so it goes last.
+      sed -i '/^# BEGIN bdm agent$/,/^# END bdm agent$/d' /etc/ssh/sshd_config
+      cat >> /etc/ssh/sshd_config <<'EOF'
+      # BEGIN bdm agent
+      Match User agent
+          AuthorizedKeysFile /etc/bdm/agent_authorized_keys
+          AllowAgentForwarding no
+          AllowTcpForwarding no
+          AllowStreamLocalForwarding no
+          X11Forwarding no
+          PermitTunnel no
+      # END bdm agent
+      EOF
+      sshd -t
+      systemctl try-reload-or-restart ssh.service
+
+      # 5. bd, the same version as on the host, after a check of its checksum.
+      bd_marker=/usr/local/share/bdm/bd-version
+      if [ "$(cat "$bd_marker" 2>/dev/null || true)" != "$bd_version" ]; then
+        tmp="$(mktemp -d)"
+        curl -fsSL --proto '=https' -o "$tmp/$bd_archive" "$bd_url"
+        curl -fsSL --proto '=https' -o "$tmp/checksums.txt" "$bd_checksums_url"
+        awk -v f="$bd_archive" '$2 == f' "$tmp/checksums.txt" > "$tmp/sum.txt"
+        test -s "$tmp/sum.txt"
+        (cd "$tmp" && sha256sum --check --strict sum.txt)
+        tar -xzf "$tmp/$bd_archive" -C "$tmp" bd
+        install -m 755 -o root -g root "$tmp/bd" /usr/local/bin/bd
+        install -d -m 755 /usr/local/share/bdm
+        printf '%s\n' "$bd_version" > "$bd_marker"
+        rm -rf "$tmp"
+      fi
+
+      # 6. Claude Code (the native build) and rustup for agent.
+      if [ ! -x /home/agent/.local/bin/claude ]; then
+        runuser -l agent -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'
+        test -x /home/agent/.local/bin/claude
+      fi
+      if [ ! -x /home/agent/.cargo/bin/rustup ]; then
+        runuser -l agent -c "set -o pipefail; curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+        test -x /home/agent/.cargo/bin/rustup
+      fi

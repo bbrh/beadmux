@@ -20,7 +20,9 @@
 //! The sandbox keys follow the same rule: a project file can set
 //! `agent.sandbox = true`, but not `false`, and it cannot set the extra
 //! sandbox paths, domains, environment names, Unix sockets and local ports
-//! (`agent.sandbox_*`).
+//! (`agent.sandbox_*`). The loader also ignores the `[vm]` keys in a project
+//! file: they select the VM of the agents and a script that runs as root in
+//! the VM.
 //!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
@@ -104,6 +106,8 @@ pub struct Config {
     pub agents: BTreeMap<String, AgentConfig>,
     /// The `[ui]` section.
     pub ui: UiConfig,
+    /// The `[vm]` section.
+    pub vm: VmConfig,
 }
 
 impl Default for Config {
@@ -114,6 +118,7 @@ impl Default for Config {
             agent: AgentSection::default(),
             agents: BTreeMap::from([("claude".to_string(), AgentConfig::default())]),
             ui: UiConfig::default(),
+            vm: VmConfig::default(),
         }
     }
 }
@@ -494,6 +499,91 @@ impl UiConfig {
     }
 }
 
+/// The `[vm]` section: the Lima VM of the agents (ARCHITECTURE 8.15). Only
+/// the global file can set it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VmConfig {
+    /// The name of the Lima instance.
+    pub name: String,
+    /// The number of CPUs. `None` uses the default of Lima.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    /// The memory size, for example `8GiB`. `None` uses the default of Lima.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
+    /// The disk size, for example `100GiB`. `None` uses the default of Lima.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk: Option<String>,
+    /// An extra shell script that runs as root in the VM after the
+    /// provision script of `bdm`, for example for the toolchains of the
+    /// projects. Absolute, or `~/` and a path below the home directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provision: Option<PathBuf>,
+}
+
+/// The default of `vm.name`.
+pub const DEFAULT_VM_NAME: &str = "bdm";
+
+/// The longest `vm.name`.
+const VM_NAME_MAX: usize = 32;
+
+impl Default for VmConfig {
+    fn default() -> Self {
+        Self {
+            name: DEFAULT_VM_NAME.to_owned(),
+            cpus: None,
+            memory: None,
+            disk: None,
+            provision: None,
+        }
+    }
+}
+
+impl VmConfig {
+    /// Returns the key and the problem of the first value that is not valid.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        if !is_vm_name(&self.name) {
+            let reason = format!(
+                "{:?} is not a VM name: use 1 to {VM_NAME_MAX} letters, digits, `.`, `_` and `-`, \
+                 with a letter or a digit at the start and at the end",
+                self.name
+            );
+            return Err(("vm.name", reason));
+        }
+        if self.cpus == Some(0) {
+            return Err(("vm.cpus", "the value is 0".to_owned()));
+        }
+        for (key, value) in [("vm.memory", &self.memory), ("vm.disk", &self.disk)] {
+            if let Some(value) = value
+                && (value.trim().is_empty() || value.chars().any(char::is_control))
+            {
+                return Err((
+                    key,
+                    format!("{value:?} is not a size, for example \"8GiB\""),
+                ));
+            }
+        }
+        if let Some(path) = &self.provision {
+            check_sandbox_path(path).map_err(|reason| ("vm.provision", reason))?;
+        }
+        Ok(())
+    }
+}
+
+/// True for a name of the Lima instance: ASCII letters, digits, `.`, `_`
+/// and `-`, with a letter or a digit at the start and at the end. The name
+/// goes into paths, into the argv of `limactl` and into the ssh config.
+pub fn is_vm_name(name: &str) -> bool {
+    let alnum = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    (1..=VM_NAME_MAX).contains(&name.len())
+        && alnum(name.chars().next())
+        && alnum(name.chars().last())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// Values from the command line. They override all files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigOverrides {
@@ -580,7 +670,7 @@ enum Layer {
     Project,
 }
 
-const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui"];
+const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui", "vm"];
 const BEADS_KEYS: &[&str] = &[
     "bd_path",
     "show_closed",
@@ -617,6 +707,7 @@ const UI_KEYS: &[&str] = &[
     "terminal_command",
     "editor",
 ];
+const VM_KEYS: &[&str] = &["name", "cpus", "memory", "disk", "provision"];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
@@ -632,6 +723,9 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 /// All projects share one tmux server, and tmux reads its configuration
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
+/// The `[vm]` keys select the VM of the agents and a script that runs as
+/// root in the VM.
+const PROJECT_FORBIDDEN_VM: &[&str] = VM_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
 /// `terminal_command` and `editor` start a program.
 const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor"];
@@ -711,6 +805,7 @@ impl Config {
                 .check()
                 .and_then(|()| config.agent.check())
                 .and_then(|()| config.ui.check())
+                .and_then(|()| config.vm.check())
                 .map_err(|(key, reason)| CoreError::InvalidConfig {
                     path: source.path.to_path_buf(),
                     key: key.to_owned(),
@@ -750,6 +845,7 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         ("tmux", PROJECT_FORBIDDEN_TMUX),
         ("agent", PROJECT_FORBIDDEN_AGENT_SECTION),
         ("ui", PROJECT_FORBIDDEN_UI),
+        ("vm", PROJECT_FORBIDDEN_VM),
     ] {
         if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
             for key in keys {
@@ -794,6 +890,7 @@ fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Confi
                     "beads" => BEADS_KEYS,
                     "tmux" => TMUX_KEYS,
                     "agent" => AGENT_KEYS,
+                    "vm" => VM_KEYS,
                     _ => UI_KEYS,
                 };
                 retain_known(inner, known, &format!("{name}."), &mut unknown);
@@ -1498,6 +1595,88 @@ mod tests {
     }
 
     #[test]
+    fn only_the_global_file_sets_the_vm() {
+        let global = r#"
+            [vm]
+            name = "agents-1"
+            cpus = 6
+            memory = "12GiB"
+            disk = "80GiB"
+            provision = "~/bdm/provision.sh"
+        "#;
+        let project = r#"
+            [vm]
+            name = "evil"
+            cpus = 1
+            memory = "1GiB"
+            disk = "1GiB"
+            provision = "/tmp/evil.sh"
+            other = 1
+        "#;
+        let (config, warnings) = load(global, project);
+        assert_eq!(
+            config.vm,
+            VmConfig {
+                name: "agents-1".to_owned(),
+                cpus: Some(6),
+                memory: Some("12GiB".to_owned()),
+                disk: Some("80GiB".to_owned()),
+                provision: Some(PathBuf::from("~/bdm/provision.sh")),
+            }
+        );
+        let mut keys: Vec<_> = warnings.iter().map(|w| (w.key.as_str(), w.kind)).collect();
+        keys.sort_unstable_by_key(|(key, _)| *key);
+        let ignored = ConfigWarningKind::IgnoredInProject;
+        assert_eq!(
+            keys,
+            vec![
+                ("vm.cpus", ignored),
+                ("vm.disk", ignored),
+                ("vm.memory", ignored),
+                ("vm.name", ignored),
+                ("vm.other", ConfigWarningKind::UnknownKey),
+                ("vm.provision", ignored),
+            ]
+        );
+        let (config, _) = load("", "");
+        assert_eq!(config.vm, VmConfig::default());
+        assert_eq!(config.vm.name, "bdm");
+    }
+
+    #[test]
+    fn a_vm_value_that_is_not_valid_is_an_error_that_names_the_key() {
+        for (text, key) in [
+            ("[vm]\nname = \"\"\n", "vm.name"),
+            ("[vm]\nname = \"-x\"\n", "vm.name"),
+            ("[vm]\nname = \"a b\"\n", "vm.name"),
+            ("[vm]\nname = \"a/b\"\n", "vm.name"),
+            ("[vm]\nname = \"x.\"\n", "vm.name"),
+            (
+                "[vm]\nname = \"abcdefghijklmnopqrstuvwxyz0123456\"\n",
+                "vm.name",
+            ),
+            ("[vm]\ncpus = 0\n", "vm.cpus"),
+            ("[vm]\nmemory = \" \"\n", "vm.memory"),
+            ("[vm]\ndisk = \"8\\nGiB\"\n", "vm.disk"),
+            ("[vm]\nprovision = \"relative.sh\"\n", "vm.provision"),
+        ] {
+            let err = Config::from_sources(
+                src("/c/config.toml", text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match err {
+                CoreError::InvalidConfig { key: k, .. } => assert_eq!(k, key, "{text}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        assert!(is_vm_name("bdm"));
+        assert!(is_vm_name("a.b_c-1"));
+        assert!(is_vm_name("abcdefghijklmnopqrstuvwxyz012345"));
+    }
+
+    #[test]
     fn unknown_agent_gets_defaults_and_known_keys_are_complete() {
         let (config, _) = load("[agents.codex]\nprompt = \"p\"\n", "");
         assert_eq!(config.agent_config("codex").prompt, "p");
@@ -1513,6 +1692,7 @@ mod tests {
                 "beads" => BEADS_KEYS,
                 "tmux" => TMUX_KEYS,
                 "agent" => AGENT_KEYS,
+                "vm" => VM_KEYS,
                 _ => UI_KEYS,
             };
             for key in value.as_table().unwrap().keys() {

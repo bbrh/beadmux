@@ -42,6 +42,16 @@ echo "fake agent ready"
 while IFS= read -r line; do echo "got: $line"; done
 "#;
 
+/// Stands in for `limactl` in `bdm doctor`, so the tests never run the real
+/// `limactl`: no instance.
+const FAKE_LIMACTL: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo 'limactl version 0.0.0 (fake)' ;;
+  list) ;;
+  *) echo "fake limactl: unknown command $1" >&2; exit 1 ;;
+esac
+"#;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     base: PathBuf,
@@ -59,6 +69,8 @@ impl Fixture {
         let bd = FAKE_BD.replace("@WS@", &workspace.display().to_string());
         write_script(&base.join("bd"), &bd);
         write_script(&base.join("agent.sh"), FAKE_AGENT);
+        std::fs::create_dir_all(base.join("bin")).expect("bin dir");
+        write_script(&base.join("bin/limactl"), FAKE_LIMACTL);
         std::fs::create_dir_all(base.join("config")).expect("config dir");
         let agent = base.join("agent.sh");
         let config: String = ["claude", "codex", "opencode"]
@@ -102,10 +114,18 @@ impl Fixture {
             .args(args)
             .env("BDM_CONFIG_DIR", self.base.join("config"))
             .env("BDM_DATA_DIR", self.base.join("data"))
+            .env("PATH", self.path())
             .env_remove("BDM_SESSION")
             .env_remove("TMUX")
             .stdin(Stdio::null());
         command.output().expect("run bdm")
+    }
+
+    /// The `PATH` of the test, with the fake `limactl` first.
+    fn path(&self) -> std::ffi::OsString {
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(self.base.join("bin")).chain(std::env::split_paths(&rest));
+        std::env::join_paths(dirs).expect("PATH")
     }
 
     fn bdm_ok(&self, args: &[&str]) -> String {
