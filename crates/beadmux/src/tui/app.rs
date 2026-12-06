@@ -1698,6 +1698,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => None,
             MouseEventKind::Drag(MouseButton::Left) => return self.drag(mouse.column, mouse.row),
             MouseEventKind::Up(MouseButton::Left) => return self.release(cmds),
+            MouseEventKind::Moved => return self.lost_release(),
             _ => return false,
         };
         if !layout::fits(self.screen) {
@@ -1784,6 +1785,13 @@ impl App {
             cmds.push(Cmd::Copy { text, label });
         }
         true
+    }
+
+    /// A move without a button during a selection: the terminal lost the
+    /// release, for example outside its window. The selection ends without
+    /// a copy, so the edge scroll stops.
+    fn lost_release(&mut self) -> bool {
+        self.selection.take().is_some_and(|s| s.is_active())
     }
 
     /// The content area and the text source of a selection that starts

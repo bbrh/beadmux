@@ -1082,6 +1082,29 @@ fn rows(app: &App, area: Rect) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_move_without_a_button_ends_a_selection_that_lost_its_release() {
+    let mut app = details(120, 14).await;
+    let right = right_area(&app);
+    let start = locate(&app, "Description", right);
+    let below = (right.x + 5, app.areas().status.y);
+    click(&mut app, start);
+    drag(&mut app, below);
+    assert!(app.edge_scroll_due());
+    app.take_dirty();
+
+    // The release happened outside the window: the next event is a move.
+    let cmds = update(
+        &mut app,
+        mouse(MouseEventKind::Moved, (right.x + 5, right.y + 2)),
+    );
+    assert!(copied(&cmds).is_empty());
+    assert!(app.selection.is_none());
+    assert!(!app.edge_scroll_due(), "the timer stops");
+    assert!(app.take_dirty(), "the highlight goes away");
+    assert!(reversed(&app).is_empty());
+}
+
+#[tokio::test]
 async fn a_drag_past_the_bottom_edge_scrolls_the_details_view_and_copies_all_lines() {
     let mut app = details(120, 14).await;
     let right = right_area(&app);

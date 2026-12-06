@@ -157,6 +157,7 @@ async fn main_loop(
     let mut animation = tokio::time::interval(ANIMATION_STEP);
     animation.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut animated = false;
+    let mut edge_scrolling = false;
     loop {
         while let Some(cmd) = queue.pop_front() {
             match cmd {
@@ -205,13 +206,21 @@ async fn main_loop(
             animation.reset();
         }
         animated = animates;
+        let edge_due = app.edge_scroll_due();
+        if edge_due && !edge_scrolling {
+            edge_ticker.reset();
+        }
+        edge_scrolling = edge_due;
+        // During a selection, a move without a button tells that the
+        // terminal lost the release (9.9).
+        let moves = app.selection.is_some();
         let msg = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
                 Some(Ok(Event::Resize(w, h))) => Msg::Resize(w, h),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
                 // The capture reports each move of the mouse.
-                Some(Ok(Event::Mouse(mouse))) if mouse.kind != MouseEventKind::Moved => {
+                Some(Ok(Event::Mouse(mouse))) if moves || mouse.kind != MouseEventKind::Moved => {
                     Msg::Mouse(mouse)
                 }
                 Some(Ok(_)) => continue,
@@ -220,7 +229,7 @@ async fn main_loop(
             },
             Some(msg) = rx.recv() => msg,
             _ = ticker.tick() => Msg::Tick(Utc::now()),
-            _ = edge_ticker.tick(), if app.edge_scroll_due() => Msg::EdgeScroll,
+            _ = edge_ticker.tick(), if edge_due => Msg::EdgeScroll,
             _ = animation.tick(), if animates => Msg::Animate,
         };
         queue.extend(update(app, msg));

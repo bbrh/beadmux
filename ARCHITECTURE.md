@@ -3250,8 +3250,9 @@ terminal too.
   terminal keeps its own text selection.
 - The main loop sends `Msg::Mouse(MouseEvent)` to `update`. It drops
   `MouseEventKind::Moved`, because the capture reports each move of the
-  mouse. `update` uses only the left button (the press, the drag and the
-  release) and the vertical wheel. It ignores the other buttons and the
+  mouse, except during a selection (see below). `update` uses only the
+  left button (the press, the drag and the release), a move during a
+  selection and the vertical wheel. It ignores the other buttons and the
   horizontal wheel.
 - A left click in the tree panel:
   - on a bead row selects the bead, as the keys do. A click on the expand
@@ -3368,6 +3369,11 @@ terminal too.
   - A press and a release on the same cell select nothing. A selection
     with only spaces copies nothing. A dialog that opens during the drag,
     a resize, or the next press ends the selection without a copy.
+  - A terminal can lose the release outside its window. During a drag,
+    the terminal reports a drag, not a move. Thus a move without a button
+    during a selection tells that the release is lost, and it ends the
+    selection without a copy. So the edge scroll stops. A terminal that
+    does not report the moves ends the selection at the next press.
   - New pane output that scrolls the pane moves the pane lines, so it
     changes the text below a selection in the pane. The release copies
     the text of that moment.
