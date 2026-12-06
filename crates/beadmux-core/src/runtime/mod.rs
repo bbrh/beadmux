@@ -35,13 +35,6 @@
 //! starts in the sandbox of its agent definition (ARCHITECTURE 8.13). The
 //! runtime reads the git directories of the session and gives the sandbox
 //! rules to the launch plan. A project session never has a sandbox.
-//!
-//! With the setting `agent.runner = "vm"`, a bead agent session runs in the
-//! VM of the agents (ARCHITECTURE 8.18): the runtime pushes the base branch,
-//! makes the worktree in the VM, writes the launch script into the VM, and
-//! the tmux pane on the host runs `ssh`. The record keeps the place in the
-//! VM ([`VmPlace`]), so a resume runs in the VM too. A project session
-//! always runs on the host.
 
 mod locks;
 mod mirror;
@@ -72,13 +65,10 @@ use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::paths::canonical_path;
 use crate::terminal::{self, OpenedTerminal, TerminalMode};
-use crate::vm::{
-    HostDolt, VM_AGENT, VmFiles, VmLaunchRequest, VmProject, VmRemote, VmSessionFiles,
-};
 use crate::{
-    AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState, Runner,
-    SessionStore, StatusTracker, VmPlace, Worktree, WorktreeState, is_valid_session_name,
-    project_git, session_name_for_bead, session_name_for_project, tmux_conf, worktree,
+    AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
+    SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
+    session_name_for_bead, session_name_for_project, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdm` process
@@ -501,113 +491,11 @@ impl Runtime {
         let inner = &self.inner;
         let id = agent.unwrap_or(&inner.config.agent.default);
         let def = inner.agents.require(id)?;
-        if inner.config.agent.runner == Runner::Vm {
-            self.check_vm_start(def)?;
-        } else if inner.config.agent.sandbox {
+        if inner.config.agent.sandbox {
             check_sandbox(def, &inner.config.agent_config(id))?;
             self.check_bd_server(def)?;
         }
         Ok(())
-    }
-
-    /// Checks that a bead agent session of `def` can run in the VM: the
-    /// sandbox is on, because it keeps the projects in the VM apart, and the
-    /// agent is Claude Code, the only agent of the provision script.
-    fn check_vm_start(&self, def: &crate::AgentDef) -> Result<()> {
-        let inner = &self.inner;
-        if !inner.config.agent.sandbox {
-            return Err(CoreError::VmRunner(
-                "a session in the VM needs the sandbox, because the sandbox keeps the projects \
-                 in the VM apart. Remove --no-sandbox or agent.sandbox = false, or start with \
-                 --runner host"
-                    .to_owned(),
-            ));
-        }
-        if def.id != VM_AGENT {
-            return Err(CoreError::VmRunner(format!(
-                "only the {VM_AGENT} agent runs in the VM, not {}. Start with --runner host",
-                def.id
-            )));
-        }
-        check_sandbox(def, &inner.config.agent_config(&def.id))?;
-        Ok(())
-    }
-
-    /// The VM, the project in the VM, the Dolt port and the base branch of
-    /// a session in the VM.
-    async fn vm_target(&self) -> Result<VmTarget> {
-        let inner = &self.inner;
-        let files = VmFiles::new(&inner.paths, &inner.config.vm.name);
-        let config = files.ssh_config();
-        if !blocking(move || Ok(config.is_file())).await? {
-            return Err(CoreError::VmRunner(format!(
-                "the VM {} has no ssh config. Make it with `bdm vm init`, or start it with \
-                 `bdm vm start`",
-                files.name()
-            )));
-        }
-        let root = &inner.options.project_root;
-        let project = VmProject::of(root).await?;
-        let workspace = inner.options.workspace.clone();
-        let port =
-            blocking(
-                move || Ok(HostDolt::of_workspace(&workspace).and_then(|dolt| dolt.vm_port())),
-            )
-            .await?
-            .ok_or_else(|| {
-                CoreError::VmRunner(
-                "bd in the VM needs the Dolt server of the project on a port of 127.0.0.1. Use \
-                 the bd server mode, and run `bdm vm dolt` in the project (README, \"bd in the \
-                 VM\")"
-                    .to_owned(),
-            )
-            })?;
-        let base = worktree::base_branch(root, inner.config.agent.base_branch.as_deref()).await?;
-        Ok(VmTarget {
-            files,
-            project,
-            dolt_port: port,
-            base,
-        })
-    }
-
-    /// Pushes the base branch to the VM, makes the worktree of the session
-    /// in the VM and writes its launch script.
-    async fn prepare_vm(
-        &self,
-        target: &VmTarget,
-        session: &VmSessionFiles,
-        script: &str,
-    ) -> Result<()> {
-        let root = &self.inner.options.project_root;
-        let remote = VmRemote::ssh(&target.files, &target.project)?;
-        remote.ensure(root).await?;
-        remote.push_base(root, &target.base).await?;
-        session.prepare(&target.files, &target.base, script).await?;
-        Ok(())
-    }
-
-    /// Stops the agent processes of the session `name` in the VM. The kill
-    /// of the pane closes the ssh connection, and sshd then sends SIGHUP to
-    /// the agent. This step also stops an agent that ignores SIGHUP from the
-    /// terminal. An error is only a warning.
-    async fn stop_in_vm(&self, name: &str, place: &VmPlace) {
-        let files = VmFiles::new(&self.inner.paths, &place.name);
-        let result = async {
-            let project = VmProject::of(&self.inner.options.project_root).await?;
-            VmSessionFiles::new(&project, name)?.stop(&files).await?;
-            Ok::<_, CoreError>(())
-        }
-        .await;
-        if let Err(err) = result {
-            tracing::warn!(session = name, %err, "cannot stop the agent in the VM");
-        }
-    }
-
-    /// Deletes the old hook record of the session `name`.
-    async fn delete_old_hook_record(&self, name: &str) -> Result<()> {
-        let (paths, name) = (self.inner.paths.clone(), name.to_owned());
-        blocking(move || delete_hook_record(&paths, &name)).await
     }
 
     /// Checks that the sandbox of `def` can reach the Dolt server of the
@@ -676,22 +564,13 @@ impl Runtime {
         let def = inner.agents.require(&agent)?;
         let agent_config = inner.config.agent_config(&agent);
         let sandboxed = !bead_id.is_empty() && inner.config.agent.sandbox;
-        let in_vm = !bead_id.is_empty() && inner.config.agent.runner == Runner::Vm;
-        let vm_target = if in_vm {
-            self.check_vm_start(def)?;
-            Some(self.vm_target().await?)
-        } else {
-            if sandboxed {
-                check_sandbox(def, &agent_config)?;
-                self.check_bd_server(def)?;
-            }
-            None
-        };
-        // A session in the VM has its worktree in the VM.
-        let mode = if in_vm { WorktreeMode::Off } else { mode };
+        if sandboxed {
+            check_sandbox(def, &agent_config)?;
+            self.check_bd_server(def)?;
+        }
         // Outside a worktree, the git directories do not depend on the name.
         let mut git_dirs = None;
-        if sandboxed && !in_vm && mode == WorktreeMode::Off {
+        if sandboxed && mode == WorktreeMode::Off {
             git_dirs = worktree::git_dirs(&inner.options.project_root, None).await?;
         }
         let (size, allow_more) = (options.size, options.allow_more);
@@ -742,65 +621,29 @@ impl Runtime {
                 None => (inner.options.project_root.clone(), None),
             }
         };
-        let new_id = Uuid::new_v4().to_string();
-        let (plan, vm_place) = if let Some(target) = &vm_target {
-            let session = VmSessionFiles::new(&target.project, &name)?;
-            let launch = session.launch(&VmLaunchRequest {
-                def,
-                config: &agent_config,
-                section: &inner.config.agent,
-                bead_id,
-                bead,
-                agent_session_id: Some(&new_id),
-                mode: LaunchMode::Start,
-                dolt_port: target.dolt_port,
-                files: &target.files,
-                host_root: &workdir,
-            })?;
-            // ssh and git can take seconds, so the monitor runs meanwhile.
-            drop(state);
-            let prepared = self.prepare_vm(target, &session, &launch.script).await;
-            state = inner.state.lock().await;
-            prepared?;
-            self.tick(&mut state, false).await?;
-            if !allow_more {
-                self.refuse_live_bead(bead_id, Some(&name)).await?;
-            }
-            if !self.name_is_free(&state, &name, bead_id) {
-                return Err(TmuxError::DuplicateSession(name).into());
-            }
-            self.clear_dead_session(&state, &name).await?;
-            self.delete_old_hook_record(&name).await?;
-            let place = VmPlace {
-                name: target.files.name().to_owned(),
-                worktree: session.worktree(),
-                branch: session.branch(),
-            };
-            (launch.plan, Some(Box::new(place)))
+        self.clear_dead_session(&state, &name).await?;
+
+        let rules = if sandboxed {
+            Some(self.sandbox_rules(def, &name, &workdir, worktree.as_ref(), git_dirs.as_ref())?)
         } else {
-            self.clear_dead_session(&state, &name).await?;
-            let rules = if sandboxed {
-                let (tree, git) = (worktree.as_ref(), git_dirs.as_ref());
-                Some(self.sandbox_rules(def, &name, &workdir, tree, git)?)
-            } else {
-                None
-            };
-            let plan = LaunchPlan::build(&LaunchRequest {
-                def,
-                config: &agent_config,
-                paths: &inner.paths,
-                bead_id,
-                bead,
-                session_name: &name,
-                agent_session_id: Some(&new_id),
-                project_root: &workdir,
-                workspace: &inner.options.workspace,
-                bdm_exe: &inner.options.bdm_exe,
-                mode: LaunchMode::Start,
-                sandbox: rules.as_ref(),
-            })?;
-            (self.write_launch_files(plan, &name).await?, None)
+            None
         };
+        let new_id = Uuid::new_v4().to_string();
+        let plan = LaunchPlan::build(&LaunchRequest {
+            def,
+            config: &agent_config,
+            paths: &inner.paths,
+            bead_id,
+            bead,
+            session_name: &name,
+            agent_session_id: Some(&new_id),
+            project_root: &workdir,
+            workspace: &inner.options.workspace,
+            bdm_exe: &inner.options.bdm_exe,
+            mode: LaunchMode::Start,
+            sandbox: rules.as_ref(),
+        })?;
+        let plan = self.write_launch_files(plan, &name).await?;
 
         let record = AgentSession {
             name: name.clone(),
@@ -813,7 +656,6 @@ impl Runtime {
             ended_at: None,
             exit_code: None,
             worktree,
-            vm: vm_place.clone(),
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -847,14 +689,8 @@ impl Runtime {
         }
         // The git directories of the sandbox come before the state lock, so
         // the monitor does not wait for git.
-        let view = self.view(name);
-        // The VM checks also come before the state lock: they run git.
-        let vm_target = match &view {
-            Some(view) if view.session.vm.is_some() => Some(self.vm_target().await?),
-            _ => None,
-        };
-        let sandbox_git = match view {
-            Some(view) if self.sandboxed(&view.session) && view.session.vm.is_none() => {
+        let sandbox_git = match self.view(name) {
+            Some(view) if self.sandboxed(&view.session) => {
                 let tree = view
                     .session
                     .worktree
@@ -913,75 +749,38 @@ impl Runtime {
             record.agent_session_id = Some(id);
         }
         let agent_config = inner.config.agent_config(&record.agent);
-        let plan = if let Some(place) = &record.vm {
-            let target = vm_target.as_ref().ok_or_else(|| {
-                CoreError::VmRunner(format!("the session {name} changed during the resume"))
-            })?;
-            if place.name != target.files.name() {
-                return Err(CoreError::VmRunner(format!(
-                    "the session {name} ran in the VM {}, and vm.name is {}",
-                    place.name,
-                    target.files.name()
-                )));
-            }
-            self.check_vm_start(def)?;
-            let session = VmSessionFiles::new(&target.project, name)?;
-            let launch = session.launch(&VmLaunchRequest {
-                def,
-                config: &agent_config,
-                section: &inner.config.agent,
-                bead_id: &record.bead_id,
-                bead: &BeadBrief::default(),
-                agent_session_id: record.agent_session_id.as_deref(),
-                mode: LaunchMode::Resume,
-                dolt_port: target.dolt_port,
-                files: &target.files,
-                host_root: &record.workdir,
-            })?;
-            // The name lock stops other operations on the session meanwhile.
-            drop(state);
-            let prepared = self.prepare_vm(target, &session, &launch.script).await;
-            state = inner.state.lock().await;
-            prepared?;
-            self.tick(&mut state, false).await?;
-            self.exited_view(name)?;
-            self.clear_dead_session(&state, name).await?;
-            self.delete_old_hook_record(name).await?;
-            launch.plan
-        } else {
-            let rules = if self.sandboxed(&record) {
-                let git = match sandbox_git {
-                    Some(git) => git,
-                    None => {
-                        let tree = record.worktree.as_ref().map(|tree| tree.path.as_path());
-                        worktree::git_dirs(&inner.options.project_root, tree).await?
-                    }
-                };
-                let tree = record.worktree.as_ref();
-                Some(self.sandbox_rules(def, name, &record.workdir, tree, git.as_ref())?)
-            } else {
-                None
+        let rules = if self.sandboxed(&record) {
+            let git = match sandbox_git {
+                Some(git) => git,
+                None => {
+                    let tree = record.worktree.as_ref().map(|tree| tree.path.as_path());
+                    worktree::git_dirs(&inner.options.project_root, tree).await?
+                }
             };
-            // The agent finds its old session only in the old working
-            // directory. The plan comes before the kill of the dead pane, so
-            // a session that cannot resume keeps its last output.
-            let plan = LaunchPlan::build(&LaunchRequest {
-                def,
-                config: &agent_config,
-                paths: &inner.paths,
-                bead_id: &record.bead_id,
-                bead: &BeadBrief::default(),
-                session_name: name,
-                agent_session_id: record.agent_session_id.as_deref(),
-                project_root: &record.workdir,
-                workspace: &inner.options.workspace,
-                bdm_exe: &inner.options.bdm_exe,
-                mode: LaunchMode::Resume,
-                sandbox: rules.as_ref(),
-            })?;
-            self.clear_dead_session(&state, name).await?;
-            self.write_launch_files(plan, name).await?
+            let tree = record.worktree.as_ref();
+            Some(self.sandbox_rules(def, name, &record.workdir, tree, git.as_ref())?)
+        } else {
+            None
         };
+        // The agent finds its old session only in the old working directory.
+        // The plan comes before the kill of the dead pane, so a session that
+        // cannot resume keeps its last output.
+        let plan = LaunchPlan::build(&LaunchRequest {
+            def,
+            config: &agent_config,
+            paths: &inner.paths,
+            bead_id: &record.bead_id,
+            bead: &BeadBrief::default(),
+            session_name: name,
+            agent_session_id: record.agent_session_id.as_deref(),
+            project_root: &record.workdir,
+            workspace: &inner.options.workspace,
+            bdm_exe: &inner.options.bdm_exe,
+            mode: LaunchMode::Resume,
+            sandbox: rules.as_ref(),
+        })?;
+        self.clear_dead_session(&state, name).await?;
+        let plan = self.write_launch_files(plan, name).await?;
 
         record.resumed_at = Some(Utc::now());
         record.ended_at = None;
@@ -1012,9 +811,9 @@ impl Runtime {
     pub async fn stop_agent(&self, name: &str) -> Result<()> {
         let mut state = self.inner.state.lock().await;
         self.tick(&mut state, false).await?;
-        let Some(view) = self.view(name) else {
+        if self.view(name).is_none() {
             return Err(CoreError::UnknownSession(name.to_owned()));
-        };
+        }
         self.kill_own_session(&state, name).await?;
         let now = Utc::now();
         let stopped = name.to_owned();
@@ -1027,12 +826,7 @@ impl Runtime {
             })
             .await?;
         tracing::info!(session = name, "agent stopped");
-        self.tick(&mut state, false).await?;
-        drop(state);
-        if let Some(place) = &view.session.vm {
-            self.stop_in_vm(name, place).await;
-        }
-        Ok(())
+        self.tick(&mut state, false).await
     }
 
     /// Removes the record of an exited session. The git worktree and the
@@ -1578,16 +1372,6 @@ impl Runtime {
         self.inner.tmux.new_session(&spec).await?;
         Ok(())
     }
-}
-
-/// The VM of a session in the VM.
-struct VmTarget {
-    files: VmFiles,
-    project: VmProject,
-    /// The port of the Dolt server of the project on the host.
-    dolt_port: u16,
-    /// The base branch that the host pushes to the VM.
-    base: String,
 }
 
 /// The paths that [`Runtime::open_with_tmux`] reads from the file system.

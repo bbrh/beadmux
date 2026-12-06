@@ -6,7 +6,6 @@ use std::path::Path;
 
 use beadmux_core::project_git::{DiffStat, GitStatus, ListedWorktree};
 use beadmux_core::runtime::SessionView;
-use beadmux_core::vm::VmState;
 use beadmux_core::{AgentStatus, ProjectGit, WorktreeState};
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -37,9 +36,6 @@ pub fn document(app: &App) -> Vec<DocLine> {
     agents(&mut out, app);
     heading(&mut out, "Sandboxes");
     out.push(dim_line("No sandbox"));
-    if let Some((name, state)) = &app.summary.vm {
-        out.push(vm_line(name, state));
-    }
     worktrees(&mut out, app, git);
     out
 }
@@ -112,23 +108,6 @@ fn paths(out: &mut Vec<DocLine>, app: &App) {
         backend.extend([sep(), Span::styled(format!("bd {version}"), theme::dim())]);
     }
     out.push(field("backend", backend));
-}
-
-/// The line of the VM of the agents: the name and the state.
-fn vm_line(name: &str, state: &VmState) -> DocLine {
-    let style = match state {
-        VmState::Exists(instance) if instance.is_running() => theme::work(),
-        VmState::Error(_) => theme::error(),
-        _ => theme::dim(),
-    };
-    field(
-        "vm",
-        vec![
-            Span::raw(name.to_owned()),
-            sep(),
-            Span::styled(state.line(), style),
-        ],
-    )
 }
 
 /// The line for git data that is not there: it loads, or git failed.
@@ -466,31 +445,6 @@ mod tests {
 
     fn has(lines: &[String], text: &str) -> bool {
         lines.iter().any(|line| line.contains(text))
-    }
-
-    #[test]
-    fn the_sandboxes_section_shows_the_state_of_the_vm() {
-        let mut app = loaded(110, 20);
-        press(&mut app, 'g');
-        assert!(!has(&text_of(&app), "vm "));
-        update(
-            &mut app,
-            Msg::VmLoaded("bdm".to_owned(), VmState::NotCreated),
-        );
-        let lines = text_of(&app);
-        let at = lines.iter().position(|line| line == "Sandboxes").unwrap();
-        assert_eq!(
-            lines[at + 2],
-            "vm        bdm · not created. Run bdm vm init"
-        );
-        update(
-            &mut app,
-            Msg::VmLoaded("bdm".to_owned(), VmState::NoLimactl),
-        );
-        assert!(has(
-            &text_of(&app),
-            "vm        bdm · limactl is not installed"
-        ));
     }
 
     #[test]

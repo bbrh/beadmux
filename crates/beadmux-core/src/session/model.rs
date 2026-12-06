@@ -48,21 +48,6 @@ pub struct AgentSession {
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
-    /// The place of a session in the VM of the agents (`agent.runner =
-    /// "vm"`). `None` for a session on the host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vm: Option<Box<VmPlace>>,
-}
-
-/// The place of an agent session in the VM. The paths are paths of the VM.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VmPlace {
-    /// The name of the Lima instance (`vm.name` at the start).
-    pub name: String,
-    /// The worktree of the session in the VM.
-    pub worktree: String,
-    /// The branch of the worktree, for example `bead/bdtest-hkd_2`.
-    pub branch: String,
 }
 
 /// A git worktree that `bdm` made for one agent session.
@@ -357,5 +342,19 @@ mod tests {
         let back: AgentSession =
             serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
         assert_eq!(back, session);
+    }
+
+    #[test]
+    fn a_record_with_the_removed_vm_field_loads() {
+        // Records of the stopped Layer 2 can have a `vm` field.
+        let json = r#"{
+            "name": "bdm-x_1", "bead_id": "x.1", "agent": "claude",
+            "workdir": "/repo", "agent_session_id": null,
+            "created_at": "2026-12-04T10:00:00Z",
+            "vm": {"name": "bdm", "worktree": "/w", "branch": "bead/x_1"}
+        }"#;
+        let session: AgentSession = serde_json::from_str(json).unwrap();
+        assert_eq!(session.name, "bdm-x_1");
+        assert!(!serde_json::to_string(&session).unwrap().contains("\"vm\""));
     }
 }

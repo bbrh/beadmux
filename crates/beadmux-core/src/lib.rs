@@ -1,8 +1,7 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
-//! last events journal record, the git data of the project summary, the
-//! terminals in the project root and the worktrees, and the Lima VM of the
-//! agents.
+//! last events journal record, the git data of the project summary and the
+//! terminals in the project root and the worktrees.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -19,7 +18,6 @@ pub mod session;
 pub mod terminal;
 pub mod tmux_conf;
 pub mod ui_state;
-pub mod vm;
 pub mod worktree;
 
 pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};
@@ -32,15 +30,15 @@ pub use agent::status::{
     Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
 };
 pub use config::{
-    AgentConfig, BeadsBackend, Config, ConfigOverrides, ConfigWarning, ConfigWarningKind, Runner,
+    AgentConfig, BeadsBackend, Config, ConfigOverrides, ConfigWarning, ConfigWarningKind,
 };
 pub use error::{CoreError, Result};
 pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
 pub use project_git::ProjectGit;
 pub use session::model::{
-    AgentSession, AgentStatus, TmuxState, VmPlace, Worktree, is_valid_session_name,
-    session_name_for_bead, session_name_for_project,
+    AgentSession, AgentStatus, TmuxState, Worktree, is_valid_session_name, session_name_for_bead,
+    session_name_for_project,
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;

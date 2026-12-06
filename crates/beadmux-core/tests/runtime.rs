@@ -348,7 +348,6 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         ended_at: None,
         exit_code: None,
         worktree: None,
-        vm: None,
     }
 }
 

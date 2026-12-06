@@ -12,18 +12,15 @@ mod doctor;
 mod hook;
 mod logging;
 mod ls;
-mod vm;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use beadmux_core::Runner;
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
 use agent::{PaneSize, StartArgs, StartTarget};
-use vm::VmCommand;
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
 #[derive(Debug, Parser)]
@@ -42,10 +39,6 @@ struct Cli {
     /// `agent.sandbox`.
     #[arg(long, global = true)]
     no_sandbox: bool,
-    /// Where new bead agent sessions run: `host` or `vm`. Overrides
-    /// `agent.runner`.
-    #[arg(long, value_name = "RUNNER", global = true, value_parser = parse_runner)]
-    runner: Option<Runner>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -130,12 +123,6 @@ enum Command {
     },
     /// Check bd, tmux and the agent CLI, and show the paths of bdm.
     Doctor,
-    /// Make, start, stop and log in to the Lima VM of the bead agents, and
-    /// keep the clone of a project in it.
-    Vm {
-        #[command(subcommand)]
-        command: VmCommand,
-    },
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
     Hook {
@@ -185,15 +172,6 @@ fn fail(err: &anyhow::Error) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// The value of `--runner`.
-fn parse_runner(text: &str) -> Result<Runner, String> {
-    match text {
-        "host" => Ok(Runner::Host),
-        "vm" => Ok(Runner::Vm),
-        other => Err(format!("{other:?} is not a runner. Use host or vm")),
-    }
-}
-
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let options = LoadOptions {
         dir: match cli.dir {
@@ -204,7 +182,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         bd: cli.bd,
         agent: None,
         no_sandbox: cli.no_sandbox,
-        runner: cli.runner,
     };
     let Some(command) = cli.command else {
         let ctx = AppContext::load(&options).await?;
@@ -213,7 +190,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     };
     match command {
         Command::Doctor => doctor::run(&options).await,
-        Command::Vm { command } => vm::run(&options, command).await,
         Command::Start {
             bead,
             next,
@@ -470,29 +446,6 @@ mod tests {
         let cli = Cli::parse_from(["bdm", "start", "x", "--no-sandbox"]);
         assert!(cli.no_sandbox);
         assert!(!Cli::parse_from(["bdm", "start", "x"]).no_sandbox);
-        let cli = Cli::parse_from(["bdm", "start", "x", "--runner", "vm"]);
-        assert_eq!(cli.runner, Some(Runner::Vm));
-        assert_eq!(Cli::parse_from(["bdm", "start", "x"]).runner, None);
-        assert!(Cli::try_parse_from(["bdm", "--runner", "box"]).is_err());
-    }
-
-    #[test]
-    fn vm_takes_a_subcommand() {
-        for (arg, expected) in [
-            ("init", VmCommand::Init),
-            ("start", VmCommand::Start),
-            ("stop", VmCommand::Stop),
-            ("status", VmCommand::Status),
-            ("login", VmCommand::Login),
-            ("sync", VmCommand::Sync),
-        ] {
-            match Cli::parse_from(["bdm", "vm", arg]).command {
-                Some(Command::Vm { command }) => assert_eq!(command, expected),
-                other => panic!("{other:?}"),
-            }
-        }
-        assert!(Cli::try_parse_from(["bdm", "vm"]).is_err());
-        assert!(Cli::try_parse_from(["bdm", "vm", "delete"]).is_err());
     }
 
     #[test]

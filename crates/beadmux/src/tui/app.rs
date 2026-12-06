@@ -15,7 +15,6 @@ use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
 use beadmux_core::terminal::{TerminalDir, TerminalMode};
-use beadmux_core::vm::VmState;
 use beadmux_core::{
     AgentRegistry, AgentStatus, ProjectGit, RootState, UiState, Worktree, WorktreeState,
 };
@@ -122,9 +121,6 @@ pub enum Msg {
     RootState(Option<RootState>),
     /// The git data of the project summary, or the error text.
     SummaryLoaded(Result<Arc<ProjectGit>, String>),
-    /// The name and the state of the VM of the agents, for the project
-    /// summary (ARCHITECTURE 8.15).
-    VmLoaded(String, VmState),
     /// A start or a resume is complete. `warnings` are the problems that did
     /// not stop the start.
     AgentStarted {
@@ -410,9 +406,6 @@ pub struct SummaryEntry {
     /// The clock when the last data came.
     loaded_at: Option<DateTime<Utc>>,
     pub data: Option<Result<Arc<ProjectGit>, String>>,
-    /// The name and the state of the VM of the agents. The summary loader
-    /// reads them with the git data.
-    pub vm: Option<(String, VmState)>,
 }
 
 /// The paths and the beads backend of the project, for the project summary.
@@ -2709,7 +2702,6 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::Sessions(list) => app.on_sessions(list, &mut cmds),
         Msg::RootState(state) => app.root_state = state,
         Msg::SummaryLoaded(result) => app.on_summary(result),
-        Msg::VmLoaded(name, state) => app.summary.vm = Some((name, state)),
         Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);

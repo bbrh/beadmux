@@ -69,7 +69,7 @@ pub(crate) const STATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// never takes `index.lock` while the agent runs git.
 pub(crate) const NO_OPTIONAL_LOCKS: &str = "--no-optional-locks";
 /// Environment variables that point git to another repository.
-pub(crate) const GIT_REPO_ENV: [&str; 4] = [
+const GIT_REPO_ENV: [&str; 4] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -468,9 +468,8 @@ pub(crate) async fn delete_branch(project_root: &Path, branch: &str) -> Result<(
 }
 
 /// `git rev-parse --show-toplevel`, with `--no-optional-locks` and the time
-/// limit of a state check. Outside a git repository, the result is
-/// [`CoreError::NotGitRepository`].
-pub async fn toplevel(project_root: &Path) -> Result<PathBuf> {
+/// limit of a state check.
+pub(crate) async fn toplevel(project_root: &Path) -> Result<PathBuf> {
     let args = [
         NO_OPTIONAL_LOCKS.into(),
         "rev-parse".into(),
@@ -506,15 +505,6 @@ async fn branches(project_root: &Path) -> Result<HashSet<String>> {
         .filter_map(|line| line.strip_prefix("refs/heads/"))
         .map(str::to_owned)
         .collect())
-}
-
-/// The base branch: `setting` (the value of `agent.base_branch`), else the
-/// branch of the main worktree ([`main_branch`]).
-pub async fn base_branch(project_root: &Path, setting: Option<&str>) -> Result<String> {
-    match setting {
-        Some(base) => Ok(base.to_owned()),
-        None => main_branch(project_root).await,
-    }
 }
 
 /// The branch that the main worktree has checked out: the first entry of
@@ -561,8 +551,12 @@ impl StateCheck {
     /// Reads the base branch and the worktrees of the repository of
     /// `project_root`. `base` is the setting `agent.base_branch`.
     pub(crate) async fn load(project_root: &Path, base: Option<&str>) -> Result<Self> {
+        let base = match base {
+            Some(base) => base.to_owned(),
+            None => main_branch(project_root).await?,
+        };
         Ok(Self {
-            base: base_branch(project_root, base).await?,
+            base,
             admin_dirs: admin_dirs(project_root).await?,
         })
     }
@@ -677,7 +671,7 @@ pub(crate) async fn git_dirs(
 }
 
 /// `git rev-parse --git-common-dir`, as an absolute path.
-pub(crate) async fn common_dir(project_root: &Path) -> Result<PathBuf> {
+async fn common_dir(project_root: &Path) -> Result<PathBuf> {
     let args = [
         NO_OPTIONAL_LOCKS.into(),
         "rev-parse".into(),
