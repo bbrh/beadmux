@@ -3,12 +3,14 @@ use std::sync::Arc;
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadId, Comment};
 use beadmux_core::AgentStatus;
+use beadmux_core::config::PrScope;
 use beadmux_core::runtime::PaneCursor;
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Position;
+use ratatui::style::Modifier;
 
 use super::render;
 use crate::tui::app::{App, Msg, update};
@@ -868,6 +870,73 @@ fn agent_view_and_tree_show_the_git_state_of_the_worktrees() {
     select(&mut app, "bdtest-a91");
     let unknown = draw(&app);
     assert_snapshot!(format!("{running}\n{exited}\n{clean}\n{unknown}"));
+}
+
+/// The cell after the agent glyph `agent` on the tree row of the bead `id`.
+fn after_glyph(app: &App, id: &str, agent: &str) -> ratatui::buffer::Cell {
+    let drawn = terminal(app);
+    let buf = drawn.backend().buffer();
+    let y = (0..buf.area.height)
+        .find(|&y| tree_line(buf, y).contains(id))
+        .unwrap();
+    let x = (1..44)
+        .rev()
+        .find(|&x| buf[(x, y)].symbol() == agent)
+        .unwrap();
+    buf[(x + 1, y)].clone()
+}
+
+#[test]
+fn the_push_marker_replaces_the_worktree_marker_until_the_list_loads() {
+    let mut app = testutil::with_prs(110, 24);
+    let list = vec![
+        worktree_session("bdtest-hkd.2", AgentStatus::Running, counts(3, 1, 2)),
+        worktree_session(
+            "bdtest-hkd.1",
+            AgentStatus::Exited { code: Some(0) },
+            counts(0, 0, 1),
+        ),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let done = crate::pull_request::Done {
+        opened: beadmux_core::pull_request::Opened {
+            url: "https://example.test/demo/pull/21".to_owned(),
+            created: true,
+            commits: 1,
+        },
+        comment: crate::pull_request::CommentOutcome::Added,
+    };
+    update(
+        &mut app,
+        Msg::PullRequestDone {
+            bead: BeadId::from("bdtest-hkd.1"),
+            branch: "bead/bdtest-hkd.1".to_owned(),
+            result: Ok(done),
+        },
+    );
+    let bright = after_glyph(&app, "bdtest-hkd.1", "✕");
+    assert_eq!(bright.symbol(), "↑");
+    assert_eq!(bright.fg, theme::AMBER);
+    assert!(bright.modifier.contains(Modifier::BOLD));
+    // The marker blinks.
+    update(&mut app, Msg::Animate);
+    let dim = after_glyph(&app, "bdtest-hkd.1", "✕");
+    assert_eq!(dim.symbol(), "↑");
+    assert_eq!(dim.fg, theme::DIM);
+    assert!(!dim.modifier.contains(Modifier::BOLD));
+    // The other bead keeps its worktree marker.
+    assert_eq!(after_glyph(&app, "bdtest-hkd.2", "●").symbol(), "±");
+
+    update(
+        &mut app,
+        Msg::PullRequests {
+            scope: PrScope::Mine,
+            result: Ok(testutil::open_prs()),
+        },
+    );
+    let work = after_glyph(&app, "bdtest-hkd.1", "✕");
+    assert_eq!(work.symbol(), "±");
+    assert_eq!(work.fg, theme::AMBER);
 }
 
 /// Runs git in `dir` with a fixed author, committer and date, so that the

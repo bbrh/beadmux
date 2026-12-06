@@ -3532,6 +3532,128 @@ fn u_opens_the_base_branch_menu_and_enter_gives_the_pull_request() {
     assert!(!press(&mut app, 'u').is_empty(), "the job ended");
 }
 
+fn pr_done(result: Result<pull_request::Done, String>) -> Msg {
+    Msg::PullRequestDone {
+        bead: BeadId::from("bdtest-hkd.2"),
+        branch: "bead/bdtest-hkd.2-2".to_owned(),
+        result,
+    }
+}
+
+fn opened() -> pull_request::Done {
+    pull_request::Done {
+        opened: beadmux_core::pull_request::Opened {
+            url: "https://example.test/pull/7".to_owned(),
+            created: true,
+            commits: 2,
+        },
+        comment: CommentOutcome::Added,
+    }
+}
+
+fn prs_loaded(list: Vec<OpenPullRequest>) -> Msg {
+    Msg::PullRequests {
+        scope: PrScope::Mine,
+        result: Ok(list),
+    }
+}
+
+/// Presses `u` on the selected session and pushes to `main`.
+fn push_to_main(app: &mut App) {
+    press(app, 'u');
+    update(app, pr_bases_msg());
+    let cmds = update(app, key(KeyCode::Enter));
+    let expected = open_pr("bdtest-hkd.2", "bead/bdtest-hkd.2-2", "main");
+    assert!(cmds.contains(&expected), "{cmds:?}");
+}
+
+#[test]
+fn the_push_marker_stays_from_u_to_the_list_after_the_job() {
+    let bead = BeadId::from("bdtest-hkd.2");
+    let branch = "bead/bdtest-hkd.2-2";
+    let mut app = app_with_worktree(None);
+    app.prs = PrEntry::new(PrScope::Mine);
+    update(&mut app, prs_loaded(Vec::new()));
+    assert!(!app.sending_pr(&bead));
+    assert!(!app.animates());
+
+    push_to_main(&mut app);
+    assert!(app.pushing(branch));
+    assert!(app.sending_pr(&bead));
+    assert!(!app.sending_pr(&BeadId::from("bdtest-hkd.1")));
+    assert!(app.animates());
+    // Each step of the animation draws the tree again.
+    let step = app.animation;
+    app.take_dirty();
+    update(&mut app, Msg::Animate);
+    assert_eq!(app.animation, step + 1);
+    assert!(app.take_dirty());
+
+    // The job ends, and the marker waits for the list.
+    let cmds = update(&mut app, pr_done(Ok(opened())));
+    assert!(cmds.contains(&Cmd::LoadPullRequests(PrScope::Mine)));
+    assert!(!app.pushing(branch), "a second `u` can push again");
+    assert!(app.sending_pr(&bead));
+    // `R` during the load: the running load can miss the pull request.
+    press(&mut app, 'R');
+    update(&mut app, prs_loaded(Vec::new()));
+    assert!(app.sending_pr(&bead));
+    update(&mut app, prs_loaded(testutil::open_prs()));
+    assert!(!app.sending_pr(&bead));
+    assert!(!app.animates());
+    app.take_dirty();
+    update(&mut app, Msg::Animate);
+    assert!(!app.take_dirty(), "no marker, no animation");
+
+    // A failed job removes the marker at once.
+    push_to_main(&mut app);
+    update(&mut app, pr_done(Err("the push failed".to_owned())));
+    assert!(!app.sending_pr(&bead));
+    update(&mut app, key(KeyCode::Esc));
+
+    // A list that is not available loads no more.
+    push_to_main(&mut app);
+    update(&mut app, pr_done(Ok(opened())));
+    press(&mut app, 'R');
+    let unavailable = PrListError {
+        text: "gh is not installed".to_owned(),
+        unavailable: true,
+    };
+    update(
+        &mut app,
+        Msg::PullRequests {
+            scope: PrScope::Mine,
+            result: Err(unavailable),
+        },
+    );
+    assert!(!app.sending_pr(&bead));
+
+    // Without the section, no list comes: the marker goes with the job.
+    let mut app = app_with_worktree(None);
+    push_to_main(&mut app);
+    assert!(app.sending_pr(&bead));
+    update(&mut app, pr_done(Ok(opened())));
+    assert!(!app.sending_pr(&bead));
+
+    // A review agent of a pull request that is not in the list shows the
+    // section without a list, so the marker also goes with the job.
+    let mut review = testutil::extra_session("bdtest-hkd.1", AgentStatus::Idle, 9);
+    review.session.name = "bdm-pr5-demo".to_owned();
+    review.session.review = Some(beadmux_core::Review {
+        number: 5,
+        url: "https://example.test/demo/pull/5".to_owned(),
+        head_oid: "5".repeat(40),
+    });
+    let mut list = app.sessions.as_ref().clone();
+    list.push(review);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert!(app.pr_section_shown() && !app.pr_list_on());
+    push_to_main(&mut app);
+    update(&mut app, pr_done(Ok(opened())));
+    assert!(!app.sending_pr(&bead));
+    assert!(!app.animates());
+}
+
 #[test]
 fn esc_closes_the_base_branch_menu_without_a_pull_request() {
     let mut app = app_with_worktree(None);

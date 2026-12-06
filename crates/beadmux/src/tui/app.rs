@@ -154,6 +154,9 @@ pub enum Msg {
     Resize(u16, u16),
     /// The clock. It expires messages and updates the agent ages.
     Tick(DateTime<Utc>),
+    /// The next step of the animation of the push marker. The main loop
+    /// sends it only while [`App::animates`] is true.
+    Animate,
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
     /// Some beads loaded again after a journal record (ARCHITECTURE 7.3).
     BeadsChanged(BeadChanges),
@@ -819,8 +822,11 @@ pub struct App {
     pub default_agent: String,
     /// How the terminal menu opens a window outside bdm.
     pub window: Option<WindowMode>,
-    /// The branches with a pull request job that runs.
-    pr_jobs: HashSet<String>,
+    /// The pull requests of `u` by branch, from the start of the job to the
+    /// first list that loads after the job.
+    pr_sends: HashMap<String, PrSend>,
+    /// The step of the animation of the push marker.
+    pub animation: u32,
     /// The values of the last create that failed, for the next form.
     draft: Option<NewBead>,
     /// The last change of a bead that failed, for the next form of the bead.
@@ -891,7 +897,8 @@ impl App {
             agents: init.agents,
             default_agent: init.default_agent,
             window: init.window,
-            pr_jobs: HashSet::new(),
+            pr_sends: HashMap::new(),
+            animation: 0,
             draft: None,
             edit_draft: None,
             created: None,
@@ -2977,7 +2984,20 @@ impl App {
 
     /// True when the pull request job of `branch` runs.
     pub fn pushing(&self, branch: &str) -> bool {
-        self.pr_jobs.contains(branch)
+        self.pr_sends.get(branch).is_some_and(|send| !send.pushed)
+    }
+
+    /// True from `u` on a branch of the bead `id` to the list of the open
+    /// pull requests that shows the pull request. The tree shows the push
+    /// marker on the bead.
+    pub fn sending_pr(&self, id: &BeadId) -> bool {
+        self.pr_sends.values().any(|send| send.bead == *id)
+    }
+
+    /// True when the tree shows a push marker, so the main loop sends
+    /// [`Msg::Animate`].
+    pub fn animates(&self) -> bool {
+        !self.pr_sends.is_empty()
     }
 
     fn push_pull_request(
@@ -2989,7 +3009,11 @@ impl App {
     ) {
         let text = format!("Pushing {branch} and opening a pull request to {base}…");
         self.flash(Level::Info, text);
-        self.pr_jobs.insert(branch.clone());
+        let send = PrSend {
+            bead: bead.clone(),
+            pushed: false,
+        };
+        self.pr_sends.insert(branch.clone(), send);
         cmds.push(Cmd::OpenPullRequest { bead, branch, base });
     }
 
@@ -2999,7 +3023,7 @@ impl App {
         branch: &str,
         result: Result<pull_request::Done, String>,
     ) {
-        self.pr_jobs.remove(branch);
+        self.pr_sends.remove(branch);
         let done = match result {
             Ok(done) => done,
             Err(error) => {
@@ -3025,6 +3049,14 @@ impl App {
         }
         // The new pull request, or the new head of the open one.
         self.reload_prs();
+        // The push marker stays until the list shows the pull request.
+        if self.pr_list_on() {
+            let send = PrSend {
+                bead: bead.clone(),
+                pushed: true,
+            };
+            self.pr_sends.insert(branch.to_owned(), send);
+        }
     }
 
     fn on_worktree_removed(&mut self, name: &str, result: Result<RemovedWorktree, String>) {
@@ -3445,6 +3477,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             app.screen = Rect::new(0, 0, w, h);
             app.selection = None;
         }
+        Msg::Animate => {
+            app.animation = app.animation.wrapping_add(1);
+            changed = app.animates();
+        }
         Msg::Tick(now) => {
             let rows = app.rows();
             let ages = |app: &App| (app.age_label(), app.last_updates(&rows), app.project_ages());
@@ -3550,7 +3586,7 @@ mod terminals;
 
 pub use form::{BeadForm, FormField};
 pub use prs::{GonePr, PrEntry, PrItem, PrListError};
-use prs::{not_listed_text, review_brief};
+use prs::{PrSend, not_listed_text, review_brief};
 
 #[cfg(test)]
 mod mouse_tests;
