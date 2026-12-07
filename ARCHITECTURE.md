@@ -1026,6 +1026,12 @@ These facts decide the two new definitions:
   A session is attached when it has a client that is not in control mode.
   tmux counts the control mode client of the pane mirror (8.7) in
   `#{session_attached}`, so `bdm` does not use that value.
+  A server can run without sessions: for a short time after its last
+  session ends, or always with `exit-empty off` in the tmux configuration of
+  the user. Then `list-panes`, `list-clients` and most commands with a
+  target fail with `no current target`, also with an exact target.
+  `beadmux-tmux` gives `TmuxError::NoSession` for this error, and the query
+  gives an empty list, as when no server runs.
 - **Pane title**: the third command gives the title that the program in the
   pane set, for example with the escape sequence OSC 2. tmux gives a new
   pane the host name as its title, so `PaneInfo::title` is `None` for the

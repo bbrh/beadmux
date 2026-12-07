@@ -418,6 +418,64 @@ async fn no_server_gives_empty_list() {
     assert!(missing.is_not_found());
 }
 
+/// The session names of the server, or `None` when no server runs.
+fn session_list(socket: &str) -> Option<String> {
+    let output = std::process::Command::new("tmux")
+        .args(["-L", socket, "list-sessions", "-F", "#{session_name}"])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .output()
+        .expect("list-sessions");
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    output.status.success().then_some(stdout)
+}
+
+/// With `exit-empty off`, the server runs on after its last session ends.
+/// Each server is in this state for a short time before it exits.
+#[tokio::test]
+async fn server_without_sessions_gives_empty_list_and_no_session() {
+    let server = TestServer::new();
+    let dir = temp_dir();
+    let config = dir.path().join("tmux.conf");
+    std::fs::write(&config, "set-option -s exit-empty off\n").expect("write config");
+    let tmux = &Tmux::new(server.socket.clone()).with_config_file(&config);
+    let name = "bdm-gone";
+    tmux.new_session(&spec(name, dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session");
+    tmux.kill_session(name).await.expect("kill session");
+    assert_eq!(session_list(&server.socket).as_deref(), Some(""));
+
+    assert!(tmux.list_panes().await.expect("list panes").is_empty());
+    assert!(!tmux.has_session(name).await.expect("has session"));
+    let opts = CaptureOpts::default();
+    let results = [
+        tmux.kill_session(name).await.err(),
+        tmux.capture(name, &opts).await.err(),
+        tmux.capture_with_state(name, &opts).await.err(),
+        tmux.send_keys(name, &["Enter"]).await.err(),
+        tmux.send_literal(name, "x").await.err(),
+        tmux.paste(name, "x").await.err(),
+        tmux.resize_window(name, 40, 10).await.err(),
+        tmux.set_option(name, "@mark", "x").await.err(),
+        tmux.display(name, "#{session_name}").await.err(),
+        tmux.control(name).await.err(),
+    ];
+    for (i, result) in results.iter().enumerate() {
+        assert!(
+            matches!(result, Some(TmuxError::NoSession(found)) if found == name),
+            "call {i}: {result:?}"
+        );
+    }
+    assert_eq!(buffers(&server.socket), "");
+
+    tmux.new_session(&spec(name, dir.path(), &["cat", "-u"]))
+        .await
+        .expect("new session on the empty server");
+    let panes = tmux.list_panes().await.expect("list panes");
+    assert_eq!(session_names(&panes), [name]);
+}
+
 #[tokio::test]
 async fn env_cwd_and_size_reach_the_program() {
     let server = TestServer::new();
