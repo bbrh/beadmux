@@ -4,8 +4,10 @@
 
 **The bead multiplexer.** beadmux shows the beads of your project as a tree,
 and runs a coding agent on each bead. You see the live output of each agent
-next to the bead that it works on. The agent can be Claude Code, Codex or
-OpenCode. The command is `bdm`.
+next to the bead that it works on. The agent can be
+[Claude Code](https://github.com/anthropics/claude-code),
+[Codex](https://github.com/openai/codex) or
+[OpenCode](https://github.com/anomalyco/opencode). The command is `bdm`.
 
 ![A project agent creates a bead, a bead agent does the work, then a pull request and a merge](docs/demo.gif)
 
@@ -51,13 +53,16 @@ pull request:
 You need:
 
 - macOS or Linux. On Windows, use WSL2.
-- tmux 3.2 or later.
-- `bd` 1.3.4 or later, and a beads workspace in the project (`bd init`).
+- [tmux](https://github.com/tmux/tmux) 3.2 or later.
+- [`bd`](https://github.com/gastownhall/beads) 1.3.4 or later, and a beads
+  workspace in the project (`bd init`).
 - The CLI of your agent on the `PATH`, with a login: `claude`, `codex` or
   `opencode`.
-- On Linux, `bwrap` and `socat` for the sandbox.
+- On Linux, [`bwrap`](https://github.com/containers/bubblewrap) and
+  [`socat`](http://www.dest-unreach.org/socat/) for the sandbox.
 - Rust 1.90 or later, to build `bdm`.
-- Optional: the GitHub CLI `gh`, for pull requests.
+- Optional: the [GitHub CLI](https://github.com/cli/cli) `gh`, for pull
+  requests.
 
 Install `bdm`, then check your setup in a project with a beads workspace:
 
@@ -183,9 +188,11 @@ file. See [docs/configuration.md](docs/configuration.md).
 
 ## Credits
 
-beadmux takes ideas from agent-of-empires: agents in persistent tmux
-sessions, status from agent hooks and pane parsing, attach and detach, and a
-dense terminal UI. beadmux is built on beads. Both projects use the MIT
+beadmux takes ideas from
+[agent-of-empires](https://github.com/agent-of-empires/agent-of-empires):
+agents in persistent tmux sessions, status from agent hooks and pane parsing,
+attach and detach, and a dense terminal UI. beadmux is built on
+[beads](https://github.com/gastownhall/beads). Both projects use the MIT
 License. beadmux does not contain code from these projects.
 
 ## License
