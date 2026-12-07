@@ -54,6 +54,8 @@ pub struct Remote {
 pub struct GitStatus {
     /// The branch that is checked out. `None` for a detached `HEAD`.
     pub branch: Option<String>,
+    /// The commit of `HEAD`. `None` before the first commit.
+    pub oid: Option<String>,
     /// The upstream branch, for example `origin/main`.
     pub upstream: Option<String>,
     /// The commits that are not in the upstream, and the commits of the
@@ -76,6 +78,8 @@ impl GitStatus {
         while let Some(entry) = fields.next() {
             if let Some(head) = entry.strip_prefix("# branch.head ") {
                 status.branch = (head != "(detached)").then(|| head.to_owned());
+            } else if let Some(oid) = entry.strip_prefix("# branch.oid ") {
+                status.oid = (oid != "(initial)").then(|| oid.to_owned());
             } else if let Some(upstream) = entry.strip_prefix("# branch.upstream ") {
                 status.upstream = Some(upstream.to_owned());
             } else if let Some(ab) = entry.strip_prefix("# branch.ab ") {
@@ -460,6 +464,7 @@ mod tests {
             GitStatus::parse(text),
             GitStatus {
                 branch: Some("main".to_owned()),
+                oid: Some("4f2a".to_owned()),
                 upstream: Some("origin/main".to_owned()),
                 ahead_behind: Some((2, 1)),
                 changed: 5,
@@ -475,6 +480,8 @@ mod tests {
         assert_eq!(gone.ahead_behind, None);
         let detached = GitStatus::parse("# branch.oid 4f2a\0# branch.head (detached)\0");
         assert_eq!(detached.branch, None);
+        let initial = GitStatus::parse("# branch.oid (initial)\0# branch.head main\0");
+        assert_eq!(initial.oid, None);
     }
 
     /// Runs git in `dir`. The test fails when git fails.

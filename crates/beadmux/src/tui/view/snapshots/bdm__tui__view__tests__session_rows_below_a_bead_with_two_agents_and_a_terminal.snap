@@ -1,0 +1,18 @@
+---
+source: crates/beadmux/src/tui/view/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 3 agents ─────────┬ bdtest-hkd.2 · Session store ───────────────── Agent │ Details ╮"
+"│ ⌂ Project root                            │ 2/2 · ◆ Waiting · codex · 2m · bead/bdtest-hkd.2-2 · bdm-bdtes │"
+"│   + Start an agent in the project root    │ Waiting for the agent output…                                  │"
+"│ ───────────────────────────────────────── │                                                                │"
+"│ ▾ ○ P1 bdtest-hkd    Epic: auth  ◆1 ●1 ○1 │                                                                │"
+"│     ◐ P2 bdtest-hkd.2  Session store  ◆×2 │                                                                │"
+"│       ● claude · Implement the session s… │                                                                │"
+"│       ◆ codex · started 10:02             │                                                                │"
+"│       $ node                              │                                                                │"
+"│     ○ P2 bdtest-hkd.1  Login form       ○ │                                                                │"
+"│     ⊘ P3 bdtest-hkd.3  Logout button      │                                                                │"
+"├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
+"│ ! bdtest-hkd.2 waits for input. Press n to go there.                                          bd ✓  tmux ✓ │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -2,7 +2,7 @@
 //! (ARCHITECTURE 9.7). `update` uses it to limit the scroll, and the view
 //! draws it. The summary is read-only.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use beadmux_core::project_git::{DiffStat, GitStatus, ListedWorktree};
 use beadmux_core::runtime::SessionView;
@@ -34,8 +34,7 @@ pub fn document(app: &App) -> Vec<DocLine> {
     let git = app.summary.data.as_ref();
     git_section(&mut out, app, git);
     agents(&mut out, app);
-    heading(&mut out, "Sandboxes");
-    out.push(dim_line("No sandbox"));
+    sandboxes(&mut out, app);
     worktrees(&mut out, app, git);
     out
 }
@@ -80,6 +79,13 @@ fn count(value: u32, what: &str) -> Span<'static> {
     Span::styled(format!("{value} {what}"), style)
 }
 
+/// The text with spaces in place of the control characters.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// A path with `~` for the home directory. Control characters become
 /// spaces.
 pub fn home_path(path: &Path, home: Option<&Path>) -> String {
@@ -89,10 +95,38 @@ pub fn home_path(path: &Path, home: Option<&Path>) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     };
-    shown
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
+    clean(&shown)
+}
+
+/// The argv elements of a command, with a space between them. An element
+/// that is empty or that has a character other than a letter, a digit or
+/// one of `-_./:=@%+,~` gets single quotes, as in a shell. Control
+/// characters become spaces.
+fn argv_text(argv: &[String]) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "-_./:=@%+,~".contains(c);
+    argv.iter()
+        .map(|arg| {
+            let arg = clean(arg);
+            if !arg.is_empty() && arg.chars().all(plain) {
+                arg
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The spans of `items` with a separator between them.
+fn list(items: impl IntoIterator<Item = String>) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for item in items {
+        if !spans.is_empty() {
+            spans.push(sep());
+        }
+        spans.push(Span::raw(item));
+    }
+    spans
 }
 
 /// The Path section: the project root, the beads workspace and the beads
@@ -266,22 +300,10 @@ fn agents(out: &mut Vec<DocLine>, app: &App) {
         ));
     }
     out.push(DocLine::new(counts));
-    let mut live: Vec<&SessionView> = sessions.iter().filter(|view| view.is_live()).collect();
-    live.sort_by(|a, b| {
-        let (a_urgency, b_urgency) = (a.status.urgency(), b.status.urgency());
-        b_urgency
-            .cmp(&a_urgency)
-            .then_with(|| row_label(a).cmp(&row_label(b)))
-    });
-    let width = |f: &dyn Fn(&SessionView) -> String| {
-        live.iter()
-            .map(|view| text::width(&f(view)))
-            .max()
-            .unwrap_or(0)
-    };
-    let label_width = width(&row_label);
-    let agent_width = width(&|view| view.session.agent.clone());
-    let status_width = width(&|view| view.status.to_string());
+    let live = live_sessions(app);
+    let label_width = column_width(&live, &row_label);
+    let agent_width = column_width(&live, &|view| view.session.agent.clone());
+    let status_width = column_width(&live, &|view| view.status.to_string());
     for view in live {
         out.push(DocLine::new(vec![
             Span::styled(
@@ -299,6 +321,119 @@ fn agents(out: &mut Vec<DocLine>, app: &App) {
             ),
             Span::styled(app.activity_age(view), theme::faint()),
         ]));
+    }
+}
+
+/// The live sessions, the most urgent first, then by their row label.
+fn live_sessions(app: &App) -> Vec<&SessionView> {
+    let mut live: Vec<&SessionView> = app.sessions.iter().filter(|view| view.is_live()).collect();
+    live.sort_by(|a, b| {
+        let (a_urgency, b_urgency) = (a.status.urgency(), b.status.urgency());
+        b_urgency
+            .cmp(&a_urgency)
+            .then_with(|| row_label(a).cmp(&row_label(b)))
+    });
+    live
+}
+
+/// The width of the widest text that `f` gives for `views`.
+fn column_width(views: &[&SessionView], f: &dyn Fn(&SessionView) -> String) -> usize {
+    views
+        .iter()
+        .map(|view| text::width(&f(view)))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The Sandboxes section (ARCHITECTURE 8.13, 8.18): the sandbox setting of
+/// this process, the extra paths, domains, variables, sockets and ports
+/// of the sandbox, and the wrapper. Then one line for each live session,
+/// in the order of the Agents section: the sandbox of its start or its
+/// last resume, and its wrapper.
+fn sandboxes(out: &mut Vec<DocLine>, app: &App) {
+    heading(out, "Sandboxes");
+    let agent = &app.project.agent;
+    let home = app.project.home.as_deref();
+    if agent.sandbox {
+        out.push(field(
+            "sandbox",
+            vec![Span::raw("on for bead and review sessions")],
+        ));
+        let paths = |paths: &[PathBuf]| list(paths.iter().map(|path| home_path(path, home)));
+        let names = |names: &[String]| list(names.iter().map(|name| clean(name)));
+        let extras = [
+            ("write", paths(&agent.sandbox_write)),
+            ("read", paths(&agent.sandbox_read)),
+            ("domains", names(&agent.sandbox_domains)),
+            ("env", names(&agent.sandbox_env)),
+            ("sockets", paths(&agent.sandbox_sockets)),
+        ];
+        for (name, value) in extras {
+            if !value.is_empty() {
+                out.push(field(name, value));
+            }
+        }
+        if agent.sandbox_local_ports {
+            out.push(field(
+                "ports",
+                vec![Span::styled("all local ports", theme::work())],
+            ));
+        }
+    } else {
+        out.push(field(
+            "sandbox",
+            vec![
+                Span::styled("off", theme::work()),
+                sep(),
+                Span::styled("agent.sandbox = false or --no-sandbox", theme::dim()),
+            ],
+        ));
+    }
+    let wrapper = if agent.wrapper.is_empty() {
+        vec![Span::styled("none", theme::dim())]
+    } else {
+        let mut spans = vec![Span::raw(argv_text(&agent.wrapper))];
+        if let Some(bdm) = &agent.wrapper_bdm {
+            spans.extend([
+                sep(),
+                Span::styled(format!("bdm {}", home_path(bdm, home)), theme::dim()),
+            ]);
+        }
+        spans
+    };
+    out.push(field("wrapper", wrapper));
+    let live = live_sessions(app);
+    if live.is_empty() {
+        out.push(dim_line("No live sessions."));
+        return;
+    }
+    let label_width = column_width(&live, &row_label);
+    let agent_width = column_width(&live, &|view| view.session.agent.clone());
+    for view in live {
+        let session = &view.session;
+        let mut spans = vec![
+            Span::raw(text::pad(&row_label(view), label_width + 2)),
+            Span::styled(text::pad(&session.agent, agent_width + 2), theme::dim()),
+            match session.sandbox {
+                Some(true) => Span::raw("sandbox"),
+                // A project session never has a sandbox.
+                Some(false) if session.is_project() => Span::styled("no sandbox", theme::dim()),
+                Some(false) => Span::styled("no sandbox", theme::work()),
+                None => Span::styled("sandbox unknown", theme::faint()),
+            },
+        ];
+        match &session.wrapper {
+            Some(wrapper) if !wrapper.is_empty() => spans.extend([
+                sep(),
+                Span::styled(format!("wrapper {}", argv_text(wrapper)), theme::dim()),
+            ]),
+            // A project session never has a wrapper.
+            None if !session.is_project() => {
+                spans.extend([sep(), Span::styled("wrapper unknown", theme::faint())])
+            }
+            _ => {}
+        }
+        out.push(DocLine::new(spans).indented(label_width + agent_width + 4));
     }
 }
 
@@ -421,7 +556,7 @@ mod tests {
 
     use super::*;
     use crate::tui::app::{Msg, update};
-    use crate::tui::testutil::{loaded, press};
+    use crate::tui::testutil::{loaded, press, session};
 
     /// The text of the summary lines, without the styles.
     fn text_of(app: &App) -> Vec<String> {
@@ -471,7 +606,7 @@ mod tests {
             "lines     Cannot read git diff: git diff failed",
             "Agents",
             "● 1 Running · ◆ 1 Waiting · ○ 0 Idle · ✕ 0 Exited",
-            "No sandbox",
+            "sandbox   on for bead and review sessions",
             "directory ~/demo/.bdm/worktrees",
             "Cannot list the worktrees: git worktree list timed out",
         ] {
@@ -484,7 +619,7 @@ mod tests {
         let lines = summary_with(Err("/home/test/demo is not in a git repository".to_owned()));
         let error = "Cannot read the git data: /home/test/demo is not in a git repository";
         assert_eq!(lines.iter().filter(|line| *line == error).count(), 2);
-        for text in ["root      ~/demo", "Agents", "No sandbox", "Worktrees"] {
+        for text in ["root      ~/demo", "Agents", "Sandboxes", "Worktrees"] {
             assert!(has(&lines, text), "{text} is not in {lines:#?}");
         }
     }
@@ -496,6 +631,102 @@ mod tests {
         let lines = text_of(&app);
         let loading = lines.iter().filter(|line| *line == "Loading the git data…");
         assert_eq!(loading.count(), 2);
+    }
+
+    /// The lines of the Sandboxes section, without the heading.
+    fn sandbox_lines(app: &App) -> Vec<String> {
+        let lines = text_of(app);
+        let start = lines.iter().position(|line| line == "Sandboxes").unwrap() + 1;
+        let end = lines.iter().position(|line| line == "Worktrees").unwrap() - 1;
+        lines[start..end].to_vec()
+    }
+
+    #[test]
+    fn the_sandboxes_section_shows_the_setting_and_each_live_session() {
+        let mut app = loaded(110, 20);
+        press(&mut app, 'g');
+        // The test sessions are bead sessions that started in the sandbox.
+        assert_eq!(
+            sandbox_lines(&app),
+            [
+                "sandbox   on for bead and review sessions",
+                "wrapper   none",
+                "bdtest-hkd.1  claude  sandbox",
+                "bdtest-hkd.2  claude  sandbox",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sandboxes_section_shows_the_extras_the_wrapper_and_unknown_states() {
+        let mut app = loaded(110, 20);
+        let agent = &mut app.project.agent;
+        agent.sandbox_write = vec![
+            PathBuf::from("/home/test/.cargo/registry"),
+            "~/.rustup".into(),
+        ];
+        agent.sandbox_domains = vec!["crates.io".to_owned(), "*.npmjs.org".to_owned()];
+        agent.sandbox_env = vec!["ANTHROPIC_API_KEY".to_owned()];
+        agent.sandbox_local_ports = true;
+        agent.wrapper = ["limactl", "shell", "my vm", "--"]
+            .map(str::to_owned)
+            .to_vec();
+        agent.wrapper_bdm = Some(PathBuf::from("/opt/bdm/bin/bdm"));
+        let mut unsandboxed = session("bdtest-hkd.1", AgentStatus::Idle);
+        unsandboxed.session.sandbox = Some(false);
+        unsandboxed.session.wrapper = Some(vec!["env".to_owned(), "A=1".to_owned()]);
+        // An adopted session: bdm knows neither the sandbox nor the wrapper.
+        let mut adopted = session("bdtest-q7d", AgentStatus::Running);
+        adopted.session.sandbox = None;
+        adopted.session.wrapper = None;
+        let mut project = session("", AgentStatus::Waiting);
+        project.session.name = "bdm-root-demo".to_owned();
+        let mut exited = session("bdtest-k2m", AgentStatus::Exited { code: Some(0) });
+        exited.session.sandbox = Some(false);
+        let list = vec![unsandboxed, adopted, project, exited];
+        update(&mut app, Msg::Sessions(Arc::new(list)));
+        press(&mut app, 'g');
+        assert_eq!(
+            sandbox_lines(&app),
+            [
+                "sandbox   on for bead and review sessions",
+                "write     ~/.cargo/registry · ~/.rustup",
+                "domains   crates.io · *.npmjs.org",
+                "env       ANTHROPIC_API_KEY",
+                "ports     all local ports",
+                "wrapper   limactl shell 'my vm' -- · bdm /opt/bdm/bin/bdm",
+                "project root  claude  no sandbox",
+                "bdtest-q7d    claude  sandbox unknown · wrapper unknown",
+                "bdtest-hkd.1  claude  no sandbox · wrapper env A=1",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sandboxes_section_shows_the_setting_off_and_no_live_session() {
+        let mut app = loaded(110, 20);
+        app.project.agent.sandbox = false;
+        // The extras have no effect without the sandbox.
+        app.project.agent.sandbox_read = vec![PathBuf::from("~/.nvm")];
+        update(&mut app, Msg::Sessions(Arc::new(Vec::new())));
+        press(&mut app, 'g');
+        assert_eq!(
+            sandbox_lines(&app),
+            [
+                "sandbox   off · agent.sandbox = false or --no-sandbox",
+                "wrapper   none",
+                "No live sessions.",
+            ]
+        );
+    }
+
+    #[test]
+    fn argv_text_quotes_the_elements_that_a_shell_would_split() {
+        let argv = ["docker", "exec", "-it", "", "a b", "it's", "x\ny", "--"].map(str::to_owned);
+        assert_eq!(
+            argv_text(&argv),
+            "docker exec -it '' 'a b' 'it'\\''s' 'x y' --"
+        );
     }
 
     #[test]

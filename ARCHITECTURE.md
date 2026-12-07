@@ -304,6 +304,8 @@ pub struct AgentSession {
     pub ended_at: Option<DateTime<Utc>>,
     pub exit_code: Option<i32>,
     pub worktree: Option<Worktree>,      // phase 2
+    pub wrapper: Option<Vec<String>>,    // the wrapper of the start (8.18); None: not known
+    pub sandbox: Option<bool>,           // the sandbox of the start or the last resume (8.13); None: not known
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -1677,10 +1679,14 @@ test. The git timeout is 300 seconds. The monitor continues while git works.
 the agent stops, so `bdm` shows the work that is not merged. For each session
 with a worktree, live or exited, `Runtime::refresh_worktrees` reads:
 
-- The changed files: `git --no-optional-locks status --porcelain=v2 -z
-  --untracked-files=all` in the worktree. `changed_files` counts the tracked
-  files with a change, staged or not staged. `untracked_files` counts the
-  files that git does not track and does not ignore.
+- The changed files and the head commit: `git --no-optional-locks status
+  --porcelain=v2 -z --branch --no-ahead-behind --untracked-files=all` in
+  the worktree. `changed_files` counts the tracked files with a change,
+  staged or not staged. `untracked_files` counts the files that git does
+  not track and does not ignore. `head` is the commit of `# branch.oid`
+  when `# branch.head` is the branch of the record, else `None`.
+  `--no-ahead-behind` stops the commit count against the upstream, which
+  the check does not use.
 - The commits that are not merged: `git --no-optional-locks rev-list --count
   --cherry-pick --right-only --end-of-options <base>...<branch> ^<head>...
   --`, where `<branch>` is the branch of the record, and each `<head>` is
@@ -2353,6 +2359,12 @@ bead. An agent without `[sandbox]`, for example OpenCode, gives
 without the state lock, because git can be slow. `LaunchPlan::write_files`
 writes the settings file and, for a sandboxed session, the plan file.
 Without the sandbox, it deletes an old plan file of the session name.
+The session record keeps the sandbox of the start or of the last resume
+(`sandbox`, an `Option<bool>`). A resume uses the current setting, so a
+resume with `--no-sandbox` changes the value to `false`. No value means
+that `bdm` does not know the sandbox: a session that `bdm` found in tmux
+without a record, or a record of an older `bdm`. The project summary
+shows the value (9.7).
 
 **`bdm doctor`.** The line `sandbox` shows `ok` and the program, `missing`
 and a hint, or `off`. On macOS the program is `/usr/bin/sandbox-exec`. On
@@ -2476,12 +2488,13 @@ time. `Runtime::terminals()` gives a `watch` channel. It sends a new list
 only when the list changed. The terminals of another workspace on the same
 tmux server are not in the list, and `stop_terminal` refuses them.
 
-**The tree.** A terminal has a row below the row of its bead. A terminal
-without a bead, and a terminal of a bead that the tree does not show, has a
-row in the project section (9.7), after the session rows. A row shows
-`$`, the pane title or else the program name, and in the project section
-the directory name. The selection moves through the terminal rows with
-`j` `k`, the wheel and a click (9.9). On a terminal row:
+**The tree.** A terminal has a row below the row of its bead, after the
+session rows of the bead (9.5). A terminal without a bead, and a terminal
+of a bead that the tree does not show, has a row in the project section
+(9.7), after the session rows. A row shows `$`, the pane title or else the
+program name, and in the project section the directory name. The selection
+moves through the terminal rows with `j` `k`, the wheel and a click (9.9).
+On a terminal row:
 
 - the Agent view shows the pane of the terminal, with the header
   `$ label · directory · session name` and `attached` when a client is
@@ -2702,10 +2715,11 @@ the rule:
   review agents of the pull request (8.17).
 
 **The rows below a bead.** A pull request of a bead has a row below the
-bead row, after its terminal rows, with the same parts as a row of the
-section. `j` `k` and a click select it as a terminal row (8.14):
-`App::sub_row` is `SubRow::Pr(number)`. The bead keys work on its bead,
-and the agent keys on the review agents of the pull request (8.17).
+bead row, after its session rows (9.5) and its terminal rows, with the
+same parts as a row of the section. `j` `k` and a click select it as a
+terminal row (8.14): `App::sub_row` is `SubRow::Pr(number)`. The bead keys
+work on its bead, and the agent keys on the review agents of the pull
+request (8.17).
 
 **The Details view.** On a pull request row, the right panel shows the
 number and the title, the state, the review decision, the checks, the
@@ -3057,6 +3071,33 @@ terminal too.
   exited session.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
+- **The session rows.** A bead with more than one agent session, or with one
+  agent session and a terminal (8.14), is a group: each agent session has a
+  row below the bead row, the oldest first, before the terminal rows, the
+  pull request rows (8.16) and the child beads. `App::session_rows_of`
+  gives these sessions. With one session and no terminal, the bead row
+  stands for the session, and the bead has no session row. A review agent
+  (8.17) and a project session (9.7) never have a session row below a bead.
+  - The row shows the status glyph, the agent id and the pane title (8.6):
+    `● claude · Implement the session store`. Without a pane title, the
+    start time of the current run follows the agent in a dim style:
+    `◆ codex · started 09:12`. The glyph is in the column of the `$` of a
+    terminal row, below the priority of the bead. A long row loses its end.
+  - `j` `k`, the wheel and a click select the row as a terminal row:
+    `App::sub_row` is `SubRow::Session(name)`. The row has its own session:
+    the Agent view, the pane stream and the agent keys (`Enter`, `f`, `x`,
+    `r`, `D`, `u`) use it. The bead keys work on its bead. The selection of
+    a row does not change the selected session of the bead, so the bead row
+    keeps its own session.
+  - On a session row, `[` and `]` select the row of the previous or next
+    session. `n` and `N` select the row of the waiting session, when its
+    bead has session rows. The session rows are below the bead row, so `n`
+    on the bead row goes to the first waiting session of the bead, as on
+    the title row of the project section (9.7).
+  - `Enter` on an exited session row shows the message of 9.4. It does not
+    collapse the children of the bead.
+  - When the session goes away, or the bead stops being a group, the bead
+    row gets the selection.
 - A start gives the bead the marker `◌` (`Starting`) at once. The session
   comes only after the claim and the tmux start, some seconds later, and
   then replaces the marker. A failed start removes the marker.
@@ -3074,6 +3115,15 @@ terminal too.
   pull requests is off or not available (8.16), no list comes, so the
   marker goes at the end of the steps. The section can still show the
   review agents of a pull request that is not in the list (8.17).
+- A green `↑` replaces `±` when open pull requests have all the work of
+  the worktrees of the bead (`App::work_sent`). For each worktree with
+  work, the worktree has no change that is not committed, and the head
+  commit of its branch (8.9) is the head commit of an open pull request of
+  the list with that branch (8.16). The marker does not blink. One worktree
+  with other work gives `±`, for example after a new commit or a change
+  that is not committed. Without the pull request in the list, for example
+  with the list off or with the scope of another author, the marker is
+  `±`.
 - `n` and `N` go through each waiting session, also through two waiting
   sessions on one bead. The order is the order of the rows: the project
   section, the review agents of the pull request section (8.17), then the
@@ -3298,7 +3348,21 @@ terminal too.
     Waiting, Idle, Exited, and Starting or Unknown when a session has it),
     then one line for each live session, the most urgent first: the bead
     id or `project root`, the agent, the status and the age.
-  - **Sandboxes**: `No sandbox`.
+  - **Sandboxes**: the sandbox setting of this `bdm` process (8.13):
+    `on for bead and review sessions`, or `off` after `agent.sandbox =
+    false` or `--no-sandbox`. With the sandbox on, one line for each
+    extra setting that is not empty: `write`, `read`, `domains`, `env`,
+    `sockets`, and `ports` for `agent.sandbox_local_ports`. Then the
+    wrapper (8.18): its argv elements, or `none`, and `agent.wrapper_bdm`
+    when it is set. An argv element with a space or another special
+    character gets single quotes. Then one line for each live session, in
+    the order of the Agents section: the bead id, `project root` or
+    `review #<n>`, the agent, and the `sandbox` value of the record:
+    `sandbox`, `no sandbox` or `sandbox unknown`. A wrapper of the record
+    follows as `wrapper <argv>`, and a bead or review session without the
+    `wrapper` value gets `wrapper unknown`. `bdm` does not check the
+    environment of the wrapper (8.18), so the section shows no VM or
+    container state.
   - **Worktrees**: the worktree directory, then one line for each worktree
     in it: the name, the branch, `live`, `exited` or `no session`, and the
     git state (8.9). The list comes from `git worktree list --porcelain`,
@@ -3361,8 +3425,8 @@ terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
-  - on a terminal row (8.14) selects the terminal row. A click in the
-    tree gives no live focus.
+  - on a terminal row (8.14) or a session row (9.5) selects that row. A
+    click in the tree gives no live focus.
   - on the title row of the pull request section, or on a pull request row
     (8.16), selects that row. A click on the arrow of the title row also
     hides or shows the rows of the section.
@@ -3813,7 +3877,8 @@ seconds after `tmux kill-session`.
    branch `bead/<id>`, and `git status` in the project root is clean. Press
    `w` on a bead. The agent runs in the project root.
 2. Press `s` on the same bead and confirm. The tree marker shows `×2`, and
-   `[` `]` change the session in the Agent view.
+   `[` `]` change the session in the Agent view. Each session has a row
+   below the bead row.
 3. Press `c`, `m`, `C` and `o` on a bead. `bd show` gives each new state, and
    the tree shows it in 2 seconds or less. Press `e`, change the title and
    the parent, and press `Enter`. `bd show` gives the new values.

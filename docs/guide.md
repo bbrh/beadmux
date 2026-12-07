@@ -33,7 +33,11 @@ collapsed parent shows the number of agents in its subtree. `±` after an
 agent marker tells that a worktree of the bead has changes that are not
 committed, or commits that are not merged into the base branch. A blinking
 `↑` replaces `±` while `bdm` pushes the branch of the bead and opens its
-pull request, until the list of pull requests loads again.
+pull request, until the list of pull requests loads again. A green `↑`
+replaces `±` when open pull requests have all the work of the worktrees:
+no changes that are not committed, and the head commit of each branch is
+the head commit of an open pull request in the list. A new change or a new
+commit gives `±` again.
 
 - A tree of beads from the beads parent-child hierarchy. Each row shows the
   status, the priority, the id and the title. A bead with an open blocker shows
@@ -69,6 +73,22 @@ pull request, until the list of pull requests loads again.
 - Agents continue to run when `bdm` exits. `bdm` finds them again at the next
   start.
 - More than one agent session on a bead. `[` and `]` select the session.
+  A bead with more than one agent session, or with an agent session and a
+  terminal, is a group: each agent session has a row below the bead row,
+  above the terminal rows and the child beads:
+
+  ```
+  ▾ ◐ P2 bdtest-hkd.2  Session store       ◆×2
+      ● claude · Implement the session store
+      ◆ codex · started 09:12
+      $ node
+      ○ P2 bdtest-hkd.5  Session expiry
+  ```
+
+  The row shows the status glyph, the agent and the pane title of the
+  agent, or else the start time. Select the row to see the agent in the
+  right panel. `Enter`, `f`, `x`, `r`, `D` and `u` act on the agent of the
+  row. The bead row keeps its own selected session. See ARCHITECTURE 9.5.
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting
@@ -171,7 +191,9 @@ pull request, until the list of pull requests loads again.
   Agents     ● 1 Running · ◆ 1 Waiting · ○ 1 Idle · ✕ 0 Exited, then one
              line for each live session: bead or project root, agent,
              status, age
-  Sandboxes  No sandbox
+  Sandboxes  sandbox setting, extra paths and domains, wrapper, then one
+             line for each live session: sandbox, no sandbox or unknown,
+             and the wrapper of the session
   Worktrees  each worktree in the worktree directory: name, branch,
              live, exited or no session, and the git state
   ```
@@ -247,7 +269,8 @@ pull request, until the list of pull requests loads again.
   description of the bead and the commit subjects. `bdm` shows the URL and
   adds the comment `PR: <url>` to the bead with `bd comments add`. The tree
   shows a blinking `↑` on the bead from `u` until the list of pull requests
-  loads again. See ARCHITECTURE 8.15.
+  loads again, then a green `↑` while the pull request has all the work of
+  the worktree. See ARCHITECTURE 8.15.
 - The section `Pull requests` below `⌂ Project root` lists the open pull
   requests of the repository: by default your pull requests (`gh pr list
   --author @me`), and with `M` the pull requests of all authors. Each row

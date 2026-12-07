@@ -86,6 +86,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         workspace: workspace.path.clone(),
         backend,
         home: std::env::var_os("HOME").map(PathBuf::from),
+        agent: config.agent.clone(),
     };
     let mut app = App::new(AppInit {
         workspace: label,

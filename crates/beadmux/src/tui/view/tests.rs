@@ -413,6 +413,8 @@ fn terminal_rows_in_the_tree_and_the_pane_of_a_terminal() {
     let mut app = loaded(110, 18);
     update(&mut app, Msg::Terminals(testutil::terminals()));
     select(&mut app, "bdtest-hkd.2");
+    // The session row of the agent is above the terminal rows.
+    press(&mut app, 'j');
     press(&mut app, 'j');
     update(
         &mut app,
@@ -524,6 +526,7 @@ fn stop_terminal_and_remove_dialogs_name_the_terminals() {
     update(&mut app, Msg::Terminals(testutil::terminals()));
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'j');
+    press(&mut app, 'j');
     press(&mut app, 'x');
     let stop = draw(&app);
     update(&mut app, key(KeyCode::Esc));
@@ -562,6 +565,7 @@ fn remove_confirmation_dialog_and_its_hints() {
             untracked_files: 1,
             unmerged_commits: 4,
             base: "main".to_owned(),
+            head: None,
         },
     ));
     update(&mut app, Msg::Sessions(Arc::new(vec![view])));
@@ -622,6 +626,24 @@ fn agent_view_with_two_sessions() {
     );
     let running = draw(&app);
     assert_snapshot!(format!("{waiting}\n{running}"));
+}
+
+#[test]
+fn session_rows_below_a_bead_with_two_agents_and_a_terminal() {
+    let mut app = loaded(110, 14);
+    let mut first = session("bdtest-hkd.2", AgentStatus::Running);
+    first.pane_title = Some("Implement the session store with redis".to_owned());
+    let mut second = testutil::extra_session("bdtest-hkd.2", AgentStatus::Waiting, 2);
+    second.session.agent = "codex".to_owned();
+    let list = vec![first, second, session("bdtest-hkd.1", AgentStatus::Idle)];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let mut terminals = testutil::terminals().as_ref().clone();
+    terminals.truncate(1);
+    update(&mut app, Msg::Terminals(Arc::new(terminals)));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_snapshot!(draw(&app));
 }
 
 #[test]
@@ -861,6 +883,7 @@ fn counts(changed: u32, untracked: u32, unmerged: u32) -> beadmux_core::Worktree
         untracked_files: untracked,
         unmerged_commits: unmerged,
         base: "main".to_owned(),
+        head: None,
     })
 }
 
@@ -962,6 +985,93 @@ fn the_push_marker_replaces_the_worktree_marker_until_the_list_loads() {
     let work = after_glyph(&app, "bdtest-hkd.1", "✕");
     assert_eq!(work.symbol(), "±");
     assert_eq!(work.fg, theme::AMBER);
+}
+
+/// The git state of a worktree with the branch head commit `head`.
+fn with_head(changed: u32, unmerged: u32, head: &str) -> beadmux_core::WorktreeState {
+    beadmux_core::WorktreeState::Known(beadmux_core::WorktreeCounts {
+        changed_files: changed,
+        untracked_files: 0,
+        unmerged_commits: unmerged,
+        base: "main".to_owned(),
+        head: Some(head.to_owned()),
+    })
+}
+
+#[test]
+fn the_sent_marker_replaces_the_worktree_marker_when_the_pull_request_has_all_the_work() {
+    let mut app = testutil::with_prs(110, 24);
+    // The pull request #7 of the branch `bead/bdtest-hkd.2`.
+    let pr_head = format!("{:040x}", 7);
+    let marker = |app: &mut App, sessions: Vec<beadmux_core::runtime::SessionView>| {
+        update(app, Msg::Sessions(Arc::new(sessions)));
+        after_glyph(app, "bdtest-hkd.2", "●")
+    };
+    let running = AgentStatus::Running;
+
+    let sent = marker(
+        &mut app,
+        vec![worktree_session(
+            "bdtest-hkd.2",
+            running,
+            with_head(0, 2, &pr_head),
+        )],
+    );
+    assert_eq!(sent.symbol(), "↑");
+    assert_eq!(sent.fg, theme::GREEN);
+    // The marker does not blink.
+    update(&mut app, Msg::Animate);
+    assert_eq!(after_glyph(&app, "bdtest-hkd.2", "●").fg, theme::GREEN);
+
+    // A change that is not committed, and a commit that is not in the pull
+    // request.
+    let changed = with_head(1, 2, &pr_head);
+    let local = marker(
+        &mut app,
+        vec![worktree_session("bdtest-hkd.2", running, changed)],
+    );
+    assert_eq!((local.symbol(), local.fg), ("±", theme::AMBER));
+    let ahead = with_head(0, 3, &"a".repeat(40));
+    let local = marker(
+        &mut app,
+        vec![worktree_session("bdtest-hkd.2", running, ahead)],
+    );
+    assert_eq!(local.symbol(), "±");
+
+    // A second worktree of the bead with work that no pull request has.
+    let mut second = worktree_session("bdtest-hkd.2", running, counts(0, 0, 1));
+    second.session.name.push_str("-2");
+    if let Some(tree) = &mut second.session.worktree {
+        tree.branch.push_str("-2");
+    }
+    let both = vec![
+        worktree_session("bdtest-hkd.2", running, with_head(0, 2, &pr_head)),
+        second,
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(both)));
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let row = (0..buf.area.height)
+        .map(|y| tree_line(buf, y))
+        .find(|line| line.contains("bdtest-hkd.2"))
+        .unwrap();
+    assert!(row.contains("●×2±"), "{row}");
+
+    // Without the pull request in the list, the work is local.
+    let list = vec![worktree_session(
+        "bdtest-hkd.2",
+        running,
+        with_head(0, 2, &pr_head),
+    )];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    update(
+        &mut app,
+        Msg::PullRequests {
+            scope: PrScope::Mine,
+            result: Ok(Vec::new()),
+        },
+    );
+    assert_eq!(after_glyph(&app, "bdtest-hkd.2", "●").symbol(), "±");
 }
 
 /// Runs git in `dir` with a fixed author, committer and date, so that the
@@ -1069,12 +1179,13 @@ async fn project_summary_shows_each_section_of_a_repository() {
     .await
     .unwrap();
 
-    let mut app = loaded(128, 34);
+    let mut app = loaded(128, 38);
     app.project = crate::tui::app::ProjectInfo {
         root: root.clone(),
         workspace: root.join(".beads"),
         backend: "bd CLI (bd)".to_owned(),
         home: Some(home),
+        ..app.project.clone()
     };
     let list = vec![
         running,

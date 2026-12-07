@@ -632,6 +632,7 @@ mod tests {
             review: None,
             worktree: None,
             wrapper: Some(Vec::new()),
+            sandbox: None,
         }
     }
 

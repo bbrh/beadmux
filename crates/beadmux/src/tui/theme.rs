@@ -78,6 +78,15 @@ pub const WORK_GLYPH: char = '±';
 /// pull request. It replaces [`WORK_GLYPH`].
 pub const PUSH_GLYPH: char = '↑';
 
+/// The tree marker of a bead when open pull requests have all the work of
+/// its worktrees. It replaces [`WORK_GLYPH`].
+pub const SENT_GLYPH: char = '↑';
+
+/// The style of the marker [`SENT_GLYPH`].
+pub fn sent() -> Style {
+    Style::new().fg(GREEN)
+}
+
 /// The style of the push marker in the animation step `step`: the marker
 /// blinks between bright and dim.
 pub fn push(step: u32) -> Style {

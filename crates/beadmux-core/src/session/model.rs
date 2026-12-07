@@ -65,6 +65,13 @@ pub struct AgentSession {
     /// agent outside the environment of the operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapper: Option<Vec<String>>,
+    /// The sandbox of the start or of the last resume (ARCHITECTURE 8.13).
+    /// `Some(true)`: the agent runs in the sandbox of its definition.
+    /// `Some(false)`: the agent runs without a sandbox, for example a project
+    /// session or a start with `--no-sandbox`. `None`: `bdm` does not know,
+    /// for example for an adopted session or an old record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
 }
 
 /// The pull request of a review session.
@@ -285,6 +292,21 @@ mod tests {
         assert!(text.contains(r#""wrapper":[]"#), "{text}");
         let back: AgentSession = serde_json::from_str(&text).unwrap();
         assert_eq!(back.wrapper, Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_record_tells_no_sandbox_from_an_unknown_sandbox() {
+        let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.sandbox, None);
+        assert!(!serde_json::to_string(&session).unwrap().contains("sandbox"));
+        for value in [false, true] {
+            session.sandbox = Some(value);
+            let text = serde_json::to_string(&session).unwrap();
+            assert!(text.contains(&format!(r#""sandbox":{value}"#)), "{text}");
+            let back: AgentSession = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.sandbox, Some(value));
+        }
     }
 
     #[test]

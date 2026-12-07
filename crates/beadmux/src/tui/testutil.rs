@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
-use beadmux_core::config::{PanelView, PrScope, UiConfig};
+use beadmux_core::config::{AgentSection, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
@@ -115,6 +115,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             review: None,
             worktree: None,
             wrapper: Some(Vec::new()),
+            sandbox: Some(!bead_id.is_empty()),
         },
         status,
         attached: false,
@@ -154,6 +155,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
             workspace: PathBuf::from("/home/test/demo/.beads"),
             backend: "bd CLI (bd)".to_owned(),
             home: Some(PathBuf::from("/home/test")),
+            agent: AgentSection::default(),
         },
         tools: ToolReport {
             bd: ToolState::Ok("1.0.5".to_owned()),

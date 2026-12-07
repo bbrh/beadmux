@@ -347,6 +347,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         review: None,
         worktree: None,
         wrapper: Some(Vec::new()),
+        sandbox: None,
     }
 }
 
@@ -1862,13 +1863,27 @@ fn worktree_state_of(runtime: &Runtime, name: &str) -> Option<WorktreeState> {
         .and_then(|view| view.worktree_state.clone())
 }
 
-fn known(base: &str, changed: u32, untracked: u32, unmerged: u32) -> Option<WorktreeState> {
+/// A known worktree state with the base branch `base` and the branch head
+/// commit `head`.
+fn known(
+    base: &str,
+    head: &str,
+    changed: u32,
+    untracked: u32,
+    unmerged: u32,
+) -> Option<WorktreeState> {
     Some(WorktreeState::Known(WorktreeCounts {
         changed_files: changed,
         untracked_files: untracked,
         unmerged_commits: unmerged,
         base: base.to_owned(),
+        head: Some(head.to_owned()),
     }))
+}
+
+/// The commit of `HEAD` in `dir`.
+fn head_of(dir: &Path) -> String {
+    git(dir, &["rev-parse", "HEAD"]).trim().to_owned()
 }
 
 #[tokio::test]
@@ -1887,6 +1902,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
         .session
         .worktree
         .expect("worktree");
+    let start = head_of(&tree.path);
     let root = runtime
         .start_agent_with("t.2", &brief("Two"), options(Some(false), false))
         .await
@@ -1900,7 +1916,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
     runtime.refresh_worktrees().await;
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 0)
+        known(&base, &start, 0, 0, 0)
     );
     assert_eq!(worktree_state_of(&runtime, &root.session.name), None);
     let clean_root = RootState {
@@ -1916,7 +1932,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
     runtime.refresh_worktrees().await;
     let view = runtime.find_session("bdm-t_1").expect("session");
     assert!(!view.is_live());
-    assert_eq!(view.worktree_state, known(&base, 1, 1, 0));
+    assert_eq!(view.worktree_state, known(&base, &start, 1, 1, 0));
     assert!(view.worktree_state.expect("state").has_work());
     // The changes of a worktree are not changes of the project root.
     assert_eq!(root_state(&runtime), Some(clean_root.clone()));
@@ -1933,7 +1949,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
     runtime.refresh().await.expect("refresh");
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 1, 1, 0)
+        known(&base, &start, 1, 1, 0)
     );
 
     // A missing worktree directory gives an unknown state.
@@ -1962,16 +1978,18 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
             "work",
         ],
     );
+    let work = head_of(&tree.path);
+    assert_ne!(work, start);
     runtime.refresh_worktrees().await;
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 1)
+        known(&base, &work, 0, 0, 1)
     );
     let other = env.open_with(config, Duration::from_secs(1)).await;
     other.refresh_worktrees().await;
     assert_eq!(
         worktree_state_of(&other, "bdm-t_1"),
-        known(&tree.branch, 0, 0, 0)
+        known(&tree.branch, &work, 0, 0, 0)
     );
 }
 
@@ -1991,6 +2009,7 @@ async fn the_monitor_checks_a_worktree_when_its_agent_becomes_idle() {
         .session
         .worktree
         .expect("worktree");
+    let start = head_of(&tree.path);
     let monitor = runtime.spawn_monitor();
     let deadline = Instant::now() + WAIT;
     while worktree_state_of(&runtime, "bdm-t_1").is_none() {
@@ -1999,7 +2018,7 @@ async fn the_monitor_checks_a_worktree_when_its_agent_becomes_idle() {
     }
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 0)
+        known(&base, &start, 0, 0, 0)
     );
     assert_ne!(status_of(&runtime, "bdm-t_1"), Some(AgentStatus::Idle));
 
@@ -2008,12 +2027,12 @@ async fn the_monitor_checks_a_worktree_when_its_agent_becomes_idle() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 0)
+        known(&base, &start, 0, 0, 0)
     );
 
     let written = Instant::now();
     env.write_hook("bdm-t_1", HookStatus::Idle, Utc::now());
-    while worktree_state_of(&runtime, "bdm-t_1") != known(&base, 0, 1, 0) {
+    while worktree_state_of(&runtime, "bdm-t_1") != known(&base, &start, 0, 1, 0) {
         assert!(
             written.elapsed() < Duration::from_secs(3),
             "no check after Idle: {:?}",
@@ -2517,6 +2536,7 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
         .await
         .expect("start")
         .view;
+    assert_eq!(view.session.sandbox, Some(true));
     let tree = view.session.worktree.expect("worktree").path;
 
     let session_dir = env.paths.data_dir().join("sessions/bdm-t_1");
@@ -2596,10 +2616,11 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     std::fs::remove_file(&plan_path).expect("remove plan");
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
-    runtime
+    let resumed = runtime
         .resume_agent("bdm-t_1", (80, 24))
         .await
         .expect("resume");
+    assert_eq!(resumed.session.sandbox, Some(true));
     assert_eq!(env.wait_argv("bdm-t_1").await[0], "agent-exec");
     let plan = read_json(&plan_path);
     assert_eq!(strings(&plan["argv"])[1], "--resume");
@@ -2610,9 +2631,13 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
     config.agent.sandbox = false;
     let open = open_sandboxed(&env, config).await;
-    open.resume_agent("bdm-t_1", (80, 24))
+    let resumed = open
+        .resume_agent("bdm-t_1", (80, 24))
         .await
         .expect("resume without the sandbox");
+    // The view comes from the store: the record keeps the sandbox of the
+    // last resume.
+    assert_eq!(resumed.session.sandbox, Some(false));
     assert_eq!(env.wait_argv("bdm-t_1").await[0], "--resume");
     assert!(!plan_path.exists());
     let settings = read_json(&session_dir.join("settings.json"));
@@ -2667,6 +2692,7 @@ async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
         .start_project_session((80, 24), false)
         .await
         .expect("project session");
+    assert_eq!(view.session.sandbox, Some(false));
     let argv = env.wait_argv(&view.session.name).await;
     assert_eq!(argv[0], "--session-id");
     let settings = read_json(
