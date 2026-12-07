@@ -33,10 +33,11 @@ fn workspace(root: &Path) -> std::path::PathBuf {
 }
 
 /// Does what a `bd` read does: the same content in new files, a half-written
-/// `journal.idx`, a lock file and a new `last-touched`.
-fn simulate_read(root: &Path, noms: &Path) {
+/// `journal.idx`, a lock file and a new `last-touched`. `manifest` is the
+/// current content of the manifest.
+fn simulate_read(root: &Path, noms: &Path, manifest: &str) {
     let tmp = noms.join("nbs_manifest_42");
-    std::fs::write(&tmp, "root-a").unwrap();
+    std::fs::write(&tmp, manifest).unwrap();
     std::fs::rename(&tmp, noms.join("manifest")).unwrap();
     std::fs::write(noms.join("journal"), "journal-a").unwrap();
     std::fs::write(noms.join("journal.idx"), "ind").unwrap();
@@ -56,7 +57,7 @@ async fn content_change_gives_a_signal_and_reads_do_not() {
     // Let early events of the setup pass.
     while next(&mut rx, Duration::from_millis(500)).await.is_some() {}
 
-    simulate_read(dir.path(), &noms);
+    simulate_read(dir.path(), &noms, "root-a");
     assert_eq!(next(&mut rx, Duration::from_millis(1500)).await, None);
 
     std::fs::write(noms.join("manifest"), "root-b").unwrap();
@@ -65,7 +66,9 @@ async fn content_change_gives_a_signal_and_reads_do_not() {
         Some(ReloadReason::FilesChanged)
     );
 
-    simulate_read(dir.path(), &noms);
+    // A read with the old manifest content would be two real changes. The
+    // watcher can read the manifest between them and give a signal.
+    simulate_read(dir.path(), &noms, "root-b");
     std::fs::write(noms.join("manifest"), "root-b").unwrap();
     assert_eq!(next(&mut rx, Duration::from_millis(1500)).await, None);
 

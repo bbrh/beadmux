@@ -70,11 +70,17 @@ pub(crate) fn classify(stderr: &str, session: Option<&str>) -> Option<TmuxError>
     if stderr.contains("duplicate session") {
         return Some(TmuxError::DuplicateSession(session()));
     }
+    // A server can run without sessions: for a short time after its last
+    // session ends, or always with `exit-empty off`. tmux finds the current
+    // session before it reads a target, so also an exact target gives "no
+    // current target". attach-session gives "no sessions".
     if [
         "can't find session",
         "no such session",
         "can't find window",
         "can't find pane",
+        "no current target",
+        "no sessions",
     ]
     .iter()
     .any(|text| stderr.contains(text))
@@ -106,6 +112,8 @@ mod tests {
             "can't find session: bdm-x",
             "no such session: =bdm-x:",
             "can't find pane: =bdm-x",
+            "no current target",
+            "no sessions",
         ];
         for text in missing {
             match classify(text, Some("bdm-x")) {
