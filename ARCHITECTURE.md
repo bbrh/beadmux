@@ -2475,12 +2475,13 @@ time. `Runtime::terminals()` gives a `watch` channel. It sends a new list
 only when the list changed. The terminals of another workspace on the same
 tmux server are not in the list, and `stop_terminal` refuses them.
 
-**The tree.** A terminal has a row below the row of its bead. A terminal
-without a bead, and a terminal of a bead that the tree does not show, has a
-row in the project section (9.7), after the session rows. A row shows
-`$`, the pane title or else the program name, and in the project section
-the directory name. The selection moves through the terminal rows with
-`j` `k`, the wheel and a click (9.9). On a terminal row:
+**The tree.** A terminal has a row below the row of its bead, after the
+session rows of the bead (9.5). A terminal without a bead, and a terminal
+of a bead that the tree does not show, has a row in the project section
+(9.7), after the session rows. A row shows `$`, the pane title or else the
+program name, and in the project section the directory name. The selection
+moves through the terminal rows with `j` `k`, the wheel and a click (9.9).
+On a terminal row:
 
 - the Agent view shows the pane of the terminal, with the header
   `$ label · directory · session name` and `attached` when a client is
@@ -2701,10 +2702,11 @@ the rule:
   review agents of the pull request (8.17).
 
 **The rows below a bead.** A pull request of a bead has a row below the
-bead row, after its terminal rows, with the same parts as a row of the
-section. `j` `k` and a click select it as a terminal row (8.14):
-`App::sub_row` is `SubRow::Pr(number)`. The bead keys work on its bead,
-and the agent keys on the review agents of the pull request (8.17).
+bead row, after its session rows (9.5) and its terminal rows, with the
+same parts as a row of the section. `j` `k` and a click select it as a
+terminal row (8.14): `App::sub_row` is `SubRow::Pr(number)`. The bead keys
+work on its bead, and the agent keys on the review agents of the pull
+request (8.17).
 
 **The Details view.** On a pull request row, the right panel shows the
 number and the title, the state, the review decision, the checks, the
@@ -3056,6 +3058,33 @@ terminal too.
   exited session.
 - The tree marker shows the most urgent status of the bead and the number of
   sessions when there is more than one, for example `◆×2`.
+- **The session rows.** A bead with more than one agent session, or with one
+  agent session and a terminal (8.14), is a group: each agent session has a
+  row below the bead row, the oldest first, before the terminal rows, the
+  pull request rows (8.16) and the child beads. `App::session_rows_of`
+  gives these sessions. With one session and no terminal, the bead row
+  stands for the session, and the bead has no session row. A review agent
+  (8.17) and a project session (9.7) never have a session row below a bead.
+  - The row shows the status glyph, the agent id and the pane title (8.6):
+    `● claude · Implement the session store`. Without a pane title, the
+    start time of the current run follows the agent in a dim style:
+    `◆ codex · started 09:12`. The glyph is in the column of the `$` of a
+    terminal row, below the priority of the bead. A long row loses its end.
+  - `j` `k`, the wheel and a click select the row as a terminal row:
+    `App::sub_row` is `SubRow::Session(name)`. The row has its own session:
+    the Agent view, the pane stream and the agent keys (`Enter`, `f`, `x`,
+    `r`, `D`, `u`) use it. The bead keys work on its bead. The selection of
+    a row does not change the selected session of the bead, so the bead row
+    keeps its own session.
+  - On a session row, `[` and `]` select the row of the previous or next
+    session. `n` and `N` select the row of the waiting session, when its
+    bead has session rows. The session rows are below the bead row, so `n`
+    on the bead row goes to the first waiting session of the bead, as on
+    the title row of the project section (9.7).
+  - `Enter` on an exited session row shows the message of 9.4. It does not
+    collapse the children of the bead.
+  - When the session goes away, or the bead stops being a group, the bead
+    row gets the selection.
 - A start gives the bead the marker `◌` (`Starting`) at once. The session
   comes only after the claim and the tmux start, some seconds later, and
   then replaces the marker. A failed start removes the marker.
@@ -3360,8 +3389,8 @@ terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
-  - on a terminal row (8.14) selects the terminal row. A click in the
-    tree gives no live focus.
+  - on a terminal row (8.14) or a session row (9.5) selects that row. A
+    click in the tree gives no live focus.
   - on the title row of the pull request section, or on a pull request row
     (8.16), selects that row. A click on the arrow of the title row also
     hides or shows the rows of the section.
@@ -3812,7 +3841,8 @@ seconds after `tmux kill-session`.
    branch `bead/<id>`, and `git status` in the project root is clean. Press
    `w` on a bead. The agent runs in the project root.
 2. Press `s` on the same bead and confirm. The tree marker shows `×2`, and
-   `[` `]` change the session in the Agent view.
+   `[` `]` change the session in the Agent view. Each session has a row
+   below the bead row.
 3. Press `c`, `m`, `C` and `o` on a bead. `bd show` gives each new state, and
    the tree shows it in 2 seconds or less. Press `e`, change the title and
    the parent, and press `Enter`. `bd show` gives the new values.

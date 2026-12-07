@@ -215,6 +215,22 @@ pull request, until the list of pull requests loads again.
   `git update-ref -d` when the head of a merged pull request has the branch
   head. Without `gh`, the branch stays. See ARCHITECTURE 8.9.
 - More than one agent session on a bead. `[` and `]` select the session.
+  A bead with more than one agent session, or with an agent session and a
+  terminal, is a group: each agent session has a row below the bead row,
+  above the terminal rows and the child beads:
+
+  ```
+  ▾ ◐ P2 bdtest-hkd.2  Session store       ◆×2
+      ● claude · Implement the session store
+      ◆ codex · started 09:12
+      $ node
+      ○ P2 bdtest-hkd.5  Session expiry
+  ```
+
+  The row shows the status glyph, the agent and the pane title of the
+  agent, or else the start time. Select the row to see the agent in the
+  right panel. `Enter`, `f`, `x`, `r`, `D` and `u` act on the agent of the
+  row. The bead row keeps its own selected session. See ARCHITECTURE 9.5.
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting

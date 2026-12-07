@@ -1,6 +1,8 @@
 //! The terminal rows (ARCHITECTURE 8.14): a terminal has a row below the
 //! bead of its worktree, or in the project section. The terminal menu (`T`)
-//! starts a terminal or opens a window outside bdm.
+//! starts a terminal or opens a window outside bdm. The selection moves
+//! through all rows below a bead here: the session rows (9.5), the terminal
+//! rows and the pull request rows.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -83,9 +85,14 @@ impl App {
         self.sub_row = row;
     }
 
-    /// The rows below a row: the terminal rows, then the pull request rows
-    /// of a bead. The project section has only terminal rows here.
+    /// The rows below a row: the session rows, the terminal rows, then the
+    /// pull request rows of a bead. The project section has only terminal
+    /// rows here.
     pub(super) fn sub_rows_of(&self, id: &BeadId) -> Vec<SubRow> {
+        let sessions = self
+            .session_rows_of(id)
+            .into_iter()
+            .map(|s| SubRow::Session(s.session.name.clone()));
         let terminals = self
             .terminals_of(id)
             .into_iter()
@@ -94,7 +101,7 @@ impl App {
             .prs_of(id)
             .into_iter()
             .map(|pr| SubRow::Pr(pr.number()));
-        terminals.chain(prs).collect()
+        sessions.chain(terminals).chain(prs).collect()
     }
 
     /// The rows below the selected row.
@@ -151,10 +158,23 @@ impl App {
         self.select_sub(Some(SubRow::Terminal(name)));
     }
 
+    /// A click on an agent session row of `bead`.
+    pub(super) fn click_session(&mut self, bead: BeadId, name: String) {
+        self.project_row = None;
+        self.tree_state.select(bead);
+        self.select_sub(Some(SubRow::Session(name)));
+    }
+
     /// Clears the selection of a row below a bead or of a terminal row of
-    /// the project section when the row is gone.
+    /// the project section when the row is gone. A session row goes also
+    /// when its bead has no session rows any more.
     pub(super) fn sync_sub_row(&mut self) {
         let gone = match &self.sub_row {
+            Some(SubRow::Session(name)) => !self.sub_parent().is_some_and(|id| {
+                self.session_rows_of(&id)
+                    .iter()
+                    .any(|s| s.session.name == *name)
+            }),
             Some(SubRow::Terminal(_)) => self.selected_terminal().is_none(),
             Some(SubRow::Pr(_)) => self.project_row.is_none() && self.selected_pr().is_none(),
             None => false,

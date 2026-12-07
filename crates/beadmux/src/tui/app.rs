@@ -570,6 +570,9 @@ impl ProjectRow {
 /// its session rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubRow {
+    /// An agent session of a bead, by its session name: a row of
+    /// [`App::session_rows_of`].
+    Session(String),
     /// A terminal, by its session name.
     Terminal(String),
     /// A pull request, by its number.
@@ -1110,6 +1113,38 @@ impl App {
         list
     }
 
+    /// The agent session rows below a bead row: all sessions of the bead
+    /// when the bead has more than one agent session or terminal, else none.
+    /// With one session and no terminal, the bead row stands for the
+    /// session. The project section and the pull requests have their own
+    /// session rows or marks.
+    pub fn session_rows_of(&self, id: &BeadId) -> Vec<&SessionView> {
+        if *id == PROJECT_ID || review_number(id).is_some() {
+            return Vec::new();
+        }
+        let list = self.sessions_of(id);
+        let group = match list.len() {
+            0 => false,
+            1 => !self.terminals_of(id).is_empty(),
+            _ => true,
+        };
+        if group { list } else { Vec::new() }
+    }
+
+    /// The selected agent session row below a bead, if any.
+    pub fn selected_session_row(&self) -> Option<&SessionView> {
+        let Some(SubRow::Session(name)) = &self.sub_row else {
+            return None;
+        };
+        let id = self
+            .tree_state
+            .selected()
+            .filter(|_| self.project_row.is_none())?;
+        self.sessions_of(id)
+            .into_iter()
+            .find(|s| s.session.name == *name)
+    }
+
     /// The selected session of a bead: the session that the user selected,
     /// else the most urgent live session, else the newest session.
     pub fn session_for(&self, id: &BeadId) -> Option<&SessionView> {
@@ -1131,15 +1166,48 @@ impl App {
 
     /// The session of the selected row. The title row of the project
     /// section and a terminal row have no session. A pull request row has
-    /// its review sessions.
+    /// its review sessions. A session row below a bead has its own session,
+    /// and the bead row keeps the selected session of the bead.
     pub fn selected_session(&self) -> Option<&SessionView> {
         if let Some(pr) = self.selected_pr() {
             return self.session_for(&review_key(pr.number()));
+        }
+        if matches!(self.sub_row, Some(SubRow::Session(_))) {
+            return self.selected_session_row();
         }
         if self.title_selected() || self.sub_row.is_some() {
             return None;
         }
         self.session_for(self.selected_id()?)
+    }
+
+    /// True on a bead row with session rows below it: the session rows are
+    /// below the bead row, as the session rows of the project section are
+    /// below its title row.
+    fn group_row_selected(&self) -> bool {
+        self.project_row.is_none()
+            && self.sub_row.is_none()
+            && self
+                .tree_state
+                .selected()
+                .is_some_and(|id| !self.session_rows_of(id).is_empty())
+    }
+
+    /// Makes `name` the selected session of `id`. When the bead `id` is
+    /// selected and has session rows, the row of the session gets the
+    /// selection.
+    fn choose_session(&mut self, id: BeadId, name: String) {
+        let row = self.project_row.is_none()
+            && self.tree_state.selected() == Some(&id)
+            && self
+                .session_rows_of(&id)
+                .iter()
+                .any(|s| s.session.name == name);
+        self.chosen.insert(id, name.clone());
+        self.agent_scroll = 0;
+        if row {
+            self.select_sub(Some(SubRow::Session(name)));
+        }
     }
 
     /// The row key of the agent keys: the review key on a pull request row,
@@ -2027,6 +2095,7 @@ impl App {
                 self.project_row = Some(ProjectRow::Session);
                 self.sub_row = None;
             }
+            Target::Session { bead, name } => self.click_session(bead, name),
             Target::Terminal { bead, name } => self.click_terminal(bead, name),
             Target::PrTitle { arrow } => {
                 self.select_pr_title();
@@ -2471,8 +2540,8 @@ impl App {
             let index = names.iter().position(|n| Some(n) == current.as_ref());
             let waiting = waiting_of(self, &id);
             let position = |name: &String| names.iter().position(|n| n == name);
-            let next = if self.title_selected() {
-                // The session rows are below the title row.
+            let next = if self.title_selected() || self.group_row_selected() {
+                // The session rows are below the title row or the bead row.
                 waiting.first().filter(|_| forward)
             } else {
                 index.and_then(|i| {
@@ -2488,8 +2557,7 @@ impl App {
             };
             if let Some(name) = next.cloned() {
                 self.select_owner(&id);
-                self.chosen.insert(id, name);
-                self.agent_scroll = 0;
+                self.choose_session(id, name);
                 return;
             }
         }
@@ -2534,8 +2602,8 @@ impl App {
         } else {
             waiting.last()
         };
-        if let Some(name) = name {
-            self.chosen.insert(id, name.clone());
+        if let Some(name) = name.cloned() {
+            self.choose_session(id, name);
         }
     }
 
@@ -2590,7 +2658,7 @@ impl App {
                 return "A terminal row has no agent. Select the row of the agent above it."
                     .to_owned();
             }
-            Some(SubRow::Pr(_)) | None => {}
+            Some(SubRow::Session(_) | SubRow::Pr(_)) | None => {}
         }
         if self.title_selected() && !self.sessions_of(&PROJECT_ID).is_empty() {
             return "The title row has no agent. Select a project session below it.".to_owned();
@@ -2932,7 +3000,8 @@ impl App {
     }
 
     /// `[` and `]`: selects the previous or the next agent session of the
-    /// selected bead.
+    /// selected bead. On a session row, the row of that session gets the
+    /// selection.
     fn cycle_session(&mut self, forward: bool) {
         let Some(id) = self.agent_owner() else {
             return;
@@ -2962,7 +3031,12 @@ impl App {
         } else {
             (index + names.len() - 1) % names.len()
         };
-        self.chosen.insert(id, names[next].clone());
+        let name = names[next].clone();
+        if matches!(self.sub_row, Some(SubRow::Session(_))) {
+            self.select_sub(Some(SubRow::Session(name)));
+        } else {
+            self.chosen.insert(id, name);
+        }
         self.agent_scroll = 0;
         self.show_agent();
     }
@@ -3011,7 +3085,8 @@ impl App {
             self.focus_session(id, name, cmds);
             return;
         }
-        if self.current_row().is_some_and(|r| r.has_children) {
+        // On a session row, Enter is for the session, not for the children.
+        if self.sub_row.is_none() && self.current_row().is_some_and(|r| r.has_children) {
             self.with_tree(TreeState::toggle);
             return;
         }
@@ -3675,6 +3750,11 @@ impl App {
             Some(_) => None,
         };
         let target = match (sub, rows.get(index)) {
+            (Some(SubRow::Session(name)), Some(row)) => self
+                .session_rows_of(&row.id)
+                .iter()
+                .position(|s| s.session.name == name)
+                .map(|j| TreeLine::BeadSession(index, j)),
             (Some(SubRow::Terminal(name)), Some(row)) => self
                 .terminals_of(&row.id)
                 .iter()

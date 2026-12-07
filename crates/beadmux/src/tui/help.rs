@@ -453,6 +453,8 @@ mod tests {
         );
 
         select(&mut app, "bdtest-hkd.2");
+        // The session row of the agent, then the first terminal row.
+        press(&mut app, 'j');
         press(&mut app, 'j');
         assert!(app.selected_terminal().is_some());
         assert_eq!(color(&app, "Focus the agent"), Some(theme::ACCENT));

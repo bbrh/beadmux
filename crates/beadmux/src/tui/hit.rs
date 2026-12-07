@@ -44,6 +44,10 @@ pub enum TreeLine {
     Gap,
     /// A bead row: the position in [`App::rows`].
     Bead(usize),
+    /// An agent session row below a bead row: the position of the bead row
+    /// in [`App::rows`] and the position in [`App::session_rows_of`] the
+    /// bead.
+    BeadSession(usize, usize),
     /// A terminal row below a bead row: the position of the bead row in
     /// [`App::rows`] and the position in the terminals of the bead.
     Terminal(usize, usize),
@@ -98,8 +102,8 @@ pub fn tree_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
 }
 
 /// All lines of the beads, before the scroll offset: each bead row with
-/// the empty line above it, and its terminal rows and its pull request rows
-/// below it.
+/// the empty line above it, and its session rows, its terminal rows and its
+/// pull request rows below it.
 pub fn bead_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
     let mut lines = Vec::with_capacity(rows.len());
     for (i, row) in rows.iter().enumerate() {
@@ -107,6 +111,8 @@ pub fn bead_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
             lines.push(TreeLine::Gap);
         }
         lines.push(TreeLine::Bead(i));
+        let sessions = app.session_rows_of(&row.id).len();
+        lines.extend((0..sessions).map(|j| TreeLine::BeadSession(i, j)));
         let terminals = app.terminals_of(&row.id).len();
         lines.extend((0..terminals).map(|j| TreeLine::Terminal(i, j)));
         let prs = app.prs_of(&row.id).len();
@@ -211,6 +217,11 @@ pub enum Target {
     /// A project session row: the position in the project sessions.
     ProjectSession(usize),
     ProjectStart,
+    /// An agent session row of a bead: the bead and the session name.
+    Session {
+        bead: BeadId,
+        name: String,
+    },
     /// A terminal row of a bead, or of the project section with
     /// [`PROJECT_ID`]: the bead and the terminal name.
     Terminal {
@@ -252,6 +263,7 @@ impl Target {
             Self::ProjectTitle
             | Self::ProjectSession(_)
             | Self::ProjectStart
+            | Self::Session { .. }
             | Self::Terminal { .. }
             | Self::PrTitle { .. }
             | Self::Pr { .. }
@@ -295,6 +307,11 @@ fn tree_target(app: &App, area: Rect, column: u16, row: u16) -> Option<Target> {
             bead: PROJECT_ID.clone(),
             name: app.terminals_of(&PROJECT_ID).get(j)?.name.clone(),
         },
+        TreeLine::BeadSession(i, j) => {
+            let bead = rows.get(i)?.id.clone();
+            let name = app.session_rows_of(&bead).get(j)?.session.name.clone();
+            Target::Session { bead, name }
+        }
         TreeLine::Terminal(i, j) => {
             let bead = rows.get(i)?.id.clone();
             let name = app.terminals_of(&bead).get(j)?.name.clone();

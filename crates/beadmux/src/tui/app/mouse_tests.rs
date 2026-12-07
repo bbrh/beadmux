@@ -348,7 +348,8 @@ fn clicks_and_the_wheel_select_terminal_rows() {
         Some("bdmsh-bdm-bdtest-hkd_2-1a2b3c4d-2")
     );
 
-    // The wheel moves through the terminal rows as `j` and `k` do.
+    // The wheel moves through the terminal rows and the session row of the
+    // agent as `j` and `k` do.
     wheel(&mut app, true, (x, node));
     assert_eq!(
         terminal(&app).as_deref(),
@@ -357,9 +358,12 @@ fn clicks_and_the_wheel_select_terminal_rows() {
     wheel(&mut app, true, (x, node));
     assert_eq!(selected(&app), "bdtest-hkd.2");
     assert_eq!(terminal(&app), None);
-    wheel(&mut app, false, (x, node));
-    wheel(&mut app, false, (x, node));
-    wheel(&mut app, false, (x, node));
+    assert!(app.selected_session_row().is_some());
+    wheel(&mut app, true, (x, node));
+    assert!(app.selected_session_row().is_none());
+    for _ in 0..4 {
+        wheel(&mut app, false, (x, node));
+    }
     assert_eq!(selected(&app), "bdtest-hkd.1");
     assert_eq!(terminal(&app), None);
 
@@ -367,6 +371,33 @@ fn clicks_and_the_wheel_select_terminal_rows() {
     click_on(&mut app, "$ node", tree);
     click_on(&mut app, "bdtest-hkd.2", tree);
     assert_eq!(terminal(&app), None);
+}
+
+#[test]
+fn a_click_selects_a_session_row_and_its_session() {
+    let mut app = loaded(120, 30);
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Idle, 2),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let tree = tree_area(&app);
+    let row = |app: &App| app.selected_session_row().map(|s| s.session.name.clone());
+    let name = |app: &App| app.selected_session().map(|s| s.session.name.clone());
+
+    let cmds = click_on(&mut app, "claude · started 10:00", tree);
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    assert_eq!(row(&app).as_deref(), Some("bdm-bdtest-hkd_2"));
+    assert!(!starts_something(&cmds));
+    assert!(app.focus.is_none(), "a click gives no focus");
+    click_on(&mut app, "claude · started 10:02", tree);
+    assert_eq!(row(&app).as_deref(), Some("bdm-bdtest-hkd_2-2"));
+    assert_eq!(name(&app).as_deref(), Some("bdm-bdtest-hkd_2-2"));
+
+    // The bead row keeps its own session: the running one.
+    click_on(&mut app, "bdtest-hkd.2", tree);
+    assert_eq!(row(&app), None);
+    assert_eq!(name(&app).as_deref(), Some("bdm-bdtest-hkd_2"));
 }
 
 #[test]
