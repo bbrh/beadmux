@@ -1407,13 +1407,15 @@ this client. `-N` prevents a new server, and `ignore-size` keeps the window
 size. The client is not read-only: while a read-only client is attached,
 tmux refuses the `send-keys` of the live focus with `client is read-only`.
 The mirror gives the bytes to a `vt100` parser, which keeps a copy of the
-screen: the cells with their colors and attributes, the cursor and the
-alternate screen flag.
+screen: the cells with their colors and attributes, the cursor, the
+alternate screen flag and the mouse modes.
 
 - **The first screen** comes from a capture through the same client:
   `capture-pane -p -e -N` and `display-message -p` with the pane id, the
-  size, the cursor, the alternate screen flag, the scroll region and the
-  origin mode, in one command line. tmux sends the reply after the output
+  size, the cursor, the alternate screen flag, the scroll region, the
+  origin mode and the mouse modes (`#{mouse_standard_flag}`,
+  `#{mouse_button_flag}`, `#{mouse_all_flag}` and `#{mouse_sgr_flag}`), in
+  one command line. tmux sends the reply after the output
   that it read before the command, so the output after the reply applies
   to the captured screen. The parser gets the rows, then the state.
 - **A resync** (a new capture through the client) follows a `%layout-change`
@@ -1443,8 +1445,8 @@ alternate screen flag.
 view): `PaneStream` runs `tmux capture-pane -p -e -N -t <name>`, with
 `-S -<offset>` for a scroll offset. The same tmux call runs
 `display-message -p` for the cursor, for `#{alternate_on}` (true when
-the program in the pane uses the alternate screen) and for
-`#{history_size}`. A capture starts at the first history line when the
+the program in the pane uses the alternate screen), for
+`#{history_size}` and for the mouse modes. A capture starts at the first history line when the
 history is shorter than the offset, so the history size gives the pane line
 of each captured line (9.9). A frame of a mirror has no history size.
 `ansi-to-tui` converts
@@ -1471,9 +1473,18 @@ The scroll keys of the Agent view (9.3) have two modes:
 - **Alternate screen**: the program in the pane uses the alternate screen,
   for example Claude Code with the setting `"tui": "fullscreen"`. tmux
   keeps no history for this screen, and the program keeps its own scroll
-  position. Thus the scroll keys go to the agent. `PgUp` and `Ctrl-u` send
-  `PPage`, and `PgDn` and `Ctrl-d` send `NPage`. Claude Code scrolls a half
-  screen for each key. `Esc` and the live focus send `C-End`: Claude Code
+  position. Thus the scroll keys go to the agent. `Ctrl-u` sends `PPage`,
+  and `Ctrl-d` sends `NPage`. Claude Code scrolls a half screen for each
+  key. A frame tells if the program reads the mouse in the SGR encoding: a
+  tracking mode (1000, 1002 or 1003) and mode 1006, as Claude Code in the
+  fullscreen mode. Claude Code scrolls a few lines only for a wheel event,
+  because no key has the line scroll by default. Thus `PgUp` and `PgDn`
+  send one wheel event for such a program: the bytes
+  `ESC [ < 64 ; 1 ; 1 M` (up) or `65` (down) at the first pane cell, with
+  `send-keys -H`. The setting `/scroll-speed` of Claude Code sets the lines
+  of one wheel event. For a program that does not read the mouse, `PgUp`
+  sends `PPage` and `PgDn` sends `NPage`. An SGR sequence would be text
+  for this program. `Esc` and the live focus send `C-End`: Claude Code
   goes to the latest message. `bdm` sends `C-End` only to a pane that a
   `bdm` scroll key scrolled. The status line shows `scrolled · esc live` for
   this pane. A frame in the alternate screen sets the scroll offset to 0.
@@ -2994,10 +3005,11 @@ Tests call `update` directly with messages. They do not need a terminal,
 
 When the selected bead has an agent session, the right panel shows the mode
 that the user selected last. When the bead has no agent session, the panel
-shows Details. The tree keeps the focus. `PgUp`, `PgDn`, `Ctrl-u` and `Ctrl-d`
-scroll the right panel. In the Agent view, the scroll uses the history of the
-pane, or sends the scroll keys to the agent when the agent uses the alternate
-screen (8.7). `Esc` goes back to the live end.
+shows Details. The tree keeps the focus. `PgUp` and `PgDn` scroll the right
+panel 3 lines, and `Ctrl-u` and `Ctrl-d` a half page. In the Agent view, the
+scroll uses the history of the pane, or sends wheel events or the scroll keys
+to the agent when the agent uses the alternate screen (8.7). `Esc` goes back
+to the live end.
 
 ### 9.4 Live focus
 
@@ -3469,11 +3481,15 @@ terminal too.
   - over the tree panel moves the selection one row for each wheel event,
     as `j` and `k` do.
   - over the right panel scrolls as the scroll keys do (9.3). The Details
-    view and the pane history move 3 lines for each wheel event. For a
-    pane in the alternate screen (`App::alternate_session`), the TUI sends
-    one `PPage` or `NPage` for each 3 wheel events in the same direction,
-    because one key scrolls a half screen in Claude Code. A change of the
-    direction starts the count again.
+    view and the pane history move 3 lines for each wheel event. A pane in
+    the alternate screen (`App::alternate_session`) whose program reads the
+    mouse in the SGR encoding gets one wheel event for each wheel event
+    (8.7). The event goes to the pane cell below the mouse, and a position
+    above the pane goes to the first pane row. Claude Code then scrolls as
+    with the wheel in its own terminal. For another pane in the alternate
+    screen, the TUI sends one `PPage` or `NPage` for each 3 wheel events in
+    the same direction, because one key scrolls a half screen in Claude
+    Code. A change of the direction starts the count again.
   - while the help is open, at each position, scrolls the help 3 lines.
 - A drag with the left button selects text (`select.rs`):
   - The press starts a selection in the content area of its panel: the

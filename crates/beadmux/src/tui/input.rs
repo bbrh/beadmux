@@ -12,6 +12,8 @@ pub enum AgentInput {
     Key(String),
     /// The text of a bracketed paste.
     Paste(String),
+    /// Bytes that tmux writes as they are (`send-keys -H`).
+    Bytes(Vec<u8>),
 }
 
 /// One tmux call for a run of inputs of the same kind.
@@ -20,23 +22,34 @@ pub enum Batch {
     Text(String),
     Keys(Vec<String>),
     Paste(String),
+    Bytes(Vec<u8>),
 }
 
 /// Joins consecutive inputs of the same kind, in order. Consecutive text
-/// becomes one text, and consecutive keys become one key list. Each paste
-/// stays a separate paste.
+/// becomes one text, consecutive keys become one key list, and consecutive
+/// bytes become one byte list. Each paste stays a separate paste.
 pub fn batches(inputs: impl IntoIterator<Item = AgentInput>) -> Vec<Batch> {
     let mut out: Vec<Batch> = Vec::new();
     for input in inputs {
         match (out.last_mut(), input) {
             (Some(Batch::Text(text)), AgentInput::Text(more)) => text.push_str(&more),
             (Some(Batch::Keys(keys)), AgentInput::Key(key)) => keys.push(key),
+            (Some(Batch::Bytes(bytes)), AgentInput::Bytes(more)) => bytes.extend(more),
             (_, AgentInput::Text(text)) => out.push(Batch::Text(text)),
             (_, AgentInput::Key(key)) => out.push(Batch::Keys(vec![key])),
             (_, AgentInput::Paste(text)) => out.push(Batch::Paste(text)),
+            (_, AgentInput::Bytes(bytes)) => out.push(Batch::Bytes(bytes)),
         }
     }
     out
+}
+
+/// A wheel event in the SGR mouse encoding (mode 1006) at the pane cell
+/// `column`, `row`, from 0.
+pub fn wheel(up: bool, column: u16, row: u16) -> AgentInput {
+    let button = if up { 64 } else { 65 };
+    let (x, y) = (u32::from(column) + 1, u32::from(row) + 1);
+    AgentInput::Bytes(format!("\x1b[<{button};{x};{y}M").into_bytes())
 }
 
 /// Maps a terminal key to the input for tmux. Returns `None` for a key that
@@ -253,6 +266,8 @@ mod tests {
             AgentInput::Paste("p2".into()),
             AgentInput::Text("c".into()),
             AgentInput::Key("BTab".into()),
+            AgentInput::Bytes(b"ab".to_vec()),
+            AgentInput::Bytes(b"c".to_vec()),
         ];
         assert_eq!(
             batches(inputs),
@@ -263,9 +278,22 @@ mod tests {
                 Batch::Paste("p2".into()),
                 Batch::Text("c".into()),
                 Batch::Keys(vec!["BTab".into()]),
+                Batch::Bytes(b"abc".to_vec()),
             ]
         );
         assert!(batches([]).is_empty());
+    }
+
+    #[test]
+    fn wheel_events_use_the_sgr_encoding_from_cell_one() {
+        assert_eq!(
+            wheel(true, 0, 0),
+            AgentInput::Bytes(b"\x1b[<64;1;1M".to_vec())
+        );
+        assert_eq!(
+            wheel(false, 79, 23),
+            AgentInput::Bytes(b"\x1b[<65;80;24M".to_vec())
+        );
     }
 
     #[test]

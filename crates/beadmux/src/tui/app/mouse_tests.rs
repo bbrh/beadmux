@@ -525,6 +525,7 @@ fn the_wheel_scrolls_the_pane_history_and_pages_an_alternate_screen() {
             cursor: None,
             alternate: true,
             history: None,
+            mouse: false,
         },
     );
     let mut send = |up: bool| inputs(&wheel(&mut app, up, at));
@@ -547,6 +548,44 @@ fn the_wheel_scrolls_the_pane_history_and_pages_an_alternate_screen() {
     assert!(inputs(&wheel(&mut app, true, at)).is_empty());
     assert!(inputs(&wheel(&mut app, true, at)).is_empty());
     assert_eq!(inputs(&wheel(&mut app, true, at)), [key_input("PPage")]);
+}
+
+#[test]
+fn the_wheel_goes_to_an_alternate_screen_that_reads_the_mouse() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_1".to_owned(),
+            scrollback: 0,
+            text: Text::raw("> hi"),
+            cursor: None,
+            alternate: true,
+            history: None,
+            mouse: true,
+        },
+    );
+    let pane = pane_area(right_area(&app));
+    let at = (pane.x + 10, pane.y + 4);
+    // One wheel event for each wheel event, at the pane cell below the
+    // mouse.
+    assert_eq!(
+        inputs(&wheel(&mut app, true, at)),
+        [input::wheel(true, 10, 4)]
+    );
+    assert_eq!(
+        inputs(&wheel(&mut app, false, at)),
+        [input::wheel(false, 10, 4)]
+    );
+    assert_eq!(app.agent_scroll, 0, "the pane has no history");
+    assert!(app.pane_scrolled.contains("bdm-bdtest-hkd_1"));
+    // The status line above the pane gives the first pane row.
+    let status = (pane.x + 3, pane.y - 1);
+    assert_eq!(
+        inputs(&wheel(&mut app, true, status)),
+        [input::wheel(true, 3, 0)]
+    );
 }
 
 #[test]
@@ -846,6 +885,7 @@ fn the_live_focus_takes_the_selection_in_the_right_panel() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     update(&mut app, key(KeyCode::Enter));
@@ -1273,6 +1313,7 @@ fn pane_frame(scrollback: u32, history: Option<u32>, lines: Range<i64>) -> Msg {
         cursor: None,
         alternate: false,
         history,
+        mouse: false,
     }
 }
 
@@ -1398,6 +1439,7 @@ fn a_pane_in_the_alternate_screen_does_not_scroll_for_a_drag() {
             cursor: None,
             alternate: true,
             history: None,
+            mouse: false,
         },
     );
     let (x, y) = locate(&app, "screen", pane);

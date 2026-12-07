@@ -14,7 +14,7 @@ Press `?` in `bdm` to see and search these keys.
 | `M` | Show your open pull requests or the open pull requests of all authors in the section `Pull requests` |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
-| `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output. `Esc` goes back to the live end |
+| `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
 | `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent. On a pull request row, start a review agent in a new detached worktree (ARCHITECTURE 8.17) |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
@@ -54,7 +54,7 @@ Press `?` in `bdm` to see and search these keys.
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
 | Drag in a panel | Select text in the panel. A drag past the top or the bottom edge scrolls the Details view or the agent output. The release copies the text to the clipboard |
 | Wheel over the tree | Move the selection one row for each wheel step |
-| Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
+| Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, each wheel step goes to the agent, and Claude Code scrolls as with the wheel in its own terminal. When the program in the alternate screen does not read the mouse, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
 | Wheel while the help is open | Scroll the help |
 | Drag the line between the panels | Make the tree panel narrower or wider. Only on a screen of 100 columns or more. `bdm` keeps the width for the next start, as for `<` and `>` |
 

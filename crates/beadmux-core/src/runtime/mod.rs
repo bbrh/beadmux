@@ -57,7 +57,7 @@ use beadmux_tmux::{
     CaptureOpts, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, OPTION_TERMINAL,
     PaneInfo, Tmux, TmuxError,
 };
-pub use beadmux_tmux::{OPTION_WORKDIR, PaneCursor, PaneState};
+pub use beadmux_tmux::{OPTION_WORKDIR, PaneCursor, PaneMouse, PaneState};
 use chrono::{DateTime, Utc};
 pub use mirror::{MirrorStats, PaneMirror};
 use tokio::sync::{Mutex, Notify, watch};
@@ -1039,6 +1039,14 @@ impl Runtime {
     pub async fn send_keys(&self, name: &str, keys: &[&str]) -> Result<()> {
         self.live_pane(name)?;
         self.inner.tmux.send_keys(name, keys).await?;
+        Ok(())
+    }
+
+    /// Writes bytes to the input of a live agent or of a terminal, for
+    /// example an SGR mouse wheel event.
+    pub async fn send_bytes(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.live_pane(name)?;
+        self.inner.tmux.send_bytes(name, bytes).await?;
         Ok(())
     }
 

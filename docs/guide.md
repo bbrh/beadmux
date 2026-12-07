@@ -181,7 +181,8 @@ commit gives `±` again.
   row is selected, the right panel shows the project summary. On a session
   row of the section, `Tab` changes the right panel between the agent and
   the summary. In the narrow layout, `Enter` on the title row opens the
-  right panel. The summary is read-only, and `PgUp` `PgDn` scroll it. It has
+  right panel. The summary is read-only, and `PgUp` `PgDn` and `Ctrl-u`
+  `Ctrl-d` scroll it. It has
   these sections:
 
   ```text

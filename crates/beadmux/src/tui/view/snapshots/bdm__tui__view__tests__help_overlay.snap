@@ -23,7 +23,7 @@ expression: draw(&app)
 "│                  │ A           Show only beads with an agent                            │                  │"
 "│                  │ tab         Change the panel view                                    │                  │"
 "│                  │ < >         Make the tree panel narrower or wider                    │                  │"
-"│                  │ PgUp PgDn   Scroll the right panel                                   │                  │"
+"│                  │ PgUp PgDn   Scroll the right panel a few lines                       │                  │"
 "│                  │ ^u ^d       Scroll the right panel a half page                       │                  │"
 "│                  │                                                                      │                  │"
 "│                  │ Agents                                                               │                  │"

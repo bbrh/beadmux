@@ -1065,6 +1065,7 @@ fn frames_keep_the_cursor() {
             cursor: Some(cursor),
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     assert_eq!(app.frames["bdm-bdtest-hkd_1"].cursor, Some(cursor));
@@ -1095,15 +1096,13 @@ fn resume_an_exited_agent() {
 fn scrolling_the_agent_view_changes_the_capture() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
-    let page = app.page();
+    let lines = u32::try_from(WHEEL_LINES).unwrap_or(0);
+    let half = u32::try_from(app.page() / 2).unwrap_or(0);
     let cmds = update(&mut app, key(KeyCode::PageUp));
     let target = stream_target(&cmds).flatten();
-    assert_eq!(
-        target.map(|t| t.scrollback),
-        Some(u32::try_from(page).unwrap_or(0))
-    );
+    assert_eq!(target.map(|t| t.scrollback), Some(lines), "a few lines");
     update(&mut app, ctrl('u'));
-    assert!(app.agent_scroll > u32::try_from(page).unwrap_or(0));
+    assert_eq!(app.agent_scroll, lines + half, "a half page");
     update(&mut app, ctrl('d'));
     update(&mut app, key(KeyCode::PageDown));
     assert_eq!(app.agent_scroll, 0);
@@ -1125,7 +1124,74 @@ fn alternate_frame(scrollback: u32) -> Msg {
         cursor: None,
         alternate: true,
         history: None,
+        mouse: false,
     }
+}
+
+/// A frame of the agent on `bdtest-hkd.1` in the alternate screen, with
+/// the mouse in the SGR encoding, as Claude Code in the fullscreen mode.
+fn mouse_frame() -> Msg {
+    Msg::PaneFrame {
+        name: "bdm-bdtest-hkd_1".to_owned(),
+        scrollback: 0,
+        text: Text::raw("> hi"),
+        cursor: None,
+        alternate: true,
+        history: None,
+        mouse: true,
+    }
+}
+
+#[test]
+fn scroll_keys_send_wheel_events_to_an_agent_that_reads_the_mouse() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, mouse_frame());
+    let mut cmds = Vec::new();
+    for msg in [
+        key(KeyCode::PageUp),
+        key(KeyCode::PageDown),
+        ctrl('u'),
+        ctrl('d'),
+    ] {
+        cmds.extend(update(&mut app, msg));
+    }
+    assert_eq!(
+        inputs(&cmds),
+        [
+            input::wheel(true, 0, 0),
+            input::wheel(false, 0, 0),
+            key_input("PPage"),
+            key_input("NPage"),
+        ]
+    );
+    assert_eq!(app.agent_scroll, 0, "the pane has no history");
+    assert!(app.pane_scrolled.contains("bdm-bdtest-hkd_1"));
+    let cmds = update(&mut app, key(KeyCode::Esc));
+    assert_eq!(inputs(&cmds), [key_input("C-End")]);
+    assert!(app.pane_scrolled.is_empty());
+}
+
+#[test]
+fn row_keys_in_a_narrow_agent_panel_send_wheel_events() {
+    let mut app = loaded(80, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, mouse_frame());
+    let cmds = [press(&mut app, 'k'), press(&mut app, 'J')].concat();
+    let down = input::wheel(false, 0, 0);
+    // `J` scrolls 13 lines: one wheel event for each 3 lines.
+    assert_eq!(
+        inputs(&cmds),
+        [
+            input::wheel(true, 0, 0),
+            down.clone(),
+            down.clone(),
+            down.clone(),
+            down,
+        ]
+    );
+    assert_eq!(selected(&app), "bdtest-hkd.1");
 }
 
 #[test]
@@ -1239,6 +1305,7 @@ fn frames_for_an_old_target_are_dropped() {
         cursor: None,
         alternate: false,
         history: None,
+        mouse: false,
     };
     update(&mut app, frame(7));
     assert!(app.frames.is_empty());
@@ -1261,11 +1328,18 @@ fn details_scroll_stops_at_the_end() {
     let mut app = loaded(120, 12);
     select(&mut app, "bdtest-hkd.2");
     update(&mut app, key(KeyCode::Tab));
+    let max = app.detail_max_scroll();
+    assert!(max > 3);
+    update(&mut app, key(KeyCode::PageDown));
+    assert_eq!(app.detail_scroll, 3, "a few lines");
+    update(&mut app, ctrl('d'));
+    assert_eq!(
+        app.detail_scroll,
+        max.min(3 + app.page().unsigned_abs() / 2)
+    );
     for _ in 0..20 {
         update(&mut app, key(KeyCode::PageDown));
     }
-    let max = app.detail_max_scroll();
-    assert!(max > 0);
     assert_eq!(app.detail_scroll, max);
     press(&mut app, 'j');
     assert_eq!(app.detail_scroll, 0, "a new selection scrolls to the top");
