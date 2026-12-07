@@ -7,7 +7,8 @@ pub enum TmuxError {
     #[error("tmux is not installed or is not on the PATH")]
     NotInstalled,
 
-    /// No tmux server runs on the socket.
+    /// No tmux server runs on the socket, or the server has no session.
+    /// A server without a session exits when its last client goes.
     #[error("no tmux server runs on the socket")]
     NoServer,
 
@@ -56,7 +57,6 @@ impl TmuxError {
 
 /// Maps the stderr text of a failed tmux call to a specific error.
 pub(crate) fn classify(stderr: &str, session: Option<&str>) -> Option<TmuxError> {
-    let session = || session.unwrap_or_default().to_owned();
     // tmux 3.3 prints "server exited unexpectedly" for a short time after
     // kill-server.
     if stderr.contains("no server running")
@@ -67,6 +67,17 @@ pub(crate) fn classify(stderr: &str, session: Option<&str>) -> Option<TmuxError>
     {
         return Some(TmuxError::NoServer);
     }
+    // tmux finds the current session before it reads the -t of a command.
+    // A server without a session gives this error for each command with a
+    // target, also for `list-panes -a`. The server is in this state after
+    // its last session ends, until its last client goes.
+    if stderr.contains("no current target") {
+        return Some(match session {
+            Some(name) => TmuxError::NoSession(name.to_owned()),
+            None => TmuxError::NoServer,
+        });
+    }
+    let session = || session.unwrap_or_default().to_owned();
     if stderr.contains("duplicate session") {
         return Some(TmuxError::DuplicateSession(session()));
     }
@@ -95,6 +106,7 @@ mod tests {
             "error connecting to /private/tmp/tmux-501/x (No such file or directory)",
             "error connecting to /tmp/tmux-1000/x (Connection refused)",
             "server exited unexpectedly",
+            "no current target",
         ];
         for text in no_server {
             assert!(
@@ -106,6 +118,7 @@ mod tests {
             "can't find session: bdm-x",
             "no such session: =bdm-x:",
             "can't find pane: =bdm-x",
+            "no current target",
         ];
         for text in missing {
             match classify(text, Some("bdm-x")) {

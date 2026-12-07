@@ -149,7 +149,8 @@ impl Tmux {
     ///
     /// [`PaneInfo::attached`] counts only the clients that are not in
     /// control mode, so a [`ControlClient`] does not make a session
-    /// attached. When no server runs, the result is an empty list.
+    /// attached. When no server runs, or when the server has no session,
+    /// the result is an empty list.
     pub async fn list_panes(&self) -> Result<Vec<PaneInfo>, TmuxError> {
         let mut args = strings(&["list-panes", "-a", "-F", LIST_PANES_FORMAT, SEPARATOR]);
         args.extend(strings(&[

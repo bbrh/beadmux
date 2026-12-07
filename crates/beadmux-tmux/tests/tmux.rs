@@ -30,9 +30,14 @@ struct TestServer {
 
 impl TestServer {
     fn new() -> Self {
+        Self::with_config_file(Path::new("/dev/null"))
+    }
+
+    /// A server that reads the configuration file `path` when it starts.
+    fn with_config_file(path: &Path) -> Self {
         let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
         let socket = format!("bdm-test-{}-{n}", std::process::id());
-        let tmux = Tmux::new(socket.clone()).with_config_file("/dev/null");
+        let tmux = Tmux::new(socket.clone()).with_config_file(path);
         Self { tmux, socket }
     }
 }
@@ -416,6 +421,40 @@ async fn no_server_gives_empty_list() {
     tmux.kill_server().await.expect("kill server");
     let missing = tmux.kill_session("bdm-none").await.expect_err("no session");
     assert!(missing.is_not_found());
+}
+
+/// A server is without a session after its last session ends, until its
+/// last client goes. Then tmux gives "no current target" for each command
+/// with a target, also for `list-panes -a`.
+#[tokio::test]
+async fn server_without_a_session_gives_empty_list() {
+    let dir = temp_dir();
+    // With exit-empty off, the server keeps running without a session.
+    let config = dir.path().join("tmux.conf");
+    std::fs::write(&config, "set-option -s exit-empty off\n").expect("write config");
+    let server = TestServer::with_config_file(&config);
+    let tmux = &server.tmux;
+    tmux.new_session(&spec("bdm-gone", dir.path(), &["cat"]))
+        .await
+        .expect("new session");
+    tmux.kill_session("bdm-gone").await.expect("kill session");
+
+    assert!(tmux.list_panes().await.expect("list panes").is_empty());
+    assert!(!tmux.has_session("bdm-gone").await.expect("has session"));
+    // NoSession, not NoServer: the server still runs.
+    let opts = CaptureOpts::default();
+    let results = [
+        tmux.kill_session("bdm-gone").await.err(),
+        tmux.capture("bdm-gone", &opts).await.err(),
+        tmux.send_keys("bdm-gone", &["Enter"]).await.err(),
+        tmux.display("bdm-gone", "#{session_name}").await.err(),
+    ];
+    for (i, result) in results.iter().enumerate() {
+        assert!(
+            matches!(result, Some(TmuxError::NoSession(name)) if name == "bdm-gone"),
+            "call {i}: {result:?}"
+        );
+    }
 }
 
 #[tokio::test]
