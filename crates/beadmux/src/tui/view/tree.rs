@@ -1,6 +1,6 @@
 //! The tree panel.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 
 use beadmux_beads::{BeadId, BeadTree, MarkSummary, TreeRow};
@@ -95,7 +95,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .filter(|_| terminal.is_none() && pr.is_none());
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
-    let work = beads_with_work(&app.sessions);
+    let work = work_of_beads(app);
     let mut parts: Vec<Option<RowParts>> = rows
         .iter()
         .map(|row| {
@@ -153,32 +153,54 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     None
 }
 
-/// The beads with a worktree that has changes that are not committed, or
-/// commits that are not in the base branch. Exited sessions count too: their
-/// work stays in the worktree.
-fn beads_with_work(sessions: &[SessionView]) -> HashSet<&str> {
-    sessions
+/// The work of a bead in its worktrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// A worktree has work that no open pull request has.
+    Local,
+    /// Open pull requests have all the work of the worktrees.
+    Sent,
+}
+
+/// The work of each bead with a worktree that has changes that are not
+/// committed, or commits that are not in the base branch. Exited sessions
+/// count too: their work stays in the worktree.
+fn work_of_beads(app: &App) -> HashMap<&str, Work> {
+    let mut work = HashMap::new();
+    let sessions = app
+        .sessions
         .iter()
         // The commits of a review worktree are the commits of the pull
         // request, not work of the bead.
         .filter(|view| !view.session.is_review())
-        .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()))
-        .map(|view| view.session.bead_id.as_str())
-        .collect()
+        .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()));
+    for view in sessions {
+        let this = if app.work_sent(view) {
+            Work::Sent
+        } else {
+            Work::Local
+        };
+        let bead = work.entry(view.session.bead_id.as_str()).or_insert(this);
+        if this == Work::Local {
+            *bead = Work::Local;
+        }
+    }
+    work
 }
 
 /// The marker after the agent glyph of the bead `id`: the push marker while
 /// `bdm` pushes a branch of the bead and opens its pull request, else the
-/// worktree marker when the bead is in `work`.
-fn work_mark(app: &App, work: &HashSet<&str>, id: &BeadId) -> Option<Span<'static>> {
+/// marker of the work of the bead in `work`.
+fn work_mark(app: &App, work: &HashMap<&str, Work>, id: &BeadId) -> Option<Span<'static>> {
     if app.sending_pr(id) {
         let style = theme::push(app.animation);
-        Some(Span::styled(theme::PUSH_GLYPH.to_string(), style))
-    } else if work.contains(id.as_str()) {
-        Some(Span::styled(theme::WORK_GLYPH.to_string(), theme::work()))
-    } else {
-        None
+        return Some(Span::styled(theme::PUSH_GLYPH.to_string(), style));
     }
+    let (glyph, style) = match work.get(id.as_str())? {
+        Work::Local => (theme::WORK_GLYPH, theme::work()),
+        Work::Sent => (theme::SENT_GLYPH, theme::sent()),
+    };
+    Some(Span::styled(glyph.to_string(), style))
 }
 
 /// Colors the selected row, with one column of the padding on each side.
@@ -613,7 +635,7 @@ fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'s
 /// example `● ●1 ◆1`. The glyph shows the most urgent session: `own` has
 /// the most urgent mark first. With more than one session, the number of
 /// sessions follows: `◆×2`. The marker `work` follows the glyph: `✕±`, or
-/// `✕↑` during a push.
+/// `✕↑` during a push and when open pull requests have all the work.
 fn marks(
     own: &[AgentMark],
     descendants: &MarkSummary<AgentMark>,

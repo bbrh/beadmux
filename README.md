@@ -65,7 +65,11 @@ collapsed parent shows the number of agents in its subtree. `±` after an
 agent marker tells that a worktree of the bead has changes that are not
 committed, or commits that are not merged into the base branch. A blinking
 `↑` replaces `±` while `bdm` pushes the branch of the bead and opens its
-pull request, until the list of pull requests loads again.
+pull request, until the list of pull requests loads again. A green `↑`
+replaces `±` when open pull requests have all the work of the worktrees:
+no changes that are not committed, and the head commit of each branch is
+the head commit of an open pull request in the list. A new change or a new
+commit gives `±` again.
 
 ## Features in version 1
 
@@ -291,7 +295,8 @@ pull request, until the list of pull requests loads again.
   description of the bead and the commit subjects. `bdm` shows the URL and
   adds the comment `PR: <url>` to the bead with `bd comments add`. The tree
   shows a blinking `↑` on the bead from `u` until the list of pull requests
-  loads again. See ARCHITECTURE 8.15.
+  loads again, then a green `↑` while the pull request has all the work of
+  the worktree. See ARCHITECTURE 8.15.
 - The section `Pull requests` below `⌂ Project root` lists the open pull
   requests of the repository: by default your pull requests (`gh pr list
   --author @me`), and with `M` the pull requests of all authors. Each row

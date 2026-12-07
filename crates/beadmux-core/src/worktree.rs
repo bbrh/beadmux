@@ -25,13 +25,14 @@
 //! history ([`delete_merged_branch`]).
 //!
 //! [`StateCheck`] reads the git state of a worktree: the files with changes
-//! that are not committed, and the commits of the branch that are not merged
-//! into the base branch. The base branch is the setting `agent.base_branch`,
-//! else the branch of the main worktree ([`main_branch`]). A commit is merged
-//! when it is in the history of the base branch, when the base branch has a
-//! commit with the same change (`--cherry-pick`, for example after a rebase
-//! merge), or when it is in the history of the head of a merged pull request
-//! ([`crate::merged`], for example after a squash merge).
+//! that are not committed, the head commit of the branch, and the commits of
+//! the branch that are not merged into the base branch. The base branch is
+//! the setting `agent.base_branch`, else the branch of the main worktree
+//! ([`main_branch`]). A commit is merged when it is in the history of the
+//! base branch, when the base branch has a commit with the same change
+//! (`--cherry-pick`, for example after a rebase merge), or when it is in
+//! the history of the head of a merged pull request ([`crate::merged`], for
+//! example after a squash merge).
 //!
 //! [`base_branches`] lists the branches that a pull request can go to: the
 //! base branch first, then the local branches, then the branches of
@@ -140,6 +141,10 @@ pub struct WorktreeCounts {
     pub unmerged_commits: u32,
     /// The base branch, for example `main`.
     pub base: String,
+    /// The head commit of the session branch. `None` when the worktree has
+    /// another branch or a detached `HEAD` checked out, or before the first
+    /// commit.
+    pub head: Option<String>,
 }
 
 impl WorktreeCounts {
@@ -854,13 +859,13 @@ impl StateCheck {
         Ok(())
     }
 
-    /// Reads the git state of a worktree: `git status` for the files with
-    /// changes, and `git rev-list --count --cherry-pick --right-only
-    /// <base>...<branch> ^<head>...` for the commits that are not merged.
-    /// `--cherry-pick` leaves out a commit whose change the base branch has,
-    /// and each `^<head>` the commits of a merged pull request
-    /// ([`StateCheck::use_merged`]). Both calls use `--no-optional-locks`
-    /// and a short time limit.
+    /// Reads the git state of a worktree: `git status --branch` for the
+    /// files with changes and the head commit, and `git rev-list --count
+    /// --cherry-pick --right-only <base>...<branch> ^<head>...` for the
+    /// commits that are not merged. `--cherry-pick` leaves out a commit whose
+    /// change the base branch has, and each `^<head>` the commits of a
+    /// merged pull request ([`StateCheck::use_merged`]). Both calls use
+    /// `--no-optional-locks` and a short time limit.
     pub(crate) async fn run(&self, tree: &Worktree) -> Result<WorktreeCounts> {
         let unusable = |reason: &str| CoreError::WorktreeState {
             path: tree.path.clone(),
@@ -885,11 +890,12 @@ impl StateCheck {
             "status".into(),
             "--porcelain=v2".into(),
             "-z".into(),
+            "--branch".into(),
+            "--no-ahead-behind".into(),
             "--untracked-files=all".into(),
             "--ignore-submodules=dirty".into(),
         ]);
-        let (changed_files, untracked_files) =
-            parse_status(&run_git(&tree.path, &status, STATE_TIMEOUT).await?);
+        let status = GitStatus::parse(&run_git(&tree.path, &status, STATE_TIMEOUT).await?);
         let mut count = pinned.to_vec();
         count.extend([
             "rev-list".into(),
@@ -907,11 +913,15 @@ impl StateCheck {
             .trim()
             .parse()
             .map_err(|_| unusable(&format!("git rev-list gave {count:?}")))?;
+        // The commit count is for the branch of the record, so the head
+        // commit must be of that branch too.
+        let on_branch = status.branch.as_deref() == Some(tree.branch.as_str());
         Ok(WorktreeCounts {
-            changed_files,
-            untracked_files,
+            changed_files: status.changed,
+            untracked_files: status.untracked,
             unmerged_commits,
             base: self.base.clone(),
+            head: status.oid.filter(|_| on_branch),
         })
     }
 }
@@ -1024,27 +1034,6 @@ fn read_admin_dirs(dir: &Path) -> Result<HashMap<PathBuf, PathBuf>> {
         }
     }
     Ok(out)
-}
-
-/// Counts the entries of `git status --porcelain=v2 -z`: the changed files
-/// (ordinary, renamed or copied, and unmerged entries) and the untracked
-/// files.
-fn parse_status(text: &str) -> (u32, u32) {
-    let (mut changed, mut untracked) = (0u32, 0u32);
-    let mut fields = text.split('\0');
-    while let Some(entry) = fields.next() {
-        match entry.split_once(' ').map(|(kind, _)| kind) {
-            Some("1" | "u") => changed = changed.saturating_add(1),
-            Some("2") => {
-                changed = changed.saturating_add(1);
-                // The original path of a rename or a copy is a field of its own.
-                fields.next();
-            }
-            Some("?") => untracked = untracked.saturating_add(1),
-            _ => {}
-        }
-    }
-    (changed, untracked)
 }
 
 pub(crate) fn parse_worktree_list(text: &str) -> Vec<Listed> {
@@ -1318,16 +1307,6 @@ prunable gitdir file points to non-existent location
     }
 
     #[test]
-    fn status_entries_give_changed_and_untracked_files() {
-        let text = "1 .M N... 100644 100644 100644 a a src/lib.rs\0\
-                    2 R. N... 100644 100644 100644 a a R100 new name.rs\0old name.rs\0\
-                    u UU N... 100644 100644 100644 100644 a b c both.rs\0\
-                    ? notes.txt\0? dir/2 x.txt\0";
-        assert_eq!(parse_status(text), (3, 2));
-        assert_eq!(parse_status(""), (0, 0));
-    }
-
-    #[test]
     fn root_status_gives_the_branch_and_the_files_with_changes() {
         let text = "# branch.oid 4f2a\0# branch.head bead/x-2\0\
                     # branch.upstream origin/x\0# branch.ab +1 -0\0\
@@ -1519,6 +1498,15 @@ prunable gitdir file points to non-existent location
         run(&root, &["merge", "-q", "--squash", &tree.branch]);
         run(&root, &["commit", "-q", "-m", "squash"]);
         assert_eq!(counts(&root, &tree).await, (0, 0, 2));
+
+        // The head commit of the branch. A worktree with another branch or a
+        // detached `HEAD` checked out gives no head commit.
+        let head = stdout(&tree.path, &["rev-parse", "HEAD"]).await;
+        assert_eq!(check(&root, &tree, None).await.unwrap().head, Some(head));
+        run(&tree.path, &["checkout", "-q", "-b", "other"]);
+        assert_eq!(check(&root, &tree, None).await.unwrap().head, None);
+        run(&tree.path, &["checkout", "-q", "--detach"]);
+        assert_eq!(check(&root, &tree, None).await.unwrap().head, None);
 
         // A base branch that does not exist.
         let err = check(&root, &tree, Some("no-such-branch"))

@@ -8,9 +8,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use beadmux_beads::BeadId;
-use beadmux_core::ReviewBrief;
 use beadmux_core::config::PrScope;
 use beadmux_core::pr_list::{self, OpenPullRequest};
+use beadmux_core::runtime::SessionView;
+use beadmux_core::{ReviewBrief, WorktreeState};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{App, Cmd, Level, PROJECT_CHROME, PROJECT_ID, ProjectRow, SubRow};
@@ -232,6 +233,27 @@ impl App {
             .filter(|gone| gone.bead == id.as_str())
             .map(PrItem::Gone);
         open.chain(gone).collect()
+    }
+
+    /// True when an open pull request of the list has all the work of the
+    /// worktree of `view`: the worktree has no change that is not committed,
+    /// and the head commit of its branch is the head commit of the pull
+    /// request.
+    pub fn work_sent(&self, view: &SessionView) -> bool {
+        let (Some(tree), Some(WorktreeState::Known(counts))) =
+            (&view.session.worktree, &view.worktree_state)
+        else {
+            return false;
+        };
+        let Some(head) = &counts.head else {
+            return false;
+        };
+        counts.uncommitted() == 0
+            && self
+                .prs
+                .all()
+                .iter()
+                .any(|pr| pr.session_branch() == Some(tree.branch.as_str()) && pr.head_oid == *head)
     }
 
     /// The selected pull request row: a row of the section, or a row below

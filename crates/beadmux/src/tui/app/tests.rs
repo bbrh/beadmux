@@ -403,6 +403,7 @@ fn exited_sessions() -> Arc<Vec<SessionView>> {
             untracked_files: 1,
             unmerged_commits: 4,
             base: "main".to_owned(),
+            head: None,
         },
     ));
     Arc::new(vec![tree, session("bdtest-hkd.1", exited)])
@@ -2020,7 +2021,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 70);
+    let mut tall = loaded(110, 71);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));
@@ -3709,6 +3710,7 @@ fn changes_that_are_not_committed_need_a_confirmation() {
         untracked_files: 1,
         unmerged_commits: 1,
         base: "main".to_owned(),
+        head: None,
     };
     let mut app = app_with_worktree(Some(counts));
     press(&mut app, 'u');
