@@ -27,6 +27,24 @@ fn terminal(app: &App) -> Option<&str> {
     app.selected_terminal().map(|t| t.name.as_str())
 }
 
+/// The session name of the selected session row, else of the selected
+/// terminal row.
+fn sub_row(app: &App) -> Option<&str> {
+    match app.selected_session_row() {
+        Some(view) => Some(view.session.name.as_str()),
+        None => terminal(app),
+    }
+}
+
+/// Selects the first terminal row of `bdtest-hkd.2`. The session row of
+/// its agent is above it.
+fn select_node(app: &mut App) {
+    select(app, "bdtest-hkd.2");
+    press(app, 'j');
+    press(app, 'j');
+    assert_eq!(terminal(app), Some(NODE));
+}
+
 fn names(list: &[&TerminalView]) -> Vec<String> {
     list.iter().map(|t| t.name.clone()).collect()
 }
@@ -68,9 +86,14 @@ fn a_terminal_row_belongs_to_its_bead_or_to_the_project_section() {
         .iter()
         .position(|l| *l == TreeLine::Bead(index))
         .expect("line");
+    // The agent session of the bead has a row above the terminal rows.
     assert_eq!(
-        lines[at + 1..at + 3],
-        [TreeLine::Terminal(index, 0), TreeLine::Terminal(index, 1)]
+        lines[at + 1..at + 4],
+        [
+            TreeLine::BeadSession(index, 0),
+            TreeLine::Terminal(index, 0),
+            TreeLine::Terminal(index, 1),
+        ]
     );
     assert_eq!(
         lines[..5],
@@ -89,23 +112,27 @@ fn j_and_k_move_through_the_terminal_rows() {
     let mut app = with_terminals();
     select(&mut app, "bdtest-hkd.2");
     let mut path = Vec::new();
-    for c in ['j', 'j', 'j', 'k', 'k', 'k'] {
+    for c in ['j', 'j', 'j', 'j', 'k', 'k', 'k', 'k'] {
         press(&mut app, c);
-        path.push((selected(&app).to_owned(), terminal(&app).map(str::to_owned)));
+        path.push((selected(&app).to_owned(), sub_row(&app).map(str::to_owned)));
     }
     let row = |id: &str, name: Option<&str>| (id.to_owned(), name.map(str::to_owned));
+    let agent = "bdm-bdtest-hkd_2";
     assert_eq!(
         path,
         [
+            row("bdtest-hkd.2", Some(agent)),
             row("bdtest-hkd.2", Some(NODE)),
             row("bdtest-hkd.2", Some(ZSH)),
             row("bdtest-hkd.1", None),
             row("bdtest-hkd.2", Some(ZSH)),
             row("bdtest-hkd.2", Some(NODE)),
+            row("bdtest-hkd.2", Some(agent)),
             row("bdtest-hkd.2", None),
         ]
     );
     // A terminal row has no agent session, and the tab shows its pane.
+    press(&mut app, 'j');
     press(&mut app, 'j');
     assert!(app.selected_session().is_none());
     assert_eq!(app.right_view(), PanelView::Agent);
@@ -140,8 +167,7 @@ fn j_and_k_move_through_the_terminal_rows() {
 #[test]
 fn enter_focuses_a_terminal_and_f_and_x_act_on_it() {
     let mut app = with_terminals();
-    select(&mut app, "bdtest-hkd.2");
-    press(&mut app, 'j');
+    select_node(&mut app);
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(app.focus.as_ref().map(|f| f.name.as_str()), Some(NODE));
     let target = cmds.iter().find_map(|c| match c {
@@ -183,8 +209,7 @@ fn enter_focuses_a_terminal_and_f_and_x_act_on_it() {
 #[test]
 fn a_terminal_that_ends_takes_its_row_and_the_focus_away() {
     let mut app = with_terminals();
-    select(&mut app, "bdtest-hkd.2");
-    press(&mut app, 'j');
+    select_node(&mut app);
     update(&mut app, key(KeyCode::Enter));
     let mut list = (*testutil::terminals()).clone();
     list.retain(|t| t.name != NODE);
@@ -311,8 +336,7 @@ fn the_terminal_menu_selects_the_directory_of_the_selected_terminal() {
     let mut list = (*testutil::terminals()).clone();
     list[0].dir = "/work/other".into();
     update(&mut app, Msg::Terminals(Arc::new(list)));
-    select(&mut app, "bdtest-hkd.2");
-    press(&mut app, 'j');
+    select_node(&mut app);
     press(&mut app, 'T');
     update(&mut app, terminal_dirs_msg());
     assert_eq!(terminal_menu_index(&app), Some(2));

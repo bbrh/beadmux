@@ -83,8 +83,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(|r| text::width(r.id.as_str()))
         .max()
         .unwrap_or(0);
-    // A selected terminal row or pull request row takes the selection from
-    // its bead row.
+    // A selected session row, terminal row or pull request row takes the
+    // selection from its bead row.
+    let session = app.selected_session_row().map(|s| s.session.name.as_str());
     let terminal = app.selected_terminal().map(|t| t.name.as_str());
     let pr = app
         .selected_pr()
@@ -92,7 +93,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         .map(PrItem::number);
     let selected = app
         .selected_id()
-        .filter(|_| terminal.is_none() && pr.is_none());
+        .filter(|_| session.is_none() && terminal.is_none() && pr.is_none());
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
     let work = work_of_beads(app);
@@ -125,6 +126,13 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                     parts.line(updates[i].as_ref(), column, width)
                 });
                 (line, selected == Some(&rows[i].id))
+            }
+            TreeLine::BeadSession(i, j) => {
+                let list = app.session_rows_of(&rows[i].id);
+                let Some(view) = list.get(j) else { continue };
+                let on = session == Some(view.session.name.as_str());
+                let indent = hit::arrow_columns(rows[i].depth).start + TERMINAL_INDENT;
+                (session_line(app, view, indent, on, width), on)
             }
             TreeLine::Terminal(i, j) => {
                 let list = app.terminals_of(&rows[i].id);
@@ -282,9 +290,11 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                 (row.line(pr_columns, width), on)
             }
             TreeLine::ProjectRule => (Line::styled("─".repeat(width), theme::border()), false),
-            TreeLine::Gap | TreeLine::Bead(_) | TreeLine::Terminal(..) | TreeLine::BeadPr(..) => {
-                continue;
-            }
+            TreeLine::Gap
+            | TreeLine::Bead(_)
+            | TreeLine::BeadSession(..)
+            | TreeLine::Terminal(..)
+            | TreeLine::BeadPr(..) => continue,
         };
         if selected {
             select_band(area.x, y, area.width, buf);
@@ -373,9 +383,59 @@ fn start_line(starting: bool, selected: bool) -> Line<'static> {
 /// glyph.
 const SESSION_LEFT: usize = 4;
 
-/// The column of the `$` of a terminal row from the indent of its bead
-/// row: below the priority of the bead.
+/// The column of the `$` of a terminal row, and of the status glyph of a
+/// session row, from the indent of its bead row: below the priority of the
+/// bead.
 const TERMINAL_INDENT: usize = 4;
+
+/// The start time of the current run of a session in local time:
+/// `started 09:12`.
+fn started_text(app: &App, view: &SessionView) -> String {
+    let started = view
+        .session
+        .run_started_at()
+        .with_timezone(&app.local_offset)
+        .format("%H:%M");
+    format!("started {started}")
+}
+
+/// An agent session row below a bead row: the status glyph, the agent and
+/// the pane title, for example `● claude · Fix the store`. Without a pane
+/// title, the start time follows the agent in a dim style. `indent` is the
+/// column of the glyph. A long label loses its end.
+fn session_line(
+    app: &App,
+    view: &SessionView,
+    indent: usize,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let (title, title_style) = match &view.pane_title {
+        Some(title) => (title.clone(), Style::new()),
+        None => (started_text(app, view), theme::dim()),
+    };
+    let (agent_style, title_style) = if selected {
+        let style = Style::new()
+            .fg(theme::ACCENT_BRIGHT)
+            .add_modifier(Modifier::BOLD);
+        (style, style)
+    } else {
+        (Style::new(), title_style)
+    };
+    let room = width.saturating_sub(indent + 2);
+    let agent = text::truncate(&view.session.agent, room);
+    let rest = room.saturating_sub(text::width(&agent));
+    let title = text::truncate(&format!(" · {title}"), rest);
+    Line::from(vec![
+        Span::raw(" ".repeat(indent)),
+        Span::styled(
+            format!("{} ", view.status.glyph()),
+            theme::agent(view.status),
+        ),
+        Span::styled(agent, agent_style),
+        Span::styled(title, title_style),
+    ])
+}
 
 /// True when a terminal row shows its directory: the terminals of the row
 /// are in more than one directory, or the directory is not `home`.
@@ -431,12 +491,8 @@ impl SessionRow {
         let (label, fallback) = match &view.pane_title {
             Some(title) => (title.clone(), false),
             None => {
-                let started = view
-                    .session
-                    .run_started_at()
-                    .with_timezone(&app.local_offset)
-                    .format("%H:%M");
-                (format!("{} · started {started}", view.session.agent), true)
+                let started = started_text(app, view);
+                (format!("{} · {started}", view.session.agent), true)
             }
         };
         Self {

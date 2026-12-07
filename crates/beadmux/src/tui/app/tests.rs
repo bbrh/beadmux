@@ -1419,6 +1419,11 @@ fn shift_y_copies_the_directory_of_the_selected_row() {
     select(&mut app, "bdtest-hkd.2");
     let cmds = press(&mut app, 'Y');
     assert_eq!(cmds, [copy(tree, "~/demo/.bdm/worktrees/bdm-bdtest-hkd_2")]);
+    // The session row of the agent: the directory of the session.
+    press(&mut app, 'j');
+    assert!(app.selected_session_row().is_some());
+    let cmds = press(&mut app, 'Y');
+    assert_eq!(cmds, [copy(tree, "~/demo/.bdm/worktrees/bdm-bdtest-hkd_2")]);
     // The directory of the terminal row.
     press(&mut app, 'j');
     assert!(app.selected_terminal().is_some());
@@ -1788,6 +1793,199 @@ fn n_visits_each_waiting_session() {
     );
     assert_eq!(visit(&mut app, 'N'), at("bdtest-hkd.2", "bdm-bdtest-hkd_2"));
     assert_eq!(visit(&mut app, 'N'), at("bdtest-hkd.1", "bdm-bdtest-hkd_1"));
+}
+
+/// The session name of the selected session row below a bead.
+fn session_row(app: &App) -> Option<&str> {
+    app.selected_session_row().map(|s| s.session.name.as_str())
+}
+
+#[test]
+fn a_bead_with_more_than_one_agent_has_a_row_for_each_agent() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Waiting)));
+    let store = BeadId::from("bdtest-hkd.2");
+    let names = |app: &App, id: &BeadId| -> Vec<String> {
+        app.session_rows_of(id)
+            .iter()
+            .map(|s| s.session.name.clone())
+            .collect()
+    };
+    assert_eq!(
+        names(&app, &store),
+        ["bdm-bdtest-hkd_2", "bdm-bdtest-hkd_2-2"]
+    );
+    // One agent and no terminal: the bead row stands for the agent.
+    assert!(names(&app, &BeadId::from("bdtest-hkd.1")).is_empty());
+    let rows = app.rows();
+    let lines = hit::tree_lines(&app, &rows);
+    let index = rows.iter().position(|r| r.id == store).expect("row");
+    let at = lines
+        .iter()
+        .position(|l| *l == TreeLine::Bead(index))
+        .expect("line");
+    assert_eq!(
+        lines[at + 1..at + 4],
+        [
+            TreeLine::BeadSession(index, 0),
+            TreeLine::BeadSession(index, 1),
+            TreeLine::Bead(index + 1),
+        ]
+    );
+
+    // The project section keeps its own session rows.
+    update(&mut app, Msg::Sessions(with_project(AgentStatus::Running)));
+    let mut list = app.sessions.as_ref().clone();
+    list.push(project_session(AgentStatus::Idle, 5));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(app.sessions_of(&PROJECT_ID).len(), 2);
+    assert!(app.session_rows_of(&PROJECT_ID).is_empty());
+}
+
+#[test]
+fn j_and_k_select_the_session_rows_and_their_sessions() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Waiting)));
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(session_row(&app), None);
+    assert_eq!(selected_name(&app), "bdm-bdtest-hkd_2-2", "the waiting one");
+    let mut path = Vec::new();
+    for c in ['j', 'j', 'j', 'k', 'k', 'k'] {
+        press(&mut app, c);
+        path.push((
+            selected(&app).to_owned(),
+            session_row(&app).map(str::to_owned),
+            selected_name(&app),
+        ));
+    }
+    let at = |id: &str, row: Option<&str>, name: &str| {
+        (id.to_owned(), row.map(str::to_owned), name.to_owned())
+    };
+    assert_eq!(
+        path,
+        [
+            at("bdtest-hkd.2", Some("bdm-bdtest-hkd_2"), "bdm-bdtest-hkd_2"),
+            at(
+                "bdtest-hkd.2",
+                Some("bdm-bdtest-hkd_2-2"),
+                "bdm-bdtest-hkd_2-2"
+            ),
+            at("bdtest-hkd.1", None, "bdm-bdtest-hkd_1"),
+            at(
+                "bdtest-hkd.2",
+                Some("bdm-bdtest-hkd_2-2"),
+                "bdm-bdtest-hkd_2-2"
+            ),
+            at("bdtest-hkd.2", Some("bdm-bdtest-hkd_2"), "bdm-bdtest-hkd_2"),
+            // The bead row keeps its own session: the waiting one.
+            at("bdtest-hkd.2", None, "bdm-bdtest-hkd_2-2"),
+        ]
+    );
+
+    // The agent keys act on the session of the row.
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(app.session_position(), Some((2, 2)));
+    assert_eq!(app.right_view(), PanelView::Agent);
+    assert_eq!(
+        press(&mut app, 'f'),
+        [Cmd::Attach("bdm-bdtest-hkd_2-2".to_owned())]
+    );
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.focus.as_ref().map(|f| f.name.as_str()),
+        Some("bdm-bdtest-hkd_2-2")
+    );
+    update(&mut app, ctrl('q'));
+    assert_eq!(session_row(&app), Some("bdm-bdtest-hkd_2-2"));
+
+    // `[` and `]` move the selection to the row of the other session.
+    press(&mut app, ']');
+    assert_eq!(session_row(&app), Some("bdm-bdtest-hkd_2"));
+    press(&mut app, 'x');
+    assert_eq!(
+        press(&mut app, 'y'),
+        [Cmd::StopAgent("bdm-bdtest-hkd_2".to_owned())]
+    );
+    press(&mut app, '[');
+    assert_eq!(session_row(&app), Some("bdm-bdtest-hkd_2-2"));
+
+    // Without a second agent, the rows go, and the bead row gets the
+    // selection.
+    let list = vec![session("bdtest-hkd.2", AgentStatus::Running)];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(selected(&app), "bdtest-hkd.2");
+    assert_eq!(session_row(&app), None);
+    assert_eq!(selected_name(&app), "bdm-bdtest-hkd_2");
+}
+
+#[test]
+fn enter_on_an_exited_session_row_keeps_the_children() {
+    let mut app = loaded(120, 30);
+    let exited = |n: u32| {
+        let status = AgentStatus::Exited { code: Some(0) };
+        match n {
+            1 => session("bdtest-hkd", status),
+            n => testutil::extra_session("bdtest-hkd", status, n),
+        }
+    };
+    update(
+        &mut app,
+        Msg::Sessions(Arc::new(vec![exited(1), exited(2)])),
+    );
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, 'j');
+    assert_eq!(session_row(&app), Some("bdm-bdtest-hkd"));
+    let before = ids(&app);
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(ids(&app), before, "the epic stays expanded");
+    assert_eq!(
+        flash_text(&app),
+        "The agent on bdtest-hkd exited. Press r to resume it."
+    );
+    // On the bead row, Enter collapses the children.
+    press(&mut app, 'k');
+    update(&mut app, key(KeyCode::Enter));
+    assert_ne!(ids(&app), before);
+}
+
+#[test]
+fn n_selects_the_row_of_a_waiting_session() {
+    let mut app = loaded(120, 30);
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Waiting),
+        testutil::extra_session("bdtest-hkd.2", AgentStatus::Waiting, 2),
+        session("bdtest-hkd.1", AgentStatus::Waiting),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    assert_eq!(selected_name(&app), "bdm-bdtest-hkd_2-2", "the newest");
+    // The session rows are below the bead row: `n` goes to the first one.
+    let visit = |app: &mut App, c: char| {
+        press(app, c);
+        (
+            selected(app).to_owned(),
+            session_row(app).map(str::to_owned),
+        )
+    };
+    let at = |id: &str, row: Option<&str>| (id.to_owned(), row.map(str::to_owned));
+    assert_eq!(
+        visit(&mut app, 'n'),
+        at("bdtest-hkd.2", Some("bdm-bdtest-hkd_2"))
+    );
+    assert_eq!(
+        visit(&mut app, 'n'),
+        at("bdtest-hkd.2", Some("bdm-bdtest-hkd_2-2"))
+    );
+    assert_eq!(visit(&mut app, 'n'), at("bdtest-hkd.1", None));
+    assert_eq!(
+        visit(&mut app, 'N'),
+        at("bdtest-hkd.2", Some("bdm-bdtest-hkd_2-2"))
+    );
+    // From the bead row, `N` goes to the rows above the bead.
+    press(&mut app, 'k');
+    press(&mut app, 'k');
+    assert_eq!(visit(&mut app, 'N'), at("bdtest-hkd.1", None));
 }
 
 fn start_options(cmds: &[Cmd]) -> Option<(String, StartOptions)> {

@@ -413,6 +413,8 @@ fn terminal_rows_in_the_tree_and_the_pane_of_a_terminal() {
     let mut app = loaded(110, 18);
     update(&mut app, Msg::Terminals(testutil::terminals()));
     select(&mut app, "bdtest-hkd.2");
+    // The session row of the agent is above the terminal rows.
+    press(&mut app, 'j');
     press(&mut app, 'j');
     update(
         &mut app,
@@ -524,6 +526,7 @@ fn stop_terminal_and_remove_dialogs_name_the_terminals() {
     update(&mut app, Msg::Terminals(testutil::terminals()));
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'j');
+    press(&mut app, 'j');
     press(&mut app, 'x');
     let stop = draw(&app);
     update(&mut app, key(KeyCode::Esc));
@@ -623,6 +626,24 @@ fn agent_view_with_two_sessions() {
     );
     let running = draw(&app);
     assert_snapshot!(format!("{waiting}\n{running}"));
+}
+
+#[test]
+fn session_rows_below_a_bead_with_two_agents_and_a_terminal() {
+    let mut app = loaded(110, 14);
+    let mut first = session("bdtest-hkd.2", AgentStatus::Running);
+    first.pane_title = Some("Implement the session store with redis".to_owned());
+    let mut second = testutil::extra_session("bdtest-hkd.2", AgentStatus::Waiting, 2);
+    second.session.agent = "codex".to_owned();
+    let list = vec![first, second, session("bdtest-hkd.1", AgentStatus::Idle)];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let mut terminals = testutil::terminals().as_ref().clone();
+    terminals.truncate(1);
+    update(&mut app, Msg::Terminals(Arc::new(terminals)));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_snapshot!(draw(&app));
 }
 
 #[test]
