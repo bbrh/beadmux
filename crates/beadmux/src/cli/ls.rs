@@ -285,6 +285,7 @@ x.1         bdm-x_1         Exited (3)         2h
             untracked_files: untracked,
             unmerged_commits: unmerged,
             base: "main".to_owned(),
+            head: None,
         }))
     }
 

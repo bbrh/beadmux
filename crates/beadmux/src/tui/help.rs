@@ -162,7 +162,15 @@ fn legend(key_width: usize) -> Vec<DocLine> {
             theme::dim(),
         ),
     ];
-    [agents, beads, worktree, push]
+    let sent = vec![
+        Span::styled(text::pad("Sent", key_width), theme::dim()),
+        Span::styled(theme::SENT_GLYPH.to_string(), theme::sent()),
+        Span::styled(
+            " open pull requests have all the work of the worktrees",
+            theme::dim(),
+        ),
+    ];
+    [agents, beads, worktree, push, sent]
         .into_iter()
         .map(|spans| DocLine::new(spans).indented(key_width))
         .collect()

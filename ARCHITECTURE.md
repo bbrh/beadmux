@@ -1676,10 +1676,14 @@ test. The git timeout is 300 seconds. The monitor continues while git works.
 the agent stops, so `bdm` shows the work that is not merged. For each session
 with a worktree, live or exited, `Runtime::refresh_worktrees` reads:
 
-- The changed files: `git --no-optional-locks status --porcelain=v2 -z
-  --untracked-files=all` in the worktree. `changed_files` counts the tracked
-  files with a change, staged or not staged. `untracked_files` counts the
-  files that git does not track and does not ignore.
+- The changed files and the head commit: `git --no-optional-locks status
+  --porcelain=v2 -z --branch --no-ahead-behind --untracked-files=all` in
+  the worktree. `changed_files` counts the tracked files with a change,
+  staged or not staged. `untracked_files` counts the files that git does
+  not track and does not ignore. `head` is the commit of `# branch.oid`
+  when `# branch.head` is the branch of the record, else `None`.
+  `--no-ahead-behind` stops the commit count against the upstream, which
+  the check does not use.
 - The commits that are not merged: `git --no-optional-locks rev-list --count
   --cherry-pick --right-only --end-of-options <base>...<branch> ^<head>...
   --`, where `<branch>` is the branch of the record, and each `<head>` is
@@ -3073,6 +3077,15 @@ terminal too.
   pull requests is off or not available (8.16), no list comes, so the
   marker goes at the end of the steps. The section can still show the
   review agents of a pull request that is not in the list (8.17).
+- A green `↑` replaces `±` when open pull requests have all the work of
+  the worktrees of the bead (`App::work_sent`). For each worktree with
+  work, the worktree has no change that is not committed, and the head
+  commit of its branch (8.9) is the head commit of an open pull request of
+  the list with that branch (8.16). The marker does not blink. One worktree
+  with other work gives `±`, for example after a new commit or a change
+  that is not committed. Without the pull request in the list, for example
+  with the list off or with the scope of another author, the marker is
+  `±`.
 - `n` and `N` go through each waiting session, also through two waiting
   sessions on one bead. The order is the order of the rows: the project
   section, the review agents of the pull request section (8.17), then the

@@ -1862,13 +1862,27 @@ fn worktree_state_of(runtime: &Runtime, name: &str) -> Option<WorktreeState> {
         .and_then(|view| view.worktree_state.clone())
 }
 
-fn known(base: &str, changed: u32, untracked: u32, unmerged: u32) -> Option<WorktreeState> {
+/// A known worktree state with the base branch `base` and the branch head
+/// commit `head`.
+fn known(
+    base: &str,
+    head: &str,
+    changed: u32,
+    untracked: u32,
+    unmerged: u32,
+) -> Option<WorktreeState> {
     Some(WorktreeState::Known(WorktreeCounts {
         changed_files: changed,
         untracked_files: untracked,
         unmerged_commits: unmerged,
         base: base.to_owned(),
+        head: Some(head.to_owned()),
     }))
+}
+
+/// The commit of `HEAD` in `dir`.
+fn head_of(dir: &Path) -> String {
+    git(dir, &["rev-parse", "HEAD"]).trim().to_owned()
 }
 
 #[tokio::test]
@@ -1887,6 +1901,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
         .session
         .worktree
         .expect("worktree");
+    let start = head_of(&tree.path);
     let root = runtime
         .start_agent_with("t.2", &brief("Two"), options(Some(false), false))
         .await
@@ -1900,7 +1915,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
     runtime.refresh_worktrees().await;
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 0)
+        known(&base, &start, 0, 0, 0)
     );
     assert_eq!(worktree_state_of(&runtime, &root.session.name), None);
     let clean_root = RootState {
@@ -1916,7 +1931,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
     runtime.refresh_worktrees().await;
     let view = runtime.find_session("bdm-t_1").expect("session");
     assert!(!view.is_live());
-    assert_eq!(view.worktree_state, known(&base, 1, 1, 0));
+    assert_eq!(view.worktree_state, known(&base, &start, 1, 1, 0));
     assert!(view.worktree_state.expect("state").has_work());
     // The changes of a worktree are not changes of the project root.
     assert_eq!(root_state(&runtime), Some(clean_root.clone()));
@@ -1933,7 +1948,7 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
     runtime.refresh().await.expect("refresh");
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 1, 1, 0)
+        known(&base, &start, 1, 1, 0)
     );
 
     // A missing worktree directory gives an unknown state.
@@ -1962,16 +1977,18 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
             "work",
         ],
     );
+    let work = head_of(&tree.path);
+    assert_ne!(work, start);
     runtime.refresh_worktrees().await;
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 1)
+        known(&base, &work, 0, 0, 1)
     );
     let other = env.open_with(config, Duration::from_secs(1)).await;
     other.refresh_worktrees().await;
     assert_eq!(
         worktree_state_of(&other, "bdm-t_1"),
-        known(&tree.branch, 0, 0, 0)
+        known(&tree.branch, &work, 0, 0, 0)
     );
 }
 
@@ -1991,6 +2008,7 @@ async fn the_monitor_checks_a_worktree_when_its_agent_becomes_idle() {
         .session
         .worktree
         .expect("worktree");
+    let start = head_of(&tree.path);
     let monitor = runtime.spawn_monitor();
     let deadline = Instant::now() + WAIT;
     while worktree_state_of(&runtime, "bdm-t_1").is_none() {
@@ -1999,7 +2017,7 @@ async fn the_monitor_checks_a_worktree_when_its_agent_becomes_idle() {
     }
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 0)
+        known(&base, &start, 0, 0, 0)
     );
     assert_ne!(status_of(&runtime, "bdm-t_1"), Some(AgentStatus::Idle));
 
@@ -2008,12 +2026,12 @@ async fn the_monitor_checks_a_worktree_when_its_agent_becomes_idle() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         worktree_state_of(&runtime, "bdm-t_1"),
-        known(&base, 0, 0, 0)
+        known(&base, &start, 0, 0, 0)
     );
 
     let written = Instant::now();
     env.write_hook("bdm-t_1", HookStatus::Idle, Utc::now());
-    while worktree_state_of(&runtime, "bdm-t_1") != known(&base, 0, 1, 0) {
+    while worktree_state_of(&runtime, "bdm-t_1") != known(&base, &start, 0, 1, 0) {
         assert!(
             written.elapsed() < Duration::from_secs(3),
             "no check after Idle: {:?}",
