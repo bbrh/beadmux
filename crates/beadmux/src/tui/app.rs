@@ -10,7 +10,7 @@ use beadmux_beads::{
     Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
     Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeState,
 };
-use beadmux_core::config::{PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig};
+use beadmux_core::config::{AgentSection, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig};
 use beadmux_core::pr_list::OpenPullRequest;
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
@@ -528,7 +528,8 @@ pub struct SummaryEntry {
     pub data: Option<Result<Arc<ProjectGit>, String>>,
 }
 
-/// The paths and the beads backend of the project, for the project summary.
+/// The paths, the beads backend and the agent settings of the project, for
+/// the project summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectInfo {
     /// The project root: the directory that contains the workspace.
@@ -539,6 +540,9 @@ pub struct ProjectInfo {
     pub backend: String,
     /// The home directory. The summary shows the paths in it with `~`.
     pub home: Option<PathBuf>,
+    /// The `[agent]` settings of this process, with the flag `--no-sandbox`:
+    /// the sandbox (ARCHITECTURE 8.13) and the wrapper (8.18).
+    pub agent: AgentSection,
 }
 
 /// The selected row of a section above the beads: the project section or

@@ -163,7 +163,9 @@ commit gives `±` again.
   Agents     ● 1 Running · ◆ 1 Waiting · ○ 1 Idle · ✕ 0 Exited, then one
              line for each live session: bead or project root, agent,
              status, age
-  Sandboxes  No sandbox
+  Sandboxes  sandbox setting, extra paths and domains, wrapper, then one
+             line for each live session: sandbox, no sandbox or unknown,
+             and the wrapper of the session
   Worktrees  each worktree in the worktree directory: name, branch,
              live, exited or no session, and the git state
   ```

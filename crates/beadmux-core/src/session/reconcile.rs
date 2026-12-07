@@ -160,6 +160,7 @@ pub fn reconcile(
             review: None,
             worktree: row.worktree.clone(),
             wrapper: None,
+            sandbox: None,
         };
         if let TmuxState::Dead { code } = tmux {
             mark_ended(&mut session, code, now);
@@ -209,6 +210,7 @@ mod tests {
             review: None,
             worktree: None,
             wrapper: Some(Vec::new()),
+            sandbox: None,
         }
     }
 

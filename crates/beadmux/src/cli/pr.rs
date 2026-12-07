@@ -136,6 +136,7 @@ mod tests {
                     branch: format!("bead/{name}"),
                 }),
                 wrapper: None,
+                sandbox: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,
