@@ -118,6 +118,7 @@ fn agent_view_with_a_frame() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     assert_snapshot!(draw(&app));
@@ -136,6 +137,7 @@ fn agent_view_shows_a_scrolled_alternate_screen() {
             cursor: None,
             alternate: true,
             history: None,
+            mouse: false,
         },
     );
     assert!(!draw(&app).contains("scrolled"));
@@ -167,6 +169,7 @@ fn focused_agent_view_with_the_pane_cursor() {
             }),
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     let mut terminal = terminal(&app);
@@ -205,6 +208,7 @@ fn narrow_layout_tree_and_right_panel() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     let agent = draw(&app);
@@ -425,6 +429,7 @@ fn terminal_rows_in_the_tree_and_the_pane_of_a_terminal() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     let bead = draw(&app);
@@ -622,6 +627,7 @@ fn agent_view_with_two_sessions() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     let running = draw(&app);
@@ -714,6 +720,7 @@ fn project_section_with_its_sessions_and_the_confirmation() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     let project = draw(&app);
@@ -776,6 +783,7 @@ fn project_section_shows_the_pane_titles_the_ages_and_the_git_state() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     let wide = draw(&app);
@@ -806,6 +814,7 @@ fn agent_view_with_a_wider_tree_panel() {
             cursor: None,
             alternate: false,
             history: None,
+            mouse: false,
         },
     );
     assert_snapshot!(draw(&app));

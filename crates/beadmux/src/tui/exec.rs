@@ -621,6 +621,7 @@ impl InputSink for Runtime {
                 self.send_keys(name, &keys).await
             }
             Batch::Paste(text) => self.paste(name, &text).await,
+            Batch::Bytes(bytes) => self.send_bytes(name, &bytes).await,
         };
         result.map_err(|e| e.to_string())
     }
@@ -1043,6 +1044,8 @@ struct FrameKey {
     alternate: bool,
     /// The history size of a capture. A mirror does not know it.
     history: Option<u32>,
+    /// The program in the pane reads the mouse in the SGR encoding.
+    mouse: bool,
 }
 
 impl FrameKey {
@@ -1058,6 +1061,7 @@ impl FrameKey {
             cursor: self.cursor,
             alternate: self.alternate,
             history: self.history,
+            mouse: self.mouse,
         }
     }
 }
@@ -1261,6 +1265,7 @@ fn mirror_frame(mirror: &PaneMirror, target: &StreamTarget) -> FrameKey {
         cursor: target.focused.then(|| mirror.cursor()),
         alternate: screen.alternate_screen(),
         history: None,
+        mouse: mirror.mouse().reads_sgr(),
     }
 }
 
@@ -1284,6 +1289,7 @@ async fn capture_frame(runtime: &Runtime, target: &StreamTarget) -> Result<Frame
         cursor: target.focused.then_some(state.cursor),
         alternate: state.alternate,
         history: Some(state.history),
+        mouse: state.mouse.reads_sgr(),
     })
 }
 

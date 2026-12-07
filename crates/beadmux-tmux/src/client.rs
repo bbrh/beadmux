@@ -314,6 +314,18 @@ impl Tmux {
         self.run(args, Some(name)).await.map(drop)
     }
 
+    /// Writes bytes to the input of the pane (`send-keys -H`), for example
+    /// a mouse event that has no key name. tmux writes each byte as it is.
+    pub async fn send_bytes(&self, name: &str, bytes: &[u8]) -> Result<(), TmuxError> {
+        let target = pane_target(name)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let mut args = strings(&["send-keys", "-t", &target, "-H", "--"]);
+        args.extend(bytes.iter().map(|byte| format!("{byte:02x}")));
+        self.run(args, Some(name)).await.map(drop)
+    }
+
     /// Returns the text of the pane (`capture-pane -p`).
     pub async fn capture(&self, name: &str, opts: &CaptureOpts) -> Result<String, TmuxError> {
         let args = capture_args(&pane_target(name)?, opts);

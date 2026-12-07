@@ -53,7 +53,8 @@ const LIVE_END_KEY: &str = "C-End";
 const JUMP_ROWS: isize = 13;
 
 /// The lines that one wheel event scrolls in the Details view, in the pane
-/// history and in the help.
+/// history and in the help. `PgUp` and `PgDn` also scroll the right panel
+/// by this number of lines.
 const WHEEL_LINES: isize = 3;
 
 /// The ticks of the scroll timer after which a drag past the edge of a
@@ -61,8 +62,8 @@ const WHEEL_LINES: isize = 3;
 const EDGE_TICKS_PER_LINE: u32 = 20;
 
 /// The wheel events in one direction that send one `PgUp` or `PgDn` to a
-/// pane in the alternate screen. One key scrolls a half screen in Claude
-/// Code.
+/// pane in the alternate screen whose program does not read the mouse. One
+/// key scrolls a half screen in Claude Code.
 const WHEEL_EVENTS_PER_KEY: i8 = 3;
 
 /// The wait after the last `<` or `>` before bdm saves the tree panel
@@ -214,6 +215,8 @@ pub enum Msg {
         /// The history size of the pane. A frame of a pane mirror does not
         /// have it.
         history: Option<u32>,
+        /// The program in the pane reads the mouse in the SGR encoding.
+        mouse: bool,
     },
     PaneError {
         name: String,
@@ -596,6 +599,10 @@ pub struct PaneView {
     pub scrollback: u32,
     /// The history size of the pane. `None` for a frame of a pane mirror.
     pub history: Option<u32>,
+    /// The program in the pane reads the mouse in the SGR encoding, for
+    /// example Claude Code in the alternate screen. The scroll of such a
+    /// pane in the alternate screen sends wheel events.
+    pub mouse: bool,
     /// The number of lines up to the last line with text.
     used: usize,
 }
@@ -607,6 +614,7 @@ impl PaneView {
         alternate: bool,
         scrollback: u32,
         history: Option<u32>,
+        mouse: bool,
     ) -> Self {
         let used = text
             .lines
@@ -619,6 +627,7 @@ impl PaneView {
             alternate,
             scrollback,
             history,
+            mouse,
             used,
         }
     }
@@ -1661,26 +1670,64 @@ impl App {
         isize::try_from(h.saturating_sub(2).max(1)).unwrap_or(1)
     }
 
-    /// Scrolls the right panel. A negative value scrolls up.
+    /// Scrolls the right panel by `delta` lines. A negative value scrolls
+    /// up. A pane in the alternate screen gets one wheel event for each
+    /// [`WHEEL_LINES`] lines when its program reads the mouse, else one
+    /// `PgUp` or `PgDn`.
     fn scroll(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
+        if let Some(name) = self.alternate_shown() {
+            let up = delta < 0;
+            if self.reads_mouse(&name) {
+                let events = (delta.unsigned_abs() / WHEEL_LINES.unsigned_abs()).max(1);
+                self.wheel_pane(name, up, (0, 0), events, cmds);
+            } else {
+                self.scroll_pane(name, up, cmds);
+            }
+            return;
+        }
         match self.right_view() {
             PanelView::Details => {
                 let max = self.detail_max_scroll();
                 let next = self.detail_scroll.saturating_add_signed(delta);
                 self.detail_scroll = next.min(max);
             }
-            PanelView::Agent => match self.alternate_session().map(str::to_owned) {
-                Some(name) => self.scroll_pane(name, delta < 0, cmds),
-                None => {
-                    let lines = u32::try_from(delta.unsigned_abs()).unwrap_or(MAX_SCROLLBACK);
-                    self.agent_scroll = if delta < 0 {
-                        self.agent_scroll.saturating_add(lines).min(MAX_SCROLLBACK)
-                    } else {
-                        self.agent_scroll.saturating_sub(lines)
-                    };
-                }
-            },
+            PanelView::Agent => {
+                let lines = u32::try_from(delta.unsigned_abs()).unwrap_or(MAX_SCROLLBACK);
+                self.agent_scroll = if delta < 0 {
+                    self.agent_scroll.saturating_add(lines).min(MAX_SCROLLBACK)
+                } else {
+                    self.agent_scroll.saturating_sub(lines)
+                };
+            }
         }
+    }
+
+    /// `Ctrl-u` `Ctrl-d`: scrolls the right panel a half page. A pane in the
+    /// alternate screen gets one `PgUp` or `PgDn`, because one key scrolls a
+    /// half screen in Claude Code.
+    fn scroll_half_page(&mut self, up: bool, cmds: &mut Vec<Cmd>) {
+        match self.alternate_shown() {
+            Some(name) => self.scroll_pane(name, up, cmds),
+            None => {
+                let half = self.page() / 2;
+                self.scroll(if up { -half } else { half }, cmds);
+            }
+        }
+    }
+
+    /// The session or terminal of the Agent view when its pane uses the
+    /// alternate screen.
+    fn alternate_shown(&self) -> Option<String> {
+        if self.right_view() != PanelView::Agent {
+            return None;
+        }
+        self.alternate_session().map(str::to_owned)
+    }
+
+    /// True when the program in the pane `name` reads the mouse in the SGR
+    /// encoding.
+    fn reads_mouse(&self, name: &str) -> bool {
+        self.frames.get(name).is_some_and(|f| f.mouse)
     }
 
     /// The selected session or terminal when it is live and its pane uses
@@ -1704,6 +1751,45 @@ impl App {
         let key = if up { "PPage" } else { "NPage" };
         self.pane_scrolled.insert(name.clone());
         self.send_input(name, AgentInput::Key(key.to_owned()), cmds);
+    }
+
+    /// Sends `events` wheel events at the pane cell `cell` to a pane in the
+    /// alternate screen whose program reads the mouse. Claude Code scrolls
+    /// a few lines for each event, as with the wheel in its own terminal.
+    fn wheel_pane(
+        &mut self,
+        name: String,
+        up: bool,
+        (column, row): (u16, u16),
+        events: usize,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        if !self.right_visible() {
+            return;
+        }
+        self.pane_scrolled.insert(name.clone());
+        for _ in 0..events {
+            self.send_input(name.clone(), input::wheel(up, column, row), cmds);
+        }
+    }
+
+    /// The pane cell of the Agent view at a screen position, from 0. A
+    /// position out of the pane area goes to the nearest cell of the area.
+    fn pane_cell(&self, column: u16, row: u16) -> (u16, u16) {
+        let Some(area) = self.areas().right.map(pane_area) else {
+            return (0, 0);
+        };
+        let top = self
+            .shown_pane()
+            .map_or(0, |(_, frame)| frame.top(self.agent_scroll, area.height));
+        let x = column
+            .saturating_sub(area.x)
+            .min(area.width.saturating_sub(1));
+        let y = row
+            .saturating_sub(area.y)
+            .min(area.height.saturating_sub(1));
+        let y = u16::try_from(top + i64::from(y)).unwrap_or(0);
+        (x, y)
     }
 
     /// The selected session when a scroll key of bdm scrolled its pane and
@@ -1751,8 +1837,8 @@ impl App {
         match self.overlay.take() {
             Some(overlay) => self.overlay = self.on_overlay_key(overlay, key, cmds),
             None if ctrl => match key.code {
-                KeyCode::Char('u') => self.scroll(-self.page() / 2, cmds),
-                KeyCode::Char('d') => self.scroll(self.page() / 2, cmds),
+                KeyCode::Char('u') => self.scroll_half_page(true, cmds),
+                KeyCode::Char('d') => self.scroll_half_page(false, cmds),
                 _ => {}
             },
             None => self.on_normal_key(key, cmds),
@@ -1795,7 +1881,7 @@ impl App {
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
             (Some(up), Some(Panel::Right)) => {
-                self.wheel_right(up, cmds);
+                self.wheel_right(up, mouse.column, mouse.row, cmds);
                 true
             }
             (None, Some(Panel::Tree)) if self.focus.is_some() => {
@@ -2055,18 +2141,21 @@ impl App {
         self.agent_scroll.max(held.min(MAX_SCROLLBACK))
     }
 
-    /// A wheel event over the right panel: it scrolls as the scroll keys.
-    /// A pane in the alternate screen gets one `PgUp` or `PgDn` for each
-    /// [`WHEEL_EVENTS_PER_KEY`] wheel events in one direction.
-    fn wheel_right(&mut self, up: bool, cmds: &mut Vec<Cmd>) {
-        let alternate = match self.right_view() {
-            PanelView::Agent => self.alternate_session().map(str::to_owned),
-            PanelView::Details => None,
-        };
-        let Some(name) = alternate else {
+    /// A wheel event at `column`, `row` over the right panel: it scrolls
+    /// [`WHEEL_LINES`] lines. A pane in the alternate screen whose program
+    /// reads the mouse gets the wheel event at the pane cell below the
+    /// mouse. Another pane in the alternate screen gets one `PgUp` or `PgDn`
+    /// for each [`WHEEL_EVENTS_PER_KEY`] wheel events in one direction.
+    fn wheel_right(&mut self, up: bool, column: u16, row: u16, cmds: &mut Vec<Cmd>) {
+        let Some(name) = self.alternate_shown() else {
             self.scroll(if up { -WHEEL_LINES } else { WHEEL_LINES }, cmds);
             return;
         };
+        if self.reads_mouse(&name) {
+            let cell = self.pane_cell(column, row);
+            self.wheel_pane(name, up, cell, 1, cmds);
+            return;
+        }
         let step = if up { -1 } else { 1 };
         self.pane_wheel = if self.pane_wheel.signum() == step {
             self.pane_wheel + step
@@ -2425,8 +2514,8 @@ impl App {
             KeyCode::Char(' ') => self.with_tree(TreeState::toggle),
             KeyCode::Char('g') | KeyCode::Home => self.select_top(),
             KeyCode::Char('G') | KeyCode::End => self.select_bottom(),
-            KeyCode::PageUp => self.scroll(-self.page(), cmds),
-            KeyCode::PageDown => self.scroll(self.page(), cmds),
+            KeyCode::PageUp => self.scroll(-WHEEL_LINES, cmds),
+            KeyCode::PageDown => self.scroll(WHEEL_LINES, cmds),
             KeyCode::Char('/') => {
                 let input = Input::new(self.filter.query.clone());
                 self.overlay = Some(Overlay::Filter(input));
@@ -3927,6 +4016,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             cursor,
             alternate,
             history,
+            mouse,
         } => {
             let current = app
                 .stream
@@ -3938,7 +4028,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
                 if alternate {
                     app.agent_scroll = 0;
                 }
-                let frame = PaneView::new(text, cursor, alternate, scrollback, history);
+                let frame = PaneView::new(text, cursor, alternate, scrollback, history, mouse);
                 app.frames.insert(name, frame);
             }
         }

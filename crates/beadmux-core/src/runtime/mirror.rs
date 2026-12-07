@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use beadmux_tmux::{ControlClient, ControlEvent, ScreenCapture};
+use beadmux_tmux::{ControlClient, ControlEvent, PaneMouse, ScreenCapture};
 use tokio::time::Instant;
 
 use super::PaneCursor;
@@ -124,6 +124,11 @@ impl PaneMirror {
             y,
             visible: !screen.hide_cursor(),
         }
+    }
+
+    /// The mouse modes of the current screen.
+    pub fn mouse(&self) -> PaneMouse {
+        screen_mouse(self.parser.screen())
     }
 
     /// The counts of the mirror.
@@ -243,8 +248,8 @@ fn mirror_error(name: &str, reason: String) -> CoreError {
 }
 
 /// Makes a parser with the captured screen: the rows, the scroll region,
-/// the origin mode, the cursor and the alternate screen. The parser does
-/// not keep a history.
+/// the origin mode, the cursor, the alternate screen and the mouse modes.
+/// The parser does not keep a history.
 pub(crate) fn parser_from(capture: &ScreenCapture) -> vt100::Parser {
     let state = &capture.state;
     let rows = NonZeroU16::new(state.height).unwrap_or(NonZeroU16::MIN);
@@ -279,8 +284,29 @@ pub(crate) fn parser_from(capture: &ScreenCapture) -> vt100::Parser {
     if !state.cursor.visible {
         out.push_str("\x1b[?25l");
     }
+    if let Some(mode) = state.mouse.tracking {
+        let _ = write!(out, "\x1b[?{mode}h");
+    }
+    if state.mouse.sgr {
+        out.push_str("\x1b[?1006h");
+    }
     parser.process(out.as_bytes());
     parser
+}
+
+/// The mouse modes of a parser screen.
+fn screen_mouse(screen: &vt100::Screen) -> PaneMouse {
+    let tracking = match screen.mouse_protocol_mode() {
+        vt100::MouseProtocolMode::None => None,
+        vt100::MouseProtocolMode::Press => Some(9),
+        vt100::MouseProtocolMode::PressRelease => Some(1000),
+        vt100::MouseProtocolMode::ButtonMotion => Some(1002),
+        vt100::MouseProtocolMode::AnyMotion => Some(1003),
+    };
+    PaneMouse {
+        tracking,
+        sgr: screen.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr,
+    }
 }
 
 /// Returns true when two screens show the same cells, the same cursor and
@@ -343,6 +369,7 @@ mod tests {
                 scroll_region: (0, height - 1),
                 origin: false,
                 dead: false,
+                mouse: PaneMouse::default(),
             },
         }
     }
@@ -386,6 +413,24 @@ mod tests {
         // the parser does not know.
         parser.process(b"\x1b[?1049l");
         assert!(!parser.screen().alternate_screen());
+    }
+
+    #[test]
+    fn a_capture_keeps_the_mouse_modes_and_the_output_changes_them() {
+        let parser = parser_from(&capture("a\n", 4, 2));
+        assert_eq!(screen_mouse(parser.screen()), PaneMouse::default());
+        let mut capture = capture("a\n", 4, 2);
+        capture.state.mouse = PaneMouse {
+            tracking: Some(1002),
+            sgr: true,
+        };
+        let mut parser = parser_from(&capture);
+        assert_eq!(screen_mouse(parser.screen()), capture.state.mouse);
+        // The program turns off the mode that the capture gave.
+        parser.process(b"\x1b[?1002l");
+        assert!(!screen_mouse(parser.screen()).reads_sgr());
+        parser.process(b"\x1b[?1003h");
+        assert_eq!(screen_mouse(parser.screen()).tracking, Some(1003));
     }
 
     #[test]

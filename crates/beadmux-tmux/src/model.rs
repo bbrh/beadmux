@@ -312,6 +312,37 @@ pub struct PaneCursor {
     pub visible: bool,
 }
 
+/// The mouse modes that the program in a pane turned on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneMouse {
+    /// The tracking mode: 1000 (buttons), 1002 (buttons and drags) or 1003
+    /// (all moves). `None` when the program does not read the mouse.
+    pub tracking: Option<u16>,
+    /// The SGR encoding (mode 1006).
+    pub sgr: bool,
+}
+
+impl PaneMouse {
+    /// True when the program reads the mouse in the SGR encoding. All
+    /// tracking modes report the wheel, so an SGR wheel sequence in the
+    /// input of the pane is a wheel event for the program.
+    pub fn reads_sgr(self) -> bool {
+        self.tracking.is_some() && self.sgr
+    }
+}
+
+/// The mouse modes from the tmux flags of the modes 1000, 1002 and 1003,
+/// and of the SGR encoding. tmux keeps one tracking mode at a time.
+fn parse_mouse(standard: &str, button: &str, all: &str, sgr: &str) -> PaneMouse {
+    let tracking = [(all, 1003), (button, 1002), (standard, 1000)]
+        .into_iter()
+        .find_map(|(flag, mode)| (flag == "1").then_some(mode));
+    PaneMouse {
+        tracking,
+        sgr: sgr == "1",
+    }
+}
+
 /// The state of a pane at a capture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaneState {
@@ -321,24 +352,42 @@ pub struct PaneState {
     pub alternate: bool,
     /// The number of history lines above the visible part of the pane.
     pub history: u32,
+    pub mouse: PaneMouse,
 }
 
 /// The `display-message` format for [`PaneState`].
-pub(crate) const STATE_FORMAT: &str =
-    "#{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{history_size}";
+pub(crate) const STATE_FORMAT: &str = concat!(
+    "#{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{history_size} ",
+    "#{mouse_standard_flag} #{mouse_button_flag} #{mouse_all_flag} #{mouse_sgr_flag}",
+);
 
 /// Parses the expanded [`STATE_FORMAT`].
 pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
-    let mut fields = line.trim().split(' ');
-    let x = fields.next()?.parse().ok()?;
-    let y = fields.next()?.parse().ok()?;
-    let visible = fields.next()? == "1";
-    let alternate = fields.next()? == "1";
-    let history = fields.next()?.parse().ok()?;
-    fields.next().is_none().then_some(PaneState {
-        cursor: PaneCursor { x, y, visible },
+    // An unknown flag in an old tmux expands to an empty last field.
+    let fields: Vec<&str> = line.trim_end_matches(['\r', '\n']).split(' ').collect();
+    let [
+        x,
+        y,
+        visible,
         alternate,
         history,
+        standard,
+        button,
+        all,
+        sgr,
+    ] = fields.as_slice()
+    else {
+        return None;
+    };
+    Some(PaneState {
+        cursor: PaneCursor {
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+            visible: *visible == "1",
+        },
+        alternate: *alternate == "1",
+        history: history.parse().ok()?,
+        mouse: parse_mouse(standard, button, all, sgr),
     })
 }
 
@@ -358,6 +407,7 @@ pub struct ScreenState {
     pub origin: bool,
     /// The program in the pane has exited.
     pub dead: bool,
+    pub mouse: PaneMouse,
 }
 
 /// The `display-message` format for [`ScreenState`]. The session name comes
@@ -365,7 +415,8 @@ pub struct ScreenState {
 pub(crate) const SCREEN_FORMAT: &str = concat!(
     "#{session_name}|~|#{pane_id}|~|#{pane_width}|~|#{pane_height}|~|",
     "#{cursor_x}|~|#{cursor_y}|~|#{cursor_flag}|~|#{alternate_on}|~|",
-    "#{scroll_region_upper}|~|#{scroll_region_lower}|~|#{origin_flag}|~|#{pane_dead}",
+    "#{scroll_region_upper}|~|#{scroll_region_lower}|~|#{origin_flag}|~|#{pane_dead}|~|",
+    "#{mouse_standard_flag}|~|#{mouse_button_flag}|~|#{mouse_all_flag}|~|#{mouse_sgr_flag}",
 );
 
 /// Parses the expanded [`SCREEN_FORMAT`] of the session `name`.
@@ -384,6 +435,10 @@ pub(crate) fn parse_screen_state(line: &str, name: &str) -> Option<ScreenState> 
         lower,
         origin,
         dead,
+        standard,
+        button,
+        all,
+        sgr,
     ] = fields.as_slice()
     else {
         return None;
@@ -405,6 +460,7 @@ pub(crate) fn parse_screen_state(line: &str, name: &str) -> Option<ScreenState> 
         scroll_region: (upper.parse().ok()?, lower.parse().ok()?),
         origin: flag(origin),
         dead: flag(dead),
+        mouse: parse_mouse(standard, button, all, sgr),
     })
 }
 
@@ -484,7 +540,7 @@ mod tests {
     #[test]
     fn parse_states() {
         assert_eq!(
-            parse_state("3 7 1 0 120\n"),
+            parse_state("3 7 1 0 120 0 0 0 0\n"),
             Some(PaneState {
                 cursor: PaneCursor {
                     x: 3,
@@ -493,11 +549,13 @@ mod tests {
                 },
                 alternate: false,
                 history: 120,
+                mouse: PaneMouse::default(),
             })
         );
+        let state = parse_state("0 0 0 1 0 0 1 0 1").expect("state");
         assert_eq!(
-            parse_state("0 0 0 1 0"),
-            Some(PaneState {
+            state,
+            PaneState {
                 cursor: PaneCursor {
                     x: 0,
                     y: 0,
@@ -505,15 +563,26 @@ mod tests {
                 },
                 alternate: true,
                 history: 0,
-            })
+                mouse: PaneMouse {
+                    tracking: Some(1002),
+                    sgr: true
+                },
+            }
         );
+        assert!(state.mouse.reads_sgr());
+        let old = parse_state("1 2 1 1 0 1 0  1").expect("an empty flag");
+        assert_eq!(old.mouse.tracking, Some(1000));
+        let x10 = parse_state("1 2 1 1 0 1 0 0 0").expect("state");
+        assert!(!x10.mouse.reads_sgr(), "no SGR encoding");
+        let off = parse_state("1 2 1 1 0 0 0 0 1").expect("state");
+        assert!(!off.mouse.reads_sgr(), "no tracking mode");
         for line in [
             "",
-            "1 2 1 0",
-            "a 2 1 0 0",
-            "1 2 1 0 4 5",
-            "-1 2 1 0 0",
-            "1 2 1 0 -3",
+            "1 2 1 0 0 0 0 0",
+            "a 2 1 0 0 0 0 0 0",
+            "1 2 1 0 4 0 0 0 0 5",
+            "-1 2 1 0 0 0 0 0 0",
+            "1 2 1 0 -3 0 0 0 0",
         ] {
             assert_eq!(parse_state(line), None, "{line:?}");
         }
@@ -557,7 +626,8 @@ mod tests {
         let count = LIST_PANES_FORMAT.matches(FIELD_SEPARATOR).count();
         assert_eq!(count, LIST_PANES_FIELDS - 1);
         assert!(!LIST_PANES_FORMAT.contains('\t'));
-        assert_eq!(SCREEN_FORMAT.matches(FIELD_SEPARATOR).count(), 11);
+        assert_eq!(SCREEN_FORMAT.matches(FIELD_SEPARATOR).count(), 15);
+        assert_eq!(STATE_FORMAT.matches(' ').count(), 8);
         assert_eq!(LIST_TITLES_FORMAT.matches(FIELD_SEPARATOR).count(), 3);
         assert_eq!(LIST_DATA_FORMAT.matches(FIELD_SEPARATOR).count(), 4);
         assert_eq!(LIST_COMMANDS_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
@@ -698,7 +768,7 @@ mod tests {
 
     #[test]
     fn parse_screen_states() {
-        let line = "bdm-x|~|%4|~|80|~|24|~|3|~|7|~|1|~|0|~|0|~|23|~|0|~|0\n";
+        let line = "bdm-x|~|%4|~|80|~|24|~|3|~|7|~|1|~|0|~|0|~|23|~|0|~|0|~|0|~|0|~|1|~|1\n";
         let state = parse_screen_state(line, "bdm-x").expect("state");
         assert_eq!(
             state,
@@ -715,15 +785,19 @@ mod tests {
                 scroll_region: (0, 23),
                 origin: false,
                 dead: false,
+                mouse: PaneMouse {
+                    tracking: Some(1003),
+                    sgr: true
+                },
             }
         );
         assert!(
             parse_screen_state(line, "bdm-y").is_none(),
             "another session"
         );
-        let empty = "|~||~||~||~||~||~||~||~||~||~||~|";
-        assert!(parse_screen_state(empty, "").is_none());
-        let zero = "s|~|%1|~|0|~|24|~|0|~|0|~|1|~|0|~|0|~|23|~|0|~|0";
+        let empty = "|~|".repeat(15);
+        assert!(parse_screen_state(&empty, "").is_none());
+        let zero = "s|~|%1|~|0|~|24|~|0|~|0|~|1|~|0|~|0|~|23|~|0|~|0|~|0|~|0|~|0|~|0";
         assert!(parse_screen_state(zero, "s").is_none(), "a zero width");
     }
 }

@@ -73,7 +73,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("A", "Show only beads with an agent", When::Always),
             ("tab", "Change the panel view", When::Views),
             ("< >", "Make the tree panel narrower or wider", When::Wide),
-            ("PgUp PgDn", "Scroll the right panel", When::Always),
+            (
+                "PgUp PgDn",
+                "Scroll the right panel a few lines",
+                When::Always,
+            ),
             ("^u ^d", "Scroll the right panel a half page", When::Always),
         ],
     ),

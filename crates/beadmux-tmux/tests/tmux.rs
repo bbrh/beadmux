@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use beadmux_tmux::{
     CaptureOpts, ControlClient, ControlEvent, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD,
-    OPTION_PROJECT, OPTION_TERMINAL, OPTION_WORKDIR, OuterTmux, PaneInfo, ScreenCapture, Tmux,
-    TmuxError,
+    OPTION_PROJECT, OPTION_TERMINAL, OPTION_WORKDIR, OuterTmux, PaneInfo, PaneMouse, ScreenCapture,
+    Tmux, TmuxError,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -633,6 +633,50 @@ async fn paste_sends_a_bracketed_paste_and_deletes_the_buffer() {
         Err(TmuxError::NoSession(_))
     ));
     assert_eq!(buffers(&server.socket), "");
+}
+
+#[tokio::test]
+async fn send_bytes_reaches_a_program_that_reads_the_mouse() {
+    let server = TestServer::new();
+    let tmux = &server.tmux;
+    let dir = temp_dir();
+    // The program asks for the mouse with drags in the SGR encoding, and
+    // shows each byte that it reads: ESC as ^[.
+    let script = write_script(
+        dir.path(),
+        "mouse.sh",
+        r"stty raw -echo; printf '\033[?1002h\033[?1006hready\r\n'; exec cat -uv",
+    );
+    let program = script.to_str().expect("path");
+    tmux.new_session(&spec("bdm-mouse", dir.path(), &[program]))
+        .await
+        .expect("new session");
+    wait_for_capture(tmux, "bdm-mouse", CaptureOpts::default(), |text| {
+        text.starts_with("ready")
+    })
+    .await;
+    let (_, state) = tmux
+        .capture_with_state("bdm-mouse", &CaptureOpts::default())
+        .await
+        .expect("capture");
+    assert_eq!(
+        state.mouse,
+        PaneMouse {
+            tracking: Some(1002),
+            sgr: true
+        }
+    );
+    tmux.send_bytes("bdm-mouse", b"\x1b[<64;3;2M;")
+        .await
+        .expect("send bytes");
+    wait_for_capture(tmux, "bdm-mouse", CaptureOpts::default(), |text| {
+        text.lines().any(|l| l == "^[[<64;3;2M;")
+    })
+    .await;
+    assert!(matches!(
+        tmux.send_bytes("bdm-none", b"x").await,
+        Err(TmuxError::NoSession(_))
+    ));
 }
 
 #[tokio::test]
