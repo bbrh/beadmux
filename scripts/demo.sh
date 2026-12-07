@@ -1,11 +1,14 @@
 #!/bin/sh
 # Opens bdm on a new demo beads workspace.
 #
-#   scripts/demo.sh          use a fake agent (no Claude Code, no cost)
+#   scripts/demo.sh          use a scripted agent and a fake gh (no Claude
+#                            Code, no GitHub, no cost)
 #   scripts/demo.sh --real   use the real `claude`
 #
-# All files go to one temporary directory: the workspace, the bdm config and
-# the bdm data. The agents run on the private tmux socket `bdm-demo`.
+# All files go to one temporary directory: the workspace, its remote
+# `origin` (a bare repository), the bdm config and the bdm data. The agents
+# run on the private tmux socket `bdm-demo`. scripts/demo/fake-claude tells
+# what the scripted agent can do.
 set -eu
 
 REAL=0
@@ -41,29 +44,26 @@ bd defer "$I" >/dev/null 2>&1
 bd comments add "$A" "Use the existing redis cluster." >/dev/null 2>&1
 unset BEADS_DIR
 
-# A git repository with one commit, so that `w` can make worktrees.
+# A git repository with one commit and a remote `origin`, so that `s` can
+# make worktrees and `u` can push.
 echo "# Demo project" > README.md
+printf '# Changes\n\n' > CHANGES.md
 git init -q .
+git symbolic-ref HEAD refs/heads/main
 echo ".beads/" >> .git/info/exclude
 git add -A
 git -c user.name=bdm-demo -c user.email=bdm-demo@localhost commit -qm "Initial commit"
+git init -q --bare "$DIR/origin.git"
+git remote add origin "$DIR/origin.git"
+git push -q origin main
 
 if [ "$REAL" -eq 0 ]; then
-  # The fake agent prints its arguments, shows an idle prompt, and echoes
-  # each line that it receives.
-  cat > "$DIR/bin/fake-claude" <<'EOF'
-#!/bin/sh
-echo "fake claude started with $# arguments:"
-for a in "$@"; do printf '  [%s]\n' "$a" | cut -c1-100; done
-echo
-echo "> waiting for input   ? for shortcuts"
-while IFS= read -r line; do
-  echo "got: $line"
-  echo "● working... (esc to interrupt)"
-done
-EOF
-  chmod +x "$DIR/bin/fake-claude"
+  cp "$ROOT/scripts/demo/fake-claude" "$ROOT/scripts/demo/gh" "$DIR/bin/"
+  chmod +x "$DIR/bin/fake-claude" "$DIR/bin/gh"
   printf '[agents.claude]\ncommand = "%s"\n' "$DIR/bin/fake-claude" > "$DIR/config/config.toml"
+  # bdm and the agents find the fake gh first.
+  PATH="$DIR/bin:$PATH"
+  export PATH
 fi
 
 echo "Build bdm"

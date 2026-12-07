@@ -1,0 +1,83 @@
+#!/bin/sh
+# A scripted stand-in for Claude Code in the demo of bdm (scripts/demo.sh).
+# It prints lines in the style of an agent and does real work with bd, git
+# and gh. The demo thus needs no model and no network.
+#
+# In a bead session, it does the bead: it adds a line to CHANGES.md,
+# commits on the session branch and closes the bead.
+#
+# In a project session, each line that you type is a task:
+#   Create a bead: <title>     creates a bead with this title
+#   Merge pull request #<n>    merges the pull request with gh
+set -u
+
+STEP=${DEMO_STEP:-0.7}
+SPIN="✻ Working… (esc to interrupt)"
+
+# Writes one line above the spinner line, then waits.
+say() {
+  printf '\r\033[2K%s\n%s' "$1" "$SPIN"
+  sleep "$STEP"
+}
+
+# Replaces the spinner line with an input line and a footer, and puts the
+# cursor on the input line. bdm reads "? for shortcuts" as idle and "esc to
+# interrupt" as running.
+idle() {
+  printf '\r\033[2K\n> \n  ? for shortcuts\033[1A\r\033[2C'
+}
+
+# The bead prompt starts with the line: You work on bead <id>: "<title>".
+line=$(printf '%s\n' "$@" | grep -m 1 '^You work on bead [^ ]*: "' || true)
+
+if [ -n "$line" ]; then
+  bead=${line#You work on bead }
+  bead=${bead%%: *}
+  title=${line#*: \"}
+  title=${title%.}
+  title=${title%\"}
+  printf '> %s\n\n%s' "$line" "$SPIN"
+  sleep "$STEP"
+  say "● Read(CHANGES.md)"
+  printf -- '- %s (%s)\n' "$title" "$bead" >> CHANGES.md
+  say "● Update(CHANGES.md)"
+  say "  ⎿  Added 1 line"
+  git add CHANGES.md
+  git -c user.name=demo-agent -c user.email=demo-agent@example.com \
+    commit -q -m "$title ($bead)"
+  branch=$(git branch --show-current)
+  say "● Bash(git commit -m \"$title ($bead)\")"
+  say "  ⎿  [$branch $(git rev-parse --short HEAD)] $title"
+  bd close "$bead" --reason "Added to CHANGES.md" >/dev/null 2>&1
+  say "● Bash(bd close $bead)"
+  say "  ⎿  ✓ Closed $bead"
+  say ""
+  say "Done. The work is committed on $branch."
+fi
+
+idle
+while IFS= read -r input; do
+  # The cursor is on the footer line after Enter.
+  printf '\r\033[2K\n%s' "$SPIN"
+  sleep "$STEP"
+  case $input in
+    "Create a bead: "*)
+      title=${input#Create a bead: }
+      id=$(bd create --silent "$title" -t feature -p 1 2>/dev/null)
+      say "● Bash(bd create \"$title\" -t feature -p 1)"
+      say "  ⎿  ✓ Created $id: $title"
+      ;;
+    *"pull request #"*)
+      n=${input##*#}
+      out=$(gh pr merge "$n" --squash 2>&1 | tail -n 1)
+      say "● Bash(gh pr merge $n --squash)"
+      say "  ⎿  $out"
+      ;;
+    *)
+      say "I am the demo agent. I know two tasks:"
+      say "  Create a bead: <title>"
+      say "  Merge pull request #<n>"
+      ;;
+  esac
+  idle
+done

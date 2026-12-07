@@ -1,7 +1,7 @@
 # beadmux: rules for contributors and agents
 
-Read [README.md](README.md) and [ARCHITECTURE.md](ARCHITECTURE.md) first. They
-are the specification.
+Read [README.md](README.md), [docs/guide.md](docs/guide.md) and
+[ARCHITECTURE.md](ARCHITECTURE.md) first. They are the specification.
 
 ## Crates
 
