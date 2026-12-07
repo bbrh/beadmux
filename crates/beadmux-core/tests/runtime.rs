@@ -2483,6 +2483,99 @@ async fn pane_mirror_check_replaces_a_wrong_screen() {
     );
 }
 
+/// Draws a select prompt like survey, the prompts of `gh`. The first input
+/// line starts the prompt: a save of the cursor and the first draw. Each
+/// next line draws the prompt again: a restore of the saved cursor, an erase
+/// of the last draw, the new draw, a save and a move up.
+const SELECT_AGENT: &str = r#"
+stty -echo
+echo "fake agent ready"
+draw() {
+  printf '\033\070\033[0G\033[2K'
+  [ -z "$2" ] || printf '\033[1A\033[0G\033[2K\033[1A\033[0G\033[2K'
+  printf '? Pick one\r\n> %s\r\n\033\067\033[1A\033[0G' "$1"
+}
+IFS= read -r line
+printf '\033\067'
+draw "$line"
+while IFS= read -r line; do draw "$line" again; done
+"#;
+
+/// The lines of the screen of the mirror, without the trailing spaces and
+/// the empty lines at the end. A capture keeps the trailing spaces.
+fn mirror_lines(mirror: &beadmux_core::runtime::PaneMirror) -> Vec<String> {
+    let mut lines: Vec<String> = mirror
+        .screen()
+        .contents()
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Selects `option` in the prompt of [`SELECT_AGENT`], and checks each
+/// screen of the mirror until the prompt shows the option.
+async fn select_in_mirror(
+    runtime: &Runtime,
+    name: &str,
+    mirror: &mut beadmux_core::runtime::PaneMirror,
+    option: &str,
+) {
+    send_line(runtime, name, option).await;
+    let selected = format!("> {option}");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !mirror_lines(mirror).contains(&selected) {
+        tokio::time::timeout_at(deadline, mirror.changed())
+            .await
+            .unwrap_or_else(|_| panic!("no {selected:?} in {:?}", mirror_lines(mirror)))
+            .expect("a change of the mirror");
+        let lines = mirror_lines(mirror);
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("fake agent ready"),
+            "{lines:?}"
+        );
+    }
+    assert_eq!(
+        mirror_lines(mirror),
+        ["fake agent ready", "? Pick one", &selected]
+    );
+}
+
+#[tokio::test]
+async fn pane_mirror_keeps_the_saved_cursor_of_a_prompt() {
+    let env = TestEnv::new(SELECT_AGENT);
+    let runtime = env.open().await;
+    let view = runtime
+        .start_project_session((40, 10), false)
+        .await
+        .expect("start");
+    let name = view.session.name.clone();
+    wait_pane(&runtime, &name, "fake agent ready").await;
+    let mut mirror = runtime.mirror_pane(&name).await.expect("mirror");
+    select_in_mirror(&runtime, &name, &mut mirror, "merge").await;
+    // A check replaces the parser after each draw, and finds no difference.
+    for option in ["squash", "rebase"] {
+        let quiet = tokio::time::timeout(Duration::from_millis(800), mirror.changed()).await;
+        assert!(quiet.is_err(), "a change without output: {quiet:?}");
+        select_in_mirror(&runtime, &name, &mut mirror, option).await;
+    }
+    let quiet = tokio::time::timeout(Duration::from_millis(800), mirror.changed()).await;
+    assert!(quiet.is_err(), "a change without output: {quiet:?}");
+    assert!(mirror.stats().checks >= 2, "{:?}", mirror.stats());
+    assert_eq!(mirror.stats().mismatches, 0);
+
+    // A new mirror does not know the saved cursor. A resync gives the
+    // screen after the draw.
+    drop(mirror);
+    let mut mirror = runtime.mirror_pane(&name).await.expect("mirror");
+    select_in_mirror(&runtime, &name, &mut mirror, "squash").await;
+    assert!(mirror.stats().resyncs >= 1, "{:?}", mirror.stats());
+}
+
 /// Opens a runtime with the sandbox on. `bdm_exe` is the fake agent, so the
 /// pane of a sandboxed session runs the fake agent with the arguments
 /// `agent-exec --plan <file>`.

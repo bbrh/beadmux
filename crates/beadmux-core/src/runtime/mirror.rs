@@ -14,6 +14,11 @@
 //! difference replaces the screen, so a wrong character width or an escape
 //! sequence that the parser does not know cannot stay on the screen. A
 //! mirror without output does no capture.
+//!
+//! The mirror keeps the cursor that the program saved, as tmux keeps it
+//! (see [`SavedCursor`]). A restore of a saved cursor that the mirror does
+//! not know also starts a resync. During a resync, the copy is not correct,
+//! so the mirror gives no change until the capture.
 
 use std::fmt::Write as _;
 use std::num::NonZeroU16;
@@ -59,6 +64,8 @@ pub struct MirrorStats {
 pub struct PaneMirror {
     client: ControlClient,
     parser: vt100::Parser,
+    /// The saved cursor. A capture does not change it.
+    saved: SavedCursor,
     /// The pane id, for example `%3`. The output of other panes of the
     /// session does not apply.
     pane: String,
@@ -97,6 +104,7 @@ impl PaneMirror {
         Ok(PaneMirror {
             pane: capture.state.pane_id.clone(),
             parser: parser_from(&capture),
+            saved: SavedCursor::default(),
             client,
             requests: Vec::new(),
             dirty_since: None,
@@ -155,10 +163,20 @@ impl PaneMirror {
                     let now = Instant::now();
                     self.last_output = now;
                     self.dirty_since.get_or_insert(now);
+                    let resyncing = self.resyncing();
                     let alternate = self.parser.screen().alternate_screen();
-                    self.parser.process(&data);
-                    if alternate && !self.parser.screen().alternate_screen() {
+                    let correct = self.saved.feed(&mut self.parser, &data, !resyncing);
+                    let left_alternate = alternate && !self.parser.screen().alternate_screen();
+                    // The capture of a pending resync comes after this
+                    // output, so it also corrects this output.
+                    if !resyncing && (!correct || left_alternate) {
+                        if !correct {
+                            tracing::debug!(session = %self.session(), "the pane mirror does not know the saved cursor");
+                        }
                         self.request(Request::Resync).await?;
+                    }
+                    if self.resyncing() {
+                        continue;
                     }
                     return Ok(());
                 }
@@ -170,7 +188,10 @@ impl PaneMirror {
                         self.requests.remove(0)
                     };
                     let capture = result.map_err(|reason| mirror_error(self.session(), reason))?;
-                    if self.apply(request, &capture) {
+                    let changed = self.apply(request, &capture);
+                    // The end of a resync also gives the output that came
+                    // during the resync.
+                    if changed || (request == Request::Resync && !self.resyncing()) {
                         return Ok(());
                     }
                 }
@@ -192,6 +213,11 @@ impl PaneMirror {
         }
         let since = self.dirty_since?;
         Some((self.last_output + QUIET).min(since + CHECK_INTERVAL))
+    }
+
+    /// True while a resync is open: the copy is then not correct.
+    fn resyncing(&self) -> bool {
+        self.requests.contains(&Request::Resync)
     }
 
     async fn request(&mut self, request: Request) -> Result<()> {
@@ -239,6 +265,125 @@ fn mirror_error(name: &str, reason: String) -> CoreError {
     CoreError::Mirror {
         name: name.to_owned(),
         reason,
+    }
+}
+
+/// The cursor that the program in the pane saved, as tmux keeps it: one for
+/// the pane, also across the alternate screen. `ESC 7` and `CSI s` save the
+/// position and the attributes, `ESC 8` and `CSI u` restore them, and
+/// `ESC c` resets them. `vt100` keeps one for each screen, does not know
+/// `CSI s` and `CSI u`, and a parser from a capture starts without it. Thus
+/// a prompt that saves the cursor before it draws, for example the prompts
+/// of `gh`, would draw at the top of the screen after a capture.
+#[derive(Debug, Default)]
+struct SavedCursor {
+    /// `None` when the mirror does not know the saved cursor: the program
+    /// saved it before the mirror started, or while the copy was not
+    /// correct.
+    cursor: Option<Saved>,
+    escape: Escape,
+}
+
+impl SavedCursor {
+    /// Gives `data` to the parser and saves and restores the cursor like
+    /// tmux. `correct` tells if the copy is correct before the data. Returns
+    /// false when the copy is not correct after the data: it was not
+    /// correct before, or the data restored a cursor that the mirror does
+    /// not know.
+    fn feed(&mut self, parser: &mut vt100::Parser, data: &[u8], mut correct: bool) -> bool {
+        let mut start = 0;
+        for (end, &byte) in data.iter().enumerate() {
+            let Some(op) = self.escape.next(byte) else {
+                continue;
+            };
+            parser.process(&data[start..=end]);
+            start = end + 1;
+            match op {
+                CursorOp::Save => self.cursor = correct.then(|| Saved::of(parser.screen())),
+                CursorOp::Reset => self.cursor = Some(Saved::of(parser.screen())),
+                CursorOp::Restore => match &self.cursor {
+                    Some(saved) if correct => parser.process(saved.restore().as_bytes()),
+                    _ => correct = false,
+                },
+            }
+        }
+        parser.process(&data[start..]);
+        correct
+    }
+}
+
+/// A saved cursor: the position and the attributes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Saved {
+    row: u16,
+    col: u16,
+    /// The attributes as an SGR sequence.
+    attrs: String,
+}
+
+impl Saved {
+    fn of(screen: &vt100::Screen) -> Saved {
+        let (row, col) = screen.cursor_position();
+        Saved {
+            row,
+            col,
+            attrs: screen.attributes_formatted(),
+        }
+    }
+
+    /// The sequence that restores the cursor. As in tmux, the position is
+    /// on the full screen, also in the origin mode. The parser does not show
+    /// the origin mode, so the restore clears it.
+    fn restore(&self) -> String {
+        format!(
+            "{}\x1b[?6l\x1b[{};{}H",
+            self.attrs,
+            u32::from(self.row) + 1,
+            u32::from(self.col) + 1
+        )
+    }
+}
+
+/// An escape sequence that changes the saved cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CursorOp {
+    /// `ESC 7` or `CSI s`.
+    Save,
+    /// `ESC 8` or `CSI u`.
+    Restore,
+    /// `ESC c`, the full reset.
+    Reset,
+}
+
+/// The position in an escape sequence, as far as [`CursorOp`] needs it. The
+/// steps are those of the `vte` parser of `vt100`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Escape {
+    #[default]
+    None,
+    /// After `ESC`.
+    Esc,
+    /// After `ESC [`.
+    Csi,
+}
+
+impl Escape {
+    /// Moves over one byte. Returns the operation of the sequence that ends
+    /// with this byte.
+    fn next(&mut self, byte: u8) -> Option<CursorOp> {
+        let (state, op) = match (*self, byte) {
+            (_, 0x1b) => (Escape::Esc, None),
+            (_, 0x18 | 0x1a) => (Escape::None, None),
+            // The other control characters do not stop a sequence.
+            (state, 0x00..=0x1f | 0x7f..) => (state, None),
+            (Escape::Esc, b'7') | (Escape::Csi, b's') => (Escape::None, Some(CursorOp::Save)),
+            (Escape::Esc, b'8') | (Escape::Csi, b'u') => (Escape::None, Some(CursorOp::Restore)),
+            (Escape::Esc, b'c') => (Escape::None, Some(CursorOp::Reset)),
+            (Escape::Esc, b'[') => (Escape::Csi, None),
+            _ => (Escape::None, None),
+        };
+        *self = state;
+        op
     }
 }
 
@@ -386,6 +531,126 @@ mod tests {
         // the parser does not know.
         parser.process(b"\x1b[?1049l");
         assert!(!parser.screen().alternate_screen());
+    }
+
+    /// The capture of the screen of `parser`, as tmux gives it.
+    fn capture_of(parser: &vt100::Parser) -> ScreenCapture {
+        let screen = parser.screen();
+        let (rows, cols) = screen.size();
+        let mut capture = capture("", cols.get(), rows.get());
+        capture.text = screen
+            .rows_formatted(0, cols.get())
+            .map(|row| row + "\n")
+            .collect();
+        let (y, x) = screen.cursor_position();
+        capture.state.cursor = PaneCursor {
+            x,
+            y,
+            visible: !screen.hide_cursor(),
+        };
+        capture
+    }
+
+    /// One draw of a select prompt of survey v2.3.7, the prompts of `gh`: a
+    /// restore of the saved cursor, an erase of the last draw, the new draw,
+    /// a save and a move up to the selected option.
+    fn select_draw(selected: usize, first: bool) -> String {
+        let options = ["merge", "squash", "rebase"];
+        let mut out = String::from("\x1b8\x1b[0G\x1b[2K");
+        if !first {
+            out.push_str(&"\x1b[1A\x1b[0G\x1b[2K".repeat(options.len() + 1));
+        }
+        out.push_str("? What merge method?\r\n");
+        for (i, option) in options.iter().enumerate() {
+            let mark = if i == selected { '>' } else { ' ' };
+            let _ = write!(out, "{mark} {option}\r\n");
+        }
+        out.push_str("\x1b7");
+        out.push_str(&"\x1b[1A\x1b[0G".repeat(options.len() - selected));
+        out
+    }
+
+    #[test]
+    fn a_prompt_restores_its_saved_cursor_after_a_capture() {
+        // The screen of tmux: a parser that gets all output.
+        let size = |n| NonZeroU16::new(n).expect("a size");
+        let mut tmux = vt100::Parser::new(size(8), size(30), 0);
+        tmux.process(b"$ gh pr merge 7\r\n");
+        let mut mirror = parser_from(&capture_of(&tmux));
+        let mut saved = SavedCursor::default();
+        let start = format!("\x1b7\x1b[?25l{}", select_draw(0, true));
+        tmux.process(start.as_bytes());
+        assert!(saved.feed(&mut mirror, start.as_bytes(), true));
+        for selected in [1, 2] {
+            // A check replaces the parser before each key.
+            mirror = parser_from(&capture_of(&tmux));
+            let draw = select_draw(selected, false);
+            tmux.process(draw.as_bytes());
+            assert!(saved.feed(&mut mirror, draw.as_bytes(), true));
+            assert!(
+                same_screen(mirror.screen(), tmux.screen()),
+                "{:?}",
+                mirror.screen().contents()
+            );
+        }
+        assert_eq!(
+            tmux.screen().contents(),
+            "$ gh pr merge 7\n? What merge method?\n  merge\n  squash\n> rebase"
+        );
+    }
+
+    #[test]
+    fn a_restore_of_an_unknown_saved_cursor_makes_the_copy_wrong() {
+        let mut parser = parser_from(&capture("$ gh pr merge 7\n", 30, 8));
+        let mut saved = SavedCursor::default();
+        // The mirror started after the prompt saved the cursor. The draw
+        // saves the cursor after the wrong restore, so it stays unknown.
+        let draw = select_draw(1, false);
+        assert!(!saved.feed(&mut parser, draw.as_bytes(), true));
+        assert!(!saved.feed(&mut parser, draw.as_bytes(), true));
+        // A save while the copy is correct makes it known.
+        assert!(saved.feed(&mut parser, b"\x1b7\x1b8", true));
+        assert!(!saved.feed(&mut parser, b"\x1b7", false));
+        assert!(!saved.feed(&mut parser, b"\x1b8", true));
+    }
+
+    #[test]
+    fn the_saved_cursor_is_one_for_the_pane_and_knows_csi_s_and_csi_u() {
+        let mut parser = parser_from(&capture("\n\n", 10, 2));
+        let mut saved = SavedCursor::default();
+        // CSI s and CSI u, split over the outputs, keep the attributes.
+        for data in [&b"\x1b[Hab\x1b[31m\x1b["[..], b"s\x1b[mcd\x1b", b"[uX"] {
+            assert!(saved.feed(&mut parser, data, true));
+        }
+        assert_eq!(parser.screen().contents(), "abXd");
+        let cell = parser.screen().cell(0, 2).expect("a cell");
+        assert_eq!(cell.fgcolor(), vt100::Color::Idx(1));
+        // The alternate screen restores the cursor of the normal screen.
+        assert!(saved.feed(&mut parser, b"\x1b7\x1b[?1049h\x1b[2;1Hy\x1b8z", true));
+        assert_eq!(parser.screen().cursor_position(), (0, 4));
+        // A full reset also resets the saved cursor.
+        assert!(saved.feed(&mut parser, b"\x1bc\x1b[2;3H\x1b8w", true));
+        assert_eq!(parser.screen().contents(), "w");
+    }
+
+    #[test]
+    fn the_scan_finds_the_sequences_as_vte_does() {
+        use CursorOp::{Reset, Restore, Save};
+        let ops = |data: &[u8]| {
+            let mut escape = Escape::default();
+            data.iter()
+                .filter_map(|&byte| escape.next(byte))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ops(b"\x1b7\x1b[s\x1b8\x1b[u\x1bc"),
+            [Save, Save, Restore, Restore, Reset]
+        );
+        // A parameter, an intermediate, a cancel and the text of an OSC.
+        assert_eq!(ops(b"\x1b[1s\x1b[?u\x1b#8\x1b\x187\x1b]2;7\x07"), []);
+        // A control character does not stop a sequence, and ESC starts a
+        // new one.
+        assert_eq!(ops(b"\x1b\r7\x1b[\x1b8"), [Save, Restore]);
     }
 
     #[test]
