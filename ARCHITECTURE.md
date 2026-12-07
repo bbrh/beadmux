@@ -1427,7 +1427,17 @@ alternate screen flag and the mouse modes.
 - **A resync** (a new capture through the client) follows a `%layout-change`
   notification (a resize) and an exit from the alternate screen. tmux
   changes the screen itself in these cases, and the parser does not know
-  the normal screen behind the alternate screen.
+  the normal screen behind the alternate screen. The copy is not correct
+  until the capture, so the mirror sends no frame during a resync.
+- **The saved cursor**: tmux keeps one saved cursor for each pane. `ESC 7`
+  and `CSI s` save the position and the attributes, and `ESC 8` and
+  `CSI u` restore them, also on the alternate screen. `vt100` keeps one for
+  each screen, does not know `CSI s` and `CSI u`, and a parser from a
+  capture starts without it. Thus the mirror keeps the saved cursor itself,
+  also across captures, and does the restore. For example, a prompt of
+  `gh` saves the cursor after each draw and restores it before the next
+  draw. When the mirror does not know the saved cursor (the program saved
+  it before the mirror started), a restore starts a resync.
 - **A check** compares the copy with a capture after each burst of output:
   250 ms after the last output, and at least every 3 seconds while the
   output continues. When the two differ, the capture replaces the copy, and
