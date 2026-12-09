@@ -544,12 +544,19 @@ pub fn default_branch(bead_id: &str) -> String {
 pub const BRANCH_MAX: usize = 100;
 
 /// True for a branch name that the operator can choose at a start, for
-/// example `bug/abc-123`: a prefix, a `/` and a name, with up to
+/// example `bug/abc-123`: a prefix, one `/` and a name, with up to
 /// [`BRANCH_MAX`] ASCII letters, digits, `-`, `_`, `.` and `/`. The sandbox
 /// lets the agent write the directory of the branch, for example
-/// `refs/heads/bug` ([`branch_dir`]), so a branch without a prefix is not
-/// valid: its directory has all branches. The rules of `git
-/// check-ref-format --branch` also apply: a part between two `/` is not
+/// `refs/heads/bug` ([`branch_dir`]):
+///
+/// - A branch without a prefix is not valid: its directory has all
+///   branches.
+/// - A branch with two or more `/` is not valid: its directory, for example
+///   `refs/heads/bead/x` or `refs/heads/bug/x`, is below a directory that
+///   other agents can write. Such an agent can put a symbolic link there
+///   after the check of `bdm`.
+///
+/// The rules of `git check-ref-format --branch` also apply: a part is not
 /// empty, does not start with `.` or `-` and does not end with `.` or
 /// `.lock`. Thus the name cannot point outside `refs/heads`.
 pub fn is_valid_branch_name(name: &str) -> bool {
@@ -562,7 +569,7 @@ pub fn is_valid_branch_name(name: &str) -> bool {
             && !part.ends_with('.')
             && !part.ends_with(".lock")
     });
-    chars && parts && name.len() <= BRANCH_MAX && name.contains('/')
+    chars && parts && name.len() <= BRANCH_MAX && name.matches('/').count() == 1
 }
 
 /// The directory of a branch below `refs/heads`, for example `bug` for
@@ -1855,13 +1862,15 @@ prunable gitdir file points to non-existent location
 
     #[test]
     fn a_chosen_branch_name_has_a_prefix_and_stays_below_refs_heads() {
-        for name in ["bug/abc-123", "team/v1.2/x_y", "bead/x.1-2"] {
+        for name in ["bug/abc-123", "v1.2/x_y", "bead/x.1-2"] {
             assert!(is_valid_branch_name(name), "{name}");
         }
         let long = format!("bug/{}", "a".repeat(BRANCH_MAX));
         let bad = [
             "main",
             "",
+            "team/bug/x",
+            "bead/x/y",
             "/x",
             "bug/",
             "bug//x",

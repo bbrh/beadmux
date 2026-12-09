@@ -223,9 +223,9 @@ commit gives `±` again.
   of the start window (`t`) gives another branch, for example
   `bug/abc-123`. Then the session and the worktree directory get the name
   `bdm-bug-abc-123`, and the prompt permits commits on `bug/abc-123`. The
-  prefix `bdm-` marks the sessions of `bdm` in tmux. A branch needs a
-  prefix such as `bug/`, because the sandbox lets the agent write the
-  directory of the branch, for example all `bug/*` branches. `D` can
+  prefix `bdm-` marks the sessions of `bdm` in tmux. A branch has the form
+  `<prefix>/<name>`, with one `/`, because the sandbox lets the agent write
+  the directory of the branch, for example all `bug/*` branches. `D` can
   delete a chosen branch. When the project is not in a
   git repository, the agent runs in the project root and `bdm` shows a
   warning. A project session never has a worktree. The worktrees are in

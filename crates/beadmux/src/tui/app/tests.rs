@@ -3745,7 +3745,7 @@ fn a_branch_that_is_not_valid_keeps_the_start_window_open() {
     assert_eq!(start_form(&app).field, StartField::Branch);
     assert_eq!(
         flash_text(&app),
-        "Not a valid branch: main. Use a prefix and a name, for example bug/abc-123."
+        "Not a valid branch: main. Use prefix/name, for example bug/abc-123."
     );
 
     // The default branch, typed, is the default branch.

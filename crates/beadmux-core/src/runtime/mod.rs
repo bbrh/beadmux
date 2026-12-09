@@ -1923,7 +1923,14 @@ mod tests {
             on(Some(" bug/abc-123 ")).unwrap().as_deref(),
             Some("bug/abc-123")
         );
-        for bad in ["main", "bug/", "bug/../main", "bug/a.lock", "bug/a b"] {
+        for bad in [
+            "main",
+            "bug/",
+            "bug/../main",
+            "bug/a.lock",
+            "bug/a b",
+            "a/b/c",
+        ] {
             assert!(
                 matches!(on(Some(bad)), Err(CoreError::InvalidBranch(_))),
                 "{bad}"

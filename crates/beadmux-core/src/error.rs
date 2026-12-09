@@ -255,7 +255,7 @@ pub enum CoreError {
     /// The branch that the operator chose for a start is not a valid branch
     /// name ([`crate::worktree::is_valid_branch_name`]).
     #[error(
-        "invalid branch name {0:?}: use ASCII letters, digits, -, _, . and /, for example bug/abc-123"
+        "invalid branch name {0:?}: use a prefix, one / and a name with ASCII letters, digits, -, _ and ., for example bug/abc-123"
     )]
     InvalidBranch(String),
     /// Another worktree has the branch that the operator chose for a start

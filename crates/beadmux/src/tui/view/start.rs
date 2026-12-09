@@ -63,7 +63,7 @@ pub fn render(app: &App, form: &StartForm, area: Rect, buf: &mut Buffer) -> Opti
                         theme::dim(),
                     ),
                     None => Span::styled(
-                        text::truncate("needs a prefix, for example bug/abc-123", field),
+                        text::truncate("use prefix/name, for example bug/abc-123", field),
                         theme::error(),
                     ),
                 };

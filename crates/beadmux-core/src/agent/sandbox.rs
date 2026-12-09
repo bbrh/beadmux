@@ -665,11 +665,11 @@ mod tests {
         chosen.splice(
             at..at,
             strings(&[
-                "/home/u/repo/.git/refs/heads/team/bug",
-                "/home/u/repo/.git/logs/refs/heads/team/bug",
+                "/home/u/repo/.git/refs/heads/bug",
+                "/home/u/repo/.git/logs/refs/heads/bug",
             ]),
         );
-        assert_eq!(rules(Some("team/bug/abc-123")), chosen);
+        assert_eq!(rules(Some("bug/abc-123")), chosen);
         // The directory of a branch below `bead/` is in the list already.
         assert_eq!(rules(Some("bead/x")), base);
     }

@@ -367,5 +367,5 @@ impl App {
 
 /// The message for a branch that is not valid.
 fn invalid_branch_text(branch: &str) -> String {
-    format!("Not a valid branch: {branch}. Use a prefix and a name, for example bug/abc-123.")
+    format!("Not a valid branch: {branch}. Use prefix/name, for example bug/abc-123.")
 }

@@ -2066,8 +2066,11 @@ directory. In a worktree, the agent cannot move other branches, for example
 also move the other branches in that directory, for example `bug/*`. git
 replaces a ref with a rename of `<ref>.lock`, and bubblewrap cannot rename
 a file over a bind, so the rule cannot be for the ref file alone. Thus a
-chosen branch needs a prefix: the directory of a branch without a prefix
-is `refs/heads`, with all branches. Before the start and the resume of a
+chosen branch has the form `<prefix>/<name>`: the directory of a branch
+without a prefix is `refs/heads`, with all branches. A second `/` is not
+valid either: the directory, for example `refs/heads/bead/x`, would be
+below a directory that other agents can write, so such an agent could put
+a symbolic link there after the check below. Before the start and the resume of a
 worktree session, `bdm` makes the branch directories `bead` and the
 directory of the chosen branch, below `refs/heads` and `logs/refs/heads`:
 the agent cannot make them, bubblewrap cannot bind a path that does not
@@ -2459,6 +2462,13 @@ note does not change the exit code.
   these branches in one directory. With a chosen branch, it can also
   write the other branches in the directory of that branch, for example
   `bug/*`.
+- The sandbox rules are paths, and Claude Code and Codex read them at
+  their start. `bdm` refuses a symbolic link on the path of a branch
+  directory (`CoreError::RefDirLink`), but only at its check. An agent in
+  the project root can write `<common>/refs`, and an agent with a chosen
+  branch can write the directory of that branch. Such an agent can put a
+  link on the path between the check and the start of the next agent.
+  `bdm` cannot hold the directory open for the sandbox of the agent.
 - In the `bd` server mode with a local port, the sandbox of Claude Code
   can open all local ports or none. `agent.sandbox_local_ports` opens all
   of them, also the ports of other local services. A Unix socket of the
@@ -3221,7 +3231,7 @@ terminal too.
   | --- | --- | --- |
   | `Start` | Each agent definition by name, then `Terminal`. | `agent.default` |
   | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
-  | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). A branch without a prefix, for example `main`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
+  | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). The branch has the form `<prefix>/<name>`, with one `/`. A branch without a prefix, for example `main`, or with two `/`, for example `team/bug/x`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
   | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
 
   `Tab`, `⇧Tab`, `↑` and `↓` select a field, and the order wraps around.
