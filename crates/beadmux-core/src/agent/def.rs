@@ -982,7 +982,14 @@ mod tests {
         assert!(def.launch.resume_needs_session_id());
         assert_eq!(def.launch.resume_args, vec!["--resume", "{session_id}"]);
         let epic = def.epic_prompt.as_deref().unwrap();
-        for part in ["{id}", "{title}", "{claim}", "{content}", "Agent tool"] {
+        for part in [
+            "{id}",
+            "{title}",
+            "{branch}",
+            "{claim}",
+            "{content}",
+            "Agent tool",
+        ] {
             assert!(epic.contains(part), "{part}");
         }
     }

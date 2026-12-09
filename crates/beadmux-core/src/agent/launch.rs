@@ -71,6 +71,7 @@ use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
 use crate::session::model::is_valid_session_name;
+use crate::worktree::default_branch;
 
 /// The environment variable that tells `bd` the workspace path.
 pub const BEADS_DIR_ENV: &str = "BEADS_DIR";
@@ -133,6 +134,9 @@ pub struct LaunchRequest<'a> {
     /// A start without the first prompt: the operator types it. The system
     /// prompt stays.
     pub no_prompt: bool,
+    /// The branch of the session worktree, for the placeholder `{branch}`
+    /// of the prompt. `None` or an empty branch gives `bead/<bead id>`.
+    pub branch: Option<&'a str>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -226,7 +230,11 @@ impl LaunchPlan {
             )),
             (LaunchMode::Start, None) if !project => {
                 let template = prompt_template(req.def, req.config, req.bead);
-                Some(render_prompt(template, req.bead_id, req.bead))
+                let branch = match req.branch.filter(|branch| !branch.is_empty()) {
+                    Some(branch) => branch.to_owned(),
+                    None => default_branch(req.bead_id),
+                };
+                Some(render_prompt(template, req.bead_id, &branch, req.bead))
             }
             (LaunchMode::Start | LaunchMode::Resume, _) => None,
         };
@@ -750,6 +758,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            branch: None,
         })
         .unwrap()
     }
@@ -767,7 +776,7 @@ mod tests {
         };
         let plan = plan(&claude(), &config, LaunchMode::Start);
         let brief = BeadBrief::title_only("Session store");
-        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
         assert_eq!(
             plan.argv,
             vec![
@@ -819,6 +828,27 @@ mod tests {
             Some(&system_prompt()),
             "no prompt after the system prompt"
         );
+    }
+
+    #[test]
+    fn the_prompt_names_the_branch_of_the_worktree() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let permits = |plan: LaunchPlan, branch: &str| {
+            let text = format!("permits commits on the session branch `{branch}`.");
+            plan.prompt.is_some_and(|prompt| prompt.contains(&text))
+        };
+        // A session without a worktree, and the detached worktree of a review.
+        for branch in [None, Some("")] {
+            req.branch = branch;
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert!(permits(plan, "bead/bdtest-hkd.2"), "{branch:?}");
+        }
+        req.branch = Some("bug/abc-123");
+        assert!(permits(LaunchPlan::build(&req).unwrap(), "bug/abc-123"));
     }
 
     #[test]
@@ -883,6 +913,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            branch: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_review_prompt(&config.review_prompt, "", &review);
@@ -945,6 +976,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            branch: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1507,7 +1539,7 @@ mod tests {
         let argv = &plan.argv;
         assert_eq!(argv[..5], ["codex", "-m", "o3", "-c", argv[4].as_str()]);
         assert!(argv[4].starts_with("developer_instructions="));
-        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
         assert_eq!(argv[argv.len() - 2..], ["--".to_string(), prompt]);
         assert!(!argv.iter().any(|a| a == "--sandbox"));
         let expected: toml::Table = toml::from_str(
@@ -1625,6 +1657,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            branch: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -1792,6 +1825,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            branch: None,
         }
     }
 
@@ -1821,14 +1855,14 @@ mod tests {
         let epic_template = def.epic_prompt.as_deref().unwrap();
         assert_eq!(
             start_prompt(&def, &config, &epic),
-            render_prompt(epic_template, "bdtest-hkd.2", &epic)
+            render_prompt(epic_template, "bdtest-hkd.2", "bead/bdtest-hkd.2", &epic)
         );
         assert!(start_prompt(&def, &config, &epic).starts_with("You coordinate epic"));
         for issue_type in ["task", "bug", "feature", "chore", ""] {
             let brief = epic_brief(issue_type);
             assert_eq!(
                 start_prompt(&def, &config, &brief),
-                render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief),
+                render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief),
                 "{issue_type}"
             );
         }
@@ -1907,7 +1941,7 @@ mod tests {
         let brief = BeadBrief::title_only("Session store");
         let req = request(&def, &config, &paths, &brief, LaunchMode::Start);
         let plan = LaunchPlan::build(&req).unwrap();
-        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
         let instructions = format!("developer_instructions={}", toml_string(&system_prompt()));
         assert_eq!(
             plan.argv,
@@ -1958,7 +1992,7 @@ mod tests {
         let brief = BeadBrief::title_only("Session store");
         let req = request(&def, &config, &paths, &brief, LaunchMode::Start);
         let plan = LaunchPlan::build(&req).unwrap();
-        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief);
+        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
         assert_eq!(
             plan.argv,
             vec![
@@ -2077,7 +2111,7 @@ mod tests {
         assert_eq!(expand_placeholders("{{id}}", &vars), "{{title}}");
         assert_eq!(expand_placeholders("ü{title}ö", &vars), "üTö");
         let brief = BeadBrief::title_only("t");
-        assert_eq!(render_prompt("a {id}\n\n", "1", &brief), "a 1");
+        assert_eq!(render_prompt("a {id}\n\n", "1", "bead/1", &brief), "a 1");
     }
 
     #[test]
@@ -2114,6 +2148,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            branch: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -2146,6 +2181,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            branch: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

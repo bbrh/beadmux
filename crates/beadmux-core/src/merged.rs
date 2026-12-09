@@ -199,9 +199,9 @@ impl MergedHeads {
     /// merged into the base branch has the branch head in its history
     /// ([`worktree::delete_merged_branch`]). The heads come from
     /// [`Self::get`], so they agree with the commit count of the worktree
-    /// checks. `base` is the setting `agent.base_branch`. [`PrScope::Off`]
-    /// runs no `gh` and keeps the branch. Returns false when the branch
-    /// stays.
+    /// checks. `base` is the setting `agent.base_branch`. `chosen`: the
+    /// operator chose the branch at the start. [`PrScope::Off`] runs no
+    /// `gh` and keeps the branch. Returns false when the branch stays.
     pub(crate) async fn delete_branch<R: Runner>(
         &self,
         runner: &R,
@@ -209,13 +209,14 @@ impl MergedHeads {
         base: Option<&str>,
         scope: PrScope,
         branch: &str,
+        chosen: bool,
     ) -> crate::Result<bool> {
         if scope == PrScope::Off {
             return Ok(false);
         }
         let base = worktree::base_branch(project_root, base).await?;
         let merged = self.get(runner, project_root, &base, Instant::now()).await;
-        worktree::delete_merged_branch(project_root, branch, &merged.heads).await
+        worktree::delete_merged_branch(project_root, branch, chosen, &merged.heads).await
     }
 
     /// The heads of the last call, without a call of `gh`.
@@ -436,7 +437,7 @@ esac
     /// Makes a worktree for the bead `id` with one commit for each text.
     async fn worktree_with(root: &Path, id: &str, texts: &[&str]) -> Worktree {
         let name = format!("bdm-{id}");
-        let tree = prepare(root, Path::new(DEFAULT_WORKTREE_DIR), &name, id)
+        let tree = prepare(root, Path::new(DEFAULT_WORKTREE_DIR), &name, id, None)
             .await
             .unwrap()
             .worktree;
@@ -522,7 +523,7 @@ esac
         git(&later_tree.path, &["commit", "-q", "-a", "-m", "three"]);
         for tree in [&merged_tree, &later_tree] {
             worktree::remove(&root, &tree.path).await.unwrap();
-            let err = worktree::delete_branch(&root, &tree.branch).await;
+            let err = worktree::delete_branch(&root, &tree.branch, false).await;
             assert!(err.is_err(), "git branch -d refuses {}", tree.branch);
         }
         let gh = base.join("gh");
@@ -544,11 +545,18 @@ esac
         let missing = SystemRunner::with_gh(base.join("no-gh"));
         let cache = MergedHeads::default();
         let deleted = cache
-            .delete_branch(&missing, &root, None, mine, &merged_tree.branch)
+            .delete_branch(&missing, &root, None, mine, &merged_tree.branch, false)
             .await;
         assert!(!deleted.unwrap());
         let deleted = cache
-            .delete_branch(&runner, &root, None, PrScope::Off, &merged_tree.branch)
+            .delete_branch(
+                &runner,
+                &root,
+                None,
+                PrScope::Off,
+                &merged_tree.branch,
+                false,
+            )
             .await;
         assert!(!deleted.unwrap());
         assert!(!base.join("gh.log").exists(), "off runs no gh");
@@ -558,11 +566,11 @@ esac
         // and the branch with a commit after the merge stays.
         let cache = MergedHeads::default();
         let deleted = cache
-            .delete_branch(&runner, &root, None, mine, &later_tree.branch)
+            .delete_branch(&runner, &root, None, mine, &later_tree.branch, false)
             .await;
         assert!(!deleted.unwrap());
         let deleted = cache
-            .delete_branch(&runner, &root, None, mine, &merged_tree.branch)
+            .delete_branch(&runner, &root, None, mine, &merged_tree.branch, false)
             .await;
         assert!(deleted.unwrap());
         assert_eq!(branches(), "bead/y");

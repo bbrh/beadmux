@@ -373,6 +373,7 @@ async fn check_one(
     let tree = Worktree {
         branch: branch.unwrap_or("HEAD").to_owned(),
         path,
+        chosen: false,
     };
     match check.run(&tree).await {
         Ok(counts) => WorktreeState::Known(counts),

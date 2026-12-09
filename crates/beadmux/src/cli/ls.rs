@@ -276,6 +276,7 @@ x.1         bdm-x_1         Exited (3)         2h
         view.session.worktree = Some(Worktree {
             path: PathBuf::from(format!("/repo/.bdm/worktrees/{}", view.session.name)),
             branch: branch.to_owned(),
+            chosen: false,
         });
         view
     }

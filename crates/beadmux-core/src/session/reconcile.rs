@@ -309,6 +309,7 @@ mod tests {
         live.worktree = Some(Worktree {
             path: tree.clone(),
             branch: "bead/y.2-2".to_string(),
+            chosen: false,
         });
         let out = run(&[], &[live.clone()]);
         let adopted = &out.sessions[0].session;

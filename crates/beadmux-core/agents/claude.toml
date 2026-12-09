@@ -36,7 +36,7 @@ Follow these steps:
 9. When all children are closed, run the quality gates again. Then close the epic with `bd close {id} --reason "<short reason>"`.
 10. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). Check the branch with `git branch --show-current` before the first dispatch. On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+Commits: with this prompt, the operator permits commits on the session branch `{branch}`. Check the branch with `git branch --show-current` before the first dispatch. On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
 '''
 
 [launch]

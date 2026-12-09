@@ -16,8 +16,10 @@ Codex.
     embedded Dolt of `bd` writes its global configuration there, and not in
     `~/.dolt`.
   - The git objects, the branches `bead/*` and the administrative directory
-    of the worktree. The agent cannot move other branches, for example
-    `main`, and cannot change the git configuration or the git hooks.
+    of the worktree. A branch that you chose in the start window, for
+    example `bug/abc-123`, adds the branches in its directory: `bug/*`.
+    The agent cannot move other branches, for example `main`, and cannot
+    change the git configuration or the git hooks.
   - For a session in the project root (`w`, `--no-worktree`): the git
     directory, but not its `config`, `commondir`, `hooks`, `worktrees`,
     `modules` and `info`. This agent commits to the current branch, so it
@@ -120,7 +122,8 @@ wrapper = []           # a command before each bead agent, for example ["limactl
   or a build in a terminal of a worktree runs the code of the agent.
 - The agent can read the full project, also the other worktrees in
   `.bdm/worktrees/`. It can write to the `bead/*` branches of other
-  sessions.
+  sessions. With a chosen branch, it can also write to the other branches
+  in the directory of that branch, for example `bug/*`.
 - In the `bd` server mode, `bd` connects to its Dolt server, and the
   sandbox blocks this connection without a rule. Without a rule, a
   sandboxed start stops with an error, and `bdm doctor` shows a warning.

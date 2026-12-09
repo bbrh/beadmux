@@ -135,6 +135,7 @@ pub fn extra_session(bead_id: &str, status: AgentStatus, n: u32) -> SessionView 
     view.session.worktree = Some(Worktree {
         path: PathBuf::from(format!("/work/demo/.bdm/worktrees/{}", view.session.name)),
         branch: format!("bead/{bead_id}-{n}"),
+        chosen: false,
     });
     view
 }

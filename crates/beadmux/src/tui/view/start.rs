@@ -1,6 +1,7 @@
 //! The start window (`t`, ARCHITECTURE 9.5): one row for each field, with
-//! the label and the choices as radio buttons. The name field shows the
-//! prefix `bdm-` in front of the input.
+//! the label and the choices as radio buttons. Below the branch field, a
+//! dim line gives the session name and the worktree directory that come
+//! from the branch.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -8,7 +9,7 @@ use ratatui::text::{Line, Span};
 
 use super::form::radio;
 use super::overlay::{dialog, input_span};
-use crate::tui::app::{App, NAME_PREFIX, StartField, StartForm, StartRow, label};
+use crate::tui::app::{App, StartField, StartForm, StartRow, label};
 use crate::tui::{text, theme};
 
 /// The width of the start window, with its border.
@@ -16,15 +17,15 @@ const WIDTH: u16 = 64;
 /// The width of the pointer `› ` in front of a label.
 const POINTER: usize = 2;
 
-/// Draws the start window. Returns the cursor position when the name field
-/// is active.
+/// Draws the start window. Returns the cursor position when the branch
+/// field is active.
 pub fn render(app: &App, form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
     // The border and the padding of the dialog.
     let inner_width = usize::from(WIDTH.min(area.width.saturating_sub(4))).saturating_sub(4);
     let label_width = [
         StartField::Start,
         StartField::Directory,
-        StartField::Name,
+        StartField::Branch,
         StartField::Prompt,
     ]
     .iter()
@@ -48,19 +49,28 @@ pub fn render(app: &App, form: &StartForm, area: Rect, buf: &mut Buffer) -> Opti
                 radio(names, |i| i == form.start, field)
             }
             StartField::Directory => directories(form, field),
-            StartField::Name => {
-                let room = field.saturating_sub(NAME_PREFIX.len()).max(1);
+            StartField::Branch => {
                 if active {
                     let column = form
-                        .name
+                        .branch
                         .visual_cursor()
-                        .saturating_sub(form.name.visual_scroll(room));
-                    cursor = Some((lines.len(), value_x + NAME_PREFIX.len() + column));
+                        .saturating_sub(form.branch.visual_scroll(field));
+                    cursor = Some((lines.len(), value_x + column));
                 }
-                vec![vec![
-                    Span::styled(NAME_PREFIX, theme::dim()),
-                    input_span(&form.name, &form.default_name, room),
-                ]]
+                let note = match form.session_name() {
+                    Some(name) => Span::styled(
+                        text::truncate(&format!("session and worktree {name}"), field),
+                        theme::dim(),
+                    ),
+                    None => Span::styled(
+                        text::truncate("needs a prefix, for example bug/abc-123", field),
+                        theme::error(),
+                    ),
+                };
+                vec![
+                    vec![input_span(&form.branch, &form.default_branch, field)],
+                    vec![note],
+                ]
             }
             StartField::Prompt => {
                 let first = match form.row() {

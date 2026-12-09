@@ -378,6 +378,7 @@ fn the_remove_dialog_counts_the_terminals_of_the_worktree() {
     exited.session.worktree = Some(beadmux_core::Worktree {
         path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
         branch: "bead/bdtest-hkd.2".to_owned(),
+        chosen: false,
     });
     update(&mut app, Msg::Sessions(Arc::new(vec![exited.clone()])));
     select(&mut app, "bdtest-hkd.2");

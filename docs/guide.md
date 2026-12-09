@@ -104,7 +104,7 @@ commit gives `±` again.
   <id>` and the start window (`t`) select the agent of one start. See
   [agents.md](agents.md).
 - The start window (`t`): one window for a start on the selected row. Select
-  the agent or a terminal, a new worktree or the project root, the name of
+  the agent or a terminal, a new worktree or the project root, the branch of
   the worktree, and the first prompt: the bead prompt or `Empty`. With
   `Empty`, the agent starts without a prompt and you type the first prompt.
   `Enter` without a change starts as `s` does. See [keys.md](keys.md).
@@ -219,9 +219,14 @@ commit gives `±` again.
   `bead/<id>`. Thus two agents do not change the same files. The `w` key and
   `bdm start --no-worktree` start an agent in the project root. The setting
   `agent.worktree = false` stops the worktrees. The worktree directory has
-  the name of the agent session, for example `bdm-<id>`. The field `Name`
-  of the start window (`t`) gives another name, for example `bdm-login-fix`.
-  The branch stays `bead/<id>`, because the prompt names this branch. When the project is not in a
+  the name of the agent session, for example `bdm-<id>`. The field `Branch`
+  of the start window (`t`) gives another branch, for example
+  `bug/abc-123`. Then the session and the worktree directory get the name
+  `bdm-bug-abc-123`, and the prompt permits commits on `bug/abc-123`. The
+  prefix `bdm-` marks the sessions of `bdm` in tmux. A branch needs a
+  prefix such as `bug/`, because the sandbox lets the agent write the
+  directory of the branch, for example all `bug/*` branches. `D` can
+  delete a chosen branch. When the project is not in a
   git repository, the agent runs in the project root and `bdm` shows a
   warning. A project session never has a worktree. The worktrees are in
   `.bdm/worktrees/` below the git top level, and git ignores this directory.
@@ -298,7 +303,7 @@ commit gives `±` again.
   See ARCHITECTURE 8.16.
 - Review agents on a pull request: `s` on a pull request row starts an
   agent that reviews the pull request, and the start window (`t`) selects
-  the agent, the name and the prompt first.
+  the agent and the prompt first.
   Each review agent runs in its own new worktree with the head commit of
   the pull request checked out, without a branch. `bdm` fetches
   `refs/pull/<n>/head` from `origin` when the repository does not have the

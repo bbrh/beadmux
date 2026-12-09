@@ -555,9 +555,11 @@ fn apply_adoption_data(row: &mut LiveRow, value: &str) {
         .ok()
         .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
     row.workdir = (!workdir.is_empty()).then(|| PathBuf::from(workdir));
+    // The tmux options do not tell that the operator chose the branch.
     row.worktree = (!worktree.is_empty() && !branch.is_empty()).then(|| Worktree {
         path: PathBuf::from(worktree),
         branch: branch.to_owned(),
+        chosen: false,
     });
 }
 
@@ -687,6 +689,7 @@ mod tests {
             Some(Worktree {
                 path: PathBuf::from("/r/.bdm/worktrees/bdm-x-2"),
                 branch: "bead/x-2".to_owned(),
+                chosen: false,
             })
         );
 

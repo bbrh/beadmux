@@ -87,8 +87,8 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
-        Some(Overlay::StartForm(ref form)) if form.field == StartField::Name => {
-            keymap::START_NAME_HINTS
+        Some(Overlay::StartForm(ref form)) if form.field == StartField::Branch => {
+            keymap::START_BRANCH_HINTS
         }
         Some(Overlay::StartForm(_)) => keymap::START_CHOICE_HINTS,
         Some(Overlay::TerminalMenu { .. }) => {

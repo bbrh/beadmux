@@ -384,14 +384,16 @@ fn start_window_of_a_bead_a_terminal_and_the_project_section() {
     press(&mut app, 'j');
     update(&mut app, key(KeyCode::Tab));
     update(&mut app, key(KeyCode::Tab));
-    let mut at_name = terminal(&app);
-    let bead = at_name.backend().to_string();
+    let mut at_branch = terminal(&app);
+    let bead = at_branch.backend().to_string();
     // The window starts in the column 23. Then come the border, the
-    // padding, the pointer, the label `Directory` with 2 spaces and `bdm-`.
-    at_name
+    // padding, the pointer and the label `Directory` with 2 spaces.
+    at_branch
         .backend_mut()
-        .assert_cursor_position(Position::new(23 + 2 + 2 + 11 + 4, 7));
-    type_text(&mut app, "login fix");
+        .assert_cursor_position(Position::new(23 + 2 + 2 + 11, 6));
+    type_text(&mut app, "bug");
+    let invalid = draw(&app);
+    type_text(&mut app, "/login fix");
     let named = draw(&app);
     update(&mut app, key(KeyCode::Esc));
     press(&mut app, 't');
@@ -401,7 +403,7 @@ fn start_window_of_a_bead_a_terminal_and_the_project_section() {
     press(&mut app, 'g');
     press(&mut app, 't');
     let project = draw(&app);
-    assert_snapshot!(format!("{bead}\n{named}\n{shell}\n{project}"));
+    assert_snapshot!(format!("{bead}\n{invalid}\n{named}\n{shell}\n{project}"));
 }
 
 #[test]
@@ -553,6 +555,7 @@ fn stop_terminal_and_remove_dialogs_name_the_terminals() {
     exited.session.worktree = Some(beadmux_core::Worktree {
         path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
         branch: "bead/bdtest-hkd.2".to_owned(),
+        chosen: false,
     });
     update(&mut app, Msg::Sessions(Arc::new(vec![exited])));
     press(&mut app, 'k');
@@ -577,6 +580,7 @@ fn remove_confirmation_dialog_and_its_hints() {
     view.session.worktree = Some(beadmux_core::Worktree {
         path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
         branch: "bead/bdtest-hkd.2".to_owned(),
+        chosen: false,
     });
     view.worktree_state = Some(beadmux_core::WorktreeState::Known(
         beadmux_core::WorktreeCounts {
@@ -895,6 +899,7 @@ fn worktree_session(
     view.session.worktree = Some(beadmux_core::Worktree {
         path: format!("/work/demo/.bdm/worktrees/{}", view.session.name).into(),
         branch: format!("bead/{bead_id}"),
+        chosen: false,
     });
     view.worktree_state = Some(state);
     view
@@ -1190,6 +1195,7 @@ async fn project_summary_shows_each_section_of_a_repository() {
     running.session.worktree = Some(beadmux_core::Worktree {
         path: trees.join(&name),
         branch: "bead/bdtest-hkd.2".to_owned(),
+        chosen: false,
     });
     let known = std::collections::HashMap::from([(name, counts(2, 0, 1))]);
     let git = beadmux_core::project_git::read(
