@@ -2067,10 +2067,15 @@ also move the other branches in that directory, for example `bug/*`. git
 replaces a ref with a rename of `<ref>.lock`, and bubblewrap cannot rename
 a file over a bind, so the rule cannot be for the ref file alone. Thus a
 chosen branch needs a prefix: the directory of a branch without a prefix
-is `refs/heads`, with all branches. Before the start and the resume, `bdm`
-makes the two directories: the agent cannot make them, bubblewrap cannot
-bind a path that does not exist, and `git pack-refs` can remove the
-directory of a packed branch. In the project root, the agent commits to the current branch of
+is `refs/heads`, with all branches. Before the start and the resume of a
+worktree session, `bdm` makes the branch directories `bead` and the
+directory of the chosen branch, below `refs/heads` and `logs/refs/heads`:
+the agent cannot make them, bubblewrap cannot bind a path that does not
+exist, and `git pack-refs` can remove the directory of a packed branch.
+An agent can write below `refs/heads/bead`, and an agent in the project
+root can write most of `<common>`, so it can put a symbolic link there.
+Thus each part of these paths below `<common>` must be a directory and
+not a link, else the start stops with `CoreError::RefDirLink`. In the project root, the agent commits to the current branch of
 the main checkout, so it can move all branches. The deny list keeps out of
 reach the files that make the git of the host run a command or use another
 directory, and the files that send the bead data to another place. git

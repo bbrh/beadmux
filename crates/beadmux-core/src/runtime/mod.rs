@@ -241,19 +241,39 @@ pub enum BranchOutcome {
     NotDeleted(String),
 }
 
-/// Makes the directories of the chosen branch `branch` below `refs/heads`
-/// and `logs/refs/heads` of the common git directory `common`, for example
-/// `refs/heads/bug` for `bug/abc-123`. The sandbox lets the agent write
-/// these directories, but not make them, and bubblewrap cannot bind a
-/// path that does not exist. `git pack-refs` can remove the directory of a
-/// packed branch. It blocks the thread.
-fn make_branch_dirs(common: &Path, branch: &str) -> Result<()> {
-    let Some(dir) = worktree::branch_dir(branch) else {
-        return Ok(());
-    };
-    for base in ["refs/heads", "logs/refs/heads"] {
-        let path = common.join(base).join(dir);
-        std::fs::create_dir_all(&path).map_err(io_err("create", path.clone()))?;
+/// Makes the branch directories that the sandbox of a worktree session
+/// opens: `bead` and the directory of the chosen branch `chosen`, for
+/// example `bug` for `bug/abc-123`, below `refs/heads` and
+/// `logs/refs/heads` of the common git directory `common`. The agent cannot
+/// make them, bubblewrap cannot bind a path that does not exist, and `git
+/// pack-refs` can remove the directory of a packed branch.
+///
+/// An agent can write below `refs/heads/bead`, and an agent in the project
+/// root can write most of `common`, so it can put a symbolic link there.
+/// The sandbox would then open the target of the link. Thus each part of
+/// the path below `common` must be a directory and not a symbolic link,
+/// else [`CoreError::RefDirLink`]. `create_dir` does not follow a link. It
+/// blocks the thread.
+fn make_branch_dirs(common: &Path, chosen: Option<&str>) -> Result<()> {
+    let bead = worktree::BRANCH_PREFIX.trim_end_matches('/');
+    let dirs = std::iter::once(bead).chain(chosen.and_then(worktree::branch_dir));
+    for dir in dirs {
+        for base in ["refs/heads", "logs/refs/heads"] {
+            let mut path = common.to_path_buf();
+            for part in Path::new(base).join(dir).components() {
+                path.push(part);
+                match path.symlink_metadata() {
+                    // `symlink_metadata` does not follow a link, so a link
+                    // is not a directory.
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(_) => return Err(CoreError::RefDirLink(path)),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&path).map_err(io_err("create", path.clone()))?;
+                    }
+                    Err(err) => return Err(io_err("read", path)(err)),
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1638,8 +1658,8 @@ impl Runtime {
     }
 
     /// The sandbox rules of the session `name` in `workdir`.
-    /// A worktree on a branch that the operator chose also gets the
-    /// directories of its ref and its reflog ([`make_branch_dirs`]).
+    /// A worktree session gets the directories of the branch refs and the
+    /// reflogs that the sandbox opens ([`make_branch_dirs`]).
     async fn sandbox_rules(
         &self,
         def: &crate::AgentDef,
@@ -1652,9 +1672,9 @@ impl Runtime {
         let branch = tree
             .filter(|tree| tree.chosen)
             .map(|tree| tree.branch.as_str());
-        if let (Some(branch), Some(git)) = (branch, git) {
-            let (common, branch) = (git.common.clone(), branch.to_owned());
-            blocking(move || make_branch_dirs(&common, &branch)).await?;
+        if let (Some(_), Some(git)) = (tree, git) {
+            let (common, branch) = (git.common.clone(), branch.map(str::to_owned));
+            blocking(move || make_branch_dirs(&common, branch.as_deref())).await?;
         }
         let agent_domains = def
             .sandbox
@@ -1845,6 +1865,41 @@ mod tests {
             wrapper,
             sandbox: None,
         }
+    }
+
+    #[test]
+    fn the_branch_dirs_are_made_and_a_link_on_the_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join(".git");
+        std::fs::create_dir(&common).unwrap();
+        make_branch_dirs(&common, Some("team/bug/abc-123")).unwrap();
+        for path in [
+            "refs/heads/bead",
+            "logs/refs/heads/bead",
+            "refs/heads/team/bug",
+            "logs/refs/heads/team/bug",
+        ] {
+            assert!(common.join(path).is_dir(), "{path}");
+        }
+        // A second call finds the directories.
+        make_branch_dirs(&common, Some("team/bug/abc-123")).unwrap();
+
+        // An agent can write `refs/heads/bead` and put a link there.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let link = common.join("refs/heads/bead/evil");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let err = make_branch_dirs(&common, Some("bead/evil/x")).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::RefDirLink(path) if *path == link),
+            "{err:?}"
+        );
+        // A link above the branch directory is refused too.
+        std::fs::remove_dir_all(common.join("logs")).unwrap();
+        std::os::unix::fs::symlink(&outside, common.join("logs")).unwrap();
+        let err = make_branch_dirs(&common, None).unwrap_err();
+        assert!(matches!(err, CoreError::RefDirLink(_)), "{err:?}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]
