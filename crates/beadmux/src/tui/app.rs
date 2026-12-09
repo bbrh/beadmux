@@ -719,17 +719,11 @@ pub enum Overlay {
     ConfirmStart {
         bead: BeadId,
         title: String,
-        worktree: Option<bool>,
-        agent: Option<String>,
+        choice: StartChoice,
     },
-    /// The agent menu (`t`): selects the agent of a new start on a bead or
-    /// on the project root. `index` is the selected entry of
-    /// [`App::agents`].
-    AgentMenu {
-        bead: BeadId,
-        title: String,
-        index: usize,
-    },
+    /// The start window (`t`): starts an agent or a terminal on a bead, on
+    /// the project root or on a pull request.
+    StartForm(Box<StartForm>),
     /// The status menu (`m`). `index` is the selected choice of
     /// [`STATUS_CHOICES`].
     StatusMenu {
@@ -803,7 +797,7 @@ pub struct AppInit {
     /// The offset of the local time zone, for the clock times in the tree.
     pub local_offset: FixedOffset,
     pub screen: (u16, u16),
-    /// The agent definitions, for the agent menu.
+    /// The agent definitions, for the start window.
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent (`agent.default`).
     pub default_agent: String,
@@ -812,7 +806,7 @@ pub struct AppInit {
     pub window: Option<WindowMode>,
 }
 
-/// An agent definition in the agent menu.
+/// An agent definition in the start window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentChoice {
     /// The id of the agent definition, for example `codex`.
@@ -912,7 +906,7 @@ pub struct App {
     /// The selected row of the project section, if any. The tree keeps its
     /// own selection.
     project_row: Option<ProjectRow>,
-    /// The agent definitions, for the agent menu.
+    /// The agent definitions, for the start window.
     pub agents: Vec<AgentChoice>,
     /// The id of the default agent.
     pub default_agent: String,
@@ -2305,6 +2299,9 @@ impl App {
             }
             Some(Overlay::CloseReason { input, .. }) => insert(input),
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
+            Some(Overlay::StartForm(form)) if form.field == StartField::Name => {
+                form.insert_name(pasted);
+            }
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
                 self.follow_help_match();
@@ -2328,17 +2325,10 @@ impl App {
             Overlay::ConfirmStart {
                 bead,
                 title,
-                worktree,
-                agent,
+                choice,
             } => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-                    let options = StartOptions {
-                        size: self.pane_size(),
-                        worktree,
-                        allow_more: true,
-                        agent,
-                        no_wrapper: false,
-                    };
+                    let options = self.start_options(choice, true);
                     self.push_start(bead, title, options, cmds);
                     None
                 }
@@ -2346,13 +2336,10 @@ impl App {
                 _ => Some(Overlay::ConfirmStart {
                     bead,
                     title,
-                    worktree,
-                    agent,
+                    choice,
                 }),
             },
-            Overlay::AgentMenu { bead, title, index } => {
-                self.on_agent_menu_key(bead, title, index, key.code, cmds)
-            }
+            Overlay::StartForm(form) => self.on_start_key(form, key, cmds),
             Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
             Overlay::TerminalMenu { dirs, index } => {
                 self.on_terminal_menu_key(dirs, index, key.code, cmds)
@@ -2560,7 +2547,7 @@ impl App {
             KeyCode::Char('s') => self.start_agent(None, cmds),
             KeyCode::Char('w') => self.start_agent(Some(false), cmds),
             KeyCode::Char('P') => self.start_project(cmds),
-            KeyCode::Char('t') => self.open_agent_menu(),
+            KeyCode::Char('t') => self.open_start_form(),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
             KeyCode::Char('[') => self.cycle_session(false),
@@ -2854,7 +2841,11 @@ impl App {
             return;
         };
         let (id, title) = (bead.id.clone(), bead.title.clone());
-        self.start_or_ask(id, title, worktree, None, cmds);
+        let choice = StartChoice {
+            worktree,
+            ..StartChoice::default()
+        };
+        self.start_or_ask(id, title, choice, cmds);
     }
 
     /// `P`, and `s`, `w` and Enter on the project section: starts a project
@@ -2863,7 +2854,8 @@ impl App {
     fn start_project(&mut self, cmds: &mut Vec<Cmd>) {
         if self.require_tmux() {
             self.project_row = Some(ProjectRow::Session);
-            self.start_or_ask(PROJECT_ID.clone(), String::new(), None, None, cmds);
+            let choice = StartChoice::default();
+            self.start_or_ask(PROJECT_ID.clone(), String::new(), choice, cmds);
         }
     }
 
@@ -2881,75 +2873,7 @@ impl App {
             return;
         };
         let (id, title) = (review_key(pr.number), pr.title.clone());
-        self.start_or_ask(id, title, None, None, cmds);
-    }
-
-    /// `t`: opens the agent menu for the selected row: a bead, the project
-    /// section or a pull request. The default agent is selected first.
-    fn open_agent_menu(&mut self) {
-        if !self.require_tmux() {
-            return;
-        }
-        let Some(id) = self.agent_owner() else {
-            return;
-        };
-        let title = match self.selected_pr() {
-            Some(PrItem::Open(pr)) => pr.title.clone(),
-            Some(PrItem::Gone(gone)) => {
-                self.flash(Level::Info, not_listed_text(gone.number));
-                return;
-            }
-            None => self
-                .selected_bead()
-                .map(|b| b.title.clone())
-                .unwrap_or_default(),
-        };
-        let index = self
-            .agents
-            .iter()
-            .position(|a| a.id == self.default_agent)
-            .unwrap_or(0);
-        self.overlay = Some(Overlay::AgentMenu {
-            bead: id,
-            title,
-            index,
-        });
-    }
-
-    /// The keys of the agent menu. `⏎` and `s` start the selected agent as
-    /// `s` does, `w` starts it in the project root.
-    fn on_agent_menu_key(
-        &mut self,
-        bead: BeadId,
-        title: String,
-        index: usize,
-        code: KeyCode,
-        cmds: &mut Vec<Cmd>,
-    ) -> Option<Overlay> {
-        let last = self.agents.len().saturating_sub(1);
-        let worktree = match code {
-            KeyCode::Esc | KeyCode::Char('q') => return None,
-            KeyCode::Char('j') | KeyCode::Down => {
-                let index = (index + 1).min(last);
-                return Some(Overlay::AgentMenu { bead, title, index });
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                let index = index.saturating_sub(1);
-                return Some(Overlay::AgentMenu { bead, title, index });
-            }
-            KeyCode::Enter | KeyCode::Char('s') => None,
-            // A project session always runs in the project root, and a
-            // review in its own worktree.
-            KeyCode::Char('w') if bead != PROJECT_ID && review_number(&bead).is_none() => {
-                Some(false)
-            }
-            KeyCode::Char('w') => None,
-            _ => return Some(Overlay::AgentMenu { bead, title, index }),
-        };
-        let agent = self.agents.get(index)?.id.clone();
-        self.start_or_ask(bead, title, worktree, Some(agent), cmds);
-        // A row with a live agent gets the start confirmation.
-        self.overlay.take()
+        self.start_or_ask(id, title, StartChoice::default(), cmds);
     }
 
     /// The display name of an agent id, or the id when no definition has it.
@@ -2960,14 +2884,13 @@ impl App {
             .map_or(id, |a| a.name.as_str())
     }
 
-    /// Starts an agent on a row. With a live agent on the row, asks first.
-    /// `agent` is the agent id, `None` for the setting `agent.default`.
+    /// Starts an agent on a row with the choices `choice`. With a live
+    /// agent on the row, asks first.
     fn start_or_ask(
         &mut self,
         id: BeadId,
         title: String,
-        worktree: Option<bool>,
-        agent: Option<String>,
+        choice: StartChoice,
         cmds: &mut Vec<Cmd>,
     ) {
         if self.starting.contains(&id) {
@@ -2979,19 +2902,25 @@ impl App {
             self.overlay = Some(Overlay::ConfirmStart {
                 bead: id,
                 title,
-                worktree,
-                agent,
+                choice,
             });
             return;
         }
-        let options = StartOptions {
-            size: self.pane_size(),
-            worktree,
-            allow_more: false,
-            agent,
-            no_wrapper: false,
-        };
+        let options = self.start_options(choice, false);
         self.push_start(id, title, options, cmds);
+    }
+
+    /// The start options of `choice` with the pane size of the Agent view.
+    fn start_options(&self, choice: StartChoice, allow_more: bool) -> StartOptions {
+        StartOptions {
+            size: self.pane_size(),
+            worktree: choice.worktree,
+            allow_more,
+            agent: choice.agent,
+            no_wrapper: false,
+            name: choice.name,
+            no_prompt: choice.no_prompt,
+        }
     }
 
     fn push_start(
@@ -4074,11 +4003,13 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 mod actions;
 mod form;
 mod prs;
+mod start;
 mod terminals;
 
 pub use form::{BeadForm, FormField};
 pub use prs::{GonePr, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text, review_brief};
+pub use start::{NAME_PREFIX, StartChoice, StartField, StartForm, StartRow};
 
 #[cfg(test)]
 mod mouse_tests;

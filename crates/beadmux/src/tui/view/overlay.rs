@@ -1,5 +1,5 @@
 //! Dialogs over the main screen: help, the close reason input, the status
-//! menu, the agent menu, the terminal menu, the base branch menu of
+//! menu, the start window, the terminal menu, the base branch menu of
 //! a pull request, the bead form, confirmations and errors.
 
 use beadmux_beads::BeadId;
@@ -30,10 +30,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             status_menu(app, bead, *index, area, buf);
             None
         }
-        Overlay::AgentMenu { bead, index, .. } => {
-            agent_menu(app, bead, *index, area, buf);
-            None
-        }
+        Overlay::StartForm(form) => super::start::render(app, form, area, buf),
         Overlay::TerminalMenu { dirs, index } => {
             terminal_menu(dirs, *index, area, buf);
             None
@@ -82,7 +79,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             None
         }
         Overlay::BeadForm(form) => super::form::render(app, form, area, buf),
-        Overlay::ConfirmStart { bead, worktree, .. } => {
+        Overlay::ConfirmStart { bead, choice, .. } => {
             let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
             let question = if live == 1 {
                 "Start a second agent on "
@@ -96,7 +93,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                 "The bead"
             };
             let mut detail = format!("{owner} has {live} live {noun}.");
-            if *worktree == Some(false) {
+            if choice.worktree == Some(false) {
                 detail.push_str(" The new agent runs in the project root.");
             }
             let lines = vec![
@@ -268,7 +265,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
 }
 
 /// Draws a centered box with the lines. Returns the inner area.
-fn dialog(
+pub(super) fn dialog(
     area: Rect,
     buf: &mut Buffer,
     title: &str,
@@ -392,47 +389,6 @@ fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buf
         .collect();
     let title = format!(" Status of {bead} ");
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 44, &lines);
-}
-
-/// The agent menu: one row for each agent definition. The default agent has
-/// a mark.
-fn agent_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buffer) {
-    let name_width = app
-        .agents
-        .iter()
-        .map(|a| text::width(&a.name))
-        .max()
-        .unwrap_or(0)
-        + 2;
-    let lines: Vec<Line<'static>> = app
-        .agents
-        .iter()
-        .enumerate()
-        .map(|(i, agent)| {
-            let selected = i == index;
-            let pointer = if selected { "› " } else { "  " };
-            let name_style = if selected {
-                theme::accent_bold()
-            } else {
-                Style::new()
-            };
-            let mut spans = vec![
-                Span::styled(pointer, theme::accent_bold()),
-                Span::styled(text::pad(&agent.name, name_width), name_style),
-                Span::styled(agent.id.clone(), theme::dim()),
-            ];
-            if agent.id == app.default_agent {
-                spans.push(Span::styled("  (default)", theme::dim()));
-            }
-            Line::from(spans)
-        })
-        .collect();
-    let title = if *bead == PROJECT_ID {
-        " Start an agent in the project root ".to_owned()
-    } else {
-        format!(" Start an agent on {bead} ")
-    };
-    dialog(area, buf, &title, theme::ACCENT_BRIGHT, 48, &lines);
 }
 
 /// The width of the terminal menu.

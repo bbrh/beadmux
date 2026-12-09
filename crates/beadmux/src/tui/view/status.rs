@@ -10,7 +10,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::context::ToolState;
-use crate::tui::app::{App, BeadForm, FormField, Level, Overlay, PROJECT_ID};
+use crate::tui::app::{App, BeadForm, FormField, Level, Overlay, StartField};
 use crate::tui::keymap;
 use crate::tui::text;
 use crate::tui::theme;
@@ -87,10 +87,10 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
-        Some(Overlay::AgentMenu { ref bead, .. }) if *bead == PROJECT_ID => {
-            keymap::AGENT_MENU_PROJECT_HINTS
+        Some(Overlay::StartForm(ref form)) if form.field == StartField::Name => {
+            keymap::START_NAME_HINTS
         }
-        Some(Overlay::AgentMenu { .. }) => keymap::AGENT_MENU_HINTS,
+        Some(Overlay::StartForm(_)) => keymap::START_CHOICE_HINTS,
         Some(Overlay::TerminalMenu { .. }) => {
             let mut set = keymap::TERMINAL_MENU_HINTS.to_vec();
             if app.window.is_some() {

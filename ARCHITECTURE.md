@@ -891,7 +891,7 @@ captures of the current Claude Code version, and keep these captures as test
 fixtures.
 
 **Supported agents** (phase 3). The setting `agent.default` selects the
-agent of a start. `bdm start --agent <id>` and the agent menu of the TUI
+agent of a start. `bdm start --agent <id>` and the start window of the TUI
 (`t`, 9.5) select the agent of one start. The record and the tmux option
 `@bdm_agent` keep the agent id, so a resume uses the same agent.
 
@@ -989,7 +989,9 @@ These facts decide the two new definitions:
   `bdm-bdtest-hkd_2`. More agent sessions on the same bead get
   `bdm-bdtest-hkd_2-2`, `-3` and so on: the first name that has no live tmux
   session and no record of a different bead. The name never tells the bead:
-  `@bdm_bead` does. A project session gets `bdm-root-<project directory>`,
+  `@bdm_bead` does. The field `Name` of the start window (`t`, 9.5) gives
+  `StartOptions::name`: the session name is then `bdm-` and that name, with
+  the same rules, for example `bdm-login-fix`, then `bdm-login-fix-2`. A project session gets `bdm-root-<project directory>`,
   then `-2`, `-3` and so on (8.12).
 - **User options** on each session hold the real data, so `bdm` can find its
   sessions without the session store:
@@ -1075,7 +1077,7 @@ TUI          exec            session store      tmux                 claude
 ```
 
 Before step 0, the executor runs `<command> --version` of the agent of the
-start, the default agent or the agent of the agent menu (9.5). `bdm start`
+start, the default agent or the agent of the start window (9.5). `bdm start`
 uses the result of the same check at start-up (10.2). A CLI that is missing
 or does not work stops the start before the claim. The error names the
 agent and gives the install hint, for example `the Codex CLI is not
@@ -1197,6 +1199,13 @@ The prompt forbids a push and a merge into another branch. When the work is
 complete, the agent commits, then closes the bead. The sandbox (8.13) lets
 `git commit` write the `bead/*` branches. It has no network domain by
 default, so a push to the git remote needs the operator.
+
+**No prompt.** The field `Prompt` of the start window (`t`, 9.5) can be
+`Empty`: `StartOptions::no_prompt` and `LaunchRequest::no_prompt`. Then the
+launch plan has no prompt, and the argv has no `prompt_args`, as for a
+project session. The operator types the first prompt. The system prompt
+stays, so the agent knows its bead. The TUI still reads and claims the bead
+before the start. A review agent can also start without its review prompt.
 
 **Epic prompt.** A bead of the type `epic` gets the epic prompt template,
 with the same placeholders. `BeadBrief.issue_type` has the type from
@@ -1565,9 +1574,9 @@ agents do not change the same files. `StartOptions::worktree` decides:
 
 | Value | Source | Result |
 | --- | --- | --- |
-| `None` | `s`, `S`, `bdm start <id>` | The setting `agent.worktree` decides. The default is `true`. |
-| `Some(true)` | `bdm start --worktree` | A worktree, also with `agent.worktree = false`. |
-| `Some(false)` | `w`, `bdm start --no-worktree` | The project root. |
+| `None` | `s`, `S`, `bdm start <id>`, the start window (`t`) with the default directory | The setting `agent.worktree` decides. The default is `true`. |
+| `Some(true)` | `bdm start --worktree`, `New worktree` in the start window with `agent.worktree = false` | A worktree, also with `agent.worktree = false`. |
+| `Some(false)` | `w`, `bdm start --no-worktree`, `Project root` in the start window with `agent.worktree = true` | The project root. |
 
 A project session never has a worktree (8.12). For a worktree, `bdm` does
 these steps:
@@ -1605,6 +1614,9 @@ these steps:
    branch starts at `HEAD` of the project root.
 4. Run `git worktree add` for `<worktree directory>/<session name>`, with
    argv elements. A worktree that exists in that directory is used again.
+   The field `Name` of the start window (`StartOptions::name`, 8.2) changes
+   the session name, so also this directory. It does not change the branch
+   of step 3, because the prompt names the branch `bead/<id>` (8.4).
 5. Start the agent in the worktree. When the project root is below the git
    top level, the agent starts in the same relative directory of the
    worktree.
@@ -1892,7 +1904,7 @@ a desktop notification. The title is `bdm · <workspace>`. The body is
 A project session is an agent session without a bead, for work that the
 operator does with the agent directly. `P` and the start row of the
 project section in the TUI (9.7), and `bdm start --project`, start one with
-`Runtime::start_project_session`. The agent menu (`t`) on the project
+`Runtime::start_project_session`. The start window (`t`) on the project
 section and `bdm start --project --agent <id>` use
 `Runtime::start_project_session_with`, which also takes the agent:
 
@@ -2568,6 +2580,11 @@ the number that stopped.
 4. `w` sends `Cmd::OpenWindow` with the `WindowMode`, when `bdm` has one.
    `Runtime::open_window` refuses a directory that does not exist.
 
+The start window (`t`, 9.5) also starts a terminal, with `Terminal` in the
+field `Start`. Its directories are the project root and the worktrees of
+the agent sessions of the selected row, from the session records. `T`
+lists all worktrees from git.
+
 `WindowMode::detect` selects the window mode once, at the start of the
 TUI. Without a mode, the menu shows no `w` hint, and `w` shows a message.
 
@@ -2763,8 +2780,9 @@ not change the files of its worktree, commit, push or write to the pull
 request.
 
 **The start.** `s` and `w` on a pull request row send `Cmd::StartReview`
-with the data of the pull request (`ReviewBrief`). `t` opens the agent
-menu first; `w` in the menu starts a review as `Enter` does. The executor
+with the data of the pull request (`ReviewBrief`). `t` opens the start
+window first (9.5): the agent, the name of the worktree and the prompt. The
+directory of a review is always a new worktree. The executor
 checks the CLI and the sandbox as for a bead (8.12), then calls
 `Runtime::start_review`. The pull request must be in the last list.
 
@@ -3168,16 +3186,34 @@ terminal too.
   includes epics and beads with an assignee (7.5), and the claim before the
   start fails on a bead with a different assignee (8.4). The TUI selects the
   bead and expands its parents.
-- `t` opens the agent menu of the selected bead, or of the project section.
-  The menu shows each agent definition with its name and id, and marks the
-  default agent (`agent.default`). The default agent is selected first.
-  `j` `k` select an agent. `Enter` and `s` start it as `s` does, with
-  `StartOptions.agent`. `w` starts it in the project root, as `w` does. On
-  the project section, all three keys start a project session
-  (`Cmd::StartProject` with the agent). On a row with a live agent, the
-  start confirmation follows and keeps the agent. `Esc` and `q` close the
-  menu. The executor checks the CLI of the selected agent before the start
-  (8.3). A missing CLI gives an error dialog with the install hint.
+- `t` opens the start window (`Overlay::StartForm`) of the selected bead,
+  of the project section or of the selected pull request. The window has
+  one row for each field, with the choices as radio buttons:
+
+  | Field | Choices | Default |
+  | --- | --- | --- |
+  | `Start` | Each agent definition by name, then `Terminal`. | `agent.default` |
+  | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
+  | `Name` | The session name after `bdm-`. Only for an agent with a new worktree. The field takes ASCII letters, digits, `-` and `_`, up to 64 characters. A space becomes `-`. The hint shows the default name. | Empty: the default name (8.2). |
+  | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
+
+  `Tab`, `⇧Tab`, `↑` and `↓` select a field, and the order wraps around.
+  `←` `→` change the value. Outside the name field, `h` `l` `j` `k` and
+  space also change the value, so `t` `j` `Enter` still starts the second
+  agent. A change of `Start` changes the fields that show. `Esc`, and `q`
+  outside the name field, close the window.
+- `Enter` in the start window starts with the values. A value that is the
+  default of `s` gives `None` in `StartChoice`, so `Enter` without a
+  change starts as `s` does, with `StartOptions.agent` set to the default
+  agent. Only a directory against the setting gives `worktree:
+  Some(true)` or `Some(false)`. An agent on a bead sends `Cmd::StartAgent`
+  with `StartOptions.name` and `StartOptions.no_prompt`, a pull request
+  `Cmd::StartReview`, and the project section `Cmd::StartProject` with the
+  agent. `Terminal` sends `Cmd::StartTerminal` as the terminal menu does
+  (8.14). On a row with a live agent, the start confirmation follows and
+  keeps all choices. The executor checks the CLI of the selected agent
+  before the start (8.3). A missing CLI gives an error dialog with the
+  install hint.
 - `u` on a session with a worktree sends `Cmd::LoadPrBases`, and the
   result opens the base branch menu of 8.15. Each row shows the branch
   name and where git has it: `local`, `origin` or both, and `base` on the

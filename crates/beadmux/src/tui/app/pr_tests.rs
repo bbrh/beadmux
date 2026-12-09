@@ -7,7 +7,7 @@ use beadmux_core::pr_list::OpenPullRequest;
 use super::*;
 use crate::tui::testutil::{
     self, beads, clock, extra_session, key, loaded, open_pr, open_prs, press, select, sessions,
-    with_prs,
+    type_text, with_prs,
 };
 
 fn flash_text(app: &App) -> &str {
@@ -510,20 +510,32 @@ fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
     let mut app = with_prs(120, 40);
     select_row(&mut app, "#8");
     press(&mut app, 't');
-    let Some(Overlay::AgentMenu { bead, title, .. }) = &app.overlay else {
-        panic!("no agent menu: {:?}", app.overlay);
+    let Some(Overlay::StartForm(form)) = &app.overlay else {
+        panic!("no start window: {:?}", app.overlay);
     };
-    assert_eq!(bead.as_str(), "#8");
-    assert_eq!(title, "Fix typo in footer");
+    assert_eq!(form.bead.as_str(), "#8");
+    assert_eq!(form.title, "Fix typo in footer");
+    assert_eq!(form.row(), StartRow::Review);
+    assert!(form.new_worktree(), "a review always has a new worktree");
+    assert_eq!(form.default_name, "pr8-demo");
     press(&mut app, 'j');
-    let cmds = press(&mut app, 'w');
+    // The directory of a review does not change.
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "typo");
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    let cmds = update(&mut app, key(KeyCode::Enter));
     let options = cmds.iter().find_map(|cmd| match cmd {
         Cmd::StartReview { options, .. } => Some(options),
         _ => None,
     });
     let options = options.expect("a review start");
-    assert_eq!(options.worktree, None, "w does not move a review");
-    assert!(options.agent.is_some());
+    assert_eq!(options.worktree, None);
+    assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert_eq!(options.name.as_deref(), Some("typo"));
+    assert!(options.no_prompt);
 }
 
 #[test]

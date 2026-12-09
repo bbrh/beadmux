@@ -102,7 +102,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "t",
-                "Select the agent, then start it on the bead",
+                "Start window: agent or terminal, name, prompt",
                 When::Start,
             ),
             (
@@ -338,13 +338,17 @@ pub const STATUS_HINTS: &[(&str, &str)] = &[
     ("esc", "cancel"),
 ];
 
-/// The hints while the agent menu of a bead is open.
-pub const AGENT_MENU_HINTS: &[(&str, &str)] = &[
-    ("j k", "move"),
+/// The hints while a choice field of the start window is active.
+pub const START_CHOICE_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("tab ↑↓", "field"),
     ("⏎", "start"),
-    ("w", "no worktree"),
     ("esc", "cancel"),
 ];
+
+/// The hints while the name field of the start window is active.
+pub const START_NAME_HINTS: &[(&str, &str)] =
+    &[("tab ↑↓", "field"), ("⏎", "start"), ("esc", "cancel")];
 
 /// The hints while the terminal menu is open.
 pub const TERMINAL_MENU_HINTS: &[(&str, &str)] =
@@ -363,10 +367,6 @@ pub const PR_MENU_HINTS: &[(&str, &str)] = &[
 /// The hints while the pull request confirmation is open.
 pub const CONFIRM_PR_HINTS: &[(&str, &str)] =
     &[("y", "push and open the pull request"), ("n", "cancel")];
-
-/// The hints while the agent menu of the project section is open.
-pub const AGENT_MENU_PROJECT_HINTS: &[(&str, &str)] =
-    &[("j k", "move"), ("⏎", "start"), ("esc", "cancel")];
 
 /// The hints while the stop confirmation is open.
 pub const CONFIRM_STOP_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n", "cancel")];

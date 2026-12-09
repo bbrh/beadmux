@@ -140,6 +140,8 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         allow_more: args.another,
         agent: args.agent.clone(),
         no_wrapper: args.no_wrapper,
+        name: None,
+        no_prompt: false,
     };
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
@@ -171,6 +173,8 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
         allow_more: args.another,
         agent: args.agent.clone(),
         no_wrapper: false,
+        name: None,
+        no_prompt: false,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {

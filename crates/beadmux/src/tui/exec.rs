@@ -312,6 +312,8 @@ impl Executor {
                     allow_more,
                     agent,
                     no_wrapper: false,
+                    name: None,
+                    no_prompt: false,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -1406,6 +1408,8 @@ mod tests {
                 allow_more: false,
                 agent: agent.map(str::to_owned),
                 no_wrapper: false,
+                name: None,
+                no_prompt: false,
             },
         };
         let codex_missing = "the Codex CLI is not installed: \
@@ -1503,6 +1507,8 @@ mod tests {
                 allow_more: false,
                 agent: agent.map(str::to_owned),
                 no_wrapper: false,
+                name: None,
+                no_prompt: false,
             },
         };
 

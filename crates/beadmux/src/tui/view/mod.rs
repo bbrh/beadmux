@@ -4,6 +4,7 @@ mod agent;
 mod form;
 mod overlay;
 mod prs;
+mod start;
 mod status;
 mod tree;
 
