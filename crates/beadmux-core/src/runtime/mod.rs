@@ -133,6 +133,31 @@ pub struct StartOptions {
     pub agent: Option<String>,
     /// Start a bead agent without the setting `agent.wrapper`.
     pub no_wrapper: bool,
+    /// The session name without the prefix `bdm-` (8.2). A session with a
+    /// worktree also gives this name to its worktree directory. `None` or
+    /// a blank name gives the default name: the bead id, or the pull
+    /// request of a review. A project session ignores it.
+    pub name: Option<String>,
+    /// Start the agent without its first prompt: the operator types it. The
+    /// system prompt stays.
+    pub no_prompt: bool,
+}
+
+impl StartOptions {
+    /// The first session name to try: `bdm-` and [`StartOptions::name`],
+    /// else `default`. A name that is not valid gives
+    /// [`CoreError::InvalidSessionName`].
+    fn base_name(&self, default: impl FnOnce() -> String) -> Result<String> {
+        let name = self.name.as_deref().map(str::trim);
+        let Some(name) = name.filter(|name| !name.is_empty()) else {
+            return Ok(default());
+        };
+        let base = session_name_for_bead(name);
+        if !is_valid_session_name(&base) {
+            return Err(CoreError::InvalidSessionName(base));
+        }
+        Ok(base)
+    }
 }
 
 /// The result of [`Runtime::start_agent_with`].
@@ -517,7 +542,8 @@ impl Runtime {
     /// [`CoreError::SessionLive`]. With a worktree, the agent runs in
     /// `<worktree dir>/<session name>` (setting `agent.worktree_dir`, see
     /// [`crate::worktree`]), and the record has the worktree and its branch.
-    /// When only the setting `agent.worktree` asks for a worktree and the
+    /// `options.name` changes the session name, so also the worktree
+    /// directory, but not the branch `bead/<bead id>`. When only the setting `agent.worktree` asks for a worktree and the
     /// project root is not in a git repository, the agent runs in the project
     /// root and the result has [`StartWarning::NotGitRepository`].
     /// An empty bead id gives [`CoreError::EmptyBeadId`].
@@ -539,7 +565,7 @@ impl Runtime {
             None if self.inner.config.agent.worktree => WorktreeMode::Preferred,
             None => WorktreeMode::Off,
         };
-        let base = session_name_for_bead(bead_id);
+        let base = options.base_name(|| session_name_for_bead(bead_id))?;
         self.start(bead_id, bead, None, base, mode, &options).await
     }
 
@@ -595,8 +621,9 @@ impl Runtime {
     }
 
     /// Starts a project session like [`Runtime::start_project_session`],
-    /// with [`StartOptions`]. A project session never has a worktree, so
-    /// `options.worktree` has no effect.
+    /// with [`StartOptions`]. A project session never has a worktree and
+    /// never has a prompt, so `options.worktree`, `options.name` and
+    /// `options.no_prompt` have no effect.
     pub async fn start_project_session_with(&self, options: StartOptions) -> Result<SessionView> {
         let base = session_name_for_project(&self.inner.options.project_root);
         let brief = BeadBrief::default();
@@ -614,7 +641,8 @@ impl Runtime {
     ///
     /// Each review gets its own session and worktree, also with a live
     /// session on the bead or on the pull request: `options.allow_more` and
-    /// `options.worktree` have no effect. The sandbox setting applies as for
+    /// `options.worktree` have no effect. `options.name` changes the session
+    /// name and the worktree directory. The sandbox setting applies as for
     /// a bead session.
     pub async fn start_review(
         &self,
@@ -622,7 +650,8 @@ impl Runtime {
         review: &ReviewBrief,
         options: StartOptions,
     ) -> Result<Started> {
-        let base = session_name_for_review(&self.inner.options.project_root, review.number);
+        let root = &self.inner.options.project_root;
+        let base = options.base_name(|| session_name_for_review(root, review.number))?;
         let brief = BeadBrief::default();
         self.start(
             bead_id,
@@ -752,6 +781,7 @@ impl Runtime {
             review,
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
+            no_prompt: options.no_prompt,
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
 
@@ -909,6 +939,7 @@ impl Runtime {
             review: review.as_ref(),
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
+            no_prompt: false,
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;
@@ -1732,6 +1763,26 @@ mod tests {
             wrapper,
             sandbox: None,
         }
+    }
+
+    #[test]
+    fn a_start_name_replaces_the_default_session_name() {
+        let named = |name: Option<&str>| StartOptions {
+            name: name.map(str::to_owned),
+            ..StartOptions::default()
+        };
+        let default = || "bdm-x_1".to_owned();
+        assert_eq!(named(None).base_name(default).unwrap(), "bdm-x_1");
+        assert_eq!(named(Some("  ")).base_name(default).unwrap(), "bdm-x_1");
+        assert_eq!(
+            named(Some(" login fix ")).base_name(default).unwrap(),
+            "bdm-login_fix"
+        );
+        let long = "a".repeat(300);
+        assert!(matches!(
+            named(Some(&long)).base_name(default),
+            Err(CoreError::InvalidSessionName(_))
+        ));
     }
 
     #[test]

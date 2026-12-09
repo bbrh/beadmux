@@ -999,6 +999,7 @@ fn options(worktree: Option<bool>, allow_more: bool) -> StartOptions {
         allow_more,
         agent: None,
         no_wrapper: false,
+        ..StartOptions::default()
     }
 }
 
@@ -1711,6 +1712,51 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let adopted = runtime.find_session("bdm-t_1").expect("adopted session");
     assert_eq!(adopted.session.worktree.as_ref(), Some(&worktree));
     assert_eq!(adopted.session.workdir, tree);
+}
+
+#[tokio::test]
+async fn a_named_start_without_the_prompt_names_the_worktree_and_keeps_the_branch() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    let named = StartOptions {
+        name: Some("login fix".to_owned()),
+        no_prompt: true,
+        ..options(Some(true), false)
+    };
+    let view = runtime
+        .start_agent_with("t.1", &brief("One"), named.clone())
+        .await
+        .expect("start")
+        .view;
+    assert_eq!(view.session.name, "bdm-login_fix");
+    let worktree = view.session.worktree.clone().expect("worktree");
+    assert_eq!(worktree.path, env.root.join(".bdm/worktrees/bdm-login_fix"));
+    assert_eq!(worktree.branch, "bead/t.1", "the prompt names this branch");
+    let argv = env.wait_argv("bdm-login_fix").await;
+    assert!(
+        !argv.iter().any(|arg| arg.starts_with("You work on bead")),
+        "{argv:?}"
+    );
+    assert!(
+        argv.iter()
+            .any(|arg| arg.starts_with("You run as an agent")),
+        "the system prompt stays: {argv:?}"
+    );
+
+    // The name of a live session gives the next free name.
+    let more = StartOptions {
+        allow_more: true,
+        ..named
+    };
+    let second = runtime
+        .start_agent_with("t.1", &brief("One"), more)
+        .await
+        .expect("second start")
+        .view;
+    assert_eq!(second.session.name, "bdm-login_fix-2");
+    let second_tree = second.session.worktree.expect("worktree");
+    assert_eq!(second_tree.branch, "bead/t.1-2");
 }
 
 #[tokio::test]

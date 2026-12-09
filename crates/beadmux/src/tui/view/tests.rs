@@ -377,17 +377,31 @@ fn new_bead_form_with_a_long_description() {
 }
 
 #[test]
-fn agent_menu_of_a_bead_and_of_the_project_section() {
-    let mut app = loaded(110, 12);
+fn start_window_of_a_bead_a_terminal_and_the_project_section() {
+    let mut app = loaded(110, 14);
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
     press(&mut app, 'j');
-    let bead = draw(&app);
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Tab));
+    let mut at_name = terminal(&app);
+    let bead = at_name.backend().to_string();
+    // The window starts in the column 23. Then come the border, the
+    // padding, the pointer, the label `Directory` with 2 spaces and `bdm-`.
+    at_name
+        .backend_mut()
+        .assert_cursor_position(Position::new(23 + 2 + 2 + 11 + 4, 7));
+    type_text(&mut app, "login fix");
+    let named = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 't');
+    update(&mut app, key(KeyCode::Left));
+    let shell = draw(&app);
     update(&mut app, key(KeyCode::Esc));
     press(&mut app, 'g');
     press(&mut app, 't');
     let project = draw(&app);
-    assert_snapshot!(format!("{bead}\n{project}"));
+    assert_snapshot!(format!("{bead}\n{named}\n{shell}\n{project}"));
 }
 
 #[test]

@@ -269,6 +269,8 @@ fn start_produces_a_command_with_the_pane_size() {
             allow_more: false,
             agent: None,
             no_wrapper: false,
+            name: None,
+            no_prompt: false,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -2076,7 +2078,7 @@ fn a_second_agent_needs_a_confirmation() {
     assert!(press(&mut app, 's').is_empty());
     assert!(matches!(
         app.overlay,
-        Some(Overlay::ConfirmStart { worktree: None, .. })
+        Some(Overlay::ConfirmStart { ref choice, .. }) if choice.worktree.is_none()
     ));
     assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
     let cmds = press(&mut app, 'y');
@@ -2086,6 +2088,8 @@ fn a_second_agent_needs_a_confirmation() {
         allow_more: true,
         agent: None,
         no_wrapper: false,
+        name: None,
+        no_prompt: false,
     };
     assert_eq!(
         start_options(&cmds),
@@ -2115,10 +2119,7 @@ fn a_second_agent_needs_a_confirmation() {
     press(&mut app, 'w');
     assert!(matches!(
         app.overlay,
-        Some(Overlay::ConfirmStart {
-            worktree: Some(false),
-            ..
-        })
+        Some(Overlay::ConfirmStart { ref choice, .. }) if choice.worktree == Some(false)
     ));
     let cmds = update(&mut app, key(KeyCode::Enter));
     let options = start_options(&cmds).map(|(_, o)| o);
@@ -3599,103 +3600,249 @@ fn tree_scroll_counts_the_empty_lines() {
     assert_eq!(app.tree_offset, (9 - height).min(3), "x-c is on line 3");
 }
 
-fn agent_menu_index(app: &App) -> Option<usize> {
+fn start_form(app: &App) -> &StartForm {
     match &app.overlay {
-        Some(Overlay::AgentMenu { index, .. }) => Some(*index),
-        _ => None,
+        Some(Overlay::StartForm(form)) => form,
+        other => panic!("no start window: {other:?}"),
     }
 }
 
 #[test]
-fn t_opens_the_agent_menu_and_starts_the_selected_agent() {
+fn t_opens_the_start_window_and_enter_starts_as_s_does() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     assert!(press(&mut app, 't').is_empty());
     let ids: Vec<&str> = app.agents.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(ids, ["claude", "codex", "opencode"]);
-    assert_eq!(agent_menu_index(&app), Some(0), "the default agent");
-    press(&mut app, 'k');
-    assert_eq!(agent_menu_index(&app), Some(0));
-    press(&mut app, 'j');
-    assert!(press(&mut app, 'x').is_empty(), "other keys do nothing");
-    assert_eq!(agent_menu_index(&app), Some(1));
+    let form = start_form(&app);
+    assert_eq!(form.start, 0, "the default agent");
+    assert_eq!(form.field, StartField::Start);
+    assert!(form.worktree, "the setting agent.worktree");
+    assert!(form.prompt);
+    assert_eq!(form.default_name, "bdtest-k2m_1");
+    assert_eq!(
+        form.fields(),
+        [
+            StartField::Start,
+            StartField::Directory,
+            StartField::Name,
+            StartField::Prompt
+        ]
+    );
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert!(app.overlay.is_none());
     let expected = StartOptions {
         size: app.pane_size(),
         worktree: None,
         allow_more: false,
-        agent: Some("codex".to_owned()),
+        agent: Some("claude".to_owned()),
         no_wrapper: false,
+        name: None,
+        no_prompt: false,
     };
     assert_eq!(
         start_options(&cmds),
         Some(("bdtest-k2m.1".to_owned(), expected))
     );
-    assert_eq!(flash_text(&app), "Starting Codex on bdtest-k2m.1…");
+    assert_eq!(flash_text(&app), "Starting Claude Code on bdtest-k2m.1…");
 
-    // `w` starts the agent in the project root. Esc starts nothing.
+    // Esc and `q` start nothing. In the name field, `q` is a letter.
     select(&mut app, "bdtest-q7d");
     press(&mut app, 't');
     assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
     assert!(app.overlay.is_none());
     press(&mut app, 't');
+    assert!(press(&mut app, 'q').is_empty());
+    assert!(app.overlay.is_none());
+    press(&mut app, 't');
+    update(&mut app, key(KeyCode::Up));
+    update(&mut app, key(KeyCode::Up));
+    assert_eq!(start_form(&app).field, StartField::Name);
+    press(&mut app, 'q');
+    assert_eq!(start_form(&app).name.value(), "q");
+}
+
+#[test]
+fn the_start_window_changes_the_agent_the_directory_the_name_and_the_prompt() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    // `j` `k` select the agent, as in the old agent menu.
     press(&mut app, 'j');
     press(&mut app, 'j');
-    press(&mut app, 'j');
-    assert_eq!(agent_menu_index(&app), Some(2), "the last agent");
-    let cmds = press(&mut app, 'w');
+    press(&mut app, 'k');
+    assert_eq!(start_form(&app).start, 1);
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(start_form(&app).field, StartField::Directory);
+    update(&mut app, key(KeyCode::Right));
+    assert!(!start_form(&app).worktree);
+    assert_eq!(
+        start_form(&app).fields(),
+        [StartField::Start, StartField::Directory, StartField::Prompt],
+        "the project root has no worktree name"
+    );
+    update(&mut app, key(KeyCode::Left));
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(start_form(&app).field, StartField::Name);
+    // The name field takes the letters, also `j` and `k`. A space becomes
+    // `-`, and other characters do not go in.
+    type_text(&mut app, "login fix/jk!");
+    assert_eq!(start_form(&app).name.value(), "login-fixjk");
+    update(&mut app, key(KeyCode::Backspace));
+    update(&mut app, Msg::Paste("  ü2".to_owned()));
+    assert_eq!(start_form(&app).name.value(), "login-fixj--2");
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(start_form(&app).field, StartField::Prompt);
+    press(&mut app, ' ');
+    assert!(!start_form(&app).prompt);
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(start_form(&app).field, StartField::Start, "the order wraps");
+    update(&mut app, key(KeyCode::BackTab));
+    assert_eq!(start_form(&app).field, StartField::Prompt);
+
+    let cmds = update(&mut app, key(KeyCode::Enter));
     let (bead, options) = start_options(&cmds).expect("start");
-    assert_eq!(bead, "bdtest-q7d");
+    assert_eq!(bead, "bdtest-k2m.1");
+    assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert_eq!(options.worktree, None, "the default of agent.worktree");
+    assert_eq!(options.name.as_deref(), Some("login-fixj--2"));
+    assert!(options.no_prompt);
+
+    // The project root sends `Some(false)` and no name.
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 't');
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
     assert_eq!(options.worktree, Some(false));
-    assert_eq!(options.agent.as_deref(), Some("opencode"));
+    assert_eq!(options.name, None);
+    assert!(!options.no_prompt);
     assert_eq!(
         flash_text(&app),
-        "Starting OpenCode on bdtest-q7d in the project root…"
+        "Starting Claude Code on bdtest-q7d in the project root…"
     );
 }
 
 #[test]
-fn the_agent_menu_selects_the_default_agent_first() {
+fn the_start_window_sends_a_worktree_only_against_the_setting() {
+    let mut init = testutil::init(120, 30);
+    init.project.agent.worktree = false;
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    assert!(!start_form(&app).worktree);
+    assert_eq!(start_form(&app).fields().len(), 3, "no name field");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.worktree, None);
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 't');
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'h');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.worktree, Some(true));
+}
+
+#[test]
+fn the_start_window_selects_the_default_agent_first() {
     let mut init = testutil::init(120, 30);
     init.default_agent = "opencode".to_owned();
     let mut app = App::new(init);
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
-    assert_eq!(agent_menu_index(&app), Some(2));
+    assert_eq!(start_form(&app).start, 2);
 }
 
 #[test]
-fn the_agent_menu_asks_before_a_second_agent_and_keeps_the_choice() {
+fn the_start_window_starts_a_terminal_in_a_worktree_of_the_bead() {
+    let mut app = loaded(120, 30);
+    let mut list = sessions().as_ref().clone();
+    let exited = AgentStatus::Exited { code: Some(0) };
+    list.push(testutil::extra_session("bdtest-hkd.2", exited, 2));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 't');
+    // The terminal comes after the agents.
+    update(&mut app, key(KeyCode::Left));
+    let form = start_form(&app);
+    assert!(form.terminal());
+    assert_eq!(form.fields(), [StartField::Start, StartField::Directory]);
+    let names: Vec<String> = form.dirs.iter().map(|d| d.name()).collect();
+    assert_eq!(names, ["demo", "bdm-bdtest-hkd_2-2"]);
+    assert_eq!(form.dir, 0, "the selected session has no worktree");
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+    assert!(cmds.contains(&Cmd::StartTerminal {
+        dir: PathBuf::from("/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2-2"),
+        label: "bdm-bdtest-hkd_2-2".to_owned(),
+        size: app.pane_size(),
+    }));
+    assert_eq!(
+        flash_text(&app),
+        "Starting a terminal in bdm-bdtest-hkd_2-2…"
+    );
+
+    // On the project section, the terminal starts in the project root.
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    update(&mut app, key(KeyCode::Left));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(cmds.contains(&Cmd::StartTerminal {
+        dir: PathBuf::from("/home/test/demo"),
+        label: "the project root".to_owned(),
+        size: app.pane_size(),
+    }));
+}
+
+#[test]
+fn the_start_window_asks_before_a_second_agent_and_keeps_the_choices() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 't');
-    press(&mut app, 'j');
+    press(&mut app, 'l');
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "two");
     assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
     assert!(matches!(
         &app.overlay,
-        Some(Overlay::ConfirmStart { agent: Some(agent), .. }) if agent == "codex"
+        Some(Overlay::ConfirmStart { choice, .. })
+            if choice.agent.as_deref() == Some("codex")
+                && choice.name.as_deref() == Some("two")
     ));
     let cmds = press(&mut app, 'y');
     let (_, options) = start_options(&cmds).expect("start");
     assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert_eq!(options.name.as_deref(), Some("two"));
     assert!(options.allow_more);
 }
 
 #[test]
-fn the_agent_menu_on_the_project_section_starts_a_project_session() {
+fn the_start_window_on_the_project_section_starts_a_project_session() {
     let mut app = loaded(120, 30);
     press(&mut app, 'g');
     assert!(app.project_selected());
     press(&mut app, 't');
-    assert!(matches!(
-        &app.overlay,
-        Some(Overlay::AgentMenu { bead, .. }) if *bead == PROJECT_ID
-    ));
+    let form = start_form(&app);
+    assert_eq!(form.bead, PROJECT_ID);
+    assert_eq!(form.row(), StartRow::Project);
+    assert_eq!(
+        form.fields(),
+        [StartField::Start, StartField::Directory],
+        "a project session has no worktree and no prompt"
+    );
     press(&mut app, 'j');
-    // A project session always runs in the project root, so `w` is `⏎`.
-    let cmds = press(&mut app, 'w');
+    // The directory of a project session does not change.
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    assert!(!start_form(&app).new_worktree());
+    let cmds = update(&mut app, key(KeyCode::Enter));
     assert!(cmds.contains(&Cmd::StartProject {
         size: app.pane_size(),
         allow_more: false,
@@ -3705,7 +3852,7 @@ fn the_agent_menu_on_the_project_section_starts_a_project_session() {
 }
 
 #[test]
-fn the_agent_menu_needs_tmux() {
+fn the_start_window_needs_tmux() {
     let mut init = testutil::init(120, 30);
     init.tmux = Err("tmux is not installed.".to_owned());
     let mut app = App::new(init);

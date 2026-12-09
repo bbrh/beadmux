@@ -130,6 +130,9 @@ pub struct LaunchRequest<'a> {
     /// The absolute path of `bdm` inside the wrapper (setting
     /// `agent.wrapper_bdm`). `None`: `bdm_exe`.
     pub wrapper_bdm: Option<&'a Path>,
+    /// A start without the first prompt: the operator types it. The system
+    /// prompt stays.
+    pub no_prompt: bool,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -215,6 +218,7 @@ impl LaunchPlan {
                 .to_string(),
         };
         let prompt = match (req.mode, req.review) {
+            _ if req.no_prompt => None,
             (LaunchMode::Start, Some(review)) => Some(render_review_prompt(
                 &req.config.review_prompt,
                 req.bead_id,
@@ -745,6 +749,7 @@ mod tests {
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
+            no_prompt: false,
         })
         .unwrap()
     }
@@ -795,6 +800,24 @@ mod tests {
         assert_eq!(
             plan.settings_path,
             Path::new("/data/sessions/bdm-bdtest-hkd_2/settings.json")
+        );
+    }
+
+    #[test]
+    fn a_start_without_the_prompt_keeps_the_system_prompt() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.no_prompt = true;
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(plan.prompt, None);
+        assert_eq!(plan.system_prompt, system_prompt());
+        assert_eq!(
+            plan.argv.last(),
+            Some(&system_prompt()),
+            "no prompt after the system prompt"
         );
     }
 
@@ -859,6 +882,7 @@ mod tests {
             review: Some(&review),
             wrapper: &[],
             wrapper_bdm: None,
+            no_prompt: false,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_review_prompt(&config.review_prompt, "", &review);
@@ -920,6 +944,7 @@ mod tests {
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
+            no_prompt: false,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1599,6 +1624,7 @@ mod tests {
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
+            no_prompt: false,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -1765,6 +1791,7 @@ mod tests {
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
+            no_prompt: false,
         }
     }
 
@@ -2086,6 +2113,7 @@ mod tests {
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
+            no_prompt: false,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -2117,6 +2145,7 @@ mod tests {
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
+            no_prompt: false,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

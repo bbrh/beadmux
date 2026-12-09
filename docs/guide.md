@@ -101,7 +101,13 @@ commit gives `±` again.
   setting `tmux.control_mode = false` goes back to a capture of the pane
   every 100 ms.
 - Codex and OpenCode agents, next to Claude Code. `bdm start <id> --agent
-  <id>` and the `t` key select the agent of one start. See [agents.md](agents.md).
+  <id>` and the start window (`t`) select the agent of one start. See
+  [agents.md](agents.md).
+- The start window (`t`): one window for a start on the selected row. Select
+  the agent or a terminal, a new worktree or the project root, the name of
+  the worktree, and the first prompt: the bead prompt or `Empty`. With
+  `Empty`, the agent starts without a prompt and you type the first prompt.
+  `Enter` without a change starts as `s` does. See [keys.md](keys.md).
 - A commit permission in the prompt of a task. The agent commits its work
   on the session branch `bead/<id>` without a question, then closes the
   bead. Before the first commit, the agent checks the branch. On another
@@ -212,7 +218,10 @@ commit gives `±` again.
 - A git worktree for each new bead agent session, with its own branch
   `bead/<id>`. Thus two agents do not change the same files. The `w` key and
   `bdm start --no-worktree` start an agent in the project root. The setting
-  `agent.worktree = false` stops the worktrees. When the project is not in a
+  `agent.worktree = false` stops the worktrees. The worktree directory has
+  the name of the agent session, for example `bdm-<id>`. The field `Name`
+  of the start window (`t`) gives another name, for example `bdm-login-fix`.
+  The branch stays `bead/<id>`, because the prompt names this branch. When the project is not in a
   git repository, the agent runs in the project root and `bdm` shows a
   warning. A project session never has a worktree. The worktrees are in
   `.bdm/worktrees/` below the git top level, and git ignores this directory.
@@ -288,7 +297,8 @@ commit gives `±` again.
   but a pull request with review agents still shows its rows (see below).
   See ARCHITECTURE 8.16.
 - Review agents on a pull request: `s` on a pull request row starts an
-  agent that reviews the pull request, and `t` selects the agent first.
+  agent that reviews the pull request, and the start window (`t`) selects
+  the agent, the name and the prompt first.
   Each review agent runs in its own new worktree with the head commit of
   the pull request checked out, without a branch. `bdm` fetches
   `refs/pull/<n>/head` from `origin` when the repository does not have the
@@ -319,6 +329,9 @@ commit gives `±` again.
   directory in a window outside `bdm` instead: a new window in your tmux
   when `bdm` runs inside tmux, else the program of the setting
   `ui.terminal_command`. See ARCHITECTURE 8.14.
+- The start window (`t`) also starts a terminal: select `Terminal` in the
+  field `Start`. The field `Directory` then shows the project root and the
+  worktrees of the agents of the selected row.
 
 ## The beads backend
 

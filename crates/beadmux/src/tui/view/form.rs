@@ -344,7 +344,7 @@ fn properties(form: &BeadForm, width: usize) -> Part {
 /// The choices of a field as radio buttons: `● ` before the selected
 /// choice, `○ ` before the others. A choice that does not fit in `width`
 /// columns goes to the next row.
-fn radio(
+pub(super) fn radio(
     names: impl Iterator<Item = String>,
     selected: impl Fn(usize) -> bool,
     width: usize,
