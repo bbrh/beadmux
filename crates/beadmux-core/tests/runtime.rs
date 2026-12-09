@@ -16,6 +16,7 @@ use beadmux_core::runtime::{
     OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
 };
 use beadmux_core::terminal::{TerminalView, WindowMode};
+use beadmux_core::worktree::default_branch;
 use beadmux_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
     CoreError, HookRecord, HookStatus, Paths, ReviewBrief, RootState, SessionStore, WorktreeCounts,
@@ -978,7 +979,11 @@ async fn a_start_with_the_largest_bead_content_gives_the_prompt_unchanged() {
             .expect("start");
         let argv = env.wait_argv(&started.view.session.name).await;
         let prompt = argv.last().expect("prompt");
-        assert_eq!(prompt, &render_prompt(template, id, &bead));
+        let branch = match &started.view.session.worktree {
+            Some(tree) => tree.branch.clone(),
+            None => default_branch(id),
+        };
+        assert_eq!(prompt, &render_prompt(template, id, &branch, &bead));
         assert!(prompt.contains("bdm claimed the bead for you."), "{prompt}");
         assert!(prompt.contains("\n\n## Design\n\nLine with"), "{prompt}");
         assert!(
@@ -1036,7 +1041,7 @@ async fn a_codex_start_has_no_session_id_and_resumes_the_last_session() {
     assert_eq!(started.view.session.agent, "codex");
     assert_eq!(started.view.session.agent_session_id, None);
     let argv = env.wait_argv("bdm-t_1").await;
-    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", &brief("One"));
+    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", "bead/t.1", &brief("One"));
     assert_eq!(argv.last(), Some(&prompt));
     assert_eq!(argv[argv.len() - 2], "--");
     assert_eq!(argv[0], "-c");
@@ -1091,7 +1096,7 @@ async fn an_opencode_resume_finds_the_session_id_and_opens_that_session() {
         .expect("start");
     assert_eq!(started.view.session.agent_session_id, None);
     let argv = env.wait_argv("bdm-t_1").await;
-    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", &brief("One"));
+    let prompt = render_prompt(DEFAULT_PROMPT, "t.1", "bead/t.1", &brief("One"));
     assert_eq!(argv, vec![format!("--prompt={prompt}")]);
     let id = env.fake_opencode_session();
 
@@ -1715,25 +1720,33 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
 }
 
 #[tokio::test]
-async fn a_named_start_without_the_prompt_names_the_worktree_and_keeps_the_branch() {
+async fn a_start_on_a_chosen_branch_names_the_worktree_and_can_delete_the_branch() {
     let env = TestEnv::new(AGENT);
     env.git_init();
     let runtime = env.open().await;
-    let named = StartOptions {
-        name: Some("login fix".to_owned()),
+    let chosen = StartOptions {
+        branch: Some("bug/abc-123".to_owned()),
         no_prompt: true,
-        ..options(Some(true), false)
+        ..options(None, false)
     };
     let view = runtime
-        .start_agent_with("t.1", &brief("One"), named.clone())
+        .start_agent_with("t.1", &brief("One"), chosen.clone())
         .await
         .expect("start")
         .view;
-    assert_eq!(view.session.name, "bdm-login_fix");
-    let worktree = view.session.worktree.clone().expect("worktree");
-    assert_eq!(worktree.path, env.root.join(".bdm/worktrees/bdm-login_fix"));
-    assert_eq!(worktree.branch, "bead/t.1", "the prompt names this branch");
-    let argv = env.wait_argv("bdm-login_fix").await;
+    assert_eq!(view.session.name, "bdm-bug-abc-123");
+    let worktree = view
+        .session
+        .worktree
+        .clone()
+        .expect("a branch needs a worktree");
+    assert_eq!(
+        worktree.path,
+        env.root.join(".bdm/worktrees/bdm-bug-abc-123")
+    );
+    assert_eq!(worktree.branch, "bug/abc-123");
+    assert!(worktree.chosen);
+    let argv = env.wait_argv("bdm-bug-abc-123").await;
     assert!(
         !argv.iter().any(|arg| arg.starts_with("You work on bead")),
         "{argv:?}"
@@ -1744,19 +1757,45 @@ async fn a_named_start_without_the_prompt_names_the_worktree_and_keeps_the_branc
         "the system prompt stays: {argv:?}"
     );
 
-    // The name of a live session gives the next free name.
+    // git checks out a branch in one worktree only.
     let more = StartOptions {
         allow_more: true,
-        ..named
+        ..chosen
     };
-    let second = runtime
-        .start_agent_with("t.1", &brief("One"), more)
+    let err = runtime
+        .start_agent_with("t.1", &brief("One"), more.clone())
         .await
-        .expect("second start")
-        .view;
-    assert_eq!(second.session.name, "bdm-login_fix-2");
-    let second_tree = second.session.worktree.expect("worktree");
-    assert_eq!(second_tree.branch, "bead/t.1-2");
+        .expect_err("second start on the same branch");
+    assert!(
+        matches!(&err, CoreError::BranchCheckedOut { branch, .. } if branch == "bug/abc-123"),
+        "{err:?}"
+    );
+
+    // The prompt names the chosen branch.
+    let other = StartOptions {
+        branch: Some("bug/abc-124".to_owned()),
+        no_prompt: false,
+        ..more
+    };
+    runtime
+        .start_agent_with("t.1", &brief("One"), other)
+        .await
+        .expect("start on another branch");
+    let argv = env.wait_argv("bdm-bug-abc-124").await;
+    assert!(
+        argv.iter()
+            .any(|arg| arg.contains("the session branch `bug/abc-124`")),
+        "{argv:?}"
+    );
+
+    // `bdm` deletes the branch that the operator chose.
+    runtime.stop_agent("bdm-bug-abc-123").await.expect("stop");
+    let removed = runtime
+        .remove_worktree("bdm-bug-abc-123", true)
+        .await
+        .expect("remove");
+    assert_eq!(removed.branch, BranchOutcome::Deleted);
+    assert_eq!(git(&env.root, &["branch", "--list", "bug/abc-123"]), "");
 }
 
 #[tokio::test]

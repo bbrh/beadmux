@@ -252,7 +252,26 @@ pub enum CoreError {
     /// now: a start, a resume, a forget or a worktree removal.
     #[error("another bdm operation changes the agent session {0} now. Try again after it")]
     SessionBusy(String),
-    /// `bdm` deletes only its own branches, the branches under `bead/`.
+    /// The branch that the operator chose for a start is not a valid branch
+    /// name ([`crate::worktree::is_valid_branch_name`]).
+    #[error(
+        "invalid branch name {0:?}: use a prefix, one / and a name with ASCII letters, digits, -, _ and ., for example bug/abc-123"
+    )]
+    InvalidBranch(String),
+    /// Another worktree has the branch that the operator chose for a start
+    /// checked out. git checks out a branch in one worktree only.
+    #[error("the branch {branch} is checked out in {}, so a new worktree cannot have it", path.display())]
+    BranchCheckedOut { branch: String, path: PathBuf },
+    /// A directory of the branch refs that the sandbox opens is a symbolic
+    /// link or not a directory. An agent can make such a link, and the
+    /// sandbox would open its target.
+    #[error(
+        "the git directory {} is a symbolic link or not a directory, so the sandbox does not open it",
+        .0.display()
+    )]
+    RefDirLink(PathBuf),
+    /// `bdm` deletes only its own branches: the branches under `bead/` and
+    /// the branches that the operator chose at the start.
     #[error("the branch {0} is not a branch of bdm, so bdm does not delete it")]
     ForeignBranch(String),
     /// A task for blocking file work stopped before its end, for example

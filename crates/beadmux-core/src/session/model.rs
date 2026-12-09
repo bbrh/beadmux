@@ -93,6 +93,12 @@ pub struct Worktree {
     /// The branch that the worktree has checked out, for example `bead/bdtest-hkd.2`.
     /// Empty for the detached worktree of a review session.
     pub branch: String,
+    /// The operator chose the branch at the start, for example
+    /// `bug/abc-123`. Then the sandbox lets the agent write this branch
+    /// also outside `bead/`, and `D` can delete it. A session that `bdm`
+    /// adopts without its record gets `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 }
 
 impl AgentSession {

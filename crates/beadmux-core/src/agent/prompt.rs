@@ -7,6 +7,9 @@
 //! The prompt template has these placeholders:
 //!
 //! - `{id}` and `{title}`: the bead id and the title.
+//! - `{branch}`: the branch of the session worktree, for example
+//!   `bead/<id>`, `bead/<id>-2` or a branch that the operator chose. A
+//!   session without a worktree gets `bead/<id>`.
 //! - `{claim}`: one sentence about the claim. When `bdm` did not claim the
 //!   bead, the sentence tells the agent to claim it.
 //! - `{content}`: the description, the design, the acceptance criteria and
@@ -109,14 +112,16 @@ pub struct BeadContent {
 
 /// Renders the prompt template for a bead (see the module documentation).
 /// The text has no whitespace at the end.
-pub fn render_prompt(template: &str, bead_id: &str, brief: &BeadBrief) -> String {
+pub fn render_prompt(template: &str, bead_id: &str, branch: &str, brief: &BeadBrief) -> String {
     let id = clean_line(bead_id);
+    let branch = clean_line(branch);
     let title = clean_line(&brief.title);
     let claim = claim_text(&id, brief.claimed);
     let content = content_text(&id, brief.content.as_ref());
     let vars = [
         ("id", id.as_str()),
         ("title", title.as_str()),
+        ("branch", branch.as_str()),
         ("claim", claim.as_str()),
         ("content", content.as_str()),
     ];
@@ -315,7 +320,12 @@ mod tests {
             notes: String::new(),
             comment_count: 2,
         };
-        let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", &brief(Some(content), true));
+        let prompt = render_prompt(
+            DEFAULT_PROMPT,
+            "bdtest-hkd.2",
+            "bead/bdtest-hkd.2",
+            &brief(Some(content), true),
+        );
         assert_eq!(
             prompt,
             "\
@@ -337,7 +347,7 @@ The file is  [31mJSON.
 
 The bead has 2 comments. Run `bd comments bdtest-hkd.2` to read them.
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2` (or `bead/bdtest-hkd.2-<n>`). \
+Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2`. \
 Check the branch with `git branch --show-current` before the first commit. \
 On another branch, for example in a session in the project root, ask the operator before a commit. \
 Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). \
@@ -349,7 +359,12 @@ When the work is complete, commit the changes, then run `bd close bdtest-hkd.2` 
 
     #[test]
     fn without_content_and_claim_the_agent_reads_and_claims_the_bead() {
-        let prompt = render_prompt(DEFAULT_PROMPT, "x.1", &BeadBrief::title_only("T\nwo"));
+        let prompt = render_prompt(
+            DEFAULT_PROMPT,
+            "x.1",
+            "bead/x.1",
+            &BeadBrief::title_only("T\nwo"),
+        );
         assert_eq!(
             prompt,
             "\
@@ -358,7 +373,7 @@ Run `bd update x.1 --claim` before you start.
 
 Run `bd show x.1` to read the full description and the acceptance criteria.
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/x.1` (or `bead/x.1-<n>`). \
+Commits: with this prompt, the operator permits commits on the session branch `bead/x.1`. \
 Check the branch with `git branch --show-current` before the first commit. \
 On another branch, for example in a session in the project root, ask the operator before a commit. \
 Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). \
@@ -413,7 +428,7 @@ When the work is complete, commit the changes, then run `bd close x.1` with a sh
             content: Some(content("{title} {claim}")),
             ..BeadBrief::default()
         };
-        let prompt = render_prompt("{title}|{content}", "x.1", &brief);
+        let prompt = render_prompt("{title}|{content}", "x.1", "bead/x.1", &brief);
         assert!(prompt.starts_with("{id}|"), "{prompt}");
         assert!(
             prompt.ends_with("## Description\n\n{title} {claim}"),
@@ -423,7 +438,12 @@ When the work is complete, commit the changes, then run `bd close x.1` with a sh
 
     #[test]
     fn a_prompt_never_starts_with_a_dash() {
-        let prompt = render_prompt("{title}", "x.1", &BeadBrief::title_only("--help\n"));
+        let prompt = render_prompt(
+            "{title}",
+            "x.1",
+            "bead/x.1",
+            &BeadBrief::title_only("--help\n"),
+        );
         assert_eq!(prompt, " --help");
     }
 

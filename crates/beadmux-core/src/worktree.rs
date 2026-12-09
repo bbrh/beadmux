@@ -4,9 +4,12 @@
 //! worktree directory is the setting `agent.worktree_dir`, by default
 //! `.bdm/worktrees`. A relative path is relative to the git top level. The
 //! worktree has the branch `bead/<bead id>`, or `bead/<bead id>-<n>` when a
-//! worktree has that branch checked out already. A branch that exists and
-//! that no worktree has checked out is used again. A new branch starts at
-//! `HEAD` of the project root.
+//! worktree has that branch checked out already. The operator can choose
+//! another branch at the start, for example `bug/abc-123`
+//! ([`is_valid_branch_name`]). A chosen branch that another worktree has
+//! checked out stops the start. A branch that exists and that no worktree
+//! has checked out is used again. A new branch starts at `HEAD` of the
+//! project root.
 //!
 //! When `bdm` makes the worktree directory inside the repository, it also
 //! writes the file `.gitignore` (content `*`) in it, so git ignores the
@@ -213,12 +216,14 @@ pub fn worktrees_root(toplevel: &Path, setting: &Path) -> PathBuf {
 
 /// Makes the worktree of a session in the directory `setting` (the value of
 /// `agent.worktree_dir`), or uses the worktree that exists in its directory
-/// already.
+/// already. `chosen` is the branch that the operator chose. `None` gives
+/// the branch `bead/<bead id>` ([`choose_branch`]).
 pub(crate) async fn prepare(
     project_root: &Path,
     setting: &Path,
     session_name: &str,
     bead_id: &str,
+    chosen: Option<&str>,
 ) -> Result<Prepared> {
     let toplevel = toplevel(project_root).await?;
     let root = worktrees_root(&toplevel, setting);
@@ -234,8 +239,23 @@ pub(crate) async fn prepare(
         blocking(move || Ok(existing_at(&path, &listed))).await?
     };
     let branch = match found {
-        Existing::Missing => add(project_root, &toplevel, &root, &path, &listed, bead_id).await?,
+        Existing::Missing => {
+            add(
+                project_root,
+                &toplevel,
+                &root,
+                &path,
+                &listed,
+                bead_id,
+                chosen,
+            )
+            .await?
+        }
         Existing::Worktree(Some(branch)) => {
+            if let Some(chosen) = chosen.filter(|chosen| *chosen != branch) {
+                let reason = format!("the worktree has the branch {branch}, not {chosen}");
+                return Err(conflict(&path, &reason));
+            }
             tracing::info!(path = %path.display(), branch, "use the worktree again");
             branch
         }
@@ -250,7 +270,8 @@ pub(crate) async fn prepare(
         }
     };
     let project_root = project_root.to_path_buf();
-    blocking(move || workdir_in(&project_root, &toplevel, path, branch)).await
+    let chosen = chosen.is_some();
+    blocking(move || workdir_in(&project_root, &toplevel, path, branch, chosen)).await
 }
 
 /// Makes the detached worktree of a review session in the directory
@@ -308,7 +329,7 @@ pub(crate) async fn prepare_review(
     git(project_root, &args).await?;
     tracing::info!(path = %path.display(), number, head_oid, "review worktree added");
     let project_root = project_root.to_path_buf();
-    blocking(move || workdir_in(&project_root, &toplevel, path, String::new())).await
+    blocking(move || workdir_in(&project_root, &toplevel, path, String::new(), false)).await
 }
 
 /// True for a full commit id: 40 or 64 hexadecimal digits.
@@ -324,7 +345,9 @@ async fn has_commit(project_root: &Path, oid: &str) -> bool {
 }
 
 /// Makes the worktree directory, selects the branch and runs `git worktree
-/// add` for `path`. Returns the branch.
+/// add` for `path`. Returns the branch: `chosen`, else the branch of
+/// [`choose_branch`]. A chosen branch that a worktree has checked out gives
+/// [`CoreError::BranchCheckedOut`].
 async fn add(
     project_root: &Path,
     toplevel: &Path,
@@ -332,17 +355,29 @@ async fn add(
     path: &Path,
     listed: &[Listed],
     bead_id: &str,
+    chosen: Option<&str>,
 ) -> Result<String> {
+    if let Some(chosen) = chosen
+        && let Some(entry) = listed.iter().find(|e| e.branch.as_deref() == Some(chosen))
+    {
+        return Err(CoreError::BranchCheckedOut {
+            branch: chosen.to_owned(),
+            path: entry.path.clone(),
+        });
+    }
     {
         let (root, toplevel) = (root.to_path_buf(), toplevel.to_path_buf());
         blocking(move || make_worktrees_root(&root, &toplevel)).await?;
     }
-    let existing = branches(project_root).await?;
     let checked_out: HashSet<&str> = listed
         .iter()
         .filter_map(|entry| entry.branch.as_deref())
         .collect();
-    let branch = choose_branch(bead_id, |name| checked_out.contains(name));
+    let branch = match chosen {
+        Some(chosen) => chosen.to_owned(),
+        None => choose_branch(bead_id, |name| checked_out.contains(name)),
+    };
+    let existing = branches(project_root, &format!("refs/heads/{branch}")).await?;
     let path_arg = OsString::from(path.as_os_str());
     let args: Vec<OsString> = if existing.contains(&branch) {
         vec![
@@ -388,6 +423,7 @@ fn workdir_in(
     toplevel: &Path,
     path: PathBuf,
     branch: String,
+    chosen: bool,
 ) -> Result<Prepared> {
     let inside = canonical_path(project_root)
         .strip_prefix(canonical_path(toplevel))
@@ -402,7 +438,11 @@ fn workdir_in(
     // The project root can be a directory that git does not track.
     std::fs::create_dir_all(&workdir).map_err(io_err("create directory", &workdir))?;
     Ok(Prepared {
-        worktree: Worktree { path, branch },
+        worktree: Worktree {
+            path,
+            branch,
+            chosen,
+        },
         workdir,
     })
 }
@@ -486,11 +526,56 @@ fn make_worktrees_root(root: &Path, toplevel: &Path) -> Result<()> {
 /// The first branch name for the bead that no worktree has checked out:
 /// `bead/<id>`, then `bead/<id>-2`, `bead/<id>-3` and so on.
 fn choose_branch(bead_id: &str, checked_out: impl Fn(&str) -> bool) -> String {
-    let base = format!("{BRANCH_PREFIX}{}", branch_component(bead_id));
+    let base = default_branch(bead_id);
     std::iter::once(base.clone())
         .chain((2u32..).map(|n| format!("{base}-{n}")))
         .find(|name| !checked_out(name))
         .unwrap_or(base)
+}
+
+/// The first branch name for a bead: `bead/<id>`, with the characters of
+/// [`branch_component`].
+pub fn default_branch(bead_id: &str) -> String {
+    format!("{BRANCH_PREFIX}{}", branch_component(bead_id))
+}
+
+/// The longest branch name that the operator can choose. The session name
+/// comes from the branch name and has a limit of 200 characters.
+pub const BRANCH_MAX: usize = 100;
+
+/// True for a branch name that the operator can choose at a start, for
+/// example `bug/abc-123`: a prefix, one `/` and a name, with up to
+/// [`BRANCH_MAX`] ASCII letters, digits, `-`, `_`, `.` and `/`. The sandbox
+/// lets the agent write the directory of the branch, for example
+/// `refs/heads/bug` ([`branch_dir`]):
+///
+/// - A branch without a prefix is not valid: its directory has all
+///   branches.
+/// - A branch with two or more `/` is not valid: its directory, for example
+///   `refs/heads/bead/x` or `refs/heads/bug/x`, is below a directory that
+///   other agents can write. Such an agent can put a symbolic link there
+///   after the check of `bdm`.
+///
+/// The rules of `git check-ref-format --branch` also apply: a part is not
+/// empty, does not start with `.` or `-` and does not end with `.` or
+/// `.lock`. Thus the name cannot point outside `refs/heads`.
+pub fn is_valid_branch_name(name: &str) -> bool {
+    let chars = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b));
+    let parts = name.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with(['.', '-'])
+            && !part.ends_with('.')
+            && !part.ends_with(".lock")
+    });
+    chars && parts && name.len() <= BRANCH_MAX && name.matches('/').count() == 1
+}
+
+/// The directory of a branch below `refs/heads`, for example `bug` for
+/// `bug/abc-123`. `None` for a branch without a prefix.
+pub fn branch_dir(branch: &str) -> Option<&str> {
+    branch.rsplit_once('/').map(|(dir, _)| dir)
 }
 
 /// Changes a bead id into a valid part of a git branch name: each character
@@ -558,16 +643,25 @@ fn place(path: &Path) -> PathBuf {
 
 /// Deletes a branch of `bdm` with `git branch -d`, never `-D`. git refuses a
 /// branch that is not merged and a branch that a worktree has checked out.
-/// A branch outside `bead/` gives [`CoreError::ForeignBranch`]. git writes
-/// its messages in English, for [`is_not_merged`].
-pub(crate) async fn delete_branch(project_root: &Path, branch: &str) -> Result<()> {
-    if !branch.starts_with(BRANCH_PREFIX) {
-        return Err(CoreError::ForeignBranch(branch.to_owned()));
-    }
+/// A branch outside `bead/` gives [`CoreError::ForeignBranch`], unless the
+/// operator chose it at the start (`chosen`). git writes its messages in
+/// English, for [`is_not_merged`].
+pub(crate) async fn delete_branch(project_root: &Path, branch: &str, chosen: bool) -> Result<()> {
+    check_own_branch(branch, chosen)?;
     let args = ["branch".into(), "-d".into(), "--".into(), branch.into()];
     run_git_with(project_root, &args, GIT_TIMEOUT, C_LOCALE)
         .await
         .map(drop)
+}
+
+/// Refuses a branch that is not a branch of `bdm`: a branch outside `bead/`
+/// that the operator did not choose at the start.
+fn check_own_branch(branch: &str, chosen: bool) -> Result<()> {
+    if chosen || branch.starts_with(BRANCH_PREFIX) {
+        Ok(())
+    } else {
+        Err(CoreError::ForeignBranch(branch.to_owned()))
+    }
 }
 
 /// True when `err` is the refusal of [`delete_branch`] for a branch that is
@@ -588,11 +682,10 @@ pub(crate) fn is_not_merged(err: &CoreError) -> bool {
 pub(crate) async fn delete_merged_branch(
     project_root: &Path,
     branch: &str,
+    chosen: bool,
     heads: &[String],
 ) -> Result<bool> {
-    if !branch.starts_with(BRANCH_PREFIX) {
-        return Err(CoreError::ForeignBranch(branch.to_owned()));
-    }
+    check_own_branch(branch, chosen)?;
     let heads = present_heads(project_root, heads).await?;
     if heads.is_empty() {
         return Ok(false);
@@ -699,12 +792,13 @@ async fn list(project_root: &Path) -> Result<Vec<Listed>> {
     Ok(parse_worktree_list(&git(project_root, &args).await?))
 }
 
-/// The local branches under `bead/`.
-async fn branches(project_root: &Path) -> Result<HashSet<String>> {
+/// The local branches of the `git for-each-ref` pattern `pattern`, for
+/// example `refs/heads/bead/x`: the branch and the branches below it.
+async fn branches(project_root: &Path, pattern: &str) -> Result<HashSet<String>> {
     let args = [
         "for-each-ref".into(),
         "--format=%(refname)".into(),
-        format!("refs/heads/{BRANCH_PREFIX}").into(),
+        pattern.into(),
     ];
     let stdout = git(project_root, &args).await?;
     Ok(stdout
@@ -1284,7 +1378,7 @@ prunable gitdir file points to non-existent location
         run(&root, &["fetch", "-q", "origin"]);
         run(&root, &["branch", "-q", "-D", "release"]);
         run(&root, &["branch", "topic"]);
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
@@ -1459,7 +1553,7 @@ prunable gitdir file points to non-existent location
     async fn the_check_counts_the_changes_and_the_commits_that_are_not_merged() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
@@ -1534,6 +1628,7 @@ prunable gitdir file points to non-existent location
         let other = Worktree {
             path: root.join("moved"),
             branch: tree.branch.clone(),
+            chosen: false,
         };
         let err = check(&root, &other, None).await.unwrap_err();
         assert!(err.to_string().contains("not a worktree"), "{err}");
@@ -1565,7 +1660,7 @@ prunable gitdir file points to non-existent location
     async fn the_check_does_not_count_the_commits_of_a_merged_pull_request() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
@@ -1601,6 +1696,7 @@ prunable gitdir file points to non-existent location
         let gone = Worktree {
             path: tree.path.clone(),
             branch: "bead/gone".to_owned(),
+            chosen: false,
         };
         let merged = Merged {
             base: "main".to_owned(),
@@ -1611,7 +1707,7 @@ prunable gitdir file points to non-existent location
 
         // A rebase merge copies the commits to the base branch. git sees
         // their changes in the base branch without the heads.
-        let rebased = prepare(&root, default_dir(), "bdm-y", "y")
+        let rebased = prepare(&root, default_dir(), "bdm-y", "y", None)
             .await
             .unwrap()
             .worktree;
@@ -1650,7 +1746,7 @@ prunable gitdir file points to non-existent location
         let root = repository(dir.path());
         let base = dir.path().canonicalize().unwrap();
         let marker = hostile_repository(&base);
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
@@ -1675,7 +1771,7 @@ prunable gitdir file points to non-existent location
             &["submodule", "--quiet", "add", lib.to_str().unwrap(), "lib"],
         );
         run(&root, &["commit", "-q", "-m", "submodule"]);
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
@@ -1695,7 +1791,7 @@ prunable gitdir file points to non-existent location
     async fn remove_keeps_a_worktree_with_changes_and_delete_keeps_a_branch_with_work() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
@@ -1716,33 +1812,43 @@ prunable gitdir file points to non-existent location
         run(&tree.path, &["commit", "-q", "-a", "-m", "work"]);
         remove(&root, &tree.path).await.unwrap();
         assert!(!tree.path.exists());
-        let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+        let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
         assert!(
             matches!(&err, CoreError::Git { message, .. } if message.contains("not fully merged")),
             "{err:?}"
         );
-        assert!(branches(&root).await.unwrap().contains(&tree.branch));
+        assert!(
+            branches(&root, "refs/heads/bead/")
+                .await
+                .unwrap()
+                .contains(&tree.branch)
+        );
 
         // A merged branch goes.
         run(&root, &["merge", "-q", "--ff-only", &tree.branch]);
-        delete_branch(&root, &tree.branch).await.unwrap();
-        assert!(branches(&root).await.unwrap().is_empty());
+        delete_branch(&root, &tree.branch, false).await.unwrap();
+        assert!(
+            branches(&root, "refs/heads/bead/")
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // The main worktree and branches outside `bead/` stay.
         assert!(remove(&root, &root).await.is_err());
         assert!(matches!(
-            delete_branch(&root, "main").await,
+            delete_branch(&root, "main", false).await,
             Err(CoreError::ForeignBranch(_))
         ));
 
         // A missing directory: git removes the administrative files.
-        let gone = prepare(&root, default_dir(), "bdm-y", "y")
+        let gone = prepare(&root, default_dir(), "bdm-y", "y", None)
             .await
             .unwrap()
             .worktree;
         std::fs::remove_dir_all(&gone.path).unwrap();
         remove(&root, &gone.path).await.unwrap();
-        delete_branch(&root, &gone.branch).await.unwrap();
+        delete_branch(&root, &gone.branch, false).await.unwrap();
         // A missing directory that git does not know is removed already.
         remove(&root, &gone.path).await.unwrap();
 
@@ -1754,11 +1860,115 @@ prunable gitdir file points to non-existent location
         assert!(other.is_dir());
     }
 
+    #[test]
+    fn a_chosen_branch_name_has_a_prefix_and_stays_below_refs_heads() {
+        for name in ["bug/abc-123", "v1.2/x_y", "bead/x.1-2"] {
+            assert!(is_valid_branch_name(name), "{name}");
+        }
+        let long = format!("bug/{}", "a".repeat(BRANCH_MAX));
+        let bad = [
+            "main",
+            "",
+            "team/bug/x",
+            "bead/x/y",
+            "/x",
+            "bug/",
+            "bug//x",
+            "bug/../main",
+            "bug/.x",
+            "bug/-x",
+            "-bug/x",
+            "bug/x.",
+            "bug/x.lock",
+            "bug/a b",
+            "bug/a~1",
+            "bug/a*",
+            long.as_str(),
+        ];
+        for name in bad {
+            assert!(!is_valid_branch_name(name), "{name}");
+        }
+        assert_eq!(branch_dir("team/v1.2/x"), Some("team/v1.2"));
+        assert_eq!(branch_dir("main"), None);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_branch_is_checked_out_once_and_bdm_can_delete_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let chosen = Some("bug/abc-123");
+        let tree = prepare(&root, default_dir(), "bdm-bug-abc-123", "x", chosen)
+            .await
+            .unwrap()
+            .worktree;
+        assert_eq!((tree.branch.as_str(), tree.chosen), ("bug/abc-123", true));
+        assert_eq!(
+            stdout(&tree.path, &["branch", "--show-current"]).await,
+            "bug/abc-123"
+        );
+
+        // The worktree that exists already has another branch.
+        let err = prepare(
+            &root,
+            default_dir(),
+            "bdm-bug-abc-123",
+            "x",
+            Some("bug/other"),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err:?}");
+        // The same branch in another worktree.
+        let err = prepare(&root, default_dir(), "bdm-bug-abc-123-2", "x", chosen)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::BranchCheckedOut { branch, path }
+                if branch == "bug/abc-123" && *path == tree.path),
+            "{err:?}"
+        );
+        // The main worktree has `main`.
+        let err = prepare(&root, default_dir(), "bdm-main", "x", Some("main"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::BranchCheckedOut { .. }), "{err:?}");
+        // The same name without a chosen branch uses the worktree again.
+        let again = prepare(&root, default_dir(), "bdm-bug-abc-123", "x", None)
+            .await
+            .unwrap()
+            .worktree;
+        assert_eq!(
+            (again.branch.as_str(), again.chosen),
+            ("bug/abc-123", false)
+        );
+
+        // `bdm` deletes a branch outside `bead/` only when the operator
+        // chose it.
+        remove(&root, &tree.path).await.unwrap();
+        assert!(matches!(
+            delete_branch(&root, &tree.branch, false).await,
+            Err(CoreError::ForeignBranch(_))
+        ));
+        delete_branch(&root, &tree.branch, true).await.unwrap();
+        assert!(branches(&root, "refs/heads/bug/").await.unwrap().is_empty());
+
+        // A branch that exists and that no worktree has is used again.
+        run(&root, &["branch", "bug/old"]);
+        let old = prepare(&root, default_dir(), "bdm-bug-old", "x", Some("bug/old"))
+            .await
+            .unwrap()
+            .worktree;
+        assert_eq!(
+            stdout(&old.path, &["branch", "--show-current"]).await,
+            "bug/old"
+        );
+    }
+
     #[tokio::test]
     async fn a_branch_in_a_bisect_is_not_refused_as_not_merged() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
@@ -1778,11 +1988,11 @@ prunable gitdir file points to non-existent location
                 .all(|listed| listed.branch.as_deref() != Some(tree.branch.as_str()))
         );
 
-        let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+        let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
         assert!(!is_not_merged(&err), "{err:?}");
         run(&tree.path, &["bisect", "reset"]);
         remove(&root, &tree.path).await.unwrap();
-        let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+        let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
         assert!(is_not_merged(&err), "{err:?}");
     }
 
@@ -1790,11 +2000,11 @@ prunable gitdir file points to non-existent location
     async fn the_branch_of_a_merged_pull_request_goes_and_a_later_commit_keeps_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let merged = prepare(&root, default_dir(), "bdm-x", "x")
+        let merged = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree;
-        let later = prepare(&root, default_dir(), "bdm-y", "y")
+        let later = prepare(&root, default_dir(), "bdm-y", "y", None)
             .await
             .unwrap()
             .worktree;
@@ -1824,14 +2034,14 @@ prunable gitdir file points to non-existent location
 
         // A worktree has the branch checked out.
         assert!(
-            !delete_merged_branch(&root, &merged.branch, &heads)
+            !delete_merged_branch(&root, &merged.branch, false, &heads)
                 .await
                 .unwrap()
         );
         remove(&root, &merged.path).await.unwrap();
         remove(&root, &later.path).await.unwrap();
         for tree in [&merged, &later] {
-            let err = delete_branch(&root, &tree.branch).await.unwrap_err();
+            let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
             assert!(
                 matches!(&err, CoreError::Git { message, .. } if message.contains("not fully merged")),
                 "{err:?}"
@@ -1849,7 +2059,7 @@ prunable gitdir file points to non-existent location
             vec![main],
         ] {
             assert!(
-                !delete_merged_branch(&root, &merged.branch, &wrong)
+                !delete_merged_branch(&root, &merged.branch, false, &wrong)
                     .await
                     .unwrap(),
                 "{wrong:?}"
@@ -1857,35 +2067,35 @@ prunable gitdir file points to non-existent location
         }
         // A commit after the merge keeps the branch.
         assert!(
-            !delete_merged_branch(&root, &later.branch, &heads)
+            !delete_merged_branch(&root, &later.branch, false, &heads)
                 .await
                 .unwrap()
         );
         assert_eq!(
-            branches(&root).await.unwrap(),
+            branches(&root, "refs/heads/bead/").await.unwrap(),
             HashSet::from([merged.branch.clone(), later.branch.clone()])
         );
 
         // The head of the merged pull request has the branch head: the branch
         // and its upstream go.
         assert!(
-            delete_merged_branch(&root, &merged.branch, &heads)
+            delete_merged_branch(&root, &merged.branch, false, &heads)
                 .await
                 .unwrap()
         );
         assert_eq!(
-            branches(&root).await.unwrap(),
+            branches(&root, "refs/heads/bead/").await.unwrap(),
             HashSet::from([later.branch.clone()])
         );
         let args = [OsString::from("config"), OsString::from(&remote)];
         assert!(run_git(&root, &args, STATE_TIMEOUT).await.is_err());
         // A branch that does not exist gives the error of git.
-        let err = delete_merged_branch(&root, &merged.branch, &heads)
+        let err = delete_merged_branch(&root, &merged.branch, false, &heads)
             .await
             .unwrap_err();
         assert!(matches!(err, CoreError::Git { .. }), "{err:?}");
         assert!(matches!(
-            delete_merged_branch(&root, "main", &heads).await,
+            delete_merged_branch(&root, "main", false, &heads).await,
             Err(CoreError::ForeignBranch(_))
         ));
     }
@@ -1904,7 +2114,7 @@ prunable gitdir file points to non-existent location
     /// Tells that `prepare` refuses the link `.bdm` with a reason that
     /// contains `text`, and that `git worktree add` did not run.
     async fn assert_refused(root: &Path, text: &str) {
-        let err = prepare(root, default_dir(), "bdm-x", "x")
+        let err = prepare(root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap_err();
         assert!(
@@ -1914,7 +2124,7 @@ prunable gitdir file points to non-existent location
         );
         assert!(err.to_string().contains("agent.worktree_dir"), "{err}");
         assert_eq!(list(root).await.unwrap().len(), 1);
-        assert!(branches(root).await.unwrap().is_empty());
+        assert!(branches(root, "refs/heads/bead/").await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1939,14 +2149,19 @@ prunable gitdir file points to non-existent location
 
         // An absolute setting outside the repository stays allowed.
         let trees = outside.join("trees");
-        let tree = prepare(&root, &trees, "bdm-x", "x").await.unwrap().worktree;
+        let tree = prepare(&root, &trees, "bdm-x", "x", None)
+            .await
+            .unwrap()
+            .worktree;
         assert_eq!(tree.path, trees.join("bdm-x"));
         assert!(tree.path.join("README.md").is_file());
 
         // A link to a directory inside the repository stays allowed.
         std::fs::create_dir(root.join("inside")).unwrap();
         commit_link(&root, Path::new("inside"));
-        prepare(&root, default_dir(), "bdm-y", "y").await.unwrap();
+        prepare(&root, default_dir(), "bdm-y", "y", None)
+            .await
+            .unwrap();
         assert!(root.join("inside/worktrees/bdm-y/README.md").is_file());
     }
 
@@ -1960,7 +2175,9 @@ prunable gitdir file points to non-existent location
             (Some("main"), 0)
         );
         // The worktrees below the project root do not count.
-        let tree = prepare(&root, default_dir(), "bdm-x", "x").await.unwrap();
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
+            .await
+            .unwrap();
         std::fs::write(tree.workdir.join("new.txt"), "x\n").unwrap();
         std::fs::write(root.join("README.md"), "changed\n").unwrap();
         std::fs::write(root.join("notes.txt"), "x\n").unwrap();
@@ -1977,7 +2194,7 @@ prunable gitdir file points to non-existent location
     #[tokio::test]
     async fn a_directory_without_git_gives_a_typed_error() {
         let dir = tempfile::tempdir().unwrap();
-        let err = prepare(dir.path(), default_dir(), "bdm-x", "x")
+        let err = prepare(dir.path(), default_dir(), "bdm-x", "x", None)
             .await
             .unwrap_err();
         assert!(matches!(err, CoreError::NotGitRepository { .. }), "{err:?}");

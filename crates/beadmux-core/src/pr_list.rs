@@ -1,8 +1,9 @@
 //! The open pull requests of the repository (ARCHITECTURE 8.16).
 //!
 //! [`list`] runs `gh pr list` in the project root with the `gh` login of the
-//! user. A head branch `bead/<id>` or `bead/<id>-<n>` links a pull request to
-//! its bead ([`bead_of_branch`]). The title, the author and the branch names
+//! user. The head branch links a pull request to its bead: the branch of a
+//! session record, else a branch `bead/<id>` or `bead/<id>-<n>`
+//! ([`bead_of_branch`]). The title, the author and the branch names
 //! come from the git host, so they are untrusted text: [`list`] removes the
 //! control characters.
 
@@ -74,10 +75,10 @@ pub struct OpenPullRequest {
 
 impl OpenPullRequest {
     /// The head branch when it can be a session branch: a branch of the
-    /// repository below `bead/`.
+    /// repository, not of a fork. A session can have a branch that the
+    /// operator chose, so the branch can be outside `bead/`.
     pub fn session_branch(&self) -> Option<&str> {
-        (!self.cross_repository && self.head.starts_with(BRANCH_PREFIX))
-            .then_some(self.head.as_str())
+        (!self.cross_repository).then_some(self.head.as_str())
     }
 }
 

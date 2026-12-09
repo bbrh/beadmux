@@ -133,31 +133,43 @@ pub struct StartOptions {
     pub agent: Option<String>,
     /// Start a bead agent without the setting `agent.wrapper`.
     pub no_wrapper: bool,
-    /// The session name without the prefix `bdm-` (8.2). A session with a
-    /// worktree also gives this name to its worktree directory. `None` or
-    /// a blank name gives the default name: the bead id, or the pull
-    /// request of a review. A project session ignores it.
-    pub name: Option<String>,
+    /// The branch of the worktree of a bead session, for example
+    /// `bug/abc-123` (8.9). The session name and the worktree directory
+    /// come from it: `bdm-bug-abc-123`. `None`, a blank name or the default
+    /// branch `bead/<bead id>` gives the default branch and the default
+    /// session name. A branch makes the worktree required, except with
+    /// `worktree: Some(false)`: then the branch has no effect. A review
+    /// session and a project session ignore it.
+    pub branch: Option<String>,
     /// Start the agent without its first prompt: the operator types it. The
     /// system prompt stays.
     pub no_prompt: bool,
 }
 
 impl StartOptions {
-    /// The first session name to try: `bdm-` and [`StartOptions::name`],
-    /// else `default`. A name that is not valid gives
-    /// [`CoreError::InvalidSessionName`].
-    fn base_name(&self, default: impl FnOnce() -> String) -> Result<String> {
-        let name = self.name.as_deref().map(str::trim);
-        let Some(name) = name.filter(|name| !name.is_empty()) else {
-            return Ok(default());
+    /// The branch that the operator chose for the bead `bead_id`
+    /// ([`StartOptions::branch`]). `None` for the default branch. A name
+    /// that is not valid gives [`CoreError::InvalidBranch`].
+    fn chosen_branch(&self, bead_id: &str) -> Result<Option<String>> {
+        let branch = self.branch.as_deref().map(str::trim);
+        let Some(branch) = branch.filter(|branch| !branch.is_empty()) else {
+            return Ok(None);
         };
-        let base = session_name_for_bead(name);
-        if !is_valid_session_name(&base) {
-            return Err(CoreError::InvalidSessionName(base));
+        if branch == worktree::default_branch(bead_id) {
+            return Ok(None);
         }
-        Ok(base)
+        if !worktree::is_valid_branch_name(branch) {
+            return Err(CoreError::InvalidBranch(branch.to_owned()));
+        }
+        Ok(Some(branch.to_owned()))
     }
+}
+
+/// The first session name to try for a session on the chosen branch
+/// `branch`: `bdm-` and the branch with `-` for each `/`, for example
+/// `bdm-bug-abc-123` for `bug/abc-123`.
+pub fn session_name_for_branch(branch: &str) -> String {
+    session_name_for_bead(&branch.replace('/', "-"))
 }
 
 /// The result of [`Runtime::start_agent_with`].
@@ -227,6 +239,56 @@ pub enum BranchOutcome {
     /// that are not merged, and no merged pull request has the branch head.
     /// The branch stays. The text is the error of `git branch -d`.
     NotDeleted(String),
+}
+
+/// Makes the branch directories that the sandbox of a worktree session
+/// opens: `bead` and the directory of the chosen branch `chosen`, for
+/// example `bug` for `bug/abc-123`, below `refs/heads` and
+/// `logs/refs/heads` of the common git directory `common`. The agent cannot
+/// make them, bubblewrap cannot bind a path that does not exist, and `git
+/// pack-refs` can remove the directory of a packed branch.
+///
+/// An agent can write below `refs/heads/bead`, and an agent in the project
+/// root can write most of `common`, so it can put a symbolic link there.
+/// The sandbox would then open the target of the link. Thus each part of
+/// the path below `common` must be a directory and not a symbolic link,
+/// else [`CoreError::RefDirLink`]. `create_dir` does not follow a link. It
+/// blocks the thread.
+fn make_branch_dirs(common: &Path, chosen: Option<&str>) -> Result<()> {
+    let bead = worktree::BRANCH_PREFIX.trim_end_matches('/');
+    let dirs = std::iter::once(bead).chain(chosen.and_then(worktree::branch_dir));
+    for dir in dirs {
+        for base in ["refs/heads", "logs/refs/heads"] {
+            let mut path = common.to_path_buf();
+            for part in Path::new(base).join(dir).components() {
+                path.push(part);
+                match path.symlink_metadata() {
+                    // `symlink_metadata` does not follow a link, so a link
+                    // is not a directory.
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(_) => return Err(CoreError::RefDirLink(path)),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&path).map_err(io_err("create", path.clone()))?;
+                    }
+                    Err(err) => return Err(io_err("read", path)(err)),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a new session works on: a bead, a pull request, or nothing for a
+/// project session.
+#[derive(Debug, Clone, Copy)]
+struct Target<'a> {
+    /// The bead id. Empty for a project session and for a review without a
+    /// bead.
+    bead_id: &'a str,
+    /// The pull request of a review session.
+    review: Option<&'a ReviewBrief>,
+    /// The branch that the operator chose ([`StartOptions::branch`]).
+    branch: Option<&'a str>,
 }
 
 /// Where a new session runs.
@@ -542,10 +604,11 @@ impl Runtime {
     /// [`CoreError::SessionLive`]. With a worktree, the agent runs in
     /// `<worktree dir>/<session name>` (setting `agent.worktree_dir`, see
     /// [`crate::worktree`]), and the record has the worktree and its branch.
-    /// `options.name` changes the session name, so also the worktree
-    /// directory, but not the branch `bead/<bead id>`. When only the setting `agent.worktree` asks for a worktree and the
-    /// project root is not in a git repository, the agent runs in the project
-    /// root and the result has [`StartWarning::NotGitRepository`].
+    /// `options.branch` changes the branch, the session name and the
+    /// worktree directory. When only the setting `agent.worktree` asks for
+    /// a worktree and the project root is not in a git repository, the
+    /// agent runs in the project root and the result has
+    /// [`StartWarning::NotGitRepository`].
     /// An empty bead id gives [`CoreError::EmptyBeadId`].
     ///
     /// `bead` gives the bead content and the claim result for the prompt
@@ -559,14 +622,24 @@ impl Runtime {
         if bead_id.is_empty() {
             return Err(CoreError::EmptyBeadId);
         }
-        let mode = match options.worktree {
-            Some(true) => WorktreeMode::Required,
-            Some(false) => WorktreeMode::Off,
-            None if self.inner.config.agent.worktree => WorktreeMode::Preferred,
-            None => WorktreeMode::Off,
+        let branch = options.chosen_branch(bead_id)?;
+        let mode = match (options.worktree, &branch) {
+            (Some(true), _) | (None, Some(_)) => WorktreeMode::Required,
+            (Some(false), _) => WorktreeMode::Off,
+            (None, None) if self.inner.config.agent.worktree => WorktreeMode::Preferred,
+            (None, None) => WorktreeMode::Off,
         };
-        let base = options.base_name(|| session_name_for_bead(bead_id))?;
-        self.start(bead_id, bead, None, base, mode, &options).await
+        let branch = branch.filter(|_| mode != WorktreeMode::Off);
+        let base = match &branch {
+            Some(branch) => session_name_for_branch(branch),
+            None => session_name_for_bead(bead_id),
+        };
+        let target = Target {
+            bead_id,
+            review: None,
+            branch: branch.as_deref(),
+        };
+        self.start(target, bead, base, mode, &options).await
     }
 
     /// Checks that a bead agent session of the agent `agent` (`None`: the
@@ -622,13 +695,18 @@ impl Runtime {
 
     /// Starts a project session like [`Runtime::start_project_session`],
     /// with [`StartOptions`]. A project session never has a worktree and
-    /// never has a prompt, so `options.worktree`, `options.name` and
+    /// never has a prompt, so `options.worktree`, `options.branch` and
     /// `options.no_prompt` have no effect.
     pub async fn start_project_session_with(&self, options: StartOptions) -> Result<SessionView> {
         let base = session_name_for_project(&self.inner.options.project_root);
         let brief = BeadBrief::default();
+        let target = Target {
+            bead_id: "",
+            review: None,
+            branch: None,
+        };
         let started = self
-            .start("", &brief, None, base, WorktreeMode::Off, &options)
+            .start(target, &brief, base, WorktreeMode::Off, &options)
             .await?;
         Ok(started.view)
     }
@@ -640,10 +718,9 @@ impl Runtime {
     /// else to its terminal.
     ///
     /// Each review gets its own session and worktree, also with a live
-    /// session on the bead or on the pull request: `options.allow_more` and
-    /// `options.worktree` have no effect. `options.name` changes the session
-    /// name and the worktree directory. The sandbox setting applies as for
-    /// a bead session.
+    /// session on the bead or on the pull request: `options.allow_more`,
+    /// `options.worktree` and `options.branch` have no effect. The sandbox
+    /// setting applies as for a bead session.
     pub async fn start_review(
         &self,
         bead_id: &str,
@@ -651,30 +728,32 @@ impl Runtime {
         options: StartOptions,
     ) -> Result<Started> {
         let root = &self.inner.options.project_root;
-        let base = options.base_name(|| session_name_for_review(root, review.number))?;
+        let base = session_name_for_review(root, review.number);
         let brief = BeadBrief::default();
-        self.start(
+        let target = Target {
             bead_id,
-            &brief,
-            Some(review),
-            base,
-            WorktreeMode::Required,
-            &options,
-        )
-        .await
+            review: Some(review),
+            branch: None,
+        };
+        self.start(target, &brief, base, WorktreeMode::Required, &options)
+            .await
     }
 
-    /// Starts an agent session. An empty `bead_id` without `review` gives a
+    /// Starts an agent session. An empty bead id without a review gives a
     /// project session. `base` is the first session name to try.
     async fn start(
         &self,
-        bead_id: &str,
+        target: Target<'_>,
         bead: &BeadBrief,
-        review: Option<&ReviewBrief>,
         base: String,
         mode: WorktreeMode,
         options: &StartOptions,
     ) -> Result<Started> {
+        let Target {
+            bead_id,
+            review,
+            branch,
+        } = target;
         let inner = &self.inner;
         let agent = options
             .agent
@@ -722,7 +801,7 @@ impl Runtime {
             drop(state);
             let prepared = match review {
                 Some(review) => self.prepare_review(&name, review).await,
-                None => self.prepare_worktree(&name, bead_id).await,
+                None => self.prepare_worktree(&name, bead_id, branch).await,
             };
             if sandboxed && let Ok(prepared) = &prepared {
                 let tree = Some(prepared.worktree.path.as_path());
@@ -755,7 +834,8 @@ impl Runtime {
         self.clear_dead_session(&state, &name).await?;
 
         let rules = if sandboxed {
-            Some(self.sandbox_rules(def, &name, &workdir, worktree.as_ref(), git_dirs.as_ref())?)
+            let (tree, git) = (worktree.as_ref(), git_dirs.as_ref());
+            Some(self.sandbox_rules(def, &name, &workdir, tree, git).await?)
         } else {
             None
         };
@@ -782,6 +862,7 @@ impl Runtime {
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
             no_prompt: options.no_prompt,
+            branch: worktree.as_ref().map(|tree| tree.branch.as_str()),
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
 
@@ -905,7 +986,10 @@ impl Runtime {
                 }
             };
             let tree = record.worktree.as_ref();
-            Some(self.sandbox_rules(def, name, &record.workdir, tree, git.as_ref())?)
+            Some(
+                self.sandbox_rules(def, name, &record.workdir, tree, git.as_ref())
+                    .await?,
+            )
         } else {
             None
         };
@@ -940,6 +1024,7 @@ impl Runtime {
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
             no_prompt: false,
+            branch: record.worktree.as_ref().map(|tree| tree.branch.as_str()),
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self.write_launch_files(plan, name).await?;
@@ -1496,7 +1581,7 @@ impl Runtime {
         if !delete_branch || tree.branch.is_empty() {
             return Ok(BranchOutcome::Kept);
         }
-        let refusal = match worktree::delete_branch(root, &tree.branch).await {
+        let refusal = match worktree::delete_branch(root, &tree.branch, tree.chosen).await {
             Ok(()) => return Ok(BranchOutcome::Deleted),
             Err(err) => err,
         };
@@ -1512,6 +1597,7 @@ impl Runtime {
                     config.agent.base_branch.as_deref(),
                     config.ui.pull_requests,
                     &tree.branch,
+                    tree.chosen,
                 )
                 .await;
             match merged {
@@ -1545,7 +1631,12 @@ impl Runtime {
 
     /// Makes the worktree of a new session. The worktree lock of the project
     /// stays only during the git work, not while the agent starts.
-    async fn prepare_worktree(&self, name: &str, bead_id: &str) -> Result<worktree::Prepared> {
+    async fn prepare_worktree(
+        &self,
+        name: &str,
+        bead_id: &str,
+        branch: Option<&str>,
+    ) -> Result<worktree::Prepared> {
         let inner = &self.inner;
         let _git = inner.git.lock().await;
         let path = inner.worktree_lock.clone();
@@ -1555,6 +1646,7 @@ impl Runtime {
             &inner.config.agent.worktree_dir,
             name,
             bead_id,
+            branch,
         )
         .await
     }
@@ -1566,7 +1658,9 @@ impl Runtime {
     }
 
     /// The sandbox rules of the session `name` in `workdir`.
-    fn sandbox_rules(
+    /// A worktree session gets the directories of the branch refs and the
+    /// reflogs that the sandbox opens ([`make_branch_dirs`]).
+    async fn sandbox_rules(
         &self,
         def: &crate::AgentDef,
         name: &str,
@@ -1575,6 +1669,13 @@ impl Runtime {
         git: Option<&worktree::GitDirs>,
     ) -> Result<SandboxRules> {
         let inner = &self.inner;
+        let branch = tree
+            .filter(|tree| tree.chosen)
+            .map(|tree| tree.branch.as_str());
+        if let (Some(_), Some(git)) = (tree, git) {
+            let (common, branch) = (git.common.clone(), branch.map(str::to_owned));
+            blocking(move || make_branch_dirs(&common, branch.as_deref())).await?;
+        }
         let agent_domains = def
             .sandbox
             .as_ref()
@@ -1587,6 +1688,7 @@ impl Runtime {
             workspace: &inner.options.workspace,
             dolt_root: &inner.paths.session_dolt_dir(name),
             worktree: tree.map(|tree| tree.path.as_path()),
+            branch,
             git,
             section: &inner.config.agent,
             agent_domains,
@@ -1766,23 +1868,76 @@ mod tests {
     }
 
     #[test]
-    fn a_start_name_replaces_the_default_session_name() {
-        let named = |name: Option<&str>| StartOptions {
-            name: name.map(str::to_owned),
-            ..StartOptions::default()
-        };
-        let default = || "bdm-x_1".to_owned();
-        assert_eq!(named(None).base_name(default).unwrap(), "bdm-x_1");
-        assert_eq!(named(Some("  ")).base_name(default).unwrap(), "bdm-x_1");
-        assert_eq!(
-            named(Some(" login fix ")).base_name(default).unwrap(),
-            "bdm-login_fix"
+    fn the_branch_dirs_are_made_and_a_link_on_the_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join(".git");
+        std::fs::create_dir(&common).unwrap();
+        make_branch_dirs(&common, Some("team/bug/abc-123")).unwrap();
+        for path in [
+            "refs/heads/bead",
+            "logs/refs/heads/bead",
+            "refs/heads/team/bug",
+            "logs/refs/heads/team/bug",
+        ] {
+            assert!(common.join(path).is_dir(), "{path}");
+        }
+        // A second call finds the directories.
+        make_branch_dirs(&common, Some("team/bug/abc-123")).unwrap();
+
+        // An agent can write `refs/heads/bead` and put a link there.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let link = common.join("refs/heads/bead/evil");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let err = make_branch_dirs(&common, Some("bead/evil/x")).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::RefDirLink(path) if *path == link),
+            "{err:?}"
         );
-        let long = "a".repeat(300);
-        assert!(matches!(
-            named(Some(&long)).base_name(default),
-            Err(CoreError::InvalidSessionName(_))
-        ));
+        // A link above the branch directory is refused too.
+        std::fs::remove_dir_all(common.join("logs")).unwrap();
+        std::os::unix::fs::symlink(&outside, common.join("logs")).unwrap();
+        let err = make_branch_dirs(&common, None).unwrap_err();
+        assert!(matches!(err, CoreError::RefDirLink(_)), "{err:?}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_chosen_branch_replaces_the_default_branch_and_session_name() {
+        let on = |branch: Option<&str>| {
+            StartOptions {
+                branch: branch.map(str::to_owned),
+                ..StartOptions::default()
+            }
+            .chosen_branch("x.1")
+        };
+        assert_eq!(on(None).unwrap(), None);
+        assert_eq!(on(Some("  ")).unwrap(), None);
+        // The default branch is not a chosen branch.
+        assert_eq!(on(Some("bead/x.1")).unwrap(), None);
+        assert_eq!(
+            on(Some("bead/x.1-2")).unwrap().as_deref(),
+            Some("bead/x.1-2")
+        );
+        assert_eq!(
+            on(Some(" bug/abc-123 ")).unwrap().as_deref(),
+            Some("bug/abc-123")
+        );
+        for bad in [
+            "main",
+            "bug/",
+            "bug/../main",
+            "bug/a.lock",
+            "bug/a b",
+            "a/b/c",
+        ] {
+            assert!(
+                matches!(on(Some(bad)), Err(CoreError::InvalidBranch(_))),
+                "{bad}"
+            );
+        }
+        assert_eq!(session_name_for_branch("bug/abc-123"), "bdm-bug-abc-123");
+        assert_eq!(session_name_for_branch("team/v1.2/x"), "bdm-team-v1_2-x");
     }
 
     #[test]

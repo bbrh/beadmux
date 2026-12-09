@@ -269,7 +269,7 @@ fn start_produces_a_command_with_the_pane_size() {
             allow_more: false,
             agent: None,
             no_wrapper: false,
-            name: None,
+            branch: None,
             no_prompt: false,
         },
     }));
@@ -398,6 +398,7 @@ fn exited_sessions() -> Arc<Vec<SessionView>> {
     tree.session.worktree = Some(beadmux_core::Worktree {
         path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
         branch: "bead/bdtest-hkd.2".to_owned(),
+        chosen: false,
     });
     tree.worktree_state = Some(beadmux_core::WorktreeState::Known(
         beadmux_core::WorktreeCounts {
@@ -481,6 +482,7 @@ fn a_worktree_removal_shows_the_branch_or_the_error_of_git() {
             worktree: beadmux_core::Worktree {
                 path: "/work/demo/.bdm/worktrees/bdm-bdtest-hkd_2".into(),
                 branch: "bead/bdtest-hkd.2".to_owned(),
+                chosen: false,
             },
             branch,
             terminals: 0,
@@ -2088,7 +2090,7 @@ fn a_second_agent_needs_a_confirmation() {
         allow_more: true,
         agent: None,
         no_wrapper: false,
-        name: None,
+        branch: None,
         no_prompt: false,
     };
     assert_eq!(
@@ -3619,13 +3621,14 @@ fn t_opens_the_start_window_and_enter_starts_as_s_does() {
     assert_eq!(form.field, StartField::Start);
     assert!(form.worktree, "the setting agent.worktree");
     assert!(form.prompt);
-    assert_eq!(form.default_name, "bdtest-k2m_1");
+    assert_eq!(form.default_branch, "bead/bdtest-k2m.1");
+    assert_eq!(form.session_name().as_deref(), Some("bdm-bdtest-k2m_1"));
     assert_eq!(
         form.fields(),
         [
             StartField::Start,
             StartField::Directory,
-            StartField::Name,
+            StartField::Branch,
             StartField::Prompt
         ]
     );
@@ -3637,7 +3640,7 @@ fn t_opens_the_start_window_and_enter_starts_as_s_does() {
         allow_more: false,
         agent: Some("claude".to_owned()),
         no_wrapper: false,
-        name: None,
+        branch: None,
         no_prompt: false,
     };
     assert_eq!(
@@ -3646,7 +3649,7 @@ fn t_opens_the_start_window_and_enter_starts_as_s_does() {
     );
     assert_eq!(flash_text(&app), "Starting Claude Code on bdtest-k2m.1…");
 
-    // Esc and `q` start nothing. In the name field, `q` is a letter.
+    // Esc and `q` start nothing. In the branch field, `q` is a letter.
     select(&mut app, "bdtest-q7d");
     press(&mut app, 't');
     assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
@@ -3657,13 +3660,13 @@ fn t_opens_the_start_window_and_enter_starts_as_s_does() {
     press(&mut app, 't');
     update(&mut app, key(KeyCode::Up));
     update(&mut app, key(KeyCode::Up));
-    assert_eq!(start_form(&app).field, StartField::Name);
+    assert_eq!(start_form(&app).field, StartField::Branch);
     press(&mut app, 'q');
-    assert_eq!(start_form(&app).name.value(), "q");
+    assert_eq!(start_form(&app).branch.value(), "q");
 }
 
 #[test]
-fn the_start_window_changes_the_agent_the_directory_the_name_and_the_prompt() {
+fn the_start_window_changes_the_agent_the_directory_the_branch_and_the_prompt() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
@@ -3679,18 +3682,22 @@ fn the_start_window_changes_the_agent_the_directory_the_name_and_the_prompt() {
     assert_eq!(
         start_form(&app).fields(),
         [StartField::Start, StartField::Directory, StartField::Prompt],
-        "the project root has no worktree name"
+        "the project root has no branch"
     );
     update(&mut app, key(KeyCode::Left));
     update(&mut app, key(KeyCode::Tab));
-    assert_eq!(start_form(&app).field, StartField::Name);
-    // The name field takes the letters, also `j` and `k`. A space becomes
+    assert_eq!(start_form(&app).field, StartField::Branch);
+    // The branch field takes the letters, also `j` and `k`. A space becomes
     // `-`, and other characters do not go in.
-    type_text(&mut app, "login fix/jk!");
-    assert_eq!(start_form(&app).name.value(), "login-fixjk");
+    type_text(&mut app, "bug/jk 12!");
+    assert_eq!(start_form(&app).branch.value(), "bug/jk-12");
     update(&mut app, key(KeyCode::Backspace));
-    update(&mut app, Msg::Paste("  ü2".to_owned()));
-    assert_eq!(start_form(&app).name.value(), "login-fixj--2");
+    update(&mut app, Msg::Paste("2ü3".to_owned()));
+    assert_eq!(start_form(&app).branch.value(), "bug/jk-123");
+    assert_eq!(
+        start_form(&app).session_name().as_deref(),
+        Some("bdm-bug-jk-123")
+    );
     update(&mut app, key(KeyCode::Tab));
     assert_eq!(start_form(&app).field, StartField::Prompt);
     press(&mut app, ' ');
@@ -3705,10 +3712,10 @@ fn the_start_window_changes_the_agent_the_directory_the_name_and_the_prompt() {
     assert_eq!(bead, "bdtest-k2m.1");
     assert_eq!(options.agent.as_deref(), Some("codex"));
     assert_eq!(options.worktree, None, "the default of agent.worktree");
-    assert_eq!(options.name.as_deref(), Some("login-fixj--2"));
+    assert_eq!(options.branch.as_deref(), Some("bug/jk-123"));
     assert!(options.no_prompt);
 
-    // The project root sends `Some(false)` and no name.
+    // The project root sends `Some(false)` and no branch.
     select(&mut app, "bdtest-q7d");
     press(&mut app, 't');
     update(&mut app, key(KeyCode::Tab));
@@ -3716,12 +3723,39 @@ fn the_start_window_changes_the_agent_the_directory_the_name_and_the_prompt() {
     let cmds = update(&mut app, key(KeyCode::Enter));
     let (_, options) = start_options(&cmds).expect("start");
     assert_eq!(options.worktree, Some(false));
-    assert_eq!(options.name, None);
+    assert_eq!(options.branch, None);
     assert!(!options.no_prompt);
     assert_eq!(
         flash_text(&app),
         "Starting Claude Code on bdtest-q7d in the project root…"
     );
+}
+
+#[test]
+fn a_branch_that_is_not_valid_keeps_the_start_window_open() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "main");
+    assert_eq!(start_form(&app).session_name(), None, "no prefix");
+    update(&mut app, key(KeyCode::Tab));
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(start_form(&app).field, StartField::Branch);
+    assert_eq!(
+        flash_text(&app),
+        "Not a valid branch: main. Use prefix/name, for example bug/abc-123."
+    );
+
+    // The default branch, typed, is the default branch.
+    for _ in 0..4 {
+        update(&mut app, key(KeyCode::Backspace));
+    }
+    type_text(&mut app, "bead/bdtest-k2m.1");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.branch, None);
 }
 
 #[test]
@@ -3733,7 +3767,7 @@ fn the_start_window_sends_a_worktree_only_against_the_setting() {
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
     assert!(!start_form(&app).worktree);
-    assert_eq!(start_form(&app).fields().len(), 3, "no name field");
+    assert_eq!(start_form(&app).fields().len(), 3, "no branch field");
     let cmds = update(&mut app, key(KeyCode::Enter));
     let (_, options) = start_options(&cmds).expect("start");
     assert_eq!(options.worktree, None);
@@ -3808,18 +3842,18 @@ fn the_start_window_asks_before_a_second_agent_and_keeps_the_choices() {
     press(&mut app, 'l');
     update(&mut app, key(KeyCode::Tab));
     update(&mut app, key(KeyCode::Tab));
-    type_text(&mut app, "two");
+    type_text(&mut app, "fix/two");
     assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
     assert!(matches!(
         &app.overlay,
         Some(Overlay::ConfirmStart { choice, .. })
             if choice.agent.as_deref() == Some("codex")
-                && choice.name.as_deref() == Some("two")
+                && choice.branch.as_deref() == Some("fix/two")
     ));
     let cmds = press(&mut app, 'y');
     let (_, options) = start_options(&cmds).expect("start");
     assert_eq!(options.agent.as_deref(), Some("codex"));
-    assert_eq!(options.name.as_deref(), Some("two"));
+    assert_eq!(options.branch.as_deref(), Some("fix/two"));
     assert!(options.allow_more);
 }
 
@@ -3841,7 +3875,7 @@ fn the_start_window_on_the_project_section_starts_a_project_session() {
     // The directory of a project session does not change.
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'l');
-    assert!(!start_form(&app).new_worktree());
+    assert!(!start_form(&app).has_branch());
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert!(cmds.contains(&Cmd::StartProject {
         size: app.pane_size(),

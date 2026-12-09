@@ -7,7 +7,7 @@ use beadmux_core::pr_list::OpenPullRequest;
 use super::*;
 use crate::tui::testutil::{
     self, beads, clock, extra_session, key, loaded, open_pr, open_prs, press, select, sessions,
-    type_text, with_prs,
+    with_prs,
 };
 
 fn flash_text(app: &App) -> &str {
@@ -516,14 +516,15 @@ fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
     assert_eq!(form.bead.as_str(), "#8");
     assert_eq!(form.title, "Fix typo in footer");
     assert_eq!(form.row(), StartRow::Review);
-    assert!(form.new_worktree(), "a review always has a new worktree");
-    assert_eq!(form.default_name, "pr8-demo");
+    assert!(!form.has_branch(), "the worktree of a review has no branch");
+    assert_eq!(
+        form.fields(),
+        [StartField::Start, StartField::Directory, StartField::Prompt]
+    );
     press(&mut app, 'j');
     // The directory of a review does not change.
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'l');
-    update(&mut app, key(KeyCode::Tab));
-    type_text(&mut app, "typo");
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'l');
     let cmds = update(&mut app, key(KeyCode::Enter));
@@ -534,7 +535,7 @@ fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
     let options = options.expect("a review start");
     assert_eq!(options.worktree, None);
     assert_eq!(options.agent.as_deref(), Some("codex"));
-    assert_eq!(options.name.as_deref(), Some("typo"));
+    assert_eq!(options.branch, None);
     assert!(options.no_prompt);
 }
 

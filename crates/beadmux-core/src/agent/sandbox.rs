@@ -9,7 +9,9 @@
 //!
 //! - `<common git dir>/objects`, `refs/heads/bead`, `logs/refs/heads/bead`,
 //!   `packed-refs.lock` and the administrative directory of the worktree.
-//!   The agent cannot move other branches, for example `main`.
+//!   A branch that the operator chose, for example `bug/abc-123`, adds the
+//!   directory of its ref: `refs/heads/bug` and `logs/refs/heads/bug`. The
+//!   agent cannot move other branches, for example `main`.
 //! - The workspace (`.beads`) and the gate lock `<workspace>.gate.lock`
 //!   that `bd` writes next to it.
 //! - The Dolt root of the session. The embedded Dolt of `bd` writes
@@ -48,7 +50,7 @@ use std::path::{Path, PathBuf};
 use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::config::AgentSection;
 use crate::error::{CoreError, Result};
-use crate::worktree::{BRANCH_PREFIX, GitDirs, worktrees_root};
+use crate::worktree::{BRANCH_PREFIX, GitDirs, branch_dir, worktrees_root};
 
 /// The paths below the home directory that a sandboxed agent can always
 /// read: the git identity for `git commit`, and the Rust toolchain.
@@ -266,6 +268,10 @@ pub struct SandboxInput<'a> {
     pub dolt_root: &'a Path,
     /// The worktree of the session, if it has one.
     pub worktree: Option<&'a Path>,
+    /// The branch of the worktree when the operator chose it at the start,
+    /// for example `bug/abc-123` (8.9). The agent can write the directory of
+    /// its ref, for example `refs/heads/bug`.
+    pub branch: Option<&'a str>,
     /// The git directories. `None` outside git.
     pub git: Option<&'a GitDirs>,
     /// The `[agent]` section: the extra paths, domains and names.
@@ -314,6 +320,13 @@ impl SandboxRules {
                     &mut rules.write,
                     &common.join("logs/refs/heads").join(bead_refs),
                 )?;
+                // git replaces a ref with a rename of `<ref>.lock`, and
+                // bubblewrap cannot rename a file over a bind. Thus the rule
+                // is for the directory of the branch.
+                if let Some(dir) = input.branch.and_then(branch_dir) {
+                    add(&mut rules.write, &common.join("refs/heads").join(dir))?;
+                    add(&mut rules.write, &common.join("logs/refs/heads").join(dir))?;
+                }
                 add(&mut rules.write, &common.join("packed-refs.lock"))?;
                 add(&mut rules.write, admin)?;
                 for name in ["commondir", "gitdir", "config.worktree", "modules"] {
@@ -552,6 +565,7 @@ mod tests {
             workspace: Path::new("/home/u/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
+            branch: None,
             git: Some(&git),
             section: &section,
             agent_domains: &["api.example.com".to_owned()],
@@ -618,6 +632,46 @@ mod tests {
         assert_eq!(rules.list("{nope}"), None);
         assert_eq!(rules.list("{unix_sockets}"), Some(&[][..]));
         assert_eq!((rules.bd_server, rules.local_ports), (None, false));
+    }
+
+    #[test]
+    fn a_chosen_branch_adds_only_the_directory_of_its_ref() {
+        let git = git(Some("/r/.git/worktrees/bdm-bug-a"));
+        let section = AgentSection::default();
+        let rules = |branch| {
+            SandboxRules::for_session(&SandboxInput {
+                home: None,
+                project_root: Path::new("/r"),
+                workdir: Path::new("/r/.bdm/worktrees/bdm-bug-a"),
+                workspace: Path::new("/r/.beads"),
+                dolt_root: Path::new("/d"),
+                worktree: Some(Path::new("/r/.bdm/worktrees/bdm-bug-a")),
+                branch,
+                git: Some(&git),
+                section: &section,
+                agent_domains: &[],
+                bd_server: None,
+            })
+            .unwrap()
+            .write
+        };
+        let common = "/home/u/repo/.git";
+        let base = rules(None);
+        let mut chosen = base.clone();
+        let at = 1 + base
+            .iter()
+            .position(|path| path == &format!("{common}/logs/refs/heads/bead"))
+            .unwrap();
+        chosen.splice(
+            at..at,
+            strings(&[
+                "/home/u/repo/.git/refs/heads/bug",
+                "/home/u/repo/.git/logs/refs/heads/bug",
+            ]),
+        );
+        assert_eq!(rules(Some("bug/abc-123")), chosen);
+        // The directory of a branch below `bead/` is in the list already.
+        assert_eq!(rules(Some("bead/x")), base);
     }
 
     #[test]
@@ -741,6 +795,7 @@ mod tests {
                 workspace: Path::new("/r/.beads"),
                 dolt_root: Path::new("/d/sessions/s/dolt"),
                 worktree: None,
+                branch: None,
                 git: None,
                 section: &section,
                 agent_domains: &[],
@@ -788,6 +843,7 @@ mod tests {
             workspace: Path::new("/home/u/repo/sub/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             worktree: None,
+            branch: None,
             git: Some(&git),
             section: &section,
             agent_domains: &[],
@@ -845,6 +901,7 @@ mod tests {
             workspace: Path::new("/r/.beads"),
             dolt_root: Path::new("/d/sessions/s/dolt"),
             worktree: Some(Path::new("/r/.bdm/worktrees/s")),
+            branch: None,
             git: Some(&git),
             section: &section,
             agent_domains: &[],

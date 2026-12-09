@@ -2299,8 +2299,8 @@ impl App {
             }
             Some(Overlay::CloseReason { input, .. }) => insert(input),
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
-            Some(Overlay::StartForm(form)) if form.field == StartField::Name => {
-                form.insert_name(pasted);
+            Some(Overlay::StartForm(form)) if form.field == StartField::Branch => {
+                form.insert_branch(pasted);
             }
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
@@ -2918,7 +2918,7 @@ impl App {
             allow_more,
             agent: choice.agent,
             no_wrapper: false,
-            name: choice.name,
+            branch: choice.branch,
             no_prompt: choice.no_prompt,
         }
     }
@@ -4009,7 +4009,7 @@ mod terminals;
 pub use form::{BeadForm, FormField};
 pub use prs::{GonePr, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text, review_brief};
-pub use start::{NAME_PREFIX, StartChoice, StartField, StartForm, StartRow};
+pub use start::{StartChoice, StartField, StartForm, StartRow};
 
 #[cfg(test)]
 mod mouse_tests;

@@ -36,4 +36,4 @@ Follow these steps:
 9. When all children are closed, run the quality gates again. Then close the epic with `bd close bdtest-hkd.2 --reason "<short reason>"`.
 10. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2` (or `bead/bdtest-hkd.2-<n>`). Check the branch with `git branch --show-current` before the first dispatch. On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2`. Check the branch with `git branch --show-current` before the first dispatch. On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.

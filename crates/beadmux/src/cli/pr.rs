@@ -134,6 +134,7 @@ mod tests {
                 worktree: worktree.then(|| Worktree {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: format!("bead/{name}"),
+                    chosen: false,
                 }),
                 wrapper: None,
                 sandbox: None,

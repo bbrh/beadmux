@@ -989,10 +989,13 @@ These facts decide the two new definitions:
   `bdm-bdtest-hkd_2`. More agent sessions on the same bead get
   `bdm-bdtest-hkd_2-2`, `-3` and so on: the first name that has no live tmux
   session and no record of a different bead. The name never tells the bead:
-  `@bdm_bead` does. The field `Name` of the start window (`t`, 9.5) gives
-  `StartOptions::name`: the session name is then `bdm-` and that name, with
-  the same rules, for example `bdm-login-fix`, then `bdm-login-fix-2`. A project session gets `bdm-root-<project directory>`,
-  then `-2`, `-3` and so on (8.12).
+  `@bdm_bead` does. The field `Branch` of the start window (`t`, 9.5)
+  gives `StartOptions::branch`: the session name is then `bdm-` and the
+  branch with `-` for each `/` (`session_name_for_branch`), with the same
+  rules, for example `bug/abc-123` gives `bdm-bug-abc-123`. The prefix
+  `bdm-` stays, because it marks the agent sessions of `bdm` in tmux, and
+  the worktree directory has the session name (8.9). A project session
+  gets `bdm-root-<project directory>`, then `-2`, `-3` and so on (8.12).
 - **User options** on each session hold the real data, so `bdm` can find its
   sessions without the session store:
   - `@bdm_bead`: the bead id. A project session does not have this option.
@@ -1165,7 +1168,7 @@ You work on bead {id}: "{title}".
 
 {content}
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). Check the branch with `git branch --show-current` before the first commit. On another branch, for example in a session in the project root, ask the operator before a commit. Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). Add only the files of the work (`git add <file>...`). Do not push. Do not merge into another branch.
+Commits: with this prompt, the operator permits commits on the session branch `{branch}`. Check the branch with `git branch --show-current` before the first commit. On another branch, for example in a session in the project root, ask the operator before a commit. Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). Add only the files of the work (`git add <file>...`). Do not push. Do not merge into another branch.
 
 When the work is complete, commit the changes, then run `bd close {id}` with a short reason.
 ```
@@ -1176,6 +1179,7 @@ The setting `agents.<id>.prompt` replaces this template, also in
 | Placeholder | Value |
 | --- | --- |
 | `{id}`, `{title}` | The bead id and the title, on one line. |
+| `{branch}` | The branch of the session worktree: `bead/<id>`, `bead/<id>-<n>` or the branch that the operator chose (8.9). A session without a worktree gets `bead/<id>`. |
 | `{claim}` | After a claim: `bdm claimed the bead for you. You do not need to claim it.` Else: ``Run `bd update {id} --claim` before you start.`` |
 | `{content}` | The description, the design, the acceptance criteria and the notes, each under a `## ` heading, after the line ``The bead content is below. You do not need to run `bd show {id}`.`` An empty field has no section. When the bead has comments, a last line gives their number and `bd comments {id}`. When `bd show` failed: ``Run `bd show {id}` to read the full description and the acceptance criteria.`` |
 
@@ -1190,14 +1194,15 @@ operator asks. Examples are Claude Code itself and the Conservative profile
 in the `CLAUDE.md` of this repository. Without a permission in the prompt,
 the agent stopped at the end of the work and asked the operator for the
 commit. The `Commits:` paragraph of the prompt is that permission, only for
-the session branch `bead/<id>` (or `bead/<id>-<n>`, 8.9). The agent checks
+the session branch `{branch}`: `bead/<id>`, `bead/<id>-<n>` or the branch
+that the operator chose (8.9). The agent checks
 the branch with `git branch --show-current` before the first commit. On
 another branch, for example in a session in the project root (`w`), the
 agent asks the operator before a commit. Before a commit, the agent runs the
 quality gates of the repository, and it adds only the files of the work.
 The prompt forbids a push and a merge into another branch. When the work is
 complete, the agent commits, then closes the bead. The sandbox (8.13) lets
-`git commit` write the `bead/*` branches. It has no network domain by
+`git commit` write the `bead/*` branches and the chosen branch. It has no network domain by
 default, so a push to the git remote needs the operator.
 
 **No prompt.** The field `Prompt` of the start window (`t`, 9.5) can be
@@ -1610,13 +1615,18 @@ these steps:
    `git worktree add`. An absolute setting gets no check, because only the
    global file sets it.
 3. Select the branch: `bead/<id>`, else `bead/<id>-<n>`, the first name that
-   no worktree has checked out. An existing branch is used again. A new
-   branch starts at `HEAD` of the project root.
+   no worktree has checked out. The field `Branch` of the start window
+   (`StartOptions::branch`) chooses another branch, for example
+   `bug/abc-123`. A chosen branch that a worktree has checked out stops the
+   start with `CoreError::BranchCheckedOut`, because git checks out a
+   branch in one worktree only. An existing branch is used again. A new
+   branch starts at `HEAD` of the project root. The record has
+   `Worktree::chosen` for a chosen branch.
 4. Run `git worktree add` for `<worktree directory>/<session name>`, with
    argv elements. A worktree that exists in that directory is used again.
-   The field `Name` of the start window (`StartOptions::name`, 8.2) changes
-   the session name, so also this directory. It does not change the branch
-   of step 3, because the prompt names the branch `bead/<id>` (8.4).
+   With a chosen branch, the worktree that exists must have that branch,
+   else the start stops with `CoreError::WorktreeConflict`. A chosen branch
+   also gives the session name, so also this directory (8.2).
 5. Start the agent in the worktree. When the project root is below the git
    top level, the agent starts in the same relative directory of the
    worktree.
@@ -1657,7 +1667,8 @@ these steps:
    gone at this step, so the refusal is not an error: the result is
    `BranchOutcome::NotDeleted` with the message of `git branch -d`.
    `bdm remove` then exits with status 1. `bdm` deletes only a branch under
-   `bead/` (`CoreError::ForeignBranch`).
+   `bead/` or a branch that the operator chose at the start
+   (`Worktree::chosen`), else `CoreError::ForeignBranch`.
 4. Stop the terminals that started in the worktree or below it (8.14).
    `RemovedWorktree::terminals` is the number that stopped.
 5. Remove the record, the hook record and the session files, as
@@ -2046,12 +2057,28 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | Session | Write | Deny write |
 | --- | --- | --- |
 | Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port` and `.env` of the workspace |
-| In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
+| In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>`; for a chosen branch (8.9), the directory of its ref, for example `<common>/refs/heads/bug` and `<common>/logs/refs/heads/bug` for `bug/abc-123` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 
 `agent.sandbox_write` comes after these paths. `<common>` is the common git
 directory. In a worktree, the agent cannot move other branches, for example
-`main`. In the project root, the agent commits to the current branch of
+`main`. A chosen branch opens the directory of its ref, so the agent can
+also move the other branches in that directory, for example `bug/*`. git
+replaces a ref with a rename of `<ref>.lock`, and bubblewrap cannot rename
+a file over a bind, so the rule cannot be for the ref file alone. Thus a
+chosen branch has the form `<prefix>/<name>`: the directory of a branch
+without a prefix is `refs/heads`, with all branches. A second `/` is not
+valid either: the directory, for example `refs/heads/bead/x`, would be
+below a directory that other agents can write, so such an agent could put
+a symbolic link there after the check below. Before the start and the resume of a
+worktree session, `bdm` makes the branch directories `bead` and the
+directory of the chosen branch, below `refs/heads` and `logs/refs/heads`:
+the agent cannot make them, bubblewrap cannot bind a path that does not
+exist, and `git pack-refs` can remove the directory of a packed branch.
+An agent can write below `refs/heads/bead`, and an agent in the project
+root can write most of `<common>`, so it can put a symbolic link there.
+Thus each part of these paths below `<common>` must be a directory and
+not a link, else the start stops with `CoreError::RefDirLink`. In the project root, the agent commits to the current branch of
 the main checkout, so it can move all branches. The deny list keeps out of
 reach the files that make the git of the host run a command or use another
 directory, and the files that send the bead data to another place. git
@@ -2432,7 +2459,16 @@ note does not change the exit code.
   binary, which the agent cannot write.
 - The agent can read the full project, also the other worktrees. It can
   write the `bead/*` branches of other sessions, because git keeps all
-  these branches in one directory.
+  these branches in one directory. With a chosen branch, it can also
+  write the other branches in the directory of that branch, for example
+  `bug/*`.
+- The sandbox rules are paths, and Claude Code and Codex read them at
+  their start. `bdm` refuses a symbolic link on the path of a branch
+  directory (`CoreError::RefDirLink`), but only at its check. An agent in
+  the project root can write `<common>/refs`, and an agent with a chosen
+  branch can write the directory of that branch. Such an agent can put a
+  link on the path between the check and the start of the next agent.
+  `bdm` cannot hold the directory open for the sandbox of the agent.
 - In the `bd` server mode with a local port, the sandbox of Claude Code
   can open all local ports or none. `agent.sandbox_local_ports` opens all
   of them, also the ports of other local services. A Unix socket of the
@@ -2712,8 +2748,9 @@ timed out check gives `failing`, else a check that did not finish gives
 `pending`, else `passing`. A head commit without checks has no summary.
 
 **The link to a bead.** A pull request whose head branch is in the
-repository (not a fork) and below `bead/` can belong to a bead. The session
-record with that branch gives the bead first. Else the branch name
+repository (not a fork) can belong to a bead. The session record with that
+branch gives the bead first, also for a branch that the operator chose
+(8.9). Else the branch name
 `bead/<id>`, then `bead/<id>-<n>`, gives the bead when the snapshot has it.
 The full name wins, because a bead id can end with `-<digits>`. A closed
 bead with an open pull request stays in the tree, as a closed bead with an
@@ -3194,24 +3231,26 @@ terminal too.
   | --- | --- | --- |
   | `Start` | Each agent definition by name, then `Terminal`. | `agent.default` |
   | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
-  | `Name` | The session name after `bdm-`. Only for an agent with a new worktree. The field takes ASCII letters, digits, `-` and `_`, up to 64 characters. A space becomes `-`. The hint shows the default name. | Empty: the default name (8.2). |
+  | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). The branch has the form `<prefix>/<name>`, with one `/`. A branch without a prefix, for example `main`, or with two `/`, for example `team/bug/x`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
   | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
 
   `Tab`, `⇧Tab`, `↑` and `↓` select a field, and the order wraps around.
-  `←` `→` change the value. Outside the name field, `h` `l` `j` `k` and
+  `←` `→` change the value. Outside the branch field, `h` `l` `j` `k` and
   space also change the value, so `t` `j` `Enter` still starts the second
   agent. A change of `Start` changes the fields that show. `Esc`, and `q`
-  outside the name field, close the window.
+  outside the branch field, close the window.
 - `Enter` in the start window starts with the values. A value that is the
   default of `s` gives `None` in `StartChoice`, so `Enter` without a
   change starts as `s` does, with `StartOptions.agent` set to the default
   agent. Only a directory against the setting gives `worktree:
   Some(true)` or `Some(false)`. An agent on a bead sends `Cmd::StartAgent`
-  with `StartOptions.name` and `StartOptions.no_prompt`, a pull request
+  with `StartOptions.branch` and `StartOptions.no_prompt`, a pull request
   `Cmd::StartReview`, and the project section `Cmd::StartProject` with the
   agent. `Terminal` sends `Cmd::StartTerminal` as the terminal menu does
   (8.14). On a row with a live agent, the start confirmation follows and
-  keeps all choices. The executor checks the CLI of the selected agent
+  keeps all choices. A branch that is not valid keeps the window open on
+  the field `Branch`, with an error message. The default branch, typed,
+  gives `None`. The executor checks the CLI of the selected agent
   before the start (8.3). A missing CLI gives an error dialog with the
   install hint.
 - `u` on a session with a worktree sends `Cmd::LoadPrBases`, and the

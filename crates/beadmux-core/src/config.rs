@@ -40,14 +40,14 @@ use crate::paths::{Paths, project_config_file};
 use crate::worktree::DEFAULT_WORKTREE_DIR;
 
 /// The default prompt template. The placeholders are `{id}`, `{title}`,
-/// `{claim}` and `{content}` (see [`crate::agent::prompt`]).
+/// `{branch}`, `{claim}` and `{content}` (see [`crate::agent::prompt`]).
 pub const DEFAULT_PROMPT: &str = "\
 You work on bead {id}: \"{title}\".
 {claim}
 
 {content}
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
+Commits: with this prompt, the operator permits commits on the session branch `{branch}`. \
 Check the branch with `git branch --show-current` before the first commit. \
 On another branch, for example in a session in the project root, ask the operator before a commit. \
 Before a commit, run the quality gates of the repository: the build, the tests and the linters that the instructions of the repository give (for example AGENTS.md or CLAUDE.md). \
@@ -78,7 +78,7 @@ Follow these steps:
 8. When all children are closed, run the quality gates again. Then close the epic with `bd close {id} --reason \"<short reason>\"`.
 9. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
 
-Commits: with this prompt, the operator permits commits on the session branch `bead/{id}` (or `bead/{id}-<n>`). \
+Commits: with this prompt, the operator permits commits on the session branch `{branch}`. \
 Check the branch with `git branch --show-current` before the first commit. \
 On another branch, for example in a session in the project root, ask the operator before a commit. \
 Do not push. Do not merge into another branch.
@@ -430,7 +430,7 @@ pub struct AgentConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     /// The prompt template, with the placeholders `{id}`, `{title}`,
-    /// `{claim}` and `{content}`.
+    /// `{branch}`, `{claim}` and `{content}`.
     pub prompt: String,
     /// The prompt template for a bead of the type `epic`, with the same
     /// placeholders. `None` uses the `epic_prompt` of the agent definition,

@@ -3,8 +3,10 @@
 //! defaults of `s`, so `Enter` without a change starts as `s` does.
 
 use beadmux_beads::BeadId;
+use beadmux_core::runtime::session_name_for_branch;
+use beadmux_core::session_name_for_bead;
 use beadmux_core::terminal::TerminalDir;
-use beadmux_core::{session_name_for_bead, session_name_for_review};
+use beadmux_core::worktree::{BRANCH_MAX, default_branch, is_valid_branch_name};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
@@ -12,13 +14,6 @@ use tui_input::{Input, InputRequest};
 use super::prs::not_listed_text;
 use super::terminals::terminal_label;
 use super::{App, Cmd, Level, Overlay, PROJECT_ID, PrItem, review_number};
-
-/// The most characters of a session name in the name field.
-pub const NAME_MAX: usize = 64;
-
-/// The start of each agent session name (ARCHITECTURE 8.2). The name field
-/// shows it in front of the input.
-pub const NAME_PREFIX: &str = "bdm-";
 
 /// The choices of an agent start. The default value gives the start of `s`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,8 +23,9 @@ pub struct StartChoice {
     pub worktree: Option<bool>,
     /// The agent id. `None`: the setting `agent.default`.
     pub agent: Option<String>,
-    /// The session name without [`NAME_PREFIX`]. `None`: the default name.
-    pub name: Option<String>,
+    /// The branch of the new worktree, for example `bug/abc-123`. `None`:
+    /// the default branch `bead/<id>`.
+    pub branch: Option<String>,
     /// Start the agent without its first prompt.
     pub no_prompt: bool,
 }
@@ -42,8 +38,8 @@ pub enum StartField {
     /// A new worktree or the project root for an agent, the directory of a
     /// terminal.
     Directory,
-    /// The session name of an agent with a new worktree.
-    Name,
+    /// The branch of an agent on a bead with a new worktree.
+    Branch,
     /// The first prompt of an agent, or no prompt.
     Prompt,
 }
@@ -53,7 +49,7 @@ impl StartField {
         match self {
             Self::Start => "Start",
             Self::Directory => "Directory",
-            Self::Name => "Name",
+            Self::Branch => "Branch",
             Self::Prompt => "Prompt",
         }
     }
@@ -92,11 +88,10 @@ pub struct StartForm {
     pub dirs: Vec<TerminalDir>,
     /// The index of the directory of a terminal in `dirs`.
     pub dir: usize,
-    /// The session name without [`NAME_PREFIX`]. Empty: the default name.
-    pub name: Input,
-    /// The default session name without [`NAME_PREFIX`], the hint of the
-    /// name field.
-    pub default_name: String,
+    /// The branch of the new worktree. Empty: the default branch.
+    pub branch: Input,
+    /// The default branch `bead/<id>`, the hint of the branch field.
+    pub default_branch: String,
     /// The agent gets its first prompt.
     pub prompt: bool,
 }
@@ -117,23 +112,14 @@ impl StartForm {
         self.start >= self.agents
     }
 
-    /// True when an agent start gets a new worktree.
-    pub fn new_worktree(&self) -> bool {
-        match self.row() {
-            StartRow::Bead => self.worktree,
-            StartRow::Project => false,
-            StartRow::Review => true,
-        }
-    }
-
     /// The fields that the window shows, in their order.
     pub fn fields(&self) -> Vec<StartField> {
         let mut fields = vec![StartField::Start, StartField::Directory];
         if self.terminal() {
             return fields;
         }
-        if self.new_worktree() {
-            fields.push(StartField::Name);
+        if self.has_branch() {
+            fields.push(StartField::Branch);
         }
         if self.row() != StartRow::Project {
             fields.push(StartField::Prompt);
@@ -175,33 +161,59 @@ impl StartForm {
                 self.worktree = !self.worktree;
             }
             StartField::Prompt => self.prompt = !self.prompt,
-            StartField::Directory | StartField::Name => {}
+            StartField::Directory | StartField::Branch => {}
         }
     }
 
-    /// Types a key into the name field.
-    fn type_name(&mut self, key: KeyEvent) {
+    /// True when the window has the branch field: an agent on a bead with
+    /// a new worktree. The worktree of a review has no branch.
+    pub fn has_branch(&self) -> bool {
+        !self.terminal() && self.row() == StartRow::Bead && self.worktree
+    }
+
+    /// The branch that the operator typed, without spaces at the ends.
+    /// Empty: the default branch.
+    fn typed_branch(&self) -> &str {
+        self.branch.value().trim()
+    }
+
+    /// The session name and the worktree directory that the start gives,
+    /// without the suffix `-<n>` of a second session. A branch that is not
+    /// valid gives `None`.
+    pub fn session_name(&self) -> Option<String> {
+        match self.typed_branch() {
+            "" => Some(session_name_for_bead(self.bead.as_str())),
+            branch if branch == self.default_branch => {
+                Some(session_name_for_bead(self.bead.as_str()))
+            }
+            branch if is_valid_branch_name(branch) => Some(session_name_for_branch(branch)),
+            _ => None,
+        }
+    }
+
+    /// Types a key into the branch field.
+    fn type_branch(&mut self, key: KeyEvent) {
         if let KeyCode::Char(c) = key.code
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
-            self.insert_name(&c.to_string());
+            self.insert_branch(&c.to_string());
             return;
         }
-        self.name.handle_event(&Event::Key(key));
+        self.branch.handle_event(&Event::Key(key));
     }
 
-    /// Inserts the characters of `text` that a session name can have
-    /// (ASCII letters, digits, `-` and `_`), up to [`NAME_MAX`] characters.
-    /// A space becomes `-`. The other characters do not go in.
-    pub(super) fn insert_name(&mut self, text: &str) {
+    /// Inserts the characters of `text` that a branch name can have (ASCII
+    /// letters, digits, `-`, `_`, `.` and `/`), up to [`BRANCH_MAX`]
+    /// characters. A space becomes `-`. The other characters do not go in.
+    pub(super) fn insert_branch(&mut self, text: &str) {
         let chars = text.chars().map(|c| if c == ' ' { '-' } else { c });
-        for c in chars.filter(|c| is_name_char(*c)) {
-            if self.name.value().chars().count() >= NAME_MAX {
+        for c in chars.filter(|c| is_branch_char(*c)) {
+            if self.branch.value().chars().count() >= BRANCH_MAX {
                 break;
             }
-            self.name.handle(InputRequest::InsertChar(c));
+            self.branch.handle(InputRequest::InsertChar(c));
         }
     }
 
@@ -210,20 +222,21 @@ impl StartForm {
     fn choice(&self, agent: Option<String>) -> StartChoice {
         let worktree = (self.row() == StartRow::Bead && self.worktree != self.worktree_default)
             .then_some(self.worktree);
-        let name = self.name.value().trim();
-        let name = (self.new_worktree() && !name.is_empty()).then(|| name.to_owned());
+        let branch = self.typed_branch();
+        let branch = (self.has_branch() && !branch.is_empty() && branch != self.default_branch)
+            .then(|| branch.to_owned());
         StartChoice {
             worktree,
             agent,
-            name,
+            branch,
             no_prompt: !self.prompt && self.row() != StartRow::Project,
         }
     }
 }
 
-/// True for a character of a session name.
-fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+/// True for a character of a branch name that the operator can choose.
+fn is_branch_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')
 }
 
 impl App {
@@ -236,22 +249,16 @@ impl App {
         let Some(id) = self.agent_owner() else {
             return;
         };
-        let (title, default_name) = match self.selected_pr() {
-            Some(PrItem::Open(pr)) => {
-                let name = session_name_for_review(&self.project.root, pr.number);
-                (pr.title.clone(), name)
-            }
+        let title = match self.selected_pr() {
+            Some(PrItem::Open(pr)) => pr.title.clone(),
             Some(PrItem::Gone(gone)) => {
                 self.flash(Level::Info, not_listed_text(gone.number));
                 return;
             }
-            None => {
-                let title = self
-                    .selected_bead()
-                    .map(|b| b.title.clone())
-                    .unwrap_or_default();
-                (title, session_name_for_bead(id.as_str()))
-            }
+            None => self
+                .selected_bead()
+                .map(|b| b.title.clone())
+                .unwrap_or_default(),
         };
         let agents = self.agents.len();
         let start = self
@@ -268,10 +275,7 @@ impl App {
             .and_then(|path| dirs.iter().position(|dir| dir.path == path))
             .unwrap_or(0);
         let worktree = self.project.agent.worktree;
-        let default_name = default_name
-            .strip_prefix(NAME_PREFIX)
-            .map(str::to_owned)
-            .unwrap_or(default_name);
+        let default_branch = default_branch(id.as_str());
         self.overlay = Some(Overlay::StartForm(Box::new(StartForm {
             bead: id,
             title,
@@ -282,8 +286,8 @@ impl App {
             worktree_default: worktree,
             dirs,
             dir,
-            name: Input::default(),
-            default_name,
+            branch: Input::default(),
+            default_branch,
             prompt: true,
         })));
     }
@@ -309,22 +313,22 @@ impl App {
     }
 
     /// The keys of the start window. `Tab`, `↑` and `↓` select a field.
-    /// `←` `→` (also `h` `l` `j` `k` and space outside the name field)
-    /// change the value. `⏎` starts. `esc`, and `q` outside the name field,
-    /// close the window.
+    /// `←` `→` (also `h` `l` `j` `k` and space outside the branch field)
+    /// change the value. `⏎` starts. `esc`, and `q` outside the branch
+    /// field, close the window.
     pub(super) fn on_start_key(
         &mut self,
         mut form: Box<StartForm>,
         key: KeyEvent,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
-        let text = form.field == StartField::Name;
+        let text = form.field == StartField::Branch;
         match key.code {
             KeyCode::Esc => return None,
             KeyCode::Enter => return self.submit_start(*form, cmds),
             KeyCode::Tab | KeyCode::Down => form.step(true),
             KeyCode::BackTab | KeyCode::Up => form.step(false),
-            _ if text => form.type_name(key),
+            _ if text => form.type_branch(key),
             KeyCode::Char('q') => return None,
             KeyCode::Right | KeyCode::Char('l' | 'j' | ' ') => form.change(true),
             KeyCode::Left | KeyCode::Char('h' | 'k') => form.change(false),
@@ -335,7 +339,14 @@ impl App {
 
     /// Starts the agent or the terminal of the start window. On a row with
     /// a live agent, the start confirmation follows and keeps the choices.
-    fn submit_start(&mut self, form: StartForm, cmds: &mut Vec<Cmd>) -> Option<Overlay> {
+    /// A branch that is not valid keeps the window open on the branch field.
+    fn submit_start(&mut self, mut form: StartForm, cmds: &mut Vec<Cmd>) -> Option<Overlay> {
+        if form.has_branch() && form.session_name().is_none() {
+            let branch = form.typed_branch().to_owned();
+            self.flash(Level::Error, invalid_branch_text(&branch));
+            form.field = StartField::Branch;
+            return Some(Overlay::StartForm(Box::new(form)));
+        }
         if form.terminal() {
             let dir = form.dirs.into_iter().nth(form.dir)?;
             let label = terminal_label(&dir);
@@ -352,4 +363,9 @@ impl App {
         self.start_or_ask(form.bead, form.title, choice, cmds);
         self.overlay.take()
     }
+}
+
+/// The message for a branch that is not valid.
+fn invalid_branch_text(branch: &str) -> String {
+    format!("Not a valid branch: {branch}. Use prefix/name, for example bug/abc-123.")
 }

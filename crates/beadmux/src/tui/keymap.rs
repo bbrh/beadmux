@@ -102,7 +102,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "t",
-                "Start window: agent or terminal, name, prompt",
+                "Start window: agent or terminal, branch, prompt",
                 When::Start,
             ),
             (
@@ -346,8 +346,8 @@ pub const START_CHOICE_HINTS: &[(&str, &str)] = &[
     ("esc", "cancel"),
 ];
 
-/// The hints while the name field of the start window is active.
-pub const START_NAME_HINTS: &[(&str, &str)] =
+/// The hints while the branch field of the start window is active.
+pub const START_BRANCH_HINTS: &[(&str, &str)] =
     &[("tab ↑↓", "field"), ("⏎", "start"), ("esc", "cancel")];
 
 /// The hints while the terminal menu is open.
