@@ -2056,7 +2056,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 
 | Session | Write | Deny write |
 | --- | --- | --- |
-| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port` and `.env` of the workspace |
+| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port`, `.env` and `hooks` of the workspace; each hooks directory of git in the working directory or in a write path |
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>`; for a chosen branch (8.9), the directory of its ref, for example `<common>/refs/heads/bug` and `<common>/logs/refs/heads/bug` for `bug/abc-123` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 
@@ -2095,6 +2095,38 @@ directory. `bdm` finds the administrative directory in
 sandbox also denies writes to that file, so a git command of the operator in
 the worktree uses the right directory. `bd` writes the gate lock next to the
 workspace, and `git commit` takes the lock `packed-refs.lock`.
+
+**The hooks directories.** The git of the host runs the hooks outside the
+sandbox, so the agent cannot write a hooks directory that the git of the
+host uses. `bd hooks install` puts the git hooks of `bd` in
+`<workspace>/hooks` and sets `core.hooksPath` to this directory. Thus the
+deny list always has `<workspace>/hooks`. `bd update` and `bd close` write
+the database, the JSONL export and the locks below the workspace, not below
+`hooks`. `bd hooks install` and repairs such as `bd doctor --fix` write
+`hooks`, so run them on the host.
+
+`worktree::git_dirs` also reads the hooks directory of the main worktree
+and of the worktree of the session with `git rev-parse --git-path hooks`:
+`core.hooksPath`, else `<common>/hooks`. In the worktree of the session,
+the command gets `--git-dir` with the administrative directory, so git does
+not read the `.git` file of the agent. git resolves a relative
+`core.hooksPath` in the top directory of each worktree. `GitDirs::hooks`
+has each directory as an absolute path without `.` and `..`, followed by
+its canonical path when that path is different. `SandboxRules::for_session`
+denies each of these paths that is the working directory or a write path,
+or is below one of them. A missing `core.hooksPath` is not an error: git
+gives `<common>/hooks`, and only a session in the project root can write
+it. A hooks directory that does not exist stays in the deny list, and
+`bdm` does not make it, as for the other deny paths.
+
+A relative `core.hooksPath`, for example `.githooks`, gives a deny of
+`.githooks` in the worktree of the session. In a session in the project
+root, it gives a deny of `.githooks` in the project root. The agent can
+still commit a changed hook on its branch, for example with `git
+update-index`. The git of the host runs that hook only after a git command
+of the operator writes it into a worktree, for example a merge into the
+project root or `git reset --hard` in the worktree of the session. Thus
+the review of the branch must include the hook files (docs/sandbox.md).
 
 The embedded Dolt of `bd` writes `config_global.json` below
 `$DOLT_ROOT_PATH/.dolt`, else below `~/.dolt`. `~/.dolt/creds` can have the
@@ -2469,6 +2501,10 @@ note does not change the exit code.
   branch can write the directory of that branch. Such an agent can put a
   link on the path between the check and the start of the next agent.
   `bdm` cannot hold the directory open for the sandbox of the agent.
+- The agent can commit a changed hook file on its branch, for example
+  `.githooks/pre-commit` or `.beads/hooks/pre-commit`. The git of the host
+  runs the changed hook after a git command of the operator writes it into
+  a worktree, for example a merge ("The hooks directories").
 - In the `bd` server mode with a local port, the sandbox of Claude Code
   can open all local ports or none. `agent.sandbox_local_ports` opens all
   of them, also the ports of other local services. A Unix socket of the

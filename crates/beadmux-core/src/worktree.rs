@@ -53,7 +53,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -93,7 +93,8 @@ pub(crate) const GIT_REPO_ENV: [&str; 4] = [
 ];
 
 /// The git directories of a session that its sandbox needs
-/// ([`crate::agent::sandbox`]). The paths are canonical.
+/// ([`crate::agent::sandbox`]). The paths are canonical, except the first
+/// path of each hooks directory in `hooks`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDirs {
     /// The git top level of the project root.
@@ -103,6 +104,12 @@ pub struct GitDirs {
     /// The administrative directory of the worktree of the session
     /// (`<common>/worktrees/<id>`). `None` for a session without a worktree.
     pub admin: Option<PathBuf>,
+    /// The hooks directories that git uses in the main worktree and in the
+    /// worktree of the session: `core.hooksPath`, else `<common>/hooks`.
+    /// git resolves a relative `core.hooksPath` in the top directory of each
+    /// worktree. Each directory is an absolute path without `.` and `..`,
+    /// followed by its canonical path when that path is different.
+    pub hooks: Vec<PathBuf>,
 }
 
 /// A worktree and the directory where the agent runs in it.
@@ -1064,14 +1071,76 @@ pub(crate) async fn git_dirs(
             Some(admin)
         }
     };
+    let mut hooks = vec![hooks_dir(&toplevel, None).await?];
+    if let (Some(tree), Some(admin)) = (worktree, admin.as_deref()) {
+        // A resume reports a missing worktree itself.
+        let is_dir = tokio::fs::metadata(tree)
+            .await
+            .is_ok_and(|meta| meta.is_dir());
+        if is_dir {
+            hooks.push(hooks_dir(tree, Some(admin)).await?);
+        }
+    }
     blocking(move || {
         Ok(Some(GitDirs {
             toplevel: canonical_path(&toplevel),
             common: canonical_path(&common),
             admin: admin.map(|dir| canonical_path(&dir)),
+            hooks: hook_paths(&hooks),
         }))
     })
     .await
+}
+
+/// `git rev-parse --git-path hooks` in the top directory `top` of a
+/// worktree, as an absolute path. `admin` pins the administrative directory
+/// of a linked worktree, so git does not read the `.git` file in `top`. git
+/// gives a relative `core.hooksPath` relative to `top`.
+async fn hooks_dir(top: &Path, admin: Option<&Path>) -> Result<PathBuf> {
+    let mut args = Vec::new();
+    if let Some(admin) = admin {
+        let mut git_dir = OsString::from("--git-dir=");
+        git_dir.push(admin);
+        let mut work_tree = OsString::from("--work-tree=");
+        work_tree.push(top);
+        args.extend([git_dir, work_tree]);
+    }
+    args.extend([NO_OPTIONAL_LOCKS, "rev-parse", "--git-path", "hooks"].map(OsString::from));
+    let path = run_git(top, &args, STATE_TIMEOUT).await?;
+    Ok(top.join(path.trim_end_matches('\n')))
+}
+
+/// Each directory of `dirs` without `.` and `..`, followed by its canonical
+/// path when that path is different. A directory occurs one time. It blocks
+/// the thread.
+fn hook_paths(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        let dir = without_dots(dir);
+        let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| place(&dir));
+        for path in [dir, real] {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// `path` without `.` components, and with each `..` component removed
+/// together with the component before it.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 /// `git rev-parse --git-common-dir`, as an absolute path.
@@ -2199,5 +2268,55 @@ prunable gitdir file points to non-existent location
             .unwrap_err();
         assert!(matches!(err, CoreError::NotGitRepository { .. }), "{err:?}");
         assert!(!dir.path().join(".bdm").exists());
+    }
+
+    #[tokio::test]
+    async fn the_git_dirs_have_the_hooks_directory_of_each_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let base = dir.path().canonicalize().unwrap();
+        let tree = base.join("tree");
+        run(
+            &root,
+            &["worktree", "add", "-q", "-b", "x", tree.to_str().unwrap()],
+        );
+        let hooks = |tree: Option<&Path>| {
+            let (root, tree) = (root.clone(), tree.map(Path::to_path_buf));
+            async move {
+                git_dirs(&root, tree.as_deref())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .hooks
+            }
+        };
+        // Without `core.hooksPath`, git uses `<common>/hooks`.
+        let common = vec![root.join(".git/hooks")];
+        assert_eq!(hooks(None).await, common);
+        assert_eq!(hooks(Some(&tree)).await, common);
+
+        // A relative path is relative to the top directory of each worktree.
+        run(&root, &["config", "core.hooksPath", ".githooks"]);
+        assert_eq!(
+            hooks(Some(&tree)).await,
+            vec![root.join(".githooks"), tree.join(".githooks")]
+        );
+        run(&root, &["config", "core.hooksPath", "../shared/./hooks"]);
+        assert_eq!(hooks(Some(&tree)).await, vec![base.join("shared/hooks")]);
+
+        // An absolute path through a symbolic link, then its canonical path.
+        std::fs::create_dir_all(base.join("real/hooks")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        let link = base.join("link/hooks");
+        run(&root, &["config", "core.hooksPath", link.to_str().unwrap()]);
+        assert_eq!(
+            hooks(Some(&tree)).await,
+            vec![link.clone(), base.join("real/hooks")]
+        );
+
+        // The resume reports a missing worktree, not this function.
+        run(&root, &["config", "core.hooksPath", ".githooks"]);
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(hooks(Some(&tree)).await, vec![root.join(".githooks")]);
     }
 }

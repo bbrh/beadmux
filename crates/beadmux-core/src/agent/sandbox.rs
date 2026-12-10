@@ -23,13 +23,16 @@
 //! command, or send the bead data elsewhere, out of reach: `commondir`,
 //! `gitdir`, `config.worktree` and `modules` of the administrative
 //! directory, the `.git` file of the worktree, and `config.yaml`,
-//! `metadata.json`, the port file `dolt-server.port` and `.env` of the
-//! workspace. A session in the project root can write the common git
-//! directory, but not its `config`, `config.worktree`, `commondir`, `hooks`,
-//! `worktrees`, `modules` and `info`, and not the worktrees of the other
-//! sessions, the `.claude` directory and `.mcp.json`. git reads its
-//! configuration from the directory in `commondir`, and the configuration
-//! of each submodule from `modules`.
+//! `metadata.json`, the port file `dolt-server.port`, `.env` and the git
+//! hooks of `bd` (`hooks`) of the workspace. A session in the project root
+//! can write the common git directory, but not its `config`,
+//! `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and
+//! `info`, and not the worktrees of the other sessions, the `.claude`
+//! directory and `.mcp.json`. git reads its configuration from the
+//! directory in `commondir`, and the configuration of each submodule from
+//! `modules`. The deny list also has each hooks directory of git
+//! ([`GitDirs::hooks`], from `core.hooksPath`) that is in the working
+//! directory or in a write path.
 //!
 //! The read rules deny the home directory and allow the project, the
 //! worktree, the write paths, the git identity (`~/.gitconfig`,
@@ -294,8 +297,10 @@ impl SandboxRules {
         add(&mut rules.write, workspace)?;
         add(&mut rules.write, &suffixed(workspace, ".gate.lock"))?;
         // The port file gives the port of the Dolt server before
-        // `metadata.json` (`BdServer::of_workspace`).
-        for name in ["config.yaml", "metadata.json", PORT_FILE, ".env"] {
+        // `metadata.json` (`BdServer::of_workspace`). `bd hooks install`
+        // puts the git hooks of `bd` in `hooks`, and git runs them on the
+        // host when `core.hooksPath` points there.
+        for name in ["config.yaml", "metadata.json", PORT_FILE, ".env", "hooks"] {
             add(&mut rules.deny_write, &workspace.join(name))?;
         }
         add(&mut rules.write, input.dolt_root)?;
@@ -366,6 +371,19 @@ impl SandboxRules {
         }
         for path in &input.section.sandbox_write {
             add(&mut rules.write, &expand_home(path, input.home)?)?;
+        }
+        // The git of the host runs the hooks outside the sandbox.
+        for hooks in input
+            .git
+            .map(|git| git.hooks.as_slice())
+            .unwrap_or_default()
+        {
+            let writable = std::iter::once(&rules.workdir)
+                .chain(&rules.write)
+                .any(|path| hooks.starts_with(path));
+            if writable {
+                add(&mut rules.deny_write, hooks)?;
+            }
         }
 
         if let Some(home) = input.home {
@@ -538,6 +556,7 @@ mod tests {
             toplevel: PathBuf::from("/home/u/repo"),
             common: PathBuf::from("/home/u/repo/.git"),
             admin: admin.map(PathBuf::from),
+            hooks: vec![PathBuf::from("/home/u/repo/.git/hooks")],
         }
     }
 
@@ -593,6 +612,7 @@ mod tests {
                 "/home/u/repo/.beads/metadata.json",
                 "/home/u/repo/.beads/dolt-server.port",
                 "/home/u/repo/.beads/.env",
+                "/home/u/repo/.beads/hooks",
                 "/home/u/repo/.git/worktrees/bdm-x_1/commondir",
                 "/home/u/repo/.git/worktrees/bdm-x_1/gitdir",
                 "/home/u/repo/.git/worktrees/bdm-x_1/config.worktree",
@@ -860,16 +880,18 @@ mod tests {
             ])
         );
         assert_eq!(
-            &rules.deny_write[..4],
+            &rules.deny_write[..5],
             strings(&[
                 "/home/u/repo/sub/.beads/config.yaml",
                 "/home/u/repo/sub/.beads/metadata.json",
                 "/home/u/repo/sub/.beads/dolt-server.port",
                 "/home/u/repo/sub/.beads/.env",
+                "/home/u/repo/sub/.beads/hooks",
             ])
         );
+        // The default hooks directory `<common>/hooks` occurs one time.
         assert_eq!(
-            &rules.deny_write[4..],
+            &rules.deny_write[5..],
             strings(&[
                 "/home/u/repo/.git/config",
                 "/home/u/repo/.git/config.worktree",
@@ -888,6 +910,91 @@ mod tests {
         // Without a home directory there are no read rules.
         assert!(rules.read.is_empty() && rules.deny_read.is_empty());
         assert!(rules.domains.is_empty() && rules.env.is_empty());
+    }
+
+    #[test]
+    fn a_hooks_directory_of_git_in_a_write_path_is_denied() {
+        let section = AgentSection {
+            sandbox_write: vec![PathBuf::from("/opt/cache")],
+            ..AgentSection::default()
+        };
+        let mut git = git(Some("/home/u/repo/.git/worktrees/bdm-x_1"));
+        git.hooks = [
+            // An absolute `core.hooksPath` to the hooks of `bd`.
+            "/home/u/repo/.beads/hooks",
+            // A relative `core.hooksPath` in the main worktree and in the
+            // worktree of the session.
+            "/home/u/repo/.githooks",
+            "/home/u/repo/.bdm/worktrees/bdm-x_1/.githooks",
+            "/opt/cache/hooks",
+            "/srv/hooks",
+            "/home/u/repo/.git/hooks",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
+        let input = SandboxInput {
+            home: None,
+            project_root: Path::new("/home/u/repo"),
+            workdir: Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1"),
+            workspace: Path::new("/home/u/repo/.beads"),
+            dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
+            git: Some(&git),
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        };
+        let rules = SandboxRules::for_session(&input).unwrap();
+        let count = |path: &str| rules.deny_write.iter().filter(|p| *p == path).count();
+        // The hooks of the workspace occur one time.
+        assert_eq!(count("/home/u/repo/.beads/hooks"), 1);
+        assert_eq!(
+            rules.deny_write[rules.deny_write.len() - 2..],
+            strings(&[
+                "/home/u/repo/.bdm/worktrees/bdm-x_1/.githooks",
+                "/opt/cache/hooks",
+            ])
+        );
+        // The worktree session cannot write the main worktree, `/srv` and
+        // the common git directory.
+        for path in [
+            "/home/u/repo/.githooks",
+            "/srv/hooks",
+            "/home/u/repo/.git/hooks",
+        ] {
+            assert_eq!(count(path), 0, "{path}");
+        }
+
+        // A session in the project root writes the main worktree and the
+        // common git directory.
+        let root_git = GitDirs {
+            admin: None,
+            hooks: [
+                "/home/u/repo/.beads/hooks",
+                "/home/u/repo/.githooks",
+                "/srv/hooks",
+                "/home/u/repo/.git/hooks",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+            ..git.clone()
+        };
+        let rules = SandboxRules::for_session(&SandboxInput {
+            workdir: Path::new("/home/u/repo"),
+            worktree: None,
+            git: Some(&root_git),
+            ..input
+        })
+        .unwrap();
+        let count = |path: &str| rules.deny_write.iter().filter(|p| *p == path).count();
+        assert_eq!(
+            rules.deny_write.last().map(String::as_str),
+            Some("/home/u/repo/.githooks")
+        );
+        for path in ["/home/u/repo/.beads/hooks", "/home/u/repo/.git/hooks"] {
+            assert_eq!(count(path), 1, "{path}");
+        }
+        assert_eq!(count("/srv/hooks"), 0);
     }
 
     #[test]
