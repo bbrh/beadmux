@@ -61,6 +61,14 @@ pub fn search_hit() -> Style {
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
 }
 
+/// The number of `Alt-0` to `Alt-9` on a tree row.
+pub fn number_hint() -> Style {
+    Style::new()
+        .fg(Color::Black)
+        .bg(ACCENT_BRIGHT)
+        .add_modifier(Modifier::BOLD)
+}
+
 pub fn code() -> Style {
     Style::new().fg(TEAL)
 }

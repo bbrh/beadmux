@@ -126,6 +126,38 @@ fn enter(out: &mut impl Write, mouse: bool, project: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The keyboard enhancement flags of the kitty protocol that bdm pushes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMode {
+    /// No flags: the legacy key encoding.
+    Plain,
+    /// The terminal reports `Shift-Enter`, for the live focus and the bead
+    /// form.
+    Disambiguate,
+    /// The terminal also reports each key as an escape code, with its
+    /// release, and a modifier key alone. bdm sees a held `Alt` for the
+    /// number hints.
+    AllKeys,
+}
+
+impl KeyMode {
+    fn flags(self) -> Option<KeyboardEnhancementFlags> {
+        let disambiguate = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        match self {
+            Self::Plain => None,
+            Self::Disambiguate => Some(disambiguate),
+            // The alternate keys give `J` for `Shift-j`, as the legacy
+            // encoding does.
+            Self::AllKeys => Some(
+                disambiguate
+                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                    | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS,
+            ),
+        }
+    }
+}
+
 /// The terminal in TUI mode. Dropping it restores the terminal.
 pub struct Term {
     terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -133,6 +165,8 @@ pub struct Term {
     /// The terminal supports the keyboard enhancement of the kitty
     /// protocol. The query must run before the event stream starts.
     can_enhance: bool,
+    /// The mode of the flags that bdm pushed last.
+    key_mode: KeyMode,
     /// The setting `ui.mouse`: a resume turns the mouse capture on again.
     mouse: bool,
     /// The project name for the terminal title: a resume sets the title
@@ -152,6 +186,7 @@ impl Term {
                 terminal,
                 active: true,
                 can_enhance: supports_keyboard_enhancement().unwrap_or(false),
+                key_mode: KeyMode::Plain,
                 mouse,
                 project: project.to_owned(),
             }),
@@ -171,22 +206,28 @@ impl Term {
         Ok(())
     }
 
-    /// Turns the keyboard enhancement on or off. bdm turns it on only for
-    /// the live focus and the new bead form: then the terminal reports
-    /// Shift-Enter. The agent gets `S-Enter`, and the form starts a new
-    /// line. A terminal without the kitty protocol keeps its keys.
-    pub fn set_key_enhancement(&mut self, on: bool) -> io::Result<()> {
-        if !self.can_enhance || !self.active || ENHANCED.load(Ordering::SeqCst) == on {
+    /// Changes the keyboard enhancement flags. A terminal without the kitty
+    /// protocol keeps its keys.
+    pub fn set_key_mode(&mut self, mode: KeyMode) -> io::Result<()> {
+        if !self.can_enhance || !self.active {
             return Ok(());
         }
-        if on {
-            let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        // A suspend pops the flags.
+        let current = if ENHANCED.load(Ordering::SeqCst) {
+            self.key_mode
+        } else {
+            KeyMode::Plain
+        };
+        if current == mode {
+            return Ok(());
+        }
+        pop_enhancement()?;
+        if let Some(flags) = mode.flags() {
             execute!(stdout(), PushKeyboardEnhancementFlags(flags))?;
             ENHANCED.store(true, Ordering::SeqCst);
-            Ok(())
-        } else {
-            pop_enhancement()
         }
+        self.key_mode = mode;
+        Ok(())
     }
 
     pub fn bell(&mut self) -> io::Result<()> {

@@ -2316,7 +2316,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 71);
+    let mut tall = loaded(110, 73);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));
@@ -4303,4 +4303,111 @@ fn a_session_without_a_worktree_and_a_failure_give_messages() {
     update(&mut app, msg);
     assert!(matches!(&app.overlay, Some(Overlay::Error { title, .. })
         if title == "Cannot list the branches for bead/bdtest-hkd.2-2"));
+}
+
+fn alt(c: char) -> Msg {
+    Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT))
+}
+
+fn alt_key(kind: KeyEventKind) -> Msg {
+    let mut key = KeyEvent::new(
+        KeyCode::Modifier(ModifierKeyCode::LeftAlt),
+        KeyModifiers::ALT,
+    );
+    key.kind = kind;
+    Msg::Key(key)
+}
+
+#[test]
+fn alt_digits_go_to_the_roots_in_progress_then_to_the_closed_roots() {
+    let mut app = App::new(testutil::init(120, 30));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    assert_eq!(
+        app.number_targets(),
+        [BeadId::from("x-a"), BeadId::from("x-b")]
+    );
+    update(&mut app, alt('2'));
+    assert_eq!(selected(&app), "x-b");
+    update(&mut app, alt('1'));
+    assert_eq!(selected(&app), "x-a");
+    update(&mut app, alt('3'));
+    assert_eq!(selected(&app), "x-a", "no bead has the number 3");
+    update(&mut app, alt('0'));
+    assert!(app.title_selected());
+
+    press(&mut app, 'a');
+    update(&mut app, alt('3'));
+    assert_eq!(selected(&app), "x-g", "the closed group follows");
+    assert!(!app.title_selected());
+}
+
+#[test]
+fn alt_digits_take_only_the_first_nine_roots() {
+    let mut beads: Vec<Bead> = (0..12)
+        .map(|n| {
+            let mut b = testutil::grouped_beads().remove(0);
+            b.id = BeadId::from(format!("x-{n:02}").as_str());
+            b
+        })
+        .collect();
+    beads[0].status = BeadStatus::Closed;
+    let mut app = App::new(testutil::init(120, 30));
+    update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+    press(&mut app, 'a');
+    let targets = app.number_targets();
+    assert_eq!(targets.len(), 9);
+    assert!(
+        !targets.contains(&BeadId::from("x-00")),
+        "11 roots in progress come first"
+    );
+}
+
+#[test]
+fn alt_digit_ends_the_focus_and_selects_the_bead() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.focus.is_some());
+    update(&mut app, alt('0'));
+    assert!(app.focus.is_none());
+    assert!(app.title_selected());
+}
+
+#[test]
+fn a_held_alt_shows_the_number_hints() {
+    let mut app = loaded(120, 30);
+    assert!(app.wants_all_keys());
+    assert!(!app.number_hints_shown());
+    update(&mut app, alt_key(KeyEventKind::Press));
+    assert!(app.number_hints_shown());
+    update(&mut app, alt_key(KeyEventKind::Repeat));
+    assert!(app.number_hints_shown());
+    update(&mut app, alt_key(KeyEventKind::Release));
+    assert!(!app.number_hints_shown());
+
+    update(&mut app, alt_key(KeyEventKind::Press));
+    press(&mut app, 'j');
+    assert!(
+        !app.number_hints_shown(),
+        "a key without Alt ends the hints"
+    );
+
+    press(&mut app, '/');
+    assert!(!app.wants_all_keys(), "text input keeps the plain keys");
+}
+
+#[test]
+fn the_number_hints_setting_always_and_never() {
+    let mut init = testutil::init(120, 30);
+    init.ui.number_hints = NumberHints::Always;
+    let app = App::new(init);
+    assert!(app.number_hints_shown());
+    assert!(!app.wants_all_keys());
+
+    let mut init = testutil::init(120, 30);
+    init.ui.number_hints = NumberHints::Never;
+    let mut app = App::new(init);
+    update(&mut app, alt_key(KeyEventKind::Press));
+    assert!(!app.number_hints_shown());
+    assert!(!app.wants_all_keys());
 }

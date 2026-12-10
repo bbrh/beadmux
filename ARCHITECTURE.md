@@ -3118,6 +3118,8 @@ terminal too.
   same position in the right panel.
 - The user cannot change the selection while the focus is on. A click in
   the tree panel ends the focus first, and then selects the row (9.9).
+  `Alt-0` to `Alt-9` also end the focus first, and then select the row
+  (9.11). When the exit key is an `Alt` digit, the exit key wins.
   When the agent exits, when its session goes away, or when its bead
   leaves the tree, the focus ends with a message. The focus on a terminal
   ends with a message when the terminal ends or its row is not selected.
@@ -3133,6 +3135,8 @@ terminal too.
   focus ends, when the form closes, before an attach or the editor, at exit
   and at a panic. tmux 3.8 does not answer the query for the protocol, so
   inside an outer tmux the TUI pushes no flag (risk 12).
+- In the tree view, without the focus and without a dialog, the TUI pushes
+  more flags for the number hints (9.11).
 
 ### 9.5 Agent sessions of a bead
 
@@ -3741,6 +3745,46 @@ terminal too.
   order of the sequences, one pop for each push, and one OSC sequence for a
   directory name with ESC and BEL.
 
+
+### 9.11 Number keys
+
+`Alt-0` to `Alt-9` select a row of the tree, as `Cmd` and a digit select a
+tab in a browser. The terminal keeps `Cmd` for its own keys.
+
+- `Alt-0` selects the title row `⌂ Project root`.
+- `Alt-1` to `Alt-9` select the root beads of the group in progress, from
+  the top, and then the root beads of the closed group (the groups of 7.4).
+  The closed group has numbers only when the tree shows the closed
+  beads (`a`). Child beads and open beads get no number. A number without a
+  bead does nothing.
+- The keys work in the tree view and during the live focus (9.4). A dialog
+  takes the keys for itself.
+- The terminal sends `Alt` and a digit as `ESC` and the digit. On macOS,
+  `Option` must send `Alt`: for example "Left Option key: Esc+" in
+  iTerm2, `macos-option-as-alt = true` in Ghostty, or "Use Option as Meta
+  key" in macOS Terminal. Else `Option-1` types `¡`, and `bdm` ignores it.
+
+The number hints show the numbers in the tree. Each hint replaces the
+first cell of its row: the expand arrow of a root bead, or `⌂` of the title
+row. Thus the layout does not move. The setting `ui.number_hints` selects
+when the tree shows the hints:
+
+- `auto` (default): while the user holds `Alt`. The TUI pushes the flags
+  `DISAMBIGUATE_ESCAPE_CODES`, `REPORT_EVENT_TYPES`,
+  `REPORT_ALL_KEYS_AS_ESCAPE_CODES` and `REPORT_ALTERNATE_KEYS` in the tree
+  view, without the focus and without a dialog. Then a terminal with the
+  kitty keyboard protocol (kitty, Ghostty, WezTerm, foot) reports a press
+  and a release of `Alt` alone. The alternate keys give `J` for `Shift-j`,
+  as the legacy encoding does. The focus and the dialogs keep their own
+  flags (9.4), because the full flags change text input, for example an
+  input method. A terminal without the protocol shows no hints, but the
+  keys work.
+- `always`: the tree always shows the hints. The TUI pushes no extra flag.
+- `never`: the tree never shows the hints.
+
+A key without `Alt` ends the hints, also when the terminal lost the release
+of `Alt`.
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -3863,6 +3907,7 @@ mouse = true                   # read the mouse: clicks select rows, tabs and pa
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off
+number_hints = "auto"          # the numbers of Alt-0 to Alt-9 in the tree (9.11): auto (while Alt is held), always or never
 ```
 
 **Security rule**: a project file comes from the repository, and a repository

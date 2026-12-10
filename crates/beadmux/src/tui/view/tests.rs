@@ -1281,3 +1281,27 @@ fn pull_request_menu_and_confirmation() {
     let confirm = draw(&app);
     assert_snapshot!(format!("{menu}\n{confirm}"));
 }
+
+#[test]
+fn number_hints_replace_the_first_cell_of_the_title_and_of_the_roots() {
+    let mut init = testutil::init(110, 20);
+    init.ui.number_hints = beadmux_core::config::NumberHints::Always;
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    let hints: Vec<(String, String)> = (0..buf.area.height)
+        .filter_map(|y| {
+            let x = (0..buf.area.width).find(|&x| buf[(x, y)].bg == theme::ACCENT_BRIGHT)?;
+            let row = (x..buf.area.width / 2)
+                .map(|x| buf[(x, y)].symbol().to_owned())
+                .collect::<String>();
+            Some((buf[(x, y)].symbol().to_owned(), row.trim_end().to_owned()))
+        })
+        .collect();
+    let digits: Vec<&str> = hints.iter().map(|(d, _)| d.as_str()).collect();
+    assert_eq!(digits, ["0", "1", "2"], "{hints:?}");
+    assert!(hints[0].1.starts_with("0 Project root"), "{hints:?}");
+    assert!(hints[1].1.contains("x-a"), "{hints:?}");
+    assert!(hints[2].1.contains("x-b"), "{hints:?}");
+}

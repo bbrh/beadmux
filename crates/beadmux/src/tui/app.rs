@@ -10,7 +10,9 @@ use beadmux_beads::{
     Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
     Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeState,
 };
-use beadmux_core::config::{AgentSection, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig};
+use beadmux_core::config::{
+    AgentSection, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
+};
 use beadmux_core::pr_list::OpenPullRequest;
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
@@ -22,7 +24,8 @@ use beadmux_core::{
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -903,6 +906,9 @@ pub struct App {
     /// button to its release.
     pub selection: Option<Selection>,
     pub exit_key: ExitKey,
+    /// The user holds `Alt`. Only the full kitty keyboard protocol reports
+    /// it (`ui.number_hints = "auto"`).
+    alt_held: bool,
     /// The selected row of the project section, if any. The tree keeps its
     /// own selection.
     project_row: Option<ProjectRow>,
@@ -983,6 +989,7 @@ impl App {
             focus: None,
             selection: None,
             exit_key: exit_key.as_ref().copied().unwrap_or_default(),
+            alt_held: false,
             project_row: None,
             agents: init.agents,
             default_agent: init.default_agent,
@@ -1057,6 +1064,42 @@ impl App {
     /// The selected row of the project section, if any.
     pub fn project_row(&self) -> Option<ProjectRow> {
         self.project_row
+    }
+
+    /// The root beads of `Alt-1` to `Alt-9`, in this order: the roots of the
+    /// group in progress, then the roots of the closed group, from the top.
+    pub fn number_targets(&self) -> Vec<BeadId> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let roots: Vec<(BeadId, BeadStatus)> = self
+            .rows()
+            .into_iter()
+            .filter(|row| row.depth == 0)
+            .filter_map(|row| tree.bead(&row.id).map(|b| (row.id, b.status)))
+            .collect();
+        [BeadStatus::InProgress, BeadStatus::Closed]
+            .into_iter()
+            .flat_map(|group| roots.iter().filter(move |(_, s)| *s == group))
+            .map(|(id, _)| id.clone())
+            .take(9)
+            .collect()
+    }
+
+    /// True when the tree shows the numbers of `Alt-0` to `Alt-9`.
+    pub fn number_hints_shown(&self) -> bool {
+        match self.ui.number_hints {
+            NumberHints::Always => true,
+            NumberHints::Auto => self.alt_held,
+            NumberHints::Never => false,
+        }
+    }
+
+    /// True when bdm needs the full kitty keyboard protocol: it reports a
+    /// held `Alt` for the number hints. Only the tree takes it. Text input,
+    /// for example to an agent, keeps the plain keys.
+    pub fn wants_all_keys(&self) -> bool {
+        self.ui.number_hints == NumberHints::Auto && self.focus.is_none() && self.overlay.is_none()
     }
 
     /// True when the title row of the project section is selected.
@@ -1611,6 +1654,16 @@ impl App {
         }
     }
 
+    /// `Alt-0` selects the title row. `Alt-1` to `Alt-9` select a root of
+    /// [`Self::number_targets`].
+    fn go_to_number(&mut self, n: usize) {
+        if n == 0 {
+            self.select_top();
+        } else if let Some(id) = self.number_targets().get(n - 1) {
+            self.select_row(&id.clone());
+        }
+    }
+
     /// Selects the title row of the project section.
     fn select_top(&mut self) {
         self.project_row = Some(ProjectRow::Title);
@@ -1810,8 +1863,27 @@ impl App {
         lines.saturating_sub(usize::from(h))
     }
 
+    /// A press or a release of a modifier key alone. Returns false when the
+    /// number hints do not change.
+    fn on_modifier(&mut self, key: KeyEvent) -> bool {
+        let shown = self.number_hints_shown();
+        if let KeyCode::Modifier(ModifierKeyCode::LeftAlt | ModifierKeyCode::RightAlt) = key.code {
+            self.alt_held = key.kind != KeyEventKind::Release;
+        }
+        shown != self.number_hints_shown()
+    }
+
     fn on_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
+        // A key without `Alt` tells that a release of `Alt` got lost.
+        self.alt_held &= key.modifiers.contains(KeyModifiers::ALT);
         if key.kind == KeyEventKind::Release {
+            return;
+        }
+        // The exit key wins, also when it is an `Alt` digit.
+        let exits = self.focus.is_some() && self.exit_key.matches(&key);
+        if let Some(n) = number_key(&key).filter(|_| self.overlay.is_none() && !exits) {
+            self.focus = None;
+            self.go_to_number(n);
             return;
         }
         if let Some(focus) = &self.focus {
@@ -3888,10 +3960,22 @@ fn flash_time(level: Level) -> TimeDelta {
 }
 
 /// Applies one message to the state and returns the commands to run.
+/// The digit of `Alt-0` to `Alt-9`.
+fn number_key(key: &KeyEvent) -> Option<usize> {
+    if key.modifiers != KeyModifiers::ALT {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char(c) => c.to_digit(10).and_then(|d| usize::try_from(d).ok()),
+        _ => None,
+    }
+}
+
 pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     let mut changed = true;
     match msg {
+        Msg::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => changed = app.on_modifier(key),
         Msg::Key(key) => app.on_key(key, &mut cmds),
         Msg::Mouse(mouse) => changed = app.on_mouse(mouse, &mut cmds),
         Msg::EdgeScroll => changed = app.edge_scroll(),

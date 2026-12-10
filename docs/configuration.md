@@ -22,6 +22,7 @@ mouse = true            # false: bdm does not read the mouse, and the terminal k
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
 pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh, also not for the merged pull requests of the worktree state; the section shows only for review agents of a pull request that is not in the list)
+number_hints = "auto"   # the numbers of Alt-0 to Alt-9 in the tree: auto (while Alt is held, needs the kitty keyboard protocol), always or never
 ```
 
 Examples of `ui.terminal_command`:
