@@ -114,7 +114,8 @@ pub struct GitDirs {
     pub hooks: Vec<PathBuf>,
     /// The entries on the way to the hooks directories where a new or
     /// changed entry sends git to other hooks: each symbolic link, each
-    /// entry before a `..`, and the first entry that does not exist.
+    /// directory that a `..` leaves, and the first entry that does not
+    /// exist.
     pub hook_steps: Vec<PathBuf>,
 }
 
@@ -1140,24 +1141,31 @@ fn hook_paths(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (hooks, steps)
 }
 
+/// The real path of `path`: each symbolic link of the existing part
+/// resolves, as in [`follow`], and the missing rest stays, without `.` and
+/// `..`. It blocks the thread.
+pub(crate) fn resolve_path(path: &Path) -> PathBuf {
+    follow(path).0
+}
+
 /// The real path of `raw` and its steps ([`GitDirs::hook_steps`]). The walk
 /// reads `raw` as the file system does: a symbolic link resolves before the
-/// `..` after it. At the first entry that does not exist, or that it cannot
-/// follow, the walk stops and appends the rest of `raw` without `.` and
-/// `..`. It blocks the thread.
+/// `..` after it. Each `..` records the directory that it leaves, when the
+/// walk entered that directory. At the first entry that does not exist, or
+/// that it cannot follow, the walk stops and appends the rest of `raw`
+/// without `.` and `..`. It blocks the thread.
 fn follow(raw: &Path) -> (PathBuf, Vec<PathBuf>) {
     // The limit of Linux. macOS stops at 32 links.
     const MAX_LINKS: usize = 40;
     let mut todo = Vec::new();
     push_parts(&mut todo, raw);
-    let (mut dir, mut steps, mut last, mut links) = (PathBuf::new(), Vec::new(), None, 0);
+    let (mut dir, mut steps, mut links) = (PathBuf::new(), Vec::new(), 0);
     while let Some(part) = todo.pop() {
         match Path::new(&part).components().next() {
             Some(Component::Normal(name)) => {
                 let entry = dir.join(name);
                 let target = match std::fs::symlink_metadata(&entry) {
                     Ok(meta) if !meta.file_type().is_symlink() => {
-                        last = Some(entry.clone());
                         dir = entry;
                         continue;
                     }
@@ -1165,7 +1173,6 @@ fn follow(raw: &Path) -> (PathBuf, Vec<PathBuf>) {
                     _ => None,
                 };
                 steps.push(entry.clone());
-                last = None;
                 let Some(target) = target else {
                     let rest = todo.iter().rev().fold(entry, |path, part| path.join(part));
                     return (without_dots(&rest), steps);
@@ -1174,13 +1181,14 @@ fn follow(raw: &Path) -> (PathBuf, Vec<PathBuf>) {
                 push_parts(&mut todo, &target);
             }
             Some(Component::ParentDir) => {
-                steps.extend(last.take());
+                // `dir` ends with an entry that the walk entered, unless it
+                // is the root directory.
+                if dir.file_name().is_some() {
+                    steps.push(dir.clone());
+                }
                 dir.pop();
             }
-            Some(Component::RootDir | Component::Prefix(_)) => {
-                dir.push(&part);
-                last = None;
-            }
+            Some(Component::RootDir | Component::Prefix(_)) => dir.push(&part),
             Some(Component::CurDir) | None => {}
         }
     }
@@ -2468,6 +2476,28 @@ prunable gitdir file points to non-existent location
                 .deny_write
                 .iter()
                 .any(|deny| deny.ends_with("a/b/hooks"))
+        );
+    }
+
+    #[test]
+    fn each_dot_dot_records_the_directory_that_it_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+
+        // A new `a` or `a/b` sends git to other hooks.
+        let (hooks, steps) = hook_paths(&[top.join("a/b/../../hooks")]);
+        assert_eq!(hooks, vec![top.join("hooks")]);
+        assert_eq!(steps, vec![top.join("a/b"), top.join("a")]);
+
+        // The root directory is not a step.
+        assert_eq!(follow(Path::new("/..")), (PathBuf::from("/"), Vec::new()));
+
+        // The real path of a write path with a missing rest.
+        std::os::unix::fs::symlink(top.join("a"), top.join("l")).unwrap();
+        assert_eq!(
+            resolve_path(&top.join("l/b/new/./c")),
+            top.join("a/b/new/c")
         );
     }
 }

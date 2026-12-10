@@ -120,8 +120,11 @@ working directory or in a write path, `bdm` denies writes to the first
 component of its path below that directory. The deny covers all the files
 below that component. Thus the agent cannot make or replace a directory or
 a symbolic link on the way to the hooks. The same rule applies to each
-symbolic link on the way, to each entry before a `..`, and to the first
-entry that does not exist.
+symbolic link on the way, to each directory that a `..` leaves, and to the
+first entry that does not exist. A write path can go through a symbolic
+link, and the sandbox resolves this link. Thus `bdm` compares the paths
+with the working directory and with each write path in two forms: as you
+wrote it, and as its real path.
 
 Examples for a worktree session:
 
@@ -131,12 +134,26 @@ Examples for a worktree session:
 - `core.hooksPath = x/../hooks`, and `x` is a symbolic link: the deny list
   has `x` and `hooks`. It also has the real hooks directory, or the first
   component of its path, when that directory is in a write path.
+- `agent.sandbox_write = ["~/cache"]`, `~/cache` is a symbolic link to
+  `/Volumes/x/cache`, and `core.hooksPath = /Volumes/x/cache/hooks`: the
+  deny list has `/Volumes/x/cache/hooks`.
 
-The hooks directory can be the working directory or a write path, for
-example with `core.hooksPath = .`. Or a deny for the hooks can block a
-write path. In these cases, `bdm` does not start the agent and shows an
-error. Set `core.hooksPath` to a separate directory, for example
-`.githooks`.
+In these cases, `bdm` does not start the agent and shows an error:
+
+- The hooks directory is the working directory or a write path, for
+  example with `core.hooksPath = .`.
+- A deny for the hooks, or for an entry on the way to the hooks, would
+  block a write path. Example: `core.hooksPath = x/hooks` and the write
+  path `x/cache` in the worktree.
+- An entry on the way to the hooks is a write path, and this entry is a
+  symbolic link or does not exist. The sandbox lets the agent make and
+  remove the entry of a write path itself. Example: the write path
+  `/opt/cache` does not exist, and `core.hooksPath = /opt/cache/hooks`.
+
+Set `core.hooksPath` to a separate directory, for example `.githooks`, or
+change `agent.sandbox_write`. A write path that is a directory, and that
+is not in another write path, can be on the way to the hooks. Example:
+`core.hooksPath = ../shared/hooks` in a worktree session.
 
 A missing `core.hooksPath` is not an error: the agent cannot write
 `.git/hooks`. `bdm` does not make a hooks directory or a deny path that

@@ -2118,27 +2118,53 @@ entry at a time, as the file system does. `GitDirs::hooks` has the text
 form of each directory, the path without `.` and `..`, followed by the
 real path of the walk when that path is different. `GitDirs::hook_steps`
 has the entries on the way where a new or changed entry sends git to other
-hooks: each symbolic link, each entry before a `..`, and the first entry
-that does not exist. At that entry the walk stops and appends the rest of
-the path without `.` and `..`.
+hooks: each symbolic link, each directory that a `..` leaves, and the first
+entry that does not exist. For `a/b/../../hooks`, the steps are `<top>/a/b`
+and `<top>/a`. At the first entry that does not exist, the walk stops and
+appends the rest of the path without `.` and `..`.
 
 `SandboxRules::for_session` takes each of these paths that is below a write
-root: the working directory or a write path. It denies the first component
-of the path below the write root. The deny covers all the paths below that
-component, so the agent cannot make or replace a directory or a symbolic
-link on the way. The sandbox compares the real path of a write. For
-example, with `core.hooksPath = a/b/hooks` and no `a` in the worktree, a
-deny of `<worktree>/a/b/hooks` alone does not stop the agent: it can make
-`a` as a symbolic link to a directory that it can write. Thus the deny
-list has `<worktree>/a`. For `.beads/hooks` and for `.githooks` in the
-worktree, the first component is the hooks directory itself. A component
-that is a write root, or that holds one, gets no deny, because the deny
-would block the write root. A hooks directory in a write root that no deny
-covers stops the start with `CoreError::SandboxHooks`, for example
-`core.hooksPath = .` in the worktree. A missing `core.hooksPath` is not an
-error: git gives `<common>/hooks`, and only a session in the project root
-can write it. A deny path that does not exist stays in the deny list, and
-`bdm` does not make it, as for the other deny paths.
+root: the working directory or a write path. The text form of a write
+root can differ from its real path, for example with
+`agent.sandbox_write = ["~/cache"]` and a symbolic link `~/cache`. `bdm`
+makes `<workspace>`, the project root and the git directories canonical,
+but not the worktree directory, the Dolt root and the paths of
+`agent.sandbox_write`. The sandbox resolves the link, so
+`SandboxRules::deny_hooks` compares each path with the text form and with
+the real path of each write root (`worktree::resolve_path`: the existing
+part resolved, the missing rest kept). It denies the first component of
+the path below the form of the write root that matched. The deny covers
+all the paths below that component, so the agent cannot make or replace a
+directory or a symbolic link on the way. The sandbox compares the real
+path of a write. For example, with `core.hooksPath = a/b/hooks` and no `a`
+in the worktree, a deny of `<worktree>/a/b/hooks` alone does not stop the
+agent: it can make `a` as a symbolic link to a directory that it can
+write. Thus the deny list has `<worktree>/a`. For `.beads/hooks` and for
+`.githooks` in the worktree, the first component is the hooks directory
+itself. A component that is a write root, or that holds one, gets no deny,
+because the deny would block the write root. A component that is a
+symbolic link holds a write root also when its target holds one.
+
+Then `deny_hooks` checks that the agent cannot change the way to the
+hooks. These cases stop the start with `CoreError::SandboxHooks`:
+
+- a hooks directory in a write root, or equal to it, that no deny covers,
+  for example `core.hooksPath = .` in the worktree;
+- a step strictly below a write root that no deny covers, for example a
+  symbolic link `<worktree>/a` on the way when `<worktree>/a/cache` is a
+  write path, or a missing write path `<worktree>/cache` that holds the
+  hooks;
+- a step that is equal to a write root and is not a directory: a symbolic
+  link or a missing entry. The Seatbelt sandbox of Claude Code lets a
+  process make, link and remove the entry of a write root itself, also
+  when the parent is not writable.
+
+A step that is equal to a write root and is a directory passes, for
+example the worktree before the `..` of `core.hooksPath = ../shared/hooks`.
+A missing `core.hooksPath` is not an error: git gives `<common>/hooks`, and
+only a session in the project root can write it. A deny path that does not
+exist stays in the deny list, and `bdm` does not make it, as for the other
+deny paths.
 
 A relative `core.hooksPath`, for example `.githooks`, gives a deny of
 `.githooks` in the worktree of the session. In a session in the project
