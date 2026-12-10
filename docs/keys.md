@@ -15,6 +15,7 @@ Press `?` in `bdm` to see and search these keys.
 | `a` | Show or hide closed beads |
 | `M` | Show your open pull requests or the open pull requests of all authors in the section `Pull requests` |
 | `n` `N` | Go to the next or previous agent that waits for input |
+| `Alt-Tab` | Go to the agent or the terminal that you used before the current one. A second `Alt-Tab` goes back. During the focus on an agent or a terminal, the focus goes with it. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
@@ -73,6 +74,30 @@ On macOS, `Option` must send `Alt`:
 To use `Cmd` and a digit, map the key in your terminal to `Alt` and the
 digit, for example `keybind = cmd+1=esc:1` in Ghostty or
 `map cmd+1 send_text all \x1b1` in kitty.
+
+## The last pane
+
+`Alt-Tab` goes to the agent or the terminal that you used before the
+current one, as `Alt-Tab` on a desktop goes to the last window. A second
+`Alt-Tab` goes back. Thus `Alt-Tab` changes between two agents, two
+terminals, or an agent and a terminal.
+
+- An agent or a terminal counts as used when you select its row with a key
+  that does not move the selection by rows, or when you press such a key
+  on its row. Examples are `Enter`, `Tab`, `n`, `g` and a click. The rows
+  that `j` `k`, the arrows and the wheel only pass do not count.
+- `Alt-Tab` selects the row and shows the Agent view. It expands the
+  parents of a collapsed bead. During the focus, the focus goes to the
+  agent or the terminal of the row, and the agent does not get the key.
+- `Alt-Tab` skips an agent that exited, a terminal that ended, and a row
+  that the filter hides. When no other agent or terminal is left, the
+  status bar shows a message, and the focus stays.
+
+On macOS, `Option` must send `Alt`, as for the number keys. On Linux, the
+desktop often uses `Alt-Tab` to change the window. Then map another key in
+your terminal to `Esc` and `Tab`, for example
+`keybind = ctrl+tab=text:\x1b\t` in Ghostty or
+`map ctrl+tab send_text all \x1b\t` in kitty.
 
 ## The mouse
 

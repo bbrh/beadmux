@@ -913,6 +913,17 @@ pub struct App {
     alt_held: bool,
     /// The user holds AltGr, in the full kitty keyboard protocol.
     alt_gr_held: bool,
+    /// The panes that the user used, the most recent first: agent sessions
+    /// and terminals by name. `Alt-Tab` goes back to them (9.12).
+    recent: Vec<String>,
+    /// The live pane of the selected row at the last sync.
+    pane: Option<String>,
+    /// The selection came to [`Self::pane`] with a move by rows, and no
+    /// other key came after it: the selection only passes the row.
+    pane_passing: bool,
+    /// The current message moved the selection by rows: `j` `k`, the
+    /// arrows, or the wheel over the tree.
+    stepped: bool,
     /// The selected row of the project section, if any. The tree keeps its
     /// own selection.
     project_row: Option<ProjectRow>,
@@ -995,6 +1006,10 @@ impl App {
             exit_key: exit_key.as_ref().copied().unwrap_or_default(),
             alt_held: false,
             alt_gr_held: false,
+            recent: Vec::new(),
+            pane: None,
+            pane_passing: false,
+            stepped: false,
             project_row: None,
             agents: init.agents,
             default_agent: init.default_agent,
@@ -1640,6 +1655,7 @@ impl App {
     /// Moves the selection by `delta` rows, as `delta` presses of `↓`, or of
     /// `↑` for a negative value.
     fn select_by(&mut self, delta: isize) {
+        self.stepped = true;
         for _ in 0..delta.unsigned_abs() {
             if delta < 0 {
                 self.select_up();
@@ -1926,6 +1942,10 @@ impl App {
         {
             self.focus = None;
             self.go_to_number(n);
+            return true;
+        }
+        if recent::is_last_pane_key(&key) && self.overlay.is_none() && !exits {
+            self.go_to_last_pane(cmds);
             return true;
         }
         self.on_press(key, cmds);
@@ -4041,6 +4061,14 @@ fn number_key(key: &KeyEvent) -> Option<usize> {
 pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     let mut changed = true;
+    let input = match &msg {
+        Msg::Key(key) => {
+            key.kind != KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_))
+        }
+        Msg::Mouse(mouse) => mouse.kind != MouseEventKind::Moved,
+        Msg::Paste(_) => true,
+        _ => false,
+    };
     match msg {
         Msg::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => changed = app.on_modifier(key),
         Msg::Key(key) => changed = app.on_key(key, &mut cmds),
@@ -4151,6 +4179,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::PullRequests { scope, result } => app.on_prs(scope, result),
     }
     app.sync(&mut cmds);
+    app.sync_recent(input);
     app.dirty |= changed;
     cmds
 }
@@ -4158,6 +4187,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 mod actions;
 mod form;
 mod prs;
+mod recent;
 mod start;
 mod terminals;
 
@@ -4170,6 +4200,8 @@ pub use start::{StartChoice, StartField, StartForm, StartRow};
 mod mouse_tests;
 #[cfg(test)]
 mod pr_tests;
+#[cfg(test)]
+mod recent_tests;
 #[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]

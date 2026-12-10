@@ -3212,6 +3212,7 @@ terminal too.
   the tree panel ends the focus first, and then selects the row (9.9).
   `Alt-0` to `Alt-9` also end the focus first, and then select the row
   (9.11). When the exit key is an `Alt` digit, the exit key wins.
+  `Alt-Tab` moves the focus to the last pane (9.12).
   When the agent exits, when its session goes away, or when its bead
   leaves the tree, the focus ends with a message. The focus on a terminal
   ends with a message when the terminal ends or its row is not selected.
@@ -3885,9 +3886,45 @@ when the tree shows the hints:
 A key or a mouse event without `Alt` ends the hints, also when the
 terminal lost the release of `Alt`. The TUI turns on the focus reports of
 the terminal (mode 1004): when the window loses the focus, for example at
-`Alt-Tab`, the hints end. The hints show only in the tree view, not in a
+a window change of the desktop, the hints end. The hints show only in the tree view, not in a
 dialog or during the live focus. A key release changes nothing on the
 screen, so it causes no redraw.
+
+### 9.12 The last pane
+
+`Alt-Tab` selects the pane that the user used before the current pane, as
+`Alt-Tab` on a desktop selects the last window. A pane is a live agent
+session or a terminal (8.14). A second `Alt-Tab` goes back, so the key
+changes between two panes.
+
+- The TUI keeps a history of the used panes by name, the most recent
+  first, with at most 8 names. After each message, the TUI compares the
+  live pane of the selected row with the pane after the last message.
+  When the pane changes, the old pane goes to the front of the history if
+  the user used it.
+- The user used a pane when the selection came to its row with an input
+  that is not a move by rows, or when such an input came while the row
+  was selected. An input is a key press, a mouse event or a paste. A move
+  by rows is `j` `k`, `J` `K`, the arrows, `↑` `↓` in the filter, and the
+  wheel over the tree. Thus the rows that a move only passes do not go
+  into the history. A key release, a modifier key alone and a message of
+  a background task are not inputs.
+- `Alt-Tab` takes the first pane of the history that is not the pane of
+  the selected row, that runs, and that has a row on the screen: in the
+  project section, in the pull request section, or below a bead that the
+  filter shows. `Alt-Tab` selects the row, expands the ancestors of the
+  bead, and shows the Agent view. An agent session of a group (9.5) gets
+  its session row.
+- During the live focus (9.4), `Alt-Tab` ends the focus, selects the row
+  and gives the focus to the pane. The agent does not get the key. When
+  the exit key is `Alt-Tab`, the exit key wins.
+- When the history has no such pane, `Alt-Tab` shows a message. The
+  selection and the focus stay.
+- A dialog takes `Alt-Tab` for itself.
+- The terminal sends `Alt-Tab` as `ESC` and `Tab`, or in the kitty
+  keyboard protocol as `CSI 9;3u`. A desktop that uses `Alt-Tab` to change
+  the window does not send it to the terminal. Then a key binding of the
+  terminal can send `ESC` and `Tab` for another key.
 
 ## 10. Persistence and start-up
 
