@@ -89,6 +89,11 @@ commit gives `±` again.
   agent, or else the start time. Select the row to see the agent in the
   right panel. `Enter`, `f`, `x`, `r`, `D` and `u` act on the agent of the
   row. The bead row keeps its own selected session. See ARCHITECTURE 9.5.
+- Go back to the last agent or terminal with `Alt-Tab`. A second
+  `Alt-Tab` goes back again, so the key changes between two agents, two
+  terminals, or an agent and a terminal. During the focus, the focus goes
+  with the selection. The rows that `j` `k` only pass do not count. See
+  [keys.md](keys.md#the-last-pane).
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting

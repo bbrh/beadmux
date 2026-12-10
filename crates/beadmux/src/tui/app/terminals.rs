@@ -48,7 +48,7 @@ impl App {
     }
 
     /// The row that a terminal belongs to: its bead, or [`PROJECT_ID`].
-    fn terminal_owner(&self, terminal: &TerminalView) -> BeadId {
+    pub(super) fn terminal_owner(&self, terminal: &TerminalView) -> BeadId {
         let known = |bead: &BeadId| self.tree.as_ref().is_some_and(|t| t.bead(bead).is_some());
         match terminal.bead_id.as_deref().map(BeadId::from) {
             Some(bead) if known(&bead) => bead,
@@ -147,7 +147,8 @@ impl App {
         }
     }
 
-    /// A click on a terminal row of `bead`, or of the project section.
+    /// Selects the terminal row `name` of `bead`, or of the project
+    /// section: a click on the row, or `Alt-Tab`.
     pub(super) fn click_terminal(&mut self, bead: BeadId, name: String) {
         if bead == PROJECT_ID {
             self.project_row = Some(ProjectRow::Terminal);

@@ -41,6 +41,8 @@ pub enum When {
     PrSection,
     /// A pull request row is selected, and tmux is available.
     Review,
+    /// The user used another agent or terminal before, and it runs.
+    LastPane,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -69,6 +71,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("H L  ⇧← ⇧→", "Collapse or expand all beads", When::Always),
             ("n N", "Next or previous agent that waits", When::Waiting),
             ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
+            (
+                "⌥tab",
+                "Go to the agent or terminal that you used before",
+                When::LastPane,
+            ),
         ],
     ),
     (

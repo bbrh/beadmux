@@ -214,6 +214,7 @@ fn usable(app: &App, when: When) -> bool {
         When::Wide => !app.is_narrow(),
         When::PrList => app.pr_list_on(),
         When::PrSection => app.pr_section_selected(),
+        When::LastPane => app.last_pane().is_some(),
     }
 }
 
