@@ -58,6 +58,12 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Go to the project root or to the last bead",
                 When::Always,
             ),
+            ("⌥0", "Go to the project root", When::Always),
+            (
+                "⌥1-⌥9",
+                "Go to a root bead in progress, then a closed one",
+                When::Always,
+            ),
             ("h l  ← →", "Collapse or expand a bead", When::Bead),
             ("space", "Collapse or expand a bead", When::Bead),
             ("H L  ⇧← ⇧→", "Collapse or expand all beads", When::Always),

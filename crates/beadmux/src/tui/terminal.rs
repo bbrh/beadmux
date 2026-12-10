@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -79,7 +80,7 @@ fn restore() -> io::Result<()> {
 }
 
 /// Writes the end of the TUI mode: the mouse capture, the bracketed paste,
-/// the alternate screen and the terminal title. The pop gives back the title
+/// the focus reports, the alternate screen and the terminal title. The pop gives back the title
 /// of the user only once for each push.
 fn leave(out: &mut impl Write) -> io::Result<()> {
     let mouse = if MOUSE.swap(false, Ordering::SeqCst) {
@@ -87,7 +88,13 @@ fn leave(out: &mut impl Write) -> io::Result<()> {
     } else {
         Ok(())
     };
-    let screen = execute!(out, DisableBracketedPaste, LeaveAlternateScreen, Show);
+    let screen = execute!(
+        out,
+        DisableBracketedPaste,
+        DisableFocusChange,
+        LeaveAlternateScreen,
+        Show
+    );
     let title = if TITLE.swap(false, Ordering::SeqCst) {
         out.write_all(POP_TITLE).and_then(|()| out.flush())
     } else {
@@ -113,7 +120,14 @@ fn setup(mouse: bool, project: &str) -> io::Result<()> {
 /// Writes the start of the TUI mode. [`leave`] writes its end. [`title`]
 /// makes the terminal title from the project name `project`.
 fn enter(out: &mut impl Write, mouse: bool, project: &str) -> io::Result<()> {
-    execute!(out, EnterAlternateScreen, EnableBracketedPaste, Hide)?;
+    // The focus reports end a held `Alt` that another window took (9.11).
+    execute!(
+        out,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange,
+        Hide
+    )?;
     if !TITLE.load(Ordering::SeqCst) {
         out.write_all(PUSH_TITLE)?;
         TITLE.store(true, Ordering::SeqCst);
@@ -126,6 +140,38 @@ fn enter(out: &mut impl Write, mouse: bool, project: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The keyboard enhancement flags of the kitty protocol that bdm pushes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMode {
+    /// No flags: the legacy key encoding.
+    Plain,
+    /// The terminal reports `Shift-Enter`, for the live focus and the bead
+    /// form.
+    Disambiguate,
+    /// The terminal also reports each key as an escape code, with its
+    /// release, and a modifier key alone. bdm sees a held `Alt` for the
+    /// number hints.
+    AllKeys,
+}
+
+impl KeyMode {
+    fn flags(self) -> Option<KeyboardEnhancementFlags> {
+        let disambiguate = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        match self {
+            Self::Plain => None,
+            Self::Disambiguate => Some(disambiguate),
+            // The alternate keys give `J` for `Shift-j`, as the legacy
+            // encoding does.
+            Self::AllKeys => Some(
+                disambiguate
+                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                    | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS,
+            ),
+        }
+    }
+}
+
 /// The terminal in TUI mode. Dropping it restores the terminal.
 pub struct Term {
     terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -133,6 +179,8 @@ pub struct Term {
     /// The terminal supports the keyboard enhancement of the kitty
     /// protocol. The query must run before the event stream starts.
     can_enhance: bool,
+    /// The mode of the flags that bdm pushed last.
+    key_mode: KeyMode,
     /// The setting `ui.mouse`: a resume turns the mouse capture on again.
     mouse: bool,
     /// The project name for the terminal title: a resume sets the title
@@ -152,6 +200,7 @@ impl Term {
                 terminal,
                 active: true,
                 can_enhance: supports_keyboard_enhancement().unwrap_or(false),
+                key_mode: KeyMode::Plain,
                 mouse,
                 project: project.to_owned(),
             }),
@@ -171,22 +220,28 @@ impl Term {
         Ok(())
     }
 
-    /// Turns the keyboard enhancement on or off. bdm turns it on only for
-    /// the live focus and the new bead form: then the terminal reports
-    /// Shift-Enter. The agent gets `S-Enter`, and the form starts a new
-    /// line. A terminal without the kitty protocol keeps its keys.
-    pub fn set_key_enhancement(&mut self, on: bool) -> io::Result<()> {
-        if !self.can_enhance || !self.active || ENHANCED.load(Ordering::SeqCst) == on {
+    /// Changes the keyboard enhancement flags. A terminal without the kitty
+    /// protocol keeps its keys.
+    pub fn set_key_mode(&mut self, mode: KeyMode) -> io::Result<()> {
+        if !self.can_enhance || !self.active {
             return Ok(());
         }
-        if on {
-            let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        // A suspend pops the flags.
+        let current = if ENHANCED.load(Ordering::SeqCst) {
+            self.key_mode
+        } else {
+            KeyMode::Plain
+        };
+        if current == mode {
+            return Ok(());
+        }
+        pop_enhancement()?;
+        if let Some(flags) = mode.flags() {
             execute!(stdout(), PushKeyboardEnhancementFlags(flags))?;
             ENHANCED.store(true, Ordering::SeqCst);
-            Ok(())
-        } else {
-            pop_enhancement()
         }
+        self.key_mode = mode;
+        Ok(())
     }
 
     pub fn bell(&mut self) -> io::Result<()> {
@@ -240,6 +295,12 @@ mod tests {
 
     const TITLE_TEXT: &str = "myapp \u{b7} bdm";
 
+    fn has_mouse_mode(text: &str) -> bool {
+        ["1000", "1002", "1003", "1006"]
+            .iter()
+            .any(|mode| text.contains(&format!("\x1b[?{mode}")))
+    }
+
     /// The only test that uses [`MOUSE`] and [`TITLE`].
     #[test]
     fn enter_and_leave_write_balanced_sequences() {
@@ -263,6 +324,9 @@ mod tests {
             let off = at(&format!("\x1b[?{mode}l"));
             assert!(at("\x1b[?1049h") < on && on < off && off < at("\x1b[?1049l"));
         }
+        let focus_on = at("\x1b[?1004h");
+        let focus_off = at("\x1b[?1004l");
+        assert!(at("\x1b[?1049h") < focus_on && focus_on < focus_off);
         let push = at("\x1b[22;0t");
         let set = at(&format!("\x1b]0;{TITLE_TEXT}\x07"));
         let pop = at("\x1b[23;0t");
@@ -272,7 +336,7 @@ mod tests {
 
         let text = session(false);
         assert!(text.contains("\x1b[?1049l"), "{text:?}");
-        assert!(!text.contains("\x1b[?100"), "no mouse mode: {text:?}");
+        assert!(!has_mouse_mode(&text), "no mouse mode: {text:?}");
         assert!(
             text.contains(&format!("\x1b]0;{TITLE_TEXT}\x07")),
             "{text:?}"
@@ -283,7 +347,7 @@ mod tests {
         let mut out = Vec::new();
         leave(&mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains("\x1b[?100"), "{text:?}");
+        assert!(!has_mouse_mode(&text), "{text:?}");
         assert!(!text.contains("\x1b[23;0t"), "{text:?}");
 
         // An attach: leave, then enter. The title comes back each time.

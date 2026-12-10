@@ -44,7 +44,7 @@ use tokio::time::MissedTickBehavior;
 use self::app::{AgentChoice, App, AppInit, Cmd, EditorTarget, Msg, Overlay, ProjectInfo, update};
 use self::editor::Editor;
 use self::exec::Executor;
-use self::terminal::Term;
+use self::terminal::{KeyMode, Term};
 use crate::context::{AppContext, ToolState};
 
 /// The interval of the scroll timer while a selection drag is past the top
@@ -195,8 +195,14 @@ async fn main_loop(
         }
         // Shift-Enter needs the keyboard enhancement: the live focus sends it
         // to the agent, and the bead form starts a new line.
-        let enhance = app.focus.is_some() || matches!(app.overlay, Some(Overlay::BeadForm(_)));
-        term.set_key_enhancement(enhance)?;
+        let mode = if app.focus.is_some() || matches!(app.overlay, Some(Overlay::BeadForm(_))) {
+            KeyMode::Disambiguate
+        } else if app.wants_all_keys() {
+            KeyMode::AllKeys
+        } else {
+            KeyMode::Plain
+        };
+        term.set_key_mode(mode)?;
         if app.take_dirty() {
             term.draw(app)?;
         }
@@ -220,6 +226,7 @@ async fn main_loop(
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
                 Some(Ok(Event::Resize(w, h))) => Msg::Resize(w, h),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
+                Some(Ok(Event::FocusLost)) => Msg::FocusLost,
                 // The capture reports each move of the mouse.
                 Some(Ok(Event::Mouse(mouse))) if moves || mouse.kind != MouseEventKind::Moved => {
                     Msg::Mouse(mouse)

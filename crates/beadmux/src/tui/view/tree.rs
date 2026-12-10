@@ -119,7 +119,19 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         })
         .collect();
     let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    let numbers: HashMap<BeadId, usize> = if app.number_hints_shown() {
+        (1..)
+            .zip(app.number_targets())
+            .map(|(n, id)| (id, n))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     for ((y, line), pr_row) in (area.y..area.bottom()).zip(&lines).zip(&mut pr_rows) {
+        let number = match *line {
+            TreeLine::Bead(i) => numbers.get(&rows[i].id).copied(),
+            _ => None,
+        };
         let (line, band) = match *line {
             TreeLine::Bead(i) => {
                 let line = parts[i].take().map_or_else(Line::default, |parts| {
@@ -153,6 +165,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
+        if let Some(n) = number {
+            number_hint(area.x, y, n, buf);
+        }
     }
     if app.filter_line() {
         let y = beads_area.y + height;
@@ -256,7 +271,9 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
         })
         .collect();
     let pr_columns = prs::columns(&pr_rows.iter().flatten().collect::<Vec<_>>(), width);
+    let hints = app.number_hints_shown();
     for ((y, line), pr_row) in (area.y..area.bottom()).zip(lines).zip(&mut pr_rows) {
+        let hint = hints && matches!(*line, TreeLine::ProjectTitle);
         let (line, selected) = match *line {
             TreeLine::ProjectTitle => {
                 let title = section_title(
@@ -300,6 +317,18 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
             select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
+        if hint {
+            number_hint(area.x, y, 0, buf);
+        }
+    }
+}
+
+/// Draws the number of `Alt-<n>` over the first cell of a row. The cell
+/// holds the expand arrow of a root bead, or `⌂` of the title row.
+fn number_hint(x: u16, y: u16, n: usize, buf: &mut Buffer) {
+    if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
+        cell.set_symbol(&n.to_string())
+            .set_style(theme::number_hint());
     }
 }
 

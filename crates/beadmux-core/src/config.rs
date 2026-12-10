@@ -487,6 +487,20 @@ pub enum PrScope {
     Off,
 }
 
+/// When the tree shows the numbers of `Alt-0` to `Alt-9` (`ui.number_hints`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NumberHints {
+    /// While the user holds `Alt`. Only a terminal with the full kitty
+    /// keyboard protocol reports a held `Alt`.
+    #[default]
+    Auto,
+    /// All the time.
+    Always,
+    /// Never.
+    Never,
+}
+
 /// The permitted values of `ui.tree_width`, in percent of the screen width.
 pub const TREE_WIDTH_RANGE: RangeInclusive<u16> = 10..=90;
 
@@ -528,6 +542,8 @@ pub struct UiConfig {
     /// The open pull requests of the pull request section at the start. `M`
     /// changes between `mine` and `all`.
     pub pull_requests: PrScope,
+    /// When the tree shows the numbers of `Alt-0` to `Alt-9`.
+    pub number_hints: NumberHints,
 }
 
 impl Default for UiConfig {
@@ -544,6 +560,7 @@ impl Default for UiConfig {
             terminal_command: Vec::new(),
             editor: None,
             pull_requests: PrScope::Mine,
+            number_hints: NumberHints::Auto,
         }
     }
 }
@@ -689,6 +706,7 @@ const UI_KEYS: &[&str] = &[
     "terminal_command",
     "editor",
     "pull_requests",
+    "number_hints",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",

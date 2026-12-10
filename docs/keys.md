@@ -6,6 +6,8 @@ Press `?` in `bdm` to see and search these keys.
 | --- | --- |
 | `j` `k` or `↓` `↑` | Move the selection |
 | `g` `G` or `Home` `End` | Go to the title row `⌂ Project root` or to the last bead |
+| `Alt-0` | Go to the title row `⌂ Project root`. Also during the focus on an agent: the focus ends first. See [The number keys](#the-number-keys) |
+| `Alt-1` to `Alt-9` | Go to a root bead: first the root beads in progress, from the top, then the closed root beads when `a` shows them. Also during the focus on an agent |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the selection 13 rows down or up |
 | `h` `l` or `←` `→` | Collapse or expand a bead. On the section `Pull requests`, hide or show its rows (also space) |
 | `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
@@ -41,6 +43,36 @@ Press `?` in `bdm` to see and search these keys.
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
+
+## The number keys
+
+`Alt-0` to `Alt-9` work as `Cmd` and a digit in a browser. Only root
+beads get a number. Child beads and open beads get no number.
+
+Hold `Alt` to see the numbers in the tree (setting `ui.number_hints`,
+default `auto`). Each number replaces the expand arrow of its row, or `⌂`
+of the title row. Only a terminal with the kitty keyboard protocol tells
+`bdm` that `Alt` is held: kitty, Ghostty, WezTerm and foot. In other
+terminals the keys work, but the numbers do not show. Set
+`ui.number_hints = "always"` to see the numbers all the time.
+
+With `auto`, keys that you type with AltGr, for example `[` on a German
+layout, do nothing in the tree view. The terminal does not tell `bdm` the
+character. Set `ui.number_hints` to `always` or `never` to use these keys.
+
+On macOS, `Option` must send `Alt`:
+
+| Terminal | Setting |
+| --- | --- |
+| iTerm2 | Profiles > Keys > Left Option key: Esc+ |
+| Ghostty | `macos-option-as-alt = true` |
+| kitty | `macos_option_as_alt yes` |
+| WezTerm | `send_composed_key_when_left_alt_is_pressed = false` |
+| macOS Terminal | Settings > Profiles > Keyboard > Use Option as Meta key |
+
+To use `Cmd` and a digit, map the key in your terminal to `Alt` and the
+digit, for example `keybind = cmd+1=esc:1` in Ghostty or
+`map cmd+1 send_text all \x1b1` in kitty.
 
 ## The mouse
 
