@@ -159,6 +159,11 @@ commit gives `±` again.
   the same. Some terminals send `Alt-b` and `Alt-f` for `Option-←` and
   `Option-→`: these keys also move one word. In a multi-line field, a word
   move continues on the line above or below.
+- Paragraph moves in the multi-line fields of the bead form. `Alt-↑` moves
+  the cursor to the start of the paragraph, then to the start of the
+  paragraph above. `Alt-↓` moves the cursor to the end of the paragraph,
+  then to the end of the paragraph below. A paragraph is a group of lines
+  between blank lines.
 
 ## The project root
 

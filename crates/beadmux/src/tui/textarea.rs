@@ -123,6 +123,56 @@ impl TextArea {
         true
     }
 
+    /// Moves the cursor to the start of the paragraph. At the start of a
+    /// paragraph, or between two paragraphs, moves the cursor to the start of
+    /// the paragraph above. A paragraph is a group of lines between blank
+    /// lines. Returns false when no paragraph starts above the cursor.
+    pub fn paragraph_up(&mut self) -> bool {
+        let blank: Vec<bool> = self.lines().map(|l| is_blank(l.value())).collect();
+        let is_start = |j: usize| {
+            !blank.get(j).copied().unwrap_or(true)
+                && (j == 0 || blank.get(j - 1).copied().unwrap_or(true))
+        };
+        let line = self.above.len();
+        let end = if self.current.cursor() > 0 {
+            line + 1
+        } else {
+            line
+        };
+        let Some(start) = (0..end).rev().find(|&j| is_start(j)) else {
+            return false;
+        };
+        self.go_to(start, 0);
+        true
+    }
+
+    /// Moves the cursor to the end of the paragraph. At the end of a
+    /// paragraph, or between two paragraphs, moves the cursor to the end of
+    /// the paragraph below. Returns false when no paragraph ends below the
+    /// cursor.
+    pub fn paragraph_down(&mut self) -> bool {
+        let blank: Vec<bool> = self.lines().map(|l| is_blank(l.value())).collect();
+        let is_end = |j: usize| {
+            !blank.get(j).copied().unwrap_or(true) && blank.get(j + 1).copied().unwrap_or(true)
+        };
+        let line = self.above.len();
+        let at_end = self.current.cursor() == self.current.value().chars().count();
+        let from = if at_end { line + 1 } else { line };
+        let Some(end) = (from..blank.len()).find(|&j| is_end(j)) else {
+            return false;
+        };
+        self.go_to(end, usize::MAX);
+        true
+    }
+
+    /// Moves the cursor to the line `line`, from 0, in the column `column`.
+    fn go_to(&mut self, line: usize, column: usize) {
+        while self.above.len() > line && self.up() {}
+        while self.above.len() < line && self.down() {}
+        self.set_cursor(column);
+        self.goal = None;
+    }
+
     /// Applies an edit key. Backspace at the start of a line and Delete at
     /// the end of a line join two lines. Left and Right, also by words, go
     /// across lines.
@@ -221,6 +271,11 @@ impl TextArea {
 fn split(s: &str, index: usize) -> (String, String) {
     let at = s.char_indices().nth(index).map_or(s.len(), |(i, _)| i);
     (s[..at].to_owned(), s[at..].to_owned())
+}
+
+/// True when a line has only spaces or no characters.
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
 }
 
 /// True when `c` is a character of a word, as `tui_input` counts the words.
@@ -399,6 +454,47 @@ mod tests {
         press(&mut area, KeyCode::End);
         press_with(&mut area, KeyCode::Right, KeyModifiers::CONTROL);
         assert_eq!(cursor(&area), (1, 0), "a word at the start of the line");
+    }
+
+    #[test]
+    fn paragraph_moves_go_to_the_start_and_the_end_of_paragraphs() {
+        let text = "one\ntwo\n\n  \nthree\nfour\n\nfive";
+        let mut area = TextArea::new(text);
+        assert_eq!(cursor(&area), (7, 4));
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (7, 0), "the start of the paragraph");
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (4, 0), "a line with spaces is blank");
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (0, 0));
+        assert!(!area.paragraph_up(), "no paragraph above");
+        assert_eq!(cursor(&area), (0, 0));
+
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (1, 3), "the end of the paragraph");
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (5, 4));
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (7, 4));
+        assert!(!area.paragraph_down(), "no paragraph below");
+        assert_eq!(area.value(), text);
+
+        assert!(area.up());
+        assert_eq!(cursor(&area), (6, 0), "the goal column is 4");
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (4, 0), "from a blank line");
+        assert!(area.down());
+        assert_eq!(cursor(&area), (5, 0), "the paragraph move clears the goal");
+        assert!(area.up());
+        assert!(area.up());
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (5, 4), "from a blank line");
+
+        let mut area = TextArea::new("\n\nfirst");
+        press(&mut area, KeyCode::Home);
+        assert!(!area.paragraph_up(), "only blank lines above");
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (2, 5));
     }
 
     #[test]

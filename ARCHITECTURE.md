@@ -3319,6 +3319,13 @@ terminal too.
   keys for `Option-←` and `Option-→`. In a multi-line field, a word move at
   the start of a line goes to the last word of the line above. At the end
   of a line, it goes to the first word of the line below.
+- In a multi-line field, `Alt-↑` moves the cursor to the start of the
+  paragraph, and from the start to the start of the paragraph above.
+  `Alt-↓` moves the cursor to the end of the paragraph, and from the end to
+  the end of the paragraph below. A paragraph is a group of lines between
+  blank lines. A line with only spaces is blank. When no paragraph starts
+  above or ends below the cursor, these keys select the field above or
+  below, as `↑` and `↓` do.
 - The parent choices of a new bead are no parent, the parent of the
   selected bead and the selected bead. The default is the selected bead when
   it is an epic, else the parent of the selected bead. `Enter` sends

@@ -2570,6 +2570,35 @@ fn new_bead_description_has_more_lines() {
 }
 
 #[test]
+fn alt_arrows_move_the_cursor_by_paragraphs_in_the_form() {
+    use crossterm::event::KeyModifiers;
+
+    let alt = KeyModifiers::ALT;
+    let mut app = loaded(120, 30);
+    press(&mut app, '+');
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, Msg::Paste("one\ntwo\n\nthree".to_owned()));
+    update(&mut app, key_with(KeyCode::Up, alt));
+    type_text(&mut app, "a");
+    update(&mut app, key_with(KeyCode::Up, alt));
+    update(&mut app, key_with(KeyCode::Up, alt));
+    type_text(&mut app, "b");
+    update(&mut app, key_with(KeyCode::Down, alt));
+    type_text(&mut app, "c");
+    assert_eq!(form(&app).description.value(), "bone\ntwoc\n\nathree");
+
+    update(&mut app, key_with(KeyCode::Up, alt));
+    update(&mut app, key_with(KeyCode::Up, alt));
+    assert_eq!(form(&app).field, FormField::Title, "no paragraph above");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key_with(KeyCode::Down, alt));
+    update(&mut app, key_with(KeyCode::Down, alt));
+    assert_eq!(form(&app).field, FormField::Description);
+    update(&mut app, key_with(KeyCode::Down, alt));
+    assert_eq!(form(&app).field, FormField::Design, "no paragraph below");
+}
+
+#[test]
 fn new_bead_form_defaults_follow_the_selection() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m");
