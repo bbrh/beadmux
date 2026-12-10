@@ -215,7 +215,7 @@ input.
 | `vt100` | Keeps a copy of the screen of the pane in the Agent view, from the tmux control mode output (8.7). |
 | `pulldown-cmark` | Markdown in the Details view, with a small ratatui renderer. |
 | `nucleo-matcher` | Fuzzy filter of the tree. |
-| `tui-input` | One-line inputs: the filter, the help search, the close reason and the one-line fields of the bead form. |
+| `tui-input` | One-line inputs: the filter, the help search, the close reason, the branch field of the start window and the one-line fields of the bead form. `textarea::input_request` adds `Alt-←` `Alt-→` (also `Alt-b` `Alt-f`) to its keys: they move the cursor one word. |
 | `base64` | The text of the OSC 52 sequence that sets the clipboard of the terminal (9.9). |
 | `uuid` | The session id that `bdm` gives to Claude Code. |
 | `directories` | Platform paths. |
@@ -3314,6 +3314,18 @@ terminal too.
   multi-line field, `↑` and `↓` move the cursor one line, and select a field
   only from the first line and the last line. A paste keeps its line breaks.
   In a one-line field, a line break of a paste becomes a space.
+- In all text fields, `Alt-←` `Alt-→` and `Ctrl-←` `Ctrl-→` move the cursor
+  one word. `Alt-b` and `Alt-f` do the same, because some terminals send these
+  keys for `Option-←` and `Option-→`. In a multi-line field, a word move at
+  the start of a line goes to the last word of the line above. At the end
+  of a line, it goes to the first word of the line below.
+- In a multi-line field, `Alt-↑` moves the cursor to the start of the
+  paragraph, and from the start to the start of the paragraph above.
+  `Alt-↓` moves the cursor to the end of the paragraph, and from the end to
+  the end of the paragraph below. A paragraph is a group of lines between
+  blank lines. A line with only spaces is blank. When no paragraph starts
+  above or ends below the cursor, these keys select the field above or
+  below, as `↑` and `↓` do.
 - The parent choices of a new bead are no parent, the parent of the
   selected bead and the selected bead. The default is the selected bead when
   it is an epic, else the parent of the selected bead. `Enter` sends

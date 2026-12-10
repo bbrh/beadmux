@@ -2,12 +2,11 @@
 //! change of the selected bead (`e`).
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, NewBead, clean_labels};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use tui_input::backend::crossterm::EventHandler;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
 use super::{App, BeadAction, Cmd, EditorTarget, Level, Overlay, is_editor_key};
-use crate::tui::textarea::TextArea;
+use crate::tui::textarea::{self, TextArea};
 
 /// The types that the form offers, with their keys.
 const BEAD_TYPES: [(&str, char); 5] = [
@@ -291,14 +290,20 @@ impl BeadForm {
         }
     }
 
-    /// `↑` or `↓`: moves the cursor one line in a multi-line field. On the
-    /// first or the last line, and in the other fields, selects the
-    /// previous or the next field.
-    fn arrow(&mut self, down: bool) {
+    /// `↑` or `↓`: moves the cursor one line in a multi-line field. With
+    /// `paragraph` (`Alt-↑` or `Alt-↓`), moves the cursor to the start or the
+    /// end of a paragraph. When the cursor cannot move, and in the other
+    /// fields, selects the previous or the next field.
+    fn arrow(&mut self, down: bool, paragraph: bool) {
         let field = self.field;
         let moved = self
             .text_mut(field)
-            .is_some_and(|area| if down { area.down() } else { area.up() });
+            .is_some_and(|area| match (down, paragraph) {
+                (false, false) => area.up(),
+                (true, false) => area.down(),
+                (false, true) => area.paragraph_up(),
+                (true, true) => area.paragraph_down(),
+            });
         if !moved {
             self.field = self.field.step(down);
         }
@@ -312,7 +317,7 @@ impl BeadForm {
             return;
         }
         if let Some(input) = self.input_mut(field) {
-            input.handle_event(&Event::Key(key));
+            textarea::edit(input, key);
             return;
         }
         let left = matches!(key.code, KeyCode::Left | KeyCode::Char('h'));
@@ -562,7 +567,10 @@ impl App {
             }
             KeyCode::Tab => form.field = form.field.step(true),
             KeyCode::BackTab => form.field = form.field.step(false),
-            KeyCode::Down | KeyCode::Up => form.arrow(key.code == KeyCode::Down),
+            KeyCode::Down | KeyCode::Up => {
+                let paragraph = key.modifiers == KeyModifiers::ALT;
+                form.arrow(key.code == KeyCode::Down, paragraph);
+            }
             _ => form.edit(key),
         }
         Some(Overlay::BeadForm(form))

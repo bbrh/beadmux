@@ -1,13 +1,36 @@
-//! A text input with more than one line. Each line is a one-line input, so
-//! the keys in a line are the keys of the one-line inputs.
+//! A text input with more than one line, and the edit keys of all text
+//! inputs. Each line is a one-line input, so the keys in a line are the keys
+//! of the one-line inputs.
 
 use std::mem;
 
-use crossterm::event::{Event, KeyEvent};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tui_input::backend::crossterm::to_input_request;
-use tui_input::{Input, InputRequest};
+use tui_input::{Input, InputRequest, StateChanged};
 
 use crate::tui::text;
+
+/// Maps a key to an edit of a one-line input. These are the keys of
+/// `tui_input`, and also `Alt-←` and `Alt-→`, which move the cursor one
+/// word. Some terminals send `Alt-b` and `Alt-f` for `Option-←` and
+/// `Option-→`, so these keys also move the cursor one word.
+pub fn input_request(key: KeyEvent) -> Option<InputRequest> {
+    let pressed = matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat);
+    if pressed && key.modifiers == KeyModifiers::ALT {
+        match key.code {
+            KeyCode::Left | KeyCode::Char('b') => return Some(InputRequest::GoToPrevWord),
+            KeyCode::Right | KeyCode::Char('f') => return Some(InputRequest::GoToNextWord),
+            _ => {}
+        }
+    }
+    to_input_request(&Event::Key(key))
+}
+
+/// Applies an edit key to a one-line input. Returns `None` when the key
+/// changes nothing.
+pub fn edit(input: &mut Input, key: KeyEvent) -> Option<StateChanged> {
+    input.handle(input_request(key)?)
+}
 
 /// The lines and the cursor. The cursor is in `current`.
 #[derive(Debug, Clone, Default)]
@@ -100,10 +123,61 @@ impl TextArea {
         true
     }
 
+    /// Moves the cursor to the start of the paragraph. At the start of a
+    /// paragraph, or between two paragraphs, moves the cursor to the start of
+    /// the paragraph above. A paragraph is a group of lines between blank
+    /// lines. Returns false when no paragraph starts above the cursor.
+    pub fn paragraph_up(&mut self) -> bool {
+        let blank: Vec<bool> = self.lines().map(|l| is_blank(l.value())).collect();
+        let is_start = |j: usize| {
+            !blank.get(j).copied().unwrap_or(true)
+                && (j == 0 || blank.get(j - 1).copied().unwrap_or(true))
+        };
+        let line = self.above.len();
+        let end = if self.current.cursor() > 0 {
+            line + 1
+        } else {
+            line
+        };
+        let Some(start) = (0..end).rev().find(|&j| is_start(j)) else {
+            return false;
+        };
+        self.go_to(start, 0);
+        true
+    }
+
+    /// Moves the cursor to the end of the paragraph. At the end of a
+    /// paragraph, or between two paragraphs, moves the cursor to the end of
+    /// the paragraph below. Returns false when no paragraph ends below the
+    /// cursor.
+    pub fn paragraph_down(&mut self) -> bool {
+        let blank: Vec<bool> = self.lines().map(|l| is_blank(l.value())).collect();
+        let is_end = |j: usize| {
+            !blank.get(j).copied().unwrap_or(true) && blank.get(j + 1).copied().unwrap_or(true)
+        };
+        let line = self.above.len();
+        let at_end = self.current.cursor() == self.current.value().chars().count();
+        let from = if at_end { line + 1 } else { line };
+        let Some(end) = (from..blank.len()).find(|&j| is_end(j)) else {
+            return false;
+        };
+        self.go_to(end, usize::MAX);
+        true
+    }
+
+    /// Moves the cursor to the line `line`, from 0, in the column `column`.
+    fn go_to(&mut self, line: usize, column: usize) {
+        while self.above.len() > line && self.up() {}
+        while self.above.len() < line && self.down() {}
+        self.set_cursor(column);
+        self.goal = None;
+    }
+
     /// Applies an edit key. Backspace at the start of a line and Delete at
-    /// the end of a line join two lines. Left and Right go across lines.
+    /// the end of a line join two lines. Left and Right, also by words, go
+    /// across lines.
     pub fn handle(&mut self, key: KeyEvent) {
-        let Some(request) = to_input_request(&Event::Key(key)) else {
+        let Some(request) = input_request(key) else {
             return;
         };
         let at_start = self.current.cursor() == 0;
@@ -131,6 +205,20 @@ impl TextArea {
             InputRequest::GoToNextChar if at_end => {
                 if self.down() {
                     self.set_cursor(0);
+                }
+            }
+            InputRequest::GoToPrevWord if at_start => {
+                if self.up() {
+                    self.set_cursor(usize::MAX);
+                    self.current.handle(InputRequest::GoToPrevWord);
+                }
+            }
+            InputRequest::GoToNextWord if at_end => {
+                if self.down() {
+                    self.set_cursor(0);
+                    if !self.current.value().chars().next().is_some_and(is_word) {
+                        self.current.handle(InputRequest::GoToNextWord);
+                    }
                 }
             }
             request => {
@@ -185,6 +273,16 @@ fn split(s: &str, index: usize) -> (String, String) {
     (s[..at].to_owned(), s[at..].to_owned())
 }
 
+/// True when a line has only spaces or no characters.
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+/// True when `c` is a character of a word, as `tui_input` counts the words.
+fn is_word(c: char) -> bool {
+    !c.is_whitespace() && !c.is_ascii_punctuation()
+}
+
 fn width(chars: &[char]) -> usize {
     chars.iter().map(|&c| text::char_width(c)).sum()
 }
@@ -229,6 +327,10 @@ mod tests {
 
     fn press(area: &mut TextArea, code: KeyCode) {
         area.handle(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn press_with(area: &mut TextArea, code: KeyCode, modifiers: KeyModifiers) {
+        area.handle(KeyEvent::new(code, modifiers));
     }
 
     fn cursor(area: &TextArea) -> (usize, usize) {
@@ -299,6 +401,100 @@ mod tests {
         assert!(area.down());
         assert!(!area.down(), "the last line");
         assert_eq!(cursor(&area), (2, 9));
+    }
+
+    #[test]
+    fn alt_and_ctrl_arrows_move_one_word_in_a_line() {
+        let alt = KeyModifiers::ALT;
+        let mut input = Input::new("one two-three".to_owned());
+        let mut edit_with = |code, modifiers| edit(&mut input, KeyEvent::new(code, modifiers));
+        assert!(edit_with(KeyCode::Left, alt).is_some());
+        assert!(edit_with(KeyCode::Left, alt).is_some());
+        assert!(edit_with(KeyCode::Left, alt).is_some());
+        assert_eq!(input.cursor(), 0);
+        assert_eq!(edit(&mut input, KeyEvent::new(KeyCode::Left, alt)), None);
+        for (code, modifiers, cursor) in [
+            (KeyCode::Right, alt, 4),
+            (KeyCode::Char('f'), alt, 8),
+            (KeyCode::Right, KeyModifiers::CONTROL, 13),
+            (KeyCode::Char('b'), alt, 8),
+            (KeyCode::Left, KeyModifiers::CONTROL, 4),
+        ] {
+            edit(&mut input, KeyEvent::new(code, modifiers));
+            assert_eq!(input.cursor(), cursor, "{modifiers:?} {code:?}");
+        }
+        assert_eq!(input.value(), "one two-three", "the moves do not type");
+        let mut release = KeyEvent::new(KeyCode::Left, alt);
+        release.kind = KeyEventKind::Release;
+        assert_eq!(input_request(release), None);
+    }
+
+    #[test]
+    fn word_moves_go_across_lines() {
+        let alt = KeyModifiers::ALT;
+        let mut area = TextArea::new("first line\n  - next");
+        press(&mut area, KeyCode::Home);
+        press_with(&mut area, KeyCode::Left, alt);
+        assert_eq!(cursor(&area), (0, 6), "the last word of the line above");
+        press_with(&mut area, KeyCode::Right, alt);
+        assert_eq!(cursor(&area), (0, 10));
+        press_with(&mut area, KeyCode::Right, alt);
+        assert_eq!(cursor(&area), (1, 4), "the first word of the line below");
+        press_with(&mut area, KeyCode::Right, alt);
+        assert_eq!(cursor(&area), (1, 8));
+        press_with(&mut area, KeyCode::Right, alt);
+        assert_eq!(cursor(&area), (1, 8), "no line below the last line");
+        assert_eq!(area.value(), "first line\n  - next");
+
+        let mut area = TextArea::new("a\nb");
+        press(&mut area, KeyCode::Home);
+        assert!(area.up());
+        press_with(&mut area, KeyCode::Left, KeyModifiers::CONTROL);
+        assert_eq!(cursor(&area), (0, 0), "no line above the first line");
+        press(&mut area, KeyCode::End);
+        press_with(&mut area, KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(cursor(&area), (1, 0), "a word at the start of the line");
+    }
+
+    #[test]
+    fn paragraph_moves_go_to_the_start_and_the_end_of_paragraphs() {
+        let text = "one\ntwo\n\n  \nthree\nfour\n\nfive";
+        let mut area = TextArea::new(text);
+        assert_eq!(cursor(&area), (7, 4));
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (7, 0), "the start of the paragraph");
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (4, 0), "a line with spaces is blank");
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (0, 0));
+        assert!(!area.paragraph_up(), "no paragraph above");
+        assert_eq!(cursor(&area), (0, 0));
+
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (1, 3), "the end of the paragraph");
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (5, 4));
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (7, 4));
+        assert!(!area.paragraph_down(), "no paragraph below");
+        assert_eq!(area.value(), text);
+
+        assert!(area.up());
+        assert_eq!(cursor(&area), (6, 0), "the goal column is 4");
+        assert!(area.paragraph_up());
+        assert_eq!(cursor(&area), (4, 0), "from a blank line");
+        assert!(area.down());
+        assert_eq!(cursor(&area), (5, 0), "the paragraph move clears the goal");
+        assert!(area.up());
+        assert!(area.up());
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (5, 4), "from a blank line");
+
+        let mut area = TextArea::new("\n\nfirst");
+        press(&mut area, KeyCode::Home);
+        assert!(!area.paragraph_up(), "only blank lines above");
+        assert!(area.paragraph_down());
+        assert_eq!(cursor(&area), (2, 5));
     }
 
     #[test]

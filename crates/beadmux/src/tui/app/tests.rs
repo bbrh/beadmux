@@ -200,6 +200,26 @@ fn capital_j_and_k_scroll_the_right_panel_on_a_narrow_screen() {
 }
 
 #[test]
+fn alt_arrows_move_the_cursor_of_the_filter_one_word() {
+    use crossterm::event::KeyModifiers;
+
+    let mut app = loaded(120, 30);
+    press(&mut app, '/');
+    type_text(&mut app, "one two");
+    update(&mut app, key_with(KeyCode::Left, KeyModifiers::ALT));
+    type_text(&mut app, "x");
+    assert_eq!(app.filter.query, "one xtwo");
+    update(&mut app, key_with(KeyCode::Char('b'), KeyModifiers::ALT));
+    type_text(&mut app, "y");
+    assert_eq!(app.filter.query, "one yxtwo");
+    update(&mut app, key_with(KeyCode::Char('b'), KeyModifiers::ALT));
+    update(&mut app, key_with(KeyCode::Char('b'), KeyModifiers::ALT));
+    update(&mut app, key_with(KeyCode::Right, KeyModifiers::ALT));
+    type_text(&mut app, "z");
+    assert_eq!(app.filter.query, "one zyxtwo");
+}
+
+#[test]
 fn filter_narrows_the_tree_and_escape_clears_it() {
     let mut app = loaded(120, 30);
     press(&mut app, '/');
@@ -2547,6 +2567,35 @@ fn new_bead_description_has_more_lines() {
         ),
         ("plan\nb", "x\ny", "n")
     );
+}
+
+#[test]
+fn alt_arrows_move_the_cursor_by_paragraphs_in_the_form() {
+    use crossterm::event::KeyModifiers;
+
+    let alt = KeyModifiers::ALT;
+    let mut app = loaded(120, 30);
+    press(&mut app, '+');
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, Msg::Paste("one\ntwo\n\nthree".to_owned()));
+    update(&mut app, key_with(KeyCode::Up, alt));
+    type_text(&mut app, "a");
+    update(&mut app, key_with(KeyCode::Up, alt));
+    update(&mut app, key_with(KeyCode::Up, alt));
+    type_text(&mut app, "b");
+    update(&mut app, key_with(KeyCode::Down, alt));
+    type_text(&mut app, "c");
+    assert_eq!(form(&app).description.value(), "bone\ntwoc\n\nathree");
+
+    update(&mut app, key_with(KeyCode::Up, alt));
+    update(&mut app, key_with(KeyCode::Up, alt));
+    assert_eq!(form(&app).field, FormField::Title, "no paragraph above");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key_with(KeyCode::Down, alt));
+    update(&mut app, key_with(KeyCode::Down, alt));
+    assert_eq!(form(&app).field, FormField::Description);
+    update(&mut app, key_with(KeyCode::Down, alt));
+    assert_eq!(form(&app).field, FormField::Design, "no paragraph below");
 }
 
 #[test]

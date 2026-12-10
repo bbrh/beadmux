@@ -3,12 +3,11 @@
 //! search of the help.
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus};
-use crossterm::event::{Event, KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent};
 use tui_input::Input;
-use tui_input::backend::crossterm::EventHandler;
 
 use super::{App, BeadAction, Cmd, Level, Overlay, STATUS_CHOICES, help};
-use crate::tui::summary;
+use crate::tui::{summary, textarea};
 
 impl App {
     /// The selected bead and its status, or `None` without a selection.
@@ -235,7 +234,7 @@ impl App {
             KeyCode::PageUp => scroll.saturating_sub(page),
             KeyCode::Home => 0,
             KeyCode::End => max,
-            _ => match query.handle_event(&Event::Key(key)) {
+            _ => match textarea::edit(&mut query, key) {
                 Some(change) if change.value => self.scroll_to_match(scroll, query.value()),
                 _ => scroll,
             },

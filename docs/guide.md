@@ -153,6 +153,17 @@ commit gives `±` again.
   `sh -c '<editor> "$1"'`, so a value with arguments, for example
   `code --wait`, works. The editor must wait until you close the file. Only
   the global configuration file can set `ui.editor`.
+- Word moves in the text fields. In the bead form, the filter, the close
+  reason, the help search and the branch field of the start window,
+  `Alt-←` and `Alt-→` move the cursor one word. `Ctrl-←` and `Ctrl-→` do
+  the same. Some terminals send `Alt-b` and `Alt-f` for `Option-←` and
+  `Option-→`: these keys also move one word. In a multi-line field, a word
+  move continues on the line above or below.
+- Paragraph moves in the multi-line fields of the bead form. `Alt-↑` moves
+  the cursor to the start of the paragraph, then to the start of the
+  paragraph above. `Alt-↓` moves the cursor to the end of the paragraph,
+  then to the end of the paragraph below. A paragraph is a group of lines
+  between blank lines.
 
 ## The project root
 
