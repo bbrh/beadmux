@@ -311,6 +311,20 @@ pub enum CoreError {
         /// What the operator can do.
         hint: String,
     },
+    /// The sandbox is on, and the agent can write a hooks directory of git
+    /// that `bdm` cannot deny: the directory is a write path of the
+    /// sandbox, or a deny for it would block a write path. The git of the
+    /// host runs these hooks outside the sandbox.
+    #[error(
+        "the git hooks directory {} is a write path of the agent sandbox, or a deny rule for it \
+         would block a write path. Set core.hooksPath to a separate directory, for example \
+         .githooks, change agent.sandbox_write, or start with --no-sandbox",
+        path.display()
+    )]
+    SandboxHooks {
+        /// The hooks directory.
+        path: PathBuf,
+    },
     /// `bdm` cannot list a directory for the deny list of a sandboxed
     /// session. The start fails, so no directory stays readable by error.
     #[error("cannot list {} for the sandbox deny list: {source}", path.display())]

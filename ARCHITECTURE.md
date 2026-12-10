@@ -2056,7 +2056,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 
 | Session | Write | Deny write |
 | --- | --- | --- |
-| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port`, `.env` and `hooks` of the workspace; each hooks directory of git in the working directory or in a write path |
+| Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port`, `.env` and `hooks` of the workspace; for each hooks directory of git and each step on the way to it in the working directory or in a write path, the first component of its path below that directory |
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>`; for a chosen branch (8.9), the directory of its ref, for example `<common>/refs/heads/bug` and `<common>/logs/refs/heads/bug` for `bug/abc-123` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 
@@ -2110,13 +2110,34 @@ and of the worktree of the session with `git rev-parse --git-path hooks`:
 `core.hooksPath`, else `<common>/hooks`. In the worktree of the session,
 the command gets `--git-dir` with the administrative directory, so git does
 not read the `.git` file of the agent. git resolves a relative
-`core.hooksPath` in the top directory of each worktree. `GitDirs::hooks`
-has each directory as an absolute path without `.` and `..`, followed by
-its canonical path when that path is different. `SandboxRules::for_session`
-denies each of these paths that is the working directory or a write path,
-or is below one of them. A missing `core.hooksPath` is not an error: git
-gives `<common>/hooks`, and only a session in the project root can write
-it. A hooks directory that does not exist stays in the deny list, and
+`core.hooksPath` in the top directory of each worktree. git gives the path
+as text, for example `x/../hooks`. The file system resolves a symbolic
+link `x` before the `..` after it, so a removal of `..` by text can give
+another directory. Thus `worktree::follow` reads each path of git one
+entry at a time, as the file system does. `GitDirs::hooks` has the text
+form of each directory, the path without `.` and `..`, followed by the
+real path of the walk when that path is different. `GitDirs::hook_steps`
+has the entries on the way where a new or changed entry sends git to other
+hooks: each symbolic link, each entry before a `..`, and the first entry
+that does not exist. At that entry the walk stops and appends the rest of
+the path without `.` and `..`.
+
+`SandboxRules::for_session` takes each of these paths that is below a write
+root: the working directory or a write path. It denies the first component
+of the path below the write root. The deny covers all the paths below that
+component, so the agent cannot make or replace a directory or a symbolic
+link on the way. The sandbox compares the real path of a write. For
+example, with `core.hooksPath = a/b/hooks` and no `a` in the worktree, a
+deny of `<worktree>/a/b/hooks` alone does not stop the agent: it can make
+`a` as a symbolic link to a directory that it can write. Thus the deny
+list has `<worktree>/a`. For `.beads/hooks` and for `.githooks` in the
+worktree, the first component is the hooks directory itself. A component
+that is a write root, or that holds one, gets no deny, because the deny
+would block the write root. A hooks directory in a write root that no deny
+covers stops the start with `CoreError::SandboxHooks`, for example
+`core.hooksPath = .` in the worktree. A missing `core.hooksPath` is not an
+error: git gives `<common>/hooks`, and only a session in the project root
+can write it. A deny path that does not exist stays in the deny list, and
 `bdm` does not make it, as for the other deny paths.
 
 A relative `core.hooksPath`, for example `.githooks`, gives a deny of

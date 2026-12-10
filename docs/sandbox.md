@@ -113,11 +113,34 @@ wrapper = []           # a command before each bead agent, for example ["limactl
 
 At each start and resume, `bdm` reads the hooks directory of git with
 `git rev-parse --git-path hooks`: in the project root, and in the worktree
-of the session. The result is `core.hooksPath`, else `.git/hooks`. When
-this directory is in the working directory or in a write path, `bdm`
-denies writes to it. A missing `core.hooksPath` is not an error: the agent
-cannot write `.git/hooks`. `bdm` does not make a hooks directory that does
-not exist.
+of the session. The result is `core.hooksPath`, else `.git/hooks`. `bdm`
+reads this path one entry at a time, as the file system does: a symbolic
+link resolves before the `..` after it. When the hooks directory is in the
+working directory or in a write path, `bdm` denies writes to the first
+component of its path below that directory. The deny covers all the files
+below that component. Thus the agent cannot make or replace a directory or
+a symbolic link on the way to the hooks. The same rule applies to each
+symbolic link on the way, to each entry before a `..`, and to the first
+entry that does not exist.
+
+Examples for a worktree session:
+
+- `core.hooksPath = .githooks`: the deny list has `.githooks`.
+- `core.hooksPath = tools/git/hooks`: the deny list has `tools`. The agent
+  cannot write the other files in `tools` either.
+- `core.hooksPath = x/../hooks`, and `x` is a symbolic link: the deny list
+  has `x` and `hooks`. It also has the real hooks directory, or the first
+  component of its path, when that directory is in a write path.
+
+The hooks directory can be the working directory or a write path, for
+example with `core.hooksPath = .`. Or a deny for the hooks can block a
+write path. In these cases, `bdm` does not start the agent and shows an
+error. Set `core.hooksPath` to a separate directory, for example
+`.githooks`.
+
+A missing `core.hooksPath` is not an error: the agent cannot write
+`.git/hooks`. `bdm` does not make a hooks directory or a deny path that
+does not exist.
 
 A relative `core.hooksPath`, for example `.githooks`, points into each
 worktree: git runs the hooks of the worktree where you run git. Thus:

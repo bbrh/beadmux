@@ -93,8 +93,8 @@ pub(crate) const GIT_REPO_ENV: [&str; 4] = [
 ];
 
 /// The git directories of a session that its sandbox needs
-/// ([`crate::agent::sandbox`]). The paths are canonical, except the first
-/// path of each hooks directory in `hooks`.
+/// ([`crate::agent::sandbox`]). The paths are canonical, except the text
+/// forms in `hooks` and the last component of each path in `hook_steps`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDirs {
     /// The git top level of the project root.
@@ -107,9 +107,15 @@ pub struct GitDirs {
     /// The hooks directories that git uses in the main worktree and in the
     /// worktree of the session: `core.hooksPath`, else `<common>/hooks`.
     /// git resolves a relative `core.hooksPath` in the top directory of each
-    /// worktree. Each directory is an absolute path without `.` and `..`,
-    /// followed by its canonical path when that path is different.
+    /// worktree. Each directory has its text form, the path of git without
+    /// `.` and `..`, followed by its real path when that path is different.
+    /// The real path resolves each symbolic link before the `..` after it,
+    /// as the file system does.
     pub hooks: Vec<PathBuf>,
+    /// The entries on the way to the hooks directories where a new or
+    /// changed entry sends git to other hooks: each symbolic link, each
+    /// entry before a `..`, and the first entry that does not exist.
+    pub hook_steps: Vec<PathBuf>,
 }
 
 /// A worktree and the directory where the agent runs in it.
@@ -1082,11 +1088,13 @@ pub(crate) async fn git_dirs(
         }
     }
     blocking(move || {
+        let (hooks, hook_steps) = hook_paths(&hooks);
         Ok(Some(GitDirs {
             toplevel: canonical_path(&toplevel),
             common: canonical_path(&common),
             admin: admin.map(|dir| canonical_path(&dir)),
-            hooks: hook_paths(&hooks),
+            hooks,
+            hook_steps,
         }))
     })
     .await
@@ -1110,21 +1118,83 @@ async fn hooks_dir(top: &Path, admin: Option<&Path>) -> Result<PathBuf> {
     Ok(top.join(path.trim_end_matches('\n')))
 }
 
-/// Each directory of `dirs` without `.` and `..`, followed by its canonical
-/// path when that path is different. A directory occurs one time. It blocks
-/// the thread.
-fn hook_paths(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+/// [`GitDirs::hooks`] and [`GitDirs::hook_steps`] of the paths `dirs` that
+/// git gives. A path occurs one time in each list, and a step that is also
+/// a hooks directory is not a step. It blocks the thread.
+fn hook_paths(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut hooks, mut steps) = (Vec::new(), Vec::new());
     for dir in dirs {
-        let dir = without_dots(dir);
-        let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| place(&dir));
-        for path in [dir, real] {
-            if !out.contains(&path) {
-                out.push(path);
+        let (real, way) = follow(dir);
+        for path in [without_dots(dir), real] {
+            if !hooks.contains(&path) {
+                hooks.push(path);
+            }
+        }
+        for step in way {
+            if !steps.contains(&step) {
+                steps.push(step);
             }
         }
     }
-    out
+    steps.retain(|step| !hooks.contains(step));
+    (hooks, steps)
+}
+
+/// The real path of `raw` and its steps ([`GitDirs::hook_steps`]). The walk
+/// reads `raw` as the file system does: a symbolic link resolves before the
+/// `..` after it. At the first entry that does not exist, or that it cannot
+/// follow, the walk stops and appends the rest of `raw` without `.` and
+/// `..`. It blocks the thread.
+fn follow(raw: &Path) -> (PathBuf, Vec<PathBuf>) {
+    // The limit of Linux. macOS stops at 32 links.
+    const MAX_LINKS: usize = 40;
+    let mut todo = Vec::new();
+    push_parts(&mut todo, raw);
+    let (mut dir, mut steps, mut last, mut links) = (PathBuf::new(), Vec::new(), None, 0);
+    while let Some(part) = todo.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::Normal(name)) => {
+                let entry = dir.join(name);
+                let target = match std::fs::symlink_metadata(&entry) {
+                    Ok(meta) if !meta.file_type().is_symlink() => {
+                        last = Some(entry.clone());
+                        dir = entry;
+                        continue;
+                    }
+                    Ok(_) if links < MAX_LINKS => std::fs::read_link(&entry).ok(),
+                    _ => None,
+                };
+                steps.push(entry.clone());
+                last = None;
+                let Some(target) = target else {
+                    let rest = todo.iter().rev().fold(entry, |path, part| path.join(part));
+                    return (without_dots(&rest), steps);
+                };
+                links += 1;
+                push_parts(&mut todo, &target);
+            }
+            Some(Component::ParentDir) => {
+                steps.extend(last.take());
+                dir.pop();
+            }
+            Some(Component::RootDir | Component::Prefix(_)) => {
+                dir.push(&part);
+                last = None;
+            }
+            Some(Component::CurDir) | None => {}
+        }
+    }
+    (dir, steps)
+}
+
+/// Pushes the components of `path` on the stack `todo`, so that the first
+/// component comes off first.
+fn push_parts(todo: &mut Vec<OsString>, path: &Path) {
+    todo.extend(
+        path.components()
+            .rev()
+            .map(|part| part.as_os_str().to_owned()),
+    );
 }
 
 /// `path` without `.` components, and with each `..` component removed
@@ -2318,5 +2388,86 @@ prunable gitdir file points to non-existent location
         run(&root, &["config", "core.hooksPath", ".githooks"]);
         std::fs::remove_dir_all(&tree).unwrap();
         assert_eq!(hooks(Some(&tree)).await, vec![root.join(".githooks")]);
+    }
+
+    #[tokio::test]
+    async fn the_way_to_the_hooks_resolves_a_link_before_dot_dot() {
+        use crate::agent::sandbox::{SandboxInput, SandboxRules};
+        use crate::config::AgentSection;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let cache = dir.path().canonicalize().unwrap().join("cache");
+        std::fs::create_dir_all(cache.join("c/d")).unwrap();
+        std::fs::create_dir(root.join("p")).unwrap();
+        std::os::unix::fs::symlink(cache.join("c/d"), root.join("x")).unwrap();
+        std::os::unix::fs::symlink("x", root.join("y")).unwrap();
+
+        // git gives `x/../hooks` as text. The file system resolves `x`
+        // before `..`, so git runs the hooks in `<cache>/c/hooks`.
+        run(&root, &["config", "core.hooksPath", "x/../hooks"]);
+        let git = git_dirs(&root, None).await.unwrap().unwrap();
+        assert_eq!(git.hooks, vec![root.join("hooks"), cache.join("c/hooks")]);
+        assert_eq!(git.hook_steps, vec![root.join("x"), cache.join("c/d")]);
+
+        let (hooks, steps) = hook_paths(&[
+            // A relative link to a link.
+            root.join("y/../hooks"),
+            // `p` exists, `a` does not.
+            root.join("p/../a/b/hooks"),
+        ]);
+        assert_eq!(
+            hooks,
+            vec![
+                root.join("hooks"),
+                cache.join("c/hooks"),
+                root.join("a/b/hooks")
+            ]
+        );
+        assert_eq!(
+            steps,
+            vec![
+                root.join("y"),
+                root.join("x"),
+                cache.join("c/d"),
+                root.join("p"),
+                root.join("a")
+            ]
+        );
+
+        // A session in the project root with the write path `<cache>`.
+        let section = AgentSection {
+            sandbox_write: vec![cache.clone()],
+            ..AgentSection::default()
+        };
+        let git = GitDirs {
+            hooks,
+            hook_steps: steps,
+            ..git
+        };
+        let rules = SandboxRules::for_session(&SandboxInput {
+            home: None,
+            project_root: &root,
+            workdir: &root,
+            workspace: &root.join(".beads"),
+            dolt_root: &dir.path().join("dolt"),
+            worktree: None,
+            git: Some(&git),
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        })
+        .unwrap();
+        let denied = ["hooks", "a", "y", "x", "p"].map(|name| root.join(name));
+        for path in denied.iter().chain([&cache.join("c")]) {
+            let path = path.to_str().unwrap();
+            assert!(rules.deny_write.iter().any(|deny| deny == path), "{path}");
+        }
+        assert!(
+            !rules
+                .deny_write
+                .iter()
+                .any(|deny| deny.ends_with("a/b/hooks"))
+        );
     }
 }
