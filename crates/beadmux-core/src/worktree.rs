@@ -53,7 +53,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -93,7 +93,8 @@ pub(crate) const GIT_REPO_ENV: [&str; 4] = [
 ];
 
 /// The git directories of a session that its sandbox needs
-/// ([`crate::agent::sandbox`]). The paths are canonical.
+/// ([`crate::agent::sandbox`]). The paths are canonical, except the text
+/// forms in `hooks` and the last component of each path in `hook_steps`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDirs {
     /// The git top level of the project root.
@@ -103,6 +104,19 @@ pub struct GitDirs {
     /// The administrative directory of the worktree of the session
     /// (`<common>/worktrees/<id>`). `None` for a session without a worktree.
     pub admin: Option<PathBuf>,
+    /// The hooks directories that git uses in the main worktree and in the
+    /// worktree of the session: `core.hooksPath`, else `<common>/hooks`.
+    /// git resolves a relative `core.hooksPath` in the top directory of each
+    /// worktree. Each directory has its text form, the path of git without
+    /// `.` and `..`, followed by its real path when that path is different.
+    /// The real path resolves each symbolic link before the `..` after it,
+    /// as the file system does.
+    pub hooks: Vec<PathBuf>,
+    /// The entries on the way to the hooks directories where a new or
+    /// changed entry sends git to other hooks: each symbolic link, each
+    /// directory that a `..` leaves, and the first entry that does not
+    /// exist.
+    pub hook_steps: Vec<PathBuf>,
 }
 
 /// A worktree and the directory where the agent runs in it.
@@ -1064,14 +1078,147 @@ pub(crate) async fn git_dirs(
             Some(admin)
         }
     };
+    let mut hooks = vec![hooks_dir(&toplevel, None).await?];
+    if let (Some(tree), Some(admin)) = (worktree, admin.as_deref()) {
+        // A resume reports a missing worktree itself.
+        let is_dir = tokio::fs::metadata(tree)
+            .await
+            .is_ok_and(|meta| meta.is_dir());
+        if is_dir {
+            hooks.push(hooks_dir(tree, Some(admin)).await?);
+        }
+    }
     blocking(move || {
+        let (hooks, hook_steps) = hook_paths(&hooks);
         Ok(Some(GitDirs {
             toplevel: canonical_path(&toplevel),
             common: canonical_path(&common),
             admin: admin.map(|dir| canonical_path(&dir)),
+            hooks,
+            hook_steps,
         }))
     })
     .await
+}
+
+/// `git rev-parse --git-path hooks` in the top directory `top` of a
+/// worktree, as an absolute path. `admin` pins the administrative directory
+/// of a linked worktree, so git does not read the `.git` file in `top`. git
+/// gives a relative `core.hooksPath` relative to `top`.
+async fn hooks_dir(top: &Path, admin: Option<&Path>) -> Result<PathBuf> {
+    let mut args = Vec::new();
+    if let Some(admin) = admin {
+        let mut git_dir = OsString::from("--git-dir=");
+        git_dir.push(admin);
+        let mut work_tree = OsString::from("--work-tree=");
+        work_tree.push(top);
+        args.extend([git_dir, work_tree]);
+    }
+    args.extend([NO_OPTIONAL_LOCKS, "rev-parse", "--git-path", "hooks"].map(OsString::from));
+    let path = run_git(top, &args, STATE_TIMEOUT).await?;
+    Ok(top.join(path.trim_end_matches('\n')))
+}
+
+/// [`GitDirs::hooks`] and [`GitDirs::hook_steps`] of the paths `dirs` that
+/// git gives. A path occurs one time in each list, and a step that is also
+/// a hooks directory is not a step. It blocks the thread.
+fn hook_paths(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut hooks, mut steps) = (Vec::new(), Vec::new());
+    for dir in dirs {
+        let (real, way) = follow(dir);
+        for path in [without_dots(dir), real] {
+            if !hooks.contains(&path) {
+                hooks.push(path);
+            }
+        }
+        for step in way {
+            if !steps.contains(&step) {
+                steps.push(step);
+            }
+        }
+    }
+    steps.retain(|step| !hooks.contains(step));
+    (hooks, steps)
+}
+
+/// The real path of `path`: each symbolic link of the existing part
+/// resolves, as in [`follow`], and the missing rest stays, without `.` and
+/// `..`. It blocks the thread.
+pub(crate) fn resolve_path(path: &Path) -> PathBuf {
+    follow(path).0
+}
+
+/// The real path of `raw` and its steps ([`GitDirs::hook_steps`]). The walk
+/// reads `raw` as the file system does: a symbolic link resolves before the
+/// `..` after it. Each `..` records the directory that it leaves, when the
+/// walk entered that directory. At the first entry that does not exist, or
+/// that it cannot follow, the walk stops and appends the rest of `raw`
+/// without `.` and `..`. It blocks the thread.
+fn follow(raw: &Path) -> (PathBuf, Vec<PathBuf>) {
+    // The limit of Linux. macOS stops at 32 links.
+    const MAX_LINKS: usize = 40;
+    let mut todo = Vec::new();
+    push_parts(&mut todo, raw);
+    let (mut dir, mut steps, mut links) = (PathBuf::new(), Vec::new(), 0);
+    while let Some(part) = todo.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::Normal(name)) => {
+                let entry = dir.join(name);
+                let target = match std::fs::symlink_metadata(&entry) {
+                    Ok(meta) if !meta.file_type().is_symlink() => {
+                        dir = entry;
+                        continue;
+                    }
+                    Ok(_) if links < MAX_LINKS => std::fs::read_link(&entry).ok(),
+                    _ => None,
+                };
+                steps.push(entry.clone());
+                let Some(target) = target else {
+                    let rest = todo.iter().rev().fold(entry, |path, part| path.join(part));
+                    return (without_dots(&rest), steps);
+                };
+                links += 1;
+                push_parts(&mut todo, &target);
+            }
+            Some(Component::ParentDir) => {
+                // `dir` ends with an entry that the walk entered, unless it
+                // is the root directory.
+                if dir.file_name().is_some() {
+                    steps.push(dir.clone());
+                }
+                dir.pop();
+            }
+            Some(Component::RootDir | Component::Prefix(_)) => dir.push(&part),
+            Some(Component::CurDir) | None => {}
+        }
+    }
+    (dir, steps)
+}
+
+/// Pushes the components of `path` on the stack `todo`, so that the first
+/// component comes off first.
+fn push_parts(todo: &mut Vec<OsString>, path: &Path) {
+    todo.extend(
+        path.components()
+            .rev()
+            .map(|part| part.as_os_str().to_owned()),
+    );
+}
+
+/// `path` without `.` components, and with each `..` component removed
+/// together with the component before it.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 /// `git rev-parse --git-common-dir`, as an absolute path.
@@ -2199,5 +2346,291 @@ prunable gitdir file points to non-existent location
             .unwrap_err();
         assert!(matches!(err, CoreError::NotGitRepository { .. }), "{err:?}");
         assert!(!dir.path().join(".bdm").exists());
+    }
+
+    #[tokio::test]
+    async fn the_git_dirs_have_the_hooks_directory_of_each_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let base = dir.path().canonicalize().unwrap();
+        let tree = base.join("tree");
+        run(
+            &root,
+            &["worktree", "add", "-q", "-b", "x", tree.to_str().unwrap()],
+        );
+        let hooks = |tree: Option<&Path>| {
+            let (root, tree) = (root.clone(), tree.map(Path::to_path_buf));
+            async move {
+                git_dirs(&root, tree.as_deref())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .hooks
+            }
+        };
+        // Without `core.hooksPath`, git uses `<common>/hooks`.
+        let common = vec![root.join(".git/hooks")];
+        assert_eq!(hooks(None).await, common);
+        assert_eq!(hooks(Some(&tree)).await, common);
+
+        // A relative path is relative to the top directory of each worktree.
+        run(&root, &["config", "core.hooksPath", ".githooks"]);
+        assert_eq!(
+            hooks(Some(&tree)).await,
+            vec![root.join(".githooks"), tree.join(".githooks")]
+        );
+        run(&root, &["config", "core.hooksPath", "../shared/./hooks"]);
+        assert_eq!(hooks(Some(&tree)).await, vec![base.join("shared/hooks")]);
+
+        // An absolute path through a symbolic link, then its canonical path.
+        std::fs::create_dir_all(base.join("real/hooks")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        let link = base.join("link/hooks");
+        run(&root, &["config", "core.hooksPath", link.to_str().unwrap()]);
+        assert_eq!(
+            hooks(Some(&tree)).await,
+            vec![link.clone(), base.join("real/hooks")]
+        );
+
+        // The resume reports a missing worktree, not this function.
+        run(&root, &["config", "core.hooksPath", ".githooks"]);
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(hooks(Some(&tree)).await, vec![root.join(".githooks")]);
+    }
+
+    #[tokio::test]
+    async fn the_way_to_the_hooks_resolves_a_link_before_dot_dot() {
+        use crate::agent::sandbox::{SandboxInput, SandboxRules};
+        use crate::config::AgentSection;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let cache = dir.path().canonicalize().unwrap().join("cache");
+        std::fs::create_dir_all(cache.join("c/d")).unwrap();
+        std::fs::create_dir(root.join("p")).unwrap();
+        std::os::unix::fs::symlink(cache.join("c/d"), root.join("x")).unwrap();
+        std::os::unix::fs::symlink("x", root.join("y")).unwrap();
+
+        // git gives `x/../hooks` as text. The file system resolves `x`
+        // before `..`, so git runs the hooks in `<cache>/c/hooks`.
+        run(&root, &["config", "core.hooksPath", "x/../hooks"]);
+        let git = git_dirs(&root, None).await.unwrap().unwrap();
+        assert_eq!(git.hooks, vec![root.join("hooks"), cache.join("c/hooks")]);
+        assert_eq!(git.hook_steps, vec![root.join("x"), cache.join("c/d")]);
+
+        let (hooks, steps) = hook_paths(&[
+            // A relative link to a link.
+            root.join("y/../hooks"),
+            // `p` exists, `a` does not.
+            root.join("p/../a/b/hooks"),
+        ]);
+        assert_eq!(
+            hooks,
+            vec![
+                root.join("hooks"),
+                cache.join("c/hooks"),
+                root.join("a/b/hooks")
+            ]
+        );
+        assert_eq!(
+            steps,
+            vec![
+                root.join("y"),
+                root.join("x"),
+                cache.join("c/d"),
+                root.join("p"),
+                root.join("a")
+            ]
+        );
+
+        // A session in the project root with the write path `<cache>`.
+        let section = AgentSection {
+            sandbox_write: vec![cache.clone()],
+            ..AgentSection::default()
+        };
+        let git = GitDirs {
+            hooks,
+            hook_steps: steps,
+            ..git
+        };
+        let rules = SandboxRules::for_session(&SandboxInput {
+            home: None,
+            project_root: &root,
+            workdir: &root,
+            workspace: &root.join(".beads"),
+            dolt_root: &dir.path().join("dolt"),
+            worktree: None,
+            git: Some(&git),
+            branch: None,
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        })
+        .unwrap();
+        let denied = ["hooks", "a", "y", "x", "p"].map(|name| root.join(name));
+        for path in denied.iter().chain([&cache.join("c")]) {
+            let path = path.to_str().unwrap();
+            assert!(rules.deny_write.iter().any(|deny| deny == path), "{path}");
+        }
+        assert!(
+            !rules
+                .deny_write
+                .iter()
+                .any(|deny| deny.ends_with("a/b/hooks"))
+        );
+    }
+
+    #[test]
+    fn each_dot_dot_records_the_directory_that_it_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+
+        // A new `a` or `a/b` sends git to other hooks.
+        let (hooks, steps) = hook_paths(&[top.join("a/b/../../hooks")]);
+        assert_eq!(hooks, vec![top.join("hooks")]);
+        assert_eq!(steps, vec![top.join("a/b"), top.join("a")]);
+
+        // The root directory is not a step.
+        assert_eq!(follow(Path::new("/..")), (PathBuf::from("/"), Vec::new()));
+
+        // The real path of a write path with a missing rest.
+        std::os::unix::fs::symlink(top.join("a"), top.join("l")).unwrap();
+        assert_eq!(
+            resolve_path(&top.join("l/b/new/./c")),
+            top.join("a/b/new/c")
+        );
+    }
+
+    /// The sandbox rules of a session in the worktree `tree`, or in the
+    /// project root `root` when `tree` is `None`, with the hooks of git. The
+    /// second value is the deny list of the same session without the hooks
+    /// of git.
+    async fn rules_for_hooks(
+        root: &Path,
+        tree: Option<&Path>,
+    ) -> (Result<crate::agent::sandbox::SandboxRules>, Vec<String>) {
+        use crate::agent::sandbox::{SandboxInput, SandboxRules};
+        use crate::config::AgentSection;
+
+        let git = git_dirs(root, tree).await.unwrap().unwrap();
+        let no_hooks = GitDirs {
+            hooks: Vec::new(),
+            hook_steps: Vec::new(),
+            ..git.clone()
+        };
+        let section = AgentSection::default();
+        let (workspace, dolt) = (root.join(".beads"), root.with_file_name("dolt"));
+        let input = SandboxInput {
+            home: None,
+            project_root: root,
+            workdir: tree.unwrap_or(root),
+            workspace: &workspace,
+            dolt_root: &dolt,
+            worktree: tree,
+            git: Some(&git),
+            branch: None,
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        };
+        let before = SandboxRules::for_session(&SandboxInput {
+            git: Some(&no_hooks),
+            ..input
+        })
+        .unwrap();
+        (SandboxRules::for_session(&input), before.deny_write)
+    }
+
+    #[tokio::test]
+    async fn the_usual_hooks_setups_start_in_the_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
+            .await
+            .unwrap()
+            .worktree
+            .path;
+        std::fs::create_dir_all(root.join(".beads/hooks")).unwrap();
+        let sessions = [Some(tree.as_path()), None];
+
+        // No `core.hooksPath`: git uses `<common>/hooks`. Only a session in
+        // the project root can write it, and its deny list has it already.
+        // The directory can be missing.
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        for missing in [false, true] {
+            if missing {
+                std::fs::remove_dir_all(root.join(".git/hooks")).unwrap();
+            }
+            for session in sessions {
+                let (rules, before) = rules_for_hooks(&root, session).await;
+                let rules = rules.unwrap_or_else(|err| panic!("{missing} {session:?}: {err}"));
+                assert_eq!(rules.deny_write, before, "{missing} {session:?}");
+            }
+        }
+
+        // The hooks of `bd`, as a relative and as an absolute path, and
+        // `.githooks` in each worktree.
+        let absolute = root.join(".beads/hooks");
+        for value in [".beads/hooks", absolute.to_str().unwrap(), ".githooks"] {
+            run(&root, &["config", "core.hooksPath", value]);
+            for session in sessions {
+                let (rules, _) = rules_for_hooks(&root, session).await;
+                let rules = rules.unwrap_or_else(|err| panic!("{value} {session:?}: {err}"));
+                let hooks = session.unwrap_or(&root).join(value);
+                let mut denies = rules.deny_write.iter();
+                assert!(
+                    denies.any(|deny| hooks.starts_with(deny)),
+                    "{value} {session:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relative_hooks_path_with_dot_dot_fails_and_an_absolute_path_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let base = dir.path().canonicalize().unwrap();
+        let tree = base.join("tree");
+        run(
+            &root,
+            &["worktree", "add", "-q", "-b", "x", tree.to_str().unwrap()],
+        );
+        let shared = base.join("shared/hooks");
+        std::fs::create_dir_all(&shared).unwrap();
+
+        // `../shared/hooks` leaves the top directory of each worktree. This
+        // directory is the working directory of the session, and the agent
+        // can empty, remove and replace it with a symbolic link.
+        run(&root, &["config", "core.hooksPath", "../shared/hooks"]);
+        for (session, workdir) in [(Some(tree.as_path()), &tree), (None, &root)] {
+            let (rules, _) = rules_for_hooks(&root, session).await;
+            let err = rules.err();
+            assert!(
+                matches!(
+                    &err,
+                    Some(CoreError::SandboxHooks { path, step: true }) if path == workdir
+                ),
+                "{err:?}"
+            );
+            let text = err.map(|err| err.to_string()).unwrap_or_default();
+            assert!(
+                text.contains("Set core.hooksPath to an absolute path outside the write paths"),
+                "{text}"
+            );
+        }
+
+        // The same directory as an absolute path has no step, and gives no
+        // deny below the working directory.
+        run(
+            &root,
+            &["config", "core.hooksPath", shared.to_str().unwrap()],
+        );
+        for session in [Some(tree.as_path()), None] {
+            let (rules, before) = rules_for_hooks(&root, session).await;
+            let rules = rules.unwrap_or_else(|err| panic!("{session:?}: {err}"));
+            assert_eq!(rules.deny_write, before, "{session:?}");
+        }
     }
 }

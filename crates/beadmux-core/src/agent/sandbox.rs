@@ -23,13 +23,20 @@
 //! command, or send the bead data elsewhere, out of reach: `commondir`,
 //! `gitdir`, `config.worktree` and `modules` of the administrative
 //! directory, the `.git` file of the worktree, and `config.yaml`,
-//! `metadata.json`, the port file `dolt-server.port` and `.env` of the
-//! workspace. A session in the project root can write the common git
-//! directory, but not its `config`, `config.worktree`, `commondir`, `hooks`,
-//! `worktrees`, `modules` and `info`, and not the worktrees of the other
-//! sessions, the `.claude` directory and `.mcp.json`. git reads its
-//! configuration from the directory in `commondir`, and the configuration
-//! of each submodule from `modules`.
+//! `metadata.json`, the port file `dolt-server.port`, `.env` and the git
+//! hooks of `bd` (`hooks`) of the workspace. A session in the project root
+//! can write the common git directory, but not its `config`,
+//! `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and
+//! `info`, and not the worktrees of the other sessions, the `.claude`
+//! directory and `.mcp.json`. git reads its configuration from the
+//! directory in `commondir`, and the configuration of each submodule from
+//! `modules`. For each hooks directory of git ([`GitDirs::hooks`], from
+//! `core.hooksPath`) in the working directory or in a write path, the deny
+//! list has the first component of its path below that directory. The
+//! steps on the way to a hooks directory ([`GitDirs::hook_steps`]) get the
+//! same rule. The rule compares the text form and the real form of each
+//! write path. A hooks directory or a step that the agent can still change
+//! fails the start.
 //!
 //! The read rules deny the home directory and allow the project, the
 //! worktree, the write paths, the git identity (`~/.gitconfig`,
@@ -45,12 +52,12 @@
 //!
 //! [`SandboxDef`]: crate::agent::def::SandboxDef
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::config::AgentSection;
 use crate::error::{CoreError, Result};
-use crate::worktree::{BRANCH_PREFIX, GitDirs, branch_dir, worktrees_root};
+use crate::worktree::{BRANCH_PREFIX, GitDirs, branch_dir, resolve_path, worktrees_root};
 
 /// The paths below the home directory that a sandboxed agent can always
 /// read: the git identity for `git commit`, and the Rust toolchain.
@@ -294,8 +301,10 @@ impl SandboxRules {
         add(&mut rules.write, workspace)?;
         add(&mut rules.write, &suffixed(workspace, ".gate.lock"))?;
         // The port file gives the port of the Dolt server before
-        // `metadata.json` (`BdServer::of_workspace`).
-        for name in ["config.yaml", "metadata.json", PORT_FILE, ".env"] {
+        // `metadata.json` (`BdServer::of_workspace`). `bd hooks install`
+        // puts the git hooks of `bd` in `hooks`, and git runs them on the
+        // host when `core.hooksPath` points there.
+        for name in ["config.yaml", "metadata.json", PORT_FILE, ".env", "hooks"] {
             add(&mut rules.deny_write, &workspace.join(name))?;
         }
         add(&mut rules.write, input.dolt_root)?;
@@ -367,6 +376,9 @@ impl SandboxRules {
         for path in &input.section.sandbox_write {
             add(&mut rules.write, &expand_home(path, input.home)?)?;
         }
+        if let Some(git) = input.git {
+            rules.deny_hooks(git)?;
+        }
 
         if let Some(home) = input.home {
             add(&mut rules.deny_read, home)?;
@@ -406,6 +418,69 @@ impl SandboxRules {
             rules.bd_server = Some(server.clone());
         }
         Ok(rules)
+    }
+
+    /// Denies writes to the hooks directories of git and to the steps on
+    /// the way to them ([`GitDirs::hooks`], [`GitDirs::hook_steps`]), because
+    /// the git of the host runs the hooks outside the sandbox. A write root
+    /// is the working directory or a write path, in its text form and in its
+    /// real form ([`resolve_path`]): the sandbox resolves the symbolic links
+    /// of a write path. For each of these paths below a form of a write
+    /// root, the deny covers the first component of the path below that
+    /// form. Thus the agent cannot make or replace a directory or a symbolic
+    /// link on the way. A component that is a write root, or holds one, gets
+    /// no deny: a deny would block that write root.
+    ///
+    /// When the agent can still change the way to the hooks, the result is
+    /// [`CoreError::SandboxHooks`]: a hooks directory or a step that is a
+    /// write root, or that is below a write root, and that no deny covers.
+    /// The sandbox lets the agent empty and remove the entry of a write
+    /// root, and then make a symbolic link in its place. Thus a step at a
+    /// write root fails also when it is a directory at the start, for
+    /// example the worktree before the `..` of
+    /// `core.hooksPath = ../shared/hooks`.
+    fn deny_hooks(&mut self, git: &GitDirs) -> Result<()> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for root in std::iter::once(&self.workdir).chain(&self.write) {
+            let root = PathBuf::from(root);
+            let real = resolve_path(&root);
+            for form in [root, real] {
+                if !roots.contains(&form) {
+                    roots.push(form);
+                }
+            }
+        }
+        // A deny of a symbolic link can also block the write roots below
+        // its target.
+        let holds_root = |path: &Path| {
+            [path.to_path_buf(), resolve_path(path)]
+                .iter()
+                .any(|form| roots.iter().any(|root| root.starts_with(form)))
+        };
+        for path in git.hooks.iter().chain(&git.hook_steps) {
+            for root in &roots {
+                let below = path.strip_prefix(root).map(|rest| rest.components().next());
+                let Ok(Some(Component::Normal(name))) = below else {
+                    continue;
+                };
+                let first = root.join(name);
+                if !holds_root(&first) {
+                    add(&mut self.deny_write, &first)?;
+                }
+            }
+        }
+        let covered = |path: &Path| self.deny_write.iter().any(|deny| path.starts_with(deny));
+        let hooks = git.hooks.iter().map(|path| (path, false));
+        let steps = git.hook_steps.iter().map(|path| (path, true));
+        for (path, step) in hooks.chain(steps) {
+            if roots.iter().any(|root| path.starts_with(root)) && !covered(path) {
+                return Err(CoreError::SandboxHooks {
+                    path: path.clone(),
+                    step,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Makes [`Self::deny_read_entries`] from [`Self::deny_read`]. git
@@ -538,6 +613,8 @@ mod tests {
             toplevel: PathBuf::from("/home/u/repo"),
             common: PathBuf::from("/home/u/repo/.git"),
             admin: admin.map(PathBuf::from),
+            hooks: vec![PathBuf::from("/home/u/repo/.git/hooks")],
+            hook_steps: Vec::new(),
         }
     }
 
@@ -593,6 +670,7 @@ mod tests {
                 "/home/u/repo/.beads/metadata.json",
                 "/home/u/repo/.beads/dolt-server.port",
                 "/home/u/repo/.beads/.env",
+                "/home/u/repo/.beads/hooks",
                 "/home/u/repo/.git/worktrees/bdm-x_1/commondir",
                 "/home/u/repo/.git/worktrees/bdm-x_1/gitdir",
                 "/home/u/repo/.git/worktrees/bdm-x_1/config.worktree",
@@ -860,16 +938,18 @@ mod tests {
             ])
         );
         assert_eq!(
-            &rules.deny_write[..4],
+            &rules.deny_write[..5],
             strings(&[
                 "/home/u/repo/sub/.beads/config.yaml",
                 "/home/u/repo/sub/.beads/metadata.json",
                 "/home/u/repo/sub/.beads/dolt-server.port",
                 "/home/u/repo/sub/.beads/.env",
+                "/home/u/repo/sub/.beads/hooks",
             ])
         );
+        // The default hooks directory `<common>/hooks` occurs one time.
         assert_eq!(
-            &rules.deny_write[4..],
+            &rules.deny_write[5..],
             strings(&[
                 "/home/u/repo/.git/config",
                 "/home/u/repo/.git/config.worktree",
@@ -888,6 +968,259 @@ mod tests {
         // Without a home directory there are no read rules.
         assert!(rules.read.is_empty() && rules.deny_read.is_empty());
         assert!(rules.domains.is_empty() && rules.env.is_empty());
+    }
+
+    #[test]
+    fn a_hooks_directory_of_git_in_a_write_path_is_denied() {
+        let section = AgentSection {
+            sandbox_write: vec![PathBuf::from("/opt/cache")],
+            ..AgentSection::default()
+        };
+        let mut git = git(Some("/home/u/repo/.git/worktrees/bdm-x_1"));
+        git.hooks = [
+            // An absolute `core.hooksPath` to the hooks of `bd`.
+            "/home/u/repo/.beads/hooks",
+            // A relative `core.hooksPath` in the main worktree and in the
+            // worktree of the session.
+            "/home/u/repo/.githooks",
+            "/home/u/repo/.bdm/worktrees/bdm-x_1/.githooks",
+            "/opt/cache/hooks",
+            "/srv/hooks",
+            "/home/u/repo/.git/hooks",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
+        let input = SandboxInput {
+            home: None,
+            project_root: Path::new("/home/u/repo"),
+            workdir: Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1"),
+            workspace: Path::new("/home/u/repo/.beads"),
+            dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
+            git: Some(&git),
+            branch: None,
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        };
+        let rules = SandboxRules::for_session(&input).unwrap();
+        let count = |path: &str| rules.deny_write.iter().filter(|p| *p == path).count();
+        // The hooks of the workspace occur one time.
+        assert_eq!(count("/home/u/repo/.beads/hooks"), 1);
+        assert_eq!(
+            rules.deny_write[rules.deny_write.len() - 2..],
+            strings(&[
+                "/home/u/repo/.bdm/worktrees/bdm-x_1/.githooks",
+                "/opt/cache/hooks",
+            ])
+        );
+        // The worktree session cannot write the main worktree, `/srv` and
+        // the common git directory.
+        for path in [
+            "/home/u/repo/.githooks",
+            "/srv/hooks",
+            "/home/u/repo/.git/hooks",
+        ] {
+            assert_eq!(count(path), 0, "{path}");
+        }
+
+        // A session in the project root writes the main worktree and the
+        // common git directory.
+        let root_git = GitDirs {
+            admin: None,
+            hooks: [
+                "/home/u/repo/.beads/hooks",
+                "/home/u/repo/.githooks",
+                "/srv/hooks",
+                "/home/u/repo/.git/hooks",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+            ..git.clone()
+        };
+        let rules = SandboxRules::for_session(&SandboxInput {
+            workdir: Path::new("/home/u/repo"),
+            worktree: None,
+            git: Some(&root_git),
+            ..input
+        })
+        .unwrap();
+        let count = |path: &str| rules.deny_write.iter().filter(|p| *p == path).count();
+        assert_eq!(
+            rules.deny_write.last().map(String::as_str),
+            Some("/home/u/repo/.githooks")
+        );
+        for path in ["/home/u/repo/.beads/hooks", "/home/u/repo/.git/hooks"] {
+            assert_eq!(count(path), 1, "{path}");
+        }
+        assert_eq!(count("/srv/hooks"), 0);
+    }
+
+    /// The rules of a worktree session with the write paths
+    /// `sandbox_write`, and with the hooks directories `hooks` and the steps
+    /// `steps` of git.
+    fn rules_with_hooks(
+        hooks: &[&str],
+        steps: &[&str],
+        sandbox_write: &[&str],
+    ) -> Result<SandboxRules> {
+        let tree = "/home/u/repo/.bdm/worktrees/bdm-x_1";
+        rules_in_tree(tree, hooks, steps, sandbox_write)
+    }
+
+    /// [`rules_with_hooks`] for the worktree `tree`.
+    fn rules_in_tree(
+        tree: &str,
+        hooks: &[&str],
+        steps: &[&str],
+        sandbox_write: &[&str],
+    ) -> Result<SandboxRules> {
+        let section = AgentSection {
+            sandbox_write: sandbox_write.iter().map(PathBuf::from).collect(),
+            ..AgentSection::default()
+        };
+        let git = GitDirs {
+            hooks: hooks.iter().map(PathBuf::from).collect(),
+            hook_steps: steps.iter().map(PathBuf::from).collect(),
+            ..git(Some("/home/u/repo/.git/worktrees/bdm-x_1"))
+        };
+        SandboxRules::for_session(&SandboxInput {
+            home: None,
+            project_root: Path::new("/home/u/repo"),
+            workdir: Path::new(tree),
+            workspace: Path::new("/home/u/repo/.beads"),
+            dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            worktree: Some(Path::new(tree)),
+            git: Some(&git),
+            branch: None,
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        })
+    }
+
+    /// Asserts that the rules fail with [`CoreError::SandboxHooks`] for
+    /// `path`, a hooks directory or a step (`step`).
+    fn assert_refused(rules: Result<SandboxRules>, path: &str, step: bool) {
+        let err = rules.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                CoreError::SandboxHooks { path: got, step: got_step }
+                    if got == Path::new(path) && *got_step == step
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn the_first_component_below_a_write_root_covers_the_way_to_the_hooks() {
+        let tree = "/home/u/repo/.bdm/worktrees/bdm-x_1";
+        let at = |rest: &str| format!("{tree}/{rest}");
+        let rules = rules_with_hooks(
+            &[
+                // `a/b/hooks`, and `a` does not exist.
+                &at("a/b/hooks"),
+                // `x/../hooks`, and `x` is a symbolic link to
+                // `/opt/cache/c/d`: first the text form, then the real path.
+                &at("hooks"),
+                "/opt/cache/c/hooks",
+                // `.githooks` directly below the worktree.
+                &at(".githooks"),
+            ],
+            &[&at("a"), &at("x"), "/opt/cache/c/d"],
+            &["/opt/cache"],
+        )
+        .unwrap();
+        let before = rules_with_hooks(&[], &[], &["/opt/cache"]).unwrap();
+        let added = &rules.deny_write[before.deny_write.len()..];
+        assert_eq!(
+            added,
+            strings(&[
+                &at("a"),
+                &at("hooks"),
+                "/opt/cache/c",
+                &at(".githooks"),
+                &at("x")
+            ])
+        );
+    }
+
+    #[test]
+    fn a_hooks_directory_that_is_a_write_root_fails() {
+        let tree = "/home/u/repo/.bdm/worktrees/bdm-x_1";
+        let refused = |hooks: &str, write: &[&str]| {
+            assert_refused(rules_with_hooks(&[hooks], &[], write), hooks, false)
+        };
+        // `core.hooksPath = .` in the worktree of the session.
+        refused(tree, &[]);
+        refused("/opt/cache", &["/opt/cache"]);
+        // A deny of `<tree>/x` would block the write path `<tree>/x/cache`.
+        refused(&format!("{tree}/x/hooks"), &[&format!("{tree}/x/cache")]);
+    }
+
+    #[test]
+    fn a_step_that_the_agent_can_change_fails() {
+        let tree = "/home/u/repo/.bdm/worktrees/bdm-x_1";
+        let at = |rest: &str| format!("{tree}/{rest}");
+        // `<tree>/a` is a symbolic link on the way to the hooks. A deny of
+        // `<tree>/a` would block the write path `<tree>/a/cache`.
+        assert_refused(
+            rules_with_hooks(&["/opt/elsewhere/hooks"], &[&at("a")], &[&at("a/cache")]),
+            &at("a"),
+            true,
+        );
+        // The write path `<tree>/cache` does not exist, and the hooks are in
+        // it. The agent can make `<tree>/cache` as a symbolic link.
+        assert_refused(
+            rules_with_hooks(&[&at("cache/hooks")], &[&at("cache")], &[&at("cache")]),
+            &at("cache"),
+            true,
+        );
+        // The worktree before the `..` of `../shared/hooks` does not exist.
+        let shared = "/home/u/repo/.bdm/worktrees/shared/hooks";
+        assert_refused(rules_with_hooks(&[shared], &[tree], &[]), tree, true);
+
+        // The worktree is a directory at the start. The agent can empty and
+        // remove it, and then make a symbolic link in its place.
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let tree = base.join("bdm-x_1");
+        std::fs::create_dir(&tree).unwrap();
+        let shared = base.join("shared/hooks");
+        let (tree, shared) = (tree.to_str().unwrap(), shared.to_str().unwrap());
+        assert_refused(rules_in_tree(tree, &[shared], &[tree], &[]), tree, true);
+    }
+
+    #[test]
+    fn a_write_path_through_a_symbolic_link_gets_the_deny_in_its_real_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("real/cache")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        let at = |rest: &str| base.join(rest).to_str().unwrap().to_owned();
+
+        // git gives the real path of the hooks, and the write path goes
+        // through the link.
+        let rules =
+            rules_with_hooks(&[&at("real/cache/hooks")], &[], &[&at("link/cache")]).unwrap();
+        let before = rules_with_hooks(&[], &[], &[&at("link/cache")]).unwrap();
+        assert_eq!(
+            rules.deny_write[before.deny_write.len()..],
+            [at("real/cache/hooks")]
+        );
+
+        // The write path is the link, and the way to the hooks goes through
+        // it. The agent can replace the link.
+        assert_refused(
+            rules_with_hooks(
+                &[&at("link/hooks"), &at("real/hooks")],
+                &[&at("link")],
+                &[&at("link")],
+            ),
+            &at("link"),
+            true,
+        );
     }
 
     #[test]

@@ -840,11 +840,12 @@ impl Runtime {
             None
         };
         let new_id = Uuid::new_v4().to_string();
-        let wrapper = if bead_id.is_empty() || options.no_wrapper {
-            Vec::new()
-        } else {
-            inner.config.agent.wrapper.clone()
-        };
+        let wrapper = start_wrapper(
+            bead_id,
+            review,
+            options.no_wrapper,
+            &inner.config.agent.wrapper,
+        );
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -1831,6 +1832,22 @@ fn path_text(path: &Path) -> Result<String> {
         .ok_or_else(|| CoreError::NonUtf8Path(path.to_path_buf()))
 }
 
+/// The wrapper of a start: the setting `agent.wrapper`. A project session
+/// and a start with `--no-wrapper` have no wrapper. A review session also
+/// without a bead gets the wrapper (ARCHITECTURE 8.17, 8.18).
+fn start_wrapper(
+    bead_id: &str,
+    review: Option<&ReviewBrief>,
+    no_wrapper: bool,
+    current: &[String],
+) -> Vec<String> {
+    if (bead_id.is_empty() && review.is_none()) || no_wrapper {
+        Vec::new()
+    } else {
+        current.to_vec()
+    }
+}
+
 /// The wrapper of a resume: the wrapper of the start in the record. A
 /// project session has no wrapper. A record without this information gets
 /// the current setting `agent.wrapper`, never "no wrapper".
@@ -1957,5 +1974,39 @@ mod tests {
         // A project session never has a wrapper.
         let project = record("", None);
         assert!(resume_wrapper(&project, &current).is_empty());
+    }
+
+    #[test]
+    fn a_review_without_a_bead_starts_in_the_wrapper() {
+        let current = ["limactl", "shell", "vm", "--"].map(str::to_owned);
+        let review = ReviewBrief {
+            number: 7,
+            url: "https://example.com/pull/7".to_owned(),
+            head_oid: "abc123".to_owned(),
+            ..ReviewBrief::default()
+        };
+        let wrapper = start_wrapper("", Some(&review), false, &current);
+        assert_eq!(wrapper, current.to_vec());
+        // The record keeps the wrapper, and a resume uses it.
+        let mut stored = record("", Some(wrapper));
+        stored.review = Some(Review {
+            number: review.number,
+            url: review.url.clone(),
+            head_oid: review.head_oid.clone(),
+        });
+        assert_eq!(resume_wrapper(&stored, &[]), current.to_vec());
+        // A review with a bead and a bead session get the wrapper.
+        assert_eq!(
+            start_wrapper("x.1", Some(&review), false, &current),
+            current.to_vec()
+        );
+        assert_eq!(
+            start_wrapper("x.1", None, false, &current),
+            current.to_vec()
+        );
+        // `--no-wrapper` and a project session start without the wrapper.
+        assert!(start_wrapper("", Some(&review), true, &current).is_empty());
+        assert!(start_wrapper("x.1", None, true, &current).is_empty());
+        assert!(start_wrapper("", None, false, &current).is_empty());
     }
 }

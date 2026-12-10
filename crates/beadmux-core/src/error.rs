@@ -311,6 +311,21 @@ pub enum CoreError {
         /// What the operator can do.
         hint: String,
     },
+    /// The sandbox is on, and the agent can change a hooks directory of git,
+    /// or a step on the way to it ([`GitDirs::hook_steps`]), that `bdm`
+    /// cannot deny: the path is a write path of the sandbox, or a deny for
+    /// it would block a write path. The git of the host runs these hooks
+    /// outside the sandbox.
+    ///
+    /// [`GitDirs::hook_steps`]: crate::worktree::GitDirs::hook_steps
+    #[error("the agent sandbox can change {}, {}", path.display(), hooks_message(*step))]
+    SandboxHooks {
+        /// The hooks directory, or the step on the way to it.
+        path: PathBuf,
+        /// `path` is a step on the way to the hooks directory, not the
+        /// hooks directory.
+        step: bool,
+    },
     /// `bdm` cannot list a directory for the deny list of a sandboxed
     /// session. The start fails, so no directory stays readable by error.
     #[error("cannot list {} for the sandbox deny list: {source}", path.display())]
@@ -338,6 +353,22 @@ fn owner(bead_id: &str) -> String {
         "the project root".to_owned()
     } else {
         format!("bead {bead_id}")
+    }
+}
+
+/// The message of [`CoreError::SandboxHooks`] after the path. For a step,
+/// the message tells the operator to set an absolute `core.hooksPath`. A
+/// relative path with `..` goes through the top directory of a worktree.
+fn hooks_message(step: bool) -> &'static str {
+    if step {
+        "an entry on the way to the git hooks directory. The path is a write path, or a deny \
+         rule for it would block a write path. A relative core.hooksPath with .. can go through \
+         the working directory. Set core.hooksPath to an absolute path outside the write paths \
+         of the session, change agent.sandbox_write, or start with --no-sandbox"
+    } else {
+        "the git hooks directory. The path is a write path, or a deny rule for it would block a \
+         write path. Set core.hooksPath to a separate directory, for example .githooks, change \
+         agent.sandbox_write, or start with --no-sandbox"
     }
 }
 

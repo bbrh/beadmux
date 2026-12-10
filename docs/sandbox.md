@@ -10,8 +10,8 @@ Codex.
 
 - The Bash commands of the agent can write only these paths:
   - The working directory of the session, for example its worktree.
-  - The workspace `.beads`, but not its `config.yaml`, `metadata.json` and
-    `.env`.
+  - The workspace `.beads`, but not its `config.yaml`, `metadata.json`,
+    `.env` and `hooks`.
   - Its own Dolt root `<data>/sessions/<name>/dolt` (`DOLT_ROOT_PATH`). The
     embedded Dolt of `bd` writes its global configuration there, and not in
     `~/.dolt`.
@@ -25,6 +25,16 @@ Codex.
     `modules` and `info`. This agent commits to the current branch, so it
     can move all branches. It cannot write the worktrees of other sessions,
     the `.claude` directory and `.mcp.json` of the project.
+- The Bash commands cannot write a hooks directory of git, because the git
+  of the host runs these hooks outside the sandbox:
+  - `.beads/hooks`, where `bd hooks install` puts the git hooks of `bd`.
+  - The directory of `core.hooksPath`, when it is in the working directory
+    or in a write path, for example in `.beads` or in a path of
+    `agent.sandbox_write`. See [The git hooks](#the-git-hooks).
+
+  `bd update`, `bd close` and `git commit` still work in the sandbox.
+  `bd hooks install` and `bd doctor --fix` can change the hooks, so run
+  them on the host.
 - The Bash commands cannot read the home directory. They can read the
   project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`. A
   program below the home directory, for example in `~/.local/bin` or
@@ -98,6 +108,80 @@ sandbox_sockets = []   # Unix sockets that the Bash commands can connect to, on 
 sandbox_local_ports = false  # true: in the bd server mode with a local port, the Bash commands can connect to all local ports
 wrapper = []           # a command before each bead agent, for example ["limactl", "shell", "myvm", "--"] (see [The wrapper command](#the-wrapper-command))
 ```
+
+## The git hooks
+
+At each start and resume, `bdm` reads the hooks directory of git with
+`git rev-parse --git-path hooks`: in the project root, and in the worktree
+of the session. The result is `core.hooksPath`, else `.git/hooks`. `bdm`
+reads this path one entry at a time, as the file system does: a symbolic
+link resolves before the `..` after it. When the hooks directory is in the
+working directory or in a write path, `bdm` denies writes to the first
+component of its path below that directory. The deny covers all the files
+below that component. Thus the agent cannot make or replace a directory or
+a symbolic link on the way to the hooks. The same rule applies to each
+symbolic link on the way, to each directory that a `..` leaves, and to the
+first entry that does not exist. A write path can go through a symbolic
+link, and the sandbox resolves this link. Thus `bdm` compares the paths
+with the working directory and with each write path in two forms: as you
+wrote it, and as its real path.
+
+Examples for a worktree session:
+
+- `core.hooksPath = .githooks`: the deny list has `.githooks`.
+- `core.hooksPath = tools/git/hooks`: the deny list has `tools`. The agent
+  cannot write the other files in `tools` either.
+- `core.hooksPath = x/../hooks`, and `x` is a symbolic link: the deny list
+  has `x` and `hooks`. It also has the real hooks directory, or the first
+  component of its path, when that directory is in a write path.
+- `agent.sandbox_write = ["~/cache"]`, `~/cache` is a symbolic link to
+  `/Volumes/x/cache`, and `core.hooksPath = /Volumes/x/cache/hooks`: the
+  deny list has `/Volumes/x/cache/hooks`.
+
+In these cases, `bdm` does not start the agent and shows an error:
+
+- The hooks directory is the working directory or a write path, for
+  example with `core.hooksPath = .`.
+- A deny for the hooks, or for an entry on the way to the hooks, would
+  block a write path. Example: `core.hooksPath = x/hooks` and the write
+  path `x/cache` in the worktree.
+- An entry on the way to the hooks is the working directory or a write
+  path. The sandbox lets the agent empty and remove this entry, and then
+  make a symbolic link in its place. This also applies to an entry that is
+  a directory at the start. Examples: the write path `/opt/cache` does not
+  exist, and `core.hooksPath = /opt/cache/hooks`. Or a relative
+  `core.hooksPath` with `..`, for example `../shared/hooks`: the `..`
+  leaves the working directory.
+
+Set `core.hooksPath` to a separate directory, for example `.githooks`, or
+change `agent.sandbox_write`. For hooks outside the worktree, do not use a
+relative `core.hooksPath` with `..`. Set an absolute path to the hooks
+directory, outside the write paths of the session. Example:
+`core.hooksPath = /srv/shared/hooks`. Then the way to the hooks does not
+go through the working directory.
+
+A missing `core.hooksPath` is not an error: the agent cannot write
+`.git/hooks`. `bdm` does not make a hooks directory or a deny path that
+does not exist.
+
+A relative `core.hooksPath`, for example `.githooks`, points into each
+worktree: git runs the hooks of the worktree where you run git. Thus:
+
+- In a worktree session, the agent cannot write `.githooks` in its
+  worktree. A git command of the agent that changes these files fails, for
+  example a checkout of a branch with other hook files.
+- In a session in the project root, the agent cannot write `.githooks` in
+  the project root.
+- The agent cannot write the other worktrees, so their `.githooks` need no
+  rule.
+
+The agent can still commit a changed hook on its branch, for example with
+`git update-index`. The git of the host runs this hook only after a git
+command of yours writes it into a worktree: for example a merge into the
+project root, or `git reset --hard` in the worktree of the session. Thus
+review the changes to the hook files in the diff of the branch before such
+a command, as for other code of the agent. This also applies to
+`.beads/hooks` when git tracks it.
 
 ## Limits
 

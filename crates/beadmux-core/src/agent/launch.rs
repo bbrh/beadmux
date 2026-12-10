@@ -1748,6 +1748,36 @@ mod tests {
     }
 
     #[test]
+    fn a_wrapped_review_without_a_bead_runs_agent_exec_after_the_wrapper() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let review = ReviewBrief {
+            number: 7,
+            head_oid: "a".repeat(40),
+            ..ReviewBrief::default()
+        };
+        let wrapper = ["limactl", "shell", "vm", "--"].map(str::to_owned);
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.bead_id = "";
+        req.session_name = "bdm-pr7-repo";
+        req.review = Some(&review);
+        req.wrapper = &wrapper;
+        let plan = LaunchPlan::build(&req).unwrap();
+        let exec_path = paths.session_plan_file(req.session_name);
+        let mut expected = wrapper.to_vec();
+        expected.extend([
+            "/usr/local/bin/bdm".to_owned(),
+            AGENT_EXEC_COMMAND.to_owned(),
+            "--plan".to_owned(),
+            exec_path.to_str().unwrap().to_owned(),
+        ]);
+        assert_eq!(plan.pane_argv, expected);
+        assert_eq!(plan.exec.as_ref().map(|exec| &exec.argv), Some(&plan.argv));
+    }
+
+    #[test]
     fn a_wrapped_session_refuses_a_bdm_in_a_sandbox_write_path() {
         let def = claude();
         let config = AgentConfig::default();
