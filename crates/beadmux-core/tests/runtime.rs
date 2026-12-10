@@ -3138,3 +3138,60 @@ async fn a_review_runs_in_a_detached_worktree_and_each_review_gets_its_own() {
     assert_eq!(removed.branch, BranchOutcome::Kept);
     assert!(!tree.path.exists());
 }
+
+/// A fake wrapper: writes its path and its arguments like [`AGENT`], then
+/// echoes input lines. It does not run the command after it.
+const WRAPPER: &str = r#"
+dir="$BDM_DATA_DIR/argv"
+mkdir -p "$dir"
+{ printf '%s\0' "$0"; for arg in "$@"; do printf '%s\0' "$arg"; done; } > "$dir/$BDM_SESSION.tmp"
+mv "$dir/$BDM_SESSION.tmp" "$dir/$BDM_SESSION"
+echo "fake wrapper ready"
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+#[tokio::test]
+async fn review_start_without_bead_runs_in_wrapper() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let script = env.agent.with_file_name("fake-wrapper.sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{WRAPPER}")).expect("write wrapper");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let wrapper = vec![script.display().to_string(), "--vm".to_owned()];
+    let mut config = env.config();
+    config.agent.wrapper = wrapper.clone();
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let review = ReviewBrief {
+        number: 7,
+        title: "One".to_owned(),
+        url: "https://example.test/pull/7".to_owned(),
+        head: "feature".to_owned(),
+        base: "main".to_owned(),
+        head_oid: git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned(),
+    };
+    let view = runtime
+        .start_review("", &review, options(None, false))
+        .await
+        .expect("review start")
+        .view;
+    let name = view.session.name.clone();
+    assert!(!view.session.is_project());
+    assert_eq!(view.session.wrapper.as_ref(), Some(&wrapper));
+
+    // The pane runs the wrapper, then `bdm agent-exec` with the plan file.
+    let plan = env.paths.session_plan_file(&name);
+    let mut expected = wrapper.clone();
+    expected.extend([
+        "/usr/local/bin/bdm".to_owned(),
+        "agent-exec".to_owned(),
+        "--plan".to_owned(),
+        plan.display().to_string(),
+    ]);
+    assert_eq!(env.wait_argv(&name).await, expected);
+    assert!(plan.is_file());
+
+    // The record keeps the wrapper for a resume.
+    let stored = env.store().load().expect("load");
+    let record = stored.iter().find(|r| r.name == name).expect("record");
+    assert_eq!(record.wrapper.as_ref(), Some(&wrapper));
+}
