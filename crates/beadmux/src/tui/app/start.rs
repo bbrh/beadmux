@@ -7,13 +7,13 @@ use beadmux_core::runtime::session_name_for_branch;
 use beadmux_core::session_name_for_bead;
 use beadmux_core::terminal::TerminalDir;
 use beadmux_core::worktree::{BRANCH_MAX, default_branch, is_valid_branch_name};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use tui_input::backend::crossterm::EventHandler;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
 use super::prs::not_listed_text;
 use super::terminals::terminal_label;
 use super::{App, Cmd, Level, Overlay, PROJECT_ID, PrItem, review_number};
+use crate::tui::textarea;
 
 /// The choices of an agent start. The default value gives the start of `s`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -201,7 +201,7 @@ impl StartForm {
             self.insert_branch(&c.to_string());
             return;
         }
-        self.branch.handle_event(&Event::Key(key));
+        textarea::edit(&mut self.branch, key);
     }
 
     /// Inserts the characters of `text` that a branch name can have (ASCII

@@ -200,6 +200,26 @@ fn capital_j_and_k_scroll_the_right_panel_on_a_narrow_screen() {
 }
 
 #[test]
+fn alt_arrows_move_the_cursor_of_the_filter_one_word() {
+    use crossterm::event::KeyModifiers;
+
+    let mut app = loaded(120, 30);
+    press(&mut app, '/');
+    type_text(&mut app, "one two");
+    update(&mut app, key_with(KeyCode::Left, KeyModifiers::ALT));
+    type_text(&mut app, "x");
+    assert_eq!(app.filter.query, "one xtwo");
+    update(&mut app, key_with(KeyCode::Char('b'), KeyModifiers::ALT));
+    type_text(&mut app, "y");
+    assert_eq!(app.filter.query, "one yxtwo");
+    update(&mut app, key_with(KeyCode::Char('b'), KeyModifiers::ALT));
+    update(&mut app, key_with(KeyCode::Char('b'), KeyModifiers::ALT));
+    update(&mut app, key_with(KeyCode::Right, KeyModifiers::ALT));
+    type_text(&mut app, "z");
+    assert_eq!(app.filter.query, "one zyxtwo");
+}
+
+#[test]
 fn filter_narrows_the_tree_and_escape_clears_it() {
     let mut app = loaded(120, 30);
     press(&mut app, '/');

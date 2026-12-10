@@ -22,12 +22,11 @@ use beadmux_core::{
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Text};
-use tui_input::backend::crossterm::EventHandler;
 use tui_input::{Input, InputRequest};
 
 use super::editor::{self, EditResult};
@@ -38,6 +37,7 @@ use super::layout::{self, Areas, Panel, pane_area};
 use super::mark::AgentMark;
 use super::select::{self, Edge, Selection, Source};
 use super::text;
+use super::textarea;
 use super::{details, help, theme, view};
 use crate::context::ToolReport;
 use crate::pull_request::{self, CommentOutcome};
@@ -2387,7 +2387,7 @@ impl App {
                     None
                 }
                 _ => {
-                    input.handle_event(&Event::Key(key));
+                    textarea::edit(&mut input, key);
                     Some(Overlay::CloseReason { bead, input })
                 }
             },
@@ -2408,7 +2408,7 @@ impl App {
                     Some(Overlay::Filter(input))
                 }
                 _ => {
-                    if input.handle_event(&Event::Key(key)).is_some() {
+                    if textarea::edit(&mut input, key).is_some() {
                         self.filter.query = input.value().to_owned();
                         self.apply_filter();
                     }

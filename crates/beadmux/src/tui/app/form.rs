@@ -2,12 +2,11 @@
 //! change of the selected bead (`e`).
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, NewBead, clean_labels};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use tui_input::backend::crossterm::EventHandler;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
 use super::{App, BeadAction, Cmd, EditorTarget, Level, Overlay, is_editor_key};
-use crate::tui::textarea::TextArea;
+use crate::tui::textarea::{self, TextArea};
 
 /// The types that the form offers, with their keys.
 const BEAD_TYPES: [(&str, char); 5] = [
@@ -312,7 +311,7 @@ impl BeadForm {
             return;
         }
         if let Some(input) = self.input_mut(field) {
-            input.handle_event(&Event::Key(key));
+            textarea::edit(input, key);
             return;
         }
         let left = matches!(key.code, KeyCode::Left | KeyCode::Char('h'));
