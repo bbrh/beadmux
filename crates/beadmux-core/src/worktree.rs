@@ -2461,6 +2461,7 @@ prunable gitdir file points to non-existent location
             dolt_root: &dir.path().join("dolt"),
             worktree: None,
             git: Some(&git),
+            branch: None,
             section: &section,
             agent_domains: &[],
             bd_server: None,
@@ -2528,6 +2529,7 @@ prunable gitdir file points to non-existent location
             dolt_root: &dolt,
             worktree: tree,
             git: Some(&git),
+            branch: None,
             section: &section,
             agent_domains: &[],
             bd_server: None,
@@ -2544,7 +2546,7 @@ prunable gitdir file points to non-existent location
     async fn the_usual_hooks_setups_start_in_the_sandbox() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
             .await
             .unwrap()
             .worktree
