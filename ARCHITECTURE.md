@@ -2154,13 +2154,22 @@ hooks. These cases stop the start with `CoreError::SandboxHooks`:
   symbolic link `<worktree>/a` on the way when `<worktree>/a/cache` is a
   write path, or a missing write path `<worktree>/cache` that holds the
   hooks;
-- a step that is equal to a write root and is not a directory: a symbolic
-  link or a missing entry. The Seatbelt sandbox of Claude Code lets a
-  process make, link and remove the entry of a write root itself, also
-  when the parent is not writable.
+- a step that is equal to a write root, also when it is a directory at
+  the start. The Seatbelt sandbox of Claude Code lets a process make,
+  link and remove the entry of a write root itself, also when the parent
+  is not writable. Thus the agent can empty and remove a directory at a
+  write root, and then make a symbolic link in its place. A check of the
+  entry type at the start does not stop this. Example: the worktree is
+  the directory that the `..` of `core.hooksPath = ../shared/hooks`
+  leaves.
 
-A step that is equal to a write root and is a directory passes, for
-example the worktree before the `..` of `core.hooksPath = ../shared/hooks`.
+As a result, a relative `core.hooksPath` with a `..` that leaves the
+working directory stops the start. An absolute `core.hooksPath` to the
+same hooks directory, outside the write paths of the session, has no step
+at a write root. Example: `/srv/shared/hooks`. The field `step` of
+`CoreError::SandboxHooks` marks a refused step, and the message then tells
+the operator to set such an absolute path.
+
 A missing `core.hooksPath` is not an error: git gives `<common>/hooks`, and
 only a session in the project root can write it. A deny path that does not
 exist stays in the deny list, and `bdm` does not make it, as for the other

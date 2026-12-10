@@ -2500,4 +2500,135 @@ prunable gitdir file points to non-existent location
             top.join("a/b/new/c")
         );
     }
+
+    /// The sandbox rules of a session in the worktree `tree`, or in the
+    /// project root `root` when `tree` is `None`, with the hooks of git. The
+    /// second value is the deny list of the same session without the hooks
+    /// of git.
+    async fn rules_for_hooks(
+        root: &Path,
+        tree: Option<&Path>,
+    ) -> (Result<crate::agent::sandbox::SandboxRules>, Vec<String>) {
+        use crate::agent::sandbox::{SandboxInput, SandboxRules};
+        use crate::config::AgentSection;
+
+        let git = git_dirs(root, tree).await.unwrap().unwrap();
+        let no_hooks = GitDirs {
+            hooks: Vec::new(),
+            hook_steps: Vec::new(),
+            ..git.clone()
+        };
+        let section = AgentSection::default();
+        let (workspace, dolt) = (root.join(".beads"), root.with_file_name("dolt"));
+        let input = SandboxInput {
+            home: None,
+            project_root: root,
+            workdir: tree.unwrap_or(root),
+            workspace: &workspace,
+            dolt_root: &dolt,
+            worktree: tree,
+            git: Some(&git),
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        };
+        let before = SandboxRules::for_session(&SandboxInput {
+            git: Some(&no_hooks),
+            ..input
+        })
+        .unwrap();
+        (SandboxRules::for_session(&input), before.deny_write)
+    }
+
+    #[tokio::test]
+    async fn the_usual_hooks_setups_start_in_the_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, default_dir(), "bdm-x", "x")
+            .await
+            .unwrap()
+            .worktree
+            .path;
+        std::fs::create_dir_all(root.join(".beads/hooks")).unwrap();
+        let sessions = [Some(tree.as_path()), None];
+
+        // No `core.hooksPath`: git uses `<common>/hooks`. Only a session in
+        // the project root can write it, and its deny list has it already.
+        // The directory can be missing.
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        for missing in [false, true] {
+            if missing {
+                std::fs::remove_dir_all(root.join(".git/hooks")).unwrap();
+            }
+            for session in sessions {
+                let (rules, before) = rules_for_hooks(&root, session).await;
+                let rules = rules.unwrap_or_else(|err| panic!("{missing} {session:?}: {err}"));
+                assert_eq!(rules.deny_write, before, "{missing} {session:?}");
+            }
+        }
+
+        // The hooks of `bd`, as a relative and as an absolute path, and
+        // `.githooks` in each worktree.
+        let absolute = root.join(".beads/hooks");
+        for value in [".beads/hooks", absolute.to_str().unwrap(), ".githooks"] {
+            run(&root, &["config", "core.hooksPath", value]);
+            for session in sessions {
+                let (rules, _) = rules_for_hooks(&root, session).await;
+                let rules = rules.unwrap_or_else(|err| panic!("{value} {session:?}: {err}"));
+                let hooks = session.unwrap_or(&root).join(value);
+                let mut denies = rules.deny_write.iter();
+                assert!(
+                    denies.any(|deny| hooks.starts_with(deny)),
+                    "{value} {session:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relative_hooks_path_with_dot_dot_fails_and_an_absolute_path_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let base = dir.path().canonicalize().unwrap();
+        let tree = base.join("tree");
+        run(
+            &root,
+            &["worktree", "add", "-q", "-b", "x", tree.to_str().unwrap()],
+        );
+        let shared = base.join("shared/hooks");
+        std::fs::create_dir_all(&shared).unwrap();
+
+        // `../shared/hooks` leaves the top directory of each worktree. This
+        // directory is the working directory of the session, and the agent
+        // can empty, remove and replace it with a symbolic link.
+        run(&root, &["config", "core.hooksPath", "../shared/hooks"]);
+        for (session, workdir) in [(Some(tree.as_path()), &tree), (None, &root)] {
+            let (rules, _) = rules_for_hooks(&root, session).await;
+            let err = rules.err();
+            assert!(
+                matches!(
+                    &err,
+                    Some(CoreError::SandboxHooks { path, step: true }) if path == workdir
+                ),
+                "{err:?}"
+            );
+            let text = err.map(|err| err.to_string()).unwrap_or_default();
+            assert!(
+                text.contains("Set core.hooksPath to an absolute path outside the write paths"),
+                "{text}"
+            );
+        }
+
+        // The same directory as an absolute path has no step, and gives no
+        // deny below the working directory.
+        run(
+            &root,
+            &["config", "core.hooksPath", shared.to_str().unwrap()],
+        );
+        for session in [Some(tree.as_path()), None] {
+            let (rules, before) = rules_for_hooks(&root, session).await;
+            let rules = rules.unwrap_or_else(|err| panic!("{session:?}: {err}"));
+            assert_eq!(rules.deny_write, before, "{session:?}");
+        }
+    }
 }
