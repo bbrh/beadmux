@@ -24,8 +24,8 @@ use beadmux_core::{
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode, MouseButton, MouseEvent,
-    MouseEventKind,
+    KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, ModifierKeyCode, MouseButton,
+    MouseEvent, MouseEventKind,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -154,6 +154,8 @@ fn labels_first(ids: &[BeadId]) -> String {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Key(KeyEvent),
+    /// The terminal window lost the focus.
+    FocusLost,
     /// A mouse button or a wheel event (ARCHITECTURE 9.9). The main loop
     /// does not send the mouse moves without a button.
     Mouse(MouseEvent),
@@ -909,6 +911,8 @@ pub struct App {
     /// The user holds `Alt`. Only the full kitty keyboard protocol reports
     /// it (`ui.number_hints = "auto"`).
     alt_held: bool,
+    /// The user holds AltGr, in the full kitty keyboard protocol.
+    alt_gr_held: bool,
     /// The selected row of the project section, if any. The tree keeps its
     /// own selection.
     project_row: Option<ProjectRow>,
@@ -990,6 +994,7 @@ impl App {
             selection: None,
             exit_key: exit_key.as_ref().copied().unwrap_or_default(),
             alt_held: false,
+            alt_gr_held: false,
             project_row: None,
             agents: init.agents,
             default_agent: init.default_agent,
@@ -1090,7 +1095,7 @@ impl App {
     pub fn number_hints_shown(&self) -> bool {
         match self.ui.number_hints {
             NumberHints::Always => true,
-            NumberHints::Auto => self.alt_held,
+            NumberHints::Auto => self.alt_held && self.wants_all_keys(),
             NumberHints::Never => false,
         }
     }
@@ -1654,6 +1659,11 @@ impl App {
         }
     }
 
+    /// True when `Alt-<n>` selects a row.
+    fn has_number(&self, n: usize) -> bool {
+        n == 0 || self.number_targets().len() >= n
+    }
+
     /// `Alt-0` selects the title row. `Alt-1` to `Alt-9` select a root of
     /// [`Self::number_targets`].
     fn go_to_number(&mut self, n: usize) {
@@ -1867,25 +1877,82 @@ impl App {
     /// number hints do not change.
     fn on_modifier(&mut self, key: KeyEvent) -> bool {
         let shown = self.number_hints_shown();
-        if let KeyCode::Modifier(ModifierKeyCode::LeftAlt | ModifierKeyCode::RightAlt) = key.code {
-            self.alt_held = key.kind != KeyEventKind::Release;
+        let held = key.kind != KeyEventKind::Release;
+        match key.code {
+            KeyCode::Modifier(ModifierKeyCode::LeftAlt | ModifierKeyCode::RightAlt) => {
+                self.alt_held = held;
+            }
+            KeyCode::Modifier(
+                ModifierKeyCode::IsoLevel3Shift | ModifierKeyCode::IsoLevel5Shift,
+            ) => {
+                self.alt_gr_held = held;
+            }
+            _ => {}
         }
         shown != self.number_hints_shown()
     }
 
-    fn on_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
-        // A key without `Alt` tells that a release of `Alt` got lost.
-        self.alt_held &= key.modifiers.contains(KeyModifiers::ALT);
+    /// Ends a held `Alt` when an event without `Alt` comes: the terminal
+    /// lost the release, or another window took it. Returns true when the
+    /// number hints go away.
+    fn end_lost_alt(&mut self, modifiers: KeyModifiers) -> bool {
+        let shown = self.number_hints_shown();
+        self.alt_held &= modifiers.contains(KeyModifiers::ALT);
+        shown != self.number_hints_shown()
+    }
+
+    /// The terminal window lost the focus: it does not report the release
+    /// of a held modifier key.
+    fn on_focus_lost(&mut self) -> bool {
+        let shown = self.number_hints_shown();
+        self.alt_held = false;
+        self.alt_gr_held = false;
+        shown != self.number_hints_shown()
+    }
+
+    /// A key event. Returns false when the event has no effect.
+    fn on_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) -> bool {
+        let hints = self.end_lost_alt(key.modifiers);
         if key.kind == KeyEventKind::Release {
-            return;
+            return hints;
         }
+        let Some(key) = self.composed_key(key) else {
+            return hints;
+        };
         // The exit key wins, also when it is an `Alt` digit.
         let exits = self.focus.is_some() && self.exit_key.matches(&key);
-        if let Some(n) = number_key(&key).filter(|_| self.overlay.is_none() && !exits) {
+        if let Some(n) = number_key(&key).filter(|_| self.overlay.is_none() && !exits)
+            && self.has_number(n)
+        {
             self.focus = None;
             self.go_to_number(n);
-            return;
+            return true;
         }
+        self.on_press(key, cmds);
+        true
+    }
+
+    /// Corrects a key of the full kitty keyboard mode (9.11). That mode
+    /// reports the base key without the composed text. Caps Lock gives an
+    /// upper case letter, as the legacy encoding does. While AltGr is held,
+    /// the composed character is not known, so bdm ignores a character key.
+    fn composed_key(&self, mut key: KeyEvent) -> Option<KeyEvent> {
+        let KeyCode::Char(c) = key.code else {
+            return Some(key);
+        };
+        if self.alt_gr_held && self.focus.is_none() {
+            return None;
+        }
+        if key.state.contains(KeyEventState::CAPS_LOCK) && c.is_lowercase() {
+            let mut upper = c.to_uppercase();
+            if let (Some(u), None) = (upper.next(), upper.next()) {
+                key.code = KeyCode::Char(u);
+            }
+        }
+        Some(key)
+    }
+
+    fn on_press(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
         if let Some(focus) = &self.focus {
             if self.exit_key.matches(&key) {
                 self.focus = None;
@@ -3959,7 +4026,6 @@ fn flash_time(level: Level) -> TimeDelta {
     }
 }
 
-/// Applies one message to the state and returns the commands to run.
 /// The digit of `Alt-0` to `Alt-9`.
 fn number_key(key: &KeyEvent) -> Option<usize> {
     if key.modifiers != KeyModifiers::ALT {
@@ -3971,13 +4037,18 @@ fn number_key(key: &KeyEvent) -> Option<usize> {
     }
 }
 
+/// Applies one message to the state and returns the commands to run.
 pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     let mut changed = true;
     match msg {
         Msg::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => changed = app.on_modifier(key),
-        Msg::Key(key) => app.on_key(key, &mut cmds),
-        Msg::Mouse(mouse) => changed = app.on_mouse(mouse, &mut cmds),
+        Msg::Key(key) => changed = app.on_key(key, &mut cmds),
+        Msg::FocusLost => changed = app.on_focus_lost(),
+        Msg::Mouse(mouse) => {
+            let hints = app.end_lost_alt(mouse.modifiers);
+            changed = app.on_mouse(mouse, &mut cmds) || hints;
+        }
         Msg::EdgeScroll => changed = app.edge_scroll(),
         Msg::Paste(text) => app.on_paste(text, &mut cmds),
         Msg::Resize(w, h) => {

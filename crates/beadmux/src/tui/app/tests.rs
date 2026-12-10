@@ -4411,3 +4411,77 @@ fn the_number_hints_setting_always_and_never() {
     assert!(!app.number_hints_shown());
     assert!(!app.wants_all_keys());
 }
+
+fn modifier(code: ModifierKeyCode, kind: KeyEventKind) -> Msg {
+    let mut key = KeyEvent::new(KeyCode::Modifier(code), KeyModifiers::NONE);
+    key.kind = kind;
+    Msg::Key(key)
+}
+
+#[test]
+fn the_number_hints_end_when_alt_is_lost() {
+    let mut app = loaded(120, 30);
+    update(&mut app, alt_key(KeyEventKind::Press));
+    update(&mut app, Msg::FocusLost);
+    assert!(!app.number_hints_shown(), "another window took the release");
+
+    update(&mut app, alt_key(KeyEventKind::Press));
+    update(
+        &mut app,
+        Msg::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(!app.number_hints_shown(), "a mouse event without Alt");
+
+    update(&mut app, alt_key(KeyEventKind::Press));
+    update(&mut app, alt('?'));
+    assert!(app.overlay.is_some());
+    assert!(!app.number_hints_shown(), "the help does not report Alt");
+}
+
+#[test]
+fn an_alt_digit_without_a_bead_keeps_the_focus() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    update(&mut app, alt('7'));
+    assert!(app.focus.is_some());
+}
+
+#[test]
+fn caps_lock_gives_upper_case_in_the_full_key_mode() {
+    let mut app = loaded(120, 30);
+    let mut key = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE);
+    key.state = KeyEventState::CAPS_LOCK;
+    update(&mut app, Msg::Key(key));
+    assert!(!app.title_selected(), "Caps Lock g is G: the last bead");
+    assert_eq!(selected(&app), ids(&app).last().map_or("", String::as_str));
+}
+
+#[test]
+fn a_character_key_with_alt_gr_does_nothing() {
+    let mut app = loaded(120, 30);
+    let alt_gr = ModifierKeyCode::IsoLevel3Shift;
+    update(&mut app, modifier(alt_gr, KeyEventKind::Press));
+    press(&mut app, 'q');
+    assert!(app.overlay.is_none(), "the composed character is not known");
+    update(&mut app, modifier(alt_gr, KeyEventKind::Release));
+    press(&mut app, 'q');
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmQuit)));
+}
+
+#[test]
+fn a_key_release_does_not_redraw() {
+    let mut app = loaded(120, 30);
+    app.take_dirty();
+    let mut key = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+    key.kind = KeyEventKind::Release;
+    update(&mut app, Msg::Key(key));
+    assert!(!app.take_dirty());
+    press(&mut app, 'j');
+    assert!(app.take_dirty());
+}

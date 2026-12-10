@@ -3756,7 +3756,7 @@ tab in a browser. The terminal keeps `Cmd` for its own keys.
   the top, and then the root beads of the closed group (the groups of 7.4).
   The closed group has numbers only when the tree shows the closed
   beads (`a`). Child beads and open beads get no number. A number without a
-  bead does nothing.
+  bead does nothing, also during the live focus: the focus stays.
 - The keys work in the tree view and during the live focus (9.4). A dialog
   takes the keys for itself.
 - The terminal sends `Alt` and a digit as `ESC` and the digit. On macOS,
@@ -3779,11 +3779,23 @@ when the tree shows the hints:
   flags (9.4), because the full flags change text input, for example an
   input method. A terminal without the protocol shows no hints, but the
   keys work.
+- The full flags report the base key without the composed text, and
+  crossterm 0.29 does not read the associated text. Thus the TUI corrects
+  two cases. With Caps Lock on, a lower case letter becomes an upper case
+  letter, as in the legacy encoding. While AltGr (ISO level 3 or level 5
+  shift) is held, the TUI ignores each character key in the tree view,
+  because the composed character is not known. Thus AltGr keys, for
+  example `[` on a German layout, do nothing in the tree view with
+  `auto`. Use `always` or `never` to keep them.
 - `always`: the tree always shows the hints. The TUI pushes no extra flag.
 - `never`: the tree never shows the hints.
 
-A key without `Alt` ends the hints, also when the terminal lost the release
-of `Alt`.
+A key or a mouse event without `Alt` ends the hints, also when the
+terminal lost the release of `Alt`. The TUI turns on the focus reports of
+the terminal (mode 1004): when the window loses the focus, for example at
+`Alt-Tab`, the hints end. The hints show only in the tree view, not in a
+dialog or during the live focus. A key release changes nothing on the
+screen, so it causes no redraw.
 
 ## 10. Persistence and start-up
 

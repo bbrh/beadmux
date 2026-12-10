@@ -226,6 +226,7 @@ async fn main_loop(
                 Some(Ok(Event::Key(key))) => Msg::Key(key),
                 Some(Ok(Event::Resize(w, h))) => Msg::Resize(w, h),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
+                Some(Ok(Event::FocusLost)) => Msg::FocusLost,
                 // The capture reports each move of the mouse.
                 Some(Ok(Event::Mouse(mouse))) if moves || mouse.kind != MouseEventKind::Moved => {
                     Msg::Mouse(mouse)

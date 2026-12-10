@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -79,7 +80,7 @@ fn restore() -> io::Result<()> {
 }
 
 /// Writes the end of the TUI mode: the mouse capture, the bracketed paste,
-/// the alternate screen and the terminal title. The pop gives back the title
+/// the focus reports, the alternate screen and the terminal title. The pop gives back the title
 /// of the user only once for each push.
 fn leave(out: &mut impl Write) -> io::Result<()> {
     let mouse = if MOUSE.swap(false, Ordering::SeqCst) {
@@ -87,7 +88,13 @@ fn leave(out: &mut impl Write) -> io::Result<()> {
     } else {
         Ok(())
     };
-    let screen = execute!(out, DisableBracketedPaste, LeaveAlternateScreen, Show);
+    let screen = execute!(
+        out,
+        DisableBracketedPaste,
+        DisableFocusChange,
+        LeaveAlternateScreen,
+        Show
+    );
     let title = if TITLE.swap(false, Ordering::SeqCst) {
         out.write_all(POP_TITLE).and_then(|()| out.flush())
     } else {
@@ -113,7 +120,14 @@ fn setup(mouse: bool, project: &str) -> io::Result<()> {
 /// Writes the start of the TUI mode. [`leave`] writes its end. [`title`]
 /// makes the terminal title from the project name `project`.
 fn enter(out: &mut impl Write, mouse: bool, project: &str) -> io::Result<()> {
-    execute!(out, EnterAlternateScreen, EnableBracketedPaste, Hide)?;
+    // The focus reports end a held `Alt` that another window took (9.11).
+    execute!(
+        out,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange,
+        Hide
+    )?;
     if !TITLE.load(Ordering::SeqCst) {
         out.write_all(PUSH_TITLE)?;
         TITLE.store(true, Ordering::SeqCst);
@@ -281,6 +295,12 @@ mod tests {
 
     const TITLE_TEXT: &str = "myapp \u{b7} bdm";
 
+    fn has_mouse_mode(text: &str) -> bool {
+        ["1000", "1002", "1003", "1006"]
+            .iter()
+            .any(|mode| text.contains(&format!("\x1b[?{mode}")))
+    }
+
     /// The only test that uses [`MOUSE`] and [`TITLE`].
     #[test]
     fn enter_and_leave_write_balanced_sequences() {
@@ -304,6 +324,9 @@ mod tests {
             let off = at(&format!("\x1b[?{mode}l"));
             assert!(at("\x1b[?1049h") < on && on < off && off < at("\x1b[?1049l"));
         }
+        let focus_on = at("\x1b[?1004h");
+        let focus_off = at("\x1b[?1004l");
+        assert!(at("\x1b[?1049h") < focus_on && focus_on < focus_off);
         let push = at("\x1b[22;0t");
         let set = at(&format!("\x1b]0;{TITLE_TEXT}\x07"));
         let pop = at("\x1b[23;0t");
@@ -313,7 +336,7 @@ mod tests {
 
         let text = session(false);
         assert!(text.contains("\x1b[?1049l"), "{text:?}");
-        assert!(!text.contains("\x1b[?100"), "no mouse mode: {text:?}");
+        assert!(!has_mouse_mode(&text), "no mouse mode: {text:?}");
         assert!(
             text.contains(&format!("\x1b]0;{TITLE_TEXT}\x07")),
             "{text:?}"
@@ -324,7 +347,7 @@ mod tests {
         let mut out = Vec::new();
         leave(&mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains("\x1b[?100"), "{text:?}");
+        assert!(!has_mouse_mode(&text), "{text:?}");
         assert!(!text.contains("\x1b[23;0t"), "{text:?}");
 
         // An attach: leave, then enter. The title comes back each time.

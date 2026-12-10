@@ -56,6 +56,10 @@ of the title row. Only a terminal with the kitty keyboard protocol tells
 terminals the keys work, but the numbers do not show. Set
 `ui.number_hints = "always"` to see the numbers all the time.
 
+With `auto`, keys that you type with AltGr, for example `[` on a German
+layout, do nothing in the tree view. The terminal does not tell `bdm` the
+character. Set `ui.number_hints` to `always` or `never` to use these keys.
+
 On macOS, `Option` must send `Alt`:
 
 | Terminal | Setting |
