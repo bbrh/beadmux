@@ -274,12 +274,14 @@ pub struct AgentSection {
     /// Only the global file can set them.
     pub sandbox_env: Vec<String>,
     /// Unix sockets that a sandboxed agent can connect to, for example the
-    /// socket of the Dolt server in the `bd` server mode. The same form as
-    /// `sandbox_write`. Only the global file can set them.
+    /// socket of a local database, or of the Dolt server in the `bd` server
+    /// mode. The same form as `sandbox_write`. Only the global file can set
+    /// them.
     pub sandbox_sockets: Vec<PathBuf>,
-    /// A sandboxed agent can connect to all local ports when the Dolt
-    /// server of the `bd` server mode uses a local port. Only the global
-    /// file can set it.
+    /// A sandboxed agent can connect to all local ports and listen on
+    /// them, for example for a local service that has no Unix socket, or
+    /// for the Dolt server of the `bd` server mode on a local port. Only
+    /// the global file can set it.
     pub sandbox_local_ports: bool,
     /// The command that `bdm` puts before the pane command of a bead agent
     /// session, for example `["limactl", "shell", "myvm", "--"]`. Empty:

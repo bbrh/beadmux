@@ -1419,6 +1419,18 @@ mod tests {
             ));
         }
 
+        // The local ports also open without the bd server mode, for another
+        // local service of the operator.
+        let service = SandboxRules {
+            local_ports: true,
+            ..rules()
+        };
+        assert_eq!(network(&service).unwrap(), expected);
+        assert_eq!(
+            network(&rules()).unwrap(),
+            json!({ "allowedDomains": ["crates.io"], "allowUnixSockets": [] })
+        );
+
         // A project session has no sandbox, so the server needs no rule.
         req.bead_id = "";
         req.session_name = "bdm-root-repo";

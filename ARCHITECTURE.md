@@ -2304,7 +2304,7 @@ open a connection. `BdServer::allowed` compares the server with them, and
 | Server | Rule | Else |
 | --- | --- | --- |
 | Unix socket | The socket or its real path is in `agent.sandbox_sockets`, on the systems of `unix_socket_systems` | `SandboxBdServer`: add the socket to `agent.sandbox_sockets`, or start with `--no-sandbox` |
-| Local port | `local_port_settings`, on the systems of `local_port_systems`, when the global setting `agent.sandbox_local_ports` is on | `SandboxBdServer`: use a socket of `agent.sandbox_sockets`, `agent.sandbox_local_ports` or `--no-sandbox` |
+| Local port | `local_port_settings`, on the systems of `local_port_systems`, when the global setting `agent.sandbox_local_ports` is on (the setting opens all local ports for each sandboxed session) | `SandboxBdServer`: use a socket of `agent.sandbox_sockets`, `agent.sandbox_local_ports` or `--no-sandbox` |
 | Port on another machine | none | `SandboxBdServer`: start with `--no-sandbox` |
 
 Facts of Claude Code (docs of `sandbox.network`, December 2026):
@@ -2330,11 +2330,75 @@ Facts of Claude Code (docs of `sandbox.network`, December 2026):
 The Codex profile of `bdm` has no network, so `codex.toml` has no rule,
 and a server-mode workspace refuses a sandboxed Codex start.
 `agent.sandbox_sockets` and `agent.sandbox_local_ports` are in the global
-file only. `agent.sandbox_local_ports` applies to each project whose
-`metadata.json` selects the server mode with a local port, and `bdm doctor`
-shows a warning when it opens the local ports. `bdm agent-exec` removes
-`BEADS_DOLT_PASSWORD`, so a Dolt server with a password needs this name in
-`agent.sandbox_env`.
+file only. `bdm agent-exec` removes `BEADS_DOLT_PASSWORD`, so a Dolt server
+with a password needs this name in `agent.sandbox_env`.
+
+**Local services.** A bead agent can need a local service of the operator,
+for example a Postgres or MySQL database for the tests. The default blocks
+each local port and each Unix socket. The two settings of the server mode
+also open a local service. Both are off by default, both apply to each
+sandboxed session, also outside the `bd` server mode, and only the global
+file sets them:
+
+| Setting | Rule | Systems |
+| --- | --- | --- |
+| `agent.sandbox_sockets` | `{unix_sockets}`: the commands can connect to the listed Unix sockets, for example `/tmp/.s.PGSQL.5432`. This is the narrow rule. | `unix_socket_systems` (Claude Code on macOS) |
+| `agent.sandbox_local_ports` | `local_port_settings`: the commands can connect to all local ports and listen on them. This is the fallback for a client that supports only TCP. | `local_port_systems` (Claude Code on macOS) |
+
+`SandboxRules::for_session` sets `local_ports` from
+`agent.sandbox_local_ports` alone. Before, the setting applied only in the
+server mode with a local port. All local ports include the Docker API on a
+TCP port, the Dolt server of `bd` with its `root` user, the debug ports of
+browsers and editors, and development servers. Thus `bdm doctor` always
+shows a warning for `agent.sandbox_local_ports = true`. `bdm doctor` shows
+the sockets in the line `sandbox sockets`, with `(not found)` or
+`(not a socket)` after a path without a socket. A setting that no sandboxed
+agent can use on this system gives a warning.
+
+A change of the two settings applies at the next start or resume, because
+`bdm` writes the settings file of the session then. The documentation of
+Claude Code names a reload of the user, project and managed settings
+files, but not of a `--settings` file.
+
+**Decision: no TCP forwarder in `bdm`.** The plan was a key
+`agent.sandbox_ports = [5432]`: for each session, `bdm` forwards a Unix
+socket to the TCP port on the host, and the sandbox allows only this
+socket. `bdm` does not get this key. The probe ran in the Bash tool of a
+sandboxed bead session of Claude Code on macOS (December 2026, default
+network rules, no `allowLocalBinding`):
+
+| Probe | Result |
+| --- | --- |
+| `connect` to `127.0.0.1`, ports 22, 80, 631, 3306, 5432 | `EPERM` for each port, open or closed |
+| `bind` of a TCP socket to `127.0.0.1:0` | `EPERM` |
+| `bind` of a Unix socket in `$TMPDIR` | `EPERM` |
+| `connect` to a Unix socket that is not in `allowUnixSockets`, for example `/var/run/docker.sock` | `EPERM` |
+| `CONNECT 127.0.0.1:9` and `CONNECT localhost:9` through the sandbox proxy | `403` |
+
+Thus a process in the sandbox cannot listen, so a forwarder inside the
+sandbox (for example one that `bdm agent-exec` starts) is not possible. A
+client in the sandbox cannot connect to a local TCP port of a forwarder on
+the host. A forwarder can only give a Unix socket, so a client that
+supports only TCP cannot use it. The reasons for the decision:
+
+- A service with a Unix socket (the default of Postgres and MySQL) needs
+  no forwarder.
+- For a service with only a TCP port, for example a database in a Docker
+  container, the operator runs one `socat` command on the host and adds
+  its socket to `agent.sandbox_sockets`. The sandbox rule is the same as
+  with a forwarder of `bdm`.
+- A forwarder of `bdm` needs a process on the host for each session, with
+  a start, a stop and a resume. The tmux pane of a session lives longer
+  than the `bdm` process, so `bdm` has no process that can own it.
+- A client that supports only TCP gets nothing from it. Such a client
+  needs `agent.sandbox_local_ports`.
+
+The agent gets the full rights of the user of the service. `docs/sandbox.md`
+tells the operator to give the agent a separate database user without
+superuser rights, and to check the authentication of the socket. On Linux,
+bubblewrap gives each command its own network namespace, and Claude Code
+allows only all Unix sockets. The Codex profile has no network. Thus a
+local service on Linux or with Codex needs `--no-sandbox`.
 
 **The sandbox of Codex.** Codex 0.170 has permission profiles, a beta
 feature. `codex.toml` gives a profile with the lists of `SandboxRules`:
@@ -2533,8 +2597,10 @@ program gives the exit code 1. An agent without `[sandbox]` gets
 `(no sandbox)` after its version. A refused setting and a default agent
 without a sandbox give warnings. In a workspace in the `bd` server mode,
 each sandboxed agent that cannot reach the Dolt server gives a warning with
-the error of `check_bd_server`, and `agent.sandbox_local_ports` gives a
-warning when it opens the local ports. Each sandboxed agent gives a note
+the error of `check_bd_server`. The line `sandbox sockets` shows the
+sockets of `agent.sandbox_sockets`, `agent.sandbox_local_ports` gives a
+warning, and a socket or port setting without effect on this system gives
+a warning ("Local services"). Each sandboxed agent gives a note
 that names the files of `sandbox.ignored_files` that exist in the project
 root, for example `.claude/settings.json`, `.mcp.json` and `CLAUDE.md`. A
 note does not change the exit code.
@@ -2567,12 +2633,17 @@ note does not change the exit code.
   `.githooks/pre-commit` or `.beads/hooks/pre-commit`. The git of the host
   runs the changed hook after a git command of the operator writes it into
   a worktree, for example a merge ("The hooks directories").
-- In the `bd` server mode with a local port, the sandbox of Claude Code
-  can open all local ports or none. `agent.sandbox_local_ports` opens all
-  of them, also the ports of other local services. A Unix socket of the
-  Dolt server in `agent.sandbox_sockets` is the narrow rule, but only on
-  macOS. On Linux, a sandboxed start in a server-mode workspace needs
+- The sandbox of Claude Code can open all local ports or none.
+  `agent.sandbox_local_ports` opens all of them for each sandboxed
+  session, also the ports of other local services, and the agent can
+  listen on them. A Unix socket in `agent.sandbox_sockets` is the narrow
+  rule, but only on macOS, and only for a client that supports Unix
+  sockets. On Linux, a sandboxed start in a server-mode workspace needs
   `--no-sandbox`.
+- A socket of `agent.sandbox_sockets` is open for each sandboxed session
+  of each project. The agent gets the rights of each user that the
+  service accepts on this socket without a secret, for example each
+  Postgres role with `trust` authentication.
 - The agent can write the workspace and its working directory. There, it
   can replace the socket of a stopped Dolt server with a symbolic link to
   another socket. Thus put the socket of `agent.sandbox_sockets` in a
@@ -4072,8 +4143,8 @@ sandbox_write = []             # more write paths: absolute, or below ~/; only t
 sandbox_read = []              # more read paths below the home directory; only the global file sets it
 sandbox_domains = []           # network domains of the Bash commands of Claude Code; only the global file sets it
 sandbox_env = []               # more variables that pass bdm agent-exec; only the global file sets it
-sandbox_sockets = []           # Unix sockets of the Bash commands of Claude Code on macOS, for example of the Dolt server (8.13); only the global file sets it
-sandbox_local_ports = false    # true: in the bd server mode with a local port, the sandbox opens all local ports (8.13); only the global file sets it
+sandbox_sockets = []           # Unix sockets of the Bash commands of Claude Code on macOS, for example of a local database or of the Dolt server (8.13); only the global file sets it
+sandbox_local_ports = false    # true: the sandbox of Claude Code on macOS opens all local ports (8.13); only the global file sets it
 wrapper = []                   # the command before the pane command of a bead agent, for example ["limactl", "shell", "myvm", "--"] (8.18); only the global file sets it
 wrapper_bdm = "<bdm_exe>"      # the absolute path of bdm inside the wrapper (8.18); default: the path on the host; only the global file sets it
 
