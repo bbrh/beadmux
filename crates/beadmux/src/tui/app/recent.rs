@@ -24,9 +24,11 @@ enum PaneRow {
 
 impl App {
     /// Updates the history after a message. `input` is true for a key
-    /// press, a mouse event and a paste. A pane counts as used when the
-    /// selection came to it with a key that is not a move by rows, or when
-    /// such a key came while the pane was selected.
+    /// press, and for a mouse event or a paste that changes something. A
+    /// pane counts as used when the selection came to it with an input that
+    /// is not a move by rows, or when such an input came while the pane was
+    /// selected. A pane that a message of a background task shows does not
+    /// count until such an input comes.
     pub(super) fn sync_recent(&mut self, input: bool) {
         let stepped = std::mem::take(&mut self.stepped);
         let pane = self.live_pane().map(str::to_owned);
@@ -41,7 +43,7 @@ impl App {
             self.recent.truncate(RECENT_PANES);
         }
         self.pane = pane;
-        self.pane_passing = stepped;
+        self.pane_passing = stepped || !input;
     }
 
     /// The pane of `Alt-Tab`: the most recent pane, other than the pane of

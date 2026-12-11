@@ -4448,8 +4448,15 @@ fn an_alt_digit_without_a_bead_keeps_the_focus() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.1");
     update(&mut app, key(KeyCode::Enter));
-    update(&mut app, alt('7'));
+    let cmds = update(&mut app, alt('7'));
     assert!(app.focus.is_some());
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::SendInput { input: AgentInput::Key(key), .. }] if key == "M-7"
+        ),
+        "the agent gets the key"
+    );
 }
 
 #[test]

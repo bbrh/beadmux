@@ -3,7 +3,7 @@
 use beadmux_beads::BeadId;
 use beadmux_core::AgentStatus;
 use beadmux_core::config::PanelView;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::*;
 use crate::tui::testutil::{self, ctrl, key, loaded, press, select, session};
@@ -109,14 +109,121 @@ fn alt_tab_during_the_focus_moves_the_focus() {
 }
 
 #[test]
-fn alt_tab_without_another_pane_keeps_the_focus() {
+fn alt_tab_without_another_pane_goes_to_the_focused_pane() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.1");
     update(&mut app, key(KeyCode::Enter));
     let cmds = update(&mut app, alt_tab());
-    assert!(cmds.is_empty(), "the agent does not get the key");
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::SendInput { name, input: AgentInput::Key(key) }]
+                if name == LOGIN && key == "M-Tab"
+        ),
+        "the agent gets the key"
+    );
     assert_eq!(focus(&app), Some(LOGIN));
-    assert_eq!(flash_text(&app), "No other agent or terminal to go to.");
+    assert_eq!(flash_text(&app), "", "no message during the focus");
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Msg {
+    Msg::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// Asserts that `Alt-Tab` finds no pane.
+fn assert_no_last_pane(app: &mut App) {
+    assert_eq!(app.last_pane(), None);
+    update(app, alt_tab());
+    assert_eq!(flash_text(app), "No other agent or terminal to go to.");
+}
+
+#[test]
+fn a_background_message_does_not_make_a_passed_pane_count() {
+    // The message changes the shown agent of a bead that a move passes.
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 'k');
+    assert_eq!(shown(&app), Some(LOGIN));
+    let second = testutil::extra_session("bdtest-hkd.1", AgentStatus::Waiting, 2);
+    let name = second.session.name.clone();
+    let list = vec![
+        session("bdtest-hkd.2", AgentStatus::Running),
+        session("bdtest-hkd.1", AgentStatus::Running),
+        second,
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(shown(&app), Some(name.as_str()), "the waiting agent");
+    press(&mut app, 'K');
+    assert_eq!(shown(&app), None);
+    assert_no_last_pane(&mut app);
+
+    // The message starts the pane of a bead that a move passes.
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(shown(&app), None, "bdtest-hkd.3 has no agent");
+    let mut list = testutil::sessions().to_vec();
+    list.push(session("bdtest-hkd.3", AgentStatus::Running));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert!(shown(&app).is_some());
+    press(&mut app, 'j');
+    assert_eq!(shown(&app), None);
+    assert_no_last_pane(&mut app);
+}
+
+#[test]
+fn a_mouse_event_that_does_nothing_does_not_make_a_passed_pane_count() {
+    let events = [
+        mouse(MouseEventKind::ScrollLeft, 5, 5),
+        mouse(MouseEventKind::ScrollRight, 100, 5),
+        mouse(MouseEventKind::Down(MouseButton::Right), 5, 5),
+        mouse(MouseEventKind::Down(MouseButton::Middle), 100, 5),
+        mouse(MouseEventKind::Up(MouseButton::Left), 5, 5),
+        // The last row of the tree panel has no bead.
+        mouse(MouseEventKind::Down(MouseButton::Left), 5, 27),
+        Msg::Paste("text".to_owned()),
+    ];
+    for event in events {
+        let mut app = loaded(120, 30);
+        select(&mut app, "bdtest-hkd.3");
+        press(&mut app, 'k');
+        assert_eq!(shown(&app), Some(LOGIN));
+        let label = format!("{event:?}");
+        update(&mut app, event);
+        assert_eq!(shown(&app), Some(LOGIN), "{label}");
+        press(&mut app, 'j');
+        assert_eq!(app.last_pane(), None, "{label}");
+    }
+
+    // The wheel under a dialog.
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 'k');
+    press(&mut app, 'q');
+    assert!(app.overlay.is_some(), "the quit dialog");
+    update(&mut app, mouse(MouseEventKind::ScrollDown, 100, 5));
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'j');
+    // Esc in the dialog is a key press: it makes the pane count.
+    assert_eq!(app.last_pane(), Some(LOGIN));
+}
+
+#[test]
+fn a_mouse_event_that_changes_something_makes_the_pane_count() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 'k');
+    assert_eq!(shown(&app), Some(LOGIN));
+    // The wheel over the right panel scrolls it.
+    update(&mut app, mouse(MouseEventKind::ScrollUp, 100, 5));
+    press(&mut app, 'j');
+    assert_eq!(app.last_pane(), Some(LOGIN));
 }
 
 #[test]

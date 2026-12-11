@@ -1963,7 +1963,13 @@ impl App {
             self.go_to_number(n);
             return true;
         }
-        if recent::is_last_pane_key(&key) && self.overlay.is_none() && !exits {
+        // During the live focus without another pane, the agent gets the
+        // key, as it gets an `Alt` digit without a bead.
+        if recent::is_last_pane_key(&key)
+            && self.overlay.is_none()
+            && !exits
+            && (self.focus.is_none() || self.last_pane().is_some())
+        {
             self.go_to_last_pane(cmds);
             return true;
         }
@@ -2455,12 +2461,13 @@ impl App {
 
     /// Inserts pasted text into the open input. A line break becomes a
     /// space, because the input has one line. With the live focus, the text
-    /// goes to the agent as one paste.
-    fn on_paste(&mut self, pasted: String, cmds: &mut Vec<Cmd>) {
+    /// goes to the agent as one paste. Returns false when no input and no
+    /// agent takes the text.
+    fn on_paste(&mut self, pasted: String, cmds: &mut Vec<Cmd>) -> bool {
         if let Some(focus) = &self.focus {
             let name = focus.name.clone();
             self.send_input(name, AgentInput::Paste(pasted), cmds);
-            return;
+            return true;
         }
         let pasted = pasted.as_str();
         let insert = |input: &mut Input| {
@@ -2485,8 +2492,9 @@ impl App {
                 insert(query);
                 self.follow_help_match();
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     fn on_overlay_key(
@@ -4083,24 +4091,22 @@ fn number_key(key: &KeyEvent) -> Option<usize> {
 pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     let mut changed = true;
-    let input = match &msg {
-        Msg::Key(key) => {
-            key.kind != KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_))
-        }
-        Msg::Mouse(mouse) => mouse.kind != MouseEventKind::Moved,
-        Msg::Paste(_) => true,
-        _ => false,
-    };
+    // An input for the history of the last pane (9.12). A mouse event or a
+    // paste is an input only when its handler changes something.
+    let mut input = matches!(&msg, Msg::Key(key)
+        if key.kind != KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_)));
     match msg {
         Msg::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => changed = app.on_modifier(key),
         Msg::Key(key) => changed = app.on_key(key, &mut cmds),
         Msg::FocusLost => changed = app.on_focus_lost(),
         Msg::Mouse(mouse) => {
             let hints = app.end_lost_alt(mouse.modifiers);
-            changed = app.on_mouse(mouse, &mut cmds) || hints;
+            let handled = app.on_mouse(mouse, &mut cmds);
+            input = handled && mouse.kind != MouseEventKind::Moved;
+            changed = handled || hints;
         }
         Msg::EdgeScroll => changed = app.edge_scroll(),
-        Msg::Paste(text) => app.on_paste(text, &mut cmds),
+        Msg::Paste(text) => input = app.on_paste(text, &mut cmds),
         Msg::Resize(w, h) => {
             app.screen = Rect::new(0, 0, w, h);
             app.selection = None;
