@@ -86,6 +86,7 @@ fn hint_set(app: &App) -> Hints {
     let set = match app.overlay {
         Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
+        Some(Overlay::Rename(_)) => keymap::RENAME_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::StartForm(ref form)) if form.field == StartField::Branch => {
             keymap::START_BRANCH_HINTS

@@ -31,6 +31,7 @@ Press `?` in `bdm` to see and search these keys.
 | `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`) |
 | `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
+| `E` | Rename the selected agent or terminal. The dialog shows the custom name in a text field, and the default label below it. `Enter` saves the name, `Ctrl-r` or an empty name resets it to the default label, `Esc` closes the dialog. The custom name replaces the pane title or the program name in the tree, in the Agent view and in the project summary. It stays when `bdm` restarts |
 | `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`, or as the branch of a merged pull request. git keeps a worktree with changes or untracked files, and `bdm` keeps a branch that is not merged. For an agent without a worktree, for example a project session, `y` in the dialog removes only the record |
 | `u` | Push the branch of the selected agent and open a pull request. `j` `k` select the base branch, `Enter` pushes and opens the pull request, `Esc` closes the menu. The status bar shows `u pull request` for a branch with commits that are not in the base branch |
 | `c` | Claim the bead (`bd update --claim`) |

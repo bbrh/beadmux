@@ -72,6 +72,11 @@ pub struct AgentSession {
     /// for example for an adopted session or an old record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<bool>,
+    /// The name that the operator gave the session (`E` in the TUI). It
+    /// replaces the default label: the pane title, else the agent and the
+    /// start time. `None`: the default label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
 }
 
 /// The pull request of a review session.
@@ -313,6 +318,23 @@ mod tests {
             let back: AgentSession = serde_json::from_str(&text).unwrap();
             assert_eq!(back.sandbox, Some(value));
         }
+    }
+
+    #[test]
+    fn the_record_keeps_a_custom_name() {
+        let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.custom_name, None);
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("custom_name")
+        );
+        session.custom_name = Some("Web server".to_owned());
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(text.contains(r#""custom_name":"Web server""#), "{text}");
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! Dialogs over the main screen: help, the close reason input, the status
-//! menu, the start window, the terminal menu, the base branch menu of
-//! a pull request, the bead form, confirmations and errors.
+//! Dialogs over the main screen: help, the close reason input, the rename
+//! dialog, the status menu, the start window, the terminal menu, the base
+//! branch menu of a pull request, the bead form, confirmations and errors.
 
 use beadmux_beads::BeadId;
 use beadmux_core::BaseBranch;
@@ -24,7 +24,19 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         Overlay::Help { scroll, query } => Some(help(app, *scroll, query, area, buf)),
         Overlay::CloseReason { bead, input } => {
             let title = format!(" Close {bead} ");
-            Some(input_dialog(area, buf, &title, input, "Reason (optional)"))
+            let hint = "Reason (optional)";
+            Some(input_dialog(area, buf, &title, input, hint, Vec::new()))
+        }
+        Overlay::Rename(dialog) => {
+            let target = &dialog.target;
+            let title = format!(" Rename the {} {} ", target.noun(), target.name());
+            let note = Line::from(vec![
+                Span::styled("Default name: ", theme::dim()),
+                Span::raw(dialog.default.clone()),
+                Span::styled(". Ctrl-r or an empty name resets to it.", theme::dim()),
+            ]);
+            let (input, hint) = (&dialog.input, dialog.default.as_str());
+            Some(input_dialog(area, buf, &title, input, hint, vec![note]))
         }
         Overlay::StatusMenu { bead, index } => {
             status_menu(app, bead, *index, area, buf);
@@ -526,15 +538,23 @@ pub(super) fn input_span(input: &Input, hint: &str, field: usize) -> Span<'stati
     Span::raw(text::truncate(&shown, field))
 }
 
-/// A one-line input in a dialog. An empty input shows the `hint`. Returns
-/// the cursor position.
-fn input_dialog(area: Rect, buf: &mut Buffer, title: &str, input: &Input, hint: &str) -> Position {
+/// A one-line input in a dialog, with the lines `notes` below it. An empty
+/// input shows the `hint`. Returns the cursor position.
+fn input_dialog(
+    area: Rect,
+    buf: &mut Buffer,
+    title: &str,
+    input: &Input,
+    hint: &str,
+    notes: Vec<Line<'static>>,
+) -> Position {
     let width = area.width.saturating_sub(8).min(90);
     let field = usize::from(width.saturating_sub(6));
-    let lines = vec![Line::from(vec![
+    let mut lines = vec![Line::from(vec![
         Span::styled("› ", theme::accent_bold()),
         input_span(input, hint, field),
     ])];
+    lines.extend(notes);
     let inner = dialog(area, buf, title, theme::ACCENT_BRIGHT, width, &lines);
     let scroll = input.visual_scroll(field);
     let cursor = u16::try_from(input.visual_cursor().saturating_sub(scroll)).unwrap_or(0);

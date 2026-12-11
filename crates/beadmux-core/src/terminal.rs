@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use tokio::process::Command;
 
 use crate::Result;
-use crate::agent::title::session_title;
+use crate::agent::title::{custom_name, session_title};
 use crate::config::UiConfig;
 use crate::error::CoreError;
 use crate::fsutil::blocking;
@@ -89,14 +89,25 @@ pub struct TerminalView {
     /// The pane title that the program set, without control characters.
     /// `None` when it is empty or the same as `command`.
     pub title: Option<String>,
+    /// The name that the operator gave the terminal (`E` in the TUI), from
+    /// the user option `@bdm_custom_name`, without control characters.
+    pub custom_name: Option<String>,
     /// A tmux client is attached to the session.
     pub attached: bool,
 }
 
 impl TerminalView {
-    /// The text of the terminal row: the pane title, else the program
-    /// name, else `shell`.
+    /// The text of the terminal row: the custom name, else the default
+    /// label.
     pub fn label(&self) -> &str {
+        self.custom_name
+            .as_deref()
+            .unwrap_or_else(|| self.default_label())
+    }
+
+    /// The label without a custom name: the pane title, else the program
+    /// name, else `shell`.
+    pub fn default_label(&self) -> &str {
         self.title
             .as_deref()
             .or(self.command.as_deref())
@@ -123,6 +134,7 @@ impl TerminalView {
             created_at: DateTime::from_timestamp(data.created.unwrap_or(0), 0).unwrap_or_default(),
             command,
             title,
+            custom_name: data.custom_name.and_then(custom_name),
             attached: data.attached,
         }
     }
@@ -136,6 +148,7 @@ pub(crate) struct TmuxTerminal<'a> {
     pub created: Option<i64>,
     pub command: Option<&'a str>,
     pub title: Option<&'a str>,
+    pub custom_name: Option<&'a str>,
     pub attached: bool,
 }
 
@@ -413,6 +426,7 @@ mod tests {
             created: Some(1_764_842_400),
             command,
             title,
+            custom_name: None,
             attached: false,
         };
         let view = TerminalView::from_tmux(data(Some("node"), Some("npm run\tdev")));
@@ -426,6 +440,17 @@ mod tests {
         let view = TerminalView::from_tmux(data(Some("a\u{1b}b"), None));
         assert_eq!(view.label(), "a b");
         assert_eq!(TerminalView::from_tmux(data(None, None)).label(), "shell");
+        let named = |name| {
+            TerminalView::from_tmux(TmuxTerminal {
+                custom_name: Some(name),
+                ..data(Some("node"), None)
+            })
+        };
+        let view = named(" Web\u{1b}server ");
+        assert_eq!(view.custom_name.as_deref(), Some("Web server"));
+        assert_eq!((view.label(), view.default_label()), ("Web server", "node"));
+        let view = named(" \t");
+        assert_eq!((view.custom_name.as_deref(), view.label()), (None, "node"));
     }
 
     #[test]

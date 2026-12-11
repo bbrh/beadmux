@@ -306,6 +306,7 @@ pub struct AgentSession {
     pub worktree: Option<Worktree>,      // phase 2
     pub wrapper: Option<Vec<String>>,    // the wrapper of the start (8.18); None: not known
     pub sandbox: Option<bool>,           // the sandbox of the start or the last resume (8.13); None: not known
+    pub custom_name: Option<String>,     // the name that the operator gave the session (`E`, 9.5); None: the default label
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -1024,10 +1025,10 @@ These facts decide the two new definitions:
   status. Thus on Linux, an agent that fails at once can show an empty pane
   and `Exited` without a code. macOS (tmux 3.8) lost no output in 30 runs.
 - **One query for all sessions**: `AgentMonitor` runs one command per tick:
-  `tmux -L bdm list-panes -a -F 'pane|~|#{session_name}|~|#{pane_id}|~|...|~|#{@bdm_project}' ; list-clients -F 'client|~|#{client_control_mode}|~|#{session_name}' ; list-panes -a -F 'title|~|#{pane_id}|~|#{host}|~|#{pane_title}' ; list-panes -a -F 'data|~|#{pane_id}|~|#{@bdm_terminal}|~|#{session_created}|~|#{@bdm_workdir}' ; list-panes -a -F 'command|~|#{pane_id}|~|#{pane_current_command}'`.
-  The `data` and `command` lines are for the terminals (8.14): the
-  terminal key, the start time, the start directory and the program in
-  the foreground of the pane.
+  `tmux -L bdm list-panes -a -F 'pane|~|#{session_name}|~|#{pane_id}|~|...|~|#{@bdm_project}' ; list-clients -F 'client|~|#{client_control_mode}|~|#{session_name}' ; list-panes -a -F 'title|~|#{pane_id}|~|#{host}|~|#{pane_title}' ; list-panes -a -F 'data|~|#{pane_id}|~|#{@bdm_terminal}|~|#{session_created}|~|#{@bdm_workdir}' ; list-panes -a -F 'command|~|#{pane_id}|~|#{pane_current_command}' ; list-panes -a -F 'custom|~|#{pane_id}|~|#{@bdm_custom_name}'`.
+  The `data`, `command` and `custom` lines are for the terminals (8.14):
+  the terminal key, the start time, the start directory, the program in
+  the foreground of the pane and the custom name.
   A session is attached when it has a client that is not in control mode.
   tmux counts the control mode client of the pane mirror (8.7) in
   `#{session_attached}`, so `bdm` does not use that value.
@@ -1051,9 +1052,9 @@ These facts decide the two new definitions:
   control character, so a title cannot end the line. If another tmux version
   keeps a line break in a title, the title ends at the line break, and the
   parser ignores the rest unless it has the form of a `pane`, `title`,
-  `data` or `command` line. tmux 3.2 and 3.3 also print a character that is not
-  ASCII as `_` when the locale is not UTF-8. Then a project path with such a
-  character does not match `@bdm_project`.
+  `data`, `command` or `custom` line. tmux 3.2 and 3.3 also print a
+  character that is not ASCII as `_` when the locale is not UTF-8. Then a
+  project path with such a character does not match `@bdm_project`.
 
 ### 8.3 Start an agent
 
@@ -1409,8 +1410,13 @@ only the agent id, its display name or the file name of its program, gives
 `None`. A missing tmux session gives `None` too. The spinner glyph goes, so
 a working agent does not change its label at each frame.
 
+`SessionView::title()` is the custom name of the record (9.5), else the
+pane title. The views use it in place of the pane title, so the custom
+name replaces the pane title in the tree, in the Agent view and in the
+project summary.
+
 `AgentMonitor` sends a message only when a status, a `last_activity`
-time or a pane title changes. Thus each hook event sends a message. A change to
+time, a pane title or a custom name changes. Thus each hook event sends a message. A change to
 `Waiting` rings the terminal bell. The bell is a setting.
 
 ### 8.7 Output in the right panel
@@ -2634,6 +2640,10 @@ terminal:
   workspace path, 10.1), `@bdm_workdir` (the directory) and, for a bead,
   `@bdm_bead`. The session has no `@bdm_project`, so the reconciliation
   (10.2) does not adopt it, also in an older `bdm`.
+- A terminal has no record. Its custom name (`E`, 9.5) is in the user
+  option `@bdm_custom_name` of its tmux session, so the name ends with the
+  terminal and stays when `bdm` quits. `Runtime::rename_terminal` sets the
+  option. An empty value is no custom name.
 - The session name is `bdmsh-`, the directory name and the first 8 hex
   characters of the FNV-1a hash of the path, for example
   `bdmsh-bdm-x_1-3f9a0c12`. Each character other than an ASCII letter, a
@@ -2646,20 +2656,22 @@ terminal:
 
 **The terminal list.** At each tick, `AgentMonitor` makes a
 `TerminalView` for each session with the `@bdm_terminal` of this
-workspace, from the `data` and `command` lines of the query (8.2): the
-name, the directory, the bead, the start time, the program in the
-foreground of the pane (`zsh`, `node`), the pane title and the attach
-state. The program name and the title are untrusted text: the monitor
-removes the control characters (8.6). The list is in the order of the start
-time. `Runtime::terminals()` gives a `watch` channel. It sends a new list
-only when the list changed. The terminals of another workspace on the same
-tmux server are not in the list, and `stop_terminal` refuses them.
+workspace, from the `data`, `command` and `custom` lines of the query
+(8.2): the name, the directory, the bead, the start time, the program in
+the foreground of the pane (`zsh`, `node`), the pane title, the custom
+name and the attach state. The program name, the title and the custom name are
+untrusted text: the monitor removes the control characters (8.6). The
+list is in the order of the start time. `Runtime::terminals()` gives a
+`watch` channel. It sends a new list only when the list changed. The
+terminals of another workspace on the same tmux server are not in the
+list, and `stop_terminal` and `rename_terminal` refuse them.
 
 **The tree.** A terminal has a row below the row of its bead, after the
 session rows of the bead (9.5). A terminal without a bead, and a terminal
 of a bead that the tree does not show, has a row in the project section
-(9.7), after the session rows. A row shows `$`, the pane title or else the
-program name, and in the project section the directory name. The selection
+(9.7), after the session rows. A row shows `$` and the label, and in the
+project section the directory name. The label (`TerminalView::label`) is
+the custom name, else the pane title, else the program name. The selection
 moves through the terminal rows with `j` `k`, the wheel and a click (9.9).
 On a terminal row:
 
@@ -3154,11 +3166,12 @@ Tests call `update` directly with messages. They do not need a terminal,
   notes as markdown, then the dependencies and the comments.
 - **Agent**: a status line (`● Running · claude · 4m · bdm-bdtest-hkd_2`),
   then the last pane frame. When the bead has more than one session, the line
-  starts with the position, for example `2/2`. The pane title of the session
-  (8.6), in bold, follows the status. The title gets the room that the other
-  parts leave, and at least 16 columns. The session name stays. When the
-  session has a worktree, the branch and the git state of the worktree (8.9)
-  come before the session name:
+  starts with the position, for example `2/2`. The custom name of the
+  session (9.5), else its pane title (8.6), in bold, follows the status.
+  The title gets the room that the other parts leave, and at least 16
+  columns. The session name stays. When the session has a worktree, the
+  branch and the git state of the worktree (8.9) come before the session
+  name:
   `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`.
   `changed` counts the changed files and the untracked files. A clean and
   merged worktree shows no count. An unknown state shows
@@ -3258,8 +3271,9 @@ terminal too.
   gives these sessions. With one session and no terminal, the bead row
   stands for the session, and the bead has no session row. A review agent
   (8.17) and a project session (9.7) never have a session row below a bead.
-  - The row shows the status glyph, the agent id and the pane title (8.6):
-    `● claude · Implement the session store`. Without a pane title, the
+  - The row shows the status glyph, the agent id and the custom name (see
+    below), else the pane title (8.6):
+    `● claude · Implement the session store`. Without them, the
     start time of the current run follows the agent in a dim style:
     `◆ codex · started 09:12`. The glyph is in the column of the `$` of a
     terminal row, below the priority of the bead. A long row loses its end.
@@ -3278,6 +3292,40 @@ terminal too.
     collapse the children of the bead.
   - When the session goes away, or the bead stops being a group, the bead
     row gets the selection.
+- **The custom name.** `E` opens the rename dialog (`Overlay::Rename`) of
+  the selected terminal, else of the selected agent session: a session
+  row, a project session row, a bead row with its selected session, or a
+  pull request row with its selected review agent. A live and an exited
+  session both take a name. The title of the dialog names the session:
+  `Rename the agent bdm-x_1`. The text field starts with the custom name.
+  Without a custom name, the field is empty and shows the default label as
+  a hint. A line below the field gives the default label: the pane title,
+  else the agent and the start time, and for a terminal the pane title,
+  else the program name.
+  - `Enter` sends `Cmd::Rename` with the text. An empty text resets the
+    name. `Ctrl-r` resets the name at once. `Esc` closes the dialog. A
+    name without a change sends nothing. The keys of the one-line fields
+    (9.6) work in the field, and a paste goes into the field.
+  - For an agent session, `Runtime::rename_session` writes the name to
+    the field `custom_name` of the record in `sessions.json`, under the
+    file lock of 10.1. The name stays after a stop, a resume and a new
+    start of `bdm`. A new start on the same session name writes a new
+    record without the name. For a terminal, `Runtime::rename_terminal`
+    sets the user option `@bdm_custom_name` (8.14). Both refuse an unknown
+    name with `UnknownSession`, and both run a tick, so the views show the
+    name at once.
+  - The runtime removes the control characters, keeps one space between
+    the words, and cuts the name at 100 characters, as for a pane title
+    (8.6). It keeps a status glyph at the start. A name without
+    characters removes the custom name.
+  - The custom name replaces the default label: in the session rows, in
+    the rows of the project section (9.7), in the terminal rows, in the
+    status line of the Agent view (9.3), and in the Agents and Sandboxes
+    lines of the project summary (9.7). In the session rows below a bead,
+    the agent id stays before the name.
+  - Without tmux, `E` shows the reason in the status bar, as the other
+    agent keys do. On a row without an agent and a terminal, `E` shows a
+    message. The help grays out `E` on these rows (`When::Rename`).
 - A start gives the bead the marker `◌` (`Starting`) at once. The session
   comes only after the claim and the tmux start, some seconds later, and
   then replaces the marker. A failed start removes the marker.
@@ -3504,9 +3552,9 @@ terminal too.
 - A session row shows the status glyph, the label, the status and the age
   of the last activity (`last_activity`, 8.6):
   `○ Worktrees and sandboxing for new agents  Idle 4m`. The label is the
-  pane title (8.6). Without a pane title, the label is the agent and the
-  start time of the current run in local time, in a dim style:
-  `claude · started 09:12`. A long label loses its end. The statuses are
+  custom name (9.5), else the pane title (8.6). Without them, the label is
+  the agent and the start time of the current run in local time, in a dim
+  style: `claude · started 09:12`. A long label loses its end. The statuses are
   in one column, in a faint style. The ages are right-aligned in one column
   after the statuses, in a dim style, as the ages of the bead rows. The age
   uses the units of 9.8. When a label would get less than 12 columns, or
@@ -3558,8 +3606,9 @@ terminal too.
     against `HEAD`.
   - **Agents**: the count of the sessions for each status (Running,
     Waiting, Idle, Exited, and Starting or Unknown when a session has it),
-    then one line for each live session, the most urgent first: the bead
-    id or `project root`, the agent, the status and the age.
+    then one line for each live session, the most urgent first: the
+    custom name (9.5), else the bead id, `project root` or `review #<n>`,
+    then the agent, the status and the age.
   - **Sandboxes**: the sandbox setting of this `bdm` process (8.13):
     `on for bead and review sessions`, or `off` after `agent.sandbox =
     false` or `--no-sandbox`. With the sandbox on, one line for each
@@ -3568,8 +3617,8 @@ terminal too.
     wrapper (8.18): its argv elements, or `none`, and `agent.wrapper_bdm`
     when it is set. An argv element with a space or another special
     character gets single quotes. Then one line for each live session, in
-    the order of the Agents section: the bead id, `project root` or
-    `review #<n>`, the agent, and the `sandbox` value of the record:
+    the order of the Agents section: the label of the Agents section,
+    the agent, and the `sandbox` value of the record:
     `sandbox`, `no sandbox` or `sandbox unknown`. A wrapper of the record
     follows as `wrapper <argv>`, and a bead or review session without the
     `wrapper` value gets `wrapper unknown`. `bdm` does not check the

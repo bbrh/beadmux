@@ -29,12 +29,29 @@ pub(crate) fn session_title(raw: &str, names: &[&str]) -> Option<String> {
     if text.is_empty() || names.iter().any(|name| text.eq_ignore_ascii_case(name)) {
         return None;
     }
+    Some(limit(text))
+}
+
+/// Makes a custom name of an agent session or a terminal from `raw`: no
+/// control characters, one space between the words and at most
+/// [`MAX_CHARS`] characters. Returns `None` when nothing is left: then the
+/// session or the terminal shows its default label.
+pub(crate) fn custom_name(raw: &str) -> Option<String> {
+    let text = clean_line(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then(|| limit(text))
+}
+
+/// Cuts `text` to [`MAX_CHARS`] characters. A longer text ends with `…`.
+fn limit(text: String) -> String {
     if text.chars().count() <= MAX_CHARS {
-        return Some(text);
+        return text;
     }
     let mut cut: String = text.chars().take(MAX_CHARS - 1).collect();
     cut.push('…');
-    Some(cut)
+    cut
 }
 
 fn is_status_glyph(word: &str) -> bool {
@@ -96,6 +113,22 @@ mod tests {
             assert_eq!(title(raw), None, "{raw:?}");
         }
         assert_eq!(session_title("claude", &[]).as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn a_custom_name_keeps_the_text_of_the_operator() {
+        assert_eq!(
+            custom_name("  ✳ Web\tserver ").as_deref(),
+            Some("✳ Web server")
+        );
+        assert_eq!(custom_name("claude").as_deref(), Some("claude"));
+        assert_eq!(custom_name("a\u{1b}[31m").as_deref(), Some("a [31m"));
+        for raw in ["", "   ", "\u{7}\n"] {
+            assert_eq!(custom_name(raw), None, "{raw:?}");
+        }
+        let long = custom_name(&"x".repeat(MAX_CHARS + 1)).unwrap_or_default();
+        assert_eq!(long.chars().count(), MAX_CHARS);
+        assert!(long.ends_with('…'), "{long}");
     }
 
     #[test]
