@@ -148,6 +148,10 @@ on macOS, bubblewrap on Linux.
 - Claude Code asks you before a command connects to a network domain that
   is not in the setting `agent.sandbox_domains`. The commands of Codex get
   no network.
+- The commands cannot connect to a service on your computer, for example a
+  local database. On macOS, the setting `agent.sandbox_sockets` opens one
+  Unix socket for Claude Code. See
+  [Local services](docs/sandbox.md#local-services).
 - A `.bdm.toml` or a `.claude/settings.json` in the repository cannot turn
   off or widen the sandbox.
 
