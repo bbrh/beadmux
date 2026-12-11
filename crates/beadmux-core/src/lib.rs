@@ -9,6 +9,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod diff;
 pub mod error;
 mod fsutil;
 pub mod journal_mark;

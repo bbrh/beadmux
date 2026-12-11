@@ -7,7 +7,8 @@ use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use super::app::{App, GonePr, review_key};
+use super::app::{App, DiffTarget, GonePr, review_key};
+use super::diff::counts;
 use super::text::{self, DocLine};
 use super::theme;
 
@@ -122,7 +123,54 @@ pub fn pr_document(app: &App, pr: &OpenPullRequest) -> Vec<DocLine> {
     ));
     out.push(field("url", vec![Span::raw(pr.url.clone())]));
     out.push(reviews_field(app, pr.number));
+    files(&mut out, app, pr.number);
     out
+}
+
+/// The Files section: the files of the diff of the pull request with the
+/// lines that it adds and removes.
+fn files(out: &mut Vec<DocLine>, app: &App, number: u64) {
+    let entry = app.diff_entry(&DiffTarget::Pr(number));
+    let files = match entry.and_then(|entry| entry.data.as_ref()) {
+        None => {
+            if entry.is_some_and(|entry| entry.loading) {
+                out.push(DocLine::blank());
+                out.push(line("Loading the files…", theme::faint()));
+            }
+            return;
+        }
+        Some(Err(error)) => {
+            heading(out, "Files");
+            out.push(line(
+                &format!("Cannot load the diff: {error}"),
+                theme::error(),
+            ));
+            return;
+        }
+        Some(Ok(files)) => files,
+    };
+    heading(out, &format!("Files ({})", files.len()));
+    if files.is_empty() {
+        out.push(line("No changes.", theme::dim()));
+        return;
+    }
+    let texts: Vec<String> = files
+        .iter()
+        .map(|file| {
+            let spans = counts(file.added, file.removed, file.binary);
+            spans.iter().map(|span| span.content.as_ref()).collect()
+        })
+        .collect();
+    let width = texts.iter().map(|t| text::width(t)).max().unwrap_or(0);
+    for (file, shown) in files.iter().zip(&texts) {
+        let mut spans = counts(file.added, file.removed, file.binary);
+        let gap = width - text::width(shown) + 2;
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::raw(file.path.clone()));
+        out.push(DocLine::new(spans).indented(width + 2));
+    }
+    out.push(DocLine::blank());
+    out.push(line("Press d to show the diff.", theme::dim()));
 }
 
 /// The document of a pull request that is not in the list: the data of
@@ -236,6 +284,7 @@ pub fn list_document(app: &App) -> Vec<DocLine> {
     heading(&mut out, "Keys");
     for text in [
         "s t    start a review agent on the selected pull request",
+        "d      show the diff of the selected pull request",
         "M      show your pull requests or those of all authors",
         "h l    hide or show the rows of the section",
         "R      load the beads and the pull requests again",

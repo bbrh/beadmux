@@ -23,6 +23,7 @@ terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}"
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
 pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh, also not for the merged pull requests of the worktree state; the section shows only for review agents of a pull request that is not in the list)
 number_hints = "auto"   # the numbers of Alt-0 to Alt-9 in the tree: auto (while Alt is held, needs the kitty keyboard protocol), always or never
+diff_filter = ["delta"] # the program that colors the diff view (`d`), with its arguments; it reads the patch of one file and writes text with ANSI colors; "{width}" is the width of the right panel, and delta gets --paging=never and --width; []: plain colors; only the global file sets it
 ```
 
 Examples of `ui.terminal_command`:

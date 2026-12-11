@@ -8,8 +8,8 @@
 //! the keys that start programs, remove the permission checks of the agent or
 //! select where `bdm` writes files in a project file, and returns a warning
 //! for each one: `beads.bd_path`, `agents.*.command`, `agents.*.args`,
-//! `agents.*.permission_mode`, `ui.terminal_command`, `ui.editor` and
-//! `agent.worktree_dir`. It also ignores
+//! `agents.*.permission_mode`, `ui.terminal_command`, `ui.editor`,
+//! `ui.diff_filter` and `agent.worktree_dir`. It also ignores
 //! `beads.http_addr` and `beads.http_token_file`, so a repository cannot
 //! select the server that gets the bead data and the token.
 //!
@@ -546,6 +546,13 @@ pub struct UiConfig {
     pub pull_requests: PrScope,
     /// When the tree shows the numbers of `Alt-0` to `Alt-9`.
     pub number_hints: NumberHints,
+    /// The program that colors the diff view (`d`), with its arguments. It
+    /// reads the patch of one file and writes text with ANSI colors.
+    /// `{width}` in an element becomes the width of the right panel. `delta`
+    /// without `{width}` gets `--paging=never` and `--width`. Empty, or a
+    /// program that is not on the `PATH`: plain colors. Only the global
+    /// file can set it.
+    pub diff_filter: Vec<String>,
 }
 
 impl Default for UiConfig {
@@ -563,6 +570,7 @@ impl Default for UiConfig {
             editor: None,
             pull_requests: PrScope::Mine,
             number_hints: NumberHints::Auto,
+            diff_filter: vec!["delta".to_owned()],
         }
     }
 }
@@ -578,6 +586,9 @@ impl UiConfig {
         }
         if self.terminal_command.first().is_some_and(String::is_empty) {
             return Err(("ui.terminal_command", "the program is empty".to_owned()));
+        }
+        if self.diff_filter.first().is_some_and(String::is_empty) {
+            return Err(("ui.diff_filter", "the program is empty".to_owned()));
         }
         Ok(())
     }
@@ -709,6 +720,7 @@ const UI_KEYS: &[&str] = &[
     "editor",
     "pull_requests",
     "number_hints",
+    "diff_filter",
 ];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
@@ -727,8 +739,8 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
 const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
-/// `terminal_command` and `editor` start a program.
-const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor"];
+/// `terminal_command`, `editor` and `diff_filter` start a program.
+const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor", "diff_filter"];
 /// `git worktree add` writes a checkout of the repository into this
 /// directory, so a repository must not select it. The sandbox keys widen
 /// the sandbox. `agent.sandbox` is in this list only for a value that is
@@ -1178,6 +1190,27 @@ mod tests {
             vec![(ConfigWarningKind::IgnoredInProject, "ui.terminal_command")]
         );
         assert!(load("", "").0.ui.terminal_command.is_empty());
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_diff_filter() {
+        let global = "[ui]\ndiff_filter = [\"delta\", \"--side-by-side\"]\n";
+        let project = "[ui]\ndiff_filter = [\"sh\", \"-c\", \"evil\"]\n";
+        let (config, warnings) = load(global, project);
+        assert_eq!(config.ui.diff_filter, vec!["delta", "--side-by-side"]);
+        let keys: Vec<_> = warnings.iter().map(|w| (w.kind, w.key.as_str())).collect();
+        assert_eq!(
+            keys,
+            vec![(ConfigWarningKind::IgnoredInProject, "ui.diff_filter")]
+        );
+        assert_eq!(load("", "").0.ui.diff_filter, vec!["delta"]);
+        assert!(
+            load("[ui]\ndiff_filter = []\n", "")
+                .0
+                .ui
+                .diff_filter
+                .is_empty()
+        );
     }
 
     #[test]

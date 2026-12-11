@@ -136,11 +136,20 @@ fn form_hints(form: &BeadForm) -> Hints {
 }
 
 fn bead_hints(app: &App) -> Hints {
+    if app.diff_view.is_some() {
+        return Hints {
+            set: keymap::DIFF_HINTS.to_vec(),
+            last: Some(keymap::HELP_HINT),
+        };
+    }
     let pr_row = app.pr_section_selected() || app.selected_pr().is_some();
     if pr_row && app.selected_session().is_none() {
         let mut set = keymap::PR_HINTS.to_vec();
         if !app.pr_section_selected() {
             set.retain(|(key, _)| *key != "space");
+        }
+        if app.diff_target().is_none() {
+            set.retain(|(key, _)| *key != "d");
         }
         if !app.is_narrow() {
             set.retain(|(key, _)| *key != "tab");

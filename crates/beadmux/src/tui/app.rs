@@ -13,6 +13,7 @@ use beadmux_beads::{
 use beadmux_core::config::{
     AgentSection, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
+use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::pr_list::OpenPullRequest;
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
@@ -264,6 +265,21 @@ pub enum Msg {
         scope: PrScope,
         result: Result<Vec<OpenPullRequest>, PrListError>,
     },
+    /// The files of the diff of `target` at the head commit `head`
+    /// (ARCHITECTURE 8.19), or the error text.
+    DiffLoaded {
+        target: DiffTarget,
+        head: String,
+        result: Result<Vec<FileDiff>, String>,
+    },
+    /// The output of the diff filter for a panel of `width` columns. `Err`
+    /// has the name of a filter that is not on the `PATH`.
+    DiffRendered {
+        target: DiffTarget,
+        head: String,
+        width: u16,
+        result: Result<RenderedFiles, String>,
+    },
 }
 
 /// A command for the executor.
@@ -388,6 +404,20 @@ pub enum Cmd {
     },
     /// Lists the open pull requests of `scope` with `gh pr list`.
     LoadPullRequests(PrScope),
+    /// Reads the diff of `target` at the head commit `head` from `source`.
+    LoadDiff {
+        target: DiffTarget,
+        head: String,
+        source: DiffSource,
+    },
+    /// Sends each file patch through the diff filter (`ui.diff_filter`) for
+    /// a panel of `width` columns.
+    RenderDiff {
+        target: DiffTarget,
+        head: String,
+        width: u16,
+        files: Arc<Vec<FileDiff>>,
+    },
 }
 
 /// The number of lines of `text` in a message: `1 line`, `3 lines`.
@@ -955,6 +985,13 @@ pub struct App {
     selected: Option<BeadId>,
     /// The pull request of the selected row at the last sync.
     selected_pr_number: Option<u64>,
+    /// The diff view of the right panel (`d`), if it is open.
+    pub diff_view: Option<DiffView>,
+    /// The diffs of the pull requests and the session branches, each for
+    /// one head commit.
+    diffs: HashMap<DiffTarget, DiffEntry>,
+    /// The program of `ui.diff_filter` is not on the `PATH`.
+    filter_missing: bool,
     stream: Option<StreamTarget>,
     dirty: bool,
 }
@@ -1029,6 +1066,9 @@ impl App {
             created: None,
             selected: None,
             selected_pr_number: None,
+            diff_view: None,
+            diffs: HashMap::new(),
+            filter_missing: false,
             stream: None,
             dirty: true,
         };
@@ -1767,6 +1807,10 @@ impl App {
     /// [`WHEEL_LINES`] lines when its program reads the mouse, else one
     /// `PgUp` or `PgDn`.
     fn scroll(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
+        if self.diff_view.is_some() {
+            self.scroll_diff(delta);
+            return;
+        }
         if let Some(name) = self.alternate_shown() {
             let up = delta < 0;
             if self.reads_mouse(&name) {
@@ -1810,7 +1854,7 @@ impl App {
     /// The session or terminal of the Agent view when its pane uses the
     /// alternate screen.
     fn alternate_shown(&self) -> Option<String> {
-        if self.right_view() != PanelView::Agent {
+        if self.right_view() != PanelView::Agent || self.diff_view.is_some() {
             return None;
         }
         self.alternate_session().map(str::to_owned)
@@ -2169,6 +2213,7 @@ impl App {
     /// True when the right panel shows the Details view of a row.
     fn details_shown(&self) -> bool {
         self.right_view() == PanelView::Details
+            && self.diff_view.is_none()
             && (self.selected_id().is_some() || self.pr_section_selected())
     }
 
@@ -2176,7 +2221,7 @@ impl App {
     /// the terminal, and its last frame. `None` when the view shows a
     /// text in place of a frame.
     fn shown_pane(&self) -> Option<(&str, &PaneView)> {
-        if self.right_view() != PanelView::Agent {
+        if self.right_view() != PanelView::Agent || self.diff_view.is_some() {
             return None;
         }
         let (name, live) = match self.selected_terminal() {
@@ -2659,6 +2704,9 @@ impl App {
     }
 
     fn on_normal_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) {
+        if self.diff_view.is_some() && self.on_diff_key(key) {
+            return;
+        }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Char('q') => self.overlay = Some(Overlay::ConfirmQuit),
@@ -2746,6 +2794,7 @@ impl App {
             KeyCode::Char('x') => self.confirm_stop(),
             KeyCode::Char('D') => self.confirm_remove(),
             KeyCode::Char('u') => self.load_pr_bases(cmds),
+            KeyCode::Char('d') => self.toggle_diff(),
             KeyCode::Char('r') => self.resume(cmds),
             KeyCode::Char('R') => {
                 for entry in self.details.values_mut() {
@@ -2754,6 +2803,7 @@ impl App {
                 self.flash(Level::Info, "Reloading the beads…");
                 cmds.push(Cmd::ReloadBeads);
                 self.reload_prs();
+                self.reload_diffs();
             }
             KeyCode::Char('?') => {
                 self.overlay = Some(Overlay::Help {
@@ -3879,6 +3929,7 @@ impl App {
                 self.dirty = true;
             }
             self.selected_pr_number = selected_pr;
+            self.diff_view = None;
             self.detail_scroll = 0;
             self.agent_scroll = 0;
             self.pane_wheel = 0;
@@ -3908,6 +3959,7 @@ impl App {
         self.sync_detail(cmds);
         self.sync_summary(cmds);
         self.sync_prs(cmds);
+        self.sync_diff(cmds);
         self.sync_stream(cmds);
     }
 
@@ -4121,7 +4173,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadsLoaded(result) => app.on_beads(result),
         Msg::BeadsChanged(changes) => app.on_bead_changes(changes),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),
-        Msg::Sessions(list) => app.on_sessions(list, &mut cmds),
+        Msg::Sessions(list) => {
+            app.on_sessions(list, &mut cmds);
+            app.prune_diffs();
+        }
         Msg::RootState(state) => app.root_state = state,
         Msg::SummaryLoaded(result) => app.on_summary(result),
         Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
@@ -4198,7 +4253,21 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             branch,
             result,
         } => app.on_pull_request(&bead, &branch, result),
-        Msg::PullRequests { scope, result } => app.on_prs(scope, result),
+        Msg::PullRequests { scope, result } => {
+            app.on_prs(scope, result);
+            app.prune_diffs();
+        }
+        Msg::DiffLoaded {
+            target,
+            head,
+            result,
+        } => app.on_diff_loaded(&target, &head, result),
+        Msg::DiffRendered {
+            target,
+            head,
+            width,
+            result,
+        } => app.on_diff_rendered(&target, &head, width, result),
     }
     app.sync(&mut cmds);
     app.sync_recent(input);
@@ -4207,6 +4276,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 }
 
 mod actions;
+mod diff;
 mod form;
 mod prs;
 mod recent;
@@ -4214,12 +4284,15 @@ mod rename;
 mod start;
 mod terminals;
 
+pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};
 pub use prs::{GonePr, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text, review_brief};
 pub use rename::{RenameDialog, RenameTarget};
 pub use start::{StartChoice, StartField, StartForm, StartRow};
 
+#[cfg(test)]
+mod diff_tests;
 #[cfg(test)]
 mod mouse_tests;
 #[cfg(test)]

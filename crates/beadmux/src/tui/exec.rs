@@ -11,6 +11,7 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
 };
+use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
 use beadmux_core::pull_request::SystemRunner;
@@ -21,12 +22,14 @@ use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, ProjectGit, RootState, UiStateFile, project_git,
 };
+use futures::{StreamExt, TryStreamExt};
 use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::app::{
-    BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget, StreamTarget,
+    BeadAction, Cmd, DiffTarget, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget,
+    RenderedFiles, StreamTarget,
 };
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
@@ -49,6 +52,13 @@ const MAX_BEAD_RELOAD: usize = 50;
 /// stream tries tmux control mode again for that session.
 const MIRROR_RETRY: Duration = Duration::from_secs(10);
 
+/// The wait after the last selection change before a diff loads.
+const DIFF_DEBOUNCE: Duration = Duration::from_millis(250);
+/// The number of filter runs of one diff at the same time.
+const FILTER_RUNS: usize = 8;
+/// A file patch with more bytes than this does not go through the filter.
+const FILTER_LIMIT: usize = 512 * 1024;
+
 /// The time limit of all steps of a pull request. Each git and `gh` call
 /// also has its own limit.
 const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
@@ -63,6 +73,9 @@ pub struct Executor {
     tx: MsgSender,
     reload: mpsc::Sender<()>,
     detail: mpsc::UnboundedSender<BeadId>,
+    diff: mpsc::UnboundedSender<DiffRequest>,
+    /// The setting `ui.diff_filter`.
+    diff_filter: Arc<Vec<String>>,
     summary: mpsc::Sender<()>,
     stream: watch::Sender<Option<StreamTarget>>,
     /// Asks the pane stream for a capture now, for example after input.
@@ -103,6 +116,7 @@ impl Executor {
     ) -> Self {
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
+        let (diff, diff_rx) = mpsc::unbounded_channel();
         let (summary, summary_rx) = mpsc::channel(1);
         let project_root = project_root_of(&workspace);
         let bd = workspace_bd(config, &workspace);
@@ -132,6 +146,7 @@ impl Executor {
             )),
             tokio::spawn(detail_loader(Arc::clone(&beads), detail_rx, tx.clone())),
             tokio::spawn(summary_loader(source, summary_rx, tx.clone())),
+            tokio::spawn(diff_loader(project_root.clone(), diff_rx, tx.clone())),
         ];
         let capture_now = Arc::new(Notify::new());
         if let Some(runtime) = &runtime {
@@ -171,6 +186,8 @@ impl Executor {
             tx,
             reload,
             detail,
+            diff,
+            diff_filter: Arc::new(config.ui.diff_filter.clone()),
             summary,
             stream,
             capture_now,
@@ -530,6 +547,35 @@ impl Executor {
                             text: e.to_string(),
                         });
                     let _ = tx.send(Msg::PullRequests { scope, result });
+                });
+            }
+            Cmd::LoadDiff {
+                target,
+                head,
+                source,
+            } => {
+                let _ = self.diff.send(DiffRequest {
+                    target,
+                    head,
+                    source,
+                });
+            }
+            Cmd::RenderDiff {
+                target,
+                head,
+                width,
+                files,
+            } => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                let filter = Arc::clone(&self.diff_filter);
+                tokio::spawn(async move {
+                    let result = render_diff(filter, root, width, files).await;
+                    let _ = tx.send(Msg::DiffRendered {
+                        target,
+                        head,
+                        width,
+                        result,
+                    });
                 });
             }
         }
@@ -935,6 +981,77 @@ async fn detail_loader(
             return;
         }
     }
+}
+
+/// One request of `Cmd::LoadDiff`.
+struct DiffRequest {
+    target: DiffTarget,
+    head: String,
+    source: DiffSource,
+}
+
+/// Loads the diff of the newest request after [`DIFF_DEBOUNCE`] without a
+/// new request. An older request that waits gets no result. Each load runs
+/// in its own task, so a slow `gh` does not stop the next request.
+async fn diff_loader(
+    root: PathBuf,
+    mut requests: mpsc::UnboundedReceiver<DiffRequest>,
+    tx: MsgSender,
+) {
+    while let Some(mut request) = requests.recv().await {
+        loop {
+            match tokio::time::timeout(DIFF_DEBOUNCE, requests.recv()).await {
+                Ok(Some(next)) => request = next,
+                Ok(None) => return,
+                Err(_) => break,
+            }
+        }
+        let (root, tx) = (root.clone(), tx.clone());
+        tokio::spawn(async move {
+            let result = diff::load(&SystemRunner::default(), &root, &request.source)
+                .await
+                .map(|patch| diff::split(&patch))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Msg::DiffLoaded {
+                target: request.target,
+                head: request.head,
+                result,
+            });
+        });
+    }
+}
+
+/// Sends each file patch through the filter `filter`, [`FILTER_RUNS`] at a
+/// time, and converts the ANSI output to styled lines. A file whose run
+/// fails, and a file above [`FILTER_LIMIT`], gets `None`. `Err` has the name
+/// of a filter that is not on the `PATH`.
+async fn render_diff(
+    filter: Arc<Vec<String>>,
+    root: PathBuf,
+    width: u16,
+    files: Arc<Vec<FileDiff>>,
+) -> Result<RenderedFiles, String> {
+    let root = Arc::new(root);
+    let runs = (0..files.len()).map(|index| {
+        let (filter, root, files) = (Arc::clone(&filter), Arc::clone(&root), Arc::clone(&files));
+        async move {
+            let Some(file) = files.get(index).filter(|f| f.patch.len() <= FILTER_LIMIT) else {
+                return Ok(None);
+            };
+            match diff::filter(&filter, &root, width, &file.patch).await {
+                Ok(output) => Ok(output.into_text().ok().map(|text| text.lines)),
+                Err(FilterError::NotInstalled(program)) => Err(program),
+                Err(error) => {
+                    tracing::warn!(file = %file.path, %error, "the diff filter failed");
+                    Ok(None)
+                }
+            }
+        }
+    });
+    futures::stream::iter(runs)
+        .buffered(FILTER_RUNS)
+        .try_collect()
+        .await
 }
 
 /// Where the SummaryLoader reads the git data of the project summary.
@@ -2258,6 +2375,36 @@ mod tests {
             Msg::BeadCreated(_, Err(error)) => assert!(error.contains("nope"), "{error}"),
             other => panic!("unexpected message: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn the_diff_filter_gives_styled_lines_for_each_file() {
+        let files = Arc::new(diff::split(
+            "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/b.rs b/b.rs\n@@ -1 +1 @@\n-c\n+d\n",
+        ));
+        let dir = std::env::temp_dir();
+        let color = ["printf", "\\033[32m{width} columns\\033[0m\\nplain\\n"].map(str::to_owned);
+        let rendered = render_diff(Arc::new(color.to_vec()), dir.clone(), 80, files.clone())
+            .await
+            .unwrap();
+        assert_eq!(rendered.len(), 2);
+        let lines = rendered[1].as_ref().unwrap();
+        assert_eq!(lines[0].spans[0].content, "80 columns");
+        assert_eq!(
+            lines[0].spans[0].style.fg,
+            Some(ratatui::style::Color::Green)
+        );
+        assert_eq!(lines[1].spans[0].content, "plain");
+
+        let failing = Arc::new(vec!["false".to_owned()]);
+        let rendered = render_diff(failing, dir.clone(), 80, files.clone())
+            .await
+            .unwrap();
+        assert_eq!(rendered, [None, None], "the view uses plain colors");
+
+        let missing = Arc::new(vec!["bdm-no-such-filter".to_owned()]);
+        let result = render_diff(missing, dir, 80, files).await;
+        assert_eq!(result, Err("bdm-no-such-filter".to_owned()));
     }
 
     #[tokio::test]
