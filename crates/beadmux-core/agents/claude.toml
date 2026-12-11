@@ -130,7 +130,8 @@ ignored_files = [
   ".claude/commands",
 ]
 # "{unix_sockets}" is agent.sandbox_sockets of the global configuration, for
-# example the socket of the Dolt server in the bd server mode. Claude Code
+# example the socket of a local database, or of the Dolt server in the bd
+# server mode. Claude Code
 # allows one Unix socket only on macOS. On Linux, it allows only all Unix
 # sockets.
 unix_socket_systems = ["macos"]

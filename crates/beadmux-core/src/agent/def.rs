@@ -239,9 +239,9 @@ pub struct SandboxDef {
     /// socket refuses a sandboxed start.
     #[serde(default)]
     pub unix_socket_systems: Vec<String>,
-    /// The settings that `bdm` merges into `settings` when the Dolt server
-    /// uses a local port and the global setting `agent.sandbox_local_ports`
-    /// is on. These settings can open all local ports.
+    /// The settings that `bdm` merges into `settings` when the global
+    /// setting `agent.sandbox_local_ports` is on. These settings can open
+    /// all local ports.
     #[serde(default)]
     pub local_port_settings: serde_json::Map<String, serde_json::Value>,
     /// The systems where `local_port_settings` let a command connect to a

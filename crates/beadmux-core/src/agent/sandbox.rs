@@ -50,6 +50,10 @@
 //! `agent.sandbox_local_ports`, because the sandbox of Claude Code can open
 //! all local ports or none.
 //!
+//! The same two settings open another local service of the operator, for
+//! example a database for the tests. They apply to each sandboxed session,
+//! also outside the `bd` server mode.
+//!
 //! [`SandboxDef`]: crate::agent::def::SandboxDef
 
 use std::path::{Component, Path, PathBuf};
@@ -97,8 +101,8 @@ pub struct SandboxRules {
     /// `agent.sandbox_sockets`, each with its real path when it is
     /// different.
     pub unix_sockets: Vec<String>,
-    /// True when the agent can connect to the local ports: the Dolt server
-    /// uses a local port, and `agent.sandbox_local_ports` is on.
+    /// True when the agent can connect to all local ports and listen on
+    /// them: the setting `agent.sandbox_local_ports`.
     pub local_ports: bool,
 }
 
@@ -413,10 +417,8 @@ impl SandboxRules {
             push_unique(&mut rules.env, name.clone());
         }
         rules.unix_sockets = socket_paths(input.section, input.home)?;
-        if let Some(server) = input.bd_server {
-            rules.local_ports = server.is_local_port() && input.section.sandbox_local_ports;
-            rules.bd_server = Some(server.clone());
-        }
+        rules.local_ports = input.section.sandbox_local_ports;
+        rules.bd_server = input.bd_server.cloned();
         Ok(rules)
     }
 
@@ -884,10 +886,14 @@ mod tests {
 
         // The socket of metadata.json comes from the repository, so it does
         // not go into the list.
-        let rules = rules_of(&socket, &[], true);
+        let rules = rules_of(&socket, &[], false);
         assert_eq!(rules.list("{unix_sockets}"), Some(&[][..]));
         assert!(!rules.local_ports);
         assert_eq!(rules.bd_server, Some(socket.clone()));
+        assert!(!socket.allowed(&rules.unix_sockets, rules.local_ports));
+        // The local ports do not open a socket.
+        let rules = rules_of(&socket, &[], true);
+        assert!(rules.local_ports);
         assert!(!socket.allowed(&rules.unix_sockets, rules.local_ports));
 
         // `~/` expands, and the real path follows the path.
@@ -906,8 +912,31 @@ mod tests {
         let rules = rules_of(&port, &[], true);
         assert!(rules.local_ports && port.allowed(&rules.unix_sockets, rules.local_ports));
         // The local ports do not reach another machine.
-        assert!(!rules_of(&remote, &[], true).local_ports);
         assert!(!remote.allowed(&[], true));
+
+        // The two settings also apply without the bd server mode, for
+        // another local service of the operator.
+        let section = AgentSection {
+            sandbox_sockets: vec![PathBuf::from("/tmp/.s.PGSQL.5432")],
+            sandbox_local_ports: true,
+            ..AgentSection::default()
+        };
+        let rules = SandboxRules::for_session(&SandboxInput {
+            home: Some(home),
+            project_root: Path::new("/r"),
+            workdir: Path::new("/r"),
+            workspace: Path::new("/r/.beads"),
+            dolt_root: Path::new("/d/sessions/s/dolt"),
+            worktree: None,
+            branch: None,
+            git: None,
+            section: &section,
+            agent_domains: &[],
+            bd_server: None,
+        })
+        .unwrap();
+        assert!(rules.local_ports && rules.bd_server.is_none());
+        assert_eq!(rules.unix_sockets[0], "/tmp/.s.PGSQL.5432");
     }
 
     #[test]

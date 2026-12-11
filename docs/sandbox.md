@@ -89,8 +89,12 @@ Codex.
   <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
   sandbox. A project file `.bdm.toml` can turn on the sandbox, but cannot
   turn it off, and cannot set the other `agent.sandbox_*` keys.
+- The Bash commands cannot connect to a service on your machine, for
+  example a local database. You can open a Unix socket, or all local
+  ports. See [Local services](#local-services).
 - `bdm doctor` shows the sandbox program, and `(no sandbox)` for an agent
-  without a sandbox. A note names the files of the project that a
+  without a sandbox. The line `sandbox sockets` shows the Unix sockets
+  that you opened. A note names the files of the project that a
   sandboxed session of Claude Code does not load.
 
 ## Settings
@@ -104,8 +108,8 @@ sandbox_write = []     # more paths that the agent can write: absolute, or below
 sandbox_read = []      # more paths below the home directory that the agent can read, for example "~/.nvm"
 sandbox_domains = []   # network domains for the Bash commands of Claude Code, for example "crates.io", "github.com"
 sandbox_env = []       # more environment variables that the agent gets, for example "ANTHROPIC_API_KEY"
-sandbox_sockets = []   # Unix sockets that the Bash commands can connect to, on macOS only, for example "/opt/dolt/dolt.sock"
-sandbox_local_ports = false  # true: in the bd server mode with a local port, the Bash commands can connect to all local ports
+sandbox_sockets = []   # Unix sockets that the Bash commands can connect to, on macOS only, for example "/tmp/.s.PGSQL.5432"
+sandbox_local_ports = false  # true: the Bash commands can connect to all local ports and listen on them, on macOS only
 wrapper = []           # a command before each bead agent, for example ["limactl", "shell", "myvm", "--"] (see [The wrapper command](#the-wrapper-command))
 ```
 
@@ -183,6 +187,105 @@ review the changes to the hook files in the diff of the branch before such
 a command, as for other code of the agent. This also applies to
 `.beads/hooks` when git tracks it.
 
+## Local services
+
+By default, the Bash commands of the agent cannot connect to a service on
+your machine, for example a Postgres or MySQL database for the tests. The
+sandbox blocks each local port and each Unix socket. Two settings in the
+global file open a service. Both are off by default. Both apply to Claude
+Code on macOS only, and to each sandboxed session of each project.
+
+### A Unix socket
+
+This is the narrow rule: the agent gets one socket, and no other service.
+Postgres and MySQL listen on a Unix socket by default. Add the path of the
+socket to `agent.sandbox_sockets`:
+
+```toml
+[agent]
+sandbox_sockets = ["/tmp/.s.PGSQL.5432"]   # Postgres
+# sandbox_sockets = ["/tmp/mysql.sock"]    # MySQL
+```
+
+| Service | Find the socket | Connect in the agent session |
+| --- | --- | --- |
+| Postgres | `psql -c 'show unix_socket_directories'` gives the directory. The socket is the file `.s.PGSQL.<port>` in it. | `psql -h /tmp -U agent app_test`, `PGHOST=/tmp`, or the URL `postgresql://agent@/app_test?host=/tmp` |
+| MySQL | `mysql -e 'select @@socket'` | `mysql --socket=/tmp/mysql.sock -u agent app_test` |
+| Redis | The line `unixsocket <path>` in `redis.conf`. Redis has no socket by default. | `redis-cli -s <path>` |
+
+For Postgres, the client gets the directory of the socket, not the socket
+file. The tests of the project must also use the socket. Give the agent
+the connection values in the prompt (`agents.claude.prompt`), or in a
+variable such as `DATABASE_URL` or `PGHOST`: add the name to
+`agent.sandbox_env`, and set the variable in the environment of the tmux
+server.
+
+`bdm doctor` shows the line `sandbox sockets` with each socket. `(not
+found)` after a path tells you that the service does not run or that the
+path is wrong.
+
+Rules:
+
+- Give the agent a separate database user without superuser rights, and a
+  separate database for the tests. The agent gets the full rights of the
+  user that it connects as.
+- Check the authentication of the socket. A Postgres from Homebrew uses
+  `trust` for local connections by default: each client on the socket can
+  connect as each role, also as the superuser. Set a method with a secret
+  for the other roles in `pg_hba.conf`, for example `scram-sha-256`. A
+  MySQL `root` user without a password gives the same problem.
+- Keep the socket in a directory that the agent cannot write. `/tmp` is
+  correct for Claude Code. Do not use `.beads`, a worktree or a path of
+  `agent.sandbox_write`.
+- A socket below your home directory can need its directory in
+  `agent.sandbox_read`.
+
+### A service with only a TCP port
+
+The sandbox of Claude Code cannot open one local port. For a service
+without a Unix socket, for example a database in a Docker container with
+a published port, run a forwarder on the host. The forwarder listens on a
+Unix socket and connects to the port:
+
+```sh
+mkdir -p /tmp/agent-sockets
+socat UNIX-LISTEN:/tmp/agent-sockets/.s.PGSQL.5432,fork,mode=600 TCP:127.0.0.1:5432
+```
+
+```toml
+[agent]
+sandbox_sockets = ["/tmp/agent-sockets/.s.PGSQL.5432"]
+```
+
+The agent then connects with `psql -h /tmp/agent-sockets`. For Postgres,
+the name of the socket file must be `.s.PGSQL.<port>`. The client must
+support Unix sockets. `bdm` does not start this forwarder.
+
+### All local ports
+
+A client that supports only TCP cannot use a Unix socket. Then set
+`agent.sandbox_local_ports = true`. This setting is wide: the Bash
+commands of each sandboxed session can connect to all local ports and
+listen on them. All local ports include the Docker API on a TCP port, the
+Dolt server of `bd`, the debug ports of browsers and editors, and your
+development servers. `bdm doctor` shows a warning while the setting is on.
+
+### A running session
+
+`bdm` writes the sandbox settings of a session at its start and at each
+resume. After a change of `agent.sandbox_sockets` or
+`agent.sandbox_local_ports`, stop the session and resume it. The
+conversation of the agent continues.
+
+### Limits of the local services
+
+- Linux: the sandbox of Claude Code gives each command its own network,
+  and it can allow only all Unix sockets, not one. `bdm doctor` shows a
+  warning for a setting that has no effect. Start with `--no-sandbox`.
+- Codex: the commands have no network. Start with `--no-sandbox`.
+- A `.bdm.toml` of a repository cannot open a socket or a port. `bdm`
+  ignores the two keys there, with a warning.
+
 ## Limits
 
 - The sandbox of Claude Code fences only the Bash tool and its child
@@ -223,8 +326,8 @@ a command, as for other code of the agent. This also applies to
   - A local port, on macOS only: set `agent.sandbox_local_ports = true` in
     the global file. The sandbox of Claude Code cannot open one port, so
     this setting lets the Bash commands connect to all local ports and
-    listen on them, in each project in the server mode with a local port.
-    `bdm doctor` shows a warning.
+    listen on them, in each sandboxed session of each project. `bdm
+    doctor` shows a warning.
   - On Linux, a Dolt server on another machine, or Codex: start with
     `--no-sandbox`.
   - A Dolt server with a password: add `BEADS_DOLT_PASSWORD` to

@@ -8,8 +8,10 @@
 //! gives the exit code 1. An agent without a sandbox gets `(no sandbox)`,
 //! and a setting that a sandboxed start refuses gives a warning. In a
 //! workspace in the `bd` server mode, an agent whose sandbox cannot reach
-//! the Dolt server gives a warning. `agent.sandbox_local_ports` also gives
-//! a warning when it opens all local ports for an agent. A sandboxed agent
+//! the Dolt server gives a warning. The line `sandbox sockets` shows the
+//! Unix sockets of `agent.sandbox_sockets`. `agent.sandbox_local_ports`
+//! gives a warning, because it opens all local ports. A setting that has
+//! no effect on this system also gives a warning. A sandboxed agent
 //! gives a note that names the files of its `sandbox.ignored_files` that
 //! exist in the project root, for example `.claude/settings.json`.
 //!
@@ -25,8 +27,9 @@ use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use beadmux_beads::{BdCli, BdCliConfig};
+use beadmux_core::agent::def::SandboxDef;
 use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
-use beadmux_core::agent::sandbox::{BdServer, home_dir, socket_paths};
+use beadmux_core::agent::sandbox::{BdServer, expand_home, home_dir, socket_paths};
 use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
@@ -61,6 +64,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         .collect();
     let mut unsandboxed = Vec::new();
     let mut notes = Vec::new();
+    let mut sockets = Vec::new();
     if config.agent.sandbox {
         let mut sandboxed = Vec::new();
         for def in agents.defs() {
@@ -84,6 +88,19 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
                 config.agent.default
             ));
         }
+        let home = home_dir();
+        sockets = config
+            .agent
+            .sandbox_sockets
+            .iter()
+            .map(|socket| socket_text(socket, home.as_deref()))
+            .collect();
+        warnings.extend(network_warnings(
+            &sandboxed,
+            !sockets.is_empty(),
+            config.agent.sandbox_local_ports,
+            std::env::consts::OS,
+        ));
         if let Ok((workspace, _)) = &workspace
             && let Some(server) = BdServer::of_workspace(workspace)
         {
@@ -107,6 +124,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         tools,
         gh,
         sandbox: SandboxState::check(config.agent.sandbox),
+        sockets,
         unsandboxed,
         agents: agent_clis,
         default_agent: config.agent.default.clone(),
@@ -130,24 +148,63 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
 /// sandboxed agents `defs`. `allowed` is [`BdServer::allowed`] for the
 /// global settings.
 fn server_warnings(defs: &[&AgentDef], server: &BdServer, allowed: bool) -> Vec<String> {
+    defs.iter()
+        .filter_map(|def| check_bd_server(def, Some(server), allowed).err())
+        .map(|err| err.to_string())
+        .collect()
+}
+
+/// The warnings about `agent.sandbox_sockets` (`sockets`: the list is not
+/// empty) and `agent.sandbox_local_ports` for the sandboxed agents `defs`
+/// on the system `os`. The local ports always give a warning: they open
+/// all local ports, or they have no effect on this system.
+fn network_warnings(defs: &[&AgentDef], sockets: bool, local_ports: bool, os: &str) -> Vec<String> {
+    let names = |systems: fn(&SandboxDef) -> &[String]| -> Vec<&str> {
+        defs.iter()
+            .filter(|def| {
+                def.sandbox
+                    .as_ref()
+                    .is_some_and(|sandbox| systems(sandbox).iter().any(|system| system == os))
+            })
+            .map(|def| def.name.as_str())
+            .collect()
+    };
     let mut warnings = Vec::new();
-    let mut open = Vec::new();
-    for def in defs {
-        match check_bd_server(def, Some(server), allowed) {
-            Err(err) => warnings.push(err.to_string()),
-            // Only the local port settings let a sandbox reach a local port.
-            Ok(()) if server.is_local_port() => open.push(def.name.as_str()),
-            Ok(()) => {}
-        }
-    }
-    if !open.is_empty() {
+    if sockets && names(|sandbox| &sandbox.unix_socket_systems).is_empty() {
         warnings.push(format!(
-            "agent.sandbox_local_ports = true: the workspace uses the bd server mode with \
-             {server}, so the sandbox of {} lets the commands connect to all local ports",
-            open.join(", ")
+            "agent.sandbox_sockets has no effect on {os}: no sandbox of an agent can allow \
+             one Unix socket"
         ));
     }
+    if local_ports {
+        let open = names(|sandbox| &sandbox.local_port_systems);
+        warnings.push(if open.is_empty() {
+            format!(
+                "agent.sandbox_local_ports = true has no effect on {os}: no sandbox of an \
+                 agent can connect to a local port"
+            )
+        } else {
+            format!(
+                "agent.sandbox_local_ports = true: the sandbox of {} lets the commands \
+                 connect to all local ports and listen on them",
+                open.join(", ")
+            )
+        });
+    }
     warnings
+}
+
+/// One socket of `agent.sandbox_sockets` for the line `sandbox sockets`:
+/// the path with `~/` replaced, and a mark when no socket is there.
+fn socket_text(socket: &Path, home: Option<&Path>) -> String {
+    use std::os::unix::fs::FileTypeExt as _;
+    let path = expand_home(socket, home).unwrap_or_else(|_| socket.to_path_buf());
+    let mark = match std::fs::metadata(&path) {
+        Ok(meta) if meta.file_type().is_socket() => "",
+        Ok(_) => " (not a socket)",
+        Err(_) => " (not found)",
+    };
+    format!("{}{mark}", path.display())
 }
 
 /// The note that names the files of `sandbox.ignored_files` of `def` that
@@ -330,6 +387,8 @@ struct Report {
     gh: GhState,
     /// The sandbox program.
     sandbox: SandboxState,
+    /// The Unix sockets of `agent.sandbox_sockets`, when the sandbox is on.
+    sockets: Vec<String>,
     /// The ids of the agents without a sandbox, when the sandbox is on.
     unsandboxed: Vec<String>,
     /// The id and the CLI state of each agent definition.
@@ -378,6 +437,9 @@ impl Report {
         }));
         lines.push(("default agent".to_owned(), self.default_agent_text()));
         lines.push(("sandbox".to_owned(), self.sandbox_text()));
+        if !self.sockets.is_empty() {
+            lines.push(("sandbox sockets".to_owned(), self.sockets.join(", ")));
+        }
         match &self.workspace {
             Ok((workspace, root)) => {
                 lines.push(("workspace".to_owned(), path(workspace)));
@@ -496,6 +558,7 @@ mod tests {
                 auth: Some(Ok("Logged in to github.com account op (keyring)".into())),
             },
             sandbox: SandboxState::Ok("Seatbelt (sandbox-exec)"),
+            sockets: Vec::new(),
             unsandboxed: vec!["opencode".into()],
             default_agent: "claude".into(),
             workspace,
@@ -649,23 +712,13 @@ note: a note
             "the workspace uses the bd server mode with the port 127.0.0.1:3307, and the sandbox of "
         )));
         // The opt-in opens the local ports for Claude Code on macOS only.
-        // When it opens them, it gives a warning.
         let warnings = server_warnings(&defs, &port, true);
         let refused = if cfg!(target_os = "macos") { 1 } else { 2 };
-        let opened = usize::from(cfg!(target_os = "macos"));
-        assert_eq!(warnings.len(), refused + opened, "{warnings:?}");
+        assert_eq!(warnings.len(), refused, "{warnings:?}");
         assert!(
             warnings[refused - 1].contains("the sandbox of Codex"),
             "{warnings:?}"
         );
-        if cfg!(target_os = "macos") {
-            assert_eq!(
-                warnings[1],
-                "agent.sandbox_local_ports = true: the workspace uses the bd server mode with \
-                 the port 127.0.0.1:3307, so the sandbox of Claude Code lets the commands \
-                 connect to all local ports"
-            );
-        }
         let socket = BdServer::Socket(vec![PathBuf::from("/tmp/dolt.sock")]);
         assert_eq!(server_warnings(&defs, &socket, true).len(), refused);
         let warnings = server_warnings(&defs, &socket, false);
@@ -675,6 +728,60 @@ note: a note
             port: Some(3307),
         };
         assert_eq!(server_warnings(&defs, &remote, true).len(), 2);
+    }
+
+    #[test]
+    fn the_sockets_and_the_local_ports_give_a_line_and_warnings() {
+        let claude = AgentDef::builtin("claude").unwrap().unwrap();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let defs = [&claude, &codex];
+        assert!(network_warnings(&defs, false, false, "macos").is_empty());
+        assert!(network_warnings(&defs, true, false, "macos").is_empty());
+        assert_eq!(
+            network_warnings(&defs, true, true, "macos"),
+            [
+                "agent.sandbox_local_ports = true: the sandbox of Claude Code lets the commands \
+              connect to all local ports and listen on them"
+            ]
+        );
+        assert_eq!(
+            network_warnings(&defs, true, true, "linux"),
+            [
+                "agent.sandbox_sockets has no effect on linux: no sandbox of an agent can \
+                 allow one Unix socket",
+                "agent.sandbox_local_ports = true has no effect on linux: no sandbox of an \
+                 agent can connect to a local port",
+            ]
+        );
+        // Codex has no network, so it opens no socket and no port.
+        assert_eq!(network_warnings(&[&codex], true, true, "macos").len(), 2);
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join("file"), "").unwrap();
+        assert_eq!(
+            socket_text(Path::new("~/file"), Some(home)),
+            format!("{} (not a socket)", home.join("file").display())
+        );
+        assert_eq!(
+            socket_text(Path::new("/nonexistent/x.sock"), None),
+            "/nonexistent/x.sock (not found)"
+        );
+
+        let mut report = report(
+            ToolState::Ok("2.1.0".into()),
+            Ok((PathBuf::from("/r/.beads"), PathBuf::from("/r"))),
+        );
+        assert!(!report.render().contains("sandbox sockets"));
+        report.sockets = vec![
+            "/tmp/.s.PGSQL.5432".into(),
+            "/opt/x.sock (not found)".into(),
+        ];
+        assert!(has_line(
+            &report.render(),
+            "sandbox sockets",
+            "/tmp/.s.PGSQL.5432, /opt/x.sock (not found)"
+        ));
     }
 
     #[test]
