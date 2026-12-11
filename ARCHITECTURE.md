@@ -2355,6 +2355,13 @@ the sockets in the line `sandbox sockets`, with `(not found)` or
 `(not a socket)` after a path without a socket. A setting that no sandboxed
 agent can use on this system gives a warning.
 
+`scripts/sandbox-service-probe.sh` checks the socket rule on the host. It
+starts a temporary Postgres with two socket directories and no TCP port,
+and runs `claude -p` one time with the sandbox settings of `claude.toml`
+and only the first socket in `allowUnixSockets`. Result on macOS
+(2026-12-11): `psql` in the sandboxed command connects through the allowed
+socket, and the sandbox blocks the other socket.
+
 A change of the two settings applies at the next start or resume, because
 `bdm` writes the settings file of the session then. The documentation of
 Claude Code names a reload of the user, project and managed settings
