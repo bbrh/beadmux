@@ -158,6 +158,7 @@ impl Runtime {
                     created: pane.created,
                     command: pane.command.as_deref(),
                     title: pane.title.as_deref(),
+                    custom_name: pane.custom_name.as_deref(),
                     attached: pane.attached,
                 })
             })
@@ -635,6 +636,7 @@ mod tests {
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: None,
+            custom_name: None,
         }
     }
 

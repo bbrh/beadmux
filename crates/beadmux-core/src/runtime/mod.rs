@@ -54,8 +54,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadmux_tmux::{
-    CaptureOpts, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, OPTION_TERMINAL,
-    PaneInfo, Tmux, TmuxError,
+    CaptureOpts, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD, OPTION_CUSTOM_NAME,
+    OPTION_PROJECT, OPTION_TERMINAL, PaneInfo, Tmux, TmuxError,
 };
 pub use beadmux_tmux::{OPTION_WORKDIR, PaneCursor, PaneMouse, PaneState};
 use chrono::{DateTime, Utc};
@@ -68,6 +68,7 @@ use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox};
 use crate::agent::prompt::{BeadBrief, ReviewBrief};
 use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
+use crate::agent::title::custom_name;
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::merged::MergedHeads;
@@ -328,6 +329,15 @@ impl SessionView {
     /// The tmux session exists and its pane is not dead.
     pub fn is_live(&self) -> bool {
         !matches!(self.status, AgentStatus::Exited { .. })
+    }
+
+    /// The title of the session in the views: the custom name, else the
+    /// pane title.
+    pub fn title(&self) -> Option<&str> {
+        self.session
+            .custom_name
+            .as_deref()
+            .or(self.pane_title.as_deref())
     }
 }
 
@@ -885,6 +895,7 @@ impl Runtime {
             worktree,
             wrapper: Some(wrapper),
             sandbox: Some(rules.is_some()),
+            custom_name: None,
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -1319,6 +1330,48 @@ impl Runtime {
         }
         self.kill_terminal(name).await?;
         tracing::info!(terminal = name, "terminal stopped");
+        self.tick(&mut state, false).await
+    }
+
+    /// Gives the agent session `name` the custom name `text`, in its
+    /// record. The text loses its control characters and the spaces at the
+    /// ends. `None`, or a text without characters, removes the custom name:
+    /// the session shows its default label again. A live and an exited
+    /// session both have a record, so both accept a custom name.
+    pub async fn rename_session(&self, name: &str, text: Option<&str>) -> Result<()> {
+        let value = text.and_then(custom_name);
+        let mut state = self.inner.state.lock().await;
+        let target = name.to_owned();
+        let found = self
+            .inner
+            .store
+            .update_async(move |records| {
+                let record = records.iter_mut().find(|r| r.name == target);
+                record.map(|record| record.custom_name = value).is_some()
+            })
+            .await?;
+        if !found {
+            return Err(CoreError::UnknownSession(name.to_owned()));
+        }
+        tracing::info!(session = name, "agent session renamed");
+        self.tick(&mut state, false).await
+    }
+
+    /// Gives the terminal `name` the custom name `text`, in the user
+    /// option `@bdm_custom_name` of its tmux session. The rules of
+    /// [`Runtime::rename_session`] apply. The name ends with the terminal.
+    pub async fn rename_terminal(&self, name: &str, text: Option<&str>) -> Result<()> {
+        let value = text.and_then(custom_name).unwrap_or_default();
+        let mut state = self.inner.state.lock().await;
+        self.tick(&mut state, false).await?;
+        if self.terminal(name).is_none() {
+            return Err(CoreError::UnknownSession(name.to_owned()));
+        }
+        self.inner
+            .tmux
+            .set_option(name, OPTION_CUSTOM_NAME, &value)
+            .await?;
+        tracing::info!(terminal = name, "terminal renamed");
         self.tick(&mut state, false).await
     }
 
@@ -1881,6 +1934,7 @@ mod tests {
             worktree: None,
             wrapper,
             sandbox: None,
+            custom_name: None,
         }
     }
 

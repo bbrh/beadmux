@@ -366,6 +366,12 @@ pub enum Cmd {
     },
     /// Kills a terminal and the programs in it.
     StopTerminal(String),
+    /// Gives an agent session or a terminal a custom name. `None` removes
+    /// the custom name: the default label shows again.
+    Rename {
+        target: RenameTarget,
+        name: Option<String>,
+    },
     /// Lists the base branches for a pull request of the session `name`
     /// with the branch `branch`.
     LoadPrBases {
@@ -740,6 +746,8 @@ pub enum Overlay {
         bead: BeadId,
         input: Input,
     },
+    /// The rename dialog (`E`) of an agent session or a terminal.
+    Rename(RenameDialog),
     /// The bead form: a new bead (`+`) or a change of a bead (`e`).
     BeadForm(Box<BeadForm>),
     /// The terminal menu (`T`): selects the directory of a new terminal or
@@ -1365,6 +1373,17 @@ impl App {
     /// section shows it, for example `4m`.
     pub fn activity_age(&self, view: &SessionView) -> String {
         text::coarse_age(self.clock - view.last_activity)
+    }
+
+    /// The start time of the current run of a session in local time:
+    /// `started 09:12`.
+    pub fn started_text(&self, view: &SessionView) -> String {
+        let started = view
+            .session
+            .run_started_at()
+            .with_timezone(&self.local_offset)
+            .format("%H:%M");
+        format!("started {started}")
     }
 
     /// The activity ages of the project sessions.
@@ -2457,6 +2476,7 @@ impl App {
                 self.apply_filter();
             }
             Some(Overlay::CloseReason { input, .. }) => insert(input),
+            Some(Overlay::Rename(dialog)) => insert(&mut dialog.input),
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
             Some(Overlay::StartForm(form)) if form.field == StartField::Branch => {
                 form.insert_branch(pasted);
@@ -2550,6 +2570,7 @@ impl App {
                     Some(Overlay::CloseReason { bead, input })
                 }
             },
+            Overlay::Rename(dialog) => self.on_rename_key(dialog, key, cmds),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
                     self.filter.query.clear();
@@ -2717,6 +2738,7 @@ impl App {
             KeyCode::Char('o') => self.reopen(cmds),
             KeyCode::Char('+') => self.open_new_bead(),
             KeyCode::Char('e') => self.open_edit_bead(),
+            KeyCode::Char('E') => self.open_rename(),
             KeyCode::Char('y') => self.copy_id(cmds),
             KeyCode::Char('Y') => self.copy_dir(cmds),
             KeyCode::Enter => self.enter(cmds),
@@ -4188,12 +4210,14 @@ mod actions;
 mod form;
 mod prs;
 mod recent;
+mod rename;
 mod start;
 mod terminals;
 
 pub use form::{BeadForm, FormField};
 pub use prs::{GonePr, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text, review_brief};
+pub use rename::{RenameDialog, RenameTarget};
 pub use start::{StartChoice, StartField, StartForm, StartRow};
 
 #[cfg(test)]
@@ -4202,6 +4226,8 @@ mod mouse_tests;
 mod pr_tests;
 #[cfg(test)]
 mod recent_tests;
+#[cfg(test)]
+mod rename_tests;
 #[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]

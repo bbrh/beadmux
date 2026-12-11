@@ -116,6 +116,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: Some(!bead_id.is_empty()),
+            custom_name: None,
         },
         status,
         attached: false,
@@ -283,6 +284,7 @@ pub fn terminal(name: &str, bead: Option<&str>, dir: &str, command: &str, n: i64
         created_at: clock() - chrono::TimeDelta::minutes(4) + chrono::TimeDelta::minutes(n),
         command: Some(command.to_owned()),
         title: None,
+        custom_name: None,
         attached: false,
     }
 }

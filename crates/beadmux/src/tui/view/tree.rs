@@ -417,21 +417,10 @@ const SESSION_LEFT: usize = 4;
 /// bead.
 const TERMINAL_INDENT: usize = 4;
 
-/// The start time of the current run of a session in local time:
-/// `started 09:12`.
-fn started_text(app: &App, view: &SessionView) -> String {
-    let started = view
-        .session
-        .run_started_at()
-        .with_timezone(&app.local_offset)
-        .format("%H:%M");
-    format!("started {started}")
-}
-
 /// An agent session row below a bead row: the status glyph, the agent and
-/// the pane title, for example `● claude · Fix the store`. Without a pane
-/// title, the start time follows the agent in a dim style. `indent` is the
-/// column of the glyph. A long label loses its end.
+/// the custom name or the pane title, for example `● claude · Fix the
+/// store`. Without them, the start time follows the agent in a dim style.
+/// `indent` is the column of the glyph. A long label loses its end.
 fn session_line(
     app: &App,
     view: &SessionView,
@@ -439,9 +428,9 @@ fn session_line(
     selected: bool,
     width: usize,
 ) -> Line<'static> {
-    let (title, title_style) = match &view.pane_title {
-        Some(title) => (title.clone(), Style::new()),
-        None => (started_text(app, view), theme::dim()),
+    let (title, title_style) = match view.title() {
+        Some(title) => (title.to_owned(), Style::new()),
+        None => (app.started_text(view), theme::dim()),
     };
     let (agent_style, title_style) = if selected {
         let style = Style::new()
@@ -506,9 +495,11 @@ fn terminal_line(
 /// The parts of a project session row before the layout.
 struct SessionRow {
     status: AgentStatus,
-    /// The pane title, else the agent and the start time.
+    /// The custom name, else the pane title, else the agent and the start
+    /// time.
     label: String,
-    /// The agent set no title, so the label is the agent and the start time.
+    /// The session has no custom name and no pane title, so the label is
+    /// the agent and the start time.
     fallback: bool,
     /// The time since the last activity, for example `4m`.
     age: String,
@@ -517,10 +508,10 @@ struct SessionRow {
 
 impl SessionRow {
     fn new(app: &App, view: &SessionView, selected: bool) -> Self {
-        let (label, fallback) = match &view.pane_title {
-            Some(title) => (title.clone(), false),
+        let (label, fallback) = match view.title() {
+            Some(title) => (title.to_owned(), false),
             None => {
-                let started = started_text(app, view);
+                let started = app.started_text(view);
                 (format!("{} · {started}", view.session.agent), true)
             }
         };

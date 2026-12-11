@@ -47,8 +47,8 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         Span::styled(format!("{} {}", view.status.glyph(), view.status), style),
         sep(),
     ]);
-    // The pane title comes after the status. The parts after it keep their
-    // room, so the title gets the rest.
+    // The custom name or the pane title comes after the status. The parts
+    // after it keep their room, so the title gets the rest.
     let title_at = spans.len();
     spans.extend([
         Span::raw(session.agent.clone()),
@@ -86,7 +86,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         spans.push(Span::styled("r", theme::accent()));
         spans.push(Span::styled(" resume", theme::dim()));
     }
-    if let Some(title) = &view.pane_title {
+    if let Some(title) = view.title() {
         let used: usize = spans.iter().map(Span::width).sum::<usize>() + 3;
         let room = usize::from(area.width).saturating_sub(used);
         let room = room.max(text::width(title).min(MIN_TITLE));

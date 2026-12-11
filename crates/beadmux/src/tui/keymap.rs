@@ -43,6 +43,8 @@ pub enum When {
     Review,
     /// The user used another agent or terminal before, and it runs.
     LastPane,
+    /// tmux runs, and the selected row is a terminal or has an agent.
+    Rename,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -127,6 +129,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("f", "Attach full screen (detach: ^b d)", When::Pane),
             ("x", "Stop the agent or the terminal", When::Pane),
             ("r", "Resume the exited agent", When::Exited),
+            ("E", "Rename the agent or the terminal", When::Rename),
             (
                 "D",
                 "Remove the exited agent and its worktree",
@@ -313,6 +316,13 @@ pub const FILTER_HINTS: &[(&str, &str)] = &[("⏎", "keep"), ("esc", "clear"), (
 
 /// The hints while the input for the close reason is open.
 pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];
+
+/// The hints of the rename dialog (`E`).
+pub const RENAME_HINTS: &[(&str, &str)] = &[
+    ("⏎", "save the name"),
+    ("^r", "default name"),
+    ("esc", "cancel"),
+];
 
 /// The hints while a one-line field of the bead form is active: the title,
 /// the assignee or the labels. The status bar adds the hints of `⏎` and

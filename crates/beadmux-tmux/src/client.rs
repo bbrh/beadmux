@@ -11,9 +11,10 @@ use crate::control::ControlClient;
 use crate::error::{TmuxError, classify};
 use crate::escape;
 use crate::model::{
-    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_COMMANDS_FORMAT, LIST_DATA_FORMAT,
-    LIST_PANES_FORMAT, LIST_TITLES_FORMAT, NewSession, NewShell, PaneInfo, PaneState, STATE_FORMAT,
-    TmuxVersion, is_valid_session_name, parse_client_line, parse_command_line, parse_data_line,
+    CaptureOpts, FIELD_SEPARATOR, LIST_CLIENTS_FORMAT, LIST_COMMANDS_FORMAT,
+    LIST_CUSTOM_NAMES_FORMAT, LIST_DATA_FORMAT, LIST_PANES_FORMAT, LIST_TITLES_FORMAT, NewSession,
+    NewShell, PaneInfo, PaneState, STATE_FORMAT, TmuxVersion, is_valid_session_name,
+    parse_client_line, parse_command_line, parse_custom_name_line, parse_data_line,
     parse_pane_line, parse_state, parse_title_line,
 };
 
@@ -144,8 +145,8 @@ impl Tmux {
 
     /// Lists all panes of all sessions, their titles, their terminal data,
     /// and the clients of the sessions, with one tmux call (`list-panes -a`,
-    /// `list-clients`, and `list-panes -a` again for the titles, the data
-    /// and the program names).
+    /// `list-clients`, and `list-panes -a` again for the titles, the data,
+    /// the program names and the custom names).
     ///
     /// [`PaneInfo::attached`] counts only the clients that are not in
     /// control mode, so a [`ControlClient`] does not make a session
@@ -159,10 +160,15 @@ impl Tmux {
             LIST_CLIENTS_FORMAT,
             SEPARATOR,
         ]));
-        for format in [LIST_TITLES_FORMAT, LIST_DATA_FORMAT] {
+        for format in [LIST_TITLES_FORMAT, LIST_DATA_FORMAT, LIST_COMMANDS_FORMAT] {
             args.extend(strings(&["list-panes", "-a", "-F", format, SEPARATOR]));
         }
-        args.extend(strings(&["list-panes", "-a", "-F", LIST_COMMANDS_FORMAT]));
+        args.extend(strings(&[
+            "list-panes",
+            "-a",
+            "-F",
+            LIST_CUSTOM_NAMES_FORMAT,
+        ]));
         let stdout = match self.run(args, None).await {
             Ok(stdout) => stdout,
             // A server without sessions gives `NoSession`.
@@ -174,6 +180,7 @@ impl Tmux {
         let mut titles = HashMap::new();
         let mut data = HashMap::new();
         let mut commands = HashMap::new();
+        let mut custom_names = HashMap::new();
         for line in stdout.lines().filter(|line| !line.is_empty()) {
             if let Some(pane) = parse_pane_line(line) {
                 panes.push(pane);
@@ -185,6 +192,8 @@ impl Tmux {
                 data.entry(pane.pane_id).or_insert(pane);
             } else if let Some((pane_id, command)) = parse_command_line(line) {
                 commands.entry(pane_id).or_insert(command);
+            } else if let Some((pane_id, name)) = parse_custom_name_line(line) {
+                custom_names.entry(pane_id).or_insert(name);
             } else if !line.starts_with("client") {
                 tracing::debug!(line, "tmux: ignore a list-panes line");
             }
@@ -195,6 +204,7 @@ impl Tmux {
             pane.attached = attached.contains(&pane.session_name);
             pane.title = owned(titles.get(id).copied().flatten());
             pane.command = owned(commands.get(id).copied().flatten());
+            pane.custom_name = owned(custom_names.get(id).copied().flatten());
             if let Some(data) = data.get(id) {
                 pane.terminal = owned(data.terminal);
                 pane.created = data.created;

@@ -14,6 +14,9 @@ pub const OPTION_TERMINAL: &str = "@bdm_terminal";
 /// The user option that holds the directory where the program of the
 /// session started.
 pub const OPTION_WORKDIR: &str = "@bdm_workdir";
+/// The user option that holds the custom name of a terminal: the name that
+/// the operator gave it. An empty value is no custom name.
+pub const OPTION_CUSTOM_NAME: &str = "@bdm_custom_name";
 
 /// Returns the session name for a bead: `bdm-` and the bead id.
 ///
@@ -126,6 +129,9 @@ pub struct PaneInfo {
     /// `zsh` or `node`. The text comes from the program, so it is not
     /// trusted.
     pub command: Option<String>,
+    /// The value of [`OPTION_CUSTOM_NAME`]. A program in the pane can
+    /// change it, so it is not trusted.
+    pub custom_name: Option<String>,
 }
 
 /// The separator of the fields in a tmux format. tmux 3.2 and 3.3 print a
@@ -171,6 +177,10 @@ pub(crate) const LIST_DATA_FORMAT: &str = concat!(
 /// of the line.
 pub(crate) const LIST_COMMANDS_FORMAT: &str = "command|~|#{pane_id}|~|#{pane_current_command}";
 
+/// The fifth `list-panes` format: a marker, the pane id and the value of
+/// [`OPTION_CUSTOM_NAME`]. The name takes the remainder of the line.
+pub(crate) const LIST_CUSTOM_NAMES_FORMAT: &str = "custom|~|#{pane_id}|~|#{@bdm_custom_name}";
+
 /// The data of a pane from one line in [`LIST_DATA_FORMAT`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaneData<'a> {
@@ -205,13 +215,23 @@ pub(crate) fn parse_data_line<'a>(line: &'a str) -> Option<PaneData<'a>> {
 /// Parses one line of `list-panes` output in [`LIST_COMMANDS_FORMAT`].
 /// Returns the pane id and the program name for [`PaneInfo::command`].
 pub(crate) fn parse_command_line(line: &str) -> Option<(&str, Option<&str>)> {
-    let rest = line
-        .strip_prefix("command")?
-        .strip_prefix(FIELD_SEPARATOR)?;
-    let (pane_id, command) = rest.split_once(FIELD_SEPARATOR)?;
+    parse_tail_line(line, "command")
+}
+
+/// Parses one line of `list-panes` output in [`LIST_CUSTOM_NAMES_FORMAT`].
+/// Returns the pane id and the name for [`PaneInfo::custom_name`].
+pub(crate) fn parse_custom_name_line(line: &str) -> Option<(&str, Option<&str>)> {
+    parse_tail_line(line, "custom")
+}
+
+/// Parses a line with `marker`, the pane id and a value that takes the
+/// remainder of the line. An empty value gives `None`.
+fn parse_tail_line<'a>(line: &'a str, marker: &str) -> Option<(&'a str, Option<&'a str>)> {
+    let rest = line.strip_prefix(marker)?.strip_prefix(FIELD_SEPARATOR)?;
+    let (pane_id, value) = rest.split_once(FIELD_SEPARATOR)?;
     pane_id
         .starts_with('%')
-        .then_some((pane_id, (!command.is_empty()).then_some(command)))
+        .then_some((pane_id, (!value.is_empty()).then_some(value)))
 }
 
 /// Parses one line of `list-panes` output in [`LIST_TITLES_FORMAT`].
@@ -282,6 +302,7 @@ pub(crate) fn parse_pane_line(line: &str) -> Option<PaneInfo> {
         created: None,
         workdir: None,
         command: None,
+        custom_name: None,
     })
 }
 
@@ -631,6 +652,7 @@ mod tests {
         assert_eq!(LIST_TITLES_FORMAT.matches(FIELD_SEPARATOR).count(), 3);
         assert_eq!(LIST_DATA_FORMAT.matches(FIELD_SEPARATOR).count(), 4);
         assert_eq!(LIST_COMMANDS_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
+        assert_eq!(LIST_CUSTOM_NAMES_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
     }
 
     #[test]
@@ -657,6 +679,7 @@ mod tests {
                 created: None,
                 workdir: None,
                 command: None,
+                custom_name: None,
             }
         );
     }
@@ -692,6 +715,13 @@ mod tests {
         assert_eq!(parse("command|~|%3|~|"), Some(("%3", None)));
         assert_eq!(parse("command|~|3|~|node"), None);
         assert_eq!(parse("title|~|%3|~|node"), None);
+        let parse = |line| parse_custom_name_line(line);
+        assert_eq!(
+            parse("custom|~|%3|~|Web |~| app"),
+            Some(("%3", Some("Web |~| app")))
+        );
+        assert_eq!(parse("custom|~|%3|~|"), Some(("%3", None)));
+        assert_eq!(parse("command|~|%3|~|node"), None);
     }
 
     #[test]

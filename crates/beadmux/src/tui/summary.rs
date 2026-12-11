@@ -437,9 +437,12 @@ fn sandboxes(out: &mut Vec<DocLine>, app: &App) {
     }
 }
 
-/// The row of a session in the Agents section: the bead id, `project
-/// root`, or `review #7` for a review session.
+/// The row of a session in the Agents section: the custom name, else the
+/// bead id, `project root`, or `review #7` for a review session.
 fn row_label(view: &SessionView) -> String {
+    if let Some(name) = &view.session.custom_name {
+        return name.clone();
+    }
     match &view.session.review {
         Some(review) => format!("review #{}", review.number),
         None if view.session.is_project() => "project root".to_owned(),

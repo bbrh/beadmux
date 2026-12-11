@@ -670,6 +670,70 @@ fn session_rows_below_a_bead_with_two_agents_and_a_terminal() {
     assert_snapshot!(draw(&app));
 }
 
+/// An app with custom names: the first agent on `bdtest-hkd.2`, a project
+/// session and the terminal of `bdtest-hkd.2`. The agents have pane titles.
+fn renamed_app() -> App {
+    let mut app = loaded(110, 30);
+    let mut first = session("bdtest-hkd.2", AgentStatus::Running);
+    first.pane_title = Some("Implement the session store".to_owned());
+    first.session.custom_name = Some("Store work".to_owned());
+    let second = testutil::extra_session("bdtest-hkd.2", AgentStatus::Waiting, 2);
+    let mut root = session("", AgentStatus::Idle);
+    root.session.name = "bdm-root-demo".to_owned();
+    root.pane_title = Some("Root task".to_owned());
+    root.session.custom_name = Some("Root work".to_owned());
+    let idle = session("bdtest-hkd.1", AgentStatus::Idle);
+    update(
+        &mut app,
+        Msg::Sessions(Arc::new(vec![first, second, idle, root])),
+    );
+    let mut terminals = testutil::terminals().as_ref().clone();
+    terminals.truncate(1);
+    terminals[0].custom_name = Some("Dev server".to_owned());
+    update(&mut app, Msg::Terminals(Arc::new(terminals)));
+    app
+}
+
+#[test]
+fn custom_names_replace_the_default_labels() {
+    let mut app = renamed_app();
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    let screen = draw(&app);
+    assert!(screen.contains("● claude · Store work"), "{screen}");
+    assert!(!screen.contains("Implement the session"), "{screen}");
+    assert!(screen.contains("◆ claude · started 10:02"), "{screen}");
+    assert!(screen.contains("○ Root work"), "{screen}");
+    assert!(!screen.contains("Root task"), "{screen}");
+    assert!(screen.contains("$ Dev server"), "{screen}");
+    // The Agent view shows the custom name after the status.
+    assert!(
+        screen.contains("● Running · Store work · claude"),
+        "{screen}"
+    );
+
+    // The project summary lists the sessions by their custom names.
+    press(&mut app, 'g');
+    let summary = draw(&app);
+    for name in ["Store work", "Root work", "bdtest-hkd.2"] {
+        assert!(summary.contains(name), "{name}: {summary}");
+    }
+}
+
+#[test]
+fn the_rename_dialog_shows_the_name_and_the_default_name() {
+    let mut app = renamed_app();
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    press(&mut app, 'E');
+    let named = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'j');
+    press(&mut app, 'E');
+    let unnamed = draw(&app);
+    assert_snapshot!(format!("{named}\n{unnamed}"));
+}
+
 #[test]
 fn help_overlay_scrolls_on_a_small_terminal() {
     let mut app = loaded(110, 20);

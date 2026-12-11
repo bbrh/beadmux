@@ -349,6 +349,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         worktree: None,
         wrapper: Some(Vec::new()),
         sandbox: None,
+        custom_name: None,
     }
 }
 
@@ -638,6 +639,82 @@ async fn forget_removes_the_record_the_hook_record_and_the_settings() {
     assert!(matches!(
         runtime.forget_session("../hooks").await,
         Err(CoreError::InvalidSessionName(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_custom_name_stays_after_a_stop_a_resume_and_a_new_runtime() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let title_of = |runtime: &Runtime| {
+        let view = runtime.find_session("bdm-t_1").expect("session");
+        view.title().map(str::to_owned)
+    };
+    runtime
+        .rename_session("bdm-t_1", Some(" Web\tserver "))
+        .await
+        .expect("rename");
+    assert_eq!(title_of(&runtime).as_deref(), Some("Web server"));
+    let stored = env.store().load().expect("load store");
+    assert_eq!(stored[0].custom_name.as_deref(), Some("Web server"));
+
+    runtime.stop_agent("bdm-t_1").await.expect("stop");
+    runtime
+        .resume_agent("bdm-t_1", (80, 24))
+        .await
+        .expect("resume");
+    // A new runtime is a new start of bdm.
+    let again = env.open().await;
+    assert_eq!(title_of(&again).as_deref(), Some("Web server"));
+
+    again.rename_session("bdm-t_1", None).await.expect("reset");
+    assert_eq!(env.store().load().expect("load")[0].custom_name, None);
+    again
+        .rename_session("bdm-t_1", Some("x"))
+        .await
+        .expect("rename");
+    again
+        .rename_session("bdm-t_1", Some(" \t"))
+        .await
+        .expect("an empty name resets");
+    assert_eq!(env.store().load().expect("load")[0].custom_name, None);
+    assert!(matches!(
+        again.rename_session("bdm-none", Some("x")).await,
+        Err(CoreError::UnknownSession(_))
+    ));
+
+    let terminal = runtime
+        .start_terminal(&env.root, (70, 20))
+        .await
+        .expect("start terminal");
+    runtime
+        .rename_terminal(&terminal.name, Some("Logs"))
+        .await
+        .expect("rename terminal");
+    let label_of = |runtime: &Runtime| {
+        terminals(runtime)
+            .into_iter()
+            .find(|t| t.name == terminal.name)
+            .map(|t| t.label().to_owned())
+    };
+    assert_eq!(label_of(&runtime).as_deref(), Some("Logs"));
+    assert_eq!(label_of(&env.open().await).as_deref(), Some("Logs"));
+    runtime
+        .rename_terminal(&terminal.name, None)
+        .await
+        .expect("reset terminal");
+    let view = terminals(&runtime)
+        .into_iter()
+        .find(|t| t.name == terminal.name)
+        .expect("terminal");
+    assert_eq!(view.custom_name, None);
+    assert!(matches!(
+        runtime.rename_terminal("bdmsh-none", Some("x")).await,
+        Err(CoreError::UnknownSession(_))
     ));
 }
 

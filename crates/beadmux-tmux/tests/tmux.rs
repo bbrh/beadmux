@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use beadmux_tmux::{
     CaptureOpts, ControlClient, ControlEvent, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD,
-    OPTION_PROJECT, OPTION_TERMINAL, OPTION_WORKDIR, OuterTmux, PaneInfo, PaneMouse, ScreenCapture,
-    Tmux, TmuxError,
+    OPTION_CUSTOM_NAME, OPTION_PROJECT, OPTION_TERMINAL, OPTION_WORKDIR, OuterTmux, PaneInfo,
+    PaneMouse, ScreenCapture, Tmux, TmuxError,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -1265,6 +1265,15 @@ async fn shell_session_runs_in_its_directory_and_ends_with_its_shell() {
     assert_eq!(pane.project, None);
     assert!(pane.created.is_some_and(|created| created > 0));
     assert!(pane.command.is_some(), "{pane:?}");
+    assert_eq!(pane.custom_name, None);
+    for (value, expected) in [("Web |~| app; x", Some("Web |~| app; x")), ("", None)] {
+        tmux.set_option("bdmsh-x", OPTION_CUSTOM_NAME, value)
+            .await
+            .expect("set the custom name");
+        let listed = tmux.list_panes().await.expect("list");
+        let named = listed.iter().find(|pane| pane.session_name == "bdmsh-x");
+        assert_eq!(named.and_then(|p| p.custom_name.as_deref()), expected);
+    }
 
     let err = tmux
         .new_shell_session(&shell("bdmsh-x", dir.path()))

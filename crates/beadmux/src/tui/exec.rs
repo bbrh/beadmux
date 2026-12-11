@@ -25,7 +25,9 @@ use ratatui::text::Text;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::app::{BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, PrListError, StreamTarget};
+use super::app::{
+    BeadAction, Cmd, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget, StreamTarget,
+};
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
@@ -451,6 +453,27 @@ impl Executor {
                         Err(e) => {
                             Msg::ActionFailed(format!("Cannot stop the terminal {name}: {e}"))
                         }
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::Rename { target, name } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let result = match &target {
+                        RenameTarget::Session(session) => {
+                            rt.rename_session(session, name.as_deref()).await
+                        }
+                        RenameTarget::Terminal(terminal) => {
+                            rt.rename_terminal(terminal, name.as_deref()).await
+                        }
+                    };
+                    let msg = match result {
+                        Ok(()) => Msg::ActionDone(target.done_text(name.is_some())),
+                        Err(e) => Msg::ActionFailed(format!(
+                            "Cannot rename the {} {}: {e}",
+                            target.noun(),
+                            target.name()
+                        )),
                     };
                     let _ = tx.send(msg);
                 });

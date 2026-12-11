@@ -86,9 +86,25 @@ commit gives `±` again.
   ```
 
   The row shows the status glyph, the agent and the pane title of the
-  agent, or else the start time. Select the row to see the agent in the
-  right panel. `Enter`, `f`, `x`, `r`, `D` and `u` act on the agent of the
-  row. The bead row keeps its own selected session. See ARCHITECTURE 9.5.
+  agent, or else the start time. A custom name (`E`, see below) replaces
+  the pane title and the start time. Select the row to see the agent in
+  the right panel. `Enter`, `f`, `x`, `r`, `D`, `u` and `E` act on the
+  agent of the row. The bead row keeps its own selected session. See
+  ARCHITECTURE 9.5.
+- Rename an agent session or a terminal with `E`. The rename dialog shows
+  the custom name in a text field. Without a custom name, the field is
+  empty and shows the default label. `Enter` saves the name. `Ctrl-r`, or
+  `Enter` with an empty field, resets the name to the default label.
+  `Esc` closes the dialog. The custom name replaces the default label in
+  the tree, in the Agent view and in the session lists of the project
+  summary. The default label of an agent session is the pane title, else
+  the agent and the start time. The default label of a terminal is the
+  pane title, else the program that runs in it. `E` works on a session
+  row, on a project session row, on a terminal row, and on a bead row for
+  its selected session. The custom name stays when `bdm` restarts: `bdm`
+  keeps the name of an agent session in its record in the session store,
+  and the name of a terminal in an option of its tmux session. The name of
+  a terminal ends with the terminal. See ARCHITECTURE 9.5.
 - Go back to the last agent or terminal with `Alt-Tab`. A second
   `Alt-Tab` goes back again, so the key changes between two agents, two
   terminals, or an agent and a terminal. During the focus, the focus goes
@@ -159,11 +175,11 @@ commit gives `±` again.
   `code --wait`, works. The editor must wait until you close the file. Only
   the global configuration file can set `ui.editor`.
 - Word moves in the text fields. In the bead form, the filter, the close
-  reason, the help search and the branch field of the start window,
-  `Alt-←` and `Alt-→` move the cursor one word. `Ctrl-←` and `Ctrl-→` do
-  the same. Some terminals send `Alt-b` and `Alt-f` for `Option-←` and
-  `Option-→`: these keys also move one word. In a multi-line field, a word
-  move continues on the line above or below.
+  reason, the rename dialog, the help search and the branch field of the
+  start window, `Alt-←` and `Alt-→` move the cursor one word. `Ctrl-←`
+  and `Ctrl-→` do the same. Some terminals send `Alt-b` and `Alt-f` for
+  `Option-←` and `Option-→`: these keys also move one word. In a
+  multi-line field, a word move continues on the line above or below.
 - Paragraph moves in the multi-line fields of the bead form. `Alt-↑` moves
   the cursor to the start of the paragraph, then to the start of the
   paragraph above. `Alt-↓` moves the cursor to the end of the paragraph,
@@ -194,9 +210,10 @@ commit gives `±` again.
   since the last activity of the agent. The label is the pane title that
   the agent sets, for example the task title of Claude Code, without the
   status glyph of the agent. Without a pane title, the label is the agent
-  and the start time in local time. In a narrow tree, the rows hide the
-  time first. The Agent view shows the pane title after the status, also
-  for a bead session. The tmux session name stays in the Agent view.
+  and the start time in local time. A custom name (`E`) replaces the
+  label. In a narrow tree, the rows hide the time first. The Agent view
+  shows the custom name, else the pane title, after the status, also for a
+  bead session. The tmux session name stays in the Agent view.
 - A project summary. The title row `⌂ Project root` is a row of its own:
   `g`, `Home`, and `k` on the first row below the title row select it. `j`
   on the title row selects the first session row, or the start row. When the title
@@ -212,8 +229,8 @@ commit gives `±` again.
   Git        top level, remotes, branch, upstream (ahead and behind),
              files (changed, staged, untracked), last commit, lines (+ −)
   Agents     ● 1 Running · ◆ 1 Waiting · ○ 1 Idle · ✕ 0 Exited, then one
-             line for each live session: bead or project root, agent,
-             status, age
+             line for each live session: custom name, else bead or
+             project root, then agent, status, age
   Sandboxes  sandbox setting, extra paths and domains, wrapper, then one
              line for each live session: sandbox, no sandbox or unknown,
              and the wrapper of the session
@@ -341,9 +358,10 @@ commit gives `±` again.
   each worktree from `git worktree list`, with its branch. `Enter` starts a
   shell in the tmux server of `bdm`. The terminal has a row in the tree:
   below the bead of its worktree, or in the section `⌂ Project root`. The
-  row shows the program that runs in it, for example `$ node`. Select the
-  row to see the live output in the right panel. `Enter` gives the
-  keyboard to the terminal, `f` attaches full screen, and `x` stops it.
+  row shows the program that runs in it, for example `$ node`, or the
+  custom name that `E` gives it. Select the row to see the live output in
+  the right panel. `Enter` gives the keyboard to the terminal, `f`
+  attaches full screen, and `x` stops it.
   You can start more than one terminal in a directory. A terminal stays
   when you leave it or quit `bdm`, until its shell exits. `D` stops the
   terminals of the worktree that it removes. In the menu, `w` opens the

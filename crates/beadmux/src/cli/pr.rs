@@ -138,6 +138,7 @@ mod tests {
                 }),
                 wrapper: None,
                 sandbox: None,
+                custom_name: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,
