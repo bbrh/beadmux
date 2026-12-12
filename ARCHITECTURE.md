@@ -3329,6 +3329,8 @@ Tests call `update` directly with messages. They do not need a terminal,
   `ui.tree_width`.
 - Below 100 columns, the TUI shows one panel at a time. `Tab` changes the
   panel. `<`, `>` and the mouse do not change this layout.
+- The full-screen mode (9.14) shows one panel at a time on a screen of 100
+  columns or more.
 - The bottom line shows the key hints on the left, and the health of `bd`
   and `tmux` on the right.
 - The panels share one border. The style follows the aoe rules: rounded
@@ -3375,8 +3377,9 @@ terminal too.
   the accent color, and the header shows `LIVE`. The status bar shows
   `Keys go to <name> · Ctrl-q returns`.
 - The keys go to the agent, in order. `Esc`, `Ctrl-c`, `q` and `Tab` also go
-  to the agent. Three keys stay in `bdm`: the exit key, an `Alt` digit
-  that has a row (9.11), and `Alt-Tab` when another pane exists (9.12).
+  to the agent. Four keys stay in `bdm`: the exit key, the full-screen key
+  (9.14), an `Alt` digit that has a row (9.11), and `Alt-Tab` when another
+  pane exists (9.12).
   The default exit key is `Ctrl-q`. The setting `ui.focus_exit_key` changes it, for example to
   `ctrl-g`, `alt-x` or `f12`. The exit key must have Ctrl or Alt, or be a
   function key. `bdm` does not use `Ctrl-]` or `Ctrl-\`, because some macOS
@@ -4303,6 +4306,37 @@ last step, or else on its day, or else on the last step before that day.
 filter of the tree does not change the map. The time mode makes no layout
 for a step, and it does not show the history of the status `in_progress`.
 
+### 9.14 Full-screen mode
+
+The full-screen key gives the screen to the active panel, and the TUI hides
+the other panel. The same key shows the two panels again. The default key
+is `Ctrl-z`. The setting `ui.full_screen_key` changes it, with the rules of
+the exit key (9.4).
+
+- The mode is the one-panel layout of a narrow screen (9.2) on a screen of
+  100 columns or more. `layout::compute` gets the flag of the mode, so
+  `update`, the view and the mouse use the same areas. `App::one_panel` is
+  true in the narrow layout and in the mode, and the keys of the narrow
+  layout apply: `Tab` changes the panel, and `Esc` in the right panel goes
+  back to the tree panel. Thus a change of the active panel shows the other
+  panel on the full screen. Only the full-screen key ends the mode.
+- At the key, the right panel is the active panel while it has the keys:
+  during the live focus (9.4), in the diff view (8.19) and during the focus
+  on the map (9.13). Else the tree panel is the active panel.
+- The key stays in `bdm` during the live focus, so the agent does not get
+  it. Claude Code and a shell use `Ctrl-z` to suspend a program. An
+  operator who needs `Ctrl-z` in a pane sets another key. When the key is
+  also the exit key, the exit key wins during the focus, and `bdm` shows a
+  warning at the start.
+- The key does nothing while a dialog is open. On a narrow screen, the key
+  shows a message. A mode that is on stays on through a narrow screen.
+- The agent pane gets the size of the full-screen right panel through the
+  pane stream (8.7), as after each change of the layout. While the tree
+  panel has the screen, the stream stops, as in the narrow layout.
+- `f` (8.8) is different: it gives the terminal to `tmux attach`. The
+  status bar shows `f attach` and `Ctrl-z full screen`, or
+  `Ctrl-z two panels` in the mode.
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -4420,6 +4454,7 @@ default_view = "agent"         # agent or details
 capture_interval_ms = 100      # the shortest time between two frames of the Agent view, and the capture interval without control mode
 bell_on_waiting = true
 focus_exit_key = "ctrl-q"      # ends the focus on the agent; needs Ctrl or Alt, or F1-F12
+full_screen_key = "ctrl-z"     # the full-screen mode of the active panel (9.14); needs Ctrl or Alt, or F1-F12
 focus_capture_interval_ms = 33 # the same while the agent has the focus
 desktop_notify = false         # a desktop notification when an agent changes to Waiting
 tree_width = 40                # the start width of the tree panel, in percent (10 to 90); a width from < and > or a drag of the separator wins until this value changes

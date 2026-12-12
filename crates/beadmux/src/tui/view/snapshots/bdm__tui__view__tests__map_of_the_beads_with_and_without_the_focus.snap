@@ -20,7 +20,7 @@ expression: "format!(\"{row}\\n{focus}\\n{}\\n{}\", draw(&small), draw(&loading)
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ move on the map  / filter  ? help  q quit                                                   bd ✓  tmux ✓ │"
+"│ ⏎ move on the map  / filter  ? help  Ctrl-z full screen  q quit                               bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 2 agents ─────────┬ Map of the beads · 8 beads ────────────────────────────────────╮"
@@ -67,5 +67,5 @@ expression: "format!(\"{row}\\n{focus}\\n{}\\n{}\", draw(&small), draw(&loading)
 "│     ○ P2 bdtest-hkd.1  Login form       ◆ │                                                                │"
 "│     ⊘ P3 bdtest-hkd.3  Logout button      │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ move on the map  / filter  ? help  q quit                                                   bd ✓  tmux ✓ │"
+"│ ⏎ move on the map  / filter  ? help  Ctrl-z full screen  q quit                               bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

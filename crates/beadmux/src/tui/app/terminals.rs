@@ -199,7 +199,7 @@ impl App {
             .is_some_and(|t| t.name == focus.name)
         {
             self.view = PanelView::Agent;
-            if self.is_narrow() {
+            if self.one_panel() {
                 self.panel = Panel::Right;
             }
             return;

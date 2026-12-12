@@ -20,5 +20,5 @@ expression: terminal.backend().to_string()
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ Keys go to bdm-bdtest-hkd_2 · Ctrl-q returns                                                  bd ✓  tmux ✓ │"
+"│ Keys go to bdm-bdtest-hkd_2 · Ctrl-q returns · Ctrl-z full screen                             bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

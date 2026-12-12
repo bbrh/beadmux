@@ -20,6 +20,7 @@ Press `?` in `bdm` to see and search these keys.
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `d` | Show the diff in the right panel: of the selected pull request (`gh pr diff`), or of the branch of the selected agent with a worktree (`git diff <base>...HEAD`). In the diff view: `j` `k` scroll one line, `g` `G` go to the start or the end, `]` `[` go to the next or previous file, `d` or `Esc` closes the view. The view also closes when the selection changes |
 | `Enter` on `◇ Map of the beads` | Give the focus to the map of the beads in the right panel. In the focus: `h` `j` `k` `l` or the arrows go to the nearest bead in a direction, `Enter` selects the highlighted bead in the tree, `r` makes a new layout of all beads, `Esc` or the exit key (`Ctrl-q`) ends the focus. A click on a bead of the map highlights it. `t` starts or ends the time mode, which shows the beads of one day with events. In the time mode: `[` `]` go one day with events back or forward, `Home` `End` go to the first or the last day with events, the arrows go only to the beads that the day shows, `Esc` or the exit key ends the time mode, and `r` does nothing. See [The map of the beads](guide.md#the-map-of-the-beads) |
+| `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
 | `s` | Start an agent on the selected bead in a new git worktree (setting `agent.worktree`). On a bead with a live agent, `bdm` asks before it starts a second agent. On a pull request row, start a review agent in a new detached worktree (ARCHITECTURE 8.17) |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
@@ -28,9 +29,9 @@ Press `?` in `bdm` to see and search these keys.
 | `t` | Open the start window of the selected bead, of the project section or of the selected pull request. The fields are `Start` (the agent, or `Terminal`), `Directory` (a new worktree or the project root for an agent, the project root or a worktree of the row for a terminal), `Branch` (the branch of the new worktree, for example `bug/abc-123`; the session and the worktree directory get the name `bdm-bug-abc-123`) and `Prompt` (the bead prompt, or `Empty`: you type the first prompt). `Tab` and `↑` `↓` select a field, `←` `→` (also `h` `l` `j` `k` and space) change the value, `Enter` starts, `Esc` closes the window (also `q` outside the field `Branch`). The window opens with the default values of `s`, so `Enter` without a change starts as `s` does. An empty field `Branch` gives the default branch `bead/<id>`. A branch has the form `<prefix>/<name>`, with one `/`. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
-| `Enter` | Focus the selected agent or terminal: the keys go to it in the right panel. Only `Ctrl-q`, `Alt-Tab` and `Alt-0` to `Alt-9` stay in `bdm`. An `Alt` digit without a root bead also goes to the agent or the terminal |
+| `Enter` | Focus the selected agent or terminal: the keys go to it in the right panel. Only `Ctrl-q`, `Ctrl-z`, `Alt-Tab` and `Alt-0` to `Alt-9` stay in `bdm`. An `Alt` digit without a root bead also goes to the agent or the terminal |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
-| `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`) |
+| `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`). The terminal goes to `tmux attach`. For one panel of `bdm` on the full screen, use `Ctrl-z` |
 | `x` | Stop the selected agent or terminal |
 | `r` | Resume the selected agent after it exited |
 | `E` | Rename the selected agent or terminal. The dialog shows the custom name in a text field, and the default label below it. `Enter` saves the name, `Ctrl-r` or an empty name resets it to the default label, `Esc` closes the dialog. The custom name replaces the pane title or the program name in the tree, in the Agent view and in the project summary. It stays when `bdm` restarts |
@@ -107,6 +108,36 @@ desktop often uses `Alt-Tab` to change the window. Then map another key in
 your terminal to `Esc` and `Tab`, for example
 `keybind = ctrl+tab=text:\x1b\t` in Ghostty or
 `map ctrl+tab send_text all \x1b\t` in kitty.
+
+## The full-screen mode
+
+`Ctrl-z` gives the screen to the active panel. `bdm` hides the other panel.
+A second `Ctrl-z` shows the two panels again.
+
+- The right panel is the active panel while it has the keys: during the
+  focus on an agent or a terminal, in the diff view, and during the focus
+  on the map of the beads. In all other conditions, the tree panel is the
+  active panel.
+- In the full-screen mode, the keys work as on a screen of less than 100
+  columns. `Tab` shows the other panel on the full screen. In the right
+  panel, `Tab` changes the view first, and `Esc` goes back to the tree
+  panel. `Enter` on an agent shows the right panel and gives the focus to
+  the agent. The mode stays on until the next `Ctrl-z`.
+- The pane of the agent gets the size of the full-screen right panel. Thus
+  the agent has more columns for its output.
+- During the focus, `Ctrl-z` stays in `bdm`. The agent or the program in
+  the terminal does not get the key. Claude Code and a shell use `Ctrl-z`
+  to suspend a program. To use `Ctrl-z` there, set another key, for
+  example `full_screen_key = "alt-z"` or `"f11"` in the section `[ui]` of
+  the configuration file. The key must have Ctrl or Alt, or be a function
+  key.
+- `<`, `>` and a drag of the separator need the two panels.
+- A screen of less than 100 columns shows one panel at all times. The key
+  shows a message there.
+
+The full-screen mode is different from `f`. The key `f` gives the terminal
+to `tmux attach`, and `bdm` is not on the screen then. In the full-screen
+mode, the panel stays in `bdm`, with its status bar and its keys.
 
 ## The mouse
 

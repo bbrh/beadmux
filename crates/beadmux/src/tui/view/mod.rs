@@ -46,7 +46,7 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
         return None;
     }
-    let areas = layout::compute(area, app.panel, app.tree_percent);
+    let areas = layout::compute(area, app.panel, app.tree_percent, app.full_screen);
     chrome(app, &areas, buf);
     let mut cursor = None;
     if let Some(rect) = areas.tree {

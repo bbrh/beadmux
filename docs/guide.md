@@ -70,6 +70,8 @@ commit gives `±` again.
   click on the tree gives it back to the tree.
 - Attach full screen to the tmux session of an agent, and detach back to
   `bdm`.
+- Give the full screen to one panel of `bdm` with `Ctrl-z`, for example to
+  the agent that has the keyboard. `Ctrl-z` shows the two panels again.
 - Agents continue to run when `bdm` exits. `bdm` finds them again at the next
   start.
 - More than one agent session on a bead. `[` and `]` select the session.

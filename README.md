@@ -112,6 +112,7 @@ all keys, or read [docs/keys.md](docs/keys.md).
 | `P` | Start an agent in the project root |
 | `Enter` | Type to the selected agent. `Ctrl-q` gives the keys back to `bdm` |
 | `f` | Attach full screen to the agent. `Ctrl-b d` comes back |
+| `Ctrl-z` | Show only the active panel on the full screen. `Ctrl-z` shows the two panels again |
 | `Tab` | Show the bead details or the agent output |
 | `+` `e` | Create or edit a bead |
 | `u` | Push the branch of the agent and open a pull request |

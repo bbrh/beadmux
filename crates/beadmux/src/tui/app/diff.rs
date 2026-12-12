@@ -212,7 +212,7 @@ impl App {
         };
         self.diff_view = Some(DiffView { target, scroll: 0 });
         self.selection = None;
-        if self.is_narrow() {
+        if self.one_panel() {
             self.panel = Panel::Right;
             self.narrow_toggled = false;
         }
