@@ -429,7 +429,8 @@ fn session_list(socket: &str) -> Option<String> {
 }
 
 /// With `exit-empty off`, the server runs on after its last session ends.
-/// Each server is in this state for a short time before it exits.
+/// A server with the default `exit-empty on` is in this state for a short
+/// time before it exits.
 #[tokio::test]
 async fn server_without_sessions_gives_empty_list_and_no_session() {
     let server = TestServer::new();

@@ -73,17 +73,19 @@ pub(crate) fn classify(stderr: &str, session: Option<&str>) -> Option<TmuxError>
     // A server can run without sessions: for a short time after its last
     // session ends, or always with `exit-empty off`. tmux finds the current
     // session before it reads a target, so also an exact target gives "no
-    // current target". attach-session gives "no sessions".
+    // current target". Only attach-session gives "no sessions", and this is
+    // then the full text. Thus other text that contains "no sessions" does
+    // not match.
     if [
         "can't find session",
         "no such session",
         "can't find window",
         "can't find pane",
         "no current target",
-        "no sessions",
     ]
     .iter()
     .any(|text| stderr.contains(text))
+        || stderr.trim() == "no sessions"
     {
         return Some(TmuxError::NoSession(session()));
     }
@@ -114,6 +116,7 @@ mod tests {
             "can't find pane: =bdm-x",
             "no current target",
             "no sessions",
+            "no sessions\n",
         ];
         for text in missing {
             match classify(text, Some("bdm-x")) {
@@ -126,6 +129,9 @@ mod tests {
             Some(TmuxError::DuplicateSession(name)) if name == "bdm-x"
         ));
         assert!(classify("unknown command: bogus", None).is_none());
+        // "no sessions" matches only as the full text.
+        assert!(classify("bad value: no sessions", Some("bdm-x")).is_none());
+        assert!(classify("no sessions to list", Some("bdm-x")).is_none());
         assert!(classify("error connecting to /tmp/x (Permission denied)", None).is_none());
     }
 }

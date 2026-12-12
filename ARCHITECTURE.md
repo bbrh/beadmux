@@ -1041,8 +1041,10 @@ These facts decide the two new definitions:
   session ends, or always with `exit-empty off` in the tmux configuration of
   the user. Then `list-panes`, `list-clients` and most commands with a
   target fail with `no current target`, also with an exact target.
-  `beadmux-tmux` gives `TmuxError::NoSession` for this error, and the query
-  gives an empty list, as when no server runs.
+  `attach-session` of the control client (8.7) fails with `no sessions`.
+  `beadmux-tmux` gives `TmuxError::NoSession` for these two errors, and the
+  query gives an empty list, as when no server runs. `no sessions` matches
+  only when it is the full error text.
 - **Pane title**: the third command gives the title that the program in the
   pane set, for example with the escape sequence OSC 2. tmux gives a new
   pane the host name as its title, so `PaneInfo::title` is `None` for the

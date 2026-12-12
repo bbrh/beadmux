@@ -66,10 +66,10 @@ async fn content_change_gives_a_signal_and_reads_do_not() {
         Some(ReloadReason::FilesChanged)
     );
 
-    // A read with the old manifest content would be two real changes. The
-    // watcher can read the manifest between them and give a signal.
+    // The read replaces the manifest with a rename, so the watcher always
+    // reads the full current content. An in-place write truncates the file
+    // first, and the watcher could read an empty manifest and give a signal.
     simulate_read(dir.path(), &noms, "root-b");
-    std::fs::write(noms.join("manifest"), "root-b").unwrap();
     assert_eq!(next(&mut rx, Duration::from_millis(1500)).await, None);
 
     std::fs::write(noms.join("new-table-file"), "chunks").unwrap();
