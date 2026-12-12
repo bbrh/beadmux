@@ -128,6 +128,22 @@ commit gives `±` again.
 - Codex and OpenCode agents, next to Claude Code. `bdm start <id> --agent
   <id>` and the start window (`t`) select the agent of one start. See
   [agents.md](agents.md).
+- A sandbox for bead agents. The commands of a sandboxed agent cannot read
+  your home directory. When the `bd` program is below your home directory,
+  for example `~/.local/bin/bd`, `bdm` lets the agent read the program file
+  and the targets of its symbolic links, not the directory. `bdm doctor`
+  shows a note with the allowed paths. For other tools below your home
+  directory, add their directory to the setting `agent.sandbox_read` in
+  the global configuration file:
+
+  ```toml
+  [agent]
+  sandbox_read = ["~/.local/bin"]
+  ```
+
+  The agent can then read all files in that directory. A symbolic link to
+  a file in another directory, for example in `~/.local/share`, needs the
+  directory of its target also. See [sandbox.md](sandbox.md).
 - The start window (`t`): one window for a start on the selected row. Select
   the agent or a terminal, a new worktree or the project root, the branch of
   the worktree, and the first prompt: the bead prompt or `Empty`. With

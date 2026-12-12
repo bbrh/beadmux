@@ -1,7 +1,8 @@
 //! The sandbox rules of a bead agent session (ARCHITECTURE 8.13): the paths
 //! that the agent can write and read, the network domains and the
 //! environment variables. [`SandboxRules::for_session`] reads the file
-//! system only for the real paths of the Unix sockets. The agent definition
+//! system only for the real paths of the Unix sockets. [`bd_read_paths`]
+//! reads it to find the `bd` program. The agent definition
 //! maps the lists into its own settings or configuration ([`SandboxDef`]).
 //!
 //! The agent can always write its working directory. The write list adds
@@ -41,7 +42,9 @@
 //! The read rules deny the home directory and allow the project, the
 //! worktree, the write paths, the git identity (`~/.gitconfig`,
 //! `~/.config/git`) and the Rust toolchain (`~/.cargo`, `~/.rustup`). The
-//! narrower path wins.
+//! narrower path wins. A `bd` program below the home directory, for example
+//! `~/.local/bin/bd`, gets a read rule for its file and for the targets of
+//! its symbolic links ([`bd_read_paths`]), not for its directory.
 //!
 //! In the `bd` server mode ([`BdServer`]), `bd` connects to its Dolt
 //! server. The repository supplies `metadata.json`, so the server of this
@@ -56,6 +59,7 @@
 //!
 //! [`SandboxDef`]: crate::agent::def::SandboxDef
 
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
@@ -245,6 +249,84 @@ impl std::fmt::Display for BdServer {
             Self::Port { host, port: None } => write!(f, "a port on {host}"),
         }
     }
+}
+
+/// The paths below the home directory `home` that a sandboxed agent must
+/// read to run the `bd` program: the program file and, for a symbolic link,
+/// each link target up to the real file. `bd_path` is the setting
+/// `beads.bd_path`. A name without a directory comes from the first
+/// directory of `search` (the `PATH`) that has an executable file of this
+/// name, as in the shell. The result is empty when the program is not below
+/// the home directory, or when the function does not find the program. The
+/// rules do not open the directory of the program, for example
+/// `~/.local/bin`: the directory can hold the other tools of the user. It
+/// blocks the thread.
+pub fn bd_read_paths(bd_path: &str, search: Option<&OsStr>, home: &Path) -> Vec<PathBuf> {
+    let Some(program) = find_program(bd_path, search) else {
+        return Vec::new();
+    };
+    let homes = [home.to_path_buf(), resolve_path(home)];
+    let mut list = Vec::new();
+    for path in link_chain(&program) {
+        if homes.iter().any(|home| path.starts_with(home)) && !list.contains(&path) {
+            list.push(path);
+        }
+    }
+    list
+}
+
+/// The absolute path of the program `name`: `name` itself when it has a
+/// directory, else the first executable file `name` in the directories of
+/// `search`.
+fn find_program(name: &str, search: Option<&OsStr>) -> Option<PathBuf> {
+    let direct = Path::new(name);
+    if direct.components().count() > 1 {
+        return std::path::absolute(direct)
+            .ok()
+            .filter(|path| is_program(path));
+    }
+    std::env::split_paths(search?)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter_map(|dir| std::path::absolute(dir.join(name)).ok())
+        .find(|path| is_program(path))
+}
+
+/// True when `path` is a file that the user can run. A symbolic link
+/// counts when its target does.
+fn is_program(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| {
+        #[cfg(unix)]
+        let executable = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let executable = true;
+        meta.is_file() && executable
+    })
+}
+
+/// `program`, then each entry that the system reads to open it: the entry
+/// in its real directory, and the same for each target while the entry is a
+/// symbolic link. The last path is the real path of the program.
+fn link_chain(program: &Path) -> Vec<PathBuf> {
+    // The limit of Linux. macOS stops at 32 links.
+    const MAX_LINKS: usize = 40;
+    let mut list = vec![program.to_path_buf()];
+    let mut current = program.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        let Some((dir, name)) = current.parent().zip(current.file_name()) else {
+            break;
+        };
+        let Ok(dir) = std::fs::canonicalize(dir) else {
+            break;
+        };
+        let entry = dir.join(name);
+        let target = std::fs::read_link(&entry);
+        list.push(entry);
+        match target {
+            Ok(target) => current = dir.join(target),
+            Err(_) => break,
+        }
+    }
+    list
 }
 
 /// The real path of `path`. The socket can be absent before its server
@@ -556,6 +638,20 @@ impl SandboxRules {
         Ok(())
     }
 
+    /// Lets the agent read the `bd` program below the home directory:
+    /// `paths` is the result of [`bd_read_paths`]. Without read rules (no
+    /// home directory) the list stays the same. Call it before
+    /// [`Self::add_deny_read_entries`].
+    pub fn allow_bd(&mut self, paths: &[PathBuf]) -> Result<()> {
+        if self.deny_read.is_empty() {
+            return Ok(());
+        }
+        for path in paths {
+            add(&mut self.read, path)?;
+        }
+        Ok(())
+    }
+
     /// The list of a placeholder of
     /// [`crate::agent::def::SANDBOX_LIST_PLACEHOLDERS`].
     pub fn list(&self, placeholder: &str) -> Option<&[String]> {
@@ -622,6 +718,157 @@ mod tests {
 
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// A scratch directory in its real form, with an empty `home` in it.
+    fn bd_home() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
+        std::fs::create_dir(&home).unwrap();
+        (dir, root, home)
+    }
+
+    /// Makes the file `path` with the permission bits `mode`.
+    fn bd_file(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn bd_search(dirs: &[&Path]) -> std::ffi::OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    /// The rules of a session in `/repo` with the home directory `home`.
+    fn bd_rules(home: Option<&Path>) -> SandboxRules {
+        SandboxRules::for_session(&SandboxInput {
+            home,
+            project_root: Path::new("/repo"),
+            workdir: Path::new("/repo"),
+            workspace: Path::new("/repo/.beads"),
+            dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            worktree: None,
+            branch: None,
+            git: None,
+            section: &AgentSection::default(),
+            agent_domains: &[],
+            bd_server: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_bd_below_home_gets_a_read_rule_for_its_file_only() {
+        let (_dir, root, home) = bd_home();
+        let bin = home.join(".local/bin");
+        bd_file(&bin.join("bd"), 0o755);
+        bd_file(&bin.join("other-tool"), 0o755);
+        // The shell does not run a file without the execute permission.
+        bd_file(&root.join("first/bd"), 0o644);
+        let path = bd_search(&[&root.join("first"), &root.join("absent"), &bin]);
+
+        let paths = bd_read_paths("bd", Some(&path), &home);
+        assert_eq!(paths, vec![bin.join("bd")]);
+        // `beads.bd_path` with a directory does not use the `PATH`.
+        let direct = bin.join("bd");
+        assert_eq!(
+            bd_read_paths(direct.to_str().unwrap(), None, &home),
+            vec![bin.join("bd")]
+        );
+
+        let mut rules = bd_rules(Some(&home));
+        let before = rules.read.clone();
+        rules.allow_bd(&paths).unwrap();
+        let added: Vec<&String> = rules.read.iter().skip(before.len()).collect();
+        assert_eq!(added, vec![bin.join("bd").to_str().unwrap()]);
+        assert_eq!(rules.deny_read, vec![home.to_str().unwrap().to_owned()]);
+
+        // Without read rules, the home directory is not denied.
+        let mut rules = bd_rules(None);
+        rules.allow_bd(&paths).unwrap();
+        assert!(rules.read.is_empty());
+    }
+
+    #[test]
+    fn a_bd_outside_home_gets_no_read_rule() {
+        let (_dir, root, home) = bd_home();
+        let bin = root.join("usr/bin");
+        bd_file(&bin.join("bd"), 0o755);
+        // The first program on the `PATH` is the program that runs.
+        bd_file(&home.join(".local/bin/bd"), 0o755);
+        let path = bd_search(&[&bin, &home.join(".local/bin")]);
+
+        assert_eq!(
+            bd_read_paths("bd", Some(&path), &home),
+            Vec::<PathBuf>::new()
+        );
+        let direct = bin.join("bd");
+        assert!(bd_read_paths(direct.to_str().unwrap(), Some(&path), &home).is_empty());
+        // A program that does not exist, and no `PATH`.
+        assert!(bd_read_paths("bd-absent", Some(&path), &home).is_empty());
+        assert!(bd_read_paths("bd", None, &home).is_empty());
+
+        let mut rules = bd_rules(Some(&home));
+        let before = rules.clone();
+        rules.allow_bd(&[]).unwrap();
+        assert_eq!(rules, before);
+    }
+
+    #[test]
+    fn a_bd_symbolic_link_gets_a_read_rule_for_each_target_below_home() {
+        use std::os::unix::fs::symlink;
+        let (_dir, root, home) = bd_home();
+        let bin = home.join(".local/bin");
+        let share = home.join(".local/share/bd");
+        bd_file(&share.join("bd-1.3.4"), 0o755);
+        bd_file(&share.join("keyring"), 0o600);
+        std::fs::create_dir_all(&bin).unwrap();
+        // A relative link to a second link, then the file.
+        symlink("../share/bd/current", bin.join("bd")).unwrap();
+        symlink(share.join("bd-1.3.4"), share.join("current")).unwrap();
+        let path = bd_search(&[&bin]);
+
+        let paths = bd_read_paths("bd", Some(&path), &home);
+        assert_eq!(
+            paths,
+            vec![
+                bin.join("bd"),
+                share.join("current"),
+                share.join("bd-1.3.4")
+            ]
+        );
+        let mut rules = bd_rules(Some(&home));
+        rules.allow_bd(&paths).unwrap();
+        for closed in [&bin, &share, &share.join("keyring"), &home.join(".local")] {
+            assert!(!rules.read.contains(&closed.to_str().unwrap().to_owned()));
+        }
+
+        // A target outside the home directory needs no rule.
+        bd_file(&root.join("opt/bd"), 0o755);
+        std::fs::remove_file(bin.join("bd")).unwrap();
+        symlink(root.join("opt/bd"), bin.join("bd")).unwrap();
+        assert_eq!(
+            bd_read_paths("bd", Some(&path), &home),
+            vec![bin.join("bd")]
+        );
+
+        // The home directory in a form with a symbolic link: the rule has
+        // this form and the real form, because the sandbox can compare each.
+        symlink(&home, root.join("home-link")).unwrap();
+        let linked = root.join("home-link");
+        let path = bd_search(&[&linked.join(".local/bin")]);
+        assert_eq!(
+            bd_read_paths("bd", Some(&path), &linked),
+            vec![linked.join(".local/bin/bd"), bin.join("bd")]
+        );
+
+        // A link loop is not a program.
+        symlink("loop-b", bin.join("loop-a")).unwrap();
+        symlink("loop-a", bin.join("loop-b")).unwrap();
+        let path = bd_search(&[&bin]);
+        assert!(bd_read_paths("loop-a", Some(&path), &home).is_empty());
     }
 
     #[test]

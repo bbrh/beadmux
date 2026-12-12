@@ -36,9 +36,14 @@ Codex.
   `bd hooks install` and `bd doctor --fix` can change the hooks, so run
   them on the host.
 - The Bash commands cannot read the home directory. They can read the
-  project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`. A
-  program below the home directory, for example in `~/.local/bin` or
-  `~/.nvm`, needs the setting `agent.sandbox_read`.
+  project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`.
+  When the `bd` program is below the home directory, for example
+  `~/.local/bin/bd`, they can also read the program file and the targets of
+  its symbolic links. They cannot read the other files of that directory.
+  `bdm` finds the program from `beads.bd_path` or the `PATH` at each start,
+  and `bdm doctor` shows a note with the allowed paths. Another program
+  below the home directory, for example in `~/.local/bin` or `~/.nvm`,
+  needs the setting `agent.sandbox_read`.
 - The file tools of Claude Code (Read, Edit, Write) read and write only in
   the working directory, in each permission mode. `/add-dir` in the session
   does not add a directory for the file tools. The agent can read the other
