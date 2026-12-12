@@ -766,9 +766,26 @@ fn map_of_the_beads_with_and_without_the_focus() {
     assert_eq!(buf[at("⊘")].fg, theme::RED);
     let closed = at("✓");
     assert_eq!(buf[closed].fg, theme::ACCENT, "near the highlighted bead");
+    // The right panel gets the keys: its border has the accent color.
+    assert_eq!(buf[(44, 0)].fg, theme::ACCENT, "the separator");
+    assert_eq!(buf[(109, 5)].fg, theme::ACCENT, "the right border");
+    assert_eq!(buf[(0, 5)].fg, theme::BORDER, "the tree border");
     update(&mut app, key(KeyCode::Left));
     let terminal = self::terminal(&app);
     assert_eq!(terminal.backend().buffer()[closed].fg, theme::FAINT);
+    update(&mut app, key(KeyCode::Esc));
+    assert!(!app.right_has_keys());
+    let terminal = self::terminal(&app);
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf[(44, 0)].fg, theme::BORDER, "Esc removes the accent");
+    assert_eq!(buf[(109, 5)].fg, theme::BORDER, "Esc removes the accent");
+
+    // The narrow layout shows one panel: the map focus does not mark it.
+    let mut narrow = testutil::with_map(60, 20);
+    update(&mut narrow, key(KeyCode::Enter));
+    assert!(narrow.map.focus && narrow.right_visible());
+    let terminal = self::terminal(&narrow);
+    assert_eq!(terminal.backend().buffer()[(59, 5)].fg, theme::BORDER);
 
     let mut small = testutil::with_map(110, 12);
     update(&mut small, key(KeyCode::Enter));

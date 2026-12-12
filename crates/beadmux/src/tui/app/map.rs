@@ -35,6 +35,13 @@ pub struct MapState {
 }
 
 impl App {
+    /// True when the right panel gets the keys: in the live focus and in
+    /// the map focus. The view draws the border of the right panel in the
+    /// accent color then. Add each new focus state of the right panel here.
+    pub fn right_has_keys(&self) -> bool {
+        self.focus.is_some() || self.map.focus
+    }
+
     /// True when the row `Map of the beads` is selected.
     pub fn map_selected(&self) -> bool {
         self.project_row == Some(ProjectRow::Map)

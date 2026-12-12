@@ -119,14 +119,20 @@ fn chrome(app: &App, areas: &Areas, buf: &mut Buffer) {
     if let Some((left, corner)) = areas.right_title() {
         right_title(app, left, corner, area.y, buf);
     }
-    if app.focus.is_some() && areas.right.is_some() {
-        live_border(areas, buf);
+    // The narrow layout shows one panel: it marks only the live focus.
+    let marked = if areas.separator.is_some() {
+        app.right_has_keys()
+    } else {
+        app.focus.is_some()
+    };
+    if marked && areas.right.is_some() {
+        keys_border(areas, buf);
     }
 }
 
-/// Draws the border of the right panel in the accent color: the panel has
-/// the live focus.
-fn live_border(areas: &Areas, buf: &mut Buffer) {
+/// Draws the border of the right panel in the accent color: the panel gets
+/// the keys.
+fn keys_border(areas: &Areas, buf: &mut Buffer) {
     let area = areas.frame;
     let left = areas.separator.unwrap_or(area.x);
     let right = area.x + area.width - 1;
