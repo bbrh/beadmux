@@ -119,13 +119,7 @@ fn chrome(app: &App, areas: &Areas, buf: &mut Buffer) {
     if let Some((left, corner)) = areas.right_title() {
         right_title(app, left, corner, area.y, buf);
     }
-    // The narrow layout shows one panel: it marks only the live focus.
-    let marked = if areas.separator.is_some() {
-        app.right_has_keys()
-    } else {
-        app.focus.is_some()
-    };
-    if marked && areas.right.is_some() {
+    if app.right_has_keys() && areas.right.is_some() {
         keys_border(areas, buf);
     }
 }

@@ -811,12 +811,21 @@ fn map_of_the_beads_with_and_without_the_focus() {
     assert_eq!(buf[(44, 0)].fg, theme::BORDER, "Esc removes the accent");
     assert_eq!(buf[(109, 5)].fg, theme::BORDER, "Esc removes the accent");
 
-    // The narrow layout shows one panel: the map focus does not mark it.
+    // The one-panel layouts also mark the map focus: the narrow layout
+    // and the full-screen mode.
     let mut narrow = testutil::with_map(60, 20);
     update(&mut narrow, key(KeyCode::Enter));
     assert!(narrow.map.focus && narrow.right_visible());
     let terminal = self::terminal(&narrow);
-    assert_eq!(terminal.backend().buffer()[(59, 5)].fg, theme::BORDER);
+    assert_eq!(terminal.backend().buffer()[(59, 5)].fg, theme::ACCENT);
+    let mut full = testutil::with_map(110, 20);
+    update(&mut full, key(KeyCode::Enter));
+    update(&mut full, testutil::ctrl('z'));
+    assert!(full.full_screen && full.map.focus && full.right_visible());
+    let terminal = self::terminal(&full);
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf[(0, 5)].fg, theme::ACCENT, "the left border");
+    assert_eq!(buf[(109, 5)].fg, theme::ACCENT, "the right border");
 
     let mut small = testutil::with_map(110, 12);
     update(&mut small, key(KeyCode::Enter));
