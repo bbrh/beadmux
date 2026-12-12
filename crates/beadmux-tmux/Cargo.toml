@@ -17,4 +17,5 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+beadmux-testutil = { workspace = true }
 tempfile = { workspace = true }

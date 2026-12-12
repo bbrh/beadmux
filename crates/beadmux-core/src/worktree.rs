@@ -1880,9 +1880,10 @@ prunable gitdir file points to non-existent location
         run(&evil, &["commit", "-q", "-m", "evil"]);
         let marker = dir.join("MARKER");
         let hook = dir.join("hook.sh");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        beadmux_testutil::write_executable(
+            &hook,
+            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        );
         run(&evil, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
         marker
     }

@@ -38,6 +38,7 @@ tui-input = { workspace = true }
 vt100 = { workspace = true }
 
 [dev-dependencies]
+beadmux-testutil = { workspace = true }
 beadmux-beads = { workspace = true, features = ["fake"] }
 insta = { workspace = true }
 tempfile = { workspace = true }

@@ -1,0 +1,52 @@
+//! Helpers for the tests of the other crates. No crate uses this crate
+//! outside its tests.
+
+use std::path::Path;
+use std::process::Command;
+
+/// Writes the executable file `path` with `content` and mode 755. A test
+/// can then start the file immediately.
+///
+/// A child `sh` writes the file, so the test process never has a write
+/// descriptor of the file. On Linux, a parallel test that forks gives a copy
+/// of each open descriptor to its child until the `exec` of the child. If
+/// the copy is a write descriptor of the file, a start of the file fails
+/// with `ETXTBSY` ("Text file busy"). A rename of the file does not prevent
+/// this failure, because the descriptor stays with the file.
+///
+/// # Panics
+///
+/// Panics when `sh` does not start or cannot write the file.
+pub fn write_executable(path: impl AsRef<Path>, content: &str) {
+    let path = path.as_ref();
+    let status = Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .arg(content)
+        .status()
+        .unwrap_or_else(|e| panic!("start sh to write {}: {e}", path.display()));
+    assert!(status.success(), "write {}: {status}", path.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn write_executable_keeps_the_content_and_sets_the_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("it's a $(tool)");
+        let content = "#!/bin/sh\nprintf '%s\\n' \"100% $1\" 'a\\nb'\n";
+        write_executable(&path, content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        let output = Command::new(&path).arg("x").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "100% x\na\\nb\n");
+
+        // A second call replaces the content.
+        write_executable(&path, "#!/bin/sh\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "#!/bin/sh\n");
+    }
+}

@@ -779,8 +779,7 @@ esac
         git(&root, &["commit", "-q", "-a", "-m", "Do the work"]);
         git(&root, &["switch", "-q", "main"]);
         let gh = base.join("gh");
-        std::fs::write(&gh, FAKE_GH).unwrap();
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        beadmux_testutil::write_executable(&gh, FAKE_GH);
         let runner = SystemRunner::with_gh(&gh);
         let pr = PullRequest {
             project_root: root.clone(),

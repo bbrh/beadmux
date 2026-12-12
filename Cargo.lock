@@ -157,6 +157,7 @@ dependencies = [
  "base64",
  "beadmux-beads",
  "beadmux-core",
+ "beadmux-testutil",
  "beadmux-tmux",
  "chrono",
  "clap",
@@ -181,6 +182,7 @@ name = "beadmux-beads"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "beadmux-testutil",
  "chrono",
  "http-body-util",
  "hyper",
@@ -202,6 +204,7 @@ name = "beadmux-core"
 version = "0.1.0"
 dependencies = [
  "beadmux-beads",
+ "beadmux-testutil",
  "beadmux-tmux",
  "chrono",
  "directories",
@@ -221,9 +224,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "beadmux-testutil"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "beadmux-tmux"
 version = "0.1.0"
 dependencies = [
+ "beadmux-testutil",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

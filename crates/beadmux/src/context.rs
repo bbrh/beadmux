@@ -518,9 +518,7 @@ mod tests {
     }
 
     fn write_script(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        beadmux_testutil::write_executable(path, &format!("#!/bin/sh\n{body}\n"));
     }
 
     #[test]

@@ -100,7 +100,6 @@ fn color(color: vt100::Color) -> Option<Color> {
 mod tests {
     use super::*;
     use std::num::NonZeroU16;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -177,8 +176,7 @@ sleep 30
         let workspace = root.join(".beads");
         std::fs::create_dir_all(&workspace).expect("workspace");
         let agent = base.join("agent.sh");
-        std::fs::write(&agent, AGENT).expect("write agent");
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        beadmux_testutil::write_executable(&agent, AGENT);
         let mut config = Config::default();
         config.agents.insert(
             "claude".to_owned(),
