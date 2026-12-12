@@ -6,7 +6,7 @@ Press `?` in `bdm` to see and search these keys.
 | --- | --- |
 | `j` `k` or `↓` `↑` | Move the selection |
 | `g` `G` or `Home` `End` | Go to the title row `⌂ Project root` or to the last bead |
-| `Alt-0` | Go to the title row `⌂ Project root`. Also during the focus on an agent: the focus ends first. See [The number keys](#the-number-keys) |
+| `Alt-0` | Go to the title row `⌂ Project root`. Also during the focus on an agent or a terminal: the focus ends first. See [The number keys](#the-number-keys) |
 | `Alt-1` to `Alt-9` | Go to a root bead: first the root beads in progress, from the top, then the closed root beads when `a` shows them. Also during the focus on an agent |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the selection 13 rows down or up |
 | `h` `l` or `←` `→` | Collapse or expand a bead. On the section `Pull requests`, hide or show its rows (also space) |
@@ -15,7 +15,7 @@ Press `?` in `bdm` to see and search these keys.
 | `a` | Show or hide closed beads |
 | `M` | Show your open pull requests or the open pull requests of all authors in the section `Pull requests` |
 | `n` `N` | Go to the next or previous agent that waits for input |
-| `Alt-Tab` | Go to the agent or the terminal that you used before the current one. A second `Alt-Tab` goes back. During the focus on an agent or a terminal, the focus goes with it. See [The last pane](#the-last-pane) |
+| `Alt-Tab` | Go to the agent or the terminal that you used before the current one. A second `Alt-Tab` goes back. During the focus on an agent or a terminal, the focus goes with it. When no other agent or terminal exists, the focused program gets the key. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
@@ -26,7 +26,7 @@ Press `?` in `bdm` to see and search these keys.
 | `t` | Open the start window of the selected bead, of the project section or of the selected pull request. The fields are `Start` (the agent, or `Terminal`), `Directory` (a new worktree or the project root for an agent, the project root or a worktree of the row for a terminal), `Branch` (the branch of the new worktree, for example `bug/abc-123`; the session and the worktree directory get the name `bdm-bug-abc-123`) and `Prompt` (the bead prompt, or `Empty`: you type the first prompt). `Tab` and `↑` `↓` select a field, `←` `→` (also `h` `l` `j` `k` and space) change the value, `Enter` starts, `Esc` closes the window (also `q` outside the field `Branch`). The window opens with the default values of `s`, so `Enter` without a change starts as `s` does. An empty field `Branch` gives the default branch `bead/<id>`. A branch has the form `<prefix>/<name>`, with one `/`. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, or when the sandbox refuses the start |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
-| `Enter` | Focus the selected agent or terminal: all keys go to it in the right panel |
+| `Enter` | Focus the selected agent or terminal: the keys go to it in the right panel. Only `Ctrl-q`, `Alt-Tab` and `Alt-0` to `Alt-9` stay in `bdm`. An `Alt` digit without a root bead also goes to the agent or the terminal |
 | `Ctrl-q` | End the focus: the keys go to bdm again (setting `ui.focus_exit_key`) |
 | `f` | Attach full screen to the selected agent or terminal (detach: `Ctrl-b d`) |
 | `x` | Stop the selected agent or terminal |
@@ -84,15 +84,21 @@ current one, as `Alt-Tab` on a desktop goes to the last window. A second
 terminals, or an agent and a terminal.
 
 - An agent or a terminal counts as used when you select its row with a key
-  that does not move the selection by rows, or when you press such a key
-  on its row. Examples are `Enter`, `Tab`, `n`, `g` and a click. The rows
-  that `j` `k`, the arrows and the wheel only pass do not count.
+  that does not move the selection by rows. It also counts when you press
+  such a key on its row. Examples are `Enter`, `Tab`, `n`, `g` and a
+  click. The rows that `j` `k`, the arrows and the wheel only pass do not
+  count. A mouse event that does nothing, for example a right click, does
+  not count.
 - `Alt-Tab` selects the row and shows the Agent view. It expands the
   parents of a collapsed bead. During the focus, the focus goes to the
   agent or the terminal of the row, and the agent does not get the key.
 - `Alt-Tab` skips an agent that exited, a terminal that ended, and a row
   that the filter hides. When no other agent or terminal is left, the
-  status bar shows a message, and the focus stays.
+  status bar shows a message.
+- During the focus, when no other agent or terminal is left, the focus
+  stays and the focused program gets `Alt-Tab`. Thus a program in a
+  terminal can use `Alt-Tab` only while no other agent or terminal is in
+  the history.
 
 On macOS, `Option` must send `Alt`, as for the number keys. On Linux, the
 desktop often uses `Alt-Tab` to change the window. Then map another key in
