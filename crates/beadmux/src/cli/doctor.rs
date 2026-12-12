@@ -13,7 +13,9 @@
 //! gives a warning, because it opens all local ports. A setting that has
 //! no effect on this system also gives a warning. A sandboxed agent
 //! gives a note that names the files of its `sandbox.ignored_files` that
-//! exist in the project root, for example `.claude/settings.json`.
+//! exist in the project root, for example `.claude/settings.json`. A `bd`
+//! program below the home directory gives a note with the paths that the
+//! sandbox allows.
 //!
 //! The command also shows `gh` and `gh auth status`. Only `bdm pr` and the
 //! `u` key of the TUI need `gh`, so a missing `gh` gives a warning, not the
@@ -29,7 +31,7 @@ use std::time::Duration;
 use beadmux_beads::{BdCli, BdCliConfig};
 use beadmux_core::agent::def::SandboxDef;
 use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
-use beadmux_core::agent::sandbox::{BdServer, expand_home, home_dir, socket_paths};
+use beadmux_core::agent::sandbox::{BdServer, bd_read_paths, expand_home, home_dir, socket_paths};
 use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
@@ -89,6 +91,11 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             ));
         }
         let home = home_dir();
+        if let Some(home) = &home {
+            let search = std::env::var_os("PATH");
+            let allowed = bd_read_paths(&config.beads.bd_path, search.as_deref(), home);
+            notes.extend(bd_note(&allowed));
+        }
         sockets = config
             .agent
             .sandbox_sockets
@@ -205,6 +212,24 @@ fn socket_text(socket: &Path, home: Option<&Path>) -> String {
         Err(_) => " (not found)",
     };
     format!("{}{mark}", path.display())
+}
+
+/// The note for a `bd` program below the home directory. `allowed` is the
+/// result of [`bd_read_paths`]: the only paths of the program that a
+/// sandboxed session can read.
+fn bd_note(allowed: &[PathBuf]) -> Option<String> {
+    if allowed.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = allowed
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    Some(format!(
+        "bd is below the home directory. The sandbox of a bead session allows the read of {} \
+         only. For other tools below the home directory, use agent.sandbox_read",
+        list.join(", ")
+    ))
 }
 
 /// The note that names the files of `sandbox.ignored_files` of `def` that
@@ -601,6 +626,23 @@ warning: a warning
 note: a note
 ";
         assert_eq!(report.render(), expected);
+    }
+
+    #[test]
+    fn a_note_names_the_allowed_paths_of_a_bd_below_home() {
+        assert_eq!(bd_note(&[]), None);
+        let allowed = [
+            PathBuf::from("/home/u/.local/bin/bd"),
+            PathBuf::from("/home/u/.local/share/bd/bd-1.3.4"),
+        ];
+        assert_eq!(
+            bd_note(&allowed).as_deref(),
+            Some(
+                "bd is below the home directory. The sandbox of a bead session allows the read \
+                 of /home/u/.local/bin/bd, /home/u/.local/share/bd/bd-1.3.4 only. For other \
+                 tools below the home directory, use agent.sandbox_read"
+            )
+        );
     }
 
     #[test]

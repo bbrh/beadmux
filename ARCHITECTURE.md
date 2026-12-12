@@ -2212,6 +2212,19 @@ the working directory, the write paths, `~/.gitconfig`, `~/.config/git`,
 `~/.cargo`, `~/.rustup` and `agent.sandbox_read`. The narrower path wins.
 Without a home directory there are no read rules.
 
+A manual install on Linux puts `bd` in `~/.local/bin`, which the agent
+cannot read. Thus at each start and resume `bdm` finds the `bd` program
+(`bd_read_paths`): `beads.bd_path` when it has a directory, else the first
+executable file of that name in the directories of the `PATH` of `bdm`.
+When the program is below the home directory, `allowRead` gets the program
+file. For a symbolic link, `allowRead` also gets each target below the home
+directory, up to the real file, each in its real directory. The rule does
+not open the directory of the program: `~/.local/bin` holds the other tools
+of the user, and many of its entries are symbolic links into
+`~/.local/share`, which can hold keyrings and the data of other
+applications. For other tools below the home directory, the operator sets
+`agent.sandbox_read`.
+
 **The file tools.** The sandbox fences only the Bash tool and its child
 processes. `blockFileToolReadsOutsideWorkingDirectories` and
 `blockWritesOutsideWorkingDirectories` keep the reads and the writes of the
@@ -2617,7 +2630,8 @@ warning, and a socket or port setting without effect on this system gives
 a warning ("Local services"). Each sandboxed agent gives a note
 that names the files of `sandbox.ignored_files` that exist in the project
 root, for example `.claude/settings.json`, `.mcp.json` and `CLAUDE.md`. A
-note does not change the exit code.
+`bd` program below the home directory gives a note with the paths that the
+sandbox allows ("The read paths"). A note does not change the exit code.
 
 **Limits.**
 

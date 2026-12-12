@@ -67,7 +67,9 @@ use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox};
 use crate::agent::prompt::{BeadBrief, ReviewBrief};
-use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
+use crate::agent::sandbox::{
+    BdServer, SandboxInput, SandboxRules, bd_read_paths, home_dir, socket_paths,
+};
 use crate::agent::title::custom_name;
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
@@ -1748,6 +1750,15 @@ impl Runtime {
             agent_domains,
             bd_server: BdServer::of_workspace(&inner.options.workspace).as_ref(),
         })?;
+        if let Some(home) = inner.home.clone() {
+            let bd_path = inner.config.beads.bd_path.clone();
+            let paths = blocking(move || {
+                let search = std::env::var_os("PATH");
+                Ok(bd_read_paths(&bd_path, search.as_deref(), &home))
+            })
+            .await?;
+            rules.allow_bd(&paths)?;
+        }
         if def
             .sandbox
             .as_ref()
