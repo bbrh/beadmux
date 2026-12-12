@@ -2078,7 +2078,7 @@ impl App {
         }
         // The exit key also ends the map focus, as `Esc` does.
         if self.exits_map_focus(&key) {
-            self.end_map_focus();
+            self.on_map_exit_key();
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

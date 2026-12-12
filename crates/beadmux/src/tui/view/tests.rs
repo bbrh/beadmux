@@ -799,6 +799,44 @@ fn map_of_the_beads_with_and_without_the_focus() {
 }
 
 #[test]
+fn map_of_the_beads_in_the_time_mode() {
+    let mut app = testutil::with_history(110, 20);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    let last = draw(&app);
+    // 2026-03-05: 2 new beads, 1 closed bead, 3 older beads. The 2 beads
+    // of 2026-03-08 are not on the map.
+    press(&mut app, '[');
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    let cells = |glyph: &str| -> Vec<_> {
+        (0..buf.area.height - 7)
+            .flat_map(|y| (45..buf.area.width - 1).map(move |x| (x, y)))
+            .filter(|&at| buf[at].symbol() == glyph)
+            .map(|at| &buf[at])
+            .collect()
+    };
+    let closed = cells("✓");
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].fg, theme::GREEN, "closed in the step");
+    assert!(closed[0].modifier.contains(Modifier::BOLD));
+    // The highlighted bead bdtest-hkd.2 is one of the 3 older beads.
+    let open = cells("○");
+    let count = |keep: &dyn Fn(&ratatui::buffer::Cell) -> bool| {
+        open.iter().filter(|cell| keep(cell)).count()
+    };
+    let bold = |cell: &ratatui::buffer::Cell| cell.modifier.contains(Modifier::BOLD);
+    assert_eq!(open.len(), 5);
+    assert_eq!(count(&|cell| cell.bg == theme::ACCENT), 1);
+    assert_eq!(count(&|cell| cell.fg == theme::FAINT && !bold(cell)), 2);
+    assert_eq!(count(&|cell| cell.fg != theme::FAINT && bold(cell)), 3);
+    for other in ["◐", "⊘", "◌"] {
+        assert!(cells(other).is_empty(), "{other}: only open and closed");
+    }
+    assert_snapshot!(format!("{last}\n{}", draw(&app)));
+}
+
+#[test]
 fn project_section_with_the_start_row() {
     let mut app = loaded(110, 14);
     press(&mut app, 'k');

@@ -1,12 +1,14 @@
 //! The map of the beads (ARCHITECTURE 9.13): the row of the project
-//! section, the layout requests, the cells in the right panel and the map
-//! focus.
+//! section, the layout requests, the cells in the right panel, the map
+//! focus and the time mode.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use beadmux_beads::{Bead, BeadId, BeadStatus};
 use beadmux_core::bead_map::{BeadMap, MapDoc};
+use beadmux_core::map_time::{self, AtStep, BeadTimes, TimeStep};
+use chrono::NaiveDate;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 
@@ -32,6 +34,29 @@ pub struct MapState {
     cursor: Option<BeadId>,
     /// The cells of `data` for the size of the right panel.
     grid: Option<Grid>,
+    /// The time mode of the map focus.
+    time: Option<TimeMode>,
+}
+
+/// The time mode: the map shows the beads of one step of the history.
+#[derive(Debug)]
+struct TimeMode {
+    /// The days with an event, the oldest first. Not empty.
+    steps: Vec<TimeStep>,
+    /// The step of the time cursor.
+    at: usize,
+    /// The beads changed after `steps` was made.
+    stale: bool,
+}
+
+/// The event times of a bead. A closed bead without a close time has its
+/// close at its last change.
+fn bead_times(bead: &Bead) -> BeadTimes {
+    let closed = bead.status == BeadStatus::Closed;
+    BeadTimes {
+        created_at: bead.created_at,
+        closed_at: closed.then(|| bead.closed_at.unwrap_or(bead.updated_at)),
+    }
 }
 
 impl App {
@@ -65,7 +90,40 @@ impl App {
         let data = self.map.data.as_ref()?;
         let point = data.points.iter().position(|p| p.id == *id)?;
         self.map.grid.as_ref()?.cell(point)?;
-        Some((point, self.tree.as_ref()?.bead(id)?))
+        let bead = self.tree.as_ref()?.bead(id)?;
+        self.map_shows_bead(bead).then_some((point, bead))
+    }
+
+    /// The step of the time cursor, its number from 1 and the number of
+    /// steps. `None` without the time mode.
+    pub fn map_time(&self) -> Option<(TimeStep, usize, usize)> {
+        let time = self.map.time.as_ref()?;
+        let step = time.steps.get(time.at)?;
+        Some((*step, time.at + 1, time.steps.len()))
+    }
+
+    /// The state of a bead at the end of the local day `date`. `None` for
+    /// a bead with its creation after the day.
+    pub fn map_bead_at(&self, bead: &Bead, date: NaiveDate) -> Option<AtStep> {
+        bead_times(bead).at(date, &self.local_offset)
+    }
+
+    /// False for a bead that the step of the time mode does not show.
+    fn map_shows_bead(&self, bead: &Bead) -> bool {
+        self.map_time()
+            .is_none_or(|(step, _, _)| self.map_bead_at(bead, step.date).is_some())
+    }
+
+    /// True for a point with a bead that the map shows.
+    fn map_shows(&self, data: &BeadMap, point: usize) -> bool {
+        let bead = (data.points.get(point)).and_then(|p| self.tree.as_ref()?.bead(&p.id));
+        bead.is_some_and(|bead| self.map_shows_bead(bead))
+    }
+
+    /// The steps of the beads of the snapshot.
+    fn map_time_steps(&self) -> Vec<TimeStep> {
+        let beads = self.tree.iter().flat_map(|tree| tree.beads());
+        map_time::steps(beads.map(bead_times), &self.local_offset)
     }
 
     /// The area of the map in the right panel.
@@ -101,14 +159,39 @@ impl App {
     pub(super) fn map_beads_changed(&mut self) {
         self.map.stale = true;
         self.map.grid = None;
+        if let Some(time) = &mut self.map.time {
+            time.stale = true;
+        }
+    }
+
+    /// Makes the steps of the time mode again after a change of the
+    /// beads. The time cursor stays on the last step, or on its day.
+    fn refresh_map_time(&mut self) {
+        let Some(time) = self.map.time.as_ref().filter(|time| time.stale) else {
+            return;
+        };
+        let date = time.steps.get(time.at).map(|step| step.date);
+        let steps = self.map_time_steps();
+        let at = if time.at + 1 == time.steps.len() {
+            steps.len().saturating_sub(1)
+        } else {
+            let before = steps.iter().rposition(|step| Some(step.date) <= date);
+            before.unwrap_or(0)
+        };
+        let stale = false;
+        self.map.time = (!steps.is_empty()).then_some(TimeMode { steps, at, stale });
     }
 
     /// Asks for a layout when the map is on the screen and the texts of
     /// the beads changed, and makes the cells for the size of the panel.
-    /// Ends the map focus when the row is not selected.
+    /// Ends the map focus when the row is not selected, and the time mode
+    /// when the map has no focus.
     pub(super) fn sync_map(&mut self, cmds: &mut Vec<Cmd>) {
+        self.map.focus &= self.map_selected();
+        if !self.map.focus {
+            self.map.time = None;
+        }
         if !self.map_selected() {
-            self.map.focus = false;
             return;
         }
         let Some(area) = self.map_area() else {
@@ -141,20 +224,31 @@ impl App {
             let order = self.map_order(&data);
             self.map.grid = Some(Grid::place(&points, &order, size.0, size.1));
         }
+        self.refresh_map_time();
         if self.map.focus && self.map_cursor().is_none() {
-            self.map.cursor = self.first_map_bead();
+            self.map.cursor = self.near_map_bead().or_else(|| self.first_map_bead());
         }
     }
 
-    /// The first bead of the order with a cell.
+    /// The first bead of the order that the map shows.
     fn first_map_bead(&self) -> Option<BeadId> {
         let data = self.map.data.as_ref()?;
         let grid = self.map.grid.as_ref()?;
         let first = self
             .map_order(data)
             .into_iter()
-            .find(|&i| grid.cell(i).is_some())?;
+            .find(|&i| grid.cell(i).is_some() && self.map_shows(data, i))?;
         Some(data.points[first].id.clone())
+    }
+
+    /// The bead that the map shows nearest to the highlighted bead.
+    fn near_map_bead(&self) -> Option<BeadId> {
+        let id = self.map.cursor.as_ref()?;
+        let data = self.map.data.as_ref()?;
+        let from = data.points.iter().position(|p| p.id == *id)?;
+        let grid = self.map.grid.as_ref()?;
+        let near = grid.nearest(from, |point| self.map_shows(data, point))?;
+        Some(data.points[near].id.clone())
     }
 
     /// True while the first layout runs.
@@ -186,6 +280,14 @@ impl App {
         }
     }
 
+    /// The exit key in the map focus: it ends the time mode first, then
+    /// the focus, as `Esc` does.
+    pub(super) fn on_map_exit_key(&mut self) {
+        if self.map.time.take().is_none() {
+            self.end_map_focus();
+        }
+    }
+
     /// True when the exit key ends the map focus: the map has the focus,
     /// and no dialog is open.
     pub(super) fn exits_map_focus(&self, key: &KeyEvent) -> bool {
@@ -195,6 +297,9 @@ impl App {
     /// A key of the map focus. Returns false for a key that the map does
     /// not use.
     pub(super) fn on_map_key(&mut self, key: KeyEvent) -> bool {
+        if self.on_map_time_key(key) {
+            return true;
+        }
         let direction = match key.code {
             KeyCode::Char('h') | KeyCode::Left => Direction::Left,
             KeyCode::Char('l') | KeyCode::Right => Direction::Right,
@@ -216,12 +321,54 @@ impl App {
             _ => return false,
         };
         let next = self.map_cursor().and_then(|(point, _)| {
-            let next = self.map.grid.as_ref()?.step(point, direction)?;
-            Some(self.map.data.as_ref()?.points.get(next)?.id.clone())
+            let data = self.map.data.as_ref()?;
+            let shows = |point| self.map_shows(data, point);
+            let next = (self.map.grid.as_ref()?).step(point, direction, shows)?;
+            Some(data.points.get(next)?.id.clone())
         });
         if let Some(id) = next {
             self.map.cursor = Some(id);
         }
+        true
+    }
+
+    /// A key of the time mode. `t` starts the time mode at the last step
+    /// and ends it. Returns false for a key that the time mode does not
+    /// use.
+    fn on_map_time_key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::Char('t') {
+            if self.map.time.take().is_some() {
+                return true;
+            }
+            let steps = self.map_time_steps();
+            let Some(at) = steps.len().checked_sub(1) else {
+                self.flash(Level::Info, "The workspace has no beads.");
+                return true;
+            };
+            let stale = false;
+            self.map.time = Some(TimeMode { steps, at, stale });
+            return true;
+        }
+        let Some(time) = &mut self.map.time else {
+            return false;
+        };
+        let last = time.steps.len().saturating_sub(1);
+        time.at = match key.code {
+            KeyCode::Char('[') => time.at.saturating_sub(1),
+            KeyCode::Char(']') => (time.at + 1).min(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Esc => {
+                self.map.time = None;
+                return true;
+            }
+            KeyCode::Char('r') => {
+                let text = "The time mode has no new layout. Press t to end the time mode.";
+                self.flash(Level::Info, text);
+                return true;
+            }
+            _ => return false,
+        };
         true
     }
 
@@ -254,7 +401,9 @@ impl App {
         let hit = (|| {
             let cell = (column.checked_sub(area.x)?, row.checked_sub(area.y)?);
             let point = self.map.grid.as_ref()?.at(cell.0, cell.1)?;
-            Some(self.map.data.as_ref()?.points.get(point)?.id.clone())
+            let data = self.map.data.as_ref()?;
+            let shown = self.map_shows(data, point);
+            Some(data.points.get(point).filter(|_| shown)?.id.clone())
         })();
         let changed = !self.map.focus || hit.is_some();
         self.map.focus = true;

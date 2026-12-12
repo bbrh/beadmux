@@ -283,6 +283,32 @@ beads on a map. Beads with similar text are near each other:
 - When the panel has more beads than free cells, some closed beads are not
   on the map. The title of the panel shows their number.
 
+### The time mode
+
+The time mode shows how the map developed. `t` in the focus starts the
+time mode, and `t`, `Esc` or the exit key ends it. A second `Esc` or
+exit key ends the focus.
+
+- One step is one local calendar day with one event or more. An event is
+  the creation or the close of a bead. The time mode has no step for a day
+  without events.
+- The time mode starts at the last step. `[` and `]` go one step back and
+  forward. `Home` and `End` go to the first and the last step.
+- The title of the panel shows the step, for example
+  `2026-03-05 · step 3/4 · 2 new, 1 closed`.
+- A bead keeps its position in all steps. The map does not show a bead
+  before the day of its creation.
+- A bead shows its status at the end of the day: `○` open or `✓` closed.
+  A bead with an event in the day is bold. The other beads are faint.
+- The arrows go only to the beads that the step shows. When the step does
+  not show the highlighted bead, the highlight goes to the nearest bead
+  that the step shows.
+- `r` makes no new layout in the time mode.
+- A bead has only the time of its creation and the time of its last
+  close. Thus the time mode does not show the other status changes, for
+  example `in_progress`. A bead that is open again shows as open in all
+  steps.
+
 ## Worktrees
 
 - A git worktree for each new bead agent session, with its own branch

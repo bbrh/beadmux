@@ -1,7 +1,11 @@
 //! The map of the beads (ARCHITECTURE 9.13).
 
+use chrono::TimeZone;
+
 use super::*;
-use crate::tui::testutil::{self, bead_map, beads, key, loaded, press, with_map};
+use crate::tui::testutil::{
+    self, bead_map, beads, history_beads, key, loaded, press, with_history, with_map,
+};
 
 fn layout_of(cmds: &[Cmd]) -> Option<(usize, bool)> {
     cmds.iter().find_map(|c| match c {
@@ -268,4 +272,210 @@ fn a_new_size_gives_new_cells() {
     update(&mut app, Msg::Resize(140, 40));
     let after = app.map_grid().unwrap().size();
     assert!(after.0 > before.0 && after.1 > before.1);
+}
+
+/// The number of the step of the time cursor and the number of steps.
+fn step(app: &App) -> Option<(usize, usize)> {
+    app.map_time().map(|(_, number, total)| (number, total))
+}
+
+fn day(app: &App) -> String {
+    app.map_time()
+        .map_or(String::new(), |(step, _, _)| step.date.to_string())
+}
+
+#[test]
+fn t_starts_the_time_mode_at_the_last_step_and_ends_it() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, '[');
+    assert_eq!(step(&app), None, "only t starts the time mode");
+    assert!(app.map.focus && app.map_selected());
+
+    press(&mut app, 't');
+    assert_eq!(step(&app), Some((4, 4)));
+    let (last, _, _) = app.map_time().unwrap();
+    assert_eq!(day(&app), "2026-03-08");
+    assert_eq!((last.created, last.closed), (2, 0));
+    assert_eq!(cursor(&app), "bdtest-hkd.2", "the highlight stays");
+    press(&mut app, 't');
+    assert_eq!(step(&app), None);
+    assert!(app.map.focus);
+}
+
+#[test]
+fn the_step_keys_move_the_time_cursor() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    press(&mut app, ']');
+    assert_eq!(step(&app), Some((4, 4)), "no step after the last step");
+    press(&mut app, '[');
+    assert_eq!(step(&app), Some((3, 4)));
+    let (third, _, _) = app.map_time().unwrap();
+    assert_eq!(day(&app), "2026-03-05");
+    assert_eq!((third.created, third.closed), (2, 1));
+    press(&mut app, '[');
+    assert_eq!(day(&app), "2026-03-03", "no step for a day without events");
+    update(&mut app, key(KeyCode::Home));
+    assert_eq!(step(&app), Some((1, 4)));
+    press(&mut app, '[');
+    assert_eq!(step(&app), Some((1, 4)), "no step before the first step");
+    press(&mut app, ']');
+    assert_eq!(step(&app), Some((2, 4)));
+    update(&mut app, key(KeyCode::End));
+    assert_eq!(step(&app), Some((4, 4)));
+    assert!(app.map_selected() && app.map.focus, "the row stays");
+}
+
+#[test]
+fn the_highlight_stays_on_the_beads_that_the_step_shows() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    update(&mut app, key(KeyCode::Right));
+    update(&mut app, key(KeyCode::Up));
+    assert_eq!(cursor(&app), "bdtest-q7d");
+    press(&mut app, 't');
+    assert_eq!(cursor(&app), "bdtest-q7d");
+    // The step before 2026-03-08 does not show bdtest-q7d.
+    press(&mut app, '[');
+    assert_eq!(cursor(&app), "bdtest-hkd.1", "the nearest shown bead");
+    update(&mut app, key(KeyCode::Up));
+    assert_eq!(cursor(&app), "bdtest-k2m.1", "not bdtest-q7d");
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(cursor(&app), "bdtest-hkd.1");
+
+    // The first step shows only bdtest-hkd and bdtest-hkd.1.
+    update(&mut app, key(KeyCode::Home));
+    assert_eq!(cursor(&app), "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Up));
+    update(&mut app, key(KeyCode::Down));
+    assert_eq!(cursor(&app), "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(cursor(&app), "bdtest-hkd", "not bdtest-hkd.2");
+
+    // A click on a bead that the step does not show keeps the highlight.
+    let right = app.areas().right.unwrap();
+    let cell = |app: &App, id: &str| {
+        let point = bead_map().points.iter().position(|p| p.id.as_str() == id);
+        app.map_grid().unwrap().cell(point.unwrap()).unwrap()
+    };
+    let (column, line) = cell(&app, "bdtest-hkd.2");
+    click(&mut app, (right.x + column, right.y + line));
+    assert_eq!(cursor(&app), "bdtest-hkd");
+    let (column, line) = cell(&app, "bdtest-hkd.1");
+    click(&mut app, (right.x + column, right.y + line));
+    assert_eq!(cursor(&app), "bdtest-hkd.1");
+    assert_eq!(step(&app), Some((1, 4)));
+}
+
+#[test]
+fn esc_ends_the_time_mode_first_and_then_the_focus() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    press(&mut app, '[');
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(step(&app), None);
+    assert!(app.map.focus && app.map_selected());
+    update(&mut app, key(KeyCode::Esc));
+    assert!(!app.map.focus && app.map_selected());
+
+    // The time mode starts at the last step again.
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    assert_eq!(step(&app), Some((4, 4)));
+}
+
+#[test]
+fn the_exit_key_ends_the_time_mode_first_and_then_the_focus() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    update(&mut app, testutil::ctrl('q'));
+    assert_eq!(step(&app), None);
+    assert!(app.map.focus && app.map_selected());
+    update(&mut app, testutil::ctrl('q'));
+    assert!(!app.map.focus && app.map_selected());
+}
+
+#[test]
+fn r_makes_no_layout_in_the_time_mode() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    assert_eq!(layout_of(&press(&mut app, 'r')), None);
+    assert!(flash_text(&app).starts_with("The time mode has no new layout."));
+    assert_eq!(step(&app), Some((4, 4)));
+    press(&mut app, 't');
+    assert_eq!(layout_of(&press(&mut app, 'r')), Some((8, true)));
+}
+
+#[test]
+fn the_end_of_the_focus_ends_the_time_mode() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    press(&mut app, '[');
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(app.selected_id().map(BeadId::as_str), Some("bdtest-hkd.2"));
+    assert_eq!(step(&app), None);
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Enter));
+    assert!(app.map.focus);
+    assert_eq!(step(&app), None);
+}
+
+#[test]
+fn new_beads_keep_the_day_of_the_time_cursor() {
+    let mut app = with_history(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    press(&mut app, '[');
+    press(&mut app, '[');
+    assert_eq!(
+        (step(&app), day(&app).as_str()),
+        (Some((2, 4)), "2026-03-03")
+    );
+    let new = |id: &str, day: u32| {
+        let mut bead = beadmux_beads::fake::bead(id, "A new bead");
+        bead.created_at = Utc.with_ymd_and_hms(2026, 3, day, 9, 0, 0).unwrap();
+        bead
+    };
+    let mut changed = history_beads();
+    changed.push(new("bdtest-new", 2));
+    update(&mut app, Msg::BeadsLoaded(Ok(changed.clone())));
+    assert_eq!(
+        (step(&app), day(&app).as_str()),
+        (Some((3, 5)), "2026-03-03")
+    );
+
+    // The last step stays the last step.
+    update(&mut app, key(KeyCode::End));
+    changed.push(new("bdtest-newer", 10));
+    update(&mut app, Msg::BeadsLoaded(Ok(changed)));
+    assert_eq!(
+        (step(&app), day(&app).as_str()),
+        (Some((6, 6)), "2026-03-10")
+    );
+}
+
+#[test]
+fn a_closed_bead_without_a_close_time_closes_at_its_last_change() {
+    let mut app = with_map(120, 30);
+    let mut changed = history_beads();
+    let closed = changed.iter_mut().find(|b| b.status == BeadStatus::Closed);
+    let closed = closed.unwrap();
+    closed.closed_at = None;
+    closed.updated_at = Utc.with_ymd_and_hms(2026, 3, 6, 9, 0, 0).unwrap();
+    update(&mut app, Msg::BeadsLoaded(Ok(changed)));
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    assert_eq!(step(&app), Some((5, 5)));
+    press(&mut app, '[');
+    let (fourth, _, _) = app.map_time().unwrap();
+    assert_eq!(day(&app), "2026-03-06");
+    assert_eq!((fourth.created, fourth.closed), (0, 1));
 }
