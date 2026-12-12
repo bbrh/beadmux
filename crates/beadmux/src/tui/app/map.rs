@@ -170,6 +170,21 @@ impl App {
         self.map.focus = true;
     }
 
+    /// `Esc` or the exit key in the map focus: the keys go to the tree
+    /// again. In the narrow layout, the tree panel shows again.
+    pub(super) fn end_map_focus(&mut self) {
+        self.map.focus = false;
+        if self.is_narrow() {
+            self.panel = Panel::Tree;
+        }
+    }
+
+    /// True when the exit key ends the map focus: the map has the focus,
+    /// and no dialog is open.
+    pub(super) fn exits_map_focus(&self, key: &KeyEvent) -> bool {
+        self.map.focus && self.overlay.is_none() && self.exit_key.matches(key)
+    }
+
     /// A key of the map focus. Returns false for a key that the map does
     /// not use.
     pub(super) fn on_map_key(&mut self, key: KeyEvent) -> bool {
@@ -179,10 +194,7 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => Direction::Up,
             KeyCode::Char('j') | KeyCode::Down => Direction::Down,
             KeyCode::Esc => {
-                self.map.focus = false;
-                if self.is_narrow() {
-                    self.panel = Panel::Tree;
-                }
+                self.end_map_focus();
                 return true;
             }
             KeyCode::Enter => {
@@ -222,10 +234,7 @@ impl App {
             self.flash(Level::Info, format!("The filter of the tree hides {id}."));
             return;
         }
-        self.map.focus = false;
-        if self.is_narrow() {
-            self.panel = Panel::Tree;
-        }
+        self.end_map_focus();
         self.select_row(&id);
     }
 

@@ -217,6 +217,51 @@ fn a_narrow_screen_shows_the_map_in_the_focus_and_the_tree_after_it() {
 }
 
 #[test]
+fn esc_and_the_exit_key_end_the_focus_in_the_wide_and_the_narrow_layout() {
+    let alt_g = || Msg::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT));
+    for width in [120, 80] {
+        let narrow = width == 80;
+        for exit in [key(KeyCode::Esc), testutil::ctrl('q')] {
+            let mut app = with_map(width, 30);
+            assert_eq!(app.is_narrow(), narrow);
+            update(&mut app, key(KeyCode::Enter));
+            assert!(app.map.focus && app.right_visible());
+            update(&mut app, exit);
+            assert!(!app.map.focus && app.map_selected(), "the row stays");
+            assert_eq!(app.right_visible(), !narrow);
+            assert!(app.overlay.is_none());
+        }
+
+        // A configured exit key replaces Ctrl-q. Esc continues to work.
+        let mut init = testutil::init(width, 30);
+        init.ui.focus_exit_key = "alt-g".to_owned();
+        let mut app = App::new(init);
+        update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+        update(&mut app, Msg::Sessions(testutil::sessions()));
+        press(&mut app, 'k');
+        assert!(app.map_selected());
+        update(&mut app, Msg::MapReady(bead_map()));
+        update(&mut app, key(KeyCode::Enter));
+        update(&mut app, testutil::ctrl('q'));
+        assert!(app.map.focus, "Ctrl-q is not the exit key now");
+        update(&mut app, alt_g());
+        assert!(!app.map.focus && app.map_selected());
+        assert_eq!(app.right_visible(), !narrow);
+        update(&mut app, key(KeyCode::Enter));
+        update(&mut app, key(KeyCode::Esc));
+        assert!(!app.map.focus && app.map_selected());
+    }
+}
+
+#[test]
+fn the_exit_key_does_nothing_on_the_row_without_the_focus() {
+    let mut app = with_map(120, 30);
+    update(&mut app, testutil::ctrl('q'));
+    assert!(app.map_selected() && !app.map.focus);
+    assert!(app.overlay.is_none());
+}
+
+#[test]
 fn a_new_size_gives_new_cells() {
     let mut app = with_map(120, 30);
     let before = app.map_grid().unwrap().size();

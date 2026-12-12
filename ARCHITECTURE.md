@@ -4245,7 +4245,7 @@ closed.
 | `h` `j` `k` `l`, the arrows | Go to the nearest bead in the direction. A bead straight ahead wins over a nearer bead to the side. |
 | `Enter` | Select the highlighted bead in the tree and end the focus. For a closed bead, the tree shows the closed beads. When the filter of the tree hides the bead, a message tells it and the focus stays. |
 | `r` | Make a full layout. All beads can move. |
-| `Esc` | End the focus. The row stays selected. |
+| `Esc`, the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. The row stays selected. In the narrow layout, the tree panel shows again. |
 
 Other keys work as in the tree view. A change of the selection ends the
 focus. A click on the right panel gives the focus to the map, and a click
