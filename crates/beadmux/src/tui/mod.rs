@@ -14,6 +14,7 @@ mod input;
 mod keymap;
 mod last_update;
 mod layout;
+mod map;
 mod mark;
 mod markdown;
 mod pr_details;
@@ -33,9 +34,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use beadmux_core::project_dir_name;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::terminal::WindowMode;
-use beadmux_core::{JournalMarkFile, UiStateFile, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
@@ -44,7 +45,7 @@ use tokio::time::MissedTickBehavior;
 
 use self::app::{AgentChoice, App, AppInit, Cmd, EditorTarget, Msg, Overlay, ProjectInfo, update};
 use self::editor::Editor;
-use self::exec::Executor;
+use self::exec::{Executor, StateFiles};
 use self::terminal::{KeyMode, Term};
 use crate::context::{AppContext, ToolState};
 
@@ -79,7 +80,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .or_else(|| workspace.prefix.clone())
         .unwrap_or_default();
-    let ui_state = UiStateFile::for_workspace(&paths, &workspace.path);
+    let files = StateFiles::for_workspace(&paths, &workspace.path);
     // The terminal title uses the name of the session names.
     let name = project_dir_name(&project_root);
     let project = ProjectInfo {
@@ -95,7 +96,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         tools,
         tmux,
         ui: config.ui.clone(),
-        ui_state: ui_state.load(),
+        ui_state: files.ui_state.load(),
         show_closed: config.beads.show_closed,
         warnings,
         clock: Utc::now(),
@@ -110,17 +111,8 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
-    let journal_mark = JournalMarkFile::for_workspace(&paths, &workspace.path);
     let editor = Editor::new(paths.edit_dir(), config.ui.editor.clone());
-    let mut exec = Executor::start(
-        beads,
-        workspace.path,
-        runtime.clone(),
-        &config,
-        ui_state,
-        journal_mark,
-        tx,
-    );
+    let mut exec = Executor::start(beads, workspace.path, runtime.clone(), &config, files, tx);
     let result = match Term::enter(config.ui.mouse, &name).context("cannot set up the terminal") {
         Ok(mut term) => {
             let runtime = runtime.as_ref();

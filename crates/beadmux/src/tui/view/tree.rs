@@ -23,6 +23,8 @@ use super::prs::{self, PrRow};
 
 /// The title of the project section.
 const PROJECT_TITLE: &str = "Project root";
+/// The text of the row of the map, and the title of the map.
+pub const MAP_TITLE: &str = "Map of the beads";
 /// The row of the project section without a project session.
 const START_TEXT: &str = "Start an agent in the project root";
 /// The text while a project session starts.
@@ -300,6 +302,7 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                 let dir = dir_shown(&terminals, view, home);
                 (terminal_line(view, 2, dir, on, width), on)
             }
+            TreeLine::Map => (map_line(), app.map_selected()),
             TreeLine::PrTitle => (prs::title_line(app, width), app.pr_title_selected()),
             TreeLine::PrRow(_) => {
                 let Some(row) = pr_row.take() else { continue };
@@ -321,6 +324,14 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
             number_hint(area.x, y, 0, buf);
         }
     }
+}
+
+/// The row of the map of the beads: `◇ Map of the beads`.
+fn map_line() -> Line<'static> {
+    Line::from(vec![
+        Span::styled("◇ ", theme::accent()),
+        Span::raw(MAP_TITLE),
+    ])
 }
 
 /// Draws the number of `Alt-<n>` over the first cell of a row. The cell

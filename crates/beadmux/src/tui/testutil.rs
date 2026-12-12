@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
+use beadmux_core::bead_map::{BeadMap, MapPoint};
 use beadmux_core::config::{AgentSection, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::runtime::SessionView;
@@ -370,5 +371,42 @@ pub fn with_prs(width: u16, height: u16) -> App {
             result: Ok(open_prs()),
         },
     );
+    app
+}
+
+/// A map of [`beads`] with fixed positions: `bdtest-hkd.2` is in the
+/// centre, and one bead is straight in each direction from it.
+pub fn bead_map() -> Arc<BeadMap> {
+    let point = |id: &str, x: f64, y: f64, near: &[(&str, f64)]| MapPoint {
+        id: BeadId::from(id),
+        x,
+        y,
+        near: near.iter().map(|&(id, c)| (BeadId::from(id), c)).collect(),
+    };
+    Arc::new(BeadMap {
+        points: vec![
+            point("bdtest-hkd", 0.1, 0.5, &[]),
+            point(
+                "bdtest-hkd.2",
+                0.5,
+                0.5,
+                &[("bdtest-hkd.1", 0.61), ("bdtest-a91", 0.25)],
+            ),
+            point("bdtest-hkd.1", 0.9, 0.5, &[("bdtest-hkd.2", 0.61)]),
+            point("bdtest-hkd.3", 0.5, 0.9, &[]),
+            point("bdtest-k2m", 0.1, 0.9, &[]),
+            point("bdtest-k2m.1", 0.5, 0.1, &[]),
+            point("bdtest-a91", 0.9, 0.9, &[]),
+            point("bdtest-q7d", 0.9, 0.1, &[]),
+        ],
+    })
+}
+
+/// An app with the row of the map selected and the map of [`bead_map`].
+pub fn with_map(width: u16, height: u16) -> App {
+    let mut app = loaded(width, height);
+    press(&mut app, 'k');
+    assert!(app.map_selected());
+    update(&mut app, Msg::MapReady(bead_map()));
     app
 }

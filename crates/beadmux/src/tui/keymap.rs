@@ -50,6 +50,10 @@ pub enum When {
     Diff,
     /// The diff view is open.
     DiffOpen,
+    /// The row of the map of the beads is selected, without the map focus.
+    MapRow,
+    /// The map of the beads has the focus.
+    MapFocus,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -117,6 +121,20 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             ("[ ]", "Previous or next file", When::DiffOpen),
             ("d  esc", "Close the diff", When::DiffOpen),
+        ],
+    ),
+    (
+        "Map of the beads",
+        &[
+            ("⏎", "Give the focus to the map", When::MapRow),
+            (
+                "← ↓ ↑ →",
+                "Go to the next bead in a direction",
+                When::MapFocus,
+            ),
+            ("⏎", "Select the bead in the tree", When::MapFocus),
+            ("r", "Make a new layout of all beads", When::MapFocus),
+            ("esc", "Go back to the tree", When::MapFocus),
         ],
     ),
     (
@@ -301,6 +319,22 @@ pub const PR_HINTS: &[(&str, &str)] = &[
     ("tab", "view"),
     ("/", "filter"),
     ("q", "quit"),
+];
+
+/// The hints for the row of the map of the beads.
+pub const MAP_ROW_HINTS: &[(&str, &str)] = &[
+    ("⏎", "move on the map"),
+    ("/", "filter"),
+    ("?", "help"),
+    ("q", "quit"),
+];
+
+/// The hints while the map of the beads has the focus.
+pub const MAP_HINTS: &[(&str, &str)] = &[
+    ("← ↓ ↑ →", "move"),
+    ("⏎", "select in the tree"),
+    ("r", "new layout"),
+    ("esc", "back"),
 ];
 
 /// The hints while the diff view is open.

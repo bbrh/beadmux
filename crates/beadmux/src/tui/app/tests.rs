@@ -99,6 +99,8 @@ fn navigation_keys_move_collapse_and_expand() {
         "the start row"
     );
     press(&mut app, 'j');
+    assert!(app.map_selected(), "the row of the map");
+    press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'h');
     assert_eq!(ids(&app).len(), 4);
@@ -170,8 +172,8 @@ fn shift_up_and_down_move_13_rows() {
     press(&mut app, 'J');
     assert_eq!(
         selected(&app),
-        rows[11],
-        "the title row and the start row are two rows"
+        rows[10],
+        "the title row, the start row and the row of the map are three rows"
     );
     press(&mut app, 'K');
     assert!(app.title_selected());
@@ -2316,7 +2318,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 85);
+    let mut tall = loaded(110, 100);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));
@@ -3145,6 +3147,9 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     update(&mut app, Msg::Sessions(with_project(AgentStatus::Running)));
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'k');
+    assert!(app.map_selected(), "the row of the map is above the beads");
+    assert_eq!(app.selected_id(), None);
+    press(&mut app, 'k');
     assert_eq!(selected_name(&app), "bdm-root-demo");
     press(&mut app, 'k');
     assert!(
@@ -3155,6 +3160,8 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     assert!(app.title_selected(), "the title row is at the top");
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdm-root-demo");
+    press(&mut app, 'j');
+    assert!(app.map_selected());
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'G');
@@ -3247,6 +3254,7 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     assert_eq!(project_start(&cmds), Some((app.pane_size(), false)));
     update(&mut app, key(KeyCode::Esc));
     press(&mut app, 'j');
+    press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
 }
 
@@ -3254,6 +3262,8 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
 fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
     let mut app = loaded(120, 30);
     assert_eq!(app.project_window(), 0..1, "the start row");
+    press(&mut app, 'k');
+    assert!(app.map_selected() && !app.project_selected());
     press(&mut app, 'k');
     assert!(app.project_selected() && !app.title_selected());
     assert!(app.selected_session().is_none());
@@ -3268,12 +3278,18 @@ fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
         "j on the title row selects the start row"
     );
     press(&mut app, 'j');
+    assert!(
+        app.map_selected(),
+        "j on the start row selects the row of the map"
+    );
+    press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
 
     let mut list = with_project(AgentStatus::Running).as_ref().clone();
     list.push(project_session(AgentStatus::Waiting, 2));
     update(&mut app, Msg::Sessions(Arc::new(list)));
     assert_eq!(app.project_window(), 0..2);
+    press(&mut app, 'k');
     press(&mut app, 'k');
     assert_eq!(
         selected_name(&app),
@@ -3299,6 +3315,8 @@ fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdm-root-demo-2");
     press(&mut app, 'j');
+    assert!(app.map_selected());
+    press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'g');
     assert!(app.title_selected(), "g selects the title row");
@@ -3317,13 +3335,13 @@ fn the_project_section_keeps_room_for_the_beads() {
     update(&mut app, Msg::Sessions(Arc::new(list)));
     assert_eq!(
         app.project_window(),
-        5..15,
+        6..15,
         "the newest session is the current one, and its row shows"
     );
     press(&mut app, 'g');
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdm-root-demo");
-    assert_eq!(app.project_window(), 0..10);
+    assert_eq!(app.project_window(), 0..9);
     assert_eq!(app.tree_height(), 24 - 12);
 }
 

@@ -170,6 +170,7 @@ beadmux/
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
+│   │       ├── bead_map.rs     # the map of the beads: TF-IDF vectors, force layout, map.json (9.13)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
@@ -187,6 +188,7 @@ beadmux/
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
+│               ├── map.rs      # the cells of the map of the beads (9.13); the state is in app/map.rs, the drawing in view/map.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
@@ -2951,7 +2953,7 @@ title row shows it. A missing `gh`, and a repository without a remote on a
 GitHub host (`pr_list::is_unavailable`), remove the section and stop the
 loads until `R` or the next pull request of `u`.
 
-**The section.** The section is below the rows of `⌂ Project root` and above
+**The section.** The section is below the row of the map (9.13) and above
 the rule:
 
 ```
@@ -2972,7 +2974,7 @@ the rule:
   panel. The pull request rows get the room that the project rows do not
   need, and at least half of the room. Each section shows a window of rows
   around its selected row.
-- `j` `k` go from the last row of the project section to the title row of
+- `j` `k` go from the row of the map (9.13) to the title row of
   the section, through its rows, and to the first bead.
   `App::project_row` is `Some(ProjectRow::PrTitle)` on the title row and
   `Some(ProjectRow::Pr)` on a row of the section. `App::selected_id` is
@@ -3262,6 +3264,7 @@ enum Msg {                               // extract
     TerminalDirs { dirs: Vec<TerminalDir>, error: Option<String> },
     Terminals(Arc<Vec<TerminalView>>),
     TerminalStarted(TerminalView),
+    MapReady(Arc<BeadMap>),              // the map of the beads (9.13)
 }
 
 enum Cmd {                               // extract
@@ -3287,6 +3290,7 @@ enum Cmd {                               // extract
     StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
     StopTerminal(String),
+    LayoutMap { docs: Vec<MapDoc>, fresh: bool }, // the layout of the map of the beads (9.13)
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -3715,9 +3719,9 @@ terminal too.
 
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
-  oldest first, the terminal rows of the section (8.14), then the pull
-  request section (8.16), and a rule. The sections do not scroll with the
-  beads.
+  oldest first, the terminal rows of the section (8.14), the row
+  `◇ Map of the beads` (9.13), then the pull request section (8.16), and a
+  rule. The sections do not scroll with the beads.
 - The title row shows the git state of the project root (8.9):
   `⌂ Project root · main · 3 changed`. A clean project root shows no count.
   A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
@@ -3744,13 +3748,14 @@ terminal too.
   else the current project session.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
-  on the title row selects the first session row or the start row. `k` on
-  the first bead selects the last row of the pull request section, else the
-  last row of the section, and `j` on the last row selects the title row of
-  the pull request section, else the first bead. `App::project_row` is `None` in the tree,
+  on the title row selects the first session row or the start row. `j` on
+  the last session row or terminal row selects the row of the map, and `j`
+  on the row of the map selects the title row of the pull request section,
+  else the first bead. `k` on the first bead selects the last row of the
+  pull request section, else the row of the map. `App::project_row` is `None` in the tree,
   `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
-  on a session row or the start row, and `Some(ProjectRow::Terminal)` on a
-  terminal row. `App::terminal_row` names the selected terminal, in the
+  on a session row or the start row, `Some(ProjectRow::Terminal)` on a
+  terminal row, and `Some(ProjectRow::Map)` on the row of the map. `App::terminal_row` names the selected terminal, in the
   section and below a bead. The tree keeps its own selection while the
   section is selected.
 - `P` starts a project session from each row and selects the section.
@@ -4160,6 +4165,95 @@ changes between two panes.
   the window does not send it to the terminal. Then a key binding of the
   terminal can send `ESC` and `Tab` for another key.
 
+### 9.13 The map of the beads
+
+The tree shows the beads in one dimension. The map shows all beads of the
+snapshot in two dimensions: beads with similar text are near each other.
+The map is reliable for regions, not for single neighbours. On the 131
+beads of this repository, a bead has about 45% of its 5 nearest beads by
+text among its 5 nearest beads on the map.
+
+**The row.** The project section has the row `◇ Map of the beads` below its
+session rows and terminal rows (9.7). On this row, `App::selected_id` is
+`None`, so the bead keys and the agent keys do nothing. The right panel
+shows the map, without view tabs. Its title shows the number of beads
+with a cell, and the number of beads without one.
+
+**The vectors.** `bead_map::layout` in `beadmux-core` makes the map from
+`MapDoc` values: the id, the creation time and the text of a bead. The
+text is the title three times, the description, the design and the
+acceptance criteria. A term is a word of 3 or more characters that
+starts with a letter, in lower case, without the stop words. A term must
+be in 2 or more beads and in at most half of the beads. The weight of a
+term is `(1 + ln tf) * ln(N / df)`, and each vector has the length 1. The
+similarity of two beads is the cosine of their vectors.
+
+**The layout.** Each bead has a link to its 3 nearest beads with a cosine
+above 0.05. A force layout of this graph gives the positions: all beads
+push each other away, a link pulls its two beads together with the weight
+`4 * cosine` and a force that is linear in the distance, and a weak force
+pulls each bead to the centre. A full layout starts from the first two
+principal components of the vectors and runs 400 steps, or fewer steps
+for more than about 400 beads. The layout uses no random numbers, so the
+same beads give the same map. The first try of this design used only the
+principal components: it kept 18% of the neighbours.
+
+**The stored positions.** `map.json` (10.1) keeps the position of each bead
+and the scale of the map. A full layout sets the scale: the limits of the
+positions, plus 15% on each side. A bead with a stored position keeps it.
+A new bead starts at the centre of its nearest beads with a position, and
+only the new beads move, for 100 small steps. A cold layout for each new
+bead moved the other beads 29 cells on average on a map of 76 x 24 cells,
+so `bdm` does not use it. A full layout runs in three cases: no file,
+less than half of the beads have a stored position, or the user asks for
+it with `r`. A change of the text of a bead does not move the bead. The
+nearest beads of the bead change with the text.
+
+**The loads.** `App::sync_map` sends `Cmd::LayoutMap` when the row is
+selected and the right panel is on the screen, in two cases: the TUI has
+no map, or the texts of the beads changed after the last request. The
+command has the texts in the order of the bead ids. A hash of the texts
+finds a change, so a change of a status asks for no layout. One layout
+runs at a time, on a blocking thread. The executor reads `map.json`, makes
+the map, writes the file when the positions changed, and sends
+`Msg::MapReady`. A write error shows in the status bar, and the map still
+shows. While the first layout runs, the panel shows
+`Making the map of the beads…`. A later layout keeps the old map on the
+screen until the new map comes.
+
+**The cells.** `tui::map::Grid` gives each bead one cell of the panel. The
+beads that are not closed get their cells first, then the closed beads,
+the newest change first. A bead whose cell is taken gets the nearest free
+cell at a distance of 4 columns or less. One line counts as 2 columns.
+Without a free cell, the bead is not on the map, and the title counts it.
+The TUI makes the cells again for a new map, a new size of the panel, and
+new beads.
+
+**The drawing.** A bead shows the status glyph of its tree row. A closed
+bead is faint. Below the map, the panel shows the highlighted bead and
+its nearest beads by cosine, with the cosine. The nearest beads have the
+accent color on the map. A panel of less than 12 lines shows only the
+highlighted bead.
+
+**The map focus.** `Enter` on the row gives the focus to the map
+(`MapState::focus`). In the narrow layout, it also opens the right panel.
+The first highlight is the bead with the newest change that is not
+closed.
+
+| Key | Action |
+| --- | --- |
+| `h` `j` `k` `l`, the arrows | Go to the nearest bead in the direction. A bead straight ahead wins over a nearer bead to the side. |
+| `Enter` | Select the highlighted bead in the tree and end the focus. For a closed bead, the tree shows the closed beads. When the filter of the tree hides the bead, a message tells it and the focus stays. |
+| `r` | Make a full layout. All beads can move. |
+| `Esc` | End the focus. The row stays selected. |
+
+Other keys work as in the tree view. A change of the selection ends the
+focus. A click on the right panel gives the focus to the map, and a click
+on a bead highlights it.
+
+**Not in this version.** The map has no labels for its regions. The
+filter of the tree does not change the map.
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -4173,6 +4267,7 @@ changes between two panes.
 | `<data>/projects/<hash>/worktree.lock` | A lock file. A worktree start holds it while it selects the branch and runs `git worktree add`. A worktree removal holds it while git removes the worktree and the branch (8.9). | `bdm`, `bdm start`, `bdm remove`. |
 | `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdm`, `bdm start`, `bdm resume`, `bdm remove`. |
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdm`. |
+| `<data>/projects/<hash>/map.json` | The scale and the position of each bead on the map of the beads (9.13). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
