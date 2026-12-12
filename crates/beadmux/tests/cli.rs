@@ -2,7 +2,6 @@
 //! with a fake `bd`, a fake agent and a private tmux server.
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -197,8 +196,7 @@ fn tmux(socket: &str) -> Command {
 }
 
 fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, body).expect("write script");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    beadmux_testutil::write_executable(path, body);
 }
 
 fn run_hook(data: &Path, session: Option<&str>, args: &[&str], input: &str) -> Output {

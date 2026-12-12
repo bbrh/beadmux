@@ -30,4 +30,5 @@ uuid = { workspace = true }
 vt100 = { workspace = true }
 
 [dev-dependencies]
+beadmux-testutil = { workspace = true }
 insta = { workspace = true }

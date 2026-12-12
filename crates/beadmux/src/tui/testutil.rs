@@ -1,6 +1,5 @@
 //! Test data: a small bead graph, hand-made sessions and a fixed clock.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -260,8 +259,7 @@ pub async fn detail(client: &FakeBeadsClient, id: &str) -> Msg {
 /// returns its path.
 pub fn fake_editor(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    beadmux_testutil::write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
     path.to_str().unwrap().to_owned()
 }
 

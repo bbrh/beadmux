@@ -2239,19 +2239,15 @@ mod tests {
     /// with a space and a single quote, and checks the arguments.
     #[test]
     fn hook_commands_survive_sh_with_a_strange_path() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("my tools/it's here");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let exe = bin_dir.join("bdm $(x)");
         let out = dir.path().join("args.txt");
-        std::fs::write(
+        beadmux_testutil::write_executable(
             &exe,
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$ARGS_OUT\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let def = claude();
         let settings = hook_settings(&def, &exe).unwrap();

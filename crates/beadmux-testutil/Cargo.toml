@@ -1,0 +1,15 @@
+[package]
+name = "beadmux-testutil"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }

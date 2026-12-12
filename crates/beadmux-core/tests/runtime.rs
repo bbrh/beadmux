@@ -3,7 +3,6 @@
 //! replaces `claude`: it writes its arguments, its directory and its
 //! environment to `<data>/argv/`, then echoes the lines that it reads.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -103,8 +102,7 @@ impl TestEnv {
         std::fs::create_dir_all(&workspace).expect("workspace");
         let paths = Paths::new(base.join("config"), base.join("data"));
         let agent = base.join("fake-agent.sh");
-        std::fs::write(&agent, format!("#!/bin/sh\n{agent_body}")).expect("write agent");
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        beadmux_testutil::write_executable(&agent, &format!("#!/bin/sh\n{agent_body}"));
         let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
         let socket = format!("bdm-test-{}-{n}", std::process::id());
         let tmux = Tmux::new(socket.clone()).with_config_file("/dev/null");
@@ -3232,8 +3230,7 @@ async fn review_start_without_bead_runs_in_wrapper() {
     let env = TestEnv::new(AGENT);
     env.git_init();
     let script = env.agent.with_file_name("fake-wrapper.sh");
-    std::fs::write(&script, format!("#!/bin/sh\n{WRAPPER}")).expect("write wrapper");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    beadmux_testutil::write_executable(&script, &format!("#!/bin/sh\n{WRAPPER}"));
     let wrapper = vec![script.display().to_string(), "--vm".to_owned()];
     let mut config = env.config();
     config.agent.wrapper = wrapper.clone();

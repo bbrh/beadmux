@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/beadmux-beads", "crates/beadmux-tmux", "crates/beadmux-core", "crates/beadmux"]
+members = [
+    "crates/beadmux-testutil",
+    "crates/beadmux-beads",
+    "crates/beadmux-tmux",
+    "crates/beadmux-core",
+    "crates/beadmux",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +28,7 @@ unwrap_used = "warn"
 beadmux-beads = { path = "crates/beadmux-beads" }
 beadmux-tmux = { path = "crates/beadmux-tmux" }
 beadmux-core = { path = "crates/beadmux-core" }
+beadmux-testutil = { path = "crates/beadmux-testutil" }
 
 anyhow = "1"
 ansi-to-tui = "8"

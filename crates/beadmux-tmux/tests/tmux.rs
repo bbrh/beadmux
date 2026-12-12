@@ -1,7 +1,6 @@
 //! Integration tests with a real tmux. Each test uses its own server on a
 //! private socket and kills it at the end.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -87,8 +86,7 @@ fn temp_dir() -> tempfile::TempDir {
 
 fn write_script(dir: &Path, file_name: &str, body: &str) -> PathBuf {
     let path = dir.join(file_name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    beadmux_testutil::write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 

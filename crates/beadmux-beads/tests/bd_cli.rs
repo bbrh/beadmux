@@ -2,7 +2,6 @@
 
 #![cfg(test)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -39,8 +38,7 @@ fn fake_program() -> &'static Path {
         );
         if std::fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
             let tmp = dir.join(format!("bd.{}.tmp", std::process::id()));
-            std::fs::write(&tmp, &script).unwrap();
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+            beadmux_testutil::write_executable(&tmp, &script);
             std::fs::rename(&tmp, &path).unwrap();
         }
         path

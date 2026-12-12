@@ -370,8 +370,7 @@ esac
     async fn the_system_runner_reads_the_heads_from_a_fake_gh() {
         let dir = tempfile::tempdir().unwrap();
         let gh = dir.path().join("gh");
-        std::fs::write(&gh, FAKE_GH).unwrap();
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        beadmux_testutil::write_executable(&gh, FAKE_GH);
         std::fs::write(dir.path().join("merged.json"), output(&[A, B])).unwrap();
         let runner = SystemRunner::with_gh(&gh);
         let heads = merged_heads(&runner, dir.path(), "main").await.unwrap();
@@ -467,8 +466,7 @@ esac
         git(&root, &["merge", "-q", "--squash", &merged_tree.branch]);
         git(&root, &["commit", "-q", "-m", "x (#1)"]);
         let gh = base.join("gh");
-        std::fs::write(&gh, FAKE_GH).unwrap();
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        beadmux_testutil::write_executable(&gh, FAKE_GH);
         std::fs::write(base.join("merged.json"), output(&[&head])).unwrap();
         let runner = SystemRunner::with_gh(&gh);
         let gh_calls = || {
@@ -527,8 +525,7 @@ esac
             assert!(err.is_err(), "git branch -d refuses {}", tree.branch);
         }
         let gh = base.join("gh");
-        std::fs::write(&gh, FAKE_GH).unwrap();
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        beadmux_testutil::write_executable(&gh, FAKE_GH);
         let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
         std::fs::write(base.join("merged.json"), output(&heads)).unwrap();
         let runner = SystemRunner::with_gh(&gh);
