@@ -53,22 +53,24 @@ fn tree_styles_marks_and_selection() {
     select(&mut app, "bdtest-hkd.2");
     let terminal = terminal(&app);
     let buf = terminal.backend().buffer();
-    // The project section uses the rows 1 to 3: the title, the start row
-    // and the rule.
+    // The project section uses the rows 1 to 4: the title, the start row,
+    // the row of the map and the rule.
     assert_eq!(buf[(2, 1)].symbol(), "⌂");
     assert_eq!(buf[(2, 1)].fg, crate::tui::theme::ACCENT);
-    assert_eq!(buf[(2, 3)].symbol(), "─");
-    assert_eq!(buf[(2, 3)].fg, crate::tui::theme::BORDER);
+    assert_eq!(buf[(2, 3)].symbol(), "◇");
+    assert_eq!(buf[(2, 3)].fg, crate::tui::theme::ACCENT);
+    assert_eq!(buf[(2, 4)].symbol(), "─");
+    assert_eq!(buf[(2, 4)].fg, crate::tui::theme::BORDER);
     let row = (0..buf.area.width)
-        .map(|x| buf[(x, 5)].symbol().to_owned())
+        .map(|x| buf[(x, 6)].symbol().to_owned())
         .collect::<String>();
     assert!(row.contains("bdtest-hkd.2"), "{row}");
-    let mark = (0..44).find(|&x| buf[(x, 5)].symbol() == "●").unwrap();
-    assert_eq!(buf[(mark, 5)].fg, crate::tui::theme::GREEN);
-    assert_eq!(buf[(5, 5)].bg, crate::tui::theme::SELECTION_BG);
-    let waiting = (0..44).find(|&x| buf[(x, 6)].symbol() == "◆").unwrap();
-    assert_eq!(buf[(waiting, 6)].fg, crate::tui::theme::AMBER);
-    assert_ne!(buf[(5, 7)].bg, crate::tui::theme::SELECTION_BG);
+    let mark = (0..44).find(|&x| buf[(x, 6)].symbol() == "●").unwrap();
+    assert_eq!(buf[(mark, 6)].fg, crate::tui::theme::GREEN);
+    assert_eq!(buf[(5, 6)].bg, crate::tui::theme::SELECTION_BG);
+    let waiting = (0..44).find(|&x| buf[(x, 7)].symbol() == "◆").unwrap();
+    assert_eq!(buf[(waiting, 7)].fg, crate::tui::theme::AMBER);
+    assert_ne!(buf[(5, 8)].bg, crate::tui::theme::SELECTION_BG);
     assert_ne!(buf[(5, 2)].bg, crate::tui::theme::SELECTION_BG);
     assert_eq!(buf[(0, 0)].fg, crate::tui::theme::BORDER);
 }
@@ -465,6 +467,7 @@ fn pull_request_section_and_rows_below_a_bead() {
     press(&mut app, 'g');
     press(&mut app, 'j');
     press(&mut app, 'j');
+    press(&mut app, 'j');
     let title = draw(&app);
     press(&mut app, 'h');
     let collapsed = draw(&app);
@@ -488,13 +491,13 @@ fn pull_request_rows_have_colored_checks() {
     let failing = find("✕");
     assert_eq!(buf[failing].fg, theme::RED);
     // The title of the section uses the accent color.
-    assert_eq!(buf[(4, 3)].symbol(), "P");
-    assert_eq!(buf[(4, 3)].fg, theme::ACCENT);
+    assert_eq!(buf[(4, 4)].symbol(), "P");
+    assert_eq!(buf[(4, 4)].fg, theme::ACCENT);
 }
 
 #[test]
 fn a_pull_request_row_shows_the_mark_of_its_review_agents() {
-    let mut app = testutil::with_prs(110, 24);
+    let mut app = testutil::with_prs(110, 26);
     let mut list = testutil::sessions().as_ref().clone();
     let mut review = session("bdtest-a91", AgentStatus::Waiting);
     review.session.name = "bdm-pr8-demo".to_owned();
@@ -745,8 +748,43 @@ fn help_overlay_scrolls_on_a_small_terminal() {
 }
 
 #[test]
+fn map_of_the_beads_with_and_without_the_focus() {
+    let mut app = testutil::with_map(110, 20);
+    let row = draw(&app);
+    update(&mut app, key(KeyCode::Enter));
+    let focus = draw(&app);
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    let at = |glyph: &str| {
+        (0..buf.area.height)
+            .flat_map(|y| (45..buf.area.width - 1).map(move |x| (x, y)))
+            .find(|&(x, y)| buf[(x, y)].symbol() == glyph)
+            .expect("glyph")
+    };
+    // The highlighted bead, a bead near it and a closed bead.
+    assert_eq!(buf[at("◐")].bg, theme::ACCENT);
+    assert_eq!(buf[at("⊘")].fg, theme::RED);
+    let closed = at("✓");
+    assert_eq!(buf[closed].fg, theme::ACCENT, "near the highlighted bead");
+    update(&mut app, key(KeyCode::Left));
+    let terminal = self::terminal(&app);
+    assert_eq!(terminal.backend().buffer()[closed].fg, theme::FAINT);
+
+    let mut small = testutil::with_map(110, 12);
+    update(&mut small, key(KeyCode::Enter));
+    let mut loading = loaded(110, 12);
+    press(&mut loading, 'k');
+    assert_snapshot!(format!(
+        "{row}\n{focus}\n{}\n{}",
+        draw(&small),
+        draw(&loading)
+    ));
+}
+
+#[test]
 fn project_section_with_the_start_row() {
     let mut app = loaded(110, 14);
+    press(&mut app, 'k');
     press(&mut app, 'k');
     let start = draw(&app);
     press(&mut app, 's');
@@ -926,8 +964,8 @@ fn an_empty_line_separates_the_groups_of_the_tree() {
     press(&mut app, 'a');
     let drawn = terminal(&app);
     let buf = drawn.backend().buffer();
-    // The bead rows start below the project section, on line 4.
-    let lines: Vec<String> = (4..13).map(|y| tree_line(buf, y)).collect();
+    // The bead rows start below the project section, on line 5.
+    let lines: Vec<String> = (5..14).map(|y| tree_line(buf, y)).collect();
     let ids: Vec<&str> = lines
         .iter()
         .map(|l| l.split_whitespace().nth(2).unwrap_or(""))
@@ -937,13 +975,13 @@ fn an_empty_line_separates_the_groups_of_the_tree() {
         ["x-a", "x-b", "", "x-c", "x-d", "x-e", "x-f", "", "x-g"]
     );
 
-    let mut app = App::new(testutil::init(110, 10));
+    let mut app = App::new(testutil::init(110, 12));
     update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
     press(&mut app, 'a');
     press(&mut app, 'G');
     let drawn = terminal(&app);
     let buf = drawn.backend().buffer();
-    let last = 4 + u16::try_from(app.tree_height()).unwrap() - 1;
+    let last = 5 + u16::try_from(app.tree_height()).unwrap() - 1;
     assert!(
         tree_line(buf, last).contains("x-g"),
         "{}",

@@ -3,6 +3,7 @@
 mod agent;
 mod diff;
 mod form;
+mod map;
 mod overlay;
 mod prs;
 mod start;
@@ -205,7 +206,9 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
     let Some(tabs) = hit::title_tabs(app, left, right) else {
         return;
     };
-    let (id, title) = if app.pr_title_selected() {
+    let (id, title) = if app.map_selected() {
+        (tree::MAP_TITLE.to_owned(), map::title(app))
+    } else if app.pr_title_selected() {
         let count = app.prs.list.as_ref().map(|l| l.len()).unwrap_or(0);
         (prs::PR_TITLE.to_owned(), open_count(count))
     } else if let Some(pr) = app.selected_pr() {
@@ -229,13 +232,13 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
     } else {
         Style::new().fg(Color::Reset)
     };
-    let title = Line::from(vec![
-        Span::raw(" "),
-        Span::styled(id, theme::accent()),
-        Span::styled(" · ", theme::faint()),
-        Span::styled(title, title_style),
-        Span::raw(" "),
-    ]);
+    let mut spans = vec![Span::raw(" "), Span::styled(id, theme::accent())];
+    if !title.is_empty() {
+        spans.push(Span::styled(" · ", theme::faint()));
+        spans.push(Span::styled(title, title_style));
+    }
+    spans.push(Span::raw(" "));
+    let title = Line::from(spans);
     let width = tabs.x.saturating_sub(left + 1);
     buf.set_line(left, y, &fit(title, width), width);
 }
@@ -243,6 +246,10 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
 /// Draws the right panel. Returns the cursor of the agent pane while the
 /// agent has the live focus.
 fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    if app.map_selected() {
+        map::render(app, area, buf);
+        return None;
+    }
     if app.selected_id().is_none() && !app.pr_section_selected() {
         let text = if app.tree.is_some() {
             "No bead is selected."

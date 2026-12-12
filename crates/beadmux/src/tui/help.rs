@@ -217,6 +217,8 @@ fn usable(app: &App, when: When) -> bool {
         When::LastPane => app.last_pane().is_some(),
         When::Diff => app.diff_view.is_some() || app.diff_target().is_some(),
         When::DiffOpen => app.diff_view.is_some(),
+        When::MapRow => app.map_selected() && !app.map.focus,
+        When::MapFocus => app.map.focus,
         When::Rename => tmux && (app.selected_terminal().is_some() || session.is_some()),
     }
 }

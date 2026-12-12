@@ -246,6 +246,43 @@ commit gives `±` again.
   the worktrees without a session record. The worktrees with work come
   first.
 
+## The map of the beads
+
+The row `◇ Map of the beads` is the last row of the section
+`⌂ Project root`. When the row is selected, the right panel shows all
+beads on a map. Beads with similar text are near each other:
+
+```text
+        ○                       ◌
+○                ◐                       ○
+
+○                ⊘                       ✓
+
+◐ bdtest-hkd.2 · Session store
+  0.61 ○ bdtest-hkd.1 · Login form
+  0.25 ✓ bdtest-a91 · Fix typo in footer
+```
+
+- Each bead shows the status glyph of its tree row. A closed bead is
+  faint.
+- `Enter` on the row gives the focus to the map. Then `h` `j` `k` `l` or
+  the arrows go to the nearest bead in a direction.
+- The lines below the map show the highlighted bead and its nearest beads
+  by text, with a similarity from 0 to 1. The map shows these beads in the
+  accent color.
+- `Enter` in the focus selects the highlighted bead in the tree. `Esc`
+  ends the focus.
+- `bdm` compares the title, the description, the design and the
+  acceptance criteria of the beads. It uses no network service and no
+  language model.
+- Use the map to find the area of a bead. Two beads that are near on the
+  map are not always similar: read the list below the map for that.
+- `bdm` keeps the positions for the next start. A new bead goes near its
+  most similar beads, and the other beads do not move. `r` in the focus
+  makes a new layout of all beads.
+- When the panel has more beads than free cells, some closed beads are not
+  on the map. The title of the panel shows their number.
+
 ## Worktrees
 
 - A git worktree for each new bead agent session, with its own branch

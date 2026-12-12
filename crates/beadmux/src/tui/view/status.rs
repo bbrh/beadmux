@@ -142,6 +142,17 @@ fn bead_hints(app: &App) -> Hints {
             last: Some(keymap::HELP_HINT),
         };
     }
+    if app.map_selected() {
+        let (set, last) = if app.map.focus {
+            (keymap::MAP_HINTS, Some(keymap::HELP_HINT))
+        } else {
+            (keymap::MAP_ROW_HINTS, None)
+        };
+        return Hints {
+            set: set.to_vec(),
+            last,
+        };
+    }
     let pr_row = app.pr_section_selected() || app.selected_pr().is_some();
     if pr_row && app.selected_session().is_none() {
         let mut set = keymap::PR_HINTS.to_vec();

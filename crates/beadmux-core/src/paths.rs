@@ -148,6 +148,12 @@ impl Paths {
         self.project_dir(workspace).join("ui.json")
     }
 
+    /// `<data>/projects/<hash>/map.json`, the positions of the beads on the
+    /// map of one workspace.
+    pub fn bead_map_file(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("map.json")
+    }
+
     /// `<data>/projects/<hash>/journal.json`, the last events journal record
     /// that `bdm` saw in one workspace.
     pub fn journal_mark_file(&self, workspace: &Path) -> PathBuf {

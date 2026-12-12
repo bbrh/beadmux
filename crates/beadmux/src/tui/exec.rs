@@ -2,7 +2,7 @@
 //! tasks (ARCHITECTURE 4). Each task sends messages through one channel.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
 };
+use beadmux_core::bead_map::{self, BeadMapFile};
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
@@ -20,7 +21,7 @@ use beadmux_core::runtime::{
 };
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::{
-    Config, CoreError, JournalMarkFile, ProjectGit, RootState, UiStateFile, project_git,
+    Config, CoreError, JournalMarkFile, Paths, ProjectGit, RootState, UiStateFile, project_git,
 };
 use futures::{StreamExt, TryStreamExt};
 use ratatui::text::Text;
@@ -65,11 +66,29 @@ const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
+/// The files of one workspace that the executor reads and writes.
+pub struct StateFiles {
+    pub ui_state: UiStateFile,
+    pub journal_mark: JournalMarkFile,
+    pub bead_map: BeadMapFile,
+}
+
+impl StateFiles {
+    pub fn for_workspace(paths: &Paths, workspace: &Path) -> Self {
+        Self {
+            ui_state: UiStateFile::for_workspace(paths, workspace),
+            journal_mark: JournalMarkFile::for_workspace(paths, workspace),
+            bead_map: BeadMapFile::for_workspace(paths, workspace),
+        }
+    }
+}
+
 /// Runs commands and owns the background tasks. Dropping it stops them.
 pub struct Executor {
     beads: Arc<dyn BeadsClient>,
     runtime: Option<Runtime>,
     ui_state: UiStateFile,
+    bead_map: BeadMapFile,
     tx: MsgSender,
     reload: mpsc::Sender<()>,
     detail: mpsc::UnboundedSender<BeadId>,
@@ -110,10 +129,14 @@ impl Executor {
         workspace: PathBuf,
         runtime: Option<Runtime>,
         config: &Config,
-        ui_state: UiStateFile,
-        journal_mark: JournalMarkFile,
+        files: StateFiles,
         tx: MsgSender,
     ) -> Self {
+        let StateFiles {
+            ui_state,
+            journal_mark,
+            bead_map,
+        } = files;
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
         let (diff, diff_rx) = mpsc::unbounded_channel();
@@ -183,6 +206,7 @@ impl Executor {
             beads,
             runtime,
             ui_state,
+            bead_map,
             tx,
             reload,
             detail,
@@ -547,6 +571,21 @@ impl Executor {
                             text: e.to_string(),
                         });
                     let _ = tx.send(Msg::PullRequests { scope, result });
+                });
+            }
+            Cmd::LayoutMap { docs, fresh } => {
+                let (file, tx) = (self.bead_map.clone(), self.tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let old = file.load();
+                    let (stored, map) = bead_map::layout(&docs, old.as_ref(), fresh);
+                    if old.as_ref() != Some(&stored)
+                        && let Err(err) = file.save(&stored)
+                    {
+                        tracing::warn!(%err, "cannot save the map of the beads");
+                        let text = format!("Cannot save the map of the beads: {err}");
+                        let _ = tx.send(Msg::ActionFailed(text));
+                    }
+                    let _ = tx.send(Msg::MapReady(Arc::new(map)));
                 });
             }
             Cmd::LoadDiff {
@@ -1527,18 +1566,9 @@ mod tests {
                 .unwrap();
         let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let ui_state = UiStateFile::for_workspace(&paths, &workspace);
-        let journal_mark = JournalMarkFile::for_workspace(&paths, &workspace);
+        let files = StateFiles::for_workspace(&paths, &workspace);
         let beads: Arc<dyn BeadsClient> = client.clone();
-        let mut exec = Executor::start(
-            beads,
-            workspace,
-            Some(runtime),
-            &config,
-            ui_state,
-            journal_mark,
-            tx,
-        );
+        let mut exec = Executor::start(beads, workspace, Some(runtime), &config, files, tx);
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
             title: "One".to_owned(),
@@ -1626,18 +1656,9 @@ mod tests {
                 .unwrap();
         let client = Arc::new(FakeBeadsClient::with_beads(vec![bead("x-1", "One")]));
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let ui_state = UiStateFile::for_workspace(&paths, &workspace);
-        let journal_mark = JournalMarkFile::for_workspace(&paths, &workspace);
+        let files = StateFiles::for_workspace(&paths, &workspace);
         let beads: Arc<dyn BeadsClient> = client.clone();
-        let mut exec = Executor::start(
-            beads,
-            workspace,
-            Some(runtime),
-            &config,
-            ui_state,
-            journal_mark,
-            tx,
-        );
+        let mut exec = Executor::start(beads, workspace, Some(runtime), &config, files, tx);
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
             title: "One".to_owned(),

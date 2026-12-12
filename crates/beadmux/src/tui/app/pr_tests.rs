@@ -93,10 +93,11 @@ fn a_pull_request_of_a_bead_also_has_a_row_below_the_bead() {
     assert!(rows.iter().any(|r| r.id.as_str() == "bdtest-a91"));
     let lines = hit::tree_lines(&app, &rows);
     assert_eq!(
-        lines[..8],
+        lines[..9],
         [
             TreeLine::ProjectTitle,
             TreeLine::ProjectStart,
+            TreeLine::Map,
             TreeLine::PrTitle,
             TreeLine::PrRow(0),
             TreeLine::PrRow(1),
@@ -139,7 +140,7 @@ fn j_and_k_move_through_the_section_and_the_rows_below_a_bead() {
     let mut app = with_prs(120, 40);
     press(&mut app, 'g');
     let mut path = Vec::new();
-    for _ in 0..9 {
+    for _ in 0..10 {
         press(&mut app, 'j');
         path.push(row(&app));
     }
@@ -147,6 +148,7 @@ fn j_and_k_move_through_the_section_and_the_rows_below_a_bead() {
         path,
         [
             "Session",
+            "Map",
             "title",
             "#7",
             "#8",
@@ -180,7 +182,7 @@ fn j_and_k_move_through_the_section_and_the_rows_below_a_bead() {
 fn h_l_and_space_hide_and_show_the_rows_of_the_section() {
     let mut app = with_prs(120, 30);
     press(&mut app, 'g');
-    for _ in 0..4 {
+    for _ in 0..5 {
         press(&mut app, 'j');
     }
     assert_eq!(row(&app), "#8");
@@ -271,9 +273,9 @@ fn the_list_loads_again_after_the_interval_r_and_a_new_pull_request() {
 fn an_error_keeps_the_last_list_and_an_unavailable_list_hides_the_section() {
     let mut app = with_prs(120, 30);
     press(&mut app, 'g');
-    press(&mut app, 'j');
-    press(&mut app, 'j');
-    press(&mut app, 'j');
+    for _ in 0..4 {
+        press(&mut app, 'j');
+    }
     assert_eq!(row(&app), "#7");
     update(&mut app, Msg::Tick(clock() + TimeDelta::seconds(61)));
     update(
@@ -323,7 +325,7 @@ fn a_pull_request_that_closes_moves_the_selection() {
     assert_eq!(row(&app), "bdtest-hkd.2");
 
     press(&mut app, 'g');
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut app, 'j');
     }
     assert_eq!(row(&app), "#9");
@@ -348,6 +350,7 @@ fn the_details_view_shows_the_pull_request_and_the_list() {
     press(&mut app, 'g');
     press(&mut app, 'j');
     press(&mut app, 'j');
+    press(&mut app, 'j');
     assert!(app.pr_title_selected());
     let all = plain(&details::selected_lines(&app, 70));
     assert!(all.contains("4 open"), "{all}");
@@ -365,19 +368,20 @@ fn the_details_view_shows_the_pull_request_and_the_list() {
 #[test]
 fn the_sections_share_half_of_the_tree_panel() {
     let mut app = with_prs(120, 16);
-    // 12 rows in the tree panel, 6 for the sections: 3 for the titles and
-    // the rule, 1 for the start row and 2 for the pull requests.
+    // 12 rows in the tree panel, 6 for the sections: 4 for the titles, the
+    // row of the map and the rule, 1 for the start row and 1 for the pull
+    // requests.
     assert_eq!(app.areas().tree.map(|r| r.height), Some(12));
     let lines = hit::tree_lines(&app, &app.rows());
     let header: Vec<&TreeLine> = lines.iter().take_while(|l| l.in_project()).collect();
     assert_eq!(header.len(), 6, "{header:?}");
-    assert_eq!(app.pr_window(), 0..2);
+    assert_eq!(app.pr_window(), 0..1);
     press(&mut app, 'g');
-    for _ in 0..6 {
+    for _ in 0..7 {
         press(&mut app, 'j');
     }
     assert_eq!(row(&app), "#12");
-    assert_eq!(app.pr_window(), 2..4);
+    assert_eq!(app.pr_window(), 3..4);
 }
 
 #[test]
