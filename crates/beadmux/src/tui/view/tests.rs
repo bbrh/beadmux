@@ -74,7 +74,15 @@ fn tree_styles_marks_and_selection() {
     assert_eq!(buf[(waiting, 7)].fg, crate::tui::theme::AMBER);
     assert_ne!(buf[(5, 8)].bg, crate::tui::theme::SELECTION_BG);
     assert_ne!(buf[(5, 2)].bg, crate::tui::theme::SELECTION_BG);
-    assert_eq!(buf[(0, 0)].fg, crate::tui::theme::BORDER);
+    // The tree panel gets the keys: its border has the accent color.
+    assert_eq!(buf[(0, 0)].fg, crate::tui::theme::ACCENT);
+    assert_eq!(buf[(0, 5)].fg, crate::tui::theme::ACCENT);
+    assert_eq!(buf[(44, 5)].fg, crate::tui::theme::ACCENT, "the separator");
+    assert_eq!(
+        buf[(109, 5)].fg,
+        crate::tui::theme::BORDER,
+        "the right border"
+    );
 }
 
 #[tokio::test]
@@ -808,7 +816,12 @@ fn map_of_the_beads_with_and_without_the_focus() {
     assert!(!app.right_has_keys());
     let terminal = self::terminal(&app);
     let buf = terminal.backend().buffer();
-    assert_eq!(buf[(44, 0)].fg, theme::BORDER, "Esc removes the accent");
+    assert_eq!(
+        buf[(0, 5)].fg,
+        theme::ACCENT,
+        "Esc gives the keys to the tree"
+    );
+    assert_eq!(buf[(44, 0)].fg, theme::ACCENT, "the separator of the tree");
     assert_eq!(buf[(109, 5)].fg, theme::BORDER, "Esc removes the accent");
 
     // The one-panel layouts also mark the map focus: the narrow layout
@@ -826,6 +839,19 @@ fn map_of_the_beads_with_and_without_the_focus() {
     let buf = terminal.backend().buffer();
     assert_eq!(buf[(0, 5)].fg, theme::ACCENT, "the left border");
     assert_eq!(buf[(109, 5)].fg, theme::ACCENT, "the right border");
+
+    // The tree panel in the full-screen mode and in the narrow layout.
+    let mut full = testutil::with_map(110, 20);
+    update(&mut full, testutil::ctrl('z'));
+    assert!(full.full_screen && !full.right_visible());
+    let terminal = self::terminal(&full);
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf[(0, 5)].fg, theme::ACCENT, "the left border");
+    assert_eq!(buf[(109, 5)].fg, theme::ACCENT, "the right border");
+    let narrow = testutil::with_map(60, 20);
+    assert!(!narrow.right_visible());
+    let terminal = self::terminal(&narrow);
+    assert_eq!(terminal.backend().buffer()[(59, 5)].fg, theme::ACCENT);
 
     let mut small = testutil::with_map(110, 12);
     update(&mut small, key(KeyCode::Enter));

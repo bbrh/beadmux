@@ -980,13 +980,17 @@ fn a_drag_of_the_separator_changes_the_tree_width_and_the_pane_size() {
     select(&mut app, "bdtest-hkd.2");
     assert_eq!(app.right_view(), PanelView::Agent);
     assert_eq!(separator(&app), 48);
-    assert_eq!(separator_color(&app, 10), theme::border().fg);
+    assert_eq!(
+        separator_color(&app, 10),
+        Some(theme::ACCENT),
+        "the tree is active"
+    );
     let before = app.pane_size();
     app.take_dirty();
     assert!(click(&mut app, (48, 10)).is_empty());
     assert!(app.separator_drag());
     assert!(app.take_dirty());
-    assert_eq!(separator_color(&app, 10), Some(theme::ACCENT));
+    assert_eq!(separator_color(&app, 10), Some(theme::ACCENT_BRIGHT));
 
     // The pane of the shown session gets the new size.
     let cmds = drag(&mut app, (60, 12));
@@ -1021,7 +1025,7 @@ fn a_drag_of_the_separator_changes_the_tree_width_and_the_pane_size() {
     assert_eq!(saves(&cmds), [state]);
     assert!(!app.separator_drag());
     assert!(app.take_dirty());
-    assert_eq!(separator_color(&app, 10), theme::border().fg);
+    assert_eq!(separator_color(&app, 10), Some(theme::ACCENT));
     assert!(drag(&mut app, (70, 12)).is_empty());
     assert_eq!(separator(&app), 45);
     let later = clock() + chrono::TimeDelta::seconds(5);

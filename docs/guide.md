@@ -9,7 +9,9 @@ mouse actions. [configuration.md](configuration.md) lists the settings.
 `bdm` opens the beads workspace of the current directory. The left panel
 shows the tree of beads. A bead with an agent has a status marker. The right
 panel shows the description of the selected bead, or the live terminal
-output of its agent.
+output of its agent. The panel that gets the keys has a border in the
+accent color: the tree panel, or the right panel during the focus on an
+agent, a terminal or the map, and in the diff view.
 
 ```
 ┌ beads · 9 open · 2 agents ──────────────────┬ bdtest-hkd.2 · Session store ──── Agent │ Details ┐

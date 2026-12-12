@@ -1178,8 +1178,11 @@ impl App {
         self.selection = None;
         self.separator_drag = false;
         if self.full_screen && !self.is_narrow() {
-            let right = self.focus.is_some() || self.diff_view.is_some() || self.map.focus;
-            self.panel = if right { Panel::Right } else { Panel::Tree };
+            self.panel = if self.right_has_keys() {
+                Panel::Right
+            } else {
+                Panel::Tree
+            };
             self.narrow_toggled = false;
         }
     }

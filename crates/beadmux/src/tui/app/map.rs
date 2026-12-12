@@ -60,11 +60,12 @@ fn bead_times(bead: &Bead) -> BeadTimes {
 }
 
 impl App {
-    /// True when the right panel gets the keys: in the live focus and in
-    /// the map focus. The view draws the border of the right panel in the
-    /// accent color then. Add each new focus state of the right panel here.
+    /// True when the right panel gets the keys: in the live focus, in the
+    /// diff view and in the map focus. Else the tree panel gets the keys.
+    /// The view draws the border of the panel with the keys in the accent
+    /// color. Add each new focus state of the right panel here.
     pub fn right_has_keys(&self) -> bool {
-        self.focus.is_some() || self.map.focus
+        self.focus.is_some() || self.diff_view.is_some() || self.map.focus
     }
 
     /// True when the row `Map of the beads` is selected.

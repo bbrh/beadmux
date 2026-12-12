@@ -92,12 +92,7 @@ fn chrome(app: &App, areas: &Areas, buf: &mut Buffer) {
     let tree_title = |width: u16| fit(tree_title(app), width);
     match (areas.separator, areas.tree.is_some()) {
         (Some(sep), _) => {
-            // The separator that the mouse drags has the accent color.
-            let style = if app.separator_drag() {
-                theme::accent()
-            } else {
-                theme::border()
-            };
+            let style = theme::border();
             set(buf, sep, area.y, "┬", style);
             for y in area.y + 1..areas.rule {
                 set(buf, sep, y, "│", style);
@@ -119,17 +114,28 @@ fn chrome(app: &App, areas: &Areas, buf: &mut Buffer) {
     if let Some((left, corner)) = areas.right_title() {
         right_title(app, left, corner, area.y, buf);
     }
-    if app.right_has_keys() && areas.right.is_some() {
-        keys_border(areas, buf);
+    // The panel that gets the keys has the accent border.
+    let (left, right) = if app.right_has_keys() {
+        (
+            areas.right.map(|_| areas.separator.unwrap_or(area.x)),
+            right,
+        )
+    } else {
+        (areas.tree.map(|_| area.x), areas.separator.unwrap_or(right))
+    };
+    if let Some(left) = left {
+        panel_border(areas, left, right, theme::accent(), buf);
+    }
+    // The separator that the mouse drags has the bright accent color.
+    if let Some(sep) = areas.separator.filter(|_| app.separator_drag()) {
+        panel_border(areas, sep, sep, theme::accent_bright(), buf);
     }
 }
 
-/// Draws the border of the right panel in the accent color: the panel gets
-/// the keys.
-fn keys_border(areas: &Areas, buf: &mut Buffer) {
+/// Draws the border lines between the columns `left` and `right` in the
+/// given style. The titles stay in their colors.
+fn panel_border(areas: &Areas, left: u16, right: u16, style: Style, buf: &mut Buffer) {
     let area = areas.frame;
-    let left = areas.separator.unwrap_or(area.x);
-    let right = area.x + area.width - 1;
     let mut cells: Vec<(u16, u16)> = Vec::new();
     for x in left..=right {
         cells.extend([(x, area.y), (x, areas.rule)]);
@@ -138,11 +144,10 @@ fn keys_border(areas: &Areas, buf: &mut Buffer) {
         cells.extend([(left, y), (right, y)]);
     }
     for position in cells {
-        // The titles stay in their colors.
         if let Some(cell) = buf.cell_mut(position)
             && "─│╭╮╰╯┬┴├┤".contains(cell.symbol())
         {
-            cell.set_style(theme::accent());
+            cell.set_style(style);
         }
     }
 }
