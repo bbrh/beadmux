@@ -45,6 +45,11 @@ pub enum When {
     LastPane,
     /// tmux runs, and the selected row is a terminal or has an agent.
     Rename,
+    /// The diff view is open, or the selected row is an open pull request
+    /// or has an agent with a worktree.
+    Diff,
+    /// The diff view is open.
+    DiffOpen,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -94,6 +99,24 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::Always,
             ),
             ("^u ^d", "Scroll the right panel a half page", When::Always),
+            (
+                "d",
+                "Show the diff of the pull request or of the agent branch",
+                When::Diff,
+            ),
+        ],
+    ),
+    (
+        "Diff view",
+        &[
+            ("j k  ↓ ↑", "Scroll the diff one line", When::DiffOpen),
+            (
+                "g G",
+                "Go to the start or to the end of the diff",
+                When::DiffOpen,
+            ),
+            ("[ ]", "Previous or next file", When::DiffOpen),
+            ("d  esc", "Close the diff", When::DiffOpen),
         ],
     ),
     (
@@ -271,12 +294,21 @@ pub const TERMINAL_HINTS: &[(&str, &str)] = &[
 /// row below a bead.
 pub const PR_HINTS: &[(&str, &str)] = &[
     ("s", "review"),
+    ("d", "diff"),
     ("space", "hide or show"),
     ("M", "mine or all"),
     ("R", "reload"),
     ("tab", "view"),
     ("/", "filter"),
     ("q", "quit"),
+];
+
+/// The hints while the diff view is open.
+pub const DIFF_HINTS: &[(&str, &str)] = &[
+    ("j k", "scroll"),
+    ("[ ]", "file"),
+    ("^u ^d", "half page"),
+    ("esc", "close"),
 ];
 
 /// The hint for a bead with more than one agent session.

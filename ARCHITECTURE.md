@@ -169,6 +169,7 @@ beadmux/
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
+│   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
@@ -185,6 +186,7 @@ beadmux/
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
+│               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
@@ -2990,7 +2992,8 @@ author, the head and base branches, the bead, the age, the URL and the
 review agents. On the title row, it shows the list, the count, the number
 of pull requests with a bead, the number of pull requests with review
 agents that are not in the list (8.17), the last error, the reason when
-the list is not available, and the keys.
+the list is not available, and the keys. The view of a pull request row
+ends with the Files section, and `d` shows the diff (8.19).
 
 ### 8.17 Review agents
 
@@ -3138,6 +3141,96 @@ The pane argv of a wrapped bead session is:
   with its ssh session, and `docker exec` can leave a process in the
   container.
 
+### 8.19 The diff of a pull request or a session branch
+
+A review starts with the changes. `d` shows them in the right panel, and
+the Details view of a pull request row lists the changed files.
+
+**The targets.** `App::diff_target` gives the diff target of the selected
+row (`DiffTarget`):
+
+| Row | Target | Command | Head commit |
+| --- | --- | --- | --- |
+| An open pull request row (8.16) | `Pr(<number>)` | `gh pr diff <n> --color never` in the project root | `headRefOid` of the list |
+| A bead row or a session row whose selected agent session has a worktree with a branch | `Branch(<session name>)` | `git --no-optional-locks diff --no-color --no-ext-diff --end-of-options <base>...HEAD --` in the worktree | The head commit of the last worktree check (8.9) |
+
+A pull request row wins over the session of its review agents. A pull
+request that is not in the list (8.17), a review session, a project
+session and a terminal have no target. `<base>` is the base branch of the
+worktree check (8.9). The diff of a session branch has only the commits:
+changes that are not committed are not in it. Without a known head commit
+(the worktree has another branch, or the check failed), no load runs and
+the view tells that.
+
+**The loads.** `diff::load` in `beadmux-core` runs the command with the
+runner, the environment and the time limit of 60 seconds of 8.15.
+`diff::split` cuts the patch at each `diff --git` line into one `FileDiff`
+for each file: the path, the added and removed lines of its hunks, the
+binary mark, and the patch text. The path comes from the `+++` line, else
+the `---` line, else `rename to`, else the `diff --git` line. The patch
+comes from the git host or from an agent, so the path has no control
+characters.
+
+`App::sync_diff` sends `Cmd::LoadDiff` when the right panel shows the
+Details view of a pull request row or the diff view, and the cache has no
+diff of the target for its head commit. The cache (`App::diffs`) has one
+`DiffEntry` for each target, for one head commit: a new head commit loads
+the diff again, and a result for an old head commit does not apply. A
+failed load keeps its error text until the head commit changes or `R`.
+`R` empties the cache. A pull request that leaves the list and a session
+that goes away lose their entry. The `diff_loader` task of the executor
+waits 250 ms after the last request and loads only the newest one, so a
+move through the pull request rows starts one `gh` call. `Msg::DiffLoaded`
+has the files or the error text.
+
+**The Files section.** The Details view of a pull request row (8.16) ends
+with the section `Files (<count>)`: one line for each file with `+<added>
+-<removed>` and the path, or `binary`, then the hint of `d`. It shows
+`Loading the files…` during the load, and the error text after a failed
+load.
+
+**The diff view.** `d` opens the diff view in the right panel
+(`App::diff_view`), in place of the Agent view or the Details view, and
+`d` or `Esc` closes it. It is not a value of `PanelView`: `Tab` and
+`ui.default_view` do not know it. The first line is the title: `diff`, the
+position of the file at the top of the view, its path and its counts, for
+example `diff · 2/7 · src/store.rs  +12 -3`. The lines of all files follow
+as one text.
+
+| Key | Action |
+| --- | --- |
+| `j` `k`, `↓` `↑` | Scroll one line. |
+| `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d`, the wheel | Scroll as in the other views (9.3). |
+| `g` `G`, `Home` `End` | Go to the start or to the end. |
+| `]` `[` | Go to the next file, or to the start of the file at the top and then to the previous file. |
+| `d`, `Esc` | Close the view. |
+
+The scroll ends when the last line is at the bottom of the panel, or when
+the last file starts at the top, so `]` reaches each file. All other keys
+keep their action. The view closes when the selection changes, when its
+row has another target, and when an agent gets the live focus. On a narrow
+screen, `d` also shows the right panel. A text selection in the view copies
+the text of the screen (9.9).
+
+**The colors.** The setting `ui.diff_filter` is the program that colors a
+patch, with its arguments. The default is `["delta"]`. While the diff view
+is open, `Cmd::RenderDiff` sends the patch of each file to the standard
+input of the program, at most 8 runs at the same time, each with a time
+limit of 20 seconds, in the project root. `ansi-to-tui` converts the output
+to styled lines (`Msg::DiffRendered`). `{width}` in an element becomes the
+width of the right panel. `delta` without `{width}` gets the arguments
+`--paging=never --width=<width>`. The cache keeps the output for one
+width: after a resize, the filter runs again, and the old output stays on
+the screen until the new one comes. One run at a time for each diff.
+
+The view shows a file in plain colors (an added line green, a removed line
+red, a hunk header dim, tabs as 4 spaces, no control characters) in these
+cases: before the output comes, when the run of the file fails, and when
+its patch has more than 512 KiB. When the program is not on the `PATH`,
+`bdm` tells this one time and runs no filter until the end of the TUI. An
+empty `ui.diff_filter` runs no filter. The setting starts a program, so
+only the global file can set it (11).
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -3263,7 +3356,7 @@ shows Details. The tree keeps the focus. `PgUp` and `PgDn` scroll the right
 panel 3 lines, and `Ctrl-u` and `Ctrl-d` a half page. In the Agent view, the
 scroll uses the history of the pane, or sends wheel events or the scroll keys
 to the agent when the agent uses the alternate screen (8.7). `Esc` goes back
-to the live end.
+to the live end. `d` shows the diff view in place of both modes (8.19).
 
 ### 9.4 Live focus
 
@@ -4130,7 +4223,8 @@ file overrides the global file. Command-line flags override all files. An
 unknown key gives a warning. A value of the wrong type, or a value out of its
 range (for example `ui.tree_width = 95`), stops `bdm` with an error that
 names the file. An empty `agent.base_branch`, or one that starts with `-`,
-is also an error, and so is an empty program in `ui.terminal_command`. An
+is also an error, and so is an empty program in `ui.terminal_command` or
+`ui.diff_filter`. An
 empty `agent.worktree_dir`, one that starts with `~`, and a relative one
 with a `.` or `..` part are errors too. A path of `agent.sandbox_write`,
 `agent.sandbox_read` or `agent.sandbox_sockets` must be absolute, or `~/`
@@ -4190,6 +4284,7 @@ terminal_command = []          # the program of a terminal window outside tmux, 
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off
 number_hints = "auto"          # the numbers of Alt-0 to Alt-9 in the tree (9.11): auto (while Alt is held), always or never
+diff_filter = ["delta"]        # the program that colors the diff view (8.19), "{width}" is the panel width; []: plain colors; only the global file sets it
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
@@ -4204,8 +4299,8 @@ beads has the same rule for `.beads/.env`. For the same reason, `bdm`
 ignores `beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they
 select the server that gets the bead data and the file that `bdm` sends as
 a token (7.6). `beads.http_addr` must be a loopback IP address in all files.
-`bdm` also ignores `ui.editor` in `.bdm.toml`, with a warning, because it
-starts a program. `bdm` also ignores the `[tmux]` section in `.bdm.toml`,
+`bdm` also ignores `ui.editor` and `ui.diff_filter` in `.bdm.toml`, with a
+warning, because they start a program. `bdm` also ignores the `[tmux]` section in `.bdm.toml`,
 with a warning, because all projects share one tmux server. A project
 session does not use `agents.*.args` and `agents.*.permission_mode` at all
 (8.12).
@@ -4256,6 +4351,7 @@ project file cannot set other Codex keys with it.
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
+| Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |

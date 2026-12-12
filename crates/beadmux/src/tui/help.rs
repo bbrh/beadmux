@@ -215,6 +215,8 @@ fn usable(app: &App, when: When) -> bool {
         When::PrList => app.pr_list_on(),
         When::PrSection => app.pr_section_selected(),
         When::LastPane => app.last_pane().is_some(),
+        When::Diff => app.diff_view.is_some() || app.diff_target().is_some(),
+        When::DiffOpen => app.diff_view.is_some(),
         When::Rename => tmux && (app.selected_terminal().is_some() || session.is_some()),
     }
 }

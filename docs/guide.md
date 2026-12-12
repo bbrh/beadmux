@@ -334,6 +334,21 @@ commit gives `±` again.
   list and the calls of `gh`. Without a list, the section does not show,
   but a pull request with review agents still shows its rows (see below).
   See ARCHITECTURE 8.16.
+- The changed files and the diff: the right panel of a pull request row
+  ends with the section `Files`, with the added and removed lines of each
+  file. `d` shows the diff in the right panel. On a bead or an agent with
+  a worktree, `d` shows the diff of the commits of the session branch
+  against the base branch (`git diff <base>...HEAD`). Changes that are not
+  committed are not in it. In the diff view, `j` `k` scroll one line,
+  `PgUp` `PgDn` and `Ctrl-u` `Ctrl-d` scroll more, `g` `G` go to the start
+  or the end, `]` `[` go to the next or previous file, and `d` or `Esc`
+  closes the view. The view also closes when you select another row.
+  `bdm` colors each file with [delta](https://github.com/dandavison/delta)
+  when it is on the `PATH`, with your delta settings. Without delta, the
+  view uses plain colors: green for added lines and red for removed lines.
+  The setting `ui.diff_filter` selects another program, and `[]` turns the
+  program off. `bdm` keeps the diff of a head commit, and `R` loads it
+  again. See ARCHITECTURE 8.19.
 - Review agents on a pull request: `s` on a pull request row starts an
   agent that reviews the pull request, and the start window (`t`) selects
   the agent and the prompt first.

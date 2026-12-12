@@ -1,6 +1,7 @@
 //! Draws the state. The view reads [`App`] and changes nothing.
 
 mod agent;
+mod diff;
 mod form;
 mod overlay;
 mod prs;
@@ -256,6 +257,10 @@ fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         );
         return None;
     }
+    if let Some(status) = app.diff_status() {
+        diff::render(app, &status, area, buf);
+        return None;
+    }
     match app.right_view() {
         PanelView::Agent => agent::render(app, area, buf),
         PanelView::Details => {
@@ -270,15 +275,20 @@ fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             let hidden = lines
                 .len()
                 .saturating_sub(app.detail_scroll + usize::from(area.height));
-            if hidden > 0 && area.height > 2 {
-                let more = Line::styled(format!(" ↓ {hidden} more "), theme::faint());
-                let x = area
-                    .right()
-                    .saturating_sub(u16::try_from(more.width()).unwrap_or(0));
-                buf.set_line(x, area.bottom(), &more, area.width);
-            }
+            more(hidden, area, buf);
             None
         }
+    }
+}
+
+/// Draws the number of lines below the panel `area` on its bottom border.
+fn more(hidden: usize, area: Rect, buf: &mut Buffer) {
+    if hidden > 0 && area.height > 2 {
+        let more = Line::styled(format!(" ↓ {hidden} more "), theme::faint());
+        let x = area
+            .right()
+            .saturating_sub(u16::try_from(more.width()).unwrap_or(0));
+        buf.set_line(x, area.bottom(), &more, area.width);
     }
 }
 

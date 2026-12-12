@@ -5,6 +5,7 @@
 mod app;
 mod clipboard;
 mod details;
+mod diff;
 mod editor;
 mod exec;
 mod help;
