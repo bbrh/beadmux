@@ -37,13 +37,19 @@ pub struct Areas {
     pub rule: u16,
     pub status: Rect,
     tree_percent: u16,
+    full_screen: bool,
 }
 
 impl Areas {
-    /// The size of the right panel content, also when the narrow layout
-    /// shows the tree.
+    /// The size of the right panel content, also when the screen shows
+    /// only the tree panel.
     pub fn right_size(&self) -> (u16, u16) {
-        let full = compute(self.frame, Panel::Right, self.tree_percent);
+        let full = compute(
+            self.frame,
+            Panel::Right,
+            self.tree_percent,
+            self.full_screen,
+        );
         full.right.map_or((0, 0), |r| (r.width, r.height))
     }
 
@@ -126,10 +132,11 @@ pub fn tree_percent_at(screen_width: u16, width: u16, current: u16) -> u16 {
         .unwrap_or(current)
 }
 
-/// Calculates the areas. `panel` selects the visible panel of the narrow
-/// layout. `tree_percent` sets the width of the tree panel in the wide
-/// layout (`ui.tree_width`).
-pub fn compute(area: Rect, panel: Panel, tree_percent: u16) -> Areas {
+/// Calculates the areas. The screen shows one panel in the narrow layout
+/// and in the full-screen mode (`full_screen`): `panel` selects it.
+/// `tree_percent` sets the width of the tree panel when the screen shows
+/// the two panels (`ui.tree_width`).
+pub fn compute(area: Rect, panel: Panel, tree_percent: u16, full_screen: bool) -> Areas {
     let left = area.x;
     let right = area.x + area.width;
     let top = area.y + 1;
@@ -142,7 +149,7 @@ pub fn compute(area: Rect, panel: Panel, tree_percent: u16) -> Areas {
         1,
     );
     let content = |from: u16, to: u16| Rect::new(from, top, to.saturating_sub(from), main_height);
-    if is_narrow(area) {
+    if is_narrow(area) || full_screen {
         let full = content(left + 2, right.saturating_sub(2));
         let (tree, right_panel) = match panel {
             Panel::Tree => (Some(full), None),
@@ -156,6 +163,7 @@ pub fn compute(area: Rect, panel: Panel, tree_percent: u16) -> Areas {
             rule,
             status,
             tree_percent,
+            full_screen,
         };
     }
     let separator = left + tree_width(area.width, tree_percent);
@@ -167,6 +175,7 @@ pub fn compute(area: Rect, panel: Panel, tree_percent: u16) -> Areas {
         rule,
         status,
         tree_percent,
+        full_screen,
     }
 }
 
@@ -176,7 +185,7 @@ mod tests {
 
     #[test]
     fn wide_layout_splits_forty_percent() {
-        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40);
+        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40, false);
         assert_eq!(areas.separator, Some(64));
         assert_eq!(areas.tree, Some(Rect::new(2, 1, 61, 41)));
         assert_eq!(areas.right, Some(Rect::new(66, 1, 92, 41)));
@@ -187,9 +196,9 @@ mod tests {
 
     #[test]
     fn tree_keeps_its_minimum_width() {
-        let areas = compute(Rect::new(0, 0, 100, 30), Panel::Tree, 40);
+        let areas = compute(Rect::new(0, 0, 100, 30), Panel::Tree, 40, false);
         assert_eq!(areas.separator, Some(40));
-        let areas = compute(Rect::new(0, 0, 70, 30), Panel::Right, 40);
+        let areas = compute(Rect::new(0, 0, 70, 30), Panel::Right, 40, false);
         assert_eq!(areas.separator, None);
         assert_eq!(areas.tree, None);
         assert_eq!(areas.right, Some(Rect::new(2, 1, 66, 26)));
@@ -197,12 +206,12 @@ mod tests {
 
     #[test]
     fn wide_layout_uses_the_tree_percent() {
-        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 25);
+        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 25, false);
         assert_eq!(areas.separator, Some(40));
         assert_eq!(areas.tree, Some(Rect::new(2, 1, 37, 41)));
         assert_eq!(areas.right, Some(Rect::new(42, 1, 116, 41)));
         assert_eq!(areas.right_size(), (116, 41));
-        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Right, 65);
+        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Right, 65, false);
         assert_eq!(areas.separator, Some(104));
         assert_eq!(areas.right_size(), (52, 41));
     }
@@ -213,14 +222,14 @@ mod tests {
         assert_eq!(tree_width(160, 90), 160 - MIN_RIGHT_WIDTH);
         assert_eq!(tree_width(100, 90), 60);
         assert_eq!(tree_width(u16::MAX, 90), 58_981, "no overflow");
-        let areas = compute(Rect::new(0, 0, 100, 30), Panel::Tree, 90);
+        let areas = compute(Rect::new(0, 0, 100, 30), Panel::Tree, 90, false);
         assert_eq!(areas.separator, Some(60));
         assert_eq!(areas.right_size().0, MIN_RIGHT_WIDTH - 4);
     }
 
     #[test]
     fn panel_at_follows_the_separator_and_the_narrow_panel() {
-        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40);
+        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40, false);
         assert_eq!(areas.panel_at(0, 0), Some(Panel::Tree));
         assert_eq!(areas.panel_at(63, 41), Some(Panel::Tree));
         assert_eq!(areas.panel_at(64, 10), None, "the separator");
@@ -231,7 +240,7 @@ mod tests {
         assert_eq!(areas.panel_at(10, 43), None, "the status bar");
         assert_eq!(areas.right_title(), Some((65, 159)));
         for (panel, title) in [(Panel::Tree, None), (Panel::Right, Some((1, 79)))] {
-            let areas = compute(Rect::new(0, 0, 80, 24), panel, 40);
+            let areas = compute(Rect::new(0, 0, 80, 24), panel, 40, false);
             assert_eq!(areas.panel_at(0, 0), Some(panel));
             assert_eq!(areas.panel_at(79, 20), Some(panel));
             assert_eq!(areas.panel_at(40, 21), None);
@@ -259,14 +268,14 @@ mod tests {
 
     #[test]
     fn on_separator_takes_the_separator_column_to_the_rule() {
-        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40);
+        let areas = compute(Rect::new(0, 0, 160, 45), Panel::Tree, 40, false);
         assert!(areas.on_separator(64, 0), "the top border");
         assert!(areas.on_separator(64, 20));
         assert!(areas.on_separator(64, 42), "the rule");
         assert!(!areas.on_separator(64, 43), "the status bar");
         assert!(!areas.on_separator(63, 20));
         assert!(!areas.on_separator(65, 20));
-        let narrow = compute(Rect::new(0, 0, 80, 24), Panel::Tree, 40);
+        let narrow = compute(Rect::new(0, 0, 80, 24), Panel::Tree, 40, false);
         assert!(!narrow.on_separator(32, 10));
     }
 
@@ -274,10 +283,29 @@ mod tests {
     fn narrow_layout_ignores_the_tree_percent() {
         let area = Rect::new(0, 0, 80, 24);
         for panel in [Panel::Tree, Panel::Right] {
-            let (narrow, default) = (compute(area, panel, 15), compute(area, panel, 40));
+            let (narrow, default) = (
+                compute(area, panel, 15, false),
+                compute(area, panel, 40, false),
+            );
             assert_eq!(narrow.tree, default.tree);
             assert_eq!(narrow.right, default.right);
             assert_eq!(narrow.right_size(), (76, 20));
         }
+    }
+
+    #[test]
+    fn full_screen_mode_gives_a_wide_screen_to_one_panel() {
+        let area = Rect::new(0, 0, 160, 45);
+        let tree = compute(area, Panel::Tree, 40, true);
+        assert_eq!(tree.separator, None);
+        assert_eq!(tree.tree, Some(Rect::new(2, 1, 156, 41)));
+        assert_eq!(tree.right, None);
+        assert_eq!(tree.right_size(), (156, 41), "the size of the hidden panel");
+        assert_eq!(tree.panel_at(159, 10), Some(Panel::Tree));
+        let right = compute(area, Panel::Right, 40, true);
+        assert_eq!(right.tree, None);
+        assert_eq!(right.right, Some(Rect::new(2, 1, 156, 41)));
+        assert_eq!(right.right_title(), Some((1, 159)));
+        assert_eq!(right.panel_at(0, 10), Some(Panel::Right));
     }
 }

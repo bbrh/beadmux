@@ -15,7 +15,9 @@ use ratatui::style::Modifier;
 use super::render;
 use crate::tui::app::{App, Msg, update};
 use crate::tui::exec::to_text;
-use crate::tui::testutil::{self, beads, clock, key, loaded, press, select, session, type_text};
+use crate::tui::testutil::{
+    self, beads, clock, ctrl, key, loaded, press, select, session, type_text,
+};
 use crate::tui::theme;
 
 fn terminal(app: &App) -> Terminal<TestBackend> {
@@ -215,6 +217,35 @@ fn narrow_layout_tree_and_right_panel() {
     );
     let agent = draw(&app);
     assert_snapshot!(format!("{tree}\n{agent}"));
+}
+
+#[test]
+fn full_screen_mode_of_the_tree_panel_and_of_the_focused_agent() {
+    let mut app = loaded(110, 14);
+    select(&mut app, "bdtest-hkd.2");
+    let two_panels = draw(&app);
+    update(&mut app, ctrl('z'));
+    let tree = draw(&app);
+    update(&mut app, ctrl('z'));
+    update(&mut app, key(KeyCode::Enter));
+    update(&mut app, ctrl('z'));
+    update(
+        &mut app,
+        Msg::PaneFrame {
+            name: "bdm-bdtest-hkd_2".to_owned(),
+            scrollback: 0,
+            text: to_text(PANE),
+            cursor: None,
+            alternate: false,
+            history: None,
+            mouse: false,
+        },
+    );
+    let agent = draw(&app);
+    update(&mut app, ctrl('q'));
+    update(&mut app, key(KeyCode::Tab));
+    let details = draw(&app);
+    assert_snapshot!(format!("{two_panels}\n{tree}\n{agent}\n{details}"));
 }
 
 #[test]

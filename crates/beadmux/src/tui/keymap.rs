@@ -4,6 +4,16 @@
 /// (`ui.focus_exit_key`) in its place.
 pub const EXIT_KEY: &str = "{exit}";
 
+/// The help key of the full-screen key. The help and the status bar show
+/// the configured key (`ui.full_screen_key`) in its place.
+pub const FULL_SCREEN_KEY: &str = "{full}";
+
+/// The hint of the full-screen key while the screen shows the two panels.
+pub const FULL_SCREEN_HINT: (&str, &str) = (FULL_SCREEN_KEY, "full screen");
+
+/// The hint of the full-screen key in the full-screen mode.
+pub const TWO_PANELS_HINT: (&str, &str) = (FULL_SCREEN_KEY, "two panels");
+
 /// The condition of a key in the help. The help grays out a key when its
 /// condition is false: then the key does nothing now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +45,8 @@ pub enum When {
     Views,
     /// The screen shows the tree panel and the right panel side by side.
     Wide,
+    /// The screen has the width for the two panels.
+    FullScreen,
     /// The tree panel shows the pull request section.
     PrList,
     /// A row of the pull request section is selected.
@@ -101,6 +113,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("A", "Show only beads with an agent", When::Always),
             ("tab", "Change the panel view", When::Views),
             ("< >", "Make the tree panel narrower or wider", When::Wide),
+            (
+                FULL_SCREEN_KEY,
+                "Show only the active panel, or the two panels again",
+                When::FullScreen,
+            ),
             (
                 "PgUp PgDn",
                 "Scroll the right panel a few lines",
@@ -310,7 +327,7 @@ pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
 pub const LIVE_HINTS: &[(&str, &str)] = &[
     ("⏎", "focus"),
     ("x", "stop"),
-    ("f", "full screen"),
+    ("f", "attach"),
     ("tab", "view"),
     ("s", "start more"),
     ("q", "quit"),
@@ -319,7 +336,7 @@ pub const LIVE_HINTS: &[(&str, &str)] = &[
 /// The hints for a terminal row.
 pub const TERMINAL_HINTS: &[(&str, &str)] = &[
     ("⏎", "focus"),
-    ("f", "full screen"),
+    ("f", "attach"),
     ("x", "stop"),
     ("T", "new terminal"),
     ("tab", "view"),

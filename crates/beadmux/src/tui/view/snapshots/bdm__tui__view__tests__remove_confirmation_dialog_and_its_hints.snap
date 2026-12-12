@@ -2,7 +2,7 @@
 source: crates/beadmux/src/tui/view/tests.rs
 expression: "format!(\"{status}\\n{dialog}\")"
 ---
-"│ r resume  D remove worktree  s start  tab view  c claim  C close  q quit  ? help              bd ✓  tmux ✓ │"
+"│ r resume  D remove worktree  s start  tab view  c claim  C close  Ctrl-z full screen  ? help  bd ✓  tmux ✓ │"
 "╭ beads · demo · 7 open ────────────────────┬ bdtest-hkd.2 · Session store ───────────────── Agent │ Details ╮"
 "│ ⌂ Project root                            │ ✕ Exited (0) · claude · 4m · bead/bdtest-hkd.2 · 3 changed · 4 │"
 "│   + Start an agen╭ Remove worktree ─────────────────────────────────────────────────────╮                  │"

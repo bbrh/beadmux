@@ -106,24 +106,27 @@ pub fn agent_input(key: &KeyEvent) -> Option<AgentInput> {
     }
 }
 
-/// The key that ends the live focus.
+/// A key that stays in bdm during the live focus: the key that ends the
+/// focus, or the key of the full-screen mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExitKey {
+pub struct HotKey {
     code: KeyCode,
     /// Only `CONTROL` and `ALT`.
     modifiers: KeyModifiers,
 }
 
-impl Default for ExitKey {
-    fn default() -> Self {
-        Self {
-            code: KeyCode::Char('q'),
-            modifiers: KeyModifiers::CONTROL,
-        }
-    }
-}
+impl HotKey {
+    /// The default of `ui.focus_exit_key`: `Ctrl-q`.
+    pub const EXIT: Self = Self {
+        code: KeyCode::Char('q'),
+        modifiers: KeyModifiers::CONTROL,
+    };
+    /// The default of `ui.full_screen_key`: `Ctrl-z`.
+    pub const FULL_SCREEN: Self = Self {
+        code: KeyCode::Char('z'),
+        modifiers: KeyModifiers::CONTROL,
+    };
 
-impl ExitKey {
     /// Parses a key such as `ctrl-q`, `Ctrl+G`, `alt-x`, `C-q` or `f12`.
     /// The key must have Ctrl or Alt, or be a function key: other keys are
     /// necessary to type into the agent.
@@ -298,10 +301,12 @@ mod tests {
 
     #[test]
     fn exit_key_parses_matches_and_has_a_label() {
-        let default = ExitKey::default();
-        assert_eq!(ExitKey::parse("ctrl-q"), Ok(default));
+        let default = HotKey::EXIT;
+        assert_eq!(HotKey::parse("ctrl-q"), Ok(default));
+        assert_eq!(HotKey::parse("ctrl-z"), Ok(HotKey::FULL_SCREEN));
+        assert_eq!(HotKey::FULL_SCREEN.label(), "Ctrl-z");
         for text in ["Ctrl+Q", "C-q", "control-q", " ctrl-q "] {
-            assert_eq!(ExitKey::parse(text), Ok(default), "{text}");
+            assert_eq!(HotKey::parse(text), Ok(default), "{text}");
         }
         assert_eq!(default.label(), "Ctrl-q");
         assert!(default.matches(&key(KeyCode::Char('q'), KeyModifiers::CONTROL)));
@@ -315,16 +320,16 @@ mod tests {
             KeyModifiers::CONTROL | KeyModifiers::ALT
         )));
 
-        let alt = ExitKey::parse("alt-x").unwrap();
+        let alt = HotKey::parse("alt-x").unwrap();
         assert_eq!(alt.label(), "Alt-x");
         assert!(alt.matches(&key(KeyCode::Char('x'), KeyModifiers::ALT)));
-        let both = ExitKey::parse("ctrl-alt-g").unwrap();
+        let both = HotKey::parse("ctrl-alt-g").unwrap();
         assert_eq!(both.label(), "Ctrl-Alt-g");
-        assert_eq!(ExitKey::parse("M-C-g"), Ok(both));
-        let f12 = ExitKey::parse("F12").unwrap();
+        assert_eq!(HotKey::parse("M-C-g"), Ok(both));
+        let f12 = HotKey::parse("F12").unwrap();
         assert_eq!(f12.label(), "F12");
         assert!(f12.matches(&key(KeyCode::F(12), KeyModifiers::NONE)));
-        assert_eq!(ExitKey::parse("ctrl--").unwrap().label(), "Ctrl--");
+        assert_eq!(HotKey::parse("ctrl--").unwrap().label(), "Ctrl--");
 
         for text in [
             "",
@@ -336,7 +341,7 @@ mod tests {
             "ctrl-space",
             "c",
         ] {
-            assert!(ExitKey::parse(text).is_err(), "{text:?}");
+            assert!(HotKey::parse(text).is_err(), "{text:?}");
         }
     }
 }

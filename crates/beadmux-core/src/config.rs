@@ -519,6 +519,9 @@ pub struct UiConfig {
     /// The key that ends the live focus on an agent, for example `ctrl-q`.
     /// All other keys go to the agent while it has the focus.
     pub focus_exit_key: String,
+    /// The key of the full-screen mode of the active panel, for example
+    /// `ctrl-z`. The key stays in `bdm` while an agent has the focus.
+    pub full_screen_key: String,
     /// The pane capture interval while an agent has the live focus.
     pub focus_capture_interval_ms: u64,
     /// Show a desktop notification when an agent changes to `Waiting`.
@@ -562,6 +565,7 @@ impl Default for UiConfig {
             capture_interval_ms: 100,
             bell_on_waiting: true,
             focus_exit_key: "ctrl-q".to_owned(),
+            full_screen_key: "ctrl-z".to_owned(),
             focus_capture_interval_ms: 33,
             desktop_notify: false,
             tree_width: 40,
@@ -712,6 +716,7 @@ const UI_KEYS: &[&str] = &[
     "capture_interval_ms",
     "bell_on_waiting",
     "focus_exit_key",
+    "full_screen_key",
     "focus_capture_interval_ms",
     "desktop_notify",
     "tree_width",
@@ -979,6 +984,7 @@ mod tests {
         assert_eq!(config.ui.capture_interval_ms, 100);
         assert!(config.ui.bell_on_waiting);
         assert_eq!(config.ui.focus_exit_key, "ctrl-q");
+        assert_eq!(config.ui.full_screen_key, "ctrl-z");
         assert_eq!(config.ui.focus_capture_interval_ms, 33);
         assert!(!config.tmux.user_config);
         assert!(config.tmux.control_mode);

@@ -14,7 +14,7 @@ expression: "format!(\"{wide}\\n{narrow}\\n{narrower}\")"
 "│     ⊘ P3 bdtest-hkd.3  Logout button      │                                                                │"
 "│ ▾ ○ P2 bdtest-k2m    Epic: billing        │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ focus  x stop  f full screen  tab view  s start more  q quit  ? help                        bd ✓  tmux ✓ │"
+"│ ⏎ focus  x stop  f attach  tab view  s start more  Ctrl-z full screen  q quit  ? help         bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 2 ag…──╮"

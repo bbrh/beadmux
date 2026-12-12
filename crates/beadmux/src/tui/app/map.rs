@@ -264,7 +264,7 @@ impl App {
 
     /// `Enter` on the row: the arrow keys now move the highlight.
     pub(super) fn focus_map(&mut self) {
-        if self.is_narrow() {
+        if self.one_panel() {
             self.panel = Panel::Right;
             self.narrow_toggled = false;
         }
@@ -275,7 +275,7 @@ impl App {
     /// again. In the narrow layout, the tree panel shows again.
     pub(super) fn end_map_focus(&mut self) {
         self.map.focus = false;
-        if self.is_narrow() {
+        if self.one_panel() {
             self.panel = Panel::Tree;
         }
     }

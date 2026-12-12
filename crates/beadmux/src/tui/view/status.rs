@@ -36,7 +36,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             let text = text::truncate(&format!("{prefix}{}", flash.text), left_width);
             Line::styled(text, style)
         }
-        None => hints(&hint_set(app), left_width),
+        None => hints(app, &hint_set(app), left_width),
     };
     buf.set_line(area.x, area.y, &left, area.width);
     let x = area.right().saturating_sub(health_width);
@@ -53,6 +53,14 @@ fn focus_line(app: &App, name: &str, width: usize) -> Line<'static> {
         Span::styled(app.exit_key.label(), theme::accent_bold()),
         Span::styled(" returns", theme::dim()),
     ];
+    if let Some((_, label)) = app.full_screen_hint() {
+        spans.push(Span::styled(" · ", theme::faint()));
+        spans.push(Span::styled(
+            app.full_screen_key.label(),
+            theme::accent_bold(),
+        ));
+        spans.push(Span::styled(format!(" {label}"), theme::dim()));
+    }
     if let Some(flash) = &app.flash {
         let style = match flash.level {
             Level::Info => theme::dim(),
@@ -110,7 +118,15 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
         Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
         Some(Overlay::Error { .. }) => keymap::DISMISS_HINTS,
-        None => return bead_hints(app),
+        None => {
+            let mut hints = bead_hints(app);
+            // Before `q quit`, or at the end.
+            if let Some(hint) = app.full_screen_hint() {
+                let at = hints.set.iter().position(|(key, _)| *key == "q");
+                hints.set.insert(at.unwrap_or(hints.set.len()), hint);
+            }
+            return hints;
+        }
     };
     Hints::of(set)
 }
@@ -164,7 +180,7 @@ fn bead_hints(app: &App) -> Hints {
         if app.diff_target().is_none() {
             set.retain(|(key, _)| *key != "d");
         }
-        if !app.is_narrow() {
+        if !app.one_panel() {
             set.retain(|(key, _)| *key != "tab");
         }
         return Hints {
@@ -218,9 +234,21 @@ fn has_unmerged_commits(view: &SessionView) -> bool {
     matches!(&view.worktree_state, Some(WorktreeState::Known(counts)) if counts.unmerged_commits > 0)
 }
 
-/// The hints that fit in `width` columns, as `key label` pairs.
-fn hints(hints: &Hints, width: usize) -> Line<'static> {
-    let hint_width = |(key, label): &(&str, &str)| text::width(key) + 1 + text::width(label);
+/// The hints that fit in `width` columns, as `key label` pairs. The
+/// configured key replaces [`keymap::FULL_SCREEN_KEY`].
+fn hints(app: &App, hints: &Hints, width: usize) -> Line<'static> {
+    let full_screen_key = app.full_screen_key.label();
+    let shown = |(key, label): (&'static str, &'static str)| {
+        if key == keymap::FULL_SCREEN_KEY {
+            (full_screen_key.clone(), label)
+        } else {
+            (key.to_owned(), label)
+        }
+    };
+    let hint_width = |hint: &(&'static str, &'static str)| {
+        let (key, label) = shown(*hint);
+        text::width(&key) + 1 + text::width(label)
+    };
     let reserved = hints.last.as_ref().map_or(0, |h| hint_width(h) + 2);
     let mut spans = Vec::new();
     let mut used = 0;
@@ -231,21 +259,21 @@ fn hints(hints: &Hints, width: usize) -> Line<'static> {
             break;
         }
         used += w;
-        push_hint(&mut spans, *hint);
+        push_hint(&mut spans, shown(*hint));
     }
     if let Some(last) = hints.last
         && used + reserved <= width
     {
-        push_hint(&mut spans, last);
+        push_hint(&mut spans, shown(last));
     }
     Line::from(spans)
 }
 
-fn push_hint(spans: &mut Vec<Span<'static>>, (key, label): (&str, &str)) {
+fn push_hint(spans: &mut Vec<Span<'static>>, (key, label): (String, &str)) {
     if !spans.is_empty() {
         spans.push(Span::raw("  "));
     }
-    spans.push(Span::styled(key.to_owned(), theme::accent()));
+    spans.push(Span::styled(key, theme::accent()));
     spans.push(Span::styled(format!(" {label}"), theme::dim()));
 }
 

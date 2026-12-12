@@ -55,7 +55,7 @@ impl Part {
 
 /// Draws the form. Returns the cursor position when a text field is active.
 pub fn render(app: &App, form: &BeadForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let rule = layout::compute(area, app.panel, app.tree_percent).rule;
+    let rule = layout::compute(area, app.panel, app.tree_percent, app.full_screen).rule;
     let width = area.width.saturating_sub(4).min(MAX_WIDTH);
     let top = area.y + 1;
     let rect = Rect::new(

@@ -59,12 +59,11 @@ pub fn build(app: &App, query: &str) -> Help {
         .map(|w| w.chars().collect())
         .collect();
     let exit_key = app.exit_key.label();
-    let key_of = |key: &str| {
-        if key == keymap::EXIT_KEY {
-            exit_key.clone()
-        } else {
-            key.to_owned()
-        }
+    let full_screen_key = app.full_screen_key.label();
+    let key_of = |key: &str| match key {
+        keymap::EXIT_KEY => exit_key.clone(),
+        keymap::FULL_SCREEN_KEY => full_screen_key.clone(),
+        _ => key.to_owned(),
     };
     let key_width = keymap::HELP
         .iter()
@@ -210,8 +209,9 @@ fn usable(app: &App, when: When) -> bool {
             .sessions
             .iter()
             .any(|s| s.status == AgentStatus::Waiting),
-        When::Views => app.is_narrow() || app.has_views(),
-        When::Wide => !app.is_narrow(),
+        When::Views => app.one_panel() || app.has_views(),
+        When::Wide => !app.one_panel(),
+        When::FullScreen => app.full_screen_hint().is_some(),
         When::PrList => app.pr_list_on(),
         When::PrSection => app.pr_section_selected(),
         When::LastPane => app.last_pane().is_some(),

@@ -20,5 +20,5 @@ expression: draw(&app)
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ focus  x stop  f full screen  tab view  s start more  q quit  ? help                        bd ✓  tmux ✓ │"
+"│ ⏎ focus  x stop  f attach  tab view  s start more  Ctrl-z full screen  q quit  ? help         bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

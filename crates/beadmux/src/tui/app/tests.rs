@@ -1067,7 +1067,7 @@ fn exit_key_comes_from_the_config() {
     let mut init = testutil::init(120, 30);
     init.ui.focus_exit_key = "q".to_owned();
     let app = App::new(init);
-    assert_eq!(app.exit_key, ExitKey::default());
+    assert_eq!(app.exit_key, HotKey::EXIT);
     assert!(flash_text(&app).starts_with("ui.focus_exit_key: \"q\" has no Ctrl or Alt"));
     assert!(flash_text(&app).ends_with("bdm uses Ctrl-q."));
 }

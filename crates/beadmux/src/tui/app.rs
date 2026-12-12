@@ -36,7 +36,8 @@ use tui_input::{Input, InputRequest};
 
 use super::editor::{self, EditResult};
 use super::hit::{self, Target, TreeLine};
-use super::input::{self, AgentInput, ExitKey};
+use super::input::{self, AgentInput, HotKey};
+use super::keymap;
 use super::last_update::{self, LastUpdate};
 use super::layout::{self, Areas, Panel, pane_area};
 use super::mark::AgentMark;
@@ -895,8 +896,11 @@ pub struct App {
     pub clock: DateTime<Utc>,
     pub local_offset: FixedOffset,
     pub screen: Rect,
-    /// The visible panel of the narrow layout.
+    /// The visible panel when the screen shows one panel: in the narrow
+    /// layout and in the full-screen mode.
     pub panel: Panel,
+    /// The full-screen mode: a wide screen shows only [`Self::panel`].
+    pub full_screen: bool,
     /// The width of the tree panel in the wide layout, in percent of the
     /// screen width. [`UiState::start_tree_width`] gives the start value.
     pub tree_percent: u16,
@@ -958,7 +962,9 @@ pub struct App {
     /// The text selection with the mouse, from the press of the left
     /// button to its release.
     pub selection: Option<Selection>,
-    pub exit_key: ExitKey,
+    pub exit_key: HotKey,
+    /// The key of the full-screen mode.
+    pub full_screen_key: HotKey,
     /// The user holds `Alt`. Only the full kitty keyboard protocol reports
     /// it (`ui.number_hints = "auto"`).
     alt_held: bool,
@@ -1013,7 +1019,8 @@ pub struct App {
 
 impl App {
     pub fn new(init: AppInit) -> Self {
-        let exit_key = ExitKey::parse(&init.ui.focus_exit_key);
+        let exit_key = HotKey::parse(&init.ui.focus_exit_key);
+        let full_screen_key = HotKey::parse(&init.ui.full_screen_key);
         let tree_percent = UiState::start_tree_width(init.ui_state.as_ref(), init.ui.tree_width);
         let pr_scope = init.ui.pull_requests;
         let mut app = Self {
@@ -1031,6 +1038,7 @@ impl App {
             local_offset: init.local_offset,
             screen: Rect::new(0, 0, init.screen.0, init.screen.1),
             panel: Panel::Tree,
+            full_screen: false,
             narrow_toggled: false,
             tree: None,
             tree_state: TreeState::new(),
@@ -1063,7 +1071,11 @@ impl App {
             starting: HashSet::new(),
             focus: None,
             selection: None,
-            exit_key: exit_key.as_ref().copied().unwrap_or_default(),
+            exit_key: exit_key.as_ref().copied().unwrap_or(HotKey::EXIT),
+            full_screen_key: full_screen_key
+                .as_ref()
+                .copied()
+                .unwrap_or(HotKey::FULL_SCREEN),
             alt_held: false,
             alt_gr_held: false,
             recent: Vec::new(),
@@ -1098,6 +1110,23 @@ impl App {
                 format!("ui.focus_exit_key: {e}. bdm uses {label}."),
             );
         }
+        if let Err(e) = full_screen_key {
+            let label = app.full_screen_key.label();
+            app.notice(
+                Level::Warn,
+                format!("ui.full_screen_key: {e}. bdm uses {label}."),
+            );
+        }
+        if app.full_screen_key == app.exit_key {
+            let label = app.exit_key.label();
+            app.notice(
+                Level::Warn,
+                format!(
+                    "ui.full_screen_key: {label} is also ui.focus_exit_key. \
+                     During the focus, {label} ends the focus."
+                ),
+            );
+        }
         app
     }
 
@@ -1107,11 +1136,52 @@ impl App {
     }
 
     pub fn areas(&self) -> Areas {
-        layout::compute(self.screen, self.panel, self.tree_percent)
+        layout::compute(self.screen, self.panel, self.tree_percent, self.full_screen)
     }
 
     pub fn is_narrow(&self) -> bool {
         layout::is_narrow(self.screen)
+    }
+
+    /// True when the screen shows one panel: in the narrow layout and in
+    /// the full-screen mode. Then the keys of the narrow layout apply.
+    pub fn one_panel(&self) -> bool {
+        self.is_narrow() || self.full_screen
+    }
+
+    /// The hint of the full-screen key. `None` on a narrow screen without
+    /// the full-screen mode: the key changes nothing there.
+    pub fn full_screen_hint(&self) -> Option<(&'static str, &'static str)> {
+        if self.full_screen {
+            Some(keymap::TWO_PANELS_HINT)
+        } else if self.is_narrow() {
+            None
+        } else {
+            Some(keymap::FULL_SCREEN_HINT)
+        }
+    }
+
+    /// The full-screen key: gives the screen to the active panel, or shows
+    /// the two panels again. The right panel is the active panel while it
+    /// has the keys: in the live focus, in the diff view and in the focus
+    /// on the map. A narrow screen has no full-screen mode.
+    fn toggle_full_screen(&mut self) {
+        if self.is_narrow() && !self.full_screen {
+            let text = format!(
+                "The screen shows one panel. The full-screen mode needs {} columns or more.",
+                layout::NARROW_WIDTH
+            );
+            self.flash(Level::Info, text);
+            return;
+        }
+        self.full_screen = !self.full_screen;
+        self.selection = None;
+        self.separator_drag = false;
+        if self.full_screen && !self.is_narrow() {
+            let right = self.focus.is_some() || self.diff_view.is_some() || self.map.focus;
+            self.panel = if right { Panel::Right } else { Panel::Tree };
+            self.narrow_toggled = false;
+        }
     }
 
     /// True during a drag of the separator.
@@ -1121,7 +1191,7 @@ impl App {
 
     /// True when the right panel is on the screen.
     pub fn right_visible(&self) -> bool {
-        !self.is_narrow() || self.panel == Panel::Right
+        !self.one_panel() || self.panel == Panel::Right
     }
 
     /// The selected row: [`PROJECT_ID`] for a row of the project section,
@@ -1751,7 +1821,7 @@ impl App {
     /// `j` `k`, `J` `K` and the arrows: move the selection by `delta` rows.
     /// In the right panel of a narrow screen, they scroll the panel.
     fn move_rows(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
-        if self.is_narrow() && self.panel == Panel::Right {
+        if self.one_panel() && self.panel == Panel::Right {
             self.scroll(delta, cmds);
         } else {
             self.select_by(delta);
@@ -2030,6 +2100,10 @@ impl App {
         {
             self.focus = None;
             self.go_to_number(n);
+            return true;
+        }
+        if self.full_screen_key.matches(&key) && self.overlay.is_none() && !exits {
+            self.toggle_full_screen();
             return true;
         }
         // During the live focus without another pane, the agent gets the
@@ -2466,7 +2540,7 @@ impl App {
             }
             Target::Tab(view) if view != self.right_view() => {
                 self.change_view();
-                if self.is_narrow() {
+                if self.one_panel() {
                     self.narrow_toggled = true;
                 }
             }
@@ -2510,7 +2584,7 @@ impl App {
     /// false when the width does not change.
     fn drag_separator(&mut self, column: u16) -> bool {
         let active = self.overlay.is_none() && self.focus.is_none();
-        if !self.separator_drag || !active || !layout::fits(self.screen) || self.is_narrow() {
+        if !self.separator_drag || !active || !layout::fits(self.screen) || self.one_panel() {
             return false;
         }
         let width = column.saturating_sub(self.screen.x);
@@ -2868,7 +2942,7 @@ impl App {
             self.agent_scroll = 0;
         } else if let Some(name) = self.scrolled_session() {
             self.pane_to_live_end(name, cmds);
-        } else if self.is_narrow() && self.panel == Panel::Right {
+        } else if self.one_panel() && self.panel == Panel::Right {
             self.panel = Panel::Tree;
         } else if !self.filter.query.is_empty() {
             self.filter.query.clear();
@@ -2982,7 +3056,7 @@ impl App {
     }
 
     fn tab(&mut self) {
-        if self.is_narrow() {
+        if self.one_panel() {
             match self.panel {
                 Panel::Tree => {
                     self.panel = Panel::Right;
@@ -3034,6 +3108,14 @@ impl App {
             let text = format!(
                 "The tree panel width changes only on a screen of {} columns or more.",
                 layout::NARROW_WIDTH
+            );
+            self.flash(Level::Info, text);
+            return;
+        }
+        if self.full_screen {
+            let label = self.full_screen_key.label();
+            let text = format!(
+                "The tree panel width changes only with the two panels. {label} shows them."
             );
             self.flash(Level::Info, text);
             return;
@@ -3103,7 +3185,7 @@ impl App {
 
     fn show_agent(&mut self) {
         self.view = PanelView::Agent;
-        if self.is_narrow() {
+        if self.one_panel() {
             self.panel = Panel::Right;
             self.narrow_toggled = true;
         }
@@ -3359,7 +3441,7 @@ impl App {
         let pr_row = self.pr_section_selected() || self.selected_pr().is_some();
         if pr_row && !self.selected_session().is_some_and(SessionView::is_live) {
             // The right panel shows the pull request, or its review agent.
-            if self.is_narrow() {
+            if self.one_panel() {
                 self.panel = Panel::Right;
                 self.narrow_toggled = false;
             }
@@ -3373,7 +3455,7 @@ impl App {
         }
         if self.title_selected() {
             // The right panel shows the project summary.
-            if self.is_narrow() {
+            if self.one_panel() {
                 self.panel = Panel::Right;
                 self.narrow_toggled = false;
             }
@@ -4034,7 +4116,7 @@ impl App {
             }
             Some(_) => {
                 self.view = PanelView::Agent;
-                if self.is_narrow() {
+                if self.one_panel() {
                     self.panel = Panel::Right;
                 }
                 return;
@@ -4344,6 +4426,8 @@ pub use start::{StartChoice, StartField, StartForm, StartRow};
 
 #[cfg(test)]
 mod diff_tests;
+#[cfg(test)]
+mod full_screen_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]
