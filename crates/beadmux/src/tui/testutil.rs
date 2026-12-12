@@ -400,6 +400,40 @@ pub fn bead_map() -> Arc<BeadMap> {
     })
 }
 
+/// The beads of [`beads`] with a history of 4 days with events:
+/// 2026-03-01 (2 new), 2026-03-03 (2 new), 2026-03-05 (2 new, 1 closed)
+/// and 2026-03-08 (2 new).
+pub fn history_beads() -> Vec<Bead> {
+    let day = |day: u32| Utc.with_ymd_and_hms(2026, 3, day, 12, 0, 0).unwrap();
+    let created = [
+        ("bdtest-hkd", 1),
+        ("bdtest-hkd.1", 1),
+        ("bdtest-hkd.2", 3),
+        ("bdtest-a91", 3),
+        ("bdtest-k2m", 5),
+        ("bdtest-k2m.1", 5),
+        ("bdtest-hkd.3", 8),
+        ("bdtest-q7d", 8),
+    ];
+    let mut beads = beads();
+    for bead in &mut beads {
+        let at = created.iter().find(|(id, _)| *id == bead.id.as_str());
+        bead.created_at = day(at.expect("a bead of the history").1);
+        if bead.status == BeadStatus::Closed {
+            bead.closed_at = Some(day(5));
+        }
+    }
+    beads
+}
+
+/// An app as [`with_map`], with the beads of [`history_beads`].
+pub fn with_history(width: u16, height: u16) -> App {
+    let mut app = with_map(width, height);
+    update(&mut app, Msg::BeadsLoaded(Ok(history_beads())));
+    update(&mut app, Msg::MapReady(bead_map()));
+    app
+}
+
 /// An app with the row of the map selected and the map of [`bead_map`].
 pub fn with_map(width: u16, height: u16) -> App {
     let mut app = loaded(width, height);

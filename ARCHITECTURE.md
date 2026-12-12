@@ -171,6 +171,7 @@ beadmux/
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
 │   │       ├── bead_map.rs     # the map of the beads: TF-IDF vectors, force layout, map.json (9.13)
+│   │       ├── map_time.rs     # the time mode of the map of the beads: the steps, the state of a bead at a step (9.13)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
@@ -4245,14 +4246,62 @@ closed.
 | `h` `j` `k` `l`, the arrows | Go to the nearest bead in the direction. A bead straight ahead wins over a nearer bead to the side. |
 | `Enter` | Select the highlighted bead in the tree and end the focus. For a closed bead, the tree shows the closed beads. When the filter of the tree hides the bead, a message tells it and the focus stays. |
 | `r` | Make a full layout. All beads can move. |
+| `t` | Start the time mode (see below). |
 | `Esc`, the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. The row stays selected. In the narrow layout, the tree panel shows again. |
 
 Other keys work as in the tree view. A change of the selection ends the
 focus. A click on the right panel gives the focus to the map, and a click
 on a bead highlights it.
 
+**The time mode.** `t` in the map focus starts the time mode
+(`MapState::time`), and `t` ends it. The time mode shows the beads of one
+step of the history of the workspace. It uses the cells of the map, so a
+bead has the same cell in all steps.
+
+`map_time::steps` in `beadmux-core` makes the steps from `BeadTimes`
+values: `created_at` and `closed_at` of a bead. One step is one calendar
+day of the local time zone (`App::local_offset`) with one event or more.
+An event is the creation or the close of a bead. A day without events is
+not a step. The bead model has no time for other status changes, so the
+time mode does not show them. `closed_at` counts only for a bead that is
+closed now. A closed bead without `closed_at` has its close at
+`updated_at`. A bead that is open again has no close. The times are not
+in `MapDoc`, because a change of `MapDoc` asks for a new layout.
+
+`BeadTimes::at` gives the state of a bead at the end of the day of a
+step:
+
+| The bead | On the map |
+| --- | --- |
+| `created_at` is after the day | Not shown. |
+| The creation or the close is in the day | The glyph of the status at the end of the day, bold. |
+| All events are before the day | The glyph of the status at the end of the day, faint. |
+
+The status at the end of the day is open (`○`) or closed (`✓`). The
+nearest beads have no accent color in the time mode, and the list below
+the map shows only the nearest beads that the step shows. The title of
+the panel shows the day, the number of the step and the events of the
+step, for example `2026-03-05 · step 3/4 · 2 new, 1 closed`.
+
+| Key | Action in the time mode |
+| --- | --- |
+| `t` | End the time mode. |
+| `[` `]` | Go one step back or forward. |
+| `Home` `End` | Go to the first or the last step. |
+| `h` `j` `k` `l`, the arrows | Go to the nearest bead in the direction, of the beads that the step shows. |
+| `Esc`, the exit key | End the time mode. The map focus stays. |
+| `r` | No layout. A message tells it. |
+
+The time mode starts at the last step. When the step does not show the
+highlighted bead, the highlight goes to the bead with the nearest cell
+that the step shows. A click on a bead that the step does not show does
+nothing. The end of the map focus ends the time mode. After a reload of
+the beads, the TUI makes the steps again: the time cursor stays on the
+last step, or else on its day, or else on the last step before that day.
+
 **Not in this version.** The map has no labels for its regions. The
-filter of the tree does not change the map.
+filter of the tree does not change the map. The time mode makes no layout
+for a step, and it does not show the history of the status `in_progress`.
 
 ## 10. Persistence and start-up
 

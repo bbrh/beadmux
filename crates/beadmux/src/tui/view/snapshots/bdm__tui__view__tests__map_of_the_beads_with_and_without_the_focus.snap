@@ -41,7 +41,7 @@ expression: "format!(\"{row}\\n{focus}\\n{}\\n{}\", draw(&small), draw(&loading)
 "│                                           │   0.25 ✓ bdtest-a91 · Fix typo in footer                       │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ← ↓ ↑ → move  ⏎ select in the tree  r new layout  esc back  ? help                            bd ✓  tmux ✓ │"
+"│ ← ↓ ↑ → move  ⏎ select in the tree  t time mode  r new layout  esc back  ? help               bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 2 agents ─────────┬ Map of the beads · 8 beads ────────────────────────────────────╮"
@@ -54,7 +54,7 @@ expression: "format!(\"{row}\\n{focus}\\n{}\\n{}\", draw(&small), draw(&loading)
 "│     ○ P2 bdtest-hkd.1  Login form       ◆ │                                                                │"
 "│     ⊘ P3 bdtest-hkd.3  Logout button      │ ◐ bdtest-hkd.2 · Session store                                 │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ← ↓ ↑ → move  ⏎ select in the tree  r new layout  esc back  ? help                            bd ✓  tmux ✓ │"
+"│ ← ↓ ↑ → move  ⏎ select in the tree  t time mode  r new layout  esc back  ? help               bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 2 agents ─────────┬ Map of the beads ──────────────────────────────────────────────╮"

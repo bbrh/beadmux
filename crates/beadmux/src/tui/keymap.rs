@@ -54,6 +54,10 @@ pub enum When {
     MapRow,
     /// The map of the beads has the focus.
     MapFocus,
+    /// The map of the beads has the focus, without the time mode.
+    MapLayout,
+    /// The map of the beads is in the time mode.
+    MapTime,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -133,9 +137,22 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::MapFocus,
             ),
             ("⏎", "Select the bead in the tree", When::MapFocus),
-            ("r", "Make a new layout of all beads", When::MapFocus),
-            ("esc", "Go back to the tree", When::MapFocus),
-            (EXIT_KEY, "Go back to the tree", When::MapFocus),
+            ("r", "Make a new layout of all beads", When::MapLayout),
+            ("t", "Start or end the time mode", When::MapFocus),
+            (
+                "[ ]",
+                "Go one day with events back or forward",
+                When::MapTime,
+            ),
+            (
+                "home end",
+                "Go to the first or the last day with events",
+                When::MapTime,
+            ),
+            ("esc", "End the time mode", When::MapTime),
+            (EXIT_KEY, "End the time mode", When::MapTime),
+            ("esc", "Go back to the tree", When::MapLayout),
+            (EXIT_KEY, "Go back to the tree", When::MapLayout),
         ],
     ),
     (
@@ -334,8 +351,17 @@ pub const MAP_ROW_HINTS: &[(&str, &str)] = &[
 pub const MAP_HINTS: &[(&str, &str)] = &[
     ("← ↓ ↑ →", "move"),
     ("⏎", "select in the tree"),
+    ("t", "time mode"),
     ("r", "new layout"),
     ("esc", "back"),
+];
+
+/// The hints while the map of the beads is in the time mode.
+pub const MAP_TIME_HINTS: &[(&str, &str)] = &[
+    ("[ ]", "day"),
+    ("home end", "first, last"),
+    ("← ↓ ↑ →", "move"),
+    ("t esc", "end the time mode"),
 ];
 
 /// The hints while the diff view is open.

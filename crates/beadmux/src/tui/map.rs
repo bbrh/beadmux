@@ -114,9 +114,15 @@ impl Grid {
         self.hidden
     }
 
-    /// The nearest point from `from` in a direction. A point straight
-    /// ahead wins over a nearer point to the side.
-    pub fn step(&self, from: usize, direction: Direction) -> Option<usize> {
+    /// The nearest point from `from` in a direction, of the points that
+    /// `keep` accepts. A point straight ahead wins over a nearer point to
+    /// the side.
+    pub fn step(
+        &self,
+        from: usize,
+        direction: Direction,
+        keep: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
         let (x, y) = self.cell(from)?;
         let mut best: Option<(i32, usize)> = None;
         for (point, cell) in self.cells.iter().enumerate() {
@@ -129,7 +135,7 @@ impl Grid {
                 Direction::Up => (-dy, dx),
                 Direction::Down => (dy, dx),
             };
-            if ahead <= 0 {
+            if ahead <= 0 || !keep(point) {
                 continue;
             }
             let cost = ahead + 2 * side.abs();
@@ -138,6 +144,22 @@ impl Grid {
             }
         }
         best.map(|(_, point)| point)
+    }
+
+    /// The point that `keep` accepts with the cell nearest to the cell of
+    /// `from`.
+    pub fn nearest(&self, from: usize, keep: impl Fn(usize) -> bool) -> Option<usize> {
+        let (x, y) = self.cell(from)?;
+        let distance = |&(cx, cy): &(u16, u16)| {
+            (i32::from(cx) - i32::from(x)).abs()
+                + (i32::from(cy) - i32::from(y)).abs() * ROW_COLUMNS
+        };
+        let cells = self.cells.iter().enumerate();
+        cells
+            .filter_map(|(point, cell)| Some((distance(cell.as_ref()?), point)))
+            .filter(|&(_, point)| keep(point))
+            .min()
+            .map(|(_, point)| point)
     }
 }
 
@@ -190,13 +212,26 @@ mod tests {
         // 2 . . . 3
         let points = [(0.0, 0.0), (0.75, 0.0), (0.0, 1.0), (1.0, 1.0)];
         let grid = Grid::place(&points, &[0, 1, 2, 3], 5, 3);
-        assert_eq!(grid.step(0, Direction::Right), Some(1));
-        assert_eq!(grid.step(0, Direction::Down), Some(2));
-        assert_eq!(grid.step(0, Direction::Left), None);
-        assert_eq!(grid.step(0, Direction::Up), None);
-        assert_eq!(grid.step(3, Direction::Left), Some(2));
-        assert_eq!(grid.step(3, Direction::Up), Some(1));
-        assert_eq!(grid.step(2, Direction::Right), Some(3));
+        assert_eq!(grid.step(0, Direction::Right, |_| true), Some(1));
+        assert_eq!(grid.step(0, Direction::Down, |_| true), Some(2));
+        assert_eq!(grid.step(0, Direction::Left, |_| true), None);
+        assert_eq!(grid.step(0, Direction::Up, |_| true), None);
+        assert_eq!(grid.step(3, Direction::Left, |_| true), Some(2));
+        assert_eq!(grid.step(3, Direction::Up, |_| true), Some(1));
+        assert_eq!(grid.step(2, Direction::Right, |_| true), Some(3));
+    }
+
+    #[test]
+    fn a_step_and_the_nearest_point_use_only_the_kept_points() {
+        // 0 . 1 . 2
+        let points = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0)];
+        let grid = Grid::place(&points, &[0, 1, 2], 5, 1);
+        assert_eq!(grid.step(0, Direction::Right, |p| p != 1), Some(2));
+        assert_eq!(grid.step(0, Direction::Right, |p| p == 0), None);
+        assert_eq!(grid.nearest(1, |_| true), Some(1));
+        assert_eq!(grid.nearest(1, |p| p != 1), Some(0));
+        assert_eq!(grid.nearest(0, |p| p != 0), Some(1));
+        assert_eq!(grid.nearest(0, |_| false), None);
     }
 
     #[test]
