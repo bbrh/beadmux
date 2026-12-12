@@ -3336,6 +3336,12 @@ Tests call `update` directly with messages. They do not need a terminal,
 - The panels share one border. The style follows the aoe rules: rounded
   borders, one column of padding, and text symbols instead of emoji, because
   emoji do not have a stable width.
+- The panel that gets the keys has its border in the accent color. The
+  right panel gets the keys in the live focus (9.4), in the diff view
+  (8.19) and in the map focus (9.13) (`App::right_has_keys`). Else the tree
+  panel gets the keys. In the wide layout, the separator belongs to both
+  panels, so it always has the accent color. In a one-panel layout, the
+  shown panel has the accent border only when it gets the keys.
 
 ### 9.3 Right panel modes
 
@@ -3893,7 +3899,7 @@ terminal too.
   panel (9.2):
   - A press of the left button on the separator, from the top border to
     the rule above the status bar, starts the drag. The separator then has
-    the accent color.
+    the bright accent color.
   - Each drag event puts the separator in the column of the mouse, or in
     the nearest column that the percent of `ui.tree_width` gives. The
     value stays from 10% to 90%, and the panels keep their minimum widths.

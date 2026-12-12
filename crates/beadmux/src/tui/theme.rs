@@ -42,6 +42,10 @@ pub fn accent() -> Style {
     Style::new().fg(ACCENT)
 }
 
+pub fn accent_bright() -> Style {
+    Style::new().fg(ACCENT_BRIGHT)
+}
+
 pub fn accent_bold() -> Style {
     Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
