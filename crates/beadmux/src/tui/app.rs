@@ -2023,7 +2023,8 @@ impl App {
             return hints;
         };
         // The exit key wins, also when it is an `Alt` digit.
-        let exits = self.focus.is_some() && self.exit_key.matches(&key);
+        let exits =
+            (self.focus.is_some() && self.exit_key.matches(&key)) || self.exits_map_focus(&key);
         if let Some(n) = number_key(&key).filter(|_| self.overlay.is_none() && !exits)
             && self.has_number(n)
         {
@@ -2073,6 +2074,11 @@ impl App {
                 let name = focus.name.clone();
                 self.send_input(name, input, cmds);
             }
+            return;
+        }
+        // The exit key also ends the map focus, as `Esc` does.
+        if self.exits_map_focus(&key) {
+            self.end_map_focus();
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

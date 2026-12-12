@@ -271,7 +271,7 @@ beads on a map. Beads with similar text are near each other:
   by text, with a similarity from 0 to 1. The map shows these beads in the
   accent color.
 - `Enter` in the focus selects the highlighted bead in the tree. `Esc`
-  ends the focus.
+  or the exit key (`Ctrl-q`) ends the focus.
 - `bdm` compares the title, the description, the design and the
   acceptance criteria of the beads. It uses no network service and no
   language model.

@@ -135,6 +135,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("⏎", "Select the bead in the tree", When::MapFocus),
             ("r", "Make a new layout of all beads", When::MapFocus),
             ("esc", "Go back to the tree", When::MapFocus),
+            (EXIT_KEY, "Go back to the tree", When::MapFocus),
         ],
     ),
     (
