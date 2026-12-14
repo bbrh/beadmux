@@ -336,9 +336,29 @@ fn status_menu_and_close_reason_dialogs() {
     assert_snapshot!(format!("{menu}\n{empty}\n{reason}"));
 }
 
+/// Loads the beads again with these labels: `auth` and `ui` on 3 beads,
+/// `backend` on 2 beads, `billing` and `docs` on 1 bead.
+fn with_labels(app: &mut App) {
+    let mut beads = beads();
+    for bead in &mut beads {
+        let labels: &[&str] = match bead.id.as_str() {
+            "bdtest-hkd" => &["auth"],
+            "bdtest-hkd.1" => &["auth", "ui"],
+            "bdtest-hkd.2" => &["auth", "backend"],
+            "bdtest-hkd.3" => &["ui"],
+            "bdtest-k2m.1" => &["backend", "billing"],
+            "bdtest-a91" => &["docs", "ui"],
+            _ => &[],
+        };
+        bead.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+    }
+    update(app, Msg::BeadsLoaded(Ok(beads)));
+}
+
 #[test]
 fn new_bead_form() {
     let mut app = loaded(110, 24);
+    with_labels(&mut app);
     select(&mut app, "bdtest-hkd.1");
     press(&mut app, '+');
     let empty = draw(&app);
@@ -364,6 +384,7 @@ fn new_bead_form() {
 #[test]
 fn edit_bead_form() {
     let mut app = loaded(110, 24);
+    with_labels(&mut app);
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'e');
     let title = draw(&app);
@@ -375,12 +396,43 @@ fn edit_bead_form() {
 #[test]
 fn narrow_bead_form_puts_the_fields_below_the_text() {
     let mut app = loaded(80, 30);
+    with_labels(&mut app);
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'e');
     for _ in 0..2 {
         update(&mut app, key(KeyCode::BackTab));
     }
     assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn small_bead_form_shows_the_top_labels_that_fit() {
+    // Two columns: the list stops at the bottom of the right column.
+    let mut wide = loaded(110, 15);
+    with_labels(&mut wide);
+    press(&mut wide, '+');
+    let wide = draw(&wide);
+    // A narrow form keeps the rows of the text fields: no list.
+    let mut narrow = loaded(80, 24);
+    with_labels(&mut narrow);
+    press(&mut narrow, '+');
+    let narrow = draw(&narrow);
+    assert_snapshot!(format!("{wide}\n{narrow}"));
+}
+
+#[test]
+fn bead_form_without_labels_shows_no_label_list() {
+    let mut app = loaded(80, 30);
+    let mut beads = beads();
+    for bead in &mut beads {
+        bead.labels.clear();
+    }
+    update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+    press(&mut app, '+');
+    let screen = draw(&app);
+    let lines: Vec<&str> = screen.lines().collect();
+    let labels = lines.iter().position(|l| l.contains("Labels")).unwrap();
+    assert!(lines[labels + 1].contains('╰'), "{screen}");
 }
 
 #[test]
