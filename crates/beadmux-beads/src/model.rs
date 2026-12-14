@@ -165,6 +165,13 @@ impl BeadStatus {
             Self::Other => "other",
         }
     }
+
+    /// Returns true for a status that `bd update --status` can set: all
+    /// statuses but `closed` and `other`. `bd update --status closed` does
+    /// not set a close reason.
+    pub fn is_settable(self) -> bool {
+        !matches!(self, Self::Closed | Self::Other)
+    }
 }
 
 /// The kind of a dependency between two beads.
@@ -520,6 +527,9 @@ pub struct BeadEdit {
     /// The new type. It must not be blank. `bd` refuses a type that it does
     /// not know.
     pub issue_type: Option<String>,
+    /// The new status: `open`, `in_progress`, `blocked` or `deferred`, as
+    /// for [`crate::BeadsClient::set_status`].
+    pub status: Option<BeadStatus>,
     /// The new priority, from 0 to [`NewBead::MAX_PRIORITY`].
     pub priority: Option<u8>,
     /// The new parent. `Some(None)` removes the parent.
@@ -544,6 +554,7 @@ impl BeadEdit {
     pub fn is_empty(&self) -> bool {
         self.title.is_none()
             && self.issue_type.is_none()
+            && self.status.is_none()
             && self.priority.is_none()
             && self.parent.is_none()
             && self.description.is_none()
@@ -556,7 +567,9 @@ impl BeadEdit {
 
     /// Returns a copy without the spaces at the start and at the end of the
     /// text fields, with the labels as [`clean_labels`] gives them, or the
-    /// reason why `bd` cannot make the change.
+    /// reason why `bd` cannot make the change. A status that
+    /// [`crate::BeadsClient::set_status`] refuses gives
+    /// [`BeadsError::StatusNotAllowed`].
     pub(crate) fn checked(&self) -> Result<Self, BeadsError> {
         let invalid = |reason: &str| Err(BeadsError::InvalidEdit(reason.to_owned()));
         if self.is_empty() {
@@ -576,10 +589,14 @@ impl BeadEdit {
                 NewBead::MAX_PRIORITY
             ));
         }
+        if let Some(status) = self.status.filter(|s| !s.is_settable()) {
+            return Err(BeadsError::StatusNotAllowed(status));
+        }
         let trim = |text: &Option<String>| text.as_deref().map(|t| t.trim().to_owned());
         Ok(Self {
             title: title.map(str::to_owned),
             issue_type: issue_type.map(str::to_owned),
+            status: self.status,
             priority: self.priority,
             parent: self.parent.clone(),
             description: trim(&self.description),
@@ -602,6 +619,7 @@ impl BeadEdit {
                 .issue_type
                 .as_ref()
                 .is_none_or(|t| *t == detail.issue_type)
+            && self.status.is_none_or(|s| s == detail.status)
             && self.priority.is_none_or(|p| p == detail.priority)
             && self.parent.as_ref().is_none_or(|p| *p == detail.parent)
             && same(self.description.as_ref(), detail.description.as_ref())

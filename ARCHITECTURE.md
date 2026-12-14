@@ -288,6 +288,7 @@ pub struct NewBead {                     // the input of `bd create`
 pub struct BeadEdit {                    // the input of `bd update` for an edit; None: no change
     pub title: Option<String>,
     pub issue_type: Option<String>,
+    pub status: Option<BeadStatus>,      // open, in_progress, blocked or deferred
     pub priority: Option<u8>,
     pub parent: Option<Option<BeadId>>,  // Some(None): remove the parent
     pub description: Option<String>,     // blank: remove the description
@@ -354,7 +355,7 @@ Rules for the model:
 | `bd update --status <s> -- <id>` | Change the status from the UI (`m`). | 2 |
 | `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
 | `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--labels="<l>"]... --json` | Create a bead from the UI (`+`). | 2 |
-| `bd update [--title=<t>] [--type=<type>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
+| `bd update [--title=<t>] [--type=<type>] [--status=<s>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
 | `bd comments add -- <id> <text>` | Add the comment `PR: <url>` after a pull request (8.15). Also with the `bd serve` backend. | 3 |
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
@@ -684,6 +685,11 @@ fact that is different in the two versions names the version.
   `No updates specified` and exits with 0. `BdCli` refuses an edit without a
   field, a blank title, a blank type and a priority above 4
   (`BeadsError::InvalidEdit`), and no `bd` process runs.
+- `bd update --status=<s>` works together with the other flags of an edit
+  (`bd` 1.3.4), also on an epic. `--status=open` on a closed bead removes the
+  close time and the close reason. `BdCli` refuses the status `closed` in an
+  edit, as in `set_status` (`BeadsError::StatusNotAllowed`), and no `bd`
+  process runs.
 - `bd create` and `bd update` accept `--design=`, `--acceptance=`,
   `--notes=` and `--assignee=` (`bd` 1.3.4). In `bd update`, an empty value
   removes the value. `bd create --labels=<l>` and
@@ -3635,8 +3641,8 @@ terminal too.
   default `P2`), the parent, the assignee and the labels. `Tab` selects the
   fields in this order, and `Shift-Tab` in the opposite order. `↑` and `↓`
   also select the previous and the next field. `←` and `→` change the type,
-  the priority and the parent. `t` `b` `f` `e` `c` set the type, and `0` to
-  `4` set the priority. The labels field has a comma between two labels.
+  the status, the priority and the parent. `t` `b` `f` `e` `c` set the type,
+  `o` `i` `b` `d` set the status, and `0` to `4` set the priority. The labels field has a comma between two labels.
   The form removes blank labels and doubles, and sorts the labels.
 - The form fills the screen from the second row to the row above the rule of
   the status bar, at most 160 columns wide. The title is the header row,
@@ -3687,7 +3693,12 @@ terminal too.
   snapshot (`bd list` gives the text fields, the assignee and the labels).
   The title of the form is `Edit <id>`, and the status bar shows
   `⏎ save the changes`. The type choices also have the type of the bead when
-  it is not one of the five types. The parent choices are no parent, the
+  it is not one of the five types. The edit form has a Status field after
+  the type, with the status of the bead selected. The status choices are
+  `open`, `in progress`, `blocked` and `deferred`, and also the status of the
+  bead when it is not one of them, for example `closed`. `open` reopens a
+  closed bead. The form for a new bead has no Status field: a new bead is
+  open. The parent choices are no parent, the
   current parent, and the parents of the current parent up to the root. A
   bead below the bead cannot be the parent, because `bd` refuses a cycle.
   `e` does nothing on the project section.

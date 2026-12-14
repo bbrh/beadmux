@@ -1,11 +1,11 @@
 //! The bead form: a new bead (`+`) and the result of `bd create`, or a
 //! change of the selected bead (`e`).
 
-use beadmux_beads::{Bead, BeadEdit, BeadId, NewBead, clean_labels};
+use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus, NewBead, clean_labels};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
-use super::{App, BeadAction, Cmd, EditorTarget, Level, Overlay, is_editor_key};
+use super::{App, BeadAction, Cmd, EditorTarget, Level, Overlay, STATUS_CHOICES, is_editor_key};
 use crate::tui::textarea::{self, TextArea};
 
 /// The types that the form offers, with their keys.
@@ -28,7 +28,8 @@ const LABEL_SEPARATOR: &str = ", ";
 
 /// A field of the form. `Tab` selects the fields in the order of
 /// [`FormField::ALL`]: the title, the text fields of the left column, then
-/// the fields of the right column.
+/// the fields of the right column. The form for a new bead has no Status
+/// field (see [`BeadForm::has_field`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormField {
     Title,
@@ -37,6 +38,7 @@ pub enum FormField {
     Acceptance,
     Notes,
     Type,
+    Status,
     Priority,
     Parent,
     Assignee,
@@ -44,13 +46,14 @@ pub enum FormField {
 }
 
 impl FormField {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Title,
         Self::Description,
         Self::Design,
         Self::Acceptance,
         Self::Notes,
         Self::Type,
+        Self::Status,
         Self::Priority,
         Self::Parent,
         Self::Assignee,
@@ -67,8 +70,9 @@ impl FormField {
     ];
 
     /// The fields of the right column.
-    pub const PROPERTIES: [Self; 5] = [
+    pub const PROPERTIES: [Self; 6] = [
         Self::Type,
+        Self::Status,
         Self::Priority,
         Self::Parent,
         Self::Assignee,
@@ -83,6 +87,7 @@ impl FormField {
             Self::Acceptance => "Acceptance criteria",
             Self::Notes => "Notes",
             Self::Type => "Type",
+            Self::Status => "Status",
             Self::Priority => "Priority",
             Self::Parent => "Parent",
             Self::Assignee => "Assignee",
@@ -93,18 +98,6 @@ impl FormField {
     /// True for a text field with more than one line.
     pub fn is_text(self) -> bool {
         Self::TEXTS.contains(&self)
-    }
-
-    /// The next field, or the previous field. The order wraps around.
-    fn step(self, forward: bool) -> Self {
-        let count = Self::ALL.len();
-        let index = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
-        let next = if forward {
-            (index + 1) % count
-        } else {
-            (index + count - 1) % count
-        };
-        Self::ALL[next]
     }
 }
 
@@ -130,6 +123,8 @@ pub struct EditTarget {
     pub id: BeadId,
     /// The values of the bead when the form opened.
     before: NewBead,
+    /// The status of the bead when the form opened.
+    status: BeadStatus,
 }
 
 /// The state of the bead form.
@@ -144,6 +139,12 @@ pub struct BeadForm {
     pub types: Vec<String>,
     /// The index of the type in `types`.
     pub kind: usize,
+    /// The statuses that the edit form offers: [`STATUS_CHOICES`], and the
+    /// status of the bead when [`STATUS_CHOICES`] does not have it, for
+    /// example `closed`.
+    pub statuses: Vec<BeadStatus>,
+    /// The index of the status in `statuses`.
+    pub status: usize,
     pub priority: u8,
     /// The beads that can be the parent.
     pub parents: Vec<ParentChoice>,
@@ -170,6 +171,8 @@ impl BeadForm {
                 .map(|(name, _)| (*name).to_owned())
                 .collect(),
             kind: 0,
+            statuses: STATUS_CHOICES.iter().map(|(status, _)| *status).collect(),
+            status: 0,
             priority: DEFAULT_PRIORITY,
             parents,
             parent,
@@ -187,9 +190,52 @@ impl BeadForm {
         self.types.get(self.kind).map_or("task", String::as_str)
     }
 
+    /// The selected status.
+    pub fn status_choice(&self) -> BeadStatus {
+        self.statuses
+            .get(self.status)
+            .copied()
+            .unwrap_or(BeadStatus::Open)
+    }
+
+    /// Selects `status`. A status that the form does not offer becomes one
+    /// more choice.
+    fn select_status(&mut self, status: BeadStatus) {
+        self.status = match self.statuses.iter().position(|s| *s == status) {
+            Some(index) => index,
+            None => {
+                self.statuses.push(status);
+                self.statuses.len() - 1
+            }
+        };
+    }
+
     /// The selected parent.
     pub fn parent_choice(&self) -> Option<&ParentChoice> {
         self.parents.get(self.parent?)
+    }
+
+    /// True when the form has `field`. The form for a new bead has no
+    /// Status field: a new bead is open.
+    pub fn has_field(&self, field: FormField) -> bool {
+        field != FormField::Status || self.target.is_some()
+    }
+
+    /// Selects the next field, or the previous field. The order wraps
+    /// around.
+    fn step(&mut self, forward: bool) {
+        let fields: Vec<FormField> = FormField::ALL
+            .into_iter()
+            .filter(|f| self.has_field(*f))
+            .collect();
+        let count = fields.len();
+        let index = fields.iter().position(|f| *f == self.field).unwrap_or(0);
+        let next = if forward {
+            (index + 1) % count
+        } else {
+            (index + count - 1) % count
+        };
+        self.field = fields.get(next).copied().unwrap_or(FormField::Title);
     }
 
     /// The values of the form, without the spaces at the start and at the
@@ -305,7 +351,7 @@ impl BeadForm {
                 (true, true) => area.paragraph_down(),
             });
         if !moved {
-            self.field = self.field.step(down);
+            self.step(down);
         }
     }
 
@@ -333,6 +379,18 @@ impl BeadForm {
                     && let Some(index) = BEAD_TYPES.iter().position(|(_, k)| *k == c)
                 {
                     self.kind = index;
+                }
+            }
+            FormField::Status => {
+                let count = self.statuses.len();
+                if left {
+                    self.status = (self.status + count - 1) % count;
+                } else if right {
+                    self.status = (self.status + 1) % count;
+                } else if let KeyCode::Char(c) = key.code
+                    && let Some((status, _)) = STATUS_CHOICES.iter().find(|(_, k)| *k == c)
+                {
+                    self.select_status(*status);
                 }
             }
             FormField::Priority => {
@@ -379,14 +437,16 @@ fn is_newline(key: KeyEvent) -> bool {
     }
 }
 
-/// The changes from `before` to `after`.
-fn edit_between(before: &NewBead, after: &NewBead) -> BeadEdit {
+/// The changes from the values of `target` to `after` and `status`.
+fn edit_between(target: &EditTarget, after: &NewBead, status: BeadStatus) -> BeadEdit {
     fn changed<T: PartialEq + Clone>(before: &T, after: &T) -> Option<T> {
         (before != after).then(|| after.clone())
     }
+    let before = &target.before;
     BeadEdit {
         title: changed(&before.title, &after.title),
         issue_type: changed(&before.issue_type, &after.issue_type),
+        status: changed(&target.status, &status),
         priority: changed(&before.priority, &after.priority),
         parent: changed(&before.parent, &after.parent),
         description: changed(&before.description, &after.description),
@@ -398,7 +458,8 @@ fn edit_between(before: &NewBead, after: &NewBead) -> BeadEdit {
     }
 }
 
-/// The values with the changes of `edit`.
+/// The values with the changes of `edit`. [`NewBead`] has no status: the
+/// caller selects the status of `edit`.
 fn with_edit(values: NewBead, edit: BeadEdit) -> NewBead {
     NewBead {
         title: edit.title.unwrap_or(values.title),
@@ -436,6 +497,7 @@ impl App {
             return;
         };
         let id = bead.id.clone();
+        let status = bead.status;
         let text = |value: &Option<String>| value.clone().unwrap_or_default();
         let current = NewBead {
             title: bead.title.clone(),
@@ -451,11 +513,15 @@ impl App {
         };
         let mut form = BeadForm::new(self.ancestor_choices(&id), None);
         self.fill_form(&mut form, current);
+        form.select_status(status);
         let before = form.values();
         if let Some((_, edit)) = self.edit_draft.take_if(|(draft, _)| *draft == id) {
+            if let Some(status) = edit.status {
+                form.select_status(status);
+            }
             self.fill_form(&mut form, with_edit(before.clone(), edit));
         }
-        form.target = Some(EditTarget { id, before });
+        form.target = Some(EditTarget { id, before, status });
         self.overlay = Some(Overlay::BeadForm(Box::new(form)));
     }
 
@@ -561,12 +627,13 @@ impl App {
                     };
                     self.flash(Level::Info, text);
                 } else {
-                    self.submit(form.target, values, cmds);
+                    let status = form.status_choice();
+                    self.submit(form.target, values, status, cmds);
                     return None;
                 }
             }
-            KeyCode::Tab => form.field = form.field.step(true),
-            KeyCode::BackTab => form.field = form.field.step(false),
+            KeyCode::Tab => form.step(true),
+            KeyCode::BackTab => form.step(false),
             KeyCode::Down | KeyCode::Up => {
                 let paragraph = key.modifiers == KeyModifiers::ALT;
                 form.arrow(key.code == KeyCode::Down, paragraph);
@@ -576,16 +643,23 @@ impl App {
         Some(Overlay::BeadForm(form))
     }
 
-    /// Creates the bead, or changes the bead of `target`. A change with no
-    /// new value sends nothing.
-    fn submit(&mut self, target: Option<EditTarget>, values: NewBead, cmds: &mut Vec<Cmd>) {
-        let Some(EditTarget { id, before }) = target else {
+    /// Creates the bead, or changes the bead of `target`. A new bead has no
+    /// `status`. A change with no new value sends nothing.
+    fn submit(
+        &mut self,
+        target: Option<EditTarget>,
+        values: NewBead,
+        status: BeadStatus,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        let Some(target) = target else {
             let text = format!("Creating the bead \"{}\"…", values.title);
             self.flash(Level::Info, text);
             cmds.push(Cmd::CreateBead(values));
             return;
         };
-        let edit = edit_between(&before, &values);
+        let edit = edit_between(&target, &values, status);
+        let id = target.id;
         if edit.is_empty() {
             self.flash(Level::Info, format!("No change to {id}."));
         } else {

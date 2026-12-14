@@ -125,17 +125,20 @@ pub trait BeadsClient: Send + Sync {
     /// but the client does not know its id. The next reload shows it.
     async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError>;
 
-    /// Runs `bd update [--title=<title>] [--type=<type>] [--priority=<p>]
-    /// [--parent=<id>] [--description=<text>] [--design=<text>]
-    /// [--acceptance=<text>] [--notes=<text>] [--assignee=<name>]
-    /// [--set-labels=<label>]... -- <id>` with a flag for each field of
-    /// `edit` that is not `None`.
+    /// Runs `bd update [--title=<title>] [--type=<type>] [--status=<status>]
+    /// [--priority=<p>] [--parent=<id>] [--description=<text>]
+    /// [--design=<text>] [--acceptance=<text>] [--notes=<text>]
+    /// [--assignee=<name>] [--set-labels=<label>]... -- <id>` with a flag for
+    /// each field of `edit` that is not `None`.
     ///
     /// The client removes the spaces at the start and at the end of the
     /// title, the type, the text fields and the labels. An edit with no
     /// field, a blank title, a blank type or a priority above
     /// [`NewBead::MAX_PRIORITY`] gives [`BeadsError::InvalidEdit`], and no
-    /// `bd` process runs. `Some(None)` as the parent gives `--parent=`, and
+    /// `bd` process runs. A status that [`BeadsClient::set_status`] refuses
+    /// gives [`BeadsError::StatusNotAllowed`], and no `bd` process runs. The
+    /// status `open` on a closed bead also removes the close time and the
+    /// close reason. `Some(None)` as the parent gives `--parent=`, and
     /// `bd` removes the parent. A blank text field gives an empty flag, for
     /// example `--description=`, and `bd` removes the value. The labels
     /// replace all labels: an empty list gives `--set-labels=`, and `bd`

@@ -447,6 +447,10 @@ pub const FORM_TEXT_HINTS: &[(&str, &str)] =
 pub const FORM_TYPE_HINTS: &[(&str, &str)] =
     &[("←→", "change"), ("t b f e c", "set"), ("tab ↑↓", "field")];
 
+/// The hints while the status field of the bead form is active.
+pub const FORM_STATUS_HINTS: &[(&str, &str)] =
+    &[("←→", "change"), ("o i b d", "set"), ("tab ↑↓", "field")];
+
 /// The hints while the priority field of the bead form is active.
 pub const FORM_PRIORITY_HINTS: &[(&str, &str)] =
     &[("←→", "change"), ("0-4", "set"), ("tab ↑↓", "field")];

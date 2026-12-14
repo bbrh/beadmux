@@ -183,7 +183,9 @@ commit gives `±` again.
   selected bead when it is an epic, else the parent of the selected bead.
   `bdm` selects the new bead in the tree.
 - Edit a bead in the UI (`e`). The same form shows all these fields of the
-  selected bead. The parent choices are no parent, the current parent, and
+  selected bead, and a Status field after the type. `←` and `→` change the
+  status of a bead or an epic, and `o` `i` `b` `d` set it. `open` reopens a
+  closed bead. The parent choices are no parent, the current parent, and
   the parents of the current parent up to the root. `bdm` sends only the
   changed fields to `bd update`.
 - A long text in the editor (`Ctrl-g`). In a text field of the left column

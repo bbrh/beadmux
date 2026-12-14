@@ -2747,6 +2747,7 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     assert_eq!(shown.field, FormField::Title);
     assert_eq!(shown.title.value(), "Session store");
     assert_eq!((shown.issue_type(), shown.priority), ("task", 2));
+    assert_eq!(shown.status_choice(), BeadStatus::InProgress);
     assert!(shown.description.value().starts_with("Store the sessions"));
     assert_eq!(
         (shown.assignee.value(), shown.labels.value()),
@@ -2766,7 +2767,7 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     type_text(&mut app, "Use redis 7");
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'b');
-    update(&mut app, key(KeyCode::Tab));
+    go_to(&mut app, FormField::Priority);
     press(&mut app, '1');
     update(&mut app, key(KeyCode::Tab));
     update(&mut app, key(KeyCode::Right));
@@ -2832,8 +2833,7 @@ fn edit_form_offers_the_ancestors_as_the_parent() {
     assert_eq!(form(&app).issue_type(), "task");
     update(&mut app, key(KeyCode::Left));
     assert_eq!(form(&app).issue_type(), "decision");
-    update(&mut app, key(KeyCode::Tab));
-    update(&mut app, key(KeyCode::Tab));
+    go_to(&mut app, FormField::Parent);
     update(&mut app, key(KeyCode::Left));
     assert_eq!(parent_of_form(&app), None);
     update(&mut app, key(KeyCode::Left));
@@ -2864,6 +2864,96 @@ fn edit_form_offers_the_ancestors_as_the_parent() {
     assert!(app.project_selected());
     assert!(press(&mut app, 'e').is_empty());
     assert!(app.overlay.is_none());
+}
+
+fn status_edit(bead: &str, status: BeadStatus) -> Option<(BeadId, BeadEdit)> {
+    Some((
+        id(bead),
+        BeadEdit {
+            status: Some(status),
+            ..BeadEdit::default()
+        },
+    ))
+}
+
+#[test]
+fn edit_form_changes_the_status_of_a_bead_and_an_epic() {
+    let mut app = loaded(120, 30);
+    // The new bead form has no Status field: Tab goes from Type to Priority.
+    press(&mut app, '+');
+    assert!(!form(&app).has_field(FormField::Status));
+    go_to(&mut app, FormField::Type);
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(form(&app).field, FormField::Priority);
+    update(&mut app, key(KeyCode::BackTab));
+    assert_eq!(form(&app).field, FormField::Type);
+    update(&mut app, key(KeyCode::Esc));
+
+    // The edit form selects the status of the bead. Tab goes from Type to
+    // Status, then to Priority.
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    assert!(form(&app).has_field(FormField::Status));
+    go_to(&mut app, FormField::Type);
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(form(&app).field, FormField::Status);
+    assert_eq!(form(&app).status_choice(), BeadStatus::InProgress);
+    let status = |app: &mut App, code: KeyCode| {
+        update(app, key(code));
+        form(app).status_choice()
+    };
+    assert_eq!(status(&mut app, KeyCode::Right), BeadStatus::Blocked);
+    assert_eq!(status(&mut app, KeyCode::Right), BeadStatus::Deferred);
+    assert_eq!(status(&mut app, KeyCode::Right), BeadStatus::Open, "wraps");
+    assert_eq!(status(&mut app, KeyCode::Left), BeadStatus::Deferred);
+    assert_eq!(status(&mut app, KeyCode::Char('i')), BeadStatus::InProgress);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(edit_of(&cmds), None, "the same status is no change");
+    assert_eq!(flash_text(&app), "No change to bdtest-hkd.2.");
+
+    press(&mut app, 'e');
+    go_to(&mut app, FormField::Status);
+    assert_eq!(status(&mut app, KeyCode::Char('b')), BeadStatus::Blocked);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let blocked = status_edit("bdtest-hkd.2", BeadStatus::Blocked);
+    assert_eq!(edit_of(&cmds), blocked);
+    assert_eq!(flash_text(&app), "Changing bdtest-hkd.2…");
+
+    // After a failure, the next form has the status of the change again.
+    let (bead, edit) = blocked.clone().unwrap();
+    let action = BeadAction::Edit { bead, edit };
+    let failed = Msg::BeadActionDone(action, Err("bd: database is locked".to_owned()));
+    update(&mut app, failed);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'e');
+    assert_eq!(form(&app).status_choice(), BeadStatus::Blocked);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(edit_of(&cmds), blocked);
+
+    // An epic.
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, 'e');
+    assert_eq!(form(&app).status_choice(), BeadStatus::Open);
+    go_to(&mut app, FormField::Status);
+    assert_eq!(status(&mut app, KeyCode::Char('d')), BeadStatus::Deferred);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        edit_of(&cmds),
+        status_edit("bdtest-hkd", BeadStatus::Deferred)
+    );
+
+    // A closed bead: `closed` is one more choice, and `open` reopens it.
+    press(&mut app, 'a');
+    select(&mut app, "bdtest-a91");
+    press(&mut app, 'e');
+    let statuses = &form(&app).statuses;
+    assert_eq!(statuses.len(), STATUS_CHOICES.len() + 1);
+    assert_eq!(statuses.last(), Some(&BeadStatus::Closed));
+    assert_eq!(form(&app).status_choice(), BeadStatus::Closed);
+    go_to(&mut app, FormField::Status);
+    assert_eq!(status(&mut app, KeyCode::Right), BeadStatus::Open);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(edit_of(&cmds), status_edit("bdtest-a91", BeadStatus::Open));
 }
 
 /// Runs the editor of the one `Cmd::OpenEditor` in `cmds`, as the main

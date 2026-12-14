@@ -271,6 +271,7 @@ async fn writes_send_the_actor_and_the_changes() {
     client.create(&NewBead::task("Root")).await.unwrap();
     let edit = BeadEdit {
         title: Some("Renamed".to_owned()),
+        status: Some(BeadStatus::Deferred),
         parent: Some(None),
         description: Some(String::new()),
         design: Some("How".to_owned()),
@@ -331,7 +332,8 @@ async fn writes_send_the_actor_and_the_changes() {
         (
             "PATCH",
             "/v0/beads/issues/t-1",
-            json!({"actor": "tester", "patch": {"title": "Renamed", "parent_id": "", "description": "",
+            json!({"actor": "tester", "patch": {"title": "Renamed", "status": "deferred",
+                   "parent_id": "", "description": "",
                    "design": "How", "acceptance_criteria": "", "notes": "", "assignee": "",
                    "labels": []}}),
         ),
