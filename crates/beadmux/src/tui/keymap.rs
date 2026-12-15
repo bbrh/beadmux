@@ -70,6 +70,7 @@ pub enum When {
     MapLayout,
     /// The map of the beads is in the time mode.
     MapTime,
+    Activity,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -170,6 +171,17 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             (EXIT_KEY, "End the time mode", When::MapTime),
             ("esc", "Go back to the tree", When::MapLayout),
             (EXIT_KEY, "Go back to the tree", When::MapLayout),
+        ],
+    ),
+    (
+        "Activity",
+        &[
+            ("v", "Show Today, Yesterday or 7 days", When::Activity),
+            (
+                "[ ]",
+                "Go back or forward one day or one week",
+                When::Activity,
+            ),
         ],
     ),
     (
@@ -350,6 +362,8 @@ pub const PR_HINTS: &[(&str, &str)] = &[
     ("/", "filter"),
     ("q", "quit"),
 ];
+
+pub const ACTIVITY_HINTS: &[(&str, &str)] = &[("v", "view"), ("[ ]", "period")];
 
 /// The hints for the row of the map of the beads.
 pub const MAP_ROW_HINTS: &[(&str, &str)] = &[

@@ -2869,6 +2869,9 @@ impl App {
         if self.diff_view.is_some() && self.on_diff_key(key) {
             return;
         }
+        if self.activity_selected() && self.activity.change_window(key.code) {
+            return;
+        }
         if self.map.focus && self.on_map_key(key) {
             return;
         }

@@ -4,6 +4,7 @@ use beadmux_core::activity::{self, Digest, Item, PullRequests, Subject, View, Wi
 use beadmux_core::config::PrScope;
 use beadmux_core::pr_list::MergedPullRequest;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -13,11 +14,40 @@ use super::{layout, text, theme, view};
 
 #[derive(Debug, Default)]
 pub struct ActivityState {
+    view: View,
+    periods: u32,
+    merges: Merges,
+}
+
+#[derive(Debug, Default)]
+struct Merges {
     scope: PrScope,
-    loading: bool,
-    loaded_at: Option<DateTime<Utc>>,
-    merged: Vec<MergedPullRequest>,
+    loading: Option<NaiveDate>,
+    loaded: Option<(NaiveDate, DateTime<Utc>)>,
+    list: Vec<MergedPullRequest>,
     stale: bool,
+}
+
+impl ActivityState {
+    pub fn change_window(&mut self, key: KeyCode) -> bool {
+        match key {
+            KeyCode::Char('v') => {
+                self.view = match self.view {
+                    View::Today => View::Yesterday,
+                    View::Yesterday => View::Week,
+                    View::Week => View::Today,
+                };
+                self.periods = 0;
+            }
+            KeyCode::Char('[') if self.view == View::Today => self.view = View::Yesterday,
+            KeyCode::Char('[') => self.periods = self.periods.saturating_add(1),
+            KeyCode::Char(']') if self.periods > 0 => self.periods -= 1,
+            KeyCode::Char(']') if self.view == View::Yesterday => self.view = View::Today,
+            KeyCode::Char(']') => {}
+            _ => return false,
+        }
+        true
+    }
 }
 
 impl App {
@@ -30,38 +60,44 @@ impl App {
     }
 
     fn activity_window(&self) -> Window {
-        Window::new(self.local_day(), View::Today, 0)
+        Window::new(self.local_day(), self.activity.view, self.activity.periods)
+    }
+
+    fn merged_since(&self) -> NaiveDate {
+        // The first local day can start on the previous UTC date.
+        self.activity_window()
+            .first
+            .and_time(NaiveTime::MIN)
+            .checked_sub_offset(self.local_offset)
+            .map_or(NaiveDate::MIN, |midnight| midnight.date())
     }
 
     pub(super) fn sync_activity(&mut self, cmds: &mut Vec<Cmd>) {
         let scope = self.prs.scope;
-        if self.activity.scope != scope {
-            self.activity = ActivityState {
+        if self.activity.merges.scope != scope {
+            self.activity.merges = Merges {
                 scope,
-                loading: self.activity.loading,
-                ..ActivityState::default()
+                loading: self.activity.merges.loading,
+                ..Merges::default()
             };
         }
         if !self.activity_selected()
             || !self.right_visible()
             || !layout::fits(self.screen)
             || !self.pr_list_on()
-            || self.activity.loading
-            || self
-                .activity
-                .loaded_at
-                .is_some_and(|at| self.clock - at < PR_INTERVAL)
+            || self.activity.merges.loading.is_some()
         {
             return;
         }
-        // The first local day can start on the previous UTC date.
-        let since = self
-            .activity_window()
-            .first
-            .and_time(NaiveTime::MIN)
-            .checked_sub_offset(self.local_offset)
-            .map_or(NaiveDate::MIN, |midnight| midnight.date());
-        self.activity.loading = true;
+        let since = self.merged_since();
+        let merges = &mut self.activity.merges;
+        if merges
+            .loaded
+            .is_some_and(|(first, at)| first <= since && self.clock - at < PR_INTERVAL)
+        {
+            return;
+        }
+        merges.loading = Some(since);
         cmds.push(Cmd::LoadMergedPrs { scope, since });
     }
 
@@ -70,14 +106,17 @@ impl App {
         scope: PrScope,
         result: Result<Vec<MergedPullRequest>, String>,
     ) {
-        self.activity.loading = false;
+        let merges = &mut self.activity.merges;
+        let Some(since) = merges.loading.take() else {
+            return;
+        };
         if scope != self.prs.scope {
             return;
         }
-        self.activity.loaded_at = Some(self.clock);
-        self.activity.stale = result.is_err();
+        merges.loaded = Some((since, self.clock));
+        merges.stale = result.is_err();
         if let Ok(list) = result {
-            self.activity.merged = list;
+            merges.list = list;
         }
     }
 
@@ -86,7 +125,7 @@ impl App {
         let prs = if self.pr_list_on() {
             PullRequests {
                 open: self.prs.all(),
-                merged: &self.activity.merged,
+                merged: &self.activity.merges.list,
             }
         } else {
             PullRequests::default()
@@ -101,12 +140,40 @@ impl App {
     }
 }
 
-fn title(app: &App, digest: &Digest<'_>) -> Line<'static> {
-    let mut spans = vec![Span::styled(" Activity · Today ", theme::accent())];
+fn title(app: &App, digest: &Digest<'_>, width: u16) -> Line<'static> {
+    let window = app.activity_window();
+    let label = match app.activity.view {
+        View::Today => "Today",
+        View::Yesterday if app.activity.periods == 0 => "Yesterday",
+        View::Yesterday => "Day",
+        View::Week => "7 days",
+    };
     let prs = app.pr_list_on();
-    if app.beads_error.is_some() || (prs && (app.activity.stale || app.prs.error.is_some())) {
+    let stale = app.beads_error.is_some()
+        || (prs && (app.activity.merges.stale || app.prs.error.is_some()));
+    let available = usize::from(width).saturating_sub(if stale { 8 } else { 0 });
+    let dates = if window.first == window.last {
+        window.first.to_string()
+    } else if available < 44 {
+        format!(
+            "{}–{}",
+            window.first.format("%m-%d"),
+            window.last.format("%m-%d")
+        )
+    } else {
+        format!("{}–{}", window.first, window.last)
+    };
+    let mut spans = Vec::new();
+    if available >= label.len() + text::width(&dates) + 17 {
+        spans.push(Span::styled(" Activity · ", theme::accent()));
+    } else {
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled(format!("{label} "), theme::accent()));
+    if stale {
         spans.push(Span::styled("· stale ", theme::error()));
     }
+    spans.push(Span::raw(format!("· {dates} ")));
     let mut counts = format!(
         "· ✓{} ○{} ~{}",
         digest.closed.len(),
@@ -125,7 +192,7 @@ fn title(app: &App, digest: &Digest<'_>) -> Line<'static> {
     Line::from(spans)
 }
 
-fn item_line(item: &Item<'_>, glyph: char, width: u16) -> Line<'static> {
+fn item_line(item: &Item<'_>, glyph: char, width: u16, week: bool) -> Line<'static> {
     let (mark, id, title) = match item.subject {
         Subject::Bead(bead) => (
             Span::styled(glyph.to_string(), theme::accent()),
@@ -159,7 +226,14 @@ fn item_line(item: &Item<'_>, glyph: char, width: u16) -> Line<'static> {
             )
         }
     };
-    let time = item.at.format("%H:%M").to_string();
+    let time = item
+        .at
+        .format(if week && width >= 32 {
+            "%m-%d %H:%M"
+        } else {
+            "%H:%M"
+        })
+        .to_string();
     let space = usize::from(width).saturating_sub(time.len() + 5);
     let id = text::truncate(&id, space.saturating_sub(1));
     let room = space.saturating_sub(text::width(&id) + 1);
@@ -176,7 +250,12 @@ fn item_line(item: &Item<'_>, glyph: char, width: u16) -> Line<'static> {
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     let d = app.activity_digest();
     // Draw the title here so the title and the rows use the same digest.
-    buf.set_line(area.x - 1, area.y - 1, &title(app, &d), area.width + 1);
+    buf.set_line(
+        area.x - 1,
+        area.y - 1,
+        &title(app, &d, area.width),
+        area.width + 1,
+    );
     let prs = app.pr_list_on();
     let groups = [
         ("Closed", '✓', &d.closed, false),
@@ -186,7 +265,11 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             "PRs merged",
             '⇡',
             &d.merged,
-            prs && app.activity.loaded_at.is_none(),
+            prs && app
+                .activity
+                .merges
+                .loaded
+                .is_none_or(|(first, _)| first > app.merged_since()),
         ),
         (
             "PRs opened",
@@ -197,6 +280,22 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
         ("Agent sessions", '●', &d.sessions, false),
     ];
     let mut y = area.y;
+    for day in &d.days {
+        if y == area.bottom() {
+            break;
+        }
+        let merged = if prs {
+            format!(" ⇡{}", day.merged)
+        } else {
+            String::new()
+        };
+        let row = Line::from(vec![
+            Span::styled(day.date.format("%a %m-%d").to_string(), theme::dim()),
+            Span::raw(format!("  ✓{} ○{}{merged}", day.closed, day.created)),
+        ]);
+        buf.set_line(area.x, y, &row, area.width);
+        y += 1;
+    }
     let mut hidden = 0;
     for (name, glyph, items, loading) in groups {
         if items.is_empty() && !loading {
@@ -219,7 +318,12 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             if y == area.bottom() {
                 hidden += 1;
             } else {
-                buf.set_line(area.x, y, &item_line(item, glyph, area.width), area.width);
+                buf.set_line(
+                    area.x,
+                    y,
+                    &item_line(item, glyph, area.width, !d.days.is_empty()),
+                    area.width,
+                );
                 y += 1;
             }
         }
@@ -241,7 +345,6 @@ mod tests {
     use crate::tui::app::{Msg, update};
     use crate::tui::testutil::{clock, key, loaded, press, with_prs};
     use chrono::{FixedOffset, TimeDelta};
-    use crossterm::event::KeyCode;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -367,6 +470,81 @@ mod tests {
         );
         update(&mut app, key(KeyCode::Esc));
         assert_eq!(load(&update(&mut app, tick(200))), None);
+    }
+
+    #[test]
+    fn v_cycles_the_views_and_the_week_starts_with_seven_daily_counts() {
+        let mut app = with_prs(130, 36);
+        let mut beads = crate::tui::testutil::beads();
+        beads[0].created_at = clock() - TimeDelta::days(6);
+        update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+        select_activity(&mut app);
+        update(&mut app, merged());
+        assert!(draw(&app).contains("Today · 2026-12-04"));
+        let cmds = press(&mut app, 'v');
+        assert_eq!(
+            load(&cmds),
+            Some((PrScope::Mine, "2026-12-03".parse().unwrap()))
+        );
+        let yesterday = draw(&app);
+        assert!(yesterday.contains("Yesterday · 2026-12-03"));
+        assert!(yesterday.contains("Closed · 1"));
+        assert!(!yesterday.contains("Agent sessions"));
+        // The load for the week waits for the load for yesterday.
+        assert_eq!(load(&press(&mut app, 'v')), None);
+        let cmds = update(&mut app, merged());
+        assert_eq!(
+            load(&cmds),
+            Some((PrScope::Mine, "2026-11-28".parse().unwrap()))
+        );
+        update(&mut app, merged());
+        let week = draw(&app);
+        assert!(week.contains("7 days · 2026-11-28–2026-12-04"), "{week}");
+        for (row, expected) in [
+            "Fri 12-04  ✓0 ○0 ⇡1",
+            "Thu 12-03  ✓1 ○0 ⇡0",
+            "Wed 12-02  ✓0 ○0 ⇡0",
+            "Tue 12-01  ✓0 ○0 ⇡0",
+            "Mon 11-30  ✓0 ○0 ⇡0",
+            "Sun 11-29  ✓0 ○0 ⇡0",
+            "Sat 11-28  ✓0 ○1 ⇡0",
+            "Closed · 1",
+            "12-03 10:04",
+            "Created · 1",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                week.lines().nth(row + 1).unwrap().contains(expected),
+                "{expected}\n{week}"
+            );
+        }
+        assert_eq!(load(&press(&mut app, 'v')), None, "the list covers today");
+        assert!(draw(&app).contains("Today · 2026-12-04"));
+    }
+
+    #[test]
+    fn brackets_move_whole_periods_up_to_today_and_off_omits_merged_counts() {
+        let mut app = loaded(120, 26);
+        select_activity(&mut app);
+        for (key, date) in [
+            (']', "Today · 2026-12-04"),
+            ('[', "Yesterday · 2026-12-03"),
+            ('[', "Day · 2026-12-02"),
+            (']', "Yesterday · 2026-12-03"),
+            (']', "Today · 2026-12-04"),
+            ('v', "Yesterday · 2026-12-03"),
+            ('v', "7 days · 2026-11-28–2026-12-04"),
+            ('[', "7 days · 2026-11-21–2026-11-27"),
+            (']', "7 days · 2026-11-28–2026-12-04"),
+            (']', "7 days · 2026-11-28–2026-12-04"),
+        ] {
+            assert_eq!(load(&press(&mut app, key)), None);
+            let frame = draw(&app);
+            assert!(frame.contains(date), "{date}\n{frame}");
+            assert!(!frame.contains('⇡'));
+        }
     }
 
     #[test]

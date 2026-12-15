@@ -218,6 +218,7 @@ fn usable(app: &App, when: When) -> bool {
         When::Diff => app.diff_view.is_some() || app.diff_target().is_some(),
         When::DiffOpen => app.diff_view.is_some(),
         When::MapRow => app.map_selected() && !app.map.focus,
+        When::Activity => app.activity_selected(),
         When::MapFocus => app.map.focus,
         When::MapLayout => app.map.focus && app.map_time().is_none(),
         When::MapTime => app.map_time().is_some(),

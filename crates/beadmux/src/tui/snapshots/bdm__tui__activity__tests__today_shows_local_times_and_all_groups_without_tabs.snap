@@ -2,7 +2,7 @@
 source: crates/beadmux/src/tui/activity.rs
 expression: frame
 ---
-"╭ beads · demo · 7 open · 2 agents ───────────────┬ Activity · Today · ✓1 ○1 ~3 ⇡1 ↑4 ●2 ────────────────────────────────────╮"
+"╭ beads · demo · 7 open · 2 agents ───────────────┬ Activity · Today · 2026-12-04 · ✓1 ○1 ~3 ⇡1 ↑4 ●2 ───────────────────────╮"
 "│ ⌂ Project root                                  │ Closed · 1                                                               │"
 "│   + Start in the project root                   │   ✓ bdtest-a91 Fix typo in footer                                  12:04 │"
 "│ ◇ Map of the beads                              │ Created · 1                                                              │"
@@ -28,5 +28,5 @@ expression: frame
 "│                                                 │                                                                          │"
 "│                                                 │                                                                          │"
 "├─────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────┤"
-"│ j k move  Ctrl-z full screen  ? help                                                                          bd ✓  tmux ✓ │"
+"│ v view  [ ] period  Ctrl-z full screen  ? help                                                                bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

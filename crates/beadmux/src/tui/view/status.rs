@@ -161,7 +161,7 @@ fn bead_hints(app: &App) -> Hints {
     }
     if app.activity_selected() {
         return Hints {
-            set: vec![("j k", "move")],
+            set: keymap::ACTIVITY_HINTS.to_vec(),
             last: Some(keymap::HELP_HINT),
         };
     }
