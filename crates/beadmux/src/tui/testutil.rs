@@ -10,7 +10,9 @@ use beadmux_core::config::{AgentSection, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
-use beadmux_core::{AgentRegistry, AgentSession, AgentStatus, Worktree, session_name_for_bead};
+use beadmux_core::{
+    AgentRegistry, AgentSession, AgentStatus, Config, Worktree, session_name_for_bead,
+};
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -180,7 +182,10 @@ pub fn init(width: u16, height: u16) -> AppInit {
         clock: clock(),
         local_offset: Utc.fix(),
         screen: (width, height),
-        agents: AgentChoice::all(&AgentRegistry::builtin().expect("built-in agents")),
+        agents: AgentChoice::all(
+            &AgentRegistry::builtin().expect("built-in agents"),
+            &Config::default(),
+        ),
         default_agent: "claude".to_owned(),
         window: None,
     }

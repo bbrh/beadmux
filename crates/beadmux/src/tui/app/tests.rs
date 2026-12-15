@@ -3164,6 +3164,7 @@ fn project_start(cmds: &[Cmd]) -> Option<((u16, u16), bool)> {
             size,
             allow_more,
             agent: None,
+            effort: None,
         } => Some((*size, *allow_more)),
         _ => None,
     })
@@ -3350,6 +3351,7 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
         size: app.pane_size(),
         allow_more: false,
         agent: Some("claude".to_owned()),
+        effort: None,
     }));
     assert!(app.overlay.is_none());
     press(&mut app, 'j');
@@ -3512,6 +3514,7 @@ fn the_agent_keys_on_the_title_row_ask_for_a_session_row() {
         size: app.pane_size(),
         allow_more: false,
         agent: Some("claude".to_owned()),
+        effort: None,
     }));
     assert!(app.project_selected() && !app.title_selected());
     update(
@@ -3780,6 +3783,17 @@ fn start_form(app: &App) -> &StartForm {
     }
 }
 
+/// Moves to the field `field` of the start window with `Tab`.
+fn tab_to(app: &mut App, field: StartField) {
+    for _ in 0..start_form(app).fields().len() {
+        if start_form(app).field == field {
+            return;
+        }
+        update(app, key(KeyCode::Tab));
+    }
+    panic!("no field {field:?}");
+}
+
 #[test]
 fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
     let mut app = loaded(120, 30);
@@ -3790,6 +3804,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
     let form = start_form(&app);
     assert_eq!(form.start, 0, "the default agent");
     assert_eq!(form.field, StartField::Start);
+    assert_eq!(form.effort, Some(0), "no setting agents.claude.effort");
     assert!(form.worktree, "the setting agent.worktree");
     assert!(form.prompt);
     assert_eq!(form.default_branch, "bead/bdtest-k2m.1");
@@ -3798,6 +3813,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         form.fields(),
         [
             StartField::Start,
+            StartField::Effort,
             StartField::Directory,
             StartField::Branch,
             StartField::Prompt
@@ -3865,12 +3881,19 @@ fn the_start_window_changes_the_agent_the_directory_the_branch_and_the_prompt() 
     press(&mut app, 'k');
     assert_eq!(start_form(&app).start, 1);
     update(&mut app, key(KeyCode::Down));
+    assert_eq!(start_form(&app).field, StartField::Effort);
+    update(&mut app, key(KeyCode::Down));
     assert_eq!(start_form(&app).field, StartField::Directory);
     update(&mut app, key(KeyCode::Right));
     assert!(!start_form(&app).worktree);
     assert_eq!(
         start_form(&app).fields(),
-        [StartField::Start, StartField::Directory, StartField::Prompt],
+        [
+            StartField::Start,
+            StartField::Effort,
+            StartField::Directory,
+            StartField::Prompt
+        ],
         "the project root has no branch"
     );
     update(&mut app, key(KeyCode::Left));
@@ -3907,7 +3930,7 @@ fn the_start_window_changes_the_agent_the_directory_the_branch_and_the_prompt() 
     // The project root sends `Some(false)` and no branch.
     select(&mut app, "bdtest-q7d");
     press(&mut app, 't');
-    update(&mut app, key(KeyCode::Tab));
+    tab_to(&mut app, StartField::Directory);
     press(&mut app, 'l');
     let cmds = update(&mut app, key(KeyCode::Enter));
     let (_, options) = start_options(&cmds).expect("start");
@@ -3925,8 +3948,7 @@ fn a_branch_that_is_not_valid_keeps_the_start_window_open() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
-    update(&mut app, key(KeyCode::Tab));
-    update(&mut app, key(KeyCode::Tab));
+    tab_to(&mut app, StartField::Branch);
     type_text(&mut app, "main");
     assert_eq!(start_form(&app).session_name(), None, "no prefix");
     update(&mut app, key(KeyCode::Tab));
@@ -3956,13 +3978,13 @@ fn the_start_window_sends_a_worktree_only_against_the_setting() {
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
     assert!(!start_form(&app).worktree);
-    assert_eq!(start_form(&app).fields().len(), 3, "no branch field");
+    assert!(!start_form(&app).has_branch());
     let cmds = update(&mut app, key(KeyCode::Enter));
     let (_, options) = start_options(&cmds).expect("start");
     assert_eq!(options.worktree, None);
     select(&mut app, "bdtest-q7d");
     press(&mut app, 't');
-    update(&mut app, key(KeyCode::Tab));
+    tab_to(&mut app, StartField::Directory);
     press(&mut app, 'h');
     let cmds = update(&mut app, key(KeyCode::Enter));
     let (_, options) = start_options(&cmds).expect("start");
@@ -4029,8 +4051,7 @@ fn the_start_window_asks_before_a_second_agent_and_keeps_the_choices() {
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 't');
     press(&mut app, 'l');
-    update(&mut app, key(KeyCode::Tab));
-    update(&mut app, key(KeyCode::Tab));
+    tab_to(&mut app, StartField::Branch);
     type_text(&mut app, "fix/two");
     assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
     assert!(matches!(
@@ -4057,12 +4078,12 @@ fn the_start_window_on_the_project_section_starts_a_project_session() {
     assert_eq!(form.row(), StartRow::Project);
     assert_eq!(
         form.fields(),
-        [StartField::Start, StartField::Directory],
+        [StartField::Start, StartField::Effort, StartField::Directory],
         "a project session has no worktree and no prompt"
     );
     press(&mut app, 'j');
     // The directory of a project session does not change.
-    update(&mut app, key(KeyCode::Tab));
+    tab_to(&mut app, StartField::Directory);
     press(&mut app, 'l');
     assert!(!start_form(&app).has_branch());
     let cmds = update(&mut app, key(KeyCode::Enter));
@@ -4070,8 +4091,171 @@ fn the_start_window_on_the_project_section_starts_a_project_session() {
         size: app.pane_size(),
         allow_more: false,
         agent: Some("codex".to_owned()),
+        effort: None,
     }));
     assert_eq!(flash_text(&app), "Starting Codex on the project root…");
+}
+
+fn level(level: &str) -> Option<EffortChoice> {
+    Some(EffortChoice::Level(level.to_owned()))
+}
+
+/// An app with the setting `agents.claude.effort`.
+fn with_claude_effort(effort: &str) -> App {
+    let mut init = testutil::init(120, 30);
+    let claude = init.agents.iter_mut().find(|a| a.id == "claude");
+    claude.expect("claude").effort = Some(effort.to_owned());
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    update(&mut app, Msg::Sessions(sessions()));
+    app
+}
+
+#[test]
+fn the_effort_field_shows_only_for_an_agent_with_effort_levels() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    let has_effort = |app: &App| start_form(app).fields().contains(&StartField::Effort);
+    let shown: Vec<(Option<String>, bool)> = (0..4)
+        .map(|_| {
+            let agent = start_form(&app).agent().map(|a| a.id.clone());
+            let shown = (agent, has_effort(&app));
+            press(&mut app, 'l');
+            shown
+        })
+        .collect();
+    let agent = |id: &str| Some(id.to_owned());
+    assert_eq!(
+        shown,
+        [
+            (agent("claude"), true),
+            (agent("codex"), true),
+            (agent("opencode"), false),
+            (None, false),
+        ]
+    );
+
+    // Without the field, the next field is the directory.
+    press(&mut app, 'h');
+    assert!(start_form(&app).terminal());
+    press(&mut app, 'h');
+    for _ in 0..2 {
+        update(&mut app, key(KeyCode::Tab));
+        assert_eq!(start_form(&app).field, StartField::Directory);
+        update(&mut app, key(KeyCode::BackTab));
+        press(&mut app, 'l');
+    }
+}
+
+#[test]
+fn a_change_of_the_agent_resets_the_effort() {
+    let mut app = with_claude_effort("high");
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    assert_eq!(start_form(&app).effort, Some(3), "the setting");
+    tab_to(&mut app, StartField::Effort);
+    // The order is Default, low, medium, high, xhigh, max, and it wraps.
+    for expected in [4, 5, 0, 1] {
+        press(&mut app, 'l');
+        assert_eq!(start_form(&app).effort, Some(expected));
+    }
+    update(&mut app, key(KeyCode::Left));
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(start_form(&app).effort, Some(5));
+    tab_to(&mut app, StartField::Start);
+    press(&mut app, 'l');
+    assert_eq!(start_form(&app).effort, Some(0), "codex has no setting");
+    press(&mut app, 'h');
+    assert_eq!(start_form(&app).effort, Some(3), "the setting of claude");
+}
+
+#[test]
+fn the_effort_goes_into_a_bead_start_and_a_project_start() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Effort);
+    press(&mut app, 'h');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.agent.as_deref(), Some("claude"));
+    assert_eq!(options.effort, level("max"));
+
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    press(&mut app, 'j');
+    tab_to(&mut app, StartField::Effort);
+    press(&mut app, 'l');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(cmds.contains(&Cmd::StartProject {
+        size: app.pane_size(),
+        allow_more: false,
+        agent: Some("codex".to_owned()),
+        effort: level("low"),
+    }));
+}
+
+#[test]
+fn the_start_confirmation_keeps_the_effort() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Effort);
+    press(&mut app, 'l');
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmStart { .. })));
+    let cmds = press(&mut app, 'y');
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.effort, level("low"));
+    assert!(options.allow_more);
+}
+
+#[test]
+fn the_default_effort_gives_no_flag_against_the_setting() {
+    let mut app = with_claude_effort("low");
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Effort);
+    press(&mut app, 'h');
+    assert_eq!(start_form(&app).effort, Some(0));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.effort, Some(EffortChoice::NoFlag));
+
+    // The start window without a change, `w` and `P` use the setting.
+    select(&mut app, "bdtest-q7d");
+    let (_, options) = start_options(&press_start(&mut app)).expect("start");
+    assert_eq!(options.effort, None);
+    let mut app = with_claude_effort("low");
+    select(&mut app, "bdtest-k2m.1");
+    let (_, options) = start_options(&press(&mut app, 'w')).expect("start");
+    assert_eq!(options.effort, None);
+    assert!(project_start(&press(&mut app, 'P')).is_some());
+}
+
+#[test]
+fn a_setting_with_an_unknown_effort_stays_until_the_operator_selects_one() {
+    let mut app = with_claude_effort("huge");
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    assert_eq!(start_form(&app).effort, None, "no choice is selected");
+    // The start without a change uses the setting, so it gives the error.
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.effort, None);
+
+    select(&mut app, "bdtest-q7d");
+    for (c, index, effort) in [('l', 0, Some(EffortChoice::NoFlag)), ('h', 5, level("max"))] {
+        press(&mut app, 't');
+        tab_to(&mut app, StartField::Effort);
+        press(&mut app, c);
+        assert_eq!(start_form(&app).effort, Some(index));
+        let cmds = update(&mut app, key(KeyCode::Enter));
+        let (_, options) = start_options(&cmds).expect("start");
+        assert_eq!(options.effort, effort);
+        app.starting.clear();
+    }
 }
 
 #[test]

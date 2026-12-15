@@ -342,6 +342,7 @@ impl Executor {
                 size,
                 allow_more,
                 agent,
+                effort,
             } => {
                 if self.runtime.is_none() {
                     let _ = self.tx.send(Msg::AgentFailed {
@@ -359,7 +360,7 @@ impl Executor {
                     no_wrapper: false,
                     branch: None,
                     no_prompt: false,
-                    effort: None,
+                    effort,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -1488,7 +1489,7 @@ mod tests {
     use super::*;
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
     use beadmux_beads::{BeadEdit, BeadStatus};
-    use beadmux_core::EffortChoice;
+    use beadmux_core::{EffortChoice, ReviewBrief};
 
     #[test]
     fn resize_waits_for_the_capture_interval_of_the_same_session() {
@@ -1614,6 +1615,7 @@ mod tests {
             size: (80, 24),
             allow_more: false,
             agent: Some("codex".to_owned()),
+            effort: None,
         });
         assert_eq!(
             next_failure(&mut rx).await,
@@ -1692,17 +1694,41 @@ mod tests {
             error.starts_with("the OpenCode agent has no sandbox"),
             "{error}"
         );
-        // An effort that the agent does not have fails there too.
+        // An effort that the agent does not have fails there too, and also
+        // for a review session and a project session.
+        let effort = Some(EffortChoice::Level("huge".to_owned()));
         let mut unknown_effort = start(None);
         if let Cmd::StartAgent { options, .. } = &mut unknown_effort {
-            options.effort = Some(EffortChoice::Level("huge".to_owned()));
+            options.effort = effort.clone();
         }
-        exec.run(unknown_effort);
-        let (_, error) = next_failure(&mut rx).await;
-        assert!(
-            error.starts_with("the effort \"huge\" is not valid"),
-            "{error}"
-        );
+        let review = Cmd::StartReview {
+            key: BeadId::from("#7"),
+            bead: None,
+            review: ReviewBrief::default(),
+            options: StartOptions {
+                effort: effort.clone(),
+                ..StartOptions::default()
+            },
+        };
+        let project = Cmd::StartProject {
+            size: (80, 24),
+            allow_more: false,
+            agent: None,
+            effort,
+        };
+        for (cmd, row) in [
+            (unknown_effort, "x-1"),
+            (review, "#7"),
+            (project, PROJECT_ID.as_str()),
+        ] {
+            exec.run(cmd);
+            let (bead, error) = next_failure(&mut rx).await;
+            assert_eq!(bead, row);
+            assert!(
+                error.starts_with("the effort \"huge\" is not valid"),
+                "{error}"
+            );
+        }
         assert_eq!(client.calls(FakeOp::Show), 0);
         assert_eq!(client.calls(FakeOp::Claim), 0);
 

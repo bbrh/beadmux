@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
-use beadmux_core::{CoreError, session_name_for_bead};
+use beadmux_core::{CoreError, EffortChoice, session_name_for_bead};
 
 use crate::brief;
 use crate::context::{AgentCli, AppContext};
@@ -88,6 +88,8 @@ pub struct StartArgs {
     pub agent: Option<String>,
     /// Start a bead agent without the setting `agent.wrapper`.
     pub no_wrapper: bool,
+    /// `None`: the setting `agents.<id>.effort`.
+    pub effort: Option<EffortChoice>,
 }
 
 /// `bdm start <bead>` starts an agent on a bead. `bdm start --next` starts
@@ -107,7 +109,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     let beads = ctx.beads.as_ref();
     if args.target != StartTarget::Project {
         // Before the claim, as the CLI check.
-        runtime.check_bead_start(args.agent.as_deref(), None)?;
+        runtime.check_bead_start(args.agent.as_deref(), args.effort.as_ref())?;
     }
     let (id, prepared) = match &args.target {
         StartTarget::Project => return start_project(runtime, args).await,
@@ -142,7 +144,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         no_wrapper: args.no_wrapper,
         branch: None,
         no_prompt: false,
-        effort: None,
+        effort: args.effort.clone(),
     };
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
@@ -176,7 +178,7 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
         no_wrapper: false,
         branch: None,
         no_prompt: false,
-        effort: None,
+        effort: args.effort.clone(),
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {

@@ -15,6 +15,7 @@ use ratatui::style::Modifier;
 use super::render;
 use crate::tui::app::{App, Msg, update};
 use crate::tui::exec::to_text;
+use crate::tui::layout;
 use crate::tui::testutil::{
     self, beads, clock, ctrl, key, loaded, press, press_start, select, session, type_text,
 };
@@ -481,15 +482,16 @@ fn start_window_of_a_bead_a_terminal_and_the_project_section() {
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
     press(&mut app, 'j');
-    update(&mut app, key(KeyCode::Tab));
-    update(&mut app, key(KeyCode::Tab));
+    for _ in 0..3 {
+        update(&mut app, key(KeyCode::Tab));
+    }
     let mut at_branch = terminal(&app);
     let bead = at_branch.backend().to_string();
-    // The window starts in the column 23. Then come the border, the
+    // The window starts in the column 17. Then come the border, the
     // padding, the pointer and the label `Directory` with 2 spaces.
     at_branch
         .backend_mut()
-        .assert_cursor_position(Position::new(23 + 2 + 2 + 11, 6));
+        .assert_cursor_position(Position::new(17 + 2 + 2 + 11, 7));
     type_text(&mut app, "bug");
     let invalid = draw(&app);
     type_text(&mut app, "/login fix");
@@ -503,6 +505,32 @@ fn start_window_of_a_bead_a_terminal_and_the_project_section() {
     press(&mut app, 't');
     let project = draw(&app);
     assert_snapshot!(format!("{bead}\n{invalid}\n{named}\n{shell}\n{project}"));
+}
+
+#[test]
+fn start_window_with_the_effort_of_the_setting() {
+    let open = |effort: &str, (width, height): (u16, u16)| {
+        let mut init = testutil::init(width, height);
+        init.agents[0].effort = Some(effort.to_owned());
+        let mut app = App::new(init);
+        update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+        select(&mut app, "bdtest-k2m.1");
+        press(&mut app, 't');
+        update(&mut app, key(KeyCode::Tab));
+        app
+    };
+    let valid = draw(&open("high", (80, 14)));
+    // The agent does not have the level: no choice is selected.
+    let unknown = draw(&open("huge", (80, 14)));
+    // The rows wrap in a narrow window.
+    let narrow = draw(&open("huge", (40, 20)));
+    assert_snapshot!(format!("{valid}\n{unknown}\n{narrow}"));
+    // The smallest screen hides the last fields and their cursor.
+    let mut smallest = open("high", layout::MIN_SIZE);
+    for _ in 0..4 {
+        draw(&smallest);
+        update(&mut smallest, key(KeyCode::Tab));
+    }
 }
 
 #[test]

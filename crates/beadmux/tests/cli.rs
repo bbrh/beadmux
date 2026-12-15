@@ -59,7 +59,30 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// A project with a private tmux server.
     fn new() -> Self {
+        let fx = Self::without_server();
+        // A server without the configuration of the user. The binary then
+        // connects to it and does not start its own server.
+        let status = tmux(&fx.socket)
+            .args([
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                "keep",
+                "sleep",
+                "600",
+            ])
+            .status()
+            .expect("start tmux");
+        assert!(status.success());
+        fx
+    }
+
+    /// A project for the commands that fail before they start a session.
+    fn without_server() -> Self {
         let dir = tempfile::tempdir().expect("temporary directory");
         let base = std::fs::canonicalize(dir.path()).expect("canonical path");
         let project = base.join("project");
@@ -79,22 +102,6 @@ impl Fixture {
         std::fs::write(base.join("config/config.toml"), config).expect("config file");
         let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
         let socket = format!("bdm-test-{}-cli-{n}", std::process::id());
-        // A server without the configuration of the user. The binary then
-        // connects to it and does not start its own server.
-        let status = tmux(&socket)
-            .args([
-                "-f",
-                "/dev/null",
-                "new-session",
-                "-d",
-                "-s",
-                "keep",
-                "sleep",
-                "600",
-            ])
-            .status()
-            .expect("start tmux");
-        assert!(status.success());
         Self {
             _dir: dir,
             base,
@@ -352,7 +359,7 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     assert_eq!(fx.ls_json()[0]["status"], "exited");
 
     // A project session: the project root, no bead, no prompt.
-    let started = fx.bdm_ok(&["start", "--project", "--size", "100x30"]);
+    let started = fx.bdm_ok(&["start", "--project", "--effort", "low", "--size", "100x30"]);
     let expected = format!(
         "Started project session bdm-root-project with claude in {} (100x30).",
         fx.project.display()
@@ -360,7 +367,10 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     assert!(started.contains(&expected), "{started}");
     let argv = fx.argv("bdm-root-project");
     assert_eq!(argv[0], "--session-id");
-    assert_eq!(argv[argv.len() - 2..], ["--permission-mode", "default"]);
+    assert_eq!(
+        argv[argv.len() - 4..],
+        ["--permission-mode", "default", "--effort", "low"]
+    );
     let sessions = fx.ls_json();
     assert_eq!(sessions[1]["session"], "bdm-root-project");
     assert_eq!(sessions[1]["bead_id"], serde_json::Value::Null);
@@ -441,6 +451,8 @@ fn start_takes_the_agent_from_the_command_line() {
         "t-1.3",
         "--agent",
         "codex",
+        "--effort",
+        "high",
         "--size",
         "100x30",
         "--no-sandbox",
@@ -452,6 +464,8 @@ fn start_takes_the_agent_from_the_command_line() {
     let argv = fx.argv("bdm-t-1_3");
     assert_eq!(argv[0], "-c");
     assert!(argv[1].starts_with("developer_instructions=\""), "{argv:?}");
+    let effort = "model_reasoning_effort=\"high\"".to_owned();
+    assert!(argv.contains(&effort), "{argv:?}");
     assert_eq!(argv[argv.len() - 2], "--");
     assert!(argv[argv.len() - 1].contains("Fake title of t-1.3"));
     let sessions = fx.ls_json();
@@ -460,7 +474,9 @@ fn start_takes_the_agent_from_the_command_line() {
     fx.bdm_ok(&["stop", "t-1.3"]);
     std::fs::remove_file(fx.base.join("data/argv/bdm-t-1_3")).expect("remove argv");
     fx.bdm_ok(&["resume", "t-1.3", "--size", "100x30", "--no-sandbox"]);
-    assert_eq!(fx.argv("bdm-t-1_3")[..2], ["resume", "--last"]);
+    let argv = fx.argv("bdm-t-1_3");
+    assert_eq!(argv[..2], ["resume", "--last"]);
+    assert!(argv.contains(&effort), "{argv:?}");
     fx.bdm_ok(&["stop", "t-1.3"]);
 
     let started = fx.bdm_ok(&[
@@ -500,6 +516,43 @@ fn start_takes_the_agent_from_the_command_line() {
         "{}",
         String::from_utf8_lossy(&unknown.stderr)
     );
+}
+
+#[test]
+fn start_refuses_an_effort_that_the_agent_does_not_have() {
+    let fx = Fixture::without_server();
+    let refused = |args: &[&str], expected: &str| {
+        let output = fx.bdm(&[&["start"], args].concat());
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("bdm: {expected}\n")
+        );
+    };
+    let claude = "is not valid: the Claude Code agent has the effort levels \
+                  low, medium, high, xhigh, max";
+    let huge = format!("the effort \"huge\" {claude}");
+    refused(&["t-1.2", "--effort", "huge"], &huge);
+    refused(&["--next", "--effort", "huge"], &huge);
+    refused(&["--project", "--effort", "huge"], &huge);
+    refused(
+        &["--project", "--effort", "high", "--agent", "opencode"],
+        "the effort \"high\" is not valid: the OpenCode agent has no effort levels",
+    );
+
+    // Without the option, the setting applies.
+    let config_file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&config_file).expect("config file");
+    let config = config.replace("[agents.claude]\n", "[agents.claude]\neffort = \"big\"\n");
+    std::fs::write(&config_file, config).expect("config file");
+    let big = format!("agents.claude.effort = \"big\" {claude}");
+    refused(&["t-1.2"], &big);
+    refused(&["--project"], &big);
+
+    // The checks come before the claim and before the start takes a name.
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/projects").exists());
+    assert!(!fx.base.join("data/sessions").exists());
 }
 
 #[test]

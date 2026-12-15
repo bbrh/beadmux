@@ -1,7 +1,8 @@
 //! The start window (`t`, ARCHITECTURE 9.5): one row for each field, with
 //! the label and the choices as radio buttons. Below the branch field, a
 //! dim line gives the session name and the worktree directory that come
-//! from the branch.
+//! from the branch. Below the effort field, a line tells when the setting
+//! has a level that the agent does not have.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -9,21 +10,23 @@ use ratatui::text::{Line, Span};
 
 use super::form::radio;
 use super::overlay::{dialog, input_span};
-use crate::tui::app::{App, StartField, StartForm, StartRow, label};
+use crate::tui::app::{StartField, StartForm, StartRow, label};
 use crate::tui::{text, theme};
 
-/// The width of the start window, with its border.
-const WIDTH: u16 = 64;
+/// The width of the start window, with its border: the effort levels of
+/// Codex fit in one row.
+const WIDTH: u16 = 76;
 /// The width of the pointer `› ` in front of a label.
 const POINTER: usize = 2;
 
 /// Draws the start window. Returns the cursor position when the branch
 /// field is active.
-pub fn render(app: &App, form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
+pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
     // The border and the padding of the dialog.
     let inner_width = usize::from(WIDTH.min(area.width.saturating_sub(4))).saturating_sub(4);
     let label_width = [
         StartField::Start,
+        StartField::Effort,
         StartField::Directory,
         StartField::Branch,
         StartField::Prompt,
@@ -41,13 +44,14 @@ pub fn render(app: &App, form: &StartForm, area: Rect, buf: &mut Buffer) -> Opti
         let active = kind == form.field;
         let values = match kind {
             StartField::Start => {
-                let names = app
+                let names = form
                     .agents
                     .iter()
                     .map(|a| a.name.clone())
                     .chain(std::iter::once("Terminal".to_owned()));
                 radio(names, |i| i == form.start, field)
             }
+            StartField::Effort => efforts(form, field),
             StartField::Directory => directories(form, field),
             StartField::Branch => {
                 if active {
@@ -108,6 +112,27 @@ pub fn render(app: &App, form: &StartForm, area: Rect, buf: &mut Buffer) -> Opti
     let row = u16::try_from(row).ok().filter(|r| *r < inner.height)?;
     let column = u16::try_from(column).ok().filter(|c| *c < inner.width)?;
     Some(Position::new(inner.x + column, inner.y + row))
+}
+
+/// The choices of the effort field: the default of the agent, then its
+/// levels. A setting with a level that the agent does not have selects no
+/// choice and gives a line with the setting.
+fn efforts(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
+    let Some(agent) = form.agent() else {
+        return Vec::new();
+    };
+    let names = std::iter::once("Default".to_owned()).chain(agent.efforts.iter().cloned());
+    let mut rows = radio(names, |i| form.effort == Some(i), field);
+    if form.effort.is_none()
+        && let Some(effort) = &agent.effort
+    {
+        let note = format!("not valid: agents.{}.effort = {effort:?}", agent.id);
+        rows.push(vec![Span::styled(
+            text::truncate(&note, field),
+            theme::error(),
+        )]);
+    }
+    rows
 }
 
 /// The choices of the directory field. A project session and a review
