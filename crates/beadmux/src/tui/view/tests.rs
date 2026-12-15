@@ -390,7 +390,13 @@ fn edit_bead_form() {
     let title = draw(&app);
     update(&mut app, key(KeyCode::Tab));
     let description = draw(&app);
-    assert_snapshot!(format!("{title}\n{description}"));
+    // From the description to the status, after the type.
+    for _ in 0..5 {
+        update(&mut app, key(KeyCode::Tab));
+    }
+    update(&mut app, key(KeyCode::Right));
+    let status = draw(&app);
+    assert_snapshot!(format!("{title}\n{description}\n{status}"));
 }
 
 #[test]

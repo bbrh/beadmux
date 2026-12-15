@@ -336,7 +336,7 @@ impl BeadsClient for FakeBeadsClient {
     }
 
     async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
-        if matches!(status, BeadStatus::Closed | BeadStatus::Other) {
+        if !status.is_settable() {
             drop(self.begin(FakeOp::SetStatus)?);
             return Err(BeadsError::StatusNotAllowed(status));
         }
@@ -455,6 +455,13 @@ fn edit_fields(edit: &BeadEdit, f: Fields<'_>) {
     }
     if let Some(issue_type) = &edit.issue_type {
         f.issue_type.clone_from(issue_type);
+    }
+    if let Some(status) = edit.status {
+        if *f.status == BeadStatus::Closed {
+            *f.closed_at = None;
+            *f.close_reason = None;
+        }
+        *f.status = status;
     }
     if let Some(priority) = edit.priority {
         *f.priority = priority;
@@ -969,6 +976,7 @@ mod tests {
         let edit = BeadEdit {
             title: Some("  New title ".to_owned()),
             issue_type: Some("bug".to_owned()),
+            status: Some(BeadStatus::Deferred),
             priority: Some(0),
             parent: Some(Some(BeadId::from("x-3"))),
             description: Some(" New text ".to_owned()),
@@ -985,6 +993,7 @@ mod tests {
             (made.title.as_str(), made.issue_type.as_str(), made.priority),
             ("New title", "bug", 0)
         );
+        assert_eq!(made.status, BeadStatus::Deferred);
         assert_eq!(made.parent, Some(BeadId::from("x-3")));
         assert_eq!(made.description.as_deref(), Some("New text"));
         assert_eq!(
@@ -996,6 +1005,7 @@ mod tests {
         );
         let shown = client.show(&id).await.unwrap();
         assert_eq!(shown.title, "New title");
+        assert_eq!(shown.status, BeadStatus::Deferred);
         assert_eq!(shown.parent, Some(BeadId::from("x-3")));
         assert_eq!(
             (
@@ -1035,7 +1045,23 @@ mod tests {
             "a field without a change stays"
         );
         assert_eq!(made.title, "New title", "a field without a change stays");
-        assert_eq!(client.calls(FakeOp::Edit), 2);
+        assert_eq!(
+            made.status,
+            BeadStatus::Deferred,
+            "a field without a change stays"
+        );
+
+        // The status `open` reopens a closed bead.
+        client.close(&id, "Done").await.unwrap();
+        let reopen = BeadEdit {
+            status: Some(BeadStatus::Open),
+            ..BeadEdit::default()
+        };
+        client.edit(&id, &reopen).await.unwrap();
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.status, BeadStatus::Open);
+        assert_eq!((shown.closed_at, shown.close_reason), (None, None));
+        assert_eq!(client.calls(FakeOp::Edit), 3);
     }
 
     #[tokio::test]
@@ -1065,6 +1091,14 @@ mod tests {
                 "{edit:?}: {result:?}"
             );
         }
+        let closed = BeadEdit {
+            status: Some(BeadStatus::Closed),
+            ..BeadEdit::default()
+        };
+        assert_eq!(
+            client.edit(&id, &closed).await,
+            Err(BeadsError::StatusNotAllowed(BeadStatus::Closed))
+        );
         let missing = BeadId::from("nope");
         let orphan = BeadEdit {
             parent: Some(Some(missing.clone())),

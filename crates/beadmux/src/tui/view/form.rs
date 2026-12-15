@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 
 use super::overlay::input_span;
-use crate::tui::app::{App, BeadForm, FormField};
+use crate::tui::app::{App, BeadForm, FormField, status_label};
 use crate::tui::{layout, text, theme};
 
 /// The widest form, with its border.
@@ -275,9 +275,9 @@ fn body_rows(wants: &[usize], active: usize, total: usize) -> Vec<usize> {
 }
 
 /// The fields of the right column in `width` columns. A field that is too
-/// wide for one row continues in the next rows. The top labels follow the
-/// labels field, in `height` rows at most: `● ` marks a label that the field
-/// contains.
+/// wide for one row continues in the next rows. The form for a new bead
+/// has no Status row. The top labels follow the labels field, in `height`
+/// rows at most: `● ` marks a label that the field contains.
 fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
     let label_width = FormField::PROPERTIES
         .iter()
@@ -288,6 +288,8 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
     let value_x = POINTER + label_width;
     let field = width.saturating_sub(value_x).max(1);
     let kind = form.kind;
+    let status = form.status;
+    let statuses = form.statuses.iter().map(|s| status_label(*s).to_owned());
     let priority = usize::from(form.priority);
     let priorities = (0..=NewBead::MAX_PRIORITY).map(|p| format!("P{p}"));
     let parent = match form.parent_choice() {
@@ -307,6 +309,7 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
             FormField::Type,
             radio(form.types.iter().cloned(), |i| i == kind, field),
         ),
+        (FormField::Status, radio(statuses, |i| i == status, field)),
         (
             FormField::Priority,
             radio(priorities, |i| i == priority, field),
@@ -324,6 +327,9 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
     let mut lines = Vec::new();
     let mut cursor = None;
     for (field_kind, values) in rows {
+        if !form.has_field(field_kind) {
+            continue;
+        }
         let active = field_kind == form.field;
         let input = match field_kind {
             FormField::Assignee => Some(&form.assignee),

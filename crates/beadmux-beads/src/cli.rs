@@ -247,7 +247,7 @@ impl BeadsClient for BdCli {
     }
 
     async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
-        if matches!(status, BeadStatus::Closed | BeadStatus::Other) {
+        if !status.is_settable() {
             return Err(BeadsError::StatusNotAllowed(status));
         }
         let args = argv(&["update", "--status", status.as_str(), "--", id.as_str()]);
@@ -315,6 +315,9 @@ impl BeadsClient for BdCli {
         }
         if let Some(issue_type) = &edit.issue_type {
             args.push(format!("--type={issue_type}"));
+        }
+        if let Some(status) = edit.status {
+            args.push(format!("--status={}", status.as_str()));
         }
         if let Some(priority) = edit.priority {
             args.push(format!("--priority={priority}"));

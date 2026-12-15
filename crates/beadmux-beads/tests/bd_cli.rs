@@ -656,6 +656,7 @@ async fn edit_passes_each_flag_and_its_value_as_one_element() {
     let all = BeadEdit {
         title: Some(" -x --y ".to_owned()),
         issue_type: Some("bug".to_owned()),
+        status: Some(BeadStatus::Deferred),
         priority: Some(0),
         parent: Some(Some(BeadId::from("t-g11"))),
         description: Some(" -d line1\nline2 ".to_owned()),
@@ -685,8 +686,8 @@ async fn edit_passes_each_flag_and_its_value_as_one_element() {
     assert_eq!(
         argv_log(&bd),
         [
-            "[update][--title=-x --y][--type=bug][--priority=0][--parent=t-g11]\
-             [--description=-d line1",
+            "[update][--title=-x --y][--type=bug][--status=deferred][--priority=0]\
+             [--parent=t-g11][--description=-d line1",
             "line2][--design=-g][--acceptance=-a][--notes=-n][--assignee=-u]\
              [--set-labels=\"a\"\"q\"][--set-labels=\"b\"][--][t-1]",
             "[update][--parent=][--description=][--design=][--acceptance=][--notes=]\
@@ -717,6 +718,17 @@ async fn edit_refuses_bad_changes_without_bd() {
         assert!(
             matches!(result, Err(BeadsError::InvalidEdit(_))),
             "{edit:?}: {result:?}"
+        );
+    }
+    for status in [BeadStatus::Closed, BeadStatus::Other] {
+        let edit = BeadEdit {
+            title: Some("T".to_owned()),
+            status: Some(status),
+            ..BeadEdit::default()
+        };
+        assert_eq!(
+            client.edit(&BeadId::from("t-1"), &edit).await,
+            Err(BeadsError::StatusNotAllowed(status))
         );
     }
     assert!(bd.calls().is_empty(), "no bd process");

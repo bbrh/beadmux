@@ -527,6 +527,7 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
     let all = BeadEdit {
         title: Some("-x --y".to_owned()),
         issue_type: Some("bug".to_owned()),
+        status: Some(BeadStatus::Blocked),
         priority: Some(0),
         parent: Some(Some(other.clone())),
         description: Some("-d *text*\nline two".to_owned()),
@@ -541,6 +542,7 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
     assert_eq!(detail.id, child, "the id does not change");
     assert_eq!(detail.title, "-x --y");
     assert_eq!((detail.issue_type.as_str(), detail.priority), ("bug", 0));
+    assert_eq!(detail.status, BeadStatus::Blocked);
     assert_eq!(detail.parent.as_ref(), Some(&other));
     assert_eq!(detail.description.as_deref(), Some("-d *text*\nline two"));
     assert_eq!(
@@ -586,6 +588,21 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
     let listed = client.list_all().await.unwrap();
     let made = listed.iter().find(|b| b.id == child).unwrap();
     assert_eq!(made.parent_id(), None);
+
+    // The status `open` reopens a closed bead, also an epic.
+    client.close(&epic, "done").await.unwrap();
+    let reopen = BeadEdit {
+        title: Some("Epic 2".to_owned()),
+        status: Some(BeadStatus::Open),
+        ..BeadEdit::default()
+    };
+    client.edit(&epic, &reopen).await.unwrap();
+    let detail = client.show(&epic).await.unwrap();
+    assert_eq!(
+        (detail.title.as_str(), detail.status),
+        ("Epic 2", BeadStatus::Open)
+    );
+    assert_eq!((detail.closed_at, detail.close_reason), (None, None));
 
     let missing = BeadId::from("zz-missing");
     let orphan = BeadEdit {

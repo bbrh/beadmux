@@ -139,6 +139,7 @@ fn form_hints(form: &BeadForm) -> Hints {
             keymap::FORM_TEXT_HINTS
         }
         FormField::Type => keymap::FORM_TYPE_HINTS,
+        FormField::Status => keymap::FORM_STATUS_HINTS,
         FormField::Priority => keymap::FORM_PRIORITY_HINTS,
         FormField::Parent => keymap::FORM_PARENT_HINTS,
     }

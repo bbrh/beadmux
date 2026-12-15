@@ -457,7 +457,7 @@ impl BeadsClient for HttpClient {
     }
 
     async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
-        if matches!(status, BeadStatus::Closed | BeadStatus::Other) {
+        if !status.is_settable() {
             return Err(BeadsError::StatusNotAllowed(status));
         }
         let body = json!({ "actor": self.actor(), "patch": { "status": status.as_str() } });
@@ -529,6 +529,9 @@ impl BeadsClient for HttpClient {
         }
         if let Some(issue_type) = &edit.issue_type {
             patch.insert("issue_type".to_owned(), Value::String(issue_type.clone()));
+        }
+        if let Some(status) = edit.status {
+            patch.insert("status".to_owned(), Value::from(status.as_str()));
         }
         if let Some(priority) = edit.priority {
             patch.insert("priority".to_owned(), Value::from(priority));
