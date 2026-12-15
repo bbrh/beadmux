@@ -172,6 +172,7 @@ beadmux/
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
 │   │       ├── bead_map.rs     # the map of the beads: TF-IDF vectors, force layout, map.json (9.13)
 │   │       ├── map_time.rs     # the time mode of the map of the beads: the steps, the state of a bead at a step (9.13)
+│   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
@@ -190,6 +191,7 @@ beadmux/
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
 │               ├── map.rs      # the cells of the map of the beads (9.13); the state is in app/map.rs, the drawing in view/map.rs
+│               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
@@ -2974,7 +2976,7 @@ below its bead.
 
 **The list.** `pr_list::list` in `beadmux-core` runs `gh pr list --state
 open --limit 50 --json number,title,url,headRefName,headRefOid,baseRefName,
-isDraft,isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt`
+isDraft,isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt,createdAt`
 in the project root, with the runner, the environment and the time limit of
 60 seconds of 8.15. The setting `ui.pull_requests` selects the list:
 
@@ -2985,6 +2987,10 @@ in the project root, with the runner, the environment and the time limit of
 | `off` | No list, and no call of `gh`, also not for the merged pull requests of 8.9. The section shows only for the review agents of a pull request that is not in the list (8.17). |
 
 `M` changes the list between `mine` and `all` until the end of the TUI.
+The Activity panel (9.15) uses `createdAt` from this list. It uses
+`pr_list::list_merged` for the merge times. The same setting and `M`
+apply to both lists.
+
 The list has the newest change first. The title, the author and the branch
 names come from the git host, so `bdm` removes their control characters.
 The checks of the head commit give one summary: a failed, cancelled or
@@ -3011,8 +3017,8 @@ title row shows it. A missing `gh`, and a repository without a remote on a
 GitHub host (`pr_list::is_unavailable`), remove the section and stop the
 loads until `R` or the next pull request of `u`.
 
-**The section.** The section is below the row of the map (9.13) and above
-the rule:
+**The section.** The section is below `◷ Activity` (9.15) and above
+the rule.
 
 ```
 ▾ Pull requests · mine · 3 open
@@ -3032,7 +3038,7 @@ the rule:
   panel. The pull request rows get the room that the project rows do not
   need, and at least half of the room. Each section shows a window of rows
   around its selected row.
-- `j` `k` go from the row of the map (9.13) to the title row of
+- `j` `k` go from `◷ Activity` (9.15) to the title row of
   the section, through its rows, and to the first bead.
   `App::project_row` is `Some(ProjectRow::PrTitle)` on the title row and
   `Some(ProjectRow::Pr)` on a row of the section. `App::selected_id` is
@@ -3324,6 +3330,7 @@ enum Msg {                               // extract
     Terminals(Arc<Vec<TerminalView>>),
     TerminalStarted(TerminalView),
     MapReady(Arc<BeadMap>),              // the map of the beads (9.13)
+    MergedPrs { scope: PrScope, result: Result<Vec<MergedPullRequest>, String> }, // Activity (9.15)
 }
 
 enum Cmd {                               // extract
@@ -3350,6 +3357,7 @@ enum Cmd {                               // extract
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
     StopTerminal(String),
     LayoutMap { docs: Vec<MapDoc>, fresh: bool }, // the layout of the map of the beads (9.13)
+    LoadMergedPrs { scope: PrScope, since: NaiveDate }, // Activity (9.15)
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -3396,8 +3404,9 @@ Tests call `update` directly with messages. They do not need a terminal,
   emoji do not have a stable width.
 - The panel that gets the keys has its border in the accent color. The
   right panel gets the keys in the live focus (9.4), in the diff view
-  (8.19) and in the map focus (9.13) (`App::right_has_keys`). Else the tree
-  panel gets the keys. In the wide layout, the separator belongs to both
+  (8.19) and during the focus on the map (9.13) or the Activity panel
+  (9.15). `App::right_has_keys` gives this state. Else the tree panel
+  gets the keys. In the wide layout, the separator belongs to both
   panels, so it always has the accent color. In a one-panel layout, the
   shown panel has the accent border only when it gets the keys.
 
@@ -3812,8 +3821,9 @@ terminal too.
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
   oldest first, the terminal rows of the section (8.14), the row
-  `◇ Map of the beads` (9.13), then the pull request section (8.16), and a
-  rule. The sections do not scroll with the beads.
+  `◇ Map of the beads` (9.13) and the row `◷ Activity` (9.15). The pull
+  request section (8.16) and a rule come next. The sections do not scroll
+  with the beads.
 - The title row shows the git state of the project root (8.9):
   `⌂ Project root · main · 3 changed`. A clean project root shows no count.
   A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
@@ -3830,7 +3840,7 @@ terminal too.
   uses the units of 9.8. When a label would get less than 12 columns, or
   less than its full width when it is shorter, the rows hide the ages. The
   label and the status stay.
-- Without a project session, the section has one row:
+- Without a project session, the session row shows
   `+ Start in the project root`. `Enter` and `t` on this row open the start
   window (9.5). While the first project session starts, the row shows
   `Starting an agent…`. While one more starts, the title shows it.
@@ -3841,13 +3851,16 @@ terminal too.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `j` on
-  the last session row or terminal row selects the row of the map, and `j`
-  on the row of the map selects the title row of the pull request section,
-  else the first bead. `k` on the first bead selects the last row of the
-  pull request section, else the row of the map. `App::project_row` is `None` in the tree,
+  the last session row or terminal row selects the map. The next `j`
+  selects `◷ Activity`. From there, `j` selects the title row of the pull
+  request section, or the first bead if there is no section. `k` goes
+  through the rows in the opposite direction.
+- `App::project_row` is `None` in the tree,
   `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
   on a session row or the start row, `Some(ProjectRow::Terminal)` on a
-  terminal row, and `Some(ProjectRow::Map)` on the row of the map. `App::terminal_row` names the selected terminal, in the
+  terminal row, `Some(ProjectRow::Map)` on the map row and
+  `Some(ProjectRow::Activity)` on `◷ Activity`.
+  `App::terminal_row` names the selected terminal, in the
   section and below a bead. The tree keeps its own selection while the
   section is selected.
 - `P` starts a project session from each row and selects the section.
@@ -3958,6 +3971,7 @@ terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
+  - on `◇ Map of the beads` (9.13) or `◷ Activity` (9.15) selects that row.
   - on a terminal row (8.14) or a session row (9.5) selects that row. A
     click in the tree gives no live focus.
   - on the title row of the pull request section, or on a pull request row
@@ -4411,7 +4425,8 @@ the exit key (9.4).
   panel on the full screen. Only the full-screen key ends the mode.
 - At the key, the right panel is the active panel while it has the keys:
   during the live focus (9.4), in the diff view (8.19) and during the focus
-  on the map (9.13). Else the tree panel is the active panel.
+  on the map (9.13) or the Activity panel (9.15). Else the tree panel is
+  the active panel.
 - The key stays in `bdm` during the live focus, so the agent does not get
   it. Claude Code and a shell use `Ctrl-z` to suspend a program. An
   operator who needs `Ctrl-z` in a pane sets another key. When the key is
@@ -4425,6 +4440,80 @@ the exit key (9.4).
 - `f` (8.8) is different: it gives the terminal to `tmux attach`. The
   status bar shows `f attach` and `Ctrl-z full screen`, or
   `Ctrl-z two panels` in the mode.
+
+### 9.15 The Activity panel
+
+On the row `◷ Activity` (9.7), `App::selected_id` is `None`. The right
+panel shows the recent work of the project. It has no view tabs.
+
+**The period.** `App::local_day` gets the date of `App::clock` with
+`App::local_offset`. `activity::Window` includes the first and the last
+local calendar day. The first view is `Today`. The key `v` goes to
+`Yesterday`, then to `7 days` (`View::Week`), then back to `Today`.
+Each view starts at its most recent period. The last day of the first
+7-day period is today. The keys `[` and `]` move the period back and
+forward by its length. The last day cannot be after today.
+
+**The groups.** `activity::digest` in `beadmux-core` gets all beads of
+the snapshot, the two pull request lists, the sessions, the period and
+the local offset. It does no I/O. It converts each time to local time and
+keeps the items in the period. Each group has the newest item first.
+
+- `Closed` and `Created` use `map_time::BeadTimes` (9.13). Only a bead
+  that is still closed has a close time. If `closed_at` is missing on a
+  closed bead, `updated_at` gives the close time. The same bead can be
+  in both groups.
+- `Changed` uses `updated_at`. It excludes the beads in `Created` or
+  `Closed` for the full period. A bead has only its last change time.
+  A later change removes the bead from `Changed` for an earlier period.
+  The panel does not read the `bd` events journal.
+- `PRs merged` uses `mergedAt`. `PRs opened` uses `createdAt` from the
+  current list of open pull requests (8.16). Both groups use
+  `pr_list::linked_bead` with the branch rules of 8.16.
+- `Agent sessions` includes bead, project and review sessions. Each
+  session has one row at the latest time in the period from `created_at`,
+  `resumed_at`, `ended_at` and `SessionView::last_activity`.
+
+The title shows the period and the group counts. In `7 days`, one line
+for each day shows the counts of closed beads, new beads and merged pull
+requests. The newest day comes first. Days without work have zero counts.
+The groups below the lines cover the full period.
+
+**The loads.** `App::sync_activity` sends `Cmd::LoadMergedPrs` only when
+the panel is visible and the pull request list is on (8.16). The first
+load starts when the panel opens. The next load can start 60 seconds
+after the result, or sooner if the period needs an earlier date.
+Only one load runs at a time.
+
+`pr_list::list_merged` uses the runner, time limit and author setting
+of 8.16. It runs `gh pr list --state merged --search 'merged:>=<date>'
+--json number,title,url,mergedAt,author,headRefName,isCrossRepository`.
+The date is the UTC date of local midnight at the start of the period.
+This can be the day before the first local day.
+
+`Msg::MergedPrs` gives the result. A change of scope with `M` clears
+the list. A result for the old scope only ends the load. A load error
+keeps the last list. The title shows `stale` on a bead or pull request
+load error. With `ui.pull_requests = "off"`, or when the list is not
+available, the panel omits the pull request groups and counts. It makes
+no call to `gh`.
+
+**The focus.** `Enter` on the row or a click in the panel gives it the
+focus. The view, the keys and the mouse use the same rows. The keys
+`j` and `k` or the down and up arrows move the highlight between items.
+A click on an item highlights it. The highlight stays on the same item
+when a load adds rows above it.
+
+- `Enter` selects the item in the tree. For a bead, the tree expands its
+  parents. For a closed bead, the tree shows closed beads. If a filter
+  hides the bead, `bdm` shows a message and the panel keeps the focus.
+- For a pull request, `Enter` selects its row in the pull request section.
+  If there is no row, it selects the linked bead. If there is no link,
+  `bdm` shows a message and the panel keeps the focus.
+- For a session, `Enter` selects its bead, project or review row and
+  the session.
+- `Esc` or the exit key (9.4) ends the focus. The row stays selected.
+  In a one-panel layout, the tree shows again.
 
 ## 10. Persistence and start-up
 

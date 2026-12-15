@@ -11,7 +11,7 @@ shows the tree of beads. A bead with an agent has a status marker. The right
 panel shows the description of the selected bead, or the live terminal
 output of its agent. The panel that gets the keys has a border in the
 accent color: the tree panel, or the right panel during the focus on an
-agent, a terminal or the map, and in the diff view.
+agent, a terminal, the map or the Activity panel, and in the diff view.
 
 ```
 ┌ beads · 9 open · 2 agents ──────────────────┬ bdtest-hkd.2 · Session store ──── Agent │ Details ┐
@@ -279,9 +279,9 @@ commit gives `±` again.
 
 ## The map of the beads
 
-The row `◇ Map of the beads` is the last row of the section
-`⌂ Project root`. When the row is selected, the right panel shows all
-beads on a map. Beads with similar text are near each other:
+The row `◇ Map of the beads` is above `◷ Activity` in the section
+`⌂ Project root`. Select the row to see the beads on a map in the right
+panel. Beads with similar text are near each other.
 
 ```text
         ○                       ◌
@@ -339,6 +339,53 @@ exit key ends the focus.
   close. Thus the time mode does not show the other status changes, for
   example `in_progress`. A bead that is open again shows as open in all
   steps.
+
+## The Activity panel
+
+Select `◷ Activity` below `◇ Map of the beads` in `⌂ Project root`.
+The right panel shows the work of the current local day (`Today`).
+The tree filter has no effect on the list.
+
+Press `v` to go from `Today` to `Yesterday`, then to `7 days` and back
+to `Today`. The 7 days include today and the 6 days before today.
+Press `[` to go back one day or 7 days. Press `]` to go forward by
+the same number of days. You cannot go past today.
+
+Each group shows the newest item first. The times are local.
+
+| Group | Items in the selected period |
+| --- | --- |
+| `✓ Closed` | Beads that closed in this period and are still closed. |
+| `○ Created` | New beads, also when they are in `Closed`. |
+| `~ Changed` | Beads with a change, except those in `Created` or `Closed`. |
+| `⇡ PRs merged` | Pull requests with a merge in this period. |
+| `↑ PRs opened` | New pull requests that are in the current list of open pull requests. |
+| `● Agent sessions` | Sessions that started, resumed, ended or had activity in this period. Each session has one row at the last of these times. |
+
+A bead has only the time of its last change (`updated_at`).
+For example, you changed a bead yesterday. If you change it again
+today, `Changed` no longer shows that bead for yesterday.
+
+In `7 days`, the panel has one line for each day, also for a day
+without work. For example, `Fri 12-04  ✓2 ○3 ⇡1` shows 2 closed
+beads, 3 new beads and 1 merged pull request on December 4.
+The groups below these lines show the work of all 7 days.
+
+The setting `ui.pull_requests` applies to both pull request groups.
+Use `M` to change between your pull requests (`mine`) and those of all
+authors (`all`). With `off`, the panel has no pull request groups or
+merge counts. `bdm` makes no call to `gh` for these lists.
+
+Press `Enter` on `◷ Activity` or click in the panel to give it the focus.
+Use `j` and `k` or the down and up arrows to move the highlight.
+You can also click an item.
+
+- Press `Enter` to select the item in the tree. For a closed bead,
+  `bdm` shows the closed beads. If a filter hides the bead, `bdm` shows
+  a message and the focus stays in the panel.
+- If a pull request has no row, `bdm` selects its bead. If it also has
+  no bead, the panel keeps the focus and `bdm` shows a message.
+- Press `Esc` or the exit key (`Ctrl-q`) to go back to `◷ Activity`.
 
 ## Worktrees
 
