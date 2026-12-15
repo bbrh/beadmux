@@ -32,9 +32,9 @@ agents on one screen.
 beadmux is opinionated. It gives you one workflow, from a bead to a merged
 pull request:
 
-- **One bead, one agent, one branch.** `s` starts an agent on the selected
-  bead. The agent gets its own git worktree and the branch `bead/<id>`, so
-  two agents do not change the same files.
+- **One bead, one agent, one branch.** `t`, then `Enter`, starts an agent on
+  the selected bead. The agent gets its own git worktree and the branch
+  `bead/<id>`, so two agents do not change the same files.
 - **The agent gets the bead.** `bdm` claims the bead and gives its text to
   the agent in the first prompt.
 - **The agent commits, and `bdm` pushes.** The agent commits on its branch
@@ -88,8 +88,8 @@ The demo above shows this flow:
 1. Press `P` to start an agent in the project root. Press `Enter` to type to
    the agent, and `Ctrl-q` to go back to the tree. Ask the agent to create a
    bead.
-2. Select the new bead and press `s`. An agent starts on the bead in a new
-   worktree. It does the work, commits it and closes the bead.
+2. Select the new bead, press `t`, then `Enter`. An agent starts on the bead
+   in a new worktree. It does the work, commits it and closes the bead.
 3. Press `u` to push the branch of the bead and open a pull request.
 4. Merge the pull request. In the demo, the project agent merges it with
    `gh`.
@@ -108,7 +108,7 @@ all keys, or read [docs/keys.md](docs/keys.md).
 | Key | Action |
 | --- | --- |
 | `j` `k` | Move the selection |
-| `s` | Start an agent on the selected bead |
+| `t` | Open the start window of the selected bead. `Enter` starts an agent with the default values |
 | `P` | Start an agent in the project root |
 | `Enter` | Type to the selected agent. `Ctrl-q` gives the keys back to `bdm` |
 | `f` | Attach full screen to the agent. `Ctrl-b d` comes back |

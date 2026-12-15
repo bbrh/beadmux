@@ -226,7 +226,7 @@ fn reviews_field(app: &App, number: u64) -> DocLine {
     let reviews = app.sessions_of(&review_key(number));
     let live = reviews.iter().filter(|view| view.is_live()).count();
     let reviews = match reviews.len() {
-        0 => Span::styled("none. Press s to start a review agent.", theme::dim()),
+        0 => Span::styled("none. Press t to start a review agent.", theme::dim()),
         1 if live == 1 => Span::raw("1 agent, live"),
         1 => Span::raw("1 agent, exited"),
         n => Span::raw(format!("{n} agents, {live} live")),

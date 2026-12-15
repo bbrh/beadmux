@@ -44,7 +44,7 @@ bd defer "$I" >/dev/null 2>&1
 bd comments add "$A" "Use the existing redis cluster." >/dev/null 2>&1
 unset BEADS_DIR
 
-# A git repository with one commit and a remote `origin`, so that `s` can
+# A git repository with one commit and a remote `origin`, so that `t` can
 # make worktrees and `u` can push.
 echo "# Demo project" > README.md
 printf '# Changes\n\n' > CHANGES.md

@@ -26,7 +26,7 @@ const PROJECT_TITLE: &str = "Project root";
 /// The text of the row of the map, and the title of the map.
 pub const MAP_TITLE: &str = "Map of the beads";
 /// The row of the project section without a project session.
-const START_TEXT: &str = "Start an agent in the project root";
+const START_TEXT: &str = "Start in the project root";
 /// The text while a project session starts.
 const STARTING_TEXT: &str = "Starting an agent…";
 /// The shortest title that the update column leaves. With less room for a
@@ -395,7 +395,7 @@ fn root_spans(root: &RootState, room: usize) -> Vec<Span<'static>> {
     spans
 }
 
-/// The row without a project session: `s` or Enter starts one.
+/// The row without a project session: Enter opens the start window.
 fn start_line(starting: bool, selected: bool) -> Line<'static> {
     if starting {
         let status = AgentStatus::Starting;

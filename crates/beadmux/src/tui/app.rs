@@ -2886,19 +2886,18 @@ impl App {
             KeyCode::Char('>') => self.change_tree_width(true),
             KeyCode::Tab | KeyCode::BackTab => self.tab(),
             // A review always runs in its own worktree, and a project
-            // session always runs in the project root, so `w` starts one as
-            // `s` does.
-            KeyCode::Char('s' | 'w') if self.selected_pr().is_some() => self.start_review(cmds),
-            KeyCode::Char('s' | 'w') if self.project_selected() => self.start_project(cmds),
+            // session always runs in the project root, so there `w` starts
+            // one with the default values.
+            KeyCode::Char('w') if self.selected_pr().is_some() => self.start_review(cmds),
+            KeyCode::Char('w') if self.project_selected() => self.start_project(cmds),
             KeyCode::Enter if self.map_selected() => self.focus_map(),
             KeyCode::Enter
                 if self.project_row == Some(ProjectRow::Session)
                     && self.selected_session().is_none() =>
             {
-                self.start_project(cmds);
+                self.open_start_form();
             }
-            KeyCode::Char('s') => self.start_agent(None, cmds),
-            KeyCode::Char('w') => self.start_agent(Some(false), cmds),
+            KeyCode::Char('w') => self.start_in_root(cmds),
             KeyCode::Char('P') => self.start_project(cmds),
             KeyCode::Char('t') => self.open_start_form(),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
@@ -3099,7 +3098,7 @@ impl App {
         if self.title_selected() && !self.sessions_of(&PROJECT_ID).is_empty() {
             return "The title row has no agent. Select a project session below it.".to_owned();
         }
-        format!("No agent on {}. Press s to start one.", label(id))
+        format!("No agent on {}. Press t to start one.", label(id))
     }
 
     /// `<` and `>`: makes the tree panel narrower or wider. The percent
@@ -3194,10 +3193,9 @@ impl App {
         }
     }
 
-    /// `s` and `w`: starts an agent on the selected bead. On a bead with a
-    /// live agent, asks first. `worktree` goes to [`StartOptions`]: `s` gives
-    /// `None` (the setting `agent.worktree`), `w` gives `Some(false)`.
-    fn start_agent(&mut self, worktree: Option<bool>, cmds: &mut Vec<Cmd>) {
+    /// `w`: starts an agent on the selected bead in the project root. On a
+    /// bead with a live agent, asks first.
+    fn start_in_root(&mut self, cmds: &mut Vec<Cmd>) {
         if !self.require_tmux() {
             return;
         }
@@ -3206,25 +3204,22 @@ impl App {
         };
         let (id, title) = (bead.id.clone(), bead.title.clone());
         let choice = StartChoice {
-            worktree,
+            worktree: Some(false),
             ..StartChoice::default()
         };
         self.start_or_ask(id, title, choice, cmds);
     }
 
-    /// `P`, and `s`, `w` and Enter on the project section: starts a project
-    /// session, an agent in the project root without a bead, and selects
-    /// the project section.
+    /// `P`, and `w` on the project section: starts a project session, an
+    /// agent in the project root without a bead.
     fn start_project(&mut self, cmds: &mut Vec<Cmd>) {
         if self.require_tmux() {
-            self.project_row = Some(ProjectRow::Session);
             let choice = StartChoice::default();
             self.start_or_ask(PROJECT_ID.clone(), String::new(), choice, cmds);
         }
     }
 
-    /// `s` and `w` on a pull request row: starts a review agent
-    /// (ARCHITECTURE 8.17).
+    /// `w` on a pull request row: starts a review agent (ARCHITECTURE 8.17).
     fn start_review(&mut self, cmds: &mut Vec<Cmd>) {
         if !self.require_tmux() {
             return;
@@ -3249,7 +3244,8 @@ impl App {
     }
 
     /// Starts an agent on a row with the choices `choice`. With a live
-    /// agent on the row, asks first.
+    /// agent on the row, asks first. A project session selects the session
+    /// row of the project section.
     fn start_or_ask(
         &mut self,
         id: BeadId,
@@ -3257,6 +3253,9 @@ impl App {
         choice: StartChoice,
         cmds: &mut Vec<Cmd>,
     ) {
+        if id == PROJECT_ID {
+            self.project_row = Some(ProjectRow::Session);
+        }
         if self.starting.contains(&id) {
             let text = format!("The agent on {} is starting.", label(&id));
             self.flash(Level::Info, text);
@@ -3403,7 +3402,7 @@ impl App {
                 self.no_agent_text(&id)
             } else {
                 let name = labels_first(std::slice::from_ref(&id));
-                format!("{name} has one agent. Press s to start one more.")
+                format!("{name} has one agent. Press t to start one more.")
             };
             self.flash(Level::Info, text);
             return;

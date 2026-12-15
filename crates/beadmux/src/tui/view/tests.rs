@@ -16,7 +16,7 @@ use super::render;
 use crate::tui::app::{App, Msg, update};
 use crate::tui::exec::to_text;
 use crate::tui::testutil::{
-    self, beads, clock, ctrl, key, loaded, press, select, session, type_text,
+    self, beads, clock, ctrl, key, loaded, press, press_start, select, session, type_text,
 };
 use crate::tui::theme;
 
@@ -305,7 +305,7 @@ fn status_bar_messages_and_health() {
     let mut app = App::new(init);
     let first = draw(&app);
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
-    press(&mut app, 's');
+    press(&mut app, 't');
     let second = draw(&app);
     assert_snapshot!(format!("{first}\n{second}"));
 }
@@ -966,7 +966,7 @@ fn project_section_with_the_start_row() {
     press(&mut app, 'k');
     press(&mut app, 'k');
     let start = draw(&app);
-    press(&mut app, 's');
+    press_start(&mut app);
     let starting = draw(&app);
     assert_snapshot!(format!("{start}\n{starting}"));
 }
@@ -975,7 +975,7 @@ fn project_section_with_the_start_row() {
 fn a_starting_agent_marks_the_bead_row_at_once() {
     let mut app = loaded(110, 20);
     select(&mut app, "bdtest-k2m.1");
-    press(&mut app, 's');
+    press_start(&mut app);
     let drawn = terminal(&app);
     let buf = drawn.backend().buffer();
     let y = (0..buf.area.height)
