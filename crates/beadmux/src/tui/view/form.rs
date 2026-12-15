@@ -1,7 +1,8 @@
 //! The bead form (ARCHITECTURE 9.6). The form fills the screen above the
 //! status bar. The title is the header. Below it, the multi-line text fields
 //! are in the left column, and the other fields are in the right column. A
-//! narrow form puts the other fields below the text fields.
+//! narrow form puts the other fields below the text fields. The top labels
+//! of the workspace follow the labels field.
 
 use beadmux_beads::NewBead;
 use ratatui::buffer::Buffer;
@@ -28,6 +29,10 @@ const POINTER: usize = 2;
 /// The rows that the active multi-line field gets at least, also when its
 /// text is shorter, unless this is more than half of the rows.
 const ACTIVE_MIN_ROWS: usize = 5;
+/// The rows that the multi-line fields of a narrow form keep before the top
+/// labels get rows: a heading row and one row for each field, and
+/// [`ACTIVE_MIN_ROWS`] for the active field.
+const TEXT_MIN_ROWS: usize = 2 * FormField::TEXTS.len() + ACTIVE_MIN_ROWS - 1;
 /// The hint of an empty labels field.
 const LABELS_HINT: &str = "Optional: ui, api";
 
@@ -105,13 +110,14 @@ pub fn render(app: &App, form: &BeadForm, area: Rect, buf: &mut Buffer) -> Optio
             buf.set_string(line_x, y, "│", theme::faint());
         }
         let texts = texts(form, usize::from(left.width), usize::from(left.height));
-        let properties = properties(form, usize::from(right.width));
+        let properties = properties(form, usize::from(right.width), usize::from(right.height));
         let in_texts = texts.draw(left, buf);
         let in_properties = properties.draw(right, buf);
         cursor = cursor.or(in_texts).or(in_properties);
     } else {
         rule_line(buf, inner, rule_y, None);
-        let properties = properties(form, usize::from(body.width));
+        let height = usize::from(body.height).saturating_sub(TEXT_MIN_ROWS + 1);
+        let properties = properties(form, usize::from(body.width), height);
         let below = u16::try_from(properties.lines.len() + 1).unwrap_or(u16::MAX);
         let top = Rect {
             height: body.height.saturating_sub(below),
@@ -270,8 +276,9 @@ fn body_rows(wants: &[usize], active: usize, total: usize) -> Vec<usize> {
 
 /// The fields of the right column in `width` columns. A field that is too
 /// wide for one row continues in the next rows. The form for a new bead
-/// has no Status row.
-fn properties(form: &BeadForm, width: usize) -> Part {
+/// has no Status row. The top labels follow the labels field, in `height`
+/// rows at most: `● ` marks a label that the field contains.
+fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
     let label_width = FormField::PROPERTIES
         .iter()
         .map(|f| text::width(f.label()))
@@ -341,6 +348,16 @@ fn properties(form: &BeadForm, width: usize) -> Part {
             } else {
                 vec![Span::raw(" ".repeat(value_x))]
             };
+            spans.extend(value);
+            lines.push(Line::from(spans));
+        }
+    }
+    if !form.top_labels.is_empty() {
+        let names = form.top_labels.iter().cloned();
+        let marked = |i: usize| form.top_labels.get(i).is_some_and(|l| form.has_label(l));
+        let room = height.saturating_sub(lines.len());
+        for value in radio(names, marked, field).into_iter().take(room) {
+            let mut spans = vec![Span::raw(" ".repeat(value_x))];
             spans.extend(value);
             lines.push(Line::from(spans));
         }

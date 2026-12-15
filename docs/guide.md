@@ -181,6 +181,8 @@ commit gives `±` again.
   type, the priority, the parent, the assignee and the labels. A narrow
   terminal shows the right column below the text fields. The parent is the
   selected bead when it is an epic, else the parent of the selected bead.
+  Below the labels field, the form shows up to 20 labels that the most
+  beads use. `●` marks a label that the field contains.
   `bdm` selects the new bead in the tree.
 - Edit a bead in the UI (`e`). The same form shows all these fields of the
   selected bead, and a Status field after the type. `←` and `→` change the

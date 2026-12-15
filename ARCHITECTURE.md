@@ -3644,6 +3644,12 @@ terminal too.
   the status, the priority and the parent. `t` `b` `f` `e` `c` set the type,
   `o` `i` `b` `d` set the status, and `0` to `4` set the priority. The labels field has a comma between two labels.
   The form removes blank labels and doubles, and sorts the labels.
+- Below the labels field, the form shows the top labels of the workspace:
+  at most 20 labels, sorted by the number of beads that use the label, then
+  by the name. The form counts the labels of the loaded beads when it
+  opens, without a `bd` call. `● ` marks a label that the labels field
+  contains, and `○ ` marks the other labels. The list is not a field: `Tab`
+  does not select it. A workspace without labels shows no list.
 - The form fills the screen from the second row to the row above the rule of
   the status bar, at most 160 columns wide. The title is the header row,
   with a faint rule below it. An inner width of 90 columns or more has two
@@ -3653,6 +3659,10 @@ terminal too.
   the right column goes to the next row. A narrower form shows the other
   fields below the multi-line fields, after a rule. An empty field shows a
   faint hint: `Required`, `Optional`, or an example of labels.
+- The top labels use only the free rows. In two columns, the list stops at
+  the bottom of the right column. A narrow form keeps 12 rows for the
+  multi-line fields (a heading row and one row for each field, and 5 rows
+  for the active field), and the list gets the rows above that.
 - The multi-line fields wrap their text at the spaces. Each field shows at
   least one row. The active multi-line field gets all rows that the other
   fields do not use. When no multi-line field is active, the description
