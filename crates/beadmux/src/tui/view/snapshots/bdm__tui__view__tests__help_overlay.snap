@@ -4,7 +4,7 @@ expression: draw(&app)
 ---
 "╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd · Epic: auth ────────────────────── Agent │ Details ╮"
 "│ ⌂ Project root                            │ bdtest-hkd · epic · ○ open · P1 · unassigned                   │"
-"│   + Start an agen╭ Keys ────────────────────────────────────────────────────────────────╮10:04             │"
+"│   + Start in the ╭ Keys ────────────────────────────────────────────────────────────────╮10:04             │"
 "│ ◇ Map of the bead│ › Type a key or a word. Gray keys do nothing now.                    │                  │"
 "│ ─────────────────│ ──────────────────────────────────────────────────────────────────── │                  │"
 "│ ▾ ○ P1 bdtest-hkd│ Move                                                                 │                  │"
@@ -30,7 +30,7 @@ expression: draw(&app)
 "│                  │ PgUp PgDn   Scroll the right panel a few lines                       │                  │"
 "│                  │ ^u ^d       Scroll the right panel a half page                       │                  │"
 "│                  │ d           Show the diff of the pull request or of the agent branch │                  │"
-"│                  ╰────────────────────────────────────────────────────────── ↓ 64 more ─╯                  │"
+"│                  ╰────────────────────────────────────────────────────────── ↓ 63 more ─╯                  │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
 "│ ↑↓ scroll  PgUp PgDn page  ^u clear  esc close                                                bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

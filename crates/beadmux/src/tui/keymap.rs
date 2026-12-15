@@ -176,8 +176,8 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
         "Agents",
         &[
             (
-                "s",
-                "Start an agent on the bead, by default in a worktree",
+                "t",
+                "Start an agent, by default in a worktree, or a terminal",
                 When::Start,
             ),
             (
@@ -190,11 +190,6 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "P",
                 "Start an agent in the project root, without a bead",
                 When::Tmux,
-            ),
-            (
-                "t",
-                "Start window: agent or terminal, branch, prompt",
-                When::Start,
             ),
             (
                 "⏎",
@@ -255,7 +250,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::PrSection,
             ),
             (
-                "s t",
+                "t",
                 "Start a review agent on the pull request",
                 When::Review,
             ),
@@ -290,7 +285,7 @@ pub const HELP_HINT: (&str, &str) = ("?", "help");
 
 /// The hints for a bead without an agent session.
 pub const BEAD_HINTS: &[(&str, &str)] = &[
-    ("s", "start"),
+    ("t", "start"),
     ("w", "no worktree"),
     ("S", "next ready"),
     ("c", "claim"),
@@ -304,7 +299,7 @@ pub const BEAD_HINTS: &[(&str, &str)] = &[
 
 /// The hints for the project section without a project session.
 pub const PROJECT_START_HINTS: &[(&str, &str)] = &[
-    ("⏎", "start an agent"),
+    ("⏎", "start"),
     ("tab", "view"),
     ("S", "next ready"),
     ("+", "new"),
@@ -315,7 +310,7 @@ pub const PROJECT_START_HINTS: &[(&str, &str)] = &[
 /// The hints for the title row of the project section: the right panel
 /// shows the project summary.
 pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
-    ("s", "start an agent"),
+    ("t", "start"),
     ("T", "terminal"),
     ("PgDn", "scroll"),
     ("+", "new"),
@@ -329,7 +324,7 @@ pub const LIVE_HINTS: &[(&str, &str)] = &[
     ("x", "stop"),
     ("f", "attach"),
     ("tab", "view"),
-    ("s", "start more"),
+    ("t", "start more"),
     ("q", "quit"),
 ];
 
@@ -346,7 +341,7 @@ pub const TERMINAL_HINTS: &[(&str, &str)] = &[
 /// The hints for a row of the pull request section and for a pull request
 /// row below a bead.
 pub const PR_HINTS: &[(&str, &str)] = &[
-    ("s", "review"),
+    ("t", "review"),
     ("d", "diff"),
     ("space", "hide or show"),
     ("M", "mine or all"),
@@ -395,7 +390,7 @@ pub const SESSIONS_HINT: (&str, &str) = ("[ ]", "agent");
 /// The hints for a bead with an exited agent session.
 pub const EXITED_HINTS: &[(&str, &str)] = &[
     ("r", "resume"),
-    ("s", "start"),
+    ("t", "start"),
     ("tab", "view"),
     ("c", "claim"),
     ("C", "close"),

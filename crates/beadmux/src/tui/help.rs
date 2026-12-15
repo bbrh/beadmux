@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(all.matches, None);
         assert_eq!(all.first_match, None);
         let found = build(&app, "worktree");
-        assert_eq!(found.matches, Some(3), "s, T and D");
+        assert_eq!(found.matches, Some(3), "t, T and D");
         assert_eq!(found.lines.len(), all.lines.len(), "the rows stay");
         let first = found.first_match.unwrap();
         assert!(

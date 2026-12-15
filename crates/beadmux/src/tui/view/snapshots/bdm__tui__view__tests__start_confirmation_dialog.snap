@@ -4,7 +4,7 @@ expression: draw(&app)
 ---
 "╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd.2 · Session store ───────────────── Agent │ Details ╮"
 "│ ⌂ Project root                            │ ● Running · claude · 4m · bdm-bdtest-hkd_2                     │"
-"│   + Start an agent in the project root    │ Waiting for the agent output…                                  │"
+"│   + Start in the project root             │ Waiting for the agent output…                                  │"
 "│ ◇ Map of the beads   ╭ Start agent ─────────────────────────────────────────────────╮                      │"
 "│ ─────────────────────│ Start a second agent on bdtest-hkd.2? y/n                    │                      │"
 "│ ▾ ○ P1 bdtest-hkd    │ The bead has 1 live agent. The new agent runs in the project │                      │"

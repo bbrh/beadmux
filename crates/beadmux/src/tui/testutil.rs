@@ -226,6 +226,14 @@ pub fn press(app: &mut App, c: char) -> Vec<Cmd> {
     update(app, key(KeyCode::Char(c)))
 }
 
+/// `t`, then `Enter`: starts an agent with the default values of the start
+/// window.
+pub fn press_start(app: &mut App) -> Vec<Cmd> {
+    let mut cmds = press(app, 't');
+    cmds.extend(update(app, key(KeyCode::Enter)));
+    cmds
+}
+
 /// Types each character of `text`.
 pub fn type_text(app: &mut App, text: &str) -> Vec<Cmd> {
     text.chars().flat_map(|c| press(app, c)).collect()

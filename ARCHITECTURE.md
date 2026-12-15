@@ -1071,7 +1071,8 @@ These facts decide the two new definitions:
 
 ### 8.3 Start an agent
 
-When the user presses `s` on a bead, `bdm` does these steps:
+When the user starts an agent on a bead in the start window (`t`, 9.5),
+`bdm` does these steps:
 
 ```
 TUI          exec            session store      tmux                 claude
@@ -1170,7 +1171,7 @@ definition.
 Before `bdm` starts an agent on a bead, it runs `bd show <id> --json` and
 `bd update --claim -- <id>`. The first prompt then gives the bead content and
 the claim result. Thus the agent does not need `bd show` and `bd update
---claim` before it starts the work. The TUI (`s`, `w`, `S`) and `bdm start`
+--claim` before it starts the work. The TUI (`t`, `w`, `S`) and `bdm start`
 do these steps in the binary, because `beadmux-core` does not run `bd`. They
 give a `BeadBrief` to `Runtime::start_agent_with`.
 
@@ -1598,7 +1599,7 @@ agents do not change the same files. `StartOptions::worktree` decides:
 
 | Value | Source | Result |
 | --- | --- | --- |
-| `None` | `s`, `S`, `bdm start <id>`, the start window (`t`) with the default directory | The setting `agent.worktree` decides. The default is `true`. |
+| `None` | `S`, `bdm start <id>`, the start window (`t`) with the default directory | The setting `agent.worktree` decides. The default is `true`. |
 | `Some(true)` | `bdm start --worktree`, `New worktree` in the start window with `agent.worktree = false` | A worktree, also with `agent.worktree = false`. |
 | `Some(false)` | `w`, `bdm start --no-worktree`, `Project root` in the start window with `agent.worktree = true` | The project root. |
 
@@ -1932,10 +1933,10 @@ a desktop notification. The title is `bdm · <workspace>`. The body is
 ### 8.12 Project sessions
 
 A project session is an agent session without a bead, for work that the
-operator does with the agent directly. `P` and the start row of the
-project section in the TUI (9.7), and `bdm start --project`, start one with
-`Runtime::start_project_session`. The start window (`t`) on the project
-section and `bdm start --project --agent <id>` use
+operator does with the agent directly. `P` in the TUI (9.7) and
+`bdm start --project` start one with `Runtime::start_project_session`. The
+start window (`t`, or `Enter` on the start row) on the project section and
+`bdm start --project --agent <id>` use
 `Runtime::start_project_session_with`, which also takes the agent:
 
 1. Without `allow_more` (`--another`, or `y` in the TUI), refuse when a live
@@ -3026,12 +3027,13 @@ A review agent reviews one open pull request of the section 8.16. It does
 not change the files of its worktree, commit, push or write to the pull
 request.
 
-**The start.** `s` and `w` on a pull request row send `Cmd::StartReview`
-with the data of the pull request (`ReviewBrief`). `t` opens the start
-window first (9.5): the agent, the name of the worktree and the prompt. The
-directory of a review is always a new worktree. The executor
-checks the CLI and the sandbox as for a bead (8.12), then calls
-`Runtime::start_review`. The pull request must be in the last list.
+**The start.** `t` on a pull request row opens the start window (9.5): the
+agent, the directory and the prompt. The directory of a review is always a
+new worktree. `Enter` sends `Cmd::StartReview` with the data of the pull
+request (`ReviewBrief`). `w` on a pull request row sends it at once with the
+default values. The executor checks the CLI and the sandbox as for a bead
+(8.12), then calls `Runtime::start_review`. The pull request must be in the
+last list.
 
 **The worktree.** Each review agent gets a new worktree in
 `agent.worktree_dir`, with the head commit (`headRefOid` of the list)
@@ -3092,8 +3094,8 @@ bead of the record. A closed bead of a record stays in the tree
 - The row shows `· #<n> not in the list` and the mark of the review
   agents. The Details view shows the bead, the URL and the review agents.
 - The agent keys work on the review agents as on an open pull request.
-  `s`, `w` and `t` show a message, because a review needs a pull request
-  of the list.
+  `w` and `t` show a message, because a review needs a pull request of the
+  list.
 - The section also shows when the list is off or not available
   (`App::pr_list_on` is false) and such a pull request has review
   sessions. The list still does not load.
@@ -3569,10 +3571,10 @@ terminal too.
   of its pull request in the section and shows the rows of the section. On
   a pull request row below a bead, the next waiting review agent of the
   same pull request keeps the row.
-- `s` on a bead with a live session asks `Start a second agent on <id>? y/n`
-  and then starts with `allow_more`. `s` starts with `worktree: None`, so the
-  setting `agent.worktree` decides (8.9). `w` starts with
-  `worktree: Some(false)`: the agent runs in the project root.
+- A start on a bead with a live session (`t`, `w`) asks
+  `Start a second agent on <id>? y/n` and then starts with `allow_more`.
+  `w` starts without the start window and with `worktree: Some(false)`: the
+  agent runs in the project root (8.9).
 - `S` runs `bd ready` and starts an agent on the first ready bead that is not
   an epic, has no assignee and has no live or starting session. `bd ready`
   includes epics and beads with an assignee (7.5), and the claim before the
@@ -3594,11 +3596,12 @@ terminal too.
   space also change the value, so `t` `j` `Enter` still starts the second
   agent. A change of `Start` changes the fields that show. `Esc`, and `q`
   outside the branch field, close the window.
-- `Enter` in the start window starts with the values. A value that is the
-  default of `s` gives `None` in `StartChoice`, so `Enter` without a
-  change starts as `s` does, with `StartOptions.agent` set to the default
-  agent. Only a directory against the setting gives `worktree:
-  Some(true)` or `Some(false)`. An agent on a bead sends `Cmd::StartAgent`
+- `Enter` in the start window starts with the values. A directory or a
+  branch that is the default value gives `None` in `StartChoice`. Thus `t`,
+  then `Enter`, starts with `StartOptions.agent` set to the default agent
+  and with `worktree: None`, so the setting `agent.worktree` decides (8.9).
+  Only a directory against the setting gives `worktree: Some(true)` or
+  `Some(false)`. An agent on a bead sends `Cmd::StartAgent`
   with `StartOptions.branch` and `StartOptions.no_prompt`, a pull request
   `Cmd::StartReview`, and the project section `Cmd::StartProject` with the
   agent. `Terminal` sends `Cmd::StartTerminal` as the terminal menu does
@@ -3786,8 +3789,8 @@ terminal too.
   less than its full width when it is shorter, the rows hide the ages. The
   label and the status stay.
 - Without a project session, the section has one row:
-  `+ Start an agent in the project root`. `Enter` and `s` on this row start
-  a project session. While the first project session starts, the row shows
+  `+ Start in the project root`. `Enter` and `t` on this row open the start
+  window (9.5). While the first project session starts, the row shows
   `Starting an agent…`. While one more starts, the title shows it.
 - The section and the pull request section (8.16) use at most half of the
   tree panel. With more project sessions and terminals than lines, the
@@ -3806,8 +3809,9 @@ terminal too.
   section and below a bead. The tree keeps its own selection while the
   section is selected.
 - `P` starts a project session from each row and selects the section.
-  When a project session is live, `P`, and `s` on the section, ask
-  `Start a second agent on the project root? y/n`.
+  The start window on the section also selects the row of the project
+  session. When a project session is live, `P`, and a start on the section,
+  ask `Start a second agent on the project root? y/n`.
 - `Enter`, `f`, `x`, `r`, `[` and `]` work on the selected project
   session as on the sessions of a bead. `n` and `N` go through the section
   before the pull request section and the first bead.
@@ -3818,7 +3822,7 @@ terminal too.
   layout, `Enter` on the title row does nothing. On a session row, `Tab`
   changes the right panel between the Agent view and the summary. The bead
   keys (`h`, `l`, space, `c`, `m`, `C`, `o`) do nothing on the section.
-  `w` starts a project session as `s` does, because a project session
+  `w` starts a project session as `P` does, because a project session
   never has a worktree.
 - The project summary is read-only, and the scroll keys of the Details view
   scroll it. Its sections:
@@ -4637,12 +4641,13 @@ seconds after `tmux kill-session`.
 
 **Exit check**:
 
-1. Press `s` on a bead. The agent runs in `.bdm/worktrees/<name>` on the
-   branch `bead/<id>`, and `git status` in the project root is clean. Press
-   `w` on a bead. The agent runs in the project root.
-2. Press `s` on the same bead and confirm. The tree marker shows `×2`, and
-   `[` `]` change the session in the Agent view. Each session has a row
-   below the bead row.
+1. Press `t`, then `Enter`, on a bead. The agent runs in
+   `.bdm/worktrees/<name>` on the branch `bead/<id>`, and `git status` in the
+   project root is clean. Press `w` on a bead. The agent runs in the project
+   root.
+2. Press `t`, then `Enter`, on the same bead and confirm. The tree marker
+   shows `×2`, and `[` `]` change the session in the Agent view. Each session
+   has a row below the bead row.
 3. Press `c`, `m`, `C` and `o` on a bead. `bd show` gives each new state, and
    the tree shows it in 2 seconds or less. Press `e`, change the title and
    the parent, and press `Enter`. `bd show` gives the new values.
@@ -4745,8 +4750,9 @@ the project root: the renames of `.bdm` and `.git`, and the writes to the
    project root, and their changes can conflict. Phase 2 adds worktrees
    (8.9). `bd` 1.0.5 and `bd` 1.3.4 find the main workspace from a linked
    worktree, with and without `BEADS_DIR`. The setting `agent.worktree` is
-   `true` by default, so each agent from `s` gets its own worktree. Agents
-   from `w`, and all agents outside git, work in the project root.
+   `true` by default, so each agent from the start window (`t`) and from `S`
+   gets its own worktree. Agents from `w`, and all agents outside git, work
+   in the project root.
 5. **Nested tmux**: when `bdm` runs inside tmux, the attach makes a nested
    client. An alternative is to use the default tmux server of the user and
    `switch-client`. Decide this in phase 1.

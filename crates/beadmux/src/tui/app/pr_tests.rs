@@ -6,8 +6,8 @@ use beadmux_core::pr_list::OpenPullRequest;
 
 use super::*;
 use crate::tui::testutil::{
-    self, beads, clock, extra_session, key, loaded, open_pr, open_prs, press, select, sessions,
-    with_prs,
+    self, beads, clock, extra_session, key, loaded, open_pr, open_prs, press, press_start, select,
+    sessions, with_prs,
 };
 
 fn flash_text(app: &App) -> &str {
@@ -358,7 +358,7 @@ fn the_details_view_shows_the_pull_request_and_the_list() {
     // The bead keys do nothing on the section.
     let cmds = press(&mut app, 'c');
     assert!(cmds.iter().all(|c| !matches!(c, Cmd::Bead(_))));
-    let cmds = press(&mut app, 's');
+    let cmds = press_start(&mut app);
     assert!(
         cmds.iter()
             .all(|c| !matches!(c, Cmd::StartAgent { .. } | Cmd::StartProject { .. }))
@@ -459,10 +459,10 @@ fn start_review_cmd(cmds: &[Cmd]) -> Option<(&BeadId, Option<&BeadId>, &ReviewBr
 }
 
 #[test]
-fn s_on_a_pull_request_row_starts_a_review_agent() {
+fn t_and_enter_on_a_pull_request_row_start_a_review_agent() {
     let mut app = with_prs(120, 40);
     select_row(&mut app, "#7");
-    let cmds = press(&mut app, 's');
+    let cmds = press_start(&mut app);
     let (key, bead, review) = start_review_cmd(&cmds).expect("a review start");
     assert_eq!(key.as_str(), "#7");
     assert_eq!(bead, Some(&BeadId::from("bdtest-hkd.2")));
@@ -473,11 +473,11 @@ fn s_on_a_pull_request_row_starts_a_review_agent() {
     assert!(app.starting.contains(&review_key(7)));
     assert_eq!(
         flash_text(&app),
-        "Starting an agent to review the pull request #7…"
+        "Starting Claude Code to review the pull request #7…"
     );
     // The start of a review does not start an agent on the bead.
     assert!(!app.starting.contains(&BeadId::from("bdtest-hkd.2")));
-    let cmds = press(&mut app, 's');
+    let cmds = press_start(&mut app);
     assert!(start_review_cmd(&cmds).is_none(), "one start at a time");
 
     // A failed start ends the start and names the pull request.
@@ -504,7 +504,7 @@ fn s_on_a_pull_request_row_starts_a_review_agent() {
     assert_eq!(key.as_str(), "#12");
     assert_eq!(bead, Some(BeadId::from("bdtest-hkd.2")));
     select_row(&mut app, "#9");
-    let cmds = press(&mut app, 's');
+    let cmds = press_start(&mut app);
     let (_, bead, _) = start_review_cmd(&cmds).expect("a review start");
     assert_eq!(bead, None);
 }
@@ -576,8 +576,8 @@ fn a_review_agent_belongs_to_its_pull_request_row_and_not_to_the_bead() {
     assert_eq!(focus.bead.as_str(), "#7");
     app.focus = None;
 
-    // `s` with a live review asks first.
-    press(&mut app, 's');
+    // A start with a live review asks first.
+    press_start(&mut app);
     assert!(matches!(
         &app.overlay,
         Some(Overlay::ConfirmStart { bead, .. }) if bead.as_str() == "#7"
@@ -653,14 +653,16 @@ fn a_pull_request_that_is_not_in_the_list_keeps_the_rows_of_its_reviews() {
     assert!(text.contains("reviews  1 agent, live"), "{text}");
 
     // A review needs a pull request of the list.
-    let cmds = press(&mut app, 's');
-    assert!(start_review_cmd(&cmds).is_none());
-    assert_eq!(
-        flash_text(&app),
-        "The pull request #7 is not in the list. Start a review on a pull request of the list."
-    );
-    press(&mut app, 't');
-    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+    for c in ['t', 'w'] {
+        app.flash = None;
+        let cmds = press(&mut app, c);
+        assert!(start_review_cmd(&cmds).is_none());
+        assert_eq!(
+            flash_text(&app),
+            "The pull request #7 is not in the list. Start a review on a pull request of the list."
+        );
+        assert!(app.overlay.is_none(), "{:?}", app.overlay);
+    }
 
     // The rows go with the last review session.
     with_reviews(

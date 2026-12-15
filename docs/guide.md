@@ -24,7 +24,7 @@ agent, a terminal or the map, and in the diff view.
 │                                             │   ⎿ Updated src/session/store.rs with 42 additions │
 │                                             │                                                    │
 ├─────────────────────────────────────────────┴────────────────────────────────────────────────────┤
-│ s start  ⏎ focus  x stop  c claim  C close  tab view  ? help                        bd ✓  tmux ✓ │
+│ t start  ⏎ focus  x stop  c claim  C close  tab view  ? help                        bd ✓  tmux ✓ │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -148,7 +148,8 @@ commit gives `±` again.
   the agent or a terminal, a new worktree or the project root, the branch of
   the worktree, and the first prompt: the bead prompt or `Empty`. With
   `Empty`, the agent starts without a prompt and you type the first prompt.
-  `Enter` without a change starts as `s` does. See [keys.md](keys.md).
+  `Enter` without a change starts the default agent in a new worktree with
+  the bead prompt. See [keys.md](keys.md).
 - A commit permission in the prompt of a task. The agent commits its work
   on the session branch `bead/<id>` without a question, then closes the
   bead. Before the first commit, the agent checks the branch. On another
@@ -158,7 +159,7 @@ commit gives `±` again.
   push and does not merge into another branch. The setting
   `agents.<id>.prompt` replaces the prompt, also in `.bdm.toml`. See
   ARCHITECTURE 8.4.
-- An epic prompt. A start on an epic (`s` in the TUI, or `bdm start <epic
+- An epic prompt. A start on an epic (`t` in the TUI, or `bdm start <epic
   id>`) gives the agent the epic prompt instead of the prompt of a task.
   Claude Code then works as a coordinator: it claims each child, starts one
   subagent for each child, and closes the epic after the last child. Each
@@ -219,8 +220,8 @@ commit gives `±` again.
   `default`. Thus the agent always asks for permissions. The section
   `⌂ Project root` above the beads shows one row for each project session.
   Without a project session, the section shows the row
-  `+ Start an agent in the project root`: `Enter` or `s` on this row starts
-  one. The rows of the section:
+  `+ Start in the project root`: `Enter` or `t` on this row opens the start
+  window, and `Enter` in the window starts one. The rows of the section:
 
   ```text
   ⌂ Project root · main · 3 changed
@@ -436,14 +437,13 @@ exit key ends the focus.
   The setting `ui.diff_filter` selects another program, and `[]` turns the
   program off. `bdm` keeps the diff of a head commit, and `R` loads it
   again. See ARCHITECTURE 8.19.
-- Review agents on a pull request: `s` on a pull request row starts an
-  agent that reviews the pull request, and the start window (`t`) selects
-  the agent and the prompt first.
-  Each review agent runs in its own new worktree with the head commit of
-  the pull request checked out, without a branch. `bdm` fetches
-  `refs/pull/<n>/head` from `origin` when the repository does not have the
-  commit. The agent writes its findings to a comment on the bead of the
-  pull request, or to its terminal when the pull request has no bead. It
+- Review agents on a pull request: the start window (`t`) on a pull request
+  row starts an agent that reviews the pull request. The window selects the
+  agent and the prompt. Each review agent runs in its own new worktree with
+  the head commit of the pull request checked out, without a branch. `bdm`
+  fetches `refs/pull/<n>/head` from `origin` when the repository does not
+  have the commit. The agent writes its findings to a comment on the bead of
+  the pull request, or to its terminal when the pull request has no bead. It
   does not change the files, commit, push or write to the pull request.
   The review agents of a pull request have a mark on its row, and the
   agent keys (`⏎`, `x`, `r`, `D`, `[` `]`) work on them. `n` `N` also go

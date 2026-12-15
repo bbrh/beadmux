@@ -53,7 +53,9 @@ Sleep 500ms
 Enter
 Type "G"
 Sleep 1s
-Type "s"
+Type "t"
+Sleep 1s
+Enter
 Wait+Screen@60s /The work is committed/
 Sleep 2s
 

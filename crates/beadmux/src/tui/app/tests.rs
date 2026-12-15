@@ -11,7 +11,7 @@ use super::*;
 use crate::tui::editor::Editor;
 use crate::tui::layout::Panel;
 use crate::tui::testutil::{
-    self, beads, clock, ctrl, key, loaded, press, select, session, sessions, type_text,
+    self, beads, clock, ctrl, key, loaded, press, press_start, select, session, sessions, type_text,
 };
 
 fn ids(app: &App) -> Vec<String> {
@@ -280,7 +280,7 @@ fn start_produces_a_command_with_the_pane_size() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     assert_eq!(app.right_view(), PanelView::Details);
-    let cmds = press(&mut app, 's');
+    let cmds = press_start(&mut app);
     let (w, h) = app.areas().right_size();
     assert!(cmds.contains(&Cmd::StartAgent {
         bead: BeadId::from("bdtest-k2m.1"),
@@ -289,7 +289,7 @@ fn start_produces_a_command_with_the_pane_size() {
             size: (w, h - 1),
             worktree: None,
             allow_more: false,
-            agent: None,
+            agent: Some("claude".to_owned()),
             no_wrapper: false,
             branch: None,
             no_prompt: false,
@@ -297,7 +297,7 @@ fn start_produces_a_command_with_the_pane_size() {
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
-    assert!(press(&mut app, 's').is_empty(), "a second start waits");
+    assert!(press_start(&mut app).is_empty(), "a second start waits");
     assert_eq!(flash_text(&app), "The agent on bdtest-k2m.1 is starting.");
 
     let started = session("bdtest-k2m.1", AgentStatus::Starting);
@@ -322,7 +322,7 @@ fn start_produces_a_command_with_the_pane_size() {
 fn a_start_outside_git_shows_the_warning() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
-    press(&mut app, 's');
+    press_start(&mut app);
     update(
         &mut app,
         Msg::AgentStarted {
@@ -345,13 +345,13 @@ fn a_start_outside_git_shows_the_warning() {
 fn start_on_a_live_agent_and_a_failed_start() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
-    assert!(press(&mut app, 's').is_empty());
+    assert!(press_start(&mut app).is_empty());
     assert!(matches!(app.overlay, Some(Overlay::ConfirmStart { .. })));
     assert!(press(&mut app, 'n').is_empty());
     assert!(app.overlay.is_none());
 
     select(&mut app, "bdtest-hkd.3");
-    press(&mut app, 's');
+    press_start(&mut app);
     update(
         &mut app,
         Msg::AgentFailed {
@@ -377,7 +377,7 @@ fn a_start_marks_the_bead_until_the_agent_runs_or_fails() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     assert!(marks(&app, "bdtest-k2m.1").is_empty());
-    press(&mut app, 's');
+    press_start(&mut app);
     assert_eq!(marks(&app, "bdtest-k2m.1"), starting);
     let epic = app.tree.as_ref().unwrap();
     let epic = epic.descendant_marks(&BeadId::from("bdtest-k2m")).unwrap();
@@ -401,7 +401,7 @@ fn a_start_marks_the_bead_until_the_agent_runs_or_fails() {
     );
 
     select(&mut app, "bdtest-hkd.3");
-    press(&mut app, 's');
+    press_start(&mut app);
     assert_eq!(marks(&app, "bdtest-hkd.3"), starting);
     update(
         &mut app,
@@ -575,7 +575,7 @@ fn stop_asks_for_a_confirmation() {
     assert!(app.overlay.is_none());
     assert_eq!(
         flash_text(&app),
-        "No agent on bdtest-k2m. Press s to start one."
+        "No agent on bdtest-k2m. Press t to start one."
     );
 }
 
@@ -645,7 +645,7 @@ fn mode_rule_and_tab() {
     );
     assert_eq!(
         flash_text(&app),
-        "No agent on bdtest-k2m. Press s to start one."
+        "No agent on bdtest-k2m. Press t to start one."
     );
 }
 
@@ -815,7 +815,7 @@ fn agent_keys_without_tmux_show_the_reason() {
     let mut app = App::new(init);
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     select(&mut app, "bdtest-k2m.1");
-    for c in ['s', 'x', 'r'] {
+    for c in ['t', 'w', 'x', 'r'] {
         app.flash = None;
         assert!(press(&mut app, c).is_empty(), "key {c}");
         assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Error));
@@ -894,7 +894,7 @@ fn enter_focuses_a_live_agent_and_f_attaches() {
     assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
     assert_eq!(
         flash_text(&app),
-        "No agent on bdtest-q7d. Press s to start one."
+        "No agent on bdtest-q7d. Press t to start one."
     );
     assert!(press(&mut app, 'f').is_empty());
 }
@@ -1837,13 +1837,13 @@ fn brackets_change_the_selected_session() {
     assert!(press(&mut app, ']').is_empty());
     assert_eq!(
         flash_text(&app),
-        "bdtest-hkd.2 has one agent. Press s to start one more."
+        "bdtest-hkd.2 has one agent. Press t to start one more."
     );
     select(&mut app, "bdtest-k2m");
     press(&mut app, '[');
     assert_eq!(
         flash_text(&app),
-        "No agent on bdtest-k2m. Press s to start one."
+        "No agent on bdtest-k2m. Press t to start one."
     );
 }
 
@@ -2100,7 +2100,7 @@ fn start_options(cmds: &[Cmd]) -> Option<(String, StartOptions)> {
 fn a_second_agent_needs_a_confirmation() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.2");
-    assert!(press(&mut app, 's').is_empty());
+    assert!(press_start(&mut app).is_empty());
     assert!(matches!(
         app.overlay,
         Some(Overlay::ConfirmStart { ref choice, .. }) if choice.worktree.is_none()
@@ -2111,7 +2111,7 @@ fn a_second_agent_needs_a_confirmation() {
         size: app.pane_size(),
         worktree: None,
         allow_more: true,
-        agent: None,
+        agent: Some("claude".to_owned()),
         no_wrapper: false,
         branch: None,
         no_prompt: false,
@@ -2121,8 +2121,8 @@ fn a_second_agent_needs_a_confirmation() {
         start_options(&cmds),
         Some(("bdtest-hkd.2".to_owned(), expected))
     );
-    assert_eq!(flash_text(&app), "Starting an agent on bdtest-hkd.2…");
-    assert!(press(&mut app, 's').is_empty());
+    assert_eq!(flash_text(&app), "Starting Claude Code on bdtest-hkd.2…");
+    assert!(press_start(&mut app).is_empty());
     assert_eq!(flash_text(&app), "The agent on bdtest-hkd.2 is starting.");
 
     // The new session becomes the selected session.
@@ -3200,7 +3200,8 @@ fn p_starts_a_project_session_and_selects_the_project_section() {
         "The agent on the project root started in bdm-root-demo."
     );
 
-    // A live project session: P and s ask before a second start.
+    // A live project session: P, the start window and w ask before a
+    // second start.
     update(&mut app, Msg::Sessions(with_project(AgentStatus::Idle)));
     select(&mut app, "bdtest-q7d");
     assert_eq!(project_start(&press(&mut app, 'P')), None);
@@ -3223,10 +3224,10 @@ fn p_starts_a_project_session_and_selects_the_project_section() {
         Some(Overlay::Error { title, .. }) if title == "Cannot start an agent on the project root"
     ));
     update(&mut app, key(KeyCode::Esc));
-    assert!(press(&mut app, 's').is_empty());
+    assert!(press_start(&mut app).is_empty());
     assert!(matches!(&app.overlay, Some(Overlay::ConfirmStart { .. })));
     update(&mut app, key(KeyCode::Esc));
-    // A project session has no worktree, so `w` starts one as `s` does.
+    // A project session has no worktree, so `w` starts one as `P` does.
     assert!(press(&mut app, 'w').is_empty());
     assert!(matches!(&app.overlay, Some(Overlay::ConfirmStart { .. })));
     let cmds = press(&mut app, 'y');
@@ -3314,7 +3315,7 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     assert_eq!(flash_text(&app), "Stopping the agent on the project root…");
 
     // An exited project session keeps its row. Without a record, the
-    // section shows the start row, and Enter starts a project session.
+    // section shows the start row, and Enter opens the start window.
     update(
         &mut app,
         Msg::Sessions(with_project(AgentStatus::Exited { code: Some(0) })),
@@ -3342,9 +3343,15 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     update(&mut app, Msg::Sessions(sessions()));
     assert!(app.project_selected() && app.selected_session().is_none());
     assert_eq!(app.right_view(), PanelView::Agent);
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(start_form(&app).row(), StartRow::Project);
     let cmds = update(&mut app, key(KeyCode::Enter));
-    assert_eq!(project_start(&cmds), Some((app.pane_size(), false)));
-    update(&mut app, key(KeyCode::Esc));
+    assert!(cmds.contains(&Cmd::StartProject {
+        size: app.pane_size(),
+        allow_more: false,
+        agent: Some("claude".to_owned()),
+    }));
+    assert!(app.overlay.is_none());
     press(&mut app, 'j');
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
@@ -3498,9 +3505,14 @@ fn enter_on_the_title_row_opens_the_right_panel_of_the_narrow_layout() {
 fn the_agent_keys_on_the_title_row_ask_for_a_session_row() {
     let mut app = loaded(120, 30);
     press(&mut app, 'g');
-    // Without a project session, s starts one and selects its row.
-    let cmds = press(&mut app, 's');
-    assert_eq!(project_start(&cmds), Some((app.pane_size(), false)));
+    // Without a project session, the start window starts one and selects
+    // its row.
+    let cmds = press_start(&mut app);
+    assert!(cmds.contains(&Cmd::StartProject {
+        size: app.pane_size(),
+        allow_more: false,
+        agent: Some("claude".to_owned()),
+    }));
     assert!(app.project_selected() && !app.title_selected());
     update(
         &mut app,
@@ -3769,7 +3781,7 @@ fn start_form(app: &App) -> &StartForm {
 }
 
 #[test]
-fn t_opens_the_start_window_and_enter_starts_as_s_does() {
+fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     assert!(press(&mut app, 't').is_empty());
@@ -3823,6 +3835,23 @@ fn t_opens_the_start_window_and_enter_starts_as_s_does() {
     assert_eq!(start_form(&app).field, StartField::Branch);
     press(&mut app, 'q');
     assert_eq!(start_form(&app).branch.value(), "q");
+}
+
+#[test]
+fn s_does_nothing_in_the_tree() {
+    let mut app = loaded(120, 30);
+    update(&mut app, prs_loaded(testutil::open_prs()));
+    select(&mut app, "bdtest-k2m.1");
+    let flash = app.flash.clone();
+    press(&mut app, 'g');
+    for _ in 0..app.rows().len() + 10 {
+        assert!(press(&mut app, 's').is_empty());
+        assert!(app.overlay.is_none());
+        assert!(app.starting.is_empty());
+        assert_eq!(app.flash, flash);
+        press(&mut app, 'j');
+    }
+    assert_eq!(selected(&app), "bdtest-q7d", "the last row");
 }
 
 #[test]
