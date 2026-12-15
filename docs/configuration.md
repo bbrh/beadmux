@@ -3,7 +3,7 @@
 Settings are in `config.toml` in the `bdm` config directory
 (`~/.config/bdm` on Linux, `~/Library/Application Support/bdm` on macOS).
 [ARCHITECTURE.md](../ARCHITECTURE.md) section 11 lists all settings. The
-settings of the TUI, the tmux server and the worktrees:
+settings of the TUI, the tmux server, the worktrees and the effort:
 
 ```toml
 [tmux]
@@ -14,6 +14,9 @@ control_mode = true     # false: the Agent view captures the pane every 100 ms, 
 worktree = true         # false: new bead agent sessions run in the project root
 worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
 # base_branch = "main"  # the base branch for the commits that are not merged (default: the branch of the main worktree)
+
+[agents.claude]         # also [agents.codex]
+# effort = "high"       # the effort level of a new agent (default: the agent uses its own setting)
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
@@ -38,6 +41,14 @@ terminal_command = ["open", "-a", "Terminal", "{dir}"]     # macOS Terminal
 `bdm` runs the program in the directory, without a shell. The program gets
 no stdin and no output. An exit with an error status in the first 2 seconds
 shows an error.
+
+The setting `agents.<id>.effort` applies to each start: a bead, a pull
+request and a project session. A `.bdm.toml` can also set it. The start
+window (`t`) and `bdm start --effort <level>` replace the setting for one
+start. The level must be a level of the agent, see
+[agents.md](agents.md). With a different level, the start shows an error and
+does not claim the bead. A resume uses the level of the start, not the
+current setting.
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 

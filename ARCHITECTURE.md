@@ -312,6 +312,7 @@ pub struct AgentSession {
     pub worktree: Option<Worktree>,      // phase 2
     pub wrapper: Option<Vec<String>>,    // the wrapper of the start (8.18); None: not known
     pub sandbox: Option<bool>,           // the sandbox of the start or the last resume (8.13); None: not known
+    pub effort: Option<String>,          // the effort level of the start (8.1); None: no level, or not known
     pub custom_name: Option<String>,     // the name that the operator gave the session (`E`, 9.5); None: the default label
 }
 
@@ -873,6 +874,8 @@ settings_args = ["--settings", "{path}"]
 system_prompt_args = ["--append-system-prompt", "{text}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
 project_permission_mode = "default"   # the permission mode of a project session (8.12)
+effort_args = ["--effort", "{effort}"]  # the effort of a session, optional
+efforts = ["low", "medium", "high", "xhigh", "max"]  # the levels, needed with effort_args
 prompt_args = ["{prompt}"]
 
 [[hooks]]                             # one entry per Claude Code hook group
@@ -916,6 +919,8 @@ agent of a start. `bdm start --agent <id>` and the start window of the TUI
 | System prompt | `--append-system-prompt <text>` | `-c developer_instructions=<TOML string>` | None |
 | Permission mode | `--permission-mode <mode>` | `--sandbox <mode>` | None |
 | Project permission mode | `default` | `workspace-write` | None |
+| Effort | `--effort <level>` | `-c model_reasoning_effort="<level>"` | None |
+| Effort levels | `low`, `medium`, `high`, `xhigh`, `max` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` | None |
 | Prompt | `<prompt>` | `-- <prompt>` | `--prompt=<prompt>` |
 | Status | Hooks, then pane rules | Pane rules | Pane rules |
 
@@ -991,6 +996,29 @@ These facts decide the two new definitions:
   it, also a prompt with more than one line. The `=` form keeps a prompt that
   starts with `-` a prompt. The Codex prompt follows `--` for the same
   reason.
+
+**The effort.** `launch.effort_args` give the effort to the agent, with the
+placeholder `{effort}`. `launch.efforts` lists the levels of the agent, in
+the order of the start window. The two keys need each other. The effort
+applies to bead sessions, project sessions and review sessions. The effort
+does not change the permission checks. `StartOptions::effort` decides:
+
+| Value | Source | Result |
+| --- | --- | --- |
+| `None` | `S`, `w`, `P`, `bdm start` without `--effort`, the start window (`t`) without a change of the effort | The setting `agents.<id>.effort`. Without the setting, the plan gives no effort arguments, and the agent uses its own setting. |
+| `Some(NoFlag)` | `Default` in the start window when `agents.<id>.effort` has a value | No effort arguments. |
+| `Some(Level)` | `bdm start --effort <level>`, a level in the start window that is not the setting | The level, not the setting. |
+
+`start_effort` checks the level at the start, because the configuration
+loader does not know the agent definitions. A level that is not in
+`launch.efforts` gives `CoreError::InvalidEffort` before the claim. For an
+agent without effort levels, for example OpenCode, the start refuses each
+level. The session record keeps the level (`effort`) for a resume (8.8).
+
+The levels come from Claude Code 2.1.348 and from the model catalog of
+codex-cli 0.177.4. Some Codex models do not have `max` or `ultra`. `bdm` does
+not check the level against the model, and Codex loads a configuration with
+an unknown level without an error.
 
 ### 8.2 tmux conventions
 
@@ -1102,7 +1130,7 @@ agent and gives the install hint, for example `the Codex CLI is not
 installed: npm install -g @openai/codex, or brew install --cask codex`. The
 check of each start finds a CLI that the user installs while the TUI runs.
 After the CLI check, and also before the claim, `Runtime::check_bead_start`
-checks the sandbox of the agent (8.13).
+checks the effort (8.1) and the sandbox of the agent (8.13).
 
 The argv of the agent, for Claude Code:
 
@@ -1111,6 +1139,7 @@ claude --session-id <uuid>
        --settings <data>/sessions/<name>/settings.json
        --append-system-prompt <system prompt>
        [--permission-mode <mode>]
+       [--effort <level>]
        [--setting-sources user --strict-mcp-config]   (sandboxed, 8.13)
        <prompt>
 ```
@@ -1120,6 +1149,7 @@ For Codex and OpenCode:
 ```
 codex -c developer_instructions=<system prompt as a TOML string>
       [--sandbox <mode>]
+      [-c model_reasoning_effort="<level>"]
       -- <prompt>
 
 opencode --prompt=<prompt>
@@ -1129,8 +1159,8 @@ Codex and OpenCode have no session id flag, so their records get no uuid
 in step 2. The monitor finds the OpenCode session id later (8.1). `bdm`
 writes the settings file for each agent, but only `settings_args` give it
 to the agent, and only `claude.toml` has `settings_args`. A resume of Codex
-runs `codex resume --last` with the same system prompt and sandbox flags,
-and without the prompt. A resume of OpenCode runs
+runs `codex resume --last` with the same system prompt, sandbox and effort
+flags, and without the prompt. A resume of OpenCode runs
 `opencode --session <id>`. A sandboxed Codex session gets no `--sandbox`,
 but the sandbox arguments of 8.13 before `--`: `--no-daemon
 --ask-for-approval never` and three `-c` arguments.
@@ -1590,7 +1620,10 @@ These actions use the selected agent session of the selected bead (9.5).
 - **Resume** (`r`): `bdm` starts a new tmux session with the same name and
   the `resume_args` of the agent instead of the session id and the prompt:
   `claude --resume <uuid>`, `codex resume --last` or
-  `opencode --session <id>` (8.1).
+  `opencode --session <id>` (8.1). The resume gives the effort level of the
+  record (`effort`), not the current setting `agents.<id>.effort`. A record
+  without a level gives no effort arguments, for example a record of an
+  older `bdm`.
 
 ### 8.9 Worktrees
 
@@ -1933,11 +1966,11 @@ a desktop notification. The title is `bdm · <workspace>`. The body is
 ### 8.12 Project sessions
 
 A project session is an agent session without a bead, for work that the
-operator does with the agent directly. `P` in the TUI (9.7) and
-`bdm start --project` start one with `Runtime::start_project_session`. The
-start window (`t`, or `Enter` on the start row) on the project section and
-`bdm start --project --agent <id>` use
-`Runtime::start_project_session_with`, which also takes the agent:
+operator does with the agent directly. `P` in the TUI (9.7), the start
+window (`t`, or `Enter` on the start row) on the project section and
+`bdm start --project` start one with `Runtime::start_project_session_with`.
+The start window and the options `--agent <id>` and `--effort <level>` give
+the agent and the effort. The start has these steps:
 
 1. Without `allow_more` (`--another`, or `y` in the TUI), refuse when a live
    project session exists.
@@ -1963,6 +1996,7 @@ The launch plan of a project session differs from the plan of a bead:
   only in the project root. Without this key, the plan gives no permission
   flag. OpenCode has no key, so a project session of OpenCode uses the
   permission settings of OpenCode.
+- The plan gives the effort as for a bead (8.1).
 - The plan has no sandbox arguments. Claude Code thus loads all its
   setting sources, also `.claude/settings.json`, `.mcp.json` and
   `CLAUDE.md` of the project (8.13).
@@ -2015,9 +2049,9 @@ have this table, `opencode.toml` does not. The table has these keys:
 | `local_port_settings`, `local_port_systems` | The settings that merge into `settings` with `agent.sandbox_local_ports`, and the systems where they reach a local port. They need each other. |
 
 The table needs `settings`, `config` or `args`. `bdm` puts `args` and the
-`config` arguments after the permission mode and before the prompt
-arguments, so they come after `agents.<id>.args`. For a Codex resume they
-come after `resume`.
+`config` arguments after the permission mode and the effort, and before the
+prompt arguments, so they come after `agents.<id>.args`. For a Codex resume
+they come after `resume`.
 
 Claude Code gets `sandbox.settings`. It then runs each Bash command and its
 child processes in Seatbelt (macOS) or bubblewrap (Linux):
@@ -3028,12 +3062,12 @@ not change the files of its worktree, commit, push or write to the pull
 request.
 
 **The start.** `t` on a pull request row opens the start window (9.5): the
-agent, the directory and the prompt. The directory of a review is always a
-new worktree. `Enter` sends `Cmd::StartReview` with the data of the pull
-request (`ReviewBrief`). `w` on a pull request row sends it at once with the
-default values. The executor checks the CLI and the sandbox as for a bead
-(8.12), then calls `Runtime::start_review`. The pull request must be in the
-last list.
+agent, the effort, the directory and the prompt. The directory of a review
+is always a new worktree. `Enter` sends `Cmd::StartReview` with the data of
+the pull request (`ReviewBrief`). `w` on a pull request row sends it at once
+with the default values. The executor checks the CLI, the effort and the
+sandbox as for a bead (8.3), then calls `Runtime::start_review`. The pull
+request must be in the last list.
 
 **The worktree.** Each review agent gets a new worktree in
 `agent.worktree_dir`, with the head commit (`headRefOid` of the list)
@@ -3297,7 +3331,7 @@ enum Cmd {                               // extract
     LoadDetail(BeadId),
     LoadSummary,
     StartAgent { bead: BeadId, title: String, options: StartOptions },
-    StartProject { size: (u16, u16), allow_more: bool },
+    StartProject { size: (u16, u16), allow_more: bool, agent: Option<String>, effort: Option<EffortChoice> },
     ResumeAgent { name: String, size: (u16, u16) },
     StopAgent(String),
     Attach(String),
@@ -3587,6 +3621,7 @@ terminal too.
   | Field | Choices | Default |
   | --- | --- | --- |
   | `Start` | Each agent definition by name, then `Terminal`. | `agent.default` |
+  | `Effort` | `Default`, then each level of `launch.efforts` (8.1). `Default` gives no effort arguments, also when the setting has a level. Only for an agent with effort levels. | The setting `agents.<id>.effort`, else `Default`. |
   | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
   | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). The branch has the form `<prefix>/<name>`, with one `/`. A branch without a prefix, for example `main`, or with two `/`, for example `team/bug/x`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
   | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
@@ -3594,23 +3629,30 @@ terminal too.
   `Tab`, `⇧Tab`, `↑` and `↓` select a field, and the order wraps around.
   `←` `→` change the value. Outside the branch field, `h` `l` `j` `k` and
   space also change the value, so `t` `j` `Enter` still starts the second
-  agent. A change of `Start` changes the fields that show. `Esc`, and `q`
-  outside the branch field, close the window.
-- `Enter` in the start window starts with the values. A directory or a
-  branch that is the default value gives `None` in `StartChoice`. Thus `t`,
-  then `Enter`, starts with `StartOptions.agent` set to the default agent
-  and with `worktree: None`, so the setting `agent.worktree` decides (8.9).
+  agent. A change of `Start` changes the fields that show, and sets `Effort`
+  to the default value of the new agent. `Esc`, and `q` outside the branch
+  field, close the window.
+
+  When the setting `agents.<id>.effort` has a level that the agent does not
+  have, the field `Effort` selects no choice. A line below shows the setting,
+  for example `not valid: agents.claude.effort = "huge"`. A start without a
+  change of the field then gives the error of 8.1.
+- `Enter` in the start window starts with the values. An effort, a directory
+  or a branch that is the default value gives `None` in `StartChoice`. Thus
+  `t`, then `Enter`, starts with `StartOptions.agent` set to the default
+  agent and with `effort: None` and `worktree: None`, so the settings
+  `agents.<id>.effort` (8.1) and `agent.worktree` (8.9) decide.
   Only a directory against the setting gives `worktree: Some(true)` or
   `Some(false)`. An agent on a bead sends `Cmd::StartAgent`
   with `StartOptions.branch` and `StartOptions.no_prompt`, a pull request
   `Cmd::StartReview`, and the project section `Cmd::StartProject` with the
-  agent. `Terminal` sends `Cmd::StartTerminal` as the terminal menu does
-  (8.14). On a row with a live agent, the start confirmation follows and
-  keeps all choices. A branch that is not valid keeps the window open on
-  the field `Branch`, with an error message. The default branch, typed,
-  gives `None`. The executor checks the CLI of the selected agent
-  before the start (8.3). A missing CLI gives an error dialog with the
-  install hint.
+  agent and the effort. `Terminal` sends `Cmd::StartTerminal` as the
+  terminal menu does (8.14). On a row with a live agent, the start
+  confirmation follows and keeps all choices. A branch that is not valid
+  keeps the window open on the field `Branch`, with an error message. The
+  default branch, typed, gives `None`. The executor checks the CLI of the
+  selected agent before the start (8.3). A missing CLI gives an error dialog
+  with the install hint.
 - `u` on a session with a worktree sends `Cmd::LoadPrBases`, and the
   result opens the base branch menu of 8.15. Each row shows the branch
   name and where git has it: `local`, `origin` or both, and `base` on the
@@ -4492,6 +4534,7 @@ wrapper_bdm = "<bdm_exe>"      # the absolute path of bdm inside the wrapper (8.
 command = "claude"
 args = []
 permission_mode = "default"    # Codex: the sandbox mode, refused in the sandbox; OpenCode: no effect
+# effort = "high"              # the effort level of a start (8.1): a level of the agent definition, so not for OpenCode; default: the agent uses its own setting
 # prompt = """..."""           # the prompt of a task (8.4); default: DEFAULT_PROMPT
 # epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
 # review_prompt = """..."""    # the prompt of a review agent (8.17); default: DEFAULT_REVIEW_PROMPT
@@ -4543,8 +4586,10 @@ a program (8.18).
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global
-file. The system prompt goes to Codex as one TOML string (8.1), so a
-project file cannot set other Codex keys with it.
+file. A project file can also set `agents.*.effort`, because a start accepts
+only a level of the agent definition, and the effort does not change the
+permission checks (8.1). The system prompt goes to Codex as one TOML string
+(8.1), so a project file cannot set other Codex keys with it.
 
 ## 12. Errors and logs
 
