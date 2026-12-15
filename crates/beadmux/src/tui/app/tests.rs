@@ -293,6 +293,7 @@ fn start_produces_a_command_with_the_pane_size() {
             no_wrapper: false,
             branch: None,
             no_prompt: false,
+            effort: None,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -303,7 +304,7 @@ fn start_produces_a_command_with_the_pane_size() {
     let cmds = update(
         &mut app,
         Msg::AgentStarted {
-            view: started,
+            view: Box::new(started),
             warnings: Vec::new(),
         },
     );
@@ -325,7 +326,7 @@ fn a_start_outside_git_shows_the_warning() {
     update(
         &mut app,
         Msg::AgentStarted {
-            view: session("bdtest-k2m.1", AgentStatus::Starting),
+            view: Box::new(session("bdtest-k2m.1", AgentStatus::Starting)),
             warnings: vec![StartWarning::NotGitRepository.to_string()],
         },
     );
@@ -390,7 +391,7 @@ fn a_start_marks_the_bead_until_the_agent_runs_or_fails() {
     update(
         &mut app,
         Msg::AgentStarted {
-            view: session("bdtest-k2m.1", AgentStatus::Running),
+            view: Box::new(session("bdtest-k2m.1", AgentStatus::Running)),
             warnings: Vec::new(),
         },
     );
@@ -2114,6 +2115,7 @@ fn a_second_agent_needs_a_confirmation() {
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        effort: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -2128,7 +2130,7 @@ fn a_second_agent_needs_a_confirmation() {
     update(
         &mut app,
         Msg::AgentStarted {
-            view: started,
+            view: Box::new(started),
             warnings: Vec::new(),
         },
     );
@@ -3187,7 +3189,7 @@ fn p_starts_a_project_session_and_selects_the_project_section() {
     update(
         &mut app,
         Msg::AgentStarted {
-            view: project_session(AgentStatus::Starting, 0),
+            view: Box::new(project_session(AgentStatus::Starting, 0)),
             warnings: Vec::new(),
         },
     );
@@ -3503,7 +3505,7 @@ fn the_agent_keys_on_the_title_row_ask_for_a_session_row() {
     update(
         &mut app,
         Msg::AgentStarted {
-            view: project_session(AgentStatus::Running, 0),
+            view: Box::new(project_session(AgentStatus::Running, 0)),
             warnings: Vec::new(),
         },
     );
@@ -3799,6 +3801,7 @@ fn t_opens_the_start_window_and_enter_starts_as_s_does() {
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        effort: None,
     };
     assert_eq!(
         start_options(&cmds),

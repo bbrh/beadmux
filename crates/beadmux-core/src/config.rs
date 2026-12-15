@@ -431,6 +431,13 @@ pub struct AgentConfig {
     /// the `project_permission_mode` of the agent definition instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// The default effort level of a start: one of the `efforts` of the
+    /// agent definition. `None` gives no effort arguments, so the agent
+    /// uses its own setting. The start checks the level
+    /// ([`crate::agent::launch::start_effort`]), because the loader does
+    /// not know the agent definitions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The prompt template, with the placeholders `{id}`, `{title}`,
     /// `{branch}`, `{claim}` and `{content}`.
     pub prompt: String,
@@ -456,6 +463,7 @@ impl Default for AgentConfig {
             command: None,
             args: Vec::new(),
             permission_mode: None,
+            effort: None,
             prompt: DEFAULT_PROMPT.to_string(),
             epic_prompt: None,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
@@ -731,6 +739,7 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
     "permission_mode",
+    "effort",
     "prompt",
     "epic_prompt",
     "system_prompt",
@@ -1014,6 +1023,19 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         let claude = config.agent_config("claude");
         assert_eq!(claude.epic_prompt.as_deref(), Some("project {id} {title}"));
+    }
+
+    #[test]
+    fn both_files_can_set_the_effort() {
+        assert_eq!(AgentConfig::default().effort, None);
+        let global = "[agents.claude]\neffort = \"high\"\n";
+        for (project, expected) in [("", "high"), ("[agents.claude]\neffort = \"low\"\n", "low")] {
+            let (config, warnings) = load(global, project);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            let claude = config.agent_config("claude");
+            assert_eq!(claude.effort.as_deref(), Some(expected));
+            assert_eq!(config.agent_config("codex").effort, None);
+        }
     }
 
     #[test]

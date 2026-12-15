@@ -48,6 +48,9 @@ permission_mode_args = ["--permission-mode", "{mode}"]
 # A project session (no bead, the operator at the keyboard) always asks for
 # permissions, also when the settings of the user give a different mode.
 project_permission_mode = "default"
+# The levels of `claude --effort` in Claude Code 2.1.348.
+effort_args = ["--effort", "{effort}"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
 prompt_args = ["{prompt}"]
 
 # Claude Code hook event -> agent status. Each entry gives one matcher group

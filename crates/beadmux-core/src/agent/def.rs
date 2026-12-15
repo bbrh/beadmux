@@ -42,6 +42,8 @@ const BUILTIN: &[(&str, &str)] = &[
 /// system_prompt_args = ["--append-system-prompt", "{text}"]  # optional
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
 /// project_permission_mode = "default"                        # optional
+/// effort_args = ["--effort", "{effort}"]                     # optional
+/// efforts = ["low", "medium", "high"]                        # needed with effort_args
 /// prompt_args = ["{prompt}"]                                 # default ["{prompt}"]
 ///
 /// [[hooks]]                         # one entry per matcher group
@@ -555,6 +557,14 @@ pub struct LaunchDef {
     /// gives no flag: the agent uses its own settings.
     #[serde(default)]
     pub project_permission_mode: Option<String>,
+    /// Arguments that give the effort, with `{effort}`. Empty means that
+    /// the agent has no effort levels.
+    #[serde(default)]
+    pub effort_args: Vec<String>,
+    /// The effort levels that the agent accepts, in the order of the start
+    /// window. Empty only without `effort_args`.
+    #[serde(default)]
+    pub efforts: Vec<String>,
     /// Arguments that give the prompt, with `{prompt}`. They come last.
     #[serde(default = "default_prompt_args")]
     pub prompt_args: Vec<String>,
@@ -733,7 +743,7 @@ impl AgentDef {
             return fail("the epic_prompt is empty".to_string());
         }
         let launch = &self.launch;
-        let checks: [(&str, &[String], &[&str]); 5] = [
+        let checks: [(&str, &[String], &[&str]); 6] = [
             ("session_id_args", &launch.session_id_args, &["{uuid}"]),
             ("settings_args", &launch.settings_args, &["{path}"]),
             (
@@ -746,6 +756,7 @@ impl AgentDef {
                 &launch.permission_mode_args,
                 &["{mode}"],
             ),
+            ("effort_args", &launch.effort_args, &["{effort}"]),
             ("prompt_args", &launch.prompt_args, &["{prompt}"]),
         ];
         for (name, args, placeholders) in checks {
@@ -786,6 +797,12 @@ impl AgentDef {
                 );
             }
             _ => {}
+        }
+        if launch.effort_args.is_empty() != launch.efforts.is_empty() {
+            return fail("launch.effort_args and launch.efforts need each other".to_string());
+        }
+        if launch.efforts.iter().any(|level| level.trim().is_empty()) {
+            return fail("launch.efforts has an empty element".to_string());
         }
         if !self.hooks.is_empty() && launch.settings_args.is_empty() {
             return fail("hooks need launch.settings_args".to_string());
@@ -960,6 +977,11 @@ mod tests {
             def.launch.project_permission_mode.as_deref(),
             Some("default")
         );
+        assert_eq!(def.launch.effort_args, vec!["--effort", "{effort}"]);
+        assert_eq!(
+            def.launch.efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
         let events: Vec<_> = def.hooks.iter().map(|h| h.event.as_str()).collect();
         assert_eq!(
             events,
@@ -1008,6 +1030,10 @@ mod tests {
             codex.launch.project_permission_mode.as_deref(),
             Some("workspace-write")
         );
+        assert_eq!(
+            codex.launch.efforts,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
         assert!(codex.hooks.is_empty());
         assert_eq!(codex.epic_prompt, None);
         assert_eq!(codex.pane_rules.len(), 3);
@@ -1037,6 +1063,8 @@ mod tests {
         assert!(opencode.launch.system_prompt_args.is_empty());
         assert!(opencode.launch.permission_mode_args.is_empty());
         assert_eq!(opencode.launch.project_permission_mode, None);
+        assert!(opencode.launch.effort_args.is_empty());
+        assert!(opencode.launch.efforts.is_empty());
         assert_eq!(opencode.launch.prompt_args, vec!["--prompt={prompt}"]);
         assert!(opencode.hooks.is_empty());
         assert_eq!(opencode.epic_prompt, None);
@@ -1127,6 +1155,11 @@ mod tests {
             ),
             base.replace("session_id_args = [\"--session-id\", \"{uuid}\"]\n", "")
                 .replace("[launch]\n", "[launch]\nsession_list_args = [\"\"]\n"),
+            base.replace("[\"--effort\", \"{effort}\"]", "[\"--effort\"]"),
+            // The effort arguments and the levels need each other.
+            base.replace("effort_args = [\"--effort\", \"{effort}\"]\n", ""),
+            base.replace(EFFORTS, "efforts = []\n"),
+            base.replace(EFFORTS, "efforts = [\"low\", \" \"]\n"),
         ];
         for (i, text) in cases.iter().enumerate() {
             assert_ne!(text, &base, "case {i} did not change the text");
@@ -1139,6 +1172,9 @@ mod tests {
             );
         }
     }
+
+    /// The line with the effort levels in `claude.toml`.
+    const EFFORTS: &str = "efforts = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"]\n";
 
     fn claude_text() -> String {
         BUILTIN[0].1.to_string()
@@ -1159,6 +1195,8 @@ mod tests {
         .unwrap();
         assert_eq!(def.launch.prompt_args, vec!["{prompt}"]);
         assert_eq!(def.launch.project_permission_mode, None);
+        assert!(def.launch.effort_args.is_empty());
+        assert!(def.launch.efforts.is_empty());
         assert_eq!(def.epic_prompt, None);
 
         let text =

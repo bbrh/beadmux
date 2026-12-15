@@ -107,7 +107,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     let beads = ctx.beads.as_ref();
     if args.target != StartTarget::Project {
         // Before the claim, as the CLI check.
-        runtime.check_bead_start(args.agent.as_deref())?;
+        runtime.check_bead_start(args.agent.as_deref(), None)?;
     }
     let (id, prepared) = match &args.target {
         StartTarget::Project => return start_project(runtime, args).await,
@@ -142,6 +142,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         no_wrapper: args.no_wrapper,
         branch: None,
         no_prompt: false,
+        effort: None,
     };
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
@@ -175,6 +176,7 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        effort: None,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -509,6 +511,7 @@ mod tests {
                 worktree: None,
                 wrapper: Some(Vec::new()),
                 sandbox: None,
+                effort: None,
                 custom_name: None,
             },
             status,

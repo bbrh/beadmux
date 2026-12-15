@@ -186,7 +186,7 @@ pub enum Msg {
     /// A start or a resume is complete. `warnings` are the problems that did
     /// not stop the start.
     AgentStarted {
-        view: SessionView,
+        view: Box<SessionView>,
         warnings: Vec<String>,
     },
     AgentFailed {
@@ -3284,6 +3284,7 @@ impl App {
             no_wrapper: false,
             branch: choice.branch,
             no_prompt: choice.no_prompt,
+            effort: None,
         }
     }
 
@@ -4312,7 +4313,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         }
         Msg::RootState(state) => app.root_state = state,
         Msg::SummaryLoaded(result) => app.on_summary(result),
-        Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
+        Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);
             app.apply_marks();

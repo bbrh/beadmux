@@ -591,7 +591,7 @@ fn a_review_agent_belongs_to_its_pull_request_row_and_not_to_the_bead() {
     update(
         &mut app,
         Msg::AgentStarted {
-            view: second,
+            view: Box::new(second),
             warnings: Vec::new(),
         },
     );
