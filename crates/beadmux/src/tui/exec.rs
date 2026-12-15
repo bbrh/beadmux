@@ -577,6 +577,19 @@ impl Executor {
                     let _ = tx.send(Msg::PullRequests { scope, result });
                 });
             }
+            Cmd::LoadMergedPrs { scope, since } => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result =
+                        pr_list::list_merged(&SystemRunner::default(), &root, scope, since)
+                            .await
+                            .map_err(|e| e.to_string());
+                    if let Err(error) = &result {
+                        tracing::warn!(%error, "cannot list merged pull requests");
+                    }
+                    let _ = tx.send(Msg::MergedPrs { scope, result });
+                });
+            }
             Cmd::LayoutMap { docs, fresh } => {
                 let (file, tx) = (self.bead_map.clone(), self.tx.clone());
                 tokio::task::spawn_blocking(move || {

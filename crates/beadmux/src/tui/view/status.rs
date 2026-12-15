@@ -159,6 +159,12 @@ fn bead_hints(app: &App) -> Hints {
             last: Some(keymap::HELP_HINT),
         };
     }
+    if app.activity_selected() {
+        return Hints {
+            set: vec![("j k", "move")],
+            last: Some(keymap::HELP_HINT),
+        };
+    }
     if app.map_selected() {
         let (set, last) = if app.map_time().is_some() {
             (keymap::MAP_TIME_HINTS, Some(keymap::HELP_HINT))

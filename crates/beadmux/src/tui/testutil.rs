@@ -453,6 +453,7 @@ pub fn with_history(width: u16, height: u16) -> App {
 pub fn with_map(width: u16, height: u16) -> App {
     let mut app = loaded(width, height);
     press(&mut app, 'k');
+    press(&mut app, 'k');
     assert!(app.map_selected());
     update(&mut app, Msg::MapReady(bead_map()));
     app

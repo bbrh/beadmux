@@ -15,7 +15,7 @@ use beadmux_core::config::{
     AgentSection, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
 use beadmux_core::diff::{DiffSource, FileDiff};
-use beadmux_core::pr_list::OpenPullRequest;
+use beadmux_core::pr_list::{MergedPullRequest, OpenPullRequest};
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
@@ -24,7 +24,7 @@ use beadmux_core::{
     AgentRegistry, AgentSession, AgentStatus, BaseBranch, Config, EffortChoice, ProjectGit,
     ReviewBrief, RootState, UiState, Worktree, WorktreeState,
 };
-use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Utc};
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, ModifierKeyCode, MouseButton,
     MouseEvent, MouseEventKind,
@@ -34,6 +34,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Text};
 use tui_input::{Input, InputRequest};
 
+use super::activity::ActivityState;
 use super::editor::{self, EditResult};
 use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, HotKey};
@@ -83,8 +84,8 @@ const TREE_WIDTH_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 pub static PROJECT_ID: BeadId = BeadId(String::new());
 
 /// The lines of the project section other than its rows: the title, the
-/// row of the map of the beads and the rule below the rows.
-pub const PROJECT_CHROME: usize = 3;
+/// map, Activity and the rule below the rows.
+pub const PROJECT_CHROME: usize = 4;
 
 /// The name of the project section in a message.
 const PROJECT_LABEL: &str = "the project root";
@@ -267,6 +268,10 @@ pub enum Msg {
         scope: PrScope,
         result: Result<Vec<OpenPullRequest>, PrListError>,
     },
+    MergedPrs {
+        scope: PrScope,
+        result: Result<Vec<MergedPullRequest>, String>,
+    },
     /// The map of the beads of `Cmd::LayoutMap` (ARCHITECTURE 9.13).
     MapReady(Arc<BeadMap>),
     /// The files of the diff of `target` at the head commit `head`
@@ -410,6 +415,10 @@ pub enum Cmd {
     },
     /// Lists the open pull requests of `scope` with `gh pr list`.
     LoadPullRequests(PrScope),
+    LoadMergedPrs {
+        scope: PrScope,
+        since: NaiveDate,
+    },
     /// Makes the map of the beads from their texts and the stored
     /// positions, and stores the new positions (ARCHITECTURE 9.13). `fresh`
     /// ignores the stored positions.
@@ -617,6 +626,7 @@ pub enum ProjectRow {
     /// The row `Map of the beads`, below the other rows of the project
     /// section. The right panel shows the map.
     Map,
+    Activity,
     /// The title row of the pull request section.
     PrTitle,
     /// A row of the pull request section: [`App::selected_pr`].
@@ -1034,6 +1044,7 @@ pub struct App {
     filter_missing: bool,
     /// The map of the beads.
     pub map: MapState,
+    pub activity: ActivityState,
     stream: Option<StreamTarget>,
     dirty: bool,
 }
@@ -1118,6 +1129,7 @@ impl App {
             diffs: HashMap::new(),
             filter_missing: false,
             map: MapState::default(),
+            activity: ActivityState::default(),
             stream: None,
             dirty: true,
         };
@@ -1220,10 +1232,10 @@ impl App {
 
     /// The selected row: [`PROJECT_ID`] for a row of the project section,
     /// else the selected bead. `None` for a row of the pull request section
-    /// and for the row of the map.
+    /// and for the map and Activity rows.
     pub fn selected_id(&self) -> Option<&BeadId> {
         match self.project_row {
-            Some(ProjectRow::Map) => None,
+            Some(ProjectRow::Map | ProjectRow::Activity) => None,
             Some(row) if row.in_pr_section() => None,
             Some(_) => Some(&PROJECT_ID),
             None => self.tree_state.selected(),
@@ -1692,7 +1704,8 @@ impl App {
                 }
             }
             Some(ProjectRow::Map) => self.select_last_project_row(),
-            Some(ProjectRow::PrTitle) => self.select_map(),
+            Some(ProjectRow::Activity) => self.select_map(),
+            Some(ProjectRow::PrTitle) => self.select_activity(),
             Some(ProjectRow::Pr) => {
                 if !self.pr_up() {
                     self.select_pr_title();
@@ -1741,10 +1754,10 @@ impl App {
     }
 
     /// Selects the last row above the beads: the last row of the pull
-    /// request section, else the row of the map.
+    /// request section, else Activity.
     fn select_last_header_row(&mut self) {
         if !self.pr_section_shown() {
-            self.select_map();
+            self.select_activity();
             return;
         }
         let last = self.section_prs().last().map(|pr| pr.number());
@@ -1759,7 +1772,7 @@ impl App {
 
     /// Selects the row below. The first session row, or the start row,
     /// is below the title row, the terminal rows of the project section
-    /// follow, then the row of the map, then the pull request section, then
+    /// follow, then the map, Activity, the pull request section and
     /// the first bead. The
     /// terminal rows and the pull request rows of a bead are below the bead.
     fn select_down(&mut self) {
@@ -1788,7 +1801,8 @@ impl App {
                     self.select_map();
                 }
             }
-            Some(ProjectRow::Map) => self.select_after_project(),
+            Some(ProjectRow::Map) => self.select_activity(),
+            Some(ProjectRow::Activity) => self.select_after_project(),
             Some(ProjectRow::PrTitle | ProjectRow::Pr) => {
                 if !self.pr_down() {
                     self.first_bead();
@@ -1810,7 +1824,12 @@ impl App {
         }
     }
 
-    /// Selects the row below the row of the map: the title row of the pull
+    fn select_activity(&mut self) {
+        self.project_row = Some(ProjectRow::Activity);
+        self.select_sub(None);
+    }
+
+    /// Selects the row below Activity: the title row of the pull
     /// request section, else the first bead.
     fn select_after_project(&mut self) {
         if self.pr_section_shown() {
@@ -2545,6 +2564,7 @@ impl App {
                 self.sub_row = None;
             }
             Target::Map => self.select_map(),
+            Target::Activity => self.select_activity(),
             Target::Session { bead, name } => self.click_session(bead, name),
             Target::Terminal { bead, name } => self.click_terminal(bead, name),
             Target::PrTitle { arrow } => {
@@ -4117,6 +4137,7 @@ impl App {
         self.sync_prs(cmds);
         self.sync_diff(cmds);
         self.sync_map(cmds);
+        self.sync_activity(cmds);
         self.sync_stream(cmds);
     }
 
@@ -4320,10 +4341,12 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             let rows = app.rows();
             let ages = |app: &App| (app.age_label(), app.last_updates(&rows), app.project_ages());
             let before = ages(app);
+            let new_day = app.activity_selected()
+                && app.local_day() != now.with_timezone(&app.local_offset).date_naive();
             app.clock = now;
             app.save_tree_width(false, &mut cmds);
             let expired = app.expire_flash();
-            changed = expired || ages(app) != before;
+            changed = new_day || expired || ages(app) != before;
         }
         Msg::BeadsLoaded(result) => app.on_beads(result),
         Msg::BeadsChanged(changes) => app.on_bead_changes(changes),
@@ -4412,6 +4435,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             app.on_prs(scope, result);
             app.prune_diffs();
         }
+        Msg::MergedPrs { scope, result } => app.on_merged_prs(scope, result),
         Msg::MapReady(map) => app.on_map_ready(map),
         Msg::DiffLoaded {
             target,
@@ -4444,7 +4468,7 @@ mod terminals;
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};
 pub use map::MapState;
-pub use prs::{GonePr, PrEntry, PrItem, PrListError};
+pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text, review_brief};
 pub use rename::{RenameDialog, RenameTarget};
 pub use start::{StartChoice, StartField, StartForm, StartRow};
