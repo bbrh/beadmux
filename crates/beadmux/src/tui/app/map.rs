@@ -50,14 +50,6 @@ struct TimeMode {
 }
 
 impl App {
-    /// True when the right panel gets the keys: in the live focus, in the
-    /// diff view and in the map focus. Else the tree panel gets the keys.
-    /// The view draws the border of the panel with the keys in the accent
-    /// color. Add each new focus state of the right panel here.
-    pub fn right_has_keys(&self) -> bool {
-        self.focus.is_some() || self.diff_view.is_some() || self.map.focus
-    }
-
     /// True when the row `Map of the beads` is selected.
     pub fn map_selected(&self) -> bool {
         self.project_row == Some(ProjectRow::Map)
@@ -279,12 +271,6 @@ impl App {
         }
     }
 
-    /// True when the exit key ends the map focus: the map has the focus,
-    /// and no dialog is open.
-    pub(super) fn exits_map_focus(&self, key: &KeyEvent) -> bool {
-        self.map.focus && self.overlay.is_none() && self.exit_key.matches(key)
-    }
-
     /// A key of the map focus. Returns false for a key that the map does
     /// not use.
     pub(super) fn on_map_key(&mut self, key: KeyEvent) -> bool {
@@ -369,18 +355,11 @@ impl App {
         let Some((_, bead)) = self.map_cursor() else {
             return;
         };
-        let (id, closed) = (bead.id.clone(), bead.status == BeadStatus::Closed);
-        if closed && !self.filter.show_closed {
-            self.filter.show_closed = true;
-            self.apply_filter();
+        let id = bead.id.clone();
+        if self.show_bead(&id) {
+            self.end_map_focus();
+            self.select_row(&id);
         }
-        let shown = self.tree.as_ref().is_some_and(|tree| tree.is_visible(&id));
-        if !shown {
-            self.flash(Level::Info, format!("The filter of the tree hides {id}."));
-            return;
-        }
-        self.end_map_focus();
-        self.select_row(&id);
     }
 
     /// A click in the right panel while it shows the map: the click gives

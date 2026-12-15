@@ -1,5 +1,6 @@
 //! Activity in the project section (ARCHITECTURE 9.15).
 
+use beadmux_beads::BeadId;
 use beadmux_core::activity::{self, Digest, Item, PullRequests, Subject, View, Window};
 use beadmux_core::config::PrScope;
 use beadmux_core::pr_list::MergedPullRequest;
@@ -7,6 +8,7 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::app::{App, Cmd, PR_INTERVAL, ProjectRow};
@@ -17,6 +19,9 @@ pub struct ActivityState {
     view: View,
     periods: u32,
     merges: Merges,
+    pub focus: bool,
+    cursor: Option<Cursor>,
+    top: usize,
 }
 
 #[derive(Debug, Default)]
@@ -46,6 +51,8 @@ impl ActivityState {
             KeyCode::Char(']') => {}
             _ => return false,
         }
+        self.cursor = None;
+        self.top = 0;
         true
     }
 }
@@ -73,6 +80,10 @@ impl App {
     }
 
     pub(super) fn sync_activity(&mut self, cmds: &mut Vec<Cmd>) {
+        if !self.activity_selected() || !self.right_visible() {
+            self.activity.focus = false;
+            self.activity.top = 0;
+        }
         let scope = self.prs.scope;
         if self.activity.merges.scope != scope {
             self.activity.merges = Merges {
@@ -247,15 +258,46 @@ fn item_line(item: &Item<'_>, glyph: char, width: u16, week: bool) -> Line<'stat
     ])
 }
 
-pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
-    let d = app.activity_digest();
-    // Draw the title here so the title and the rows use the same digest.
-    buf.set_line(
-        area.x - 1,
-        area.y - 1,
-        &title(app, &d, area.width),
-        area.width + 1,
-    );
+// Keep the same item highlighted when a load inserts items above it.
+#[derive(Debug)]
+enum Cursor {
+    Bead(char, BeadId),
+    Pr(u64),
+    Session(String),
+}
+
+enum Row<'a> {
+    Text(Line<'static>),
+    Item(char, Item<'a>),
+}
+
+impl Row<'_> {
+    fn cursor(&self) -> Option<Cursor> {
+        let Self::Item(glyph, item) = self else {
+            return None;
+        };
+        Some(match item.subject {
+            Subject::Bead(b) => Cursor::Bead(*glyph, b.id.clone()),
+            Subject::PullRequest { number, .. } => Cursor::Pr(number),
+            Subject::Session(s) => Cursor::Session(s.session.name.clone()),
+        })
+    }
+
+    fn matches(&self, cursor: &Cursor) -> bool {
+        let Self::Item(glyph, item) = self else {
+            return false;
+        };
+        match (item.subject, cursor) {
+            (Subject::Bead(b), Cursor::Bead(group, id)) => glyph == group && b.id == *id,
+            (Subject::PullRequest { number, .. }, Cursor::Pr(n)) => number == *n,
+            (Subject::Session(s), Cursor::Session(name)) => s.session.name == *name,
+            _ => false,
+        }
+    }
+}
+
+/// The view, the keys and the mouse use the same rows.
+fn rows<'a>(app: &App, d: &Digest<'a>) -> Vec<Row<'a>> {
     let prs = app.pr_list_on();
     let groups = [
         ("Closed", '✓', &d.closed, false),
@@ -279,11 +321,8 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
         ),
         ("Agent sessions", '●', &d.sessions, false),
     ];
-    let mut y = area.y;
+    let mut rows = Vec::new();
     for day in &d.days {
-        if y == area.bottom() {
-            break;
-        }
         let merged = if prs {
             format!(" ⇡{}", day.merged)
         } else {
@@ -293,10 +332,8 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             Span::styled(day.date.format("%a %m-%d").to_string(), theme::dim()),
             Span::raw(format!("  ✓{} ○{}{merged}", day.closed, day.created)),
         ]);
-        buf.set_line(area.x, y, &row, area.width);
-        y += 1;
+        rows.push(Row::Text(row));
     }
-    let mut hidden = 0;
     for (name, glyph, items, loading) in groups {
         if items.is_empty() && !loading {
             continue;
@@ -310,31 +347,115 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             Span::styled(name, theme::heading()),
             Span::styled(format!(" · {count}"), theme::dim()),
         ]);
-        if y < area.bottom() {
-            buf.set_line(area.x, y, &header, area.width);
-            y += 1;
-        }
-        for item in items {
-            if y == area.bottom() {
-                hidden += 1;
-            } else {
-                buf.set_line(
-                    area.x,
-                    y,
-                    &item_line(item, glyph, area.width, !d.days.is_empty()),
-                    area.width,
-                );
-                y += 1;
-            }
+        rows.push(Row::Text(header));
+        rows.extend(items.iter().map(|item| Row::Item(glyph, *item)));
+    }
+    if rows.is_empty() {
+        rows.push(Row::Text(Line::styled("No activity.", theme::dim())));
+    }
+    rows
+}
+
+impl ActivityState {
+    fn selected(&self, rows: &[Row<'_>]) -> Option<usize> {
+        self.cursor
+            .as_ref()
+            .and_then(|key| rows.iter().position(|row| row.matches(key)))
+            .or_else(|| rows.iter().position(|row| matches!(row, Row::Item(..))))
+    }
+
+    fn offset(&self, len: usize, height: usize, selected: Option<usize>) -> usize {
+        let top = self.top.min(len.saturating_sub(height));
+        match selected {
+            Some(i) => top.min(i).max((i + 1).saturating_sub(height)),
+            None => top,
         }
     }
-    if y == area.y {
-        buf.set_line(
-            area.x,
-            y,
-            &Line::styled("No activity.", theme::dim()),
-            area.width,
-        );
+}
+
+impl App {
+    pub(super) fn activity_subject(&self) -> Option<Subject<'_>> {
+        let rows = rows(self, &self.activity_digest());
+        match rows.get(self.activity.selected(&rows)?)? {
+            Row::Item(_, item) => Some(item.subject),
+            Row::Text(_) => None,
+        }
+    }
+
+    /// A click uses the window that was on the screen before the click.
+    pub(super) fn highlight_activity(&mut self, click: Option<u16>) {
+        let Some(area) = self.areas().right else {
+            return;
+        };
+        let rows = rows(self, &self.activity_digest());
+        let selected = self.activity.selected(&rows);
+        let height = usize::from(area.height);
+        let top =
+            self.activity
+                .offset(rows.len(), height, selected.filter(|_| self.activity.focus));
+        let hit = click
+            .and_then(|y| y.checked_sub(area.y))
+            .map(|y| top + usize::from(y))
+            .filter(|&i| matches!(rows.get(i), Some(Row::Item(..))));
+        let next = hit.or(selected);
+        let cursor = next.and_then(|i| rows[i].cursor());
+        self.activity.top = self.activity.offset(rows.len(), height, next);
+        self.activity.cursor = cursor;
+        self.activity.focus = true;
+    }
+
+    pub(super) fn move_activity(&mut self, delta: isize) {
+        let rows = rows(self, &self.activity_digest());
+        let Some(mut at) = self.activity.selected(&rows) else {
+            return;
+        };
+        for _ in 0..delta.unsigned_abs() {
+            let item = |row: &Row| matches!(row, Row::Item(..));
+            let next = if delta < 0 {
+                rows[..at].iter().rposition(item)
+            } else {
+                rows[at + 1..].iter().position(item).map(|i| at + 1 + i)
+            };
+            let Some(i) = next else { break };
+            at = i;
+        }
+        let height = usize::from(self.areas().right_size().1);
+        let cursor = rows[at].cursor();
+        let first = !rows[..at].iter().any(|r| matches!(r, Row::Item(..)));
+        self.activity.top = if first {
+            0
+        } else {
+            self.activity.offset(rows.len(), height, Some(at))
+        };
+        self.activity.cursor = cursor;
+    }
+}
+
+pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
+    let d = app.activity_digest();
+    // Draw the title here so the title and the rows use the same digest.
+    buf.set_line(
+        area.x - 1,
+        area.y - 1,
+        &title(app, &d, area.width),
+        area.width + 1,
+    );
+    let rows = rows(app, &d);
+    let state = &app.activity;
+    let selected = state.selected(&rows).filter(|_| state.focus);
+    let height = usize::from(area.height);
+    let top = state.offset(rows.len(), height, selected);
+    let hidden = rows.len().saturating_sub(top + height);
+    for (y, (i, row)) in (area.y..area.bottom()).zip(rows.into_iter().enumerate().skip(top)) {
+        let line = match row {
+            Row::Text(line) => line,
+            Row::Item(glyph, item) => item_line(&item, glyph, area.width, !d.days.is_empty()),
+        };
+        if selected == Some(i) {
+            let band = Rect::new(area.x - 1, y, area.width + 2, 1);
+            buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
+        }
+        buf.set_line(area.x, y, &line, area.width);
     }
     view::more(hidden, area, buf);
 }

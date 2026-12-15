@@ -1194,10 +1194,15 @@ impl App {
         }
     }
 
+    /// The right panel gets the keys and the accent border.
+    pub fn right_has_keys(&self) -> bool {
+        self.focus.is_some() || self.diff_view.is_some() || self.map.focus || self.activity.focus
+    }
+
     /// The full-screen key: gives the screen to the active panel, or shows
     /// the two panels again. The right panel is the active panel while it
     /// has the keys: in the live focus, in the diff view and in the focus
-    /// on the map. A narrow screen has no full-screen mode.
+    /// on the map or Activity. A narrow screen has no full-screen mode.
     fn toggle_full_screen(&mut self) {
         if self.is_narrow() && !self.full_screen {
             let text = format!(
@@ -1914,6 +1919,23 @@ impl App {
         }
     }
 
+    /// The map and Activity show beads that the tree can hide.
+    fn show_bead(&mut self, id: &BeadId) -> bool {
+        let Some(bead) = self.tree.as_ref().and_then(|tree| tree.bead(id)) else {
+            self.flash(Level::Info, format!("The tree has no bead {id}."));
+            return false;
+        };
+        if bead.status == BeadStatus::Closed && !self.filter.show_closed {
+            self.filter.show_closed = true;
+            self.apply_filter();
+        }
+        let shown = self.tree.as_ref().is_some_and(|tree| tree.is_visible(id));
+        if !shown {
+            self.flash(Level::Info, format!("The filter of the tree hides {id}."));
+        }
+        shown
+    }
+
     /// Selects a row: the session row of the project section, or a bead
     /// with its ancestors expanded.
     fn select_row(&mut self, id: &BeadId) {
@@ -1944,6 +1966,10 @@ impl App {
     /// [`WHEEL_LINES`] lines when its program reads the mouse, else one
     /// `PgUp` or `PgDn`.
     fn scroll(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
+        if self.activity.focus {
+            self.move_activity(delta);
+            return;
+        }
         if self.diff_view.is_some() {
             self.scroll_diff(delta);
             return;
@@ -2136,8 +2162,9 @@ impl App {
             return hints;
         };
         // The exit key wins, also when it is an `Alt` digit.
-        let exits =
-            (self.focus.is_some() && self.exit_key.matches(&key)) || self.exits_map_focus(&key);
+        let exits = (self.focus.is_some() || self.map.focus || self.activity.focus)
+            && self.overlay.is_none()
+            && self.exit_key.matches(&key);
         if let Some(n) = number_key(&key).filter(|_| self.overlay.is_none() && !exits)
             && self.has_number(n)
         {
@@ -2193,10 +2220,15 @@ impl App {
             }
             return;
         }
-        // The exit key also ends the map focus, as `Esc` does.
-        if self.exits_map_focus(&key) {
-            self.on_map_exit_key();
-            return;
+        if self.overlay.is_none() && self.exit_key.matches(&key) {
+            if self.map.focus {
+                self.on_map_exit_key();
+                return;
+            }
+            if self.activity.focus {
+                self.end_activity_focus();
+                return;
+            }
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
@@ -2256,6 +2288,10 @@ impl App {
             (None, Some(Panel::Tree)) if self.focus.is_some() => {
                 self.focus = None;
                 self.click(target, cmds);
+                true
+            }
+            (None, Some(Panel::Right)) if self.activity_selected() => {
+                self.highlight_activity(Some(mouse.row));
                 true
             }
             (None, Some(Panel::Right))
@@ -2869,7 +2905,7 @@ impl App {
         if self.diff_view.is_some() && self.on_diff_key(key) {
             return;
         }
-        if self.activity_selected() && self.activity.change_window(key.code) {
+        if self.activity_selected() && self.on_activity_key(key.code) {
             return;
         }
         if self.map.focus && self.on_map_key(key) {
@@ -4459,6 +4495,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 }
 
 mod actions;
+mod activity;
 mod diff;
 mod form;
 mod map;
@@ -4476,6 +4513,8 @@ use prs::{PrSend, not_listed_text, review_brief};
 pub use rename::{RenameDialog, RenameTarget};
 pub use start::{StartChoice, StartField, StartForm, StartRow};
 
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]

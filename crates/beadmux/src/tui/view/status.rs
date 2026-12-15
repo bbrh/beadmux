@@ -161,7 +161,12 @@ fn bead_hints(app: &App) -> Hints {
     }
     if app.activity_selected() {
         return Hints {
-            set: keymap::ACTIVITY_HINTS.to_vec(),
+            set: if app.activity.focus {
+                keymap::ACTIVITY_HINTS
+            } else {
+                keymap::ACTIVITY_ROW_HINTS
+            }
+            .to_vec(),
             last: Some(keymap::HELP_HINT),
         };
     }

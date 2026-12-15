@@ -71,6 +71,8 @@ pub enum When {
     /// The map of the beads is in the time mode.
     MapTime,
     Activity,
+    ActivityRow,
+    ActivityFocus,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -176,12 +178,21 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
     (
         "Activity",
         &[
+            ("⏎", "Give the focus to Activity", When::ActivityRow),
+            (
+                "j k  ↓ ↑",
+                "Go to the next or previous item",
+                When::ActivityFocus,
+            ),
+            ("⏎", "Select the item in the tree", When::ActivityFocus),
             ("v", "Show Today, Yesterday or 7 days", When::Activity),
             (
                 "[ ]",
                 "Go back or forward one day or one week",
                 When::Activity,
             ),
+            ("esc", "Go back to the tree", When::ActivityFocus),
+            (EXIT_KEY, "Go back to the tree", When::ActivityFocus),
         ],
     ),
     (
@@ -363,7 +374,15 @@ pub const PR_HINTS: &[(&str, &str)] = &[
     ("q", "quit"),
 ];
 
-pub const ACTIVITY_HINTS: &[(&str, &str)] = &[("v", "view"), ("[ ]", "period")];
+pub const ACTIVITY_ROW_HINTS: &[(&str, &str)] =
+    &[("⏎", "focus Activity"), ("v", "view"), ("[ ]", "period")];
+pub const ACTIVITY_HINTS: &[(&str, &str)] = &[
+    ("j k", "move"),
+    ("⏎", "select in the tree"),
+    ("v", "view"),
+    ("[ ]", "period"),
+    ("esc", "back"),
+];
 
 /// The hints for the row of the map of the beads.
 pub const MAP_ROW_HINTS: &[(&str, &str)] = &[
