@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use beadmux_beads::{Bead, BeadStatus};
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 
 /// The times of the events of one bead.
@@ -33,6 +34,16 @@ pub struct AtStep {
     pub closed: bool,
     /// The step has the creation or the close of the bead.
     pub event: bool,
+}
+
+impl From<&Bead> for BeadTimes {
+    fn from(bead: &Bead) -> Self {
+        Self {
+            created_at: bead.created_at,
+            closed_at: (bead.status == BeadStatus::Closed)
+                .then(|| bead.closed_at.unwrap_or(bead.updated_at)),
+        }
+    }
 }
 
 impl BeadTimes {

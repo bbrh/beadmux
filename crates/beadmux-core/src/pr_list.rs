@@ -14,6 +14,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::config::PrScope;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
+use crate::runtime::SessionView;
 use crate::worktree::BRANCH_PREFIX;
 
 /// The most pull requests in the list.
@@ -178,6 +179,26 @@ pub fn is_unavailable(err: &PullRequestError) -> bool {
         }
         _ => false,
     }
+}
+
+/// A session record takes priority over a bead id in the branch name.
+pub fn linked_bead<'a>(
+    branch: &str,
+    sessions: &'a [SessionView],
+    lookup: impl Fn(&str) -> Option<&'a str>,
+) -> Option<&'a str> {
+    sessions
+        .iter()
+        .find(|view| {
+            let session = &view.session;
+            !session.bead_id.is_empty()
+                && session
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|w| w.branch == branch)
+        })
+        .map(|view| view.session.bead_id.as_str())
+        .or_else(|| bead_of_branch(branch, lookup))
 }
 
 /// The bead id of a session branch `bead/<part>` or `bead/<part>-<n>`.

@@ -49,16 +49,6 @@ struct TimeMode {
     stale: bool,
 }
 
-/// The event times of a bead. A closed bead without a close time has its
-/// close at its last change.
-fn bead_times(bead: &Bead) -> BeadTimes {
-    let closed = bead.status == BeadStatus::Closed;
-    BeadTimes {
-        created_at: bead.created_at,
-        closed_at: closed.then(|| bead.closed_at.unwrap_or(bead.updated_at)),
-    }
-}
-
 impl App {
     /// True when the right panel gets the keys: in the live focus, in the
     /// diff view and in the map focus. Else the tree panel gets the keys.
@@ -106,7 +96,7 @@ impl App {
     /// The state of a bead at the end of the local day `date`. `None` for
     /// a bead with its creation after the day.
     pub fn map_bead_at(&self, bead: &Bead, date: NaiveDate) -> Option<AtStep> {
-        bead_times(bead).at(date, &self.local_offset)
+        BeadTimes::from(bead).at(date, &self.local_offset)
     }
 
     /// False for a bead that the step of the time mode does not show.
@@ -124,7 +114,7 @@ impl App {
     /// The steps of the beads of the snapshot.
     fn map_time_steps(&self) -> Vec<TimeStep> {
         let beads = self.tree.iter().flat_map(|tree| tree.beads());
-        map_time::steps(beads.map(bead_times), &self.local_offset)
+        map_time::steps(beads.map(BeadTimes::from), &self.local_offset)
     }
 
     /// The area of the map in the right panel.

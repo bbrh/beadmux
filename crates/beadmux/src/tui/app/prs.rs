@@ -501,22 +501,14 @@ impl App {
             let Some(branch) = pr.session_branch() else {
                 continue;
             };
-            let record = self.sessions.iter().find(|s| {
-                !s.session.is_project()
-                    && s.session
-                        .worktree
-                        .as_ref()
-                        .is_some_and(|w| w.branch == branch)
+            let bead = pr_list::linked_bead(branch, &self.sessions, |part| {
+                self.tree
+                    .as_ref()?
+                    .bead(&BeadId::from(part))
+                    .map(|bead| bead.id.as_str())
             });
-            let bead = match record {
-                Some(view) => Some(BeadId::new(view.session.bead_id.clone())),
-                None => pr_list::bead_of_branch(branch, |part| {
-                    let id = BeadId::from(part);
-                    self.tree.as_ref()?.bead(&id).map(|bead| bead.id.clone())
-                }),
-            };
             if let Some(bead) = bead {
-                links.insert(pr.number, bead);
+                links.insert(pr.number, BeadId::from(bead));
             }
         }
         let mut keep: HashSet<BeadId> = if self.pr_list_on() {

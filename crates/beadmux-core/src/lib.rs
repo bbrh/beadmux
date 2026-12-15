@@ -1,6 +1,6 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
-//! map of the beads, the
+//! map of the beads, the activity digest, the
 //! last events journal record, the git data of the project summary, the
 //! terminals in the project root and the worktrees, the pull requests of
 //! the session branches, the list of the open pull requests and the heads of
@@ -8,6 +8,7 @@
 //!
 //! This crate has no terminal UI dependency.
 
+pub mod activity;
 pub mod agent;
 pub mod bead_map;
 pub mod config;
