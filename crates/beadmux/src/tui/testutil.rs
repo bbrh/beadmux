@@ -348,6 +348,7 @@ pub fn open_pr(number: u64, title: &str, head: &str, minutes: i64) -> OpenPullRe
         review: Some(ReviewDecision::ReviewRequired),
         checks: Some(Checks::Passing),
         updated_at: ago(minutes),
+        created_at: ago(minutes),
     }
 }
 

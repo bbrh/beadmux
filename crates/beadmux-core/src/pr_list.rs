@@ -1,4 +1,4 @@
-//! The open pull requests of the repository (ARCHITECTURE 8.16).
+//! The open and merged pull requests of the repository (ARCHITECTURE 8.16).
 //!
 //! [`list`] runs `gh pr list` in the project root with the `gh` login of the
 //! user. The head branch links a pull request to its bead: the branch of a
@@ -9,8 +9,8 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::config::PrScope;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
@@ -21,7 +21,8 @@ pub const LIST_LIMIT: u32 = 50;
 
 /// The fields of `gh pr list --json`.
 const FIELDS: &str = "number,title,url,headRefName,headRefOid,baseRefName,isDraft,\
-                      isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt";
+                      isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt,createdAt";
+const MERGED_FIELDS: &str = "number,title,url,mergedAt,author,headRefName,isCrossRepository";
 
 /// The texts of `gh` for a directory without a repository on a GitHub host.
 const NOT_GITHUB: [&str; 3] = [
@@ -71,6 +72,19 @@ pub struct OpenPullRequest {
     /// `None` when the head commit has no checks.
     pub checks: Option<Checks>,
     pub updated_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One pull request that the repository merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub merged_at: DateTime<Utc>,
+    pub author: String,
+    pub head: String,
+    pub cross_repository: bool,
 }
 
 impl OpenPullRequest {
@@ -91,9 +105,54 @@ pub async fn list<R: Runner>(
     scope: PrScope,
 ) -> Result<Vec<OpenPullRequest>, PullRequestError> {
     let limit = LIST_LIMIT.to_string();
-    let mut args = vec![
+    let args = vec![
         "pr", "list", "--state", "open", "--limit", &limit, "--json", FIELDS,
     ];
+    let raw: Vec<RawPullRequest> = query(runner, dir, scope, args).await?;
+    let mut list: Vec<_> = raw.into_iter().map(RawPullRequest::into_open).collect();
+    list.sort_by(|a, b| (b.updated_at, b.number).cmp(&(a.updated_at, a.number)));
+    Ok(list)
+}
+
+/// Pull requests merged on or after `since` (UTC).
+pub async fn list_merged<R: Runner>(
+    runner: &R,
+    dir: &Path,
+    scope: PrScope,
+    since: NaiveDate,
+) -> Result<Vec<MergedPullRequest>, PullRequestError> {
+    let search = format!("merged:>={since}");
+    let args = vec![
+        "pr",
+        "list",
+        "--state",
+        "merged",
+        "--search",
+        &search,
+        "--json",
+        MERGED_FIELDS,
+    ];
+    let raw: Vec<RawMerged> = query(runner, dir, scope, args).await?;
+    Ok(raw
+        .into_iter()
+        .map(|pr| MergedPullRequest {
+            number: pr.number,
+            title: clean(&pr.title),
+            url: clean(&pr.url),
+            merged_at: pr.merged_at,
+            author: pr.author.map(|a| clean(&a.login)).unwrap_or_default(),
+            head: clean(&pr.head_ref_name),
+            cross_repository: pr.is_cross_repository,
+        })
+        .collect())
+}
+
+async fn query<T: DeserializeOwned>(
+    runner: &impl Runner,
+    dir: &Path,
+    scope: PrScope,
+    mut args: Vec<&str>,
+) -> Result<Vec<T>, PullRequestError> {
     match scope {
         PrScope::Off => return Ok(Vec::new()),
         PrScope::Mine => args.extend(["--author", "@me"]),
@@ -104,11 +163,8 @@ pub async fn list<R: Runner>(
     if !finished.success {
         return Err(call.failed(&finished));
     }
-    let raw: Vec<RawPullRequest> = serde_json::from_str(finished.stdout.trim())
-        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))?;
-    let mut list: Vec<OpenPullRequest> = raw.into_iter().map(RawPullRequest::into_open).collect();
-    list.sort_by(|a, b| (b.updated_at, b.number).cmp(&(a.updated_at, a.number)));
-    Ok(list)
+    serde_json::from_str(finished.stdout.trim())
+        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))
 }
 
 /// True when the error tells that the directory has no pull requests to
@@ -166,6 +222,19 @@ struct RawPullRequest {
     #[serde(default)]
     status_check_rollup: Option<Vec<RawCheck>>,
     updated_at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMerged {
+    number: u64,
+    title: String,
+    url: String,
+    merged_at: DateTime<Utc>,
+    author: Option<RawAuthor>,
+    head_ref_name: String,
+    is_cross_repository: bool,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +274,7 @@ impl RawPullRequest {
             },
             checks: summary(self.status_check_rollup.as_deref().unwrap_or_default()),
             updated_at: self.updated_at,
+            created_at: self.created_at,
         }
     }
 }
@@ -287,12 +357,12 @@ mod tests {
          {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
          {"__typename": "StatusContext", "state": "PENDING"}
        ],
-       "updatedAt": "2026-12-05T10:00:00Z"},
+       "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-04T08:15:00Z"},
       {"number": 9, "title": "Bump tokio", "url": "https://example.test/pull/9",
        "headRefName": "bead/x.1", "headRefOid": "def", "baseRefName": "main",
        "isDraft": true, "isCrossRepository": true, "author": {"login": "app/dependabot"},
        "reviewDecision": "", "statusCheckRollup": [],
-       "updatedAt": "2026-12-05T11:00:00Z"}
+       "updatedAt": "2026-12-05T11:00:00Z", "createdAt": "2026-12-05T11:00:00Z"}
     ]"#;
 
     #[tokio::test]
@@ -309,6 +379,10 @@ mod tests {
         );
         assert_eq!(prs.iter().map(|p| p.number).collect::<Vec<_>>(), [9, 7]);
         let mine = &prs[1];
+        assert_eq!(
+            mine.created_at,
+            "2026-12-04T08:15:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
         assert_eq!(mine.title, "Fix the [31m parser");
         assert_eq!(mine.head, "bead/x.1");
         assert_eq!(mine.head_oid, "abc");
@@ -339,6 +413,54 @@ mod tests {
                 .is_empty()
         );
         assert!(fake.lines().is_empty());
+    }
+
+    #[tokio::test]
+    async fn merged_since_uses_the_scope_and_cleans_the_text() {
+        let output = r#"[{
+            "number": 12, "title": "Fix\ntests", "url": "https://example.test/\t12",
+            "mergedAt": "2026-12-05T19:00:00Z", "author": {"login": "a\rb"},
+            "headRefName": "bead/x\u001b", "isCrossRepository": true
+        }]"#;
+        let dir = Path::new("/repo");
+        let since = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let fake = Fake::new(true, output, "");
+        assert!(
+            list_merged(&fake, dir, PrScope::Off, since)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(fake.lines().is_empty());
+
+        let merged = list_merged(&fake, dir, PrScope::Mine, since).await.unwrap();
+        assert_eq!(
+            merged,
+            [MergedPullRequest {
+                number: 12,
+                title: "Fix tests".into(),
+                url: "https://example.test/ 12".into(),
+                merged_at: "2026-12-05T19:00:00Z".parse().unwrap(),
+                author: "a b".into(),
+                head: "bead/x ".into(),
+                cross_repository: true,
+            }]
+        );
+        list_merged(&fake, dir, PrScope::All, since).await.unwrap();
+        let mut args = vec![
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--search",
+            "merged:>=2026-12-04",
+            "--json",
+            "number,title,url,mergedAt,author,headRefName,isCrossRepository",
+        ];
+        let all = Call::new(Program::Gh, dir, &args);
+        args.extend(["--author", "@me"]);
+        let mine = Call::new(Program::Gh, dir, &args);
+        assert_eq!(*fake.calls.lock().unwrap(), [mine, all]);
     }
 
     #[tokio::test]

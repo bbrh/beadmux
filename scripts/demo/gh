@@ -43,7 +43,11 @@ list() {
     printf '"isCrossRepository":false,"author":{"login":"demo"},'
     printf '"reviewDecision":"REVIEW_REQUIRED",'
     printf '"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],'
-    printf '"updatedAt":"%s"}' "$at"
+    if [ "$state" = MERGED ]; then
+      printf '"mergedAt":"%s"}' "$at"
+    else
+      printf '"createdAt":"%s","updatedAt":"%s"}' "$at" "$at"
+    fi
   done < "$STATE"
   printf ']\n'
 }
