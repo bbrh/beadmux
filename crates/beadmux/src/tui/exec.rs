@@ -272,7 +272,9 @@ impl Executor {
                         let _ = tx.send(Msg::AgentFailed { bead, error });
                         return;
                     }
-                    if let Err(err) = rt.check_bead_start(options.agent.as_deref()) {
+                    if let Err(err) =
+                        rt.check_bead_start(options.agent.as_deref(), options.effort.as_ref())
+                    {
                         let error = err.to_string();
                         let _ = tx.send(Msg::AgentFailed { bead, error });
                         return;
@@ -285,7 +287,7 @@ impl Executor {
                                 started.warning.iter().map(ToString::to_string).collect();
                             warnings.extend(prepared.warnings);
                             Msg::AgentStarted {
-                                view: started.view,
+                                view: Box::new(started.view),
                                 warnings,
                             }
                         }
@@ -314,7 +316,7 @@ impl Executor {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let checked = match check_cli(cli).await {
                         Ok(()) => rt
-                            .check_bead_start(options.agent.as_deref())
+                            .check_bead_start(options.agent.as_deref(), options.effort.as_ref())
                             .map_err(|err| err.to_string()),
                         Err(error) => Err(error),
                     };
@@ -325,7 +327,7 @@ impl Executor {
                     let bead_id = bead.as_ref().map_or("", BeadId::as_str);
                     let msg = match rt.start_review(bead_id, &review, options).await {
                         Ok(started) => Msg::AgentStarted {
-                            view: started.view,
+                            view: Box::new(started.view),
                             warnings: started.warning.iter().map(ToString::to_string).collect(),
                         },
                         Err(e) => Msg::AgentFailed {
@@ -340,6 +342,7 @@ impl Executor {
                 size,
                 allow_more,
                 agent,
+                effort,
             } => {
                 if self.runtime.is_none() {
                     let _ = self.tx.send(Msg::AgentFailed {
@@ -357,6 +360,7 @@ impl Executor {
                     no_wrapper: false,
                     branch: None,
                     no_prompt: false,
+                    effort,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -368,7 +372,7 @@ impl Executor {
                     }
                     let msg = match rt.start_project_session_with(options).await {
                         Ok(view) => Msg::AgentStarted {
-                            view,
+                            view: Box::new(view),
                             warnings: Vec::new(),
                         },
                         Err(e) => Msg::AgentFailed {
@@ -416,7 +420,7 @@ impl Executor {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.resume_agent(&name, size).await {
                         Ok(view) => Msg::AgentStarted {
-                            view,
+                            view: Box::new(view),
                             warnings: Vec::new(),
                         },
                         Err(e) => Msg::ActionFailed(format!("Cannot resume {name}: {e}")),
@@ -1485,6 +1489,7 @@ mod tests {
     use super::*;
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
     use beadmux_beads::{BeadEdit, BeadStatus};
+    use beadmux_core::{EffortChoice, ReviewBrief};
 
     #[test]
     fn resize_waits_for_the_capture_interval_of_the_same_session() {
@@ -1580,6 +1585,7 @@ mod tests {
                 no_wrapper: false,
                 branch: None,
                 no_prompt: false,
+                effort: None,
             },
         };
         let codex_missing = "the Codex CLI is not installed: \
@@ -1609,6 +1615,7 @@ mod tests {
             size: (80, 24),
             allow_more: false,
             agent: Some("codex".to_owned()),
+            effort: None,
         });
         assert_eq!(
             next_failure(&mut rx).await,
@@ -1670,6 +1677,7 @@ mod tests {
                 no_wrapper: false,
                 branch: None,
                 no_prompt: false,
+                effort: None,
             },
         };
 
@@ -1686,6 +1694,41 @@ mod tests {
             error.starts_with("the OpenCode agent has no sandbox"),
             "{error}"
         );
+        // An effort that the agent does not have fails there too, and also
+        // for a review session and a project session.
+        let effort = Some(EffortChoice::Level("huge".to_owned()));
+        let mut unknown_effort = start(None);
+        if let Cmd::StartAgent { options, .. } = &mut unknown_effort {
+            options.effort = effort.clone();
+        }
+        let review = Cmd::StartReview {
+            key: BeadId::from("#7"),
+            bead: None,
+            review: ReviewBrief::default(),
+            options: StartOptions {
+                effort: effort.clone(),
+                ..StartOptions::default()
+            },
+        };
+        let project = Cmd::StartProject {
+            size: (80, 24),
+            allow_more: false,
+            agent: None,
+            effort,
+        };
+        for (cmd, row) in [
+            (unknown_effort, "x-1"),
+            (review, "#7"),
+            (project, PROJECT_ID.as_str()),
+        ] {
+            exec.run(cmd);
+            let (bead, error) = next_failure(&mut rx).await;
+            assert_eq!(bead, row);
+            assert!(
+                error.starts_with("the effort \"huge\" is not valid"),
+                "{error}"
+            );
+        }
         assert_eq!(client.calls(FakeOp::Show), 0);
         assert_eq!(client.calls(FakeOp::Claim), 0);
 

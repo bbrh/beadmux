@@ -4,19 +4,20 @@
 
 use beadmux_beads::BeadId;
 use beadmux_core::runtime::session_name_for_branch;
-use beadmux_core::session_name_for_bead;
 use beadmux_core::terminal::TerminalDir;
 use beadmux_core::worktree::{BRANCH_MAX, default_branch, is_valid_branch_name};
+use beadmux_core::{EffortChoice, session_name_for_bead};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
 use super::prs::not_listed_text;
 use super::terminals::terminal_label;
-use super::{App, Cmd, Level, Overlay, PROJECT_ID, PrItem, review_number};
+use super::{AgentChoice, App, Cmd, Level, Overlay, PROJECT_ID, PrItem, review_number};
 use crate::tui::textarea;
 
 /// The choices of an agent start. The default value starts with the settings
-/// `agent.default` and `agent.worktree`, and with the first prompt.
+/// `agent.default`, `agent.worktree` and `agents.<id>.effort`, and with the
+/// first prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartChoice {
     /// `Some(true)`: a new worktree. `Some(false)`: the project root.
@@ -29,6 +30,8 @@ pub struct StartChoice {
     pub branch: Option<String>,
     /// Start the agent without its first prompt.
     pub no_prompt: bool,
+    /// The effort of the agent. `None`: the setting `agents.<id>.effort`.
+    pub effort: Option<EffortChoice>,
 }
 
 /// A field of the start window.
@@ -36,6 +39,8 @@ pub struct StartChoice {
 pub enum StartField {
     /// The agent or the terminal.
     Start,
+    /// The effort of an agent that has effort levels.
+    Effort,
     /// A new worktree or the project root for an agent, the directory of a
     /// terminal.
     Directory,
@@ -49,6 +54,7 @@ impl StartField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "Start",
+            Self::Effort => "Effort",
             Self::Directory => "Directory",
             Self::Branch => "Branch",
             Self::Prompt => "Prompt",
@@ -76,10 +82,16 @@ pub struct StartForm {
     /// The title of the bead or of the pull request.
     pub title: String,
     pub field: StartField,
-    /// The number of agent definitions in [`App::agents`].
-    pub agents: usize,
-    /// The index of the agent in [`App::agents`]. `agents` is the terminal.
+    /// The agents of [`App::agents`].
+    pub agents: Vec<AgentChoice>,
+    /// The index of the agent in `agents`. The index after the last agent is
+    /// the terminal.
     pub start: usize,
+    /// The index of the effort: 0 is the default of the agent, then come
+    /// its levels. `None`: a terminal, or the setting `agents.<id>.effort`
+    /// has a level that the agent does not have and the operator did not
+    /// select an effort.
+    pub effort: Option<usize>,
     /// An agent on a bead runs in a new worktree, else in the project root.
     pub worktree: bool,
     /// The value of `worktree` that the setting `agent.worktree` gives.
@@ -108,14 +120,23 @@ impl StartForm {
         }
     }
 
+    /// The agent that the window starts. `None`: a terminal.
+    pub fn agent(&self) -> Option<&AgentChoice> {
+        self.agents.get(self.start)
+    }
+
     /// True when the window starts a terminal.
     pub fn terminal(&self) -> bool {
-        self.start >= self.agents
+        self.agent().is_none()
     }
 
     /// The fields that the window shows, in their order.
     pub fn fields(&self) -> Vec<StartField> {
-        let mut fields = vec![StartField::Start, StartField::Directory];
+        let mut fields = vec![StartField::Start];
+        if self.agent().is_some_and(|agent| !agent.efforts.is_empty()) {
+            fields.push(StartField::Effort);
+        }
+        fields.push(StartField::Directory);
         if self.terminal() {
             return fields;
         }
@@ -142,7 +163,7 @@ impl StartForm {
     }
 
     /// Selects the next or the previous value of the active field. The
-    /// order wraps around.
+    /// order wraps around. A change of the agent resets the effort.
     fn change(&mut self, forward: bool) {
         let cycle = |index: usize, count: usize| {
             if count == 0 {
@@ -154,7 +175,18 @@ impl StartForm {
             }
         };
         match self.field {
-            StartField::Start => self.start = cycle(self.start, self.agents + 1),
+            StartField::Start => {
+                self.start = cycle(self.start, self.agents.len() + 1);
+                self.effort = self.agent().and_then(AgentChoice::default_effort);
+            }
+            StartField::Effort => {
+                let levels = self.agent().map_or(0, |agent| agent.efforts.len());
+                self.effort = Some(match self.effort {
+                    Some(index) => cycle(index, levels + 1),
+                    None if forward => 0,
+                    None => levels,
+                });
+            }
             StartField::Directory if self.terminal() => {
                 self.dir = cycle(self.dir, self.dirs.len());
             }
@@ -218,9 +250,26 @@ impl StartForm {
         }
     }
 
-    /// The choices of an agent start. A directory or a branch that is the
-    /// default value gives `None`.
-    fn choice(&self, agent: Option<String>) -> StartChoice {
+    /// The effort that the operator selected. The value that the window
+    /// opens with gives `None`: the start uses the setting, and thus reports
+    /// a level that the agent does not have.
+    fn effort_choice(&self) -> Option<EffortChoice> {
+        let agent = self.agent()?;
+        if self.effort == agent.default_effort() {
+            return None;
+        }
+        match self.effort? {
+            0 => Some(EffortChoice::NoFlag),
+            index => agent
+                .efforts
+                .get(index - 1)
+                .map(|level| EffortChoice::Level(level.clone())),
+        }
+    }
+
+    /// The choices of an agent start. An effort, a directory or a branch
+    /// that is the default value gives `None`.
+    fn choice(&self) -> StartChoice {
         let worktree = (self.row() == StartRow::Bead && self.worktree != self.worktree_default)
             .then_some(self.worktree);
         let branch = self.typed_branch();
@@ -228,9 +277,10 @@ impl StartForm {
             .then(|| branch.to_owned());
         StartChoice {
             worktree,
-            agent,
+            agent: self.agent().map(|agent| agent.id.clone()),
             branch,
             no_prompt: !self.prompt && self.row() != StartRow::Project,
+            effort: self.effort_choice(),
         }
     }
 }
@@ -261,12 +311,12 @@ impl App {
                 .map(|b| b.title.clone())
                 .unwrap_or_default(),
         };
-        let agents = self.agents.len();
-        let start = self
-            .agents
+        let agents = self.agents.clone();
+        let start = agents
             .iter()
             .position(|a| a.id == self.default_agent)
             .unwrap_or(0);
+        let effort = agents.get(start).and_then(AgentChoice::default_effort);
         let dirs = self.start_dirs(&id);
         let current = self
             .selected_session()
@@ -282,7 +332,8 @@ impl App {
             title,
             field: StartField::Start,
             agents,
-            start: start.min(agents),
+            start,
+            effort,
             worktree,
             worktree_default: worktree,
             dirs,
@@ -359,8 +410,7 @@ impl App {
             });
             return None;
         }
-        let agent = self.agents.get(form.start).map(|a| a.id.clone());
-        let choice = form.choice(agent);
+        let choice = form.choice();
         self.start_or_ask(form.bead, form.title, choice, cmds);
         self.overlay.take()
     }

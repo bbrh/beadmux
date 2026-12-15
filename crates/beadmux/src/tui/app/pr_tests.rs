@@ -523,9 +523,16 @@ fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
     assert!(!form.has_branch(), "the worktree of a review has no branch");
     assert_eq!(
         form.fields(),
-        [StartField::Start, StartField::Directory, StartField::Prompt]
+        [
+            StartField::Start,
+            StartField::Effort,
+            StartField::Directory,
+            StartField::Prompt
+        ]
     );
     press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
     // The directory of a review does not change.
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'l');
@@ -541,6 +548,8 @@ fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
     assert_eq!(options.agent.as_deref(), Some("codex"));
     assert_eq!(options.branch, None);
     assert!(options.no_prompt);
+    let low = EffortChoice::Level("low".to_owned());
+    assert_eq!(options.effort, Some(low));
 }
 
 #[test]
@@ -591,7 +600,7 @@ fn a_review_agent_belongs_to_its_pull_request_row_and_not_to_the_bead() {
     update(
         &mut app,
         Msg::AgentStarted {
-            view: second,
+            view: Box::new(second),
             warnings: Vec::new(),
         },
     );

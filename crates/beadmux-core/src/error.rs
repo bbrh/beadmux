@@ -278,6 +278,21 @@ pub enum CoreError {
     /// because the tokio runtime stops.
     #[error("a background file task stopped: {0}")]
     Task(String),
+    /// The effort of a start, or the setting `agents.<id>.effort`, is not
+    /// one of the `efforts` of the agent definition.
+    #[error(
+        "{given} is not valid: the {agent} agent has {}",
+        effort_levels(levels)
+    )]
+    InvalidEffort {
+        /// Where the effort comes from, with the value, for example
+        /// `agents.claude.effort = "huge"`.
+        given: String,
+        /// The display name of the agent.
+        agent: String,
+        /// The effort levels of the agent. Empty: the agent has none.
+        levels: Vec<String>,
+    },
     /// The sandbox is on, but the agent definition has no `[sandbox]`
     /// table, so `bdm` cannot start the agent in a sandbox.
     #[error(
@@ -353,6 +368,16 @@ fn owner(bead_id: &str) -> String {
         "the project root".to_owned()
     } else {
         format!("bead {bead_id}")
+    }
+}
+
+/// The effort levels of an agent in the message of
+/// [`CoreError::InvalidEffort`].
+fn effort_levels(levels: &[String]) -> String {
+    if levels.is_empty() {
+        "no effort levels".to_owned()
+    } else {
+        format!("the effort levels {}", levels.join(", "))
     }
 }
 

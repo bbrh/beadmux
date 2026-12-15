@@ -18,12 +18,16 @@
 //! `permission_mode`. It gets the `project_permission_mode` of the agent
 //! definition, so its permission checks stay on. It never has a sandbox.
 //!
+//! Each session can have an effort level ([`LaunchRequest::effort`]), also
+//! a project session: the level does not change the permission checks. A
+//! start gets its level from [`start_effort`], a resume from its record.
+//!
 //! A sandboxed bead session ([`LaunchRequest::sandbox`]) needs the
 //! `[sandbox]` table of the agent definition ([`check_sandbox`]). Its
 //! settings file also gets the sandbox settings of the definition, with the
 //! lists of [`SandboxRules`]. Its argv gets the sandbox `args` and one
 //! `config_args` group for each key of the sandbox `config`, after the
-//! permission mode and before the prompt. The tmux pane runs `bdm
+//! permission mode and the effort, and before the prompt. The tmux pane runs `bdm
 //! agent-exec --plan <file>`, which starts the agent with a reduced
 //! environment ([`crate::agent::exec`]). In a workspace in the `bd` server
 //! mode, the sandbox must have a rule for the Dolt server
@@ -91,6 +95,17 @@ pub enum LaunchMode {
     Resume,
 }
 
+/// The effort that the operator chose for a start
+/// ([`crate::runtime::StartOptions::effort`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffortChoice {
+    /// No effort arguments, also when the setting `agents.<id>.effort` has
+    /// a value. The agent uses its own setting.
+    NoFlag,
+    /// One of the `efforts` of the agent definition.
+    Level(String),
+}
+
 /// The input of [`LaunchPlan::build`].
 #[derive(Debug, Clone, Copy)]
 pub struct LaunchRequest<'a> {
@@ -137,6 +152,9 @@ pub struct LaunchRequest<'a> {
     /// The branch of the session worktree, for the placeholder `{branch}`
     /// of the prompt. `None` or an empty branch gives `bead/<bead id>`.
     pub branch: Option<&'a str>,
+    /// The effort level: the result of [`start_effort`] for a start, the
+    /// level of the record for a resume. `None`: no effort arguments.
+    pub effort: Option<&'a str>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -267,6 +285,9 @@ impl LaunchPlan {
         if let Some(mode) = permission_mode {
             push_expanded(&mut argv, &launch.permission_mode_args, &[("mode", mode)]);
         }
+        if let Some(effort) = req.effort {
+            push_expanded(&mut argv, &launch.effort_args, &[("effort", effort)]);
+        }
         if let Some((def, rules)) = sandbox {
             argv.extend(def.args.iter().cloned());
             for (key, value) in &def.config {
@@ -394,6 +415,30 @@ impl LaunchPlan {
             None => remove_optional(&self.exec_path),
         }
     }
+}
+
+/// The effort level of a start: the level of `choice`, or the setting
+/// `agents.<id>.effort` when `choice` is `None`. `Ok(None)` gives no effort
+/// arguments. A level that is not in the `efforts` of the definition gives
+/// [`CoreError::InvalidEffort`].
+pub fn start_effort(
+    def: &AgentDef,
+    config: &AgentConfig,
+    choice: Option<&EffortChoice>,
+) -> Result<Option<String>> {
+    let (level, given) = match (choice, &config.effort) {
+        (Some(EffortChoice::NoFlag), _) | (None, None) => return Ok(None),
+        (Some(EffortChoice::Level(level)), _) => (level, format!("the effort {level:?}")),
+        (None, Some(level)) => (level, format!("agents.{}.effort = {level:?}", def.id)),
+    };
+    if !def.launch.efforts.contains(level) {
+        return Err(CoreError::InvalidEffort {
+            given,
+            agent: def.name.clone(),
+            levels: def.launch.efforts.clone(),
+        });
+    }
+    Ok(Some(level.clone()))
 }
 
 /// Checks that the agent can start in its sandbox: its definition has a
@@ -759,6 +804,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            effort: None,
         })
         .unwrap()
     }
@@ -914,6 +960,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            effort: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_review_prompt(&config.review_prompt, "", &review);
@@ -977,6 +1024,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            effort: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1017,6 +1065,122 @@ mod tests {
         req.def = &def;
         let plan = LaunchPlan::build(&req).unwrap();
         assert!(!plan.argv.iter().any(|a| a == "--permission-mode"));
+    }
+
+    /// The index of the elements `args` in `argv`.
+    fn args_at(argv: &[String], args: &[&str]) -> Option<usize> {
+        argv.windows(args.len()).position(|window| window == args)
+    }
+
+    #[test]
+    fn the_effort_comes_after_the_permission_mode_of_each_session() {
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let review = ReviewBrief {
+            number: 7,
+            ..ReviewBrief::default()
+        };
+        let rules = rules();
+        let claude = claude();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let config = AgentConfig {
+            permission_mode: Some("acceptEdits".to_string()),
+            ..AgentConfig::default()
+        };
+        let cases = [
+            (&claude, ["--effort", "high"]),
+            (&codex, ["-c", "model_reasoning_effort=\"high\""]),
+        ];
+        for (def, expected) in cases {
+            for mode in [LaunchMode::Start, LaunchMode::Resume] {
+                let bead = request(def, &config, &paths, &brief, mode);
+                let sandboxed = LaunchRequest {
+                    sandbox: Some(&rules),
+                    ..bead
+                };
+                let project = LaunchRequest {
+                    bead_id: "",
+                    ..bead
+                };
+                let reviewed = LaunchRequest {
+                    review: Some(&review),
+                    ..project
+                };
+                for mut req in [bead, sandboxed, project, reviewed] {
+                    // Without an effort, the arguments do not change.
+                    let without = LaunchPlan::build(&req).unwrap().argv;
+                    assert_eq!(args_at(&without, &expected), None, "{without:?}");
+                    req.effort = Some("high");
+                    let mut with = LaunchPlan::build(&req).unwrap().argv;
+                    let at = args_at(&with, &expected).expect("the effort arguments");
+                    let flag = &def.launch.permission_mode_args[0];
+                    assert_eq!(&with[at - 2], flag, "{with:?}");
+                    with.drain(at..at + expected.len());
+                    assert_eq!(with, without);
+                }
+            }
+            // The sandbox does not refuse the effort arguments.
+            let args = expected.map(str::to_owned);
+            assert_eq!(def.sandbox.as_ref().unwrap().refused(&args, None), None);
+        }
+
+        // An agent without effort levels can resume also when the record has
+        // an effort, for example after a change of its definition.
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        let mut req = request(&opencode, &config, &paths, &brief, LaunchMode::Resume);
+        let without = LaunchPlan::build(&req).unwrap();
+        req.effort = Some("high");
+        assert_eq!(LaunchPlan::build(&req).unwrap(), without);
+    }
+
+    #[test]
+    fn the_effort_of_a_start_is_a_level_of_the_agent() {
+        let claude = claude();
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        let level = |level: &str| Some(EffortChoice::Level(level.to_owned()));
+        let effort = |def: &AgentDef, setting: Option<&str>, choice: Option<EffortChoice>| {
+            let config = AgentConfig {
+                effort: setting.map(str::to_owned),
+                ..AgentConfig::default()
+            };
+            start_effort(def, &config, choice.as_ref()).map_err(|err| err.to_string())
+        };
+        let high = Ok(Some("high".to_owned()));
+        assert_eq!(effort(&claude, None, None), Ok(None));
+        assert_eq!(effort(&claude, Some("high"), None), high);
+        assert_eq!(effort(&claude, None, level("high")), high);
+        // The choice replaces the setting, also with no effort arguments.
+        assert_eq!(effort(&claude, Some("low"), level("high")), high);
+        for def in [&claude, &opencode] {
+            for setting in [None, Some("low")] {
+                let none = effort(def, setting, Some(EffortChoice::NoFlag));
+                assert_eq!(none, Ok(None));
+            }
+        }
+        assert_eq!(effort(&opencode, None, None), Ok(None));
+
+        let levels = "the Claude Code agent has the effort levels low, medium, high, xhigh, max";
+        for bad in ["ultra", "High", ""] {
+            assert_eq!(
+                effort(&claude, Some("low"), level(bad)),
+                Err(format!("the effort {bad:?} is not valid: {levels}"))
+            );
+            assert_eq!(
+                effort(&claude, Some(bad), None),
+                Err(format!(
+                    "agents.claude.effort = {bad:?} is not valid: {levels}"
+                ))
+            );
+        }
+        assert_eq!(
+            effort(&opencode, Some("high"), None),
+            Err(
+                "agents.opencode.effort = \"high\" is not valid: the OpenCode agent has no \
+                 effort levels"
+                    .to_owned()
+            )
+        );
+        assert!(effort(&opencode, None, level("high")).is_err());
     }
 
     #[test]
@@ -1670,6 +1834,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            effort: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -1868,6 +2033,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            effort: None,
         }
     }
 
@@ -2191,6 +2357,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            effort: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -2224,6 +2391,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            effort: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

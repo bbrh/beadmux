@@ -16,7 +16,8 @@ install_hint = "npm install -g opencode-ai, or brew install opencode"
 # OpenCode makes the session when it gets the first prompt.
 session_list_args = ["session", "list", "--format", "json"]
 resume_args = ["--session", "{session_id}"]
-# OpenCode has no flag for a system prompt or for a permission mode.
+# OpenCode has no flag for a system prompt, for a permission mode or for an
+# effort.
 # The `=` form keeps a prompt that starts with `-` a prompt.
 prompt_args = ["--prompt={prompt}"]
 

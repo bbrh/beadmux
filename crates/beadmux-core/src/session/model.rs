@@ -72,6 +72,12 @@ pub struct AgentSession {
     /// for example for an adopted session or an old record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<bool>,
+    /// The effort level of the start. A resume gives the same level to the
+    /// agent, not the current setting `agents.<id>.effort`. `None`: the
+    /// start gave no level, or `bdm` does not know it, for example for an
+    /// adopted session or an old record. A resume then gives no level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The name that the operator gave the session (`E` in the TUI). It
     /// replaces the default label: the pane title, else the agent and the
     /// start time. `None`: the default label.
@@ -318,6 +324,19 @@ mod tests {
             let back: AgentSession = serde_json::from_str(&text).unwrap();
             assert_eq!(back.sandbox, Some(value));
         }
+    }
+
+    #[test]
+    fn the_record_keeps_the_effort_and_an_old_record_has_none() {
+        let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.effort, None);
+        assert!(!serde_json::to_string(&session).unwrap().contains("effort"));
+        session.effort = Some("high".to_owned());
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(text.contains(r#""effort":"high""#), "{text}");
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
     }
 
     #[test]

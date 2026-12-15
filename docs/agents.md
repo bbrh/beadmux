@@ -15,8 +15,15 @@
   (`read-only`, `workspace-write` or `danger-full-access`). A project session
   of Codex gets `workspace-write`. A sandboxed bead session refuses each
   mode, because the sandbox of `bdm` replaces it.
+- Claude Code and Codex have effort levels. The setting
+  `agents.<id>.effort` gives the level of each start. The start window and
+  `bdm start --effort <level>` select the level of one start. Without a
+  level, the agent uses its own setting.
+  - Claude Code: `low`, `medium`, `high`, `xhigh` and `max`.
+  - Codex: `low`, `medium`, `high`, `xhigh`, `max` and `ultra`. Some Codex
+    models do not have `max` or `ultra`. `bdm` does not check the model.
 - OpenCode gets the bead prompt with `--prompt`. OpenCode has no flag for a
-  system prompt or a permission mode, so `bdm` gives none.
+  system prompt, a permission mode or an effort, so `bdm` gives none.
 - Claude Code and Codex have a sandbox in `bdm`. OpenCode has no sandbox,
   so a bead start of OpenCode needs `--no-sandbox` or
   `agent.sandbox = false`. See [sandbox.md](sandbox.md).

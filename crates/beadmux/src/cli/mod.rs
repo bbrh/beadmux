@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use beadmux_core::EffortChoice;
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
@@ -85,6 +86,10 @@ enum Command {
         /// `agent.wrapper`.
         #[arg(long, conflicts_with = "project")]
         no_wrapper: bool,
+        /// The effort level of the agent, for example high. It must be a
+        /// level of the agent definition. Overrides `agents.<id>.effort`.
+        #[arg(long, value_name = "LEVEL")]
+        effort: Option<String>,
     },
     /// List the agent sessions of the workspace.
     Ls {
@@ -221,6 +226,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             size,
             agent,
             no_wrapper,
+            effort,
         } => {
             let target = start_target(bead, next, project)?;
             // The tool check and the runtime then use this agent.
@@ -236,6 +242,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 size,
                 agent,
                 no_wrapper,
+                effort: effort.map(EffortChoice::Level),
             };
             agent::start(&ctx, &args).await
         }
@@ -326,9 +333,11 @@ mod tests {
                 no_worktree,
                 agent,
                 no_wrapper,
+                effort,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
                 assert_eq!(agent, None);
+                assert_eq!(effort, None);
                 assert!(!no_wrapper);
                 assert!(!project);
                 assert_eq!(
@@ -353,6 +362,21 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["bdm", "start", "--project", "--no-wrapper"]).is_err());
+    }
+
+    #[test]
+    fn start_takes_an_effort_for_each_target() {
+        for target in [&["x"][..], &["--next"], &["--project"]] {
+            let args = ["bdm", "start", "--effort", "high", "--agent", "codex"];
+            let cli = Cli::parse_from(args.iter().chain(target));
+            assert!(
+                matches!(
+                    &cli.command,
+                    Some(Command::Start { effort: Some(effort), .. }) if effort == "high"
+                ),
+                "{cli:?}"
+            );
+        }
     }
 
     /// Parses a `bdm start` command line into (bead, next, worktree, another).

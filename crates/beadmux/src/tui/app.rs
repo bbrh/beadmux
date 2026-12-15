@@ -21,8 +21,8 @@ use beadmux_core::runtime::{
 };
 use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
 use beadmux_core::{
-    AgentRegistry, AgentSession, AgentStatus, BaseBranch, ProjectGit, ReviewBrief, RootState,
-    UiState, Worktree, WorktreeState,
+    AgentRegistry, AgentSession, AgentStatus, BaseBranch, Config, EffortChoice, ProjectGit,
+    ReviewBrief, RootState, UiState, Worktree, WorktreeState,
 };
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use crossterm::event::{
@@ -186,7 +186,7 @@ pub enum Msg {
     /// A start or a resume is complete. `warnings` are the problems that did
     /// not stop the start.
     AgentStarted {
-        view: SessionView,
+        view: Box<SessionView>,
         warnings: Vec<String>,
     },
     AgentFailed {
@@ -322,6 +322,8 @@ pub enum Cmd {
         allow_more: bool,
         /// The agent id. `None`: the setting `agent.default`.
         agent: Option<String>,
+        /// `None`: the setting `agents.<id>.effort`.
+        effort: Option<EffortChoice>,
     },
     ResumeAgent {
         name: String,
@@ -870,18 +872,37 @@ pub struct AgentChoice {
     pub id: String,
     /// The display name, for example `Codex`.
     pub name: String,
+    /// The effort levels of the agent. Empty: the agent has none.
+    pub efforts: Vec<String>,
+    /// The setting `agents.<id>.effort`.
+    pub effort: Option<String>,
 }
 
 impl AgentChoice {
-    /// The definitions of `agents`, in the order of their ids.
-    pub fn all(agents: &AgentRegistry) -> Vec<AgentChoice> {
+    /// The definitions of `agents`, in the order of their ids, with the
+    /// settings of `config`.
+    pub fn all(agents: &AgentRegistry, config: &Config) -> Vec<AgentChoice> {
         agents
             .defs()
             .map(|def| AgentChoice {
                 id: def.id.clone(),
                 name: def.name.clone(),
+                efforts: def.launch.efforts.clone(),
+                effort: config.agent_config(&def.id).effort,
             })
             .collect()
+    }
+
+    /// The index of the setting in the effort choices of the start window
+    /// ([`StartForm::effort`]). `None`: the agent does not have the level.
+    fn default_effort(&self) -> Option<usize> {
+        match &self.effort {
+            None => Some(0),
+            Some(effort) => {
+                let index = self.efforts.iter().position(|level| level == effort)?;
+                Some(index + 1)
+            }
+        }
     }
 }
 
@@ -3283,6 +3304,7 @@ impl App {
             no_wrapper: false,
             branch: choice.branch,
             no_prompt: choice.no_prompt,
+            effort: choice.effort,
         }
     }
 
@@ -3332,6 +3354,7 @@ impl App {
                 size: options.size,
                 allow_more: options.allow_more,
                 agent: options.agent,
+                effort: options.effort,
             });
         } else {
             cmds.push(Cmd::StartAgent {
@@ -4311,7 +4334,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         }
         Msg::RootState(state) => app.root_state = state,
         Msg::SummaryLoaded(result) => app.on_summary(result),
-        Msg::AgentStarted { view, warnings } => app.on_started(view, warnings),
+        Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);
             app.apply_marks();

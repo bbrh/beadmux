@@ -104,7 +104,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         screen: (0, 0),
         agents: runtime
             .as_ref()
-            .map(|rt| AgentChoice::all(rt.agents()))
+            .map(|rt| AgentChoice::all(rt.agents(), &config))
             .unwrap_or_default(),
         default_agent: config.agent.default.clone(),
         window: WindowMode::detect(&config.ui),
