@@ -244,7 +244,7 @@ fn a_click_selects_a_bead_and_the_arrow_collapses_or_expands_it() {
 fn a_click_on_the_project_section_selects_a_row_and_starts_no_agent() {
     let mut app = loaded(120, 30);
     let tree = tree_area(&app);
-    let cmds = click_on(&mut app, "Start an agent in the project root", tree);
+    let cmds = click_on(&mut app, "Start in the project root", tree);
     assert!(app.project_selected() && !app.title_selected());
     assert!(!starts_something(&cmds));
     let title = locate(&app, "Project root", tree);
@@ -432,7 +432,7 @@ fn a_click_on_the_other_tab_changes_the_view() {
     assert_eq!(app.right_view(), PanelView::Details);
     assert_eq!(
         flash_text(&app),
-        "No agent on bdtest-k2m. Press s to start one."
+        "No agent on bdtest-k2m. Press t to start one."
     );
 }
 
@@ -711,7 +711,7 @@ fn a_click_in_the_agent_view_gives_the_live_focus() {
         flash_text(&app),
         "The agent on bdtest-k2m exited. Press r to resume it."
     );
-    click_on(&mut app, "Start an agent in the project root", tree);
+    click_on(&mut app, "Start in the project root", tree);
     assert_eq!(app.right_view(), PanelView::Agent);
     app.take_dirty();
     assert!(click(&mut app, at).is_empty());

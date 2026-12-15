@@ -1,6 +1,6 @@
 //! The start window (`t`, ARCHITECTURE 9.5): one window that starts an
 //! agent or a terminal on the selected row. The window opens with the
-//! defaults of `s`, so `Enter` without a change starts as `s` does.
+//! default values, so `t` then `Enter` starts the default agent.
 
 use beadmux_beads::BeadId;
 use beadmux_core::runtime::session_name_for_branch;
@@ -15,7 +15,8 @@ use super::terminals::terminal_label;
 use super::{App, Cmd, Level, Overlay, PROJECT_ID, PrItem, review_number};
 use crate::tui::textarea;
 
-/// The choices of an agent start. The default value gives the start of `s`.
+/// The choices of an agent start. The default value starts with the settings
+/// `agent.default` and `agent.worktree`, and with the first prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartChoice {
     /// `Some(true)`: a new worktree. `Some(false)`: the project root.
@@ -217,8 +218,8 @@ impl StartForm {
         }
     }
 
-    /// The choices of an agent start. A value that is the default of `s`
-    /// gives `None`, so that the start is the start of `s`.
+    /// The choices of an agent start. A directory or a branch that is the
+    /// default value gives `None`.
     fn choice(&self, agent: Option<String>) -> StartChoice {
         let worktree = (self.row() == StartRow::Bead && self.worktree != self.worktree_default)
             .then_some(self.worktree);

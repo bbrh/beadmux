@@ -4,7 +4,7 @@ expression: draw(&app)
 ---
 "╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd · Epic: auth ────────────────────── Agent │ Details ╮"
 "│ ⌂ Project root                            │ bdtest-hkd · epic · ○ open · P1 · unassigned                   │"
-"│   + Start an agent in the project root    │ created 1970-01-01 00:00  updated 2026-12-02 10:04             │"
+"│   + Start in the project root             │ created 1970-01-01 00:00  updated 2026-12-02 10:04             │"
 "│ ◇ Map of the beads                        │                                                                │"
 "│ ───────────────────────────────────────── │ Loading the dependencies and comments…                         │"
 "│ ▾ ○ P1 bdtest-hkd    Epic: auth     ◆1 ●1 │                                                                │"
@@ -20,5 +20,5 @@ expression: draw(&app)
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ s start  w no worktree  S next ready  c claim  m status  C close  e edit  + new  ? help       bd ✓  tmux ✓ │"
+"│ t start  w no worktree  S next ready  c claim  m status  C close  e edit  + new  ? help       bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

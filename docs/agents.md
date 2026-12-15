@@ -6,9 +6,10 @@
 | Codex | `codex` | codex-cli 0.170.0 | Pane parsing | The newest Codex session of the working directory (`codex resume --last`) |
 | OpenCode | `opencode` | 1.18.3 | Pane parsing | The same conversation (`opencode --session <id>`) |
 
-- The setting `agent.default` selects the agent of `s`, `w`, `S`, `P` and
-  `bdm start`. The default is `claude`. `bdm start --agent <id>` and the
-  start window (`t`) of the TUI select the agent of one start.
+- The setting `agent.default` selects the agent of `w`, `S`, `P` and
+  `bdm start`, and the first choice of the start window (`t`). The default
+  is `claude`. `bdm start --agent <id>` and the start window select the
+  agent of one start.
 - Codex gets the system prompt of `bdm` as `developer_instructions`. The
   setting `agents.codex.permission_mode` is the Codex sandbox mode
   (`read-only`, `workspace-write` or `danger-full-access`). A project session

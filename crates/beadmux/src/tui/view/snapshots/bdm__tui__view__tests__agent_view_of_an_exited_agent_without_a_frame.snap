@@ -4,7 +4,7 @@ expression: draw(&app)
 ---
 "╭ beads · demo · 7 open ────────────────────┬ bdtest-q7d · Dark mode ─────────────────────── Agent │ Details ╮"
 "│ ⌂ Project root                            │ ✕ Exited (1) · claude · 4m · bdm-bdtest-q7d · r resume         │"
-"│   + Start an agent in the project root    │ Loading the last output…                                       │"
+"│   + Start in the project root             │ Loading the last output…                                       │"
 "│ ◇ Map of the beads                        │                                                                │"
 "│ ───────────────────────────────────────── │                                                                │"
 "│     ⊘ P3 bdtest-hkd.3  Logout button      │                                                                │"
@@ -12,5 +12,5 @@ expression: draw(&app)
 "│     ○ P2 bdtest-k2m.1  Invoice export wi… │                                                                │"
 "│   ◌ P3 bdtest-q7d    Dark mode          ✕ │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ r resume  D remove  s start  tab view  c claim  C close  Ctrl-z full screen  q quit  ? help   bd ✓  tmux ✓ │"
+"│ r resume  D remove  t start  tab view  c claim  C close  Ctrl-z full screen  q quit  ? help   bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -223,10 +223,10 @@ fn project_start(app: &App, area: Rect, buf: &mut Buffer) {
                 Span::styled("Press ", theme::dim()),
                 Span::styled("⏎", theme::accent()),
                 Span::styled(" or ", theme::dim()),
-                Span::styled("s", theme::accent()),
+                Span::styled("t", theme::accent()),
                 Span::styled(
-                    " to start one. The agent has no bead and no worktree. \
-                     It keeps the permission checks of the agent.",
+                    " to open the start window. An agent in the project root \
+                     has no bead and no worktree. It keeps its permission checks.",
                     theme::dim(),
                 ),
             ]),

@@ -4,7 +4,7 @@ expression: terminal.backend().to_string()
 ---
 "╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd.2 · Session store ──────────────────────────  LIVE  ╮"
 "│ ⌂ Project root                            │ ● Running · claude · 4m · bdm-bdtest-hkd_2                     │"
-"│   + Start an agent in the project root    │ ╭───────────────────────────────╮                              │"
+"│   + Start in the project root             │ ╭───────────────────────────────╮                              │"
 "│ ◇ Map of the beads                        │ │ ✻ Welcome to Claude Code!     │                              │"
 "│ ───────────────────────────────────────── │ ╰───────────────────────────────╯                              │"
 "│ ▾ ○ P1 bdtest-hkd    Epic: auth     ◆1 ●1 │                                                                │"

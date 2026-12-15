@@ -4,7 +4,7 @@ expression: "format!(\"{tree}\\n{agent}\")"
 ---
 "╭ beads · demo · 7 open · 2 agents ────────────────────────────────────╮"
 "│ ⌂ Project root                                                       │"
-"│   + Start an agent in the project root                               │"
+"│   + Start in the project root                                        │"
 "│ ◇ Map of the beads                                                   │"
 "│ ──────────────────────────────────────────────────────────────────── │"
 "│ ▾ ○ P1 bdtest-hkd    Epic: auth                         ◆1 ●1 bd  2d │"
