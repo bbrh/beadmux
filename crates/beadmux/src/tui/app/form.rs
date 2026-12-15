@@ -1,6 +1,8 @@
 //! The bead form: a new bead (`+`) and the result of `bd create`, or a
 //! change of the selected bead (`e`).
 
+use std::collections::{BTreeSet, HashMap};
+
 use beadmux_beads::{Bead, BeadEdit, BeadId, NewBead, clean_labels};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
@@ -25,6 +27,9 @@ const NEW_BEAD_LABEL: &str = "new";
 
 /// The text between the labels in the labels field.
 const LABEL_SEPARATOR: &str = ", ";
+
+/// The most labels that the form shows below the labels field.
+const TOP_LABELS: usize = 20;
 
 /// A field of the form. `Tab` selects the fields in the order of
 /// [`FormField::ALL`]: the title, the text fields of the left column, then
@@ -152,6 +157,10 @@ pub struct BeadForm {
     pub assignee: Input,
     /// The labels, with a comma between two labels.
     pub labels: Input,
+    /// The labels that the most beads of the workspace use, as
+    /// [`top_labels`] gives them. The form shows them below the labels
+    /// field.
+    pub top_labels: Vec<String>,
     pub description: TextArea,
     pub design: TextArea,
     pub acceptance: TextArea,
@@ -159,8 +168,8 @@ pub struct BeadForm {
 }
 
 impl BeadForm {
-    /// An empty form with these parent choices.
-    fn new(parents: Vec<ParentChoice>, parent: Option<usize>) -> Self {
+    /// An empty form with these parent choices and top labels.
+    fn new(parents: Vec<ParentChoice>, parent: Option<usize>, top_labels: Vec<String>) -> Self {
         Self {
             target: None,
             field: FormField::Title,
@@ -175,6 +184,7 @@ impl BeadForm {
             parent,
             assignee: Input::default(),
             labels: Input::default(),
+            top_labels,
             description: TextArea::default(),
             design: TextArea::default(),
             acceptance: TextArea::default(),
@@ -190,6 +200,11 @@ impl BeadForm {
     /// The selected parent.
     pub fn parent_choice(&self) -> Option<&ParentChoice> {
         self.parents.get(self.parent?)
+    }
+
+    /// True when the labels field contains `label`.
+    pub fn has_label(&self, label: &str) -> bool {
+        self.labels.value().split(',').any(|l| l.trim() == label)
     }
 
     /// The values of the form, without the spaces at the start and at the
@@ -379,6 +394,30 @@ fn is_newline(key: KeyEvent) -> bool {
     }
 }
 
+/// The labels that the most beads use, at most `limit`. The order is the
+/// number of beads, from high to low, then the name.
+fn top_labels<'a>(beads: impl IntoIterator<Item = &'a Bead>, limit: usize) -> Vec<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for bead in beads {
+        let labels: BTreeSet<&str> = bead
+            .labels
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        for label in labels {
+            *counts.entry(label).or_default() += 1;
+        }
+    }
+    let mut counts: Vec<(&str, usize)> = counts.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    counts
+        .into_iter()
+        .take(limit)
+        .map(|(label, _)| label.to_owned())
+        .collect()
+}
+
 /// The changes from `before` to `after`.
 fn edit_between(before: &NewBead, after: &NewBead) -> BeadEdit {
     fn changed<T: PartialEq + Clone>(before: &T, after: &T) -> Option<T> {
@@ -421,7 +460,7 @@ impl App {
     /// shows the values of that create again.
     pub(super) fn open_new_bead(&mut self) {
         let (parents, parent) = self.parent_choices();
-        let mut form = BeadForm::new(parents, parent);
+        let mut form = BeadForm::new(parents, parent, self.top_labels());
         if let Some(draft) = self.draft.take() {
             self.fill_form(&mut form, draft);
         }
@@ -449,7 +488,7 @@ impl App {
             assignee: text(&bead.assignee),
             labels: bead.labels.clone(),
         };
-        let mut form = BeadForm::new(self.ancestor_choices(&id), None);
+        let mut form = BeadForm::new(self.ancestor_choices(&id), None, self.top_labels());
         self.fill_form(&mut form, current);
         let before = form.values();
         if let Some((_, edit)) = self.edit_draft.take_if(|(draft, _)| *draft == id) {
@@ -493,6 +532,14 @@ impl App {
                     form.parents.len() - 1
                 })
         });
+    }
+
+    /// The top labels of the loaded beads, for the form.
+    fn top_labels(&self) -> Vec<String> {
+        self.tree
+            .as_ref()
+            .map(|tree| top_labels(tree.beads(), TOP_LABELS))
+            .unwrap_or_default()
     }
 
     /// The parent choices to change a bead: the parent of the bead, the
@@ -632,5 +679,38 @@ impl App {
             return;
         }
         self.flash(Level::Info, format!("Created {id}. The filter hides it."));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use beadmux_beads::fake::bead;
+
+    use super::{TOP_LABELS, top_labels};
+
+    #[test]
+    fn top_labels_sort_by_the_count_then_by_the_name() {
+        let labeled = |id: &str, labels: &[&str]| {
+            let mut b = bead(id, id);
+            b.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+            b
+        };
+        let beads = [
+            labeled("x-a", &["ui", "auth", "api"]),
+            labeled("x-b", &["ui", "auth"]),
+            // A label that a bead has two times counts one time.
+            labeled("x-c", &["cli", "cli", " "]),
+            labeled("x-d", &["docs", "api", "ui"]),
+            labeled("x-e", &[]),
+        ];
+        assert_eq!(top_labels(&beads, 20), ["ui", "api", "auth", "cli", "docs"]);
+        assert_eq!(top_labels(&beads, 2), ["ui", "api"]);
+        assert!(top_labels(&beads[4..], 20).is_empty(), "no labels");
+        let many: Vec<_> = (0..25)
+            .map(|i| labeled(&format!("y-{i}"), &[&format!("l{i:02}")]))
+            .collect();
+        let top = top_labels(&many, TOP_LABELS);
+        assert_eq!(top.len(), 20);
+        assert_eq!((top[0].as_str(), top[19].as_str()), ("l00", "l19"));
     }
 }
