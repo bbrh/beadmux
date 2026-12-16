@@ -459,6 +459,21 @@ mod tests {
     }
 
     #[test]
+    fn the_activity_panel_gives_the_last_pane_key_its_color() {
+        let mut app = loaded(110, 30);
+        let color = |app: &App| key_color(app, "", "Go back to the last agent");
+        press(&mut app, 'k');
+        assert!(app.activity_selected());
+        press(&mut app, 'j');
+        assert_eq!(color(&app), Some(theme::DIM), "a move by rows");
+        press(&mut app, 'k');
+        press(&mut app, 'v');
+        assert_eq!(color(&app), Some(theme::DIM), "no other entry");
+        press(&mut app, 'j');
+        assert_eq!(color(&app), Some(theme::ACCENT));
+    }
+
+    #[test]
     fn terminal_keys_and_the_pull_request_key_follow_their_handlers() {
         let mut app = loaded(110, 30);
         let color = |app: &App, action: &str| key_color(app, "", action);

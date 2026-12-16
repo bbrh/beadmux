@@ -15,10 +15,7 @@ impl App {
             if key != KeyCode::Enter {
                 return false;
             }
-            if self.one_panel() {
-                self.panel = Panel::Right;
-                self.narrow_toggled = false;
-            }
+            self.show_activity();
             self.highlight_activity(None);
             return true;
         }
@@ -30,6 +27,14 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Shows the panel in place of the tree when the screen has one panel.
+    pub(super) fn show_activity(&mut self) {
+        if self.one_panel() {
+            self.panel = Panel::Right;
+            self.narrow_toggled = false;
+        }
     }
 
     pub(super) fn end_activity_focus(&mut self) {

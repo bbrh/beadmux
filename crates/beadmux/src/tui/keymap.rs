@@ -53,7 +53,8 @@ pub enum When {
     PrSection,
     /// A pull request row is selected, and tmux is available.
     Review,
-    /// The user used another agent or terminal before, and it runs.
+    /// `Alt-Tab` can go back to a live agent, a terminal or the Activity
+    /// panel.
     LastPane,
     /// tmux runs, and the selected row is a terminal or has an agent.
     Rename,
@@ -103,7 +104,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
             (
                 "⌥tab",
-                "Go to the agent or terminal that you used before",
+                "Go back to the last agent, terminal or Activity panel",
                 When::LastPane,
             ),
         ],

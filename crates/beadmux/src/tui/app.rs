@@ -1039,14 +1039,14 @@ pub struct App {
     alt_held: bool,
     /// The user holds AltGr, in the full kitty keyboard protocol.
     alt_gr_held: bool,
-    /// The panes that the user used, the most recent first: agent sessions
-    /// and terminals by name. `Alt-Tab` goes back to them (9.12).
-    recent: Vec<String>,
-    /// The live pane of the selected row at the last sync.
-    pane: Option<String>,
-    /// The selection came to [`Self::pane`] with a move by rows, and no
-    /// other key came after it: the selection only passes the row.
-    pane_passing: bool,
+    /// The panes and the Activity panel that the user used, the most recent
+    /// first. `Alt-Tab` goes back to them (9.12).
+    recent: Vec<RecentEntry>,
+    /// The history entry of the selected row at the last sync.
+    selected_entry: Option<RecentEntry>,
+    /// The selection came to [`Self::selected_entry`] with a move by rows,
+    /// and no other key came after it: the selection only passes the row.
+    entry_passing: bool,
     /// The current message moved the selection by rows: `j` `k`, the
     /// arrows, or the wheel over the tree.
     stepped: bool,
@@ -1149,8 +1149,8 @@ impl App {
             alt_held: false,
             alt_gr_held: false,
             recent: Vec::new(),
-            pane: None,
-            pane_passing: false,
+            selected_entry: None,
+            entry_passing: false,
             stepped: false,
             project_row: None,
             agents: init.agents,
@@ -2214,8 +2214,8 @@ impl App {
             self.toggle_full_screen();
             return true;
         }
-        // During the live focus without another pane, the agent gets the
-        // key, as it gets an `Alt` digit without a bead.
+        // During the live focus without another entry in the history, the
+        // agent gets the key, as it gets an `Alt` digit without a bead.
         if recent::is_last_pane_key(&key)
             && self.overlay.is_none()
             && !exits
@@ -2319,6 +2319,10 @@ impl App {
         // A selection that did not get its release goes away.
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
+            // The wheel scrolls Activity only during its focus.
+            (Some(_), Some(Panel::Right)) if self.activity_selected() && !self.activity.focus => {
+                false
+            }
             (Some(up), Some(Panel::Right)) => {
                 self.wheel_right(up, mouse.column, mouse.row, cmds);
                 true
@@ -4555,6 +4559,7 @@ pub use form::{BeadForm, FormField};
 pub use map::MapState;
 pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text, review_brief};
+pub use recent::RecentEntry;
 pub use rename::{RenameDialog, RenameTarget};
 pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_model_text};
 

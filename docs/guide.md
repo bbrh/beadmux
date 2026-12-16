@@ -109,11 +109,11 @@ commit gives `±` again.
   keeps the name of an agent session in its record in the session store,
   and the name of a terminal in an option of its tmux session. The name of
   a terminal ends with the terminal. See ARCHITECTURE 9.5.
-- Go back to the last agent or terminal with `Alt-Tab`. A second
-  `Alt-Tab` goes back again, so the key changes between two agents, two
-  terminals, or an agent and a terminal. During the focus, the focus goes
-  with the selection. The rows that `j` `k` only pass do not count. See
-  [keys.md](keys.md#the-last-pane).
+- Go back to the last agent, terminal or Activity panel with `Alt-Tab`. A
+  second `Alt-Tab` goes back again, so the key changes between two of them,
+  for example two agents, or an agent and the Activity panel. During the
+  focus, the focus goes with the selection. The rows that `j` `k` only pass
+  do not count. See [keys.md](keys.md#the-last-pane).
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting
@@ -394,6 +394,8 @@ You can also click an item.
   a message and the focus stays in the panel.
 - If a pull request has no row, `bdm` selects its bead. If it also has
   no bead, the panel keeps the focus and `bdm` shows a message.
+- Press `Alt-Tab` to go back from the item in the tree to the panel. See
+  [keys.md](keys.md#the-last-pane).
 - Press `Esc` or the exit key (`Ctrl-q`) to go back to `◷ Activity`.
 
 ## Worktrees
