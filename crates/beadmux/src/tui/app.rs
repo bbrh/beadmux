@@ -1039,8 +1039,8 @@ pub struct App {
     alt_held: bool,
     /// The user holds AltGr, in the full kitty keyboard protocol.
     alt_gr_held: bool,
-    /// The panes and the Activity panel that the user used, the most recent
-    /// first. `Alt-Tab` goes back to them (9.12).
+    /// The panes, the map and the Activity panel that the user used, the
+    /// most recent first. `Alt-Tab` goes back to them (9.12).
     recent: Vec<RecentEntry>,
     /// The history entry of the selected row at the last sync.
     selected_entry: Option<RecentEntry>,
@@ -2319,8 +2319,11 @@ impl App {
         // A selection that did not get its release goes away.
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
-            // The wheel scrolls Activity only during its focus.
-            (Some(_), Some(Panel::Right)) if self.activity_selected() && !self.activity.focus => {
+            // The wheel does nothing on the map, and on Activity without
+            // its focus.
+            (Some(_), Some(Panel::Right))
+                if self.map_selected() || (self.activity_selected() && !self.activity.focus) =>
+            {
                 false
             }
             (Some(up), Some(Panel::Right)) => {
@@ -3309,6 +3312,15 @@ impl App {
             PanelView::Agent => PanelView::Details,
             PanelView::Details => PanelView::Agent,
         };
+    }
+
+    /// Shows the right panel in place of the tree when the screen has one
+    /// panel.
+    fn show_right_panel(&mut self) {
+        if self.one_panel() {
+            self.panel = Panel::Right;
+            self.narrow_toggled = false;
+        }
     }
 
     fn show_agent(&mut self) {

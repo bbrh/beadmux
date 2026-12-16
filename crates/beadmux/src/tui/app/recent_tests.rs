@@ -12,7 +12,9 @@ const STORE: &str = "bdm-bdtest-hkd_2";
 const LOGIN: &str = "bdm-bdtest-hkd_1";
 const NODE: &str = "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d";
 const ROOT: &str = "bdmsh-demo-5e6f7a8b";
-const NO_LAST_PANE: &str = "No agent, terminal or Activity panel to go back to.";
+const NO_LAST_PANE: &str = "No agent, terminal, map or Activity to go back to.";
+/// The entries that are not panes: they have a row in the project section.
+const PANELS: [RecentEntry; 2] = [RecentEntry::Map, RecentEntry::Activity];
 
 fn alt_tab() -> Msg {
     Msg::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::ALT))
@@ -314,40 +316,60 @@ fn alt_tab_reveals_a_collapsed_bead_and_skips_a_hidden_one() {
     assert_eq!(app.last_pane(), None, "the filter hides bdtest-hkd.2");
 }
 
-/// Selects the Activity row with moves by rows from the title row.
-fn step_to_activity(app: &mut App) {
+/// The map or Activity, when its row is selected.
+fn panel_row(app: &App) -> Option<RecentEntry> {
+    match app.project_row() {
+        Some(ProjectRow::Map) => Some(RecentEntry::Map),
+        Some(ProjectRow::Activity) => Some(RecentEntry::Activity),
+        _ => None,
+    }
+}
+
+/// The map or Activity, when it has the focus.
+fn panel_focus(app: &App) -> Option<RecentEntry> {
+    assert!(!(app.map.focus && app.activity.focus), "one focus");
+    if app.map.focus {
+        return Some(RecentEntry::Map);
+    }
+    app.activity.focus.then_some(RecentEntry::Activity)
+}
+
+/// Selects the row of `panel` with moves by rows from the title row.
+fn step_to(app: &mut App, panel: &RecentEntry) {
     press(app, 'g');
     for _ in 0..10 {
-        if app.activity_selected() {
+        if panel_row(app).as_ref() == Some(panel) {
             return;
         }
         press(app, 'j');
     }
-    panic!("no Activity row");
+    panic!("no row of {panel:?}");
 }
 
 #[test]
-fn alt_tab_goes_between_an_agent_and_the_activity_panel() {
-    let mut app = loaded(120, 30);
-    select(&mut app, "bdtest-hkd.2");
-    use_pane(&mut app);
-    step_to_activity(&mut app);
-    for _ in 0..2 {
-        update(&mut app, alt_tab());
-        assert_eq!(selected(&app), "bdtest-hkd.2");
-        assert_eq!(shown(&app), Some(STORE));
-        assert_eq!(app.right_view(), PanelView::Agent);
-        assert!(app.focus.is_none());
-        update(&mut app, alt_tab());
-        assert!(app.activity_selected(), "a second Alt-Tab goes back");
-        assert!(!app.activity.focus, "the tree keeps the keys");
+fn alt_tab_goes_between_an_agent_and_the_map_or_activity() {
+    for panel in PANELS {
+        let mut app = loaded(120, 30);
+        select(&mut app, "bdtest-hkd.2");
+        use_pane(&mut app);
+        step_to(&mut app, &panel);
+        for _ in 0..2 {
+            update(&mut app, alt_tab());
+            assert_eq!(selected(&app), "bdtest-hkd.2");
+            assert_eq!(shown(&app), Some(STORE));
+            assert_eq!(app.right_view(), PanelView::Agent);
+            assert!(app.focus.is_none());
+            update(&mut app, alt_tab());
+            assert_eq!(panel_row(&app).as_ref(), Some(&panel), "the second key");
+            assert_eq!(panel_focus(&app), None, "the tree keeps the keys");
+        }
     }
 }
 
 #[test]
-fn alt_tab_goes_back_to_the_activity_panel_after_enter_on_an_item() {
+fn alt_tab_goes_back_to_activity_after_enter_on_an_item() {
     let mut app = loaded(120, 30);
-    step_to_activity(&mut app);
+    step_to(&mut app, &RecentEntry::Activity);
     update(&mut app, key(KeyCode::Enter));
     assert_no_last_pane(&mut app);
     assert!(app.activity.focus, "the panel keeps the focus");
@@ -365,54 +387,105 @@ fn alt_tab_goes_back_to_the_activity_panel_after_enter_on_an_item() {
 }
 
 #[test]
-fn the_focus_goes_between_a_pane_and_the_activity_panel() {
-    for (width, name) in [(120, LOGIN), (80, LOGIN), (120, NODE), (80, NODE)] {
-        let mut app = loaded(width, 30);
-        update(&mut app, Msg::Terminals(testutil::terminals()));
-        step_to_activity(&mut app);
-        press(&mut app, 'v');
-        if name == LOGIN {
-            select(&mut app, "bdtest-hkd.1");
-        } else {
-            select(&mut app, "bdtest-hkd.2");
-            press(&mut app, 'j');
-            press(&mut app, 'j');
-        }
-        update(&mut app, key(KeyCode::Enter));
-        assert_eq!(focus(&app), Some(name));
-        for _ in 0..2 {
-            let cmds = update(&mut app, alt_tab());
-            assert!(
-                !cmds.iter().any(|c| matches!(c, Cmd::SendInput { .. })),
-                "Alt-Tab stays in bdm"
-            );
-            assert_eq!(focus(&app), None);
-            assert!(app.activity_selected() && app.activity.focus);
-            assert!(app.right_visible());
-            update(&mut app, alt_tab());
+fn alt_tab_goes_back_to_the_map_after_enter_on_a_bead() {
+    let mut app = testutil::with_map(120, 30);
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 't');
+    assert_no_last_pane(&mut app);
+    assert!(app.map.focus && app.map_time().is_some(), "the mode stays");
+    press(&mut app, 't');
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(selected(&app), "bdtest-hkd.3");
+    assert_eq!(shown(&app), None, "the bead has no agent");
+
+    update(&mut app, alt_tab());
+    assert!(app.map_selected() && !app.map.focus);
+    // The map keeps the highlighted bead.
+    update(&mut app, key(KeyCode::Enter));
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(selected(&app), "bdtest-hkd.3");
+}
+
+#[test]
+fn the_focus_goes_between_a_pane_and_the_map_or_activity() {
+    for panel in PANELS {
+        for (width, name) in [(120, LOGIN), (80, LOGIN), (120, NODE), (80, NODE)] {
+            let mut app = loaded(width, 30);
+            update(&mut app, Msg::Terminals(testutil::terminals()));
+            step_to(&mut app, &panel);
+            use_pane(&mut app);
+            if name == LOGIN {
+                select(&mut app, "bdtest-hkd.1");
+            } else {
+                select(&mut app, "bdtest-hkd.2");
+                press(&mut app, 'j');
+                press(&mut app, 'j');
+            }
+            update(&mut app, key(KeyCode::Enter));
             assert_eq!(focus(&app), Some(name));
-            assert!(!app.activity.focus);
+            for _ in 0..2 {
+                let cmds = update(&mut app, alt_tab());
+                assert!(
+                    !cmds.iter().any(|c| matches!(c, Cmd::SendInput { .. })),
+                    "Alt-Tab stays in bdm"
+                );
+                assert_eq!(focus(&app), None);
+                assert_eq!(panel_row(&app).as_ref(), Some(&panel));
+                assert_eq!(panel_focus(&app).as_ref(), Some(&panel));
+                assert!(app.right_visible());
+                update(&mut app, alt_tab());
+                assert_eq!(focus(&app), Some(name));
+                assert_eq!(panel_focus(&app), None);
+            }
         }
     }
 }
 
 #[test]
-fn alt_tab_shows_the_activity_panel_on_a_narrow_screen() {
-    let mut app = loaded(80, 30);
-    step_to_activity(&mut app);
-    press(&mut app, 'v');
-    press(&mut app, 'j');
-    assert_eq!(selected(&app), "bdtest-hkd");
-    assert!(!app.right_visible());
-    update(&mut app, alt_tab());
-    assert!(app.activity_selected() && app.right_visible());
-    assert!(!app.activity.focus);
-    update(&mut app, key(KeyCode::Esc));
-    assert!(app.activity_selected() && !app.right_visible());
+fn the_focus_goes_between_the_map_and_activity() {
+    for width in [120, 80] {
+        let mut app = testutil::with_map(width, 30);
+        update(&mut app, key(KeyCode::Enter));
+        update(&mut app, key(KeyCode::Esc));
+        press(&mut app, 'j');
+        assert_eq!(panel_row(&app), Some(RecentEntry::Activity));
+        update(&mut app, key(KeyCode::Enter));
+        for panel in [RecentEntry::Map, RecentEntry::Activity, RecentEntry::Map] {
+            update(&mut app, alt_tab());
+            assert_eq!(panel_row(&app).as_ref(), Some(&panel));
+            assert_eq!(panel_focus(&app), Some(panel));
+            assert!(app.right_visible());
+            assert!(app.map_time().is_none(), "the mode ends with the focus");
+            if app.map.focus {
+                press(&mut app, 't');
+                assert!(app.map_time().is_some());
+            }
+        }
+    }
 }
 
 #[test]
-fn moves_by_rows_over_the_activity_row_do_not_count() {
+fn alt_tab_shows_the_map_or_activity_on_a_narrow_screen() {
+    for panel in PANELS {
+        let mut app = loaded(80, 30);
+        step_to(&mut app, &panel);
+        use_pane(&mut app);
+        press(&mut app, 'j');
+        assert_ne!(panel_row(&app).as_ref(), Some(&panel));
+        assert!(!app.right_visible());
+        update(&mut app, alt_tab());
+        assert_eq!(panel_row(&app).as_ref(), Some(&panel));
+        assert!(app.right_visible());
+        assert_eq!(panel_focus(&app), None);
+        update(&mut app, key(KeyCode::Esc));
+        assert_eq!(panel_row(&app).as_ref(), Some(&panel));
+        assert!(!app.right_visible());
+    }
+}
+
+#[test]
+fn moves_by_rows_over_the_map_and_activity_do_not_count() {
     let moves = [
         (key(KeyCode::Char('k')), key(KeyCode::Char('j'))),
         (key(KeyCode::Up), key(KeyCode::Down)),
@@ -424,45 +497,58 @@ fn moves_by_rows_over_the_activity_row_do_not_count() {
     for (up, down) in moves {
         let label = format!("{up:?}");
         let mut app = loaded(120, 30);
-        update(&mut app, up.clone());
-        assert!(app.activity_selected(), "{label}");
-        // A message of a background task is not an input, and the wheel
-        // does nothing on the panel without the focus.
-        update(&mut app, Msg::Sessions(testutil::sessions()));
-        update(&mut app, mouse(MouseEventKind::ScrollDown, 100, 5));
-        update(&mut app, down);
+        // From the first bead to the map and back.
+        let steps = [
+            (&up, Some(RecentEntry::Activity)),
+            (&up, Some(RecentEntry::Map)),
+            (&down, Some(RecentEntry::Activity)),
+            (&down, None),
+        ];
+        for (step, row) in steps {
+            update(&mut app, step.clone());
+            assert_eq!(panel_row(&app), row, "{label}");
+            assert_eq!(app.last_pane(), None, "{label}");
+            // A message of a background task is not an input, and the wheel
+            // does nothing on the map and on Activity without the focus.
+            update(&mut app, Msg::Sessions(testutil::sessions()));
+            update(&mut app, mouse(MouseEventKind::ScrollDown, 100, 5));
+        }
         assert_eq!(selected(&app), "bdtest-hkd", "{label}");
-        assert_no_last_pane(&mut app);
-        update(&mut app, up.clone());
-        update(&mut app, up);
-        assert!(app.map_selected(), "{label}");
         assert_no_last_pane(&mut app);
     }
 }
 
 #[test]
-fn an_input_on_the_activity_row_makes_the_panel_count() {
+fn an_input_on_the_row_makes_the_map_or_activity_count() {
     let areas = loaded(120, 30).areas();
     let (tree, right) = (areas.tree.unwrap(), areas.right.unwrap());
     let click = MouseEventKind::Down(MouseButton::Left);
-    let inputs = [
+    let map = vec![
+        key(KeyCode::Enter),
+        key(KeyCode::Tab),
+        mouse(click, right.x, right.y),
+        mouse(click, tree.x + 2, tree.y + 2),
+    ];
+    let activity = vec![
         key(KeyCode::Enter),
         key(KeyCode::Char('v')),
         key(KeyCode::Char('[')),
         mouse(click, right.x, right.y),
         mouse(click, tree.x + 2, tree.y + 3),
     ];
-    for input in inputs {
-        let label = format!("{input:?}");
-        let mut app = loaded(120, 30);
-        press(&mut app, 'k');
-        update(&mut app, input);
-        assert!(app.activity_selected(), "{label}");
-        // The wheel over the tree moves by rows, also during the focus on
-        // the panel.
-        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 5));
-        assert_eq!(selected(&app), "bdtest-hkd", "{label}");
-        update(&mut app, alt_tab());
-        assert!(app.activity_selected(), "{label}");
+    for (panel, inputs) in PANELS.into_iter().zip([map, activity]) {
+        for input in inputs {
+            let label = format!("{panel:?}: {input:?}");
+            let mut app = loaded(120, 30);
+            step_to(&mut app, &panel);
+            update(&mut app, input);
+            assert_eq!(panel_row(&app).as_ref(), Some(&panel), "{label}");
+            // The wheel over the tree moves by rows, also during the focus
+            // on the map or Activity.
+            update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 5));
+            assert_ne!(panel_row(&app).as_ref(), Some(&panel), "{label}");
+            update(&mut app, alt_tab());
+            assert_eq!(panel_row(&app).as_ref(), Some(&panel), "{label}");
+        }
     }
 }

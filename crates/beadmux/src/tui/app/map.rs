@@ -247,10 +247,7 @@ impl App {
 
     /// `Enter` on the row: the arrow keys now move the highlight.
     pub(super) fn focus_map(&mut self) {
-        if self.one_panel() {
-            self.panel = Panel::Right;
-            self.narrow_toggled = false;
-        }
+        self.show_right_panel();
         self.map.focus = true;
     }
 
