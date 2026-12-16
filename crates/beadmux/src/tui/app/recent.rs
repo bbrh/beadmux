@@ -1,12 +1,12 @@
 //! The last pane (ARCHITECTURE 9.12): `Alt-Tab` selects the agent, the
-//! terminal or the Activity panel that the user used before the current
-//! one. A row that the selection only passes with a move by rows does not
-//! count.
+//! terminal, the map of the beads or the Activity panel that the user used
+//! before the current one. A row that the selection only passes with a
+//! move by rows does not count.
 
 use beadmux_beads::BeadId;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{App, Cmd, Level, PROJECT_ID, owner_of, review_number};
+use super::{App, Cmd, Level, PROJECT_ID, ProjectRow, owner_of, review_number};
 
 /// The number of entries in the history. `Alt-Tab` uses the first entry
 /// that it can show.
@@ -22,6 +22,8 @@ pub(super) fn is_last_pane_key(key: &KeyEvent) -> bool {
 pub enum RecentEntry {
     /// The pane of an agent session or of a terminal, by its name.
     Pane(String),
+    /// The map of the beads (9.13).
+    Map,
     /// The Activity panel (9.15).
     Activity,
 }
@@ -30,6 +32,7 @@ pub enum RecentEntry {
 enum EntryRow {
     Session { owner: BeadId, name: String },
     Terminal { owner: BeadId, name: String },
+    Map,
     Activity,
 }
 
@@ -57,13 +60,17 @@ impl App {
         self.entry_passing = stepped || !input;
     }
 
-    /// The entry of the selected row: its live pane, or the Activity panel.
+    /// The entry of the selected row: the map, the Activity panel, or the
+    /// live pane of the row.
     fn current_entry(&self) -> Option<RecentEntry> {
-        if self.activity_selected() {
-            return Some(RecentEntry::Activity);
+        match self.project_row {
+            Some(ProjectRow::Map) => Some(RecentEntry::Map),
+            Some(ProjectRow::Activity) => Some(RecentEntry::Activity),
+            _ => {
+                let name = self.live_pane()?;
+                Some(RecentEntry::Pane(name.to_owned()))
+            }
         }
-        self.live_pane()
-            .map(|name| RecentEntry::Pane(name.to_owned()))
     }
 
     /// The entry of `Alt-Tab`: the most recent entry, other than the entry
@@ -82,11 +89,12 @@ impl App {
             .find_map(|entry| Some((entry, self.entry_row(entry)?)))
     }
 
-    /// The row of `entry`, if the screen has it. The row of the Activity
-    /// panel is always on the screen.
+    /// The row of `entry`, if the screen has it. The rows of the map and of
+    /// the Activity panel are always on the screen.
     fn entry_row(&self, entry: &RecentEntry) -> Option<EntryRow> {
         match entry {
             RecentEntry::Pane(name) => self.pane_row(name),
+            RecentEntry::Map => Some(EntryRow::Map),
             RecentEntry::Activity => Some(EntryRow::Activity),
         }
     }
@@ -123,15 +131,15 @@ impl App {
     }
 
     /// `Alt-Tab`: selects the row of [`Self::last_pane`] and shows the Agent
-    /// view or the Activity panel. The focus on an agent, a terminal or the
-    /// Activity panel goes with the selection.
+    /// view, the map or the Activity panel. When one of them has the focus,
+    /// the focus goes with the selection.
     pub(super) fn go_to_last_pane(&mut self, cmds: &mut Vec<Cmd>) {
         let Some(row) = self.last_pane_row().map(|(_, row)| row) else {
-            let text = "No agent, terminal or Activity panel to go back to.";
+            let text = "No agent, terminal, map or Activity to go back to.";
             self.flash(Level::Info, text);
             return;
         };
-        let focused = self.focus.take().is_some() || self.activity.focus;
+        let focused = self.focus.take().is_some() || self.map.focus || self.activity.focus;
         match row {
             EntryRow::Terminal { owner, name } => {
                 self.select_row(&owner);
@@ -149,9 +157,14 @@ impl App {
                     self.focus_session(owner, name, cmds);
                 }
             }
+            EntryRow::Map => {
+                self.select_map();
+                self.show_right_panel();
+                self.map.focus = focused;
+            }
             EntryRow::Activity => {
                 self.select_activity();
-                self.show_activity();
+                self.show_right_panel();
                 if focused {
                     self.highlight_activity(None);
                 }

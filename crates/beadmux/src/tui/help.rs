@@ -459,18 +459,27 @@ mod tests {
     }
 
     #[test]
-    fn the_activity_panel_gives_the_last_pane_key_its_color() {
-        let mut app = loaded(110, 30);
+    fn the_map_and_activity_give_the_last_pane_key_its_color() {
         let color = |app: &App| key_color(app, "", "Go back to the last agent");
-        press(&mut app, 'k');
-        assert!(app.activity_selected());
-        press(&mut app, 'j');
-        assert_eq!(color(&app), Some(theme::DIM), "a move by rows");
-        press(&mut app, 'k');
-        press(&mut app, 'v');
-        assert_eq!(color(&app), Some(theme::DIM), "no other entry");
-        press(&mut app, 'j');
-        assert_eq!(color(&app), Some(theme::ACCENT));
+        // Activity is one row above the first bead, and the map is two.
+        for rows in [1, 2] {
+            let mut app = loaded(110, 30);
+            let step = |app: &mut App, c| {
+                for _ in 0..rows {
+                    press(app, c);
+                }
+            };
+            step(&mut app, 'k');
+            let selected = (app.activity_selected(), app.map_selected());
+            assert_eq!(selected, (rows == 1, rows == 2));
+            step(&mut app, 'j');
+            assert_eq!(color(&app), Some(theme::DIM), "a move by rows");
+            step(&mut app, 'k');
+            update(&mut app, key(KeyCode::Tab));
+            assert_eq!(color(&app), Some(theme::DIM), "no other entry");
+            step(&mut app, 'j');
+            assert_eq!(color(&app), Some(theme::ACCENT));
+        }
     }
 
     #[test]

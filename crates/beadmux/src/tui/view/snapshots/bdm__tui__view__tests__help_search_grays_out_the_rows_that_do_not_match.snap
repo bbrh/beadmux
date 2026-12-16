@@ -18,7 +18,7 @@ expression: terminal.backend().to_string()
 "│                  │ H L  ⇧← ⇧→  Collapse or expand all beads                             │                  │"
 "│                  │ n N         Next or previous agent that waits                        │                  │"
 "│                  │ [ ]         Previous or next agent of the bead                       │                  │"
-"│                  │ ⌥tab        Go back to the last agent, terminal or Activity panel    │                  │"
+"│                  │ ⌥tab        Go back to the last agent, terminal, map or Activity     │                  │"
 "│                  │                                                                      │                  │"
 "│                  │ View                                                                 │                  │"
 "│                  │ /           Filter the tree by id and title                          │                  │"

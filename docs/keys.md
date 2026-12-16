@@ -15,11 +15,11 @@ Press `?` in `bdm` to see and search these keys.
 | `a` | Show or hide closed beads |
 | `M` | Show your pull requests or those of all authors in the section `Pull requests` and in the Activity panel |
 | `n` `N` | Go to the next or previous agent that waits for input |
-| `Alt-Tab` | Go to the agent, the terminal or the [Activity panel](#the-activity-panel) that you used before the current one. A second `Alt-Tab` goes back. During the focus on an agent, a terminal or the Activity panel, the focus goes with it. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
+| `Alt-Tab` | Go to the agent, the terminal, the [map of the beads](guide.md#the-map-of-the-beads) or the [Activity panel](#the-activity-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `d` | Show the diff in the right panel: of the selected pull request (`gh pr diff`), or of the branch of the selected agent with a worktree (`git diff <base>...HEAD`). In the diff view: `j` `k` scroll one line, `g` `G` go to the start or the end, `]` `[` go to the next or previous file, `d` or `Esc` closes the view. The view also closes when the selection changes |
-| `Enter` on `◇ Map of the beads` | Give the focus to the map of the beads in the right panel. In the focus: `h` `j` `k` `l` or the arrows go to the nearest bead in a direction, `Enter` selects the highlighted bead in the tree, `r` makes a new layout of all beads, `Esc` or the exit key (`Ctrl-q`) ends the focus. A click on a bead of the map highlights it. `t` starts or ends the time mode, which shows the beads of one day with events. In the time mode: `[` `]` go one day with events back or forward, `Home` `End` go to the first or the last day with events, the arrows go only to the beads that the day shows, `Esc` or the exit key ends the time mode, and `r` does nothing. See [The map of the beads](guide.md#the-map-of-the-beads) |
+| `Enter` on `◇ Map of the beads` | Give the focus to the map of the beads in the right panel. In the focus: `h` `j` `k` `l` or the arrows go to the nearest bead in a direction, `Enter` selects the highlighted bead in the tree (then `Alt-Tab` goes back to the map), `r` makes a new layout of all beads, `Esc` or the exit key (`Ctrl-q`) ends the focus. A click on a bead of the map highlights it. `t` starts or ends the time mode, which shows the beads of one day with events. In the time mode: `[` `]` go one day with events back or forward, `Home` `End` go to the first or the last day with events, the arrows go only to the beads that the day shows, `Esc` or the exit key ends the time mode, and `r` does nothing. See [The map of the beads](guide.md#the-map-of-the-beads) |
 | `Enter` on `◷ Activity` | Give the focus to the [Activity panel](#the-activity-panel) |
 | `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
@@ -99,23 +99,24 @@ digit, for example `keybind = cmd+1=esc:1` in Ghostty or
 
 ## The last pane
 
-`Alt-Tab` goes to the agent, the terminal or the Activity panel that you
-used before the current one. `Alt-Tab` on a desktop goes to the last window
-in the same way. A second `Alt-Tab` goes back. Thus `Alt-Tab` changes
-between two of them, for example two agents, an agent and a terminal, or an
-agent and the Activity panel.
+`Alt-Tab` goes to the agent, the terminal, the map of the beads or the
+Activity panel that you used before the current one. `Alt-Tab` on a desktop
+goes to the last window in the same way. A second `Alt-Tab` goes back. Thus
+`Alt-Tab` changes between two of them, for example two agents, an agent and
+a terminal, or an agent and the map.
 
-- An agent, a terminal or the Activity panel counts as used in two cases.
-  You select its row with a key that does not move the selection by rows.
-  Or you press such a key on its row. Examples are `Enter`, `Tab`, `n`, `g`
-  and a click. The rows that `j` `k`, the arrows and the wheel only pass do
-  not count. A mouse event that does nothing, for example a right click,
-  does not count.
+- An agent, a terminal, the map or the Activity panel counts as used in two
+  cases. You select its row with a key that does not move the selection by
+  rows. Or you press such a key on its row. Examples are `Enter`, `Tab`,
+  `n`, `g` and a click. The rows that `j` `k`, the arrows and the wheel only
+  pass do not count. A mouse event that does nothing, for example a right
+  click, does not count.
 - For an agent or a terminal, `Alt-Tab` selects the row and shows the
-  Agent view. It expands the parents of a collapsed bead. For the Activity
-  panel, `Alt-Tab` selects the row `◷ Activity` and shows the panel.
-- During the focus on an agent, a terminal or the Activity panel, the focus
-  goes with the selection. The agent does not get the key.
+  Agent view. It expands the parents of a collapsed bead. For the map or
+  the Activity panel, `Alt-Tab` selects its row and shows it in the right
+  panel.
+- When an agent, a terminal, the map or the Activity panel has the focus,
+  the focus goes with the selection. The agent does not get the key.
 - `Alt-Tab` skips an agent that exited, a terminal that ended, and a row
   that the filter hides. When there is nothing to go back to, the status
   bar shows a message.

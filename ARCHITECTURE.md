@@ -3563,10 +3563,11 @@ terminal too.
 - While the focus is on, only three inputs change the selection. A click
   in the tree panel ends the focus first, and then selects the row (9.9).
   `Alt-0` to `Alt-9` also end the focus first, and then select the row
-  (9.11). `Alt-Tab` moves the focus to the last pane or to the Activity
-  panel (9.12). When the exit key is an `Alt` digit, the exit key wins. An
-  `Alt` digit without a row and `Alt-Tab` without another entry in its
-  history go to the agent, as `M-1` or `M-Tab`.
+  (9.11). `Alt-Tab` moves the focus to the last pane, to the map of the
+  beads or to the Activity panel (9.12). When the exit key is an `Alt`
+  digit, the exit key wins. An `Alt` digit without a row and `Alt-Tab`
+  without another entry in its history go to the agent, as `M-1` or
+  `M-Tab`.
 - When the agent exits, when its session goes away, or when its bead
   leaves the tree, the focus ends with a message. The focus on a terminal
   ends with a message when the terminal ends or its row is not selected.
@@ -4341,15 +4342,17 @@ screen, so it causes no redraw.
 
 ### 9.12 The last pane
 
-`Alt-Tab` selects the pane or the Activity panel (9.15) that the user used
-before the current one. `Alt-Tab` on a desktop selects the last window in
-the same way. A pane is a live agent session or a terminal (8.14). A second
-`Alt-Tab` goes back, so the key changes between two entries of a history.
+`Alt-Tab` selects the pane, the map of the beads (9.13) or the Activity
+panel (9.15) that the user used before the current one. `Alt-Tab` on a
+desktop selects the last window in the same way. A pane is a live agent
+session or a terminal (8.14). A second `Alt-Tab` goes back, so the key
+changes between two entries of a history.
 
-- An entry of the history (`RecentEntry`) is a pane by its name, or the
-  Activity panel. On the row `◷ Activity`, the entry of the selected row is
-  the Activity panel. On other rows, it is the live pane of the row. A row
-  without a live pane has no entry, for example `◇ Map of the beads` (9.13).
+- An entry of the history (`RecentEntry`) is a pane by its name, the map,
+  or the Activity panel. On the row `◇ Map of the beads`, the entry of the
+  selected row is the map. On the row `◷ Activity`, it is the Activity
+  panel. On other rows, it is the live pane of the row. A row without a
+  live pane has no entry.
 - The TUI keeps the used entries, the most recent first, with at most 8
   entries. After each message, the TUI compares the entry of the selected
   row with the entry after the last message. When the entry changes, the
@@ -4359,10 +4362,11 @@ the same way. A pane is a live agent session or a terminal (8.14). A second
   case, such an input came while the row was selected.
 - An input is a key press, or a mouse event or a paste that changes
   something. A mouse event that the TUI ignores is not an input: for
-  example the horizontal wheel, a right click, a click on empty space, or
-  the wheel under a dialog. The wheel over the Activity panel is an input
-  only during the focus on the panel. A key release, a modifier key alone,
-  a mouse move and a message of a background task are not inputs.
+  example the horizontal wheel, a right click, a click on empty space,
+  the wheel under a dialog, or the wheel over the map. The wheel over the
+  Activity panel is an input only during the focus on the panel. A key
+  release, a modifier key alone, a mouse move and a message of a background
+  task are not inputs.
 - A move by rows is `j` `k`, `J` `K`, the arrows, `↑` `↓` in the filter, and
   the wheel over the tree. Thus the rows that a move only passes do not
   go into the history.
@@ -4373,22 +4377,22 @@ the same way. A pane is a live agent session or a terminal (8.14). A second
 - `Alt-Tab` takes the first entry of the history that is not the entry of
   the selected row and that `bdm` can show. A pane must run, and it must
   have a row on the screen: in the project section, in the pull request
-  section, or below a bead that the filter shows. The Activity panel has no
-  such check, because its row is always on the screen.
+  section, or below a bead that the filter shows. The map and the Activity
+  panel have no such check, because their rows are always on the screen.
 - For a pane, `Alt-Tab` selects the row, expands the ancestors of the
   bead, and shows the Agent view. An agent session of a group (9.5) gets
-  its session row. For the Activity panel, `Alt-Tab` selects the row
-  `◷ Activity` and shows the panel, also in a one-panel layout.
-- The focus goes with the selection. During the live focus (9.4) or the
-  focus on the Activity panel, `Alt-Tab` ends this focus and selects the
-  row. Then the pane or the Activity panel of the row gets the focus. The
-  agent does not get the key. Without a focus, the tree keeps the keys.
-- When the history has no such entry, `Alt-Tab` in the tree view or in the
-  Activity panel shows a message. The selection and the focus on the panel
-  stay. During the live focus, the focus stays and the agent gets the key
-  as `M-Tab`. Thus a program in a terminal can use `Alt-Tab` while the
-  history has no other entry. With another entry, the program cannot get
-  `Alt-Tab`.
+  its session row. For the map or the Activity panel, `Alt-Tab` selects
+  its row and shows it in the right panel, also in a one-panel layout.
+- The focus goes with the selection. During the live focus (9.4), or the
+  focus on the map or the Activity panel, `Alt-Tab` ends this focus and
+  selects the row. Then the pane, the map or the Activity panel of the row
+  gets the focus. The agent does not get the key. Without a focus, the tree
+  keeps the keys.
+- When the history has no such entry, the selection and the focus stay.
+  During the live focus, the agent gets the key as `M-Tab`. In all other
+  conditions, `bdm` shows a message. Thus a program in a terminal can use
+  `Alt-Tab` while the history has no other entry. With another entry, the
+  program cannot get `Alt-Tab`.
 - A dialog takes `Alt-Tab` for itself.
 - The terminal sends `Alt-Tab` as `ESC` and `Tab`, or in the kitty
   keyboard protocol as `CSI 9;3u`. A desktop that uses `Alt-Tab` to change
@@ -4467,8 +4471,9 @@ highlighted bead.
 
 **The map focus.** `Enter` on the row gives the focus to the map
 (`MapState::focus`). In the narrow layout, it also opens the right panel.
-The first highlight is the bead with the newest change that is not
-closed.
+When `Alt-Tab` goes to the map during another focus, the map gets the
+focus (9.12). The first highlight is the bead with the newest change that
+is not closed.
 
 | Key | Action |
 | --- | --- |
@@ -4480,7 +4485,8 @@ closed.
 
 Other keys work as in the tree view. A change of the selection ends the
 focus. A click on the right panel gives the focus to the map, and a click
-on a bead highlights it.
+on a bead highlights it. After `Enter` on a bead, `Alt-Tab` goes back to
+the map (9.12). The next focus starts at the same bead.
 
 **The time mode.** `t` in the map focus starts the time mode
 (`MapState::time`), and `t` ends it. The time mode shows the beads of one
@@ -4622,7 +4628,8 @@ available, the panel omits the pull request groups and counts. It makes
 no call to `gh`.
 
 **The focus.** `Enter` on the row or a click in the panel gives it the
-focus. `Alt-Tab` during the live focus also gives it the focus (9.12).
+focus. When `Alt-Tab` goes to the panel during another focus, the panel
+gets the focus (9.12).
 The view, the keys and the mouse use the same rows. The keys
 `j` and `k` or the down and up arrows move the highlight between items.
 A click on an item highlights it. The highlight stays on the same item

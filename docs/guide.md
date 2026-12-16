@@ -109,11 +109,11 @@ commit gives `±` again.
   keeps the name of an agent session in its record in the session store,
   and the name of a terminal in an option of its tmux session. The name of
   a terminal ends with the terminal. See ARCHITECTURE 9.5.
-- Go back to the last agent, terminal or Activity panel with `Alt-Tab`. A
-  second `Alt-Tab` goes back again, so the key changes between two of them,
-  for example two agents, or an agent and the Activity panel. During the
-  focus, the focus goes with the selection. The rows that `j` `k` only pass
-  do not count. See [keys.md](keys.md#the-last-pane).
+- Go back to the last agent, terminal, map of the beads or Activity panel
+  with `Alt-Tab`. A second `Alt-Tab` goes back again, so the key changes
+  between two of them, for example two agents, or an agent and the map.
+  During the focus, the focus goes with the selection. The rows that `j`
+  `k` only pass do not count. See [keys.md](keys.md#the-last-pane).
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting
@@ -310,8 +310,10 @@ panel. Beads with similar text are near each other.
 - The lines below the map show the highlighted bead and its nearest beads
   by text, with a similarity from 0 to 1. The map shows these beads in the
   accent color.
-- `Enter` in the focus selects the highlighted bead in the tree. `Esc`
-  or the exit key (`Ctrl-q`) ends the focus.
+- `Enter` in the focus selects the highlighted bead in the tree.
+  `Alt-Tab` goes back from the bead to the map. See
+  [keys.md](keys.md#the-last-pane).
+- `Esc` or the exit key (`Ctrl-q`) ends the focus.
 - `bdm` compares the title, the description, the design and the
   acceptance criteria of the beads. It uses no network service and no
   language model.
@@ -327,7 +329,8 @@ panel. Beads with similar text are near each other.
 
 The time mode shows how the map developed. `t` in the focus starts the
 time mode, and `t`, `Esc` or the exit key ends it. A second `Esc` or
-exit key ends the focus.
+exit key ends the focus. The time mode also ends when you go to another
+row, for example with `Alt-Tab`.
 
 - One step is one local calendar day with one event or more. An event is
   the creation or the close of a bead. The time mode has no step for a day
