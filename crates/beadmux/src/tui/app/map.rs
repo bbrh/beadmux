@@ -167,10 +167,10 @@ impl App {
 
     /// Asks for a layout when the map is on the screen and the texts of
     /// the beads changed, and makes the cells for the size of the panel.
-    /// Ends the map focus when the row is not selected, and the time mode
-    /// when the map has no focus.
+    /// Ends the map focus when the map is not on the screen, and the time
+    /// mode when the map has no focus.
     pub(super) fn sync_map(&mut self, cmds: &mut Vec<Cmd>) {
-        self.map.focus &= self.map_selected();
+        self.map.focus &= self.map_selected() && self.right_visible();
         if !self.map.focus {
             self.map.time = None;
         }

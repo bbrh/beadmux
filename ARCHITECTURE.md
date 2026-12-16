@@ -4482,11 +4482,16 @@ is not closed.
 | `r` | Make a full layout. All beads can move. |
 | `t` | Start the time mode (see below). |
 | `Esc`, the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. The row stays selected. In the narrow layout, the tree panel shows again. |
+| `Tab` in a one-panel layout | End the focus and show the tree panel. The row stays selected. |
 
-Other keys work as in the tree view. A change of the selection ends the
-focus. A click on the right panel gives the focus to the map, and a click
-on a bead highlights it. After `Enter` on a bead, `Alt-Tab` goes back to
-the map (9.12). The next focus starts at the same bead.
+Other keys work as in the tree view. A click on the right panel gives the
+focus to the map, and a click on a bead highlights it. After `Enter` on a
+bead, `Alt-Tab` goes back to the map (9.12). The next focus starts at the
+same bead.
+
+`App::sync_map` ends the focus when the map is not on the screen. Thus the
+focus ends when the selection changes, or when a wide screen becomes narrow
+and shows the tree panel. A hidden map never has the keys.
 
 **The time mode.** `t` in the map focus starts the time mode
 (`MapState::time`), and `t` ends it. The time mode shows the beads of one
@@ -4551,7 +4556,8 @@ the exit key (9.4).
   true in the narrow layout and in the mode, and the keys of the narrow
   layout apply: `Tab` changes the panel, and `Esc` in the right panel goes
   back to the tree panel. Thus a change of the active panel shows the other
-  panel on the full screen. Only the full-screen key ends the mode.
+  panel on the full screen. When `Tab` hides the map or the Activity panel,
+  its focus ends. Only the full-screen key ends the mode.
 - At the key, the right panel is the active panel while it has the keys:
   during the live focus (9.4), in the diff view (8.19) and during the focus
   on the map (9.13) or the Activity panel (9.15). Else the tree panel is

@@ -221,6 +221,42 @@ fn a_narrow_screen_shows_the_map_in_the_focus_and_the_tree_after_it() {
 }
 
 #[test]
+fn the_focus_ends_when_the_map_is_not_on_the_screen() {
+    let full_screen = testutil::ctrl('z');
+    let tab = key(KeyCode::Tab);
+    // The width of the screen, and the messages that hide the map.
+    let cases = [
+        (80, vec![tab.clone()]),
+        (120, vec![full_screen, tab]),
+        (120, vec![Msg::Resize(80, 30)]),
+    ];
+    for (width, hide) in cases {
+        let label = format!("{width}: {hide:?}");
+        let mut app = with_map(width, 30);
+        update(&mut app, key(KeyCode::Enter));
+        press(&mut app, 't');
+        let before = cursor(&app).to_owned();
+        assert!(app.map.focus && app.map_time().is_some(), "{label}");
+        for msg in hide {
+            assert!(app.map.focus && app.right_visible(), "{label}");
+            update(&mut app, msg);
+        }
+        assert!(!app.right_visible(), "{label}");
+        assert!(!app.map.focus && app.map_time().is_none(), "{label}");
+        assert!(app.map_selected(), "the row stays, {label}");
+
+        // `Tab` shows the map again, and `Enter` goes on at the same bead.
+        update(&mut app, key(KeyCode::Tab));
+        assert!(app.right_visible() && !app.map.focus, "{label}");
+        update(&mut app, key(KeyCode::Enter));
+        assert_eq!(cursor(&app), before, "{label}");
+        update(&mut app, key(KeyCode::Tab));
+        press(&mut app, 'j');
+        assert!(app.activity_selected(), "j moves the selection, {label}");
+    }
+}
+
+#[test]
 fn esc_and_the_exit_key_end_the_focus_in_the_wide_and_the_narrow_layout() {
     let alt_g = || Msg::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT));
     for width in [120, 80] {
