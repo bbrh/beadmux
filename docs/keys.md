@@ -143,8 +143,10 @@ A second `Ctrl-z` shows the two panels again.
 - In the full-screen mode, the keys work as on a screen of less than 100
   columns. `Tab` shows the other panel on the full screen. In the right
   panel, `Tab` changes the view first, and `Esc` goes back to the tree
-  panel. `Enter` on an agent shows the right panel and gives the focus to
-  the agent. The mode stays on until the next `Ctrl-z`.
+  panel. On the map of the beads or in the Activity panel, `Tab` ends the
+  focus and shows the tree panel. `Enter` on an agent shows the right panel
+  and gives the focus to the agent. The mode stays on until the next
+  `Ctrl-z`.
 - The pane of the agent gets the size of the full-screen right panel. Thus
   the agent has more columns for its output.
 - During the focus, `Ctrl-z` stays in `bdm`. The agent or the program in

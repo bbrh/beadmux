@@ -329,8 +329,8 @@ panel. Beads with similar text are near each other.
 
 The time mode shows how the map developed. `t` in the focus starts the
 time mode, and `t`, `Esc` or the exit key ends it. A second `Esc` or
-exit key ends the focus. The time mode also ends when you go to another
-row, for example with `Alt-Tab`.
+exit key ends the focus. The end of the focus also ends the time mode, for
+example when you go to another row with `Alt-Tab`.
 
 - One step is one local calendar day with one event or more. An event is
   the creation or the close of a bead. The time mode has no step for a day
