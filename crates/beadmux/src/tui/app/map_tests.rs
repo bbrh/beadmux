@@ -243,6 +243,7 @@ fn esc_and_the_exit_key_end_the_focus_in_the_wide_and_the_narrow_layout() {
         update(&mut app, Msg::BeadsLoaded(Ok(beads())));
         update(&mut app, Msg::Sessions(testutil::sessions()));
         press(&mut app, 'k');
+        press(&mut app, 'k');
         assert!(app.map_selected());
         update(&mut app, Msg::MapReady(bead_map()));
         update(&mut app, key(KeyCode::Enter));

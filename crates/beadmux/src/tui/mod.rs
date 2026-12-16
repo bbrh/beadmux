@@ -2,6 +2,7 @@
 //! update function, `view` draws it, `exec` runs the commands and the
 //! background tasks, and this module runs the main loop.
 
+mod activity;
 mod app;
 mod clipboard;
 mod details;

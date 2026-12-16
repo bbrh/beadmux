@@ -348,6 +348,7 @@ pub fn open_pr(number: u64, title: &str, head: &str, minutes: i64) -> OpenPullRe
         review: Some(ReviewDecision::ReviewRequired),
         checks: Some(Checks::Passing),
         updated_at: ago(minutes),
+        created_at: ago(minutes),
     }
 }
 
@@ -451,6 +452,7 @@ pub fn with_history(width: u16, height: u16) -> App {
 /// An app with the row of the map selected and the map of [`bead_map`].
 pub fn with_map(width: u16, height: u16) -> App {
     let mut app = loaded(width, height);
+    press(&mut app, 'k');
     press(&mut app, 'k');
     assert!(app.map_selected());
     update(&mut app, Msg::MapReady(bead_map()));

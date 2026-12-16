@@ -96,13 +96,14 @@ fn a_terminal_row_belongs_to_its_bead_or_to_the_project_section() {
         ]
     );
     assert_eq!(
-        lines[..6],
+        lines[..7],
         [
             TreeLine::ProjectTitle,
             TreeLine::ProjectStart,
             TreeLine::ProjectTerminal(0),
             TreeLine::ProjectTerminal(1),
             TreeLine::Map,
+            TreeLine::Activity,
             TreeLine::ProjectRule,
         ]
     );
@@ -138,7 +139,7 @@ fn j_and_k_move_through_the_terminal_rows() {
     assert!(app.selected_session().is_none());
     assert_eq!(app.right_view(), PanelView::Agent);
 
-    // Up from the first bead: the row of the map, the terminal rows of the
+    // Up from the first bead: Activity, the map, the terminal rows of the
     // project section, then the start row and the title.
     press(&mut app, 'g');
     press(&mut app, 'j');
@@ -150,16 +151,18 @@ fn j_and_k_move_through_the_terminal_rows() {
     assert_eq!(app.project_row(), Some(ProjectRow::Map));
     assert_eq!(terminal(&app), None);
     press(&mut app, 'j');
+    press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     assert_eq!(terminal(&app), None);
     let mut path = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut app, 'k');
         path.push((app.project_row(), terminal(&app).map(str::to_owned)));
     }
     assert_eq!(
         path,
         [
+            (Some(ProjectRow::Activity), None),
             (Some(ProjectRow::Map), None),
             (Some(ProjectRow::Terminal), Some(GONE.to_owned())),
             (Some(ProjectRow::Terminal), Some(ROOT.to_owned())),

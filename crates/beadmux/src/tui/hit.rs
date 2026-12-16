@@ -35,6 +35,7 @@ pub enum TreeLine {
     ProjectTerminal(usize),
     /// The row `Map of the beads` of the project section.
     Map,
+    Activity,
     /// The title row of the pull request section.
     PrTitle,
     /// A row of the pull request section: the position in
@@ -68,6 +69,7 @@ impl TreeLine {
                 | Self::ProjectStart
                 | Self::ProjectTerminal(_)
                 | Self::Map
+                | Self::Activity
                 | Self::PrTitle
                 | Self::PrRow(_)
                 | Self::ProjectRule
@@ -90,6 +92,7 @@ pub fn tree_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
         _ => TreeLine::ProjectSession(i),
     }));
     lines.push(TreeLine::Map);
+    lines.push(TreeLine::Activity);
     if app.pr_section_shown() {
         lines.push(TreeLine::PrTitle);
         lines.extend(app.pr_window().map(TreeLine::PrRow));
@@ -231,6 +234,7 @@ pub enum Target {
     ProjectStart,
     /// The row `Map of the beads`.
     Map,
+    Activity,
     /// An agent session row of a bead: the bead and the session name.
     Session {
         bead: BeadId,
@@ -276,6 +280,7 @@ impl Target {
         match self {
             Self::ProjectTitle
             | Self::Map
+            | Self::Activity
             | Self::ProjectSession(_)
             | Self::ProjectStart
             | Self::Session { .. }
@@ -333,6 +338,7 @@ fn tree_target(app: &App, area: Rect, column: u16, row: u16) -> Option<Target> {
             Target::Terminal { bead, name }
         }
         TreeLine::Map => Target::Map,
+        TreeLine::Activity => Target::Activity,
         TreeLine::PrTitle => {
             let offset = column.checked_sub(area.x).map(usize::from);
             Target::PrTitle {

@@ -303,6 +303,13 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                 (terminal_line(view, 2, dir, on, width), on)
             }
             TreeLine::Map => (map_line(), app.map_selected()),
+            TreeLine::Activity => (
+                Line::from(vec![
+                    Span::styled("◷ ", theme::accent()),
+                    Span::raw("Activity"),
+                ]),
+                app.activity_selected(),
+            ),
             TreeLine::PrTitle => (prs::title_line(app, width), app.pr_title_selected()),
             TreeLine::PrRow(_) => {
                 let Some(row) = pr_row.take() else { continue };

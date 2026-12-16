@@ -13,13 +13,14 @@ Press `?` in `bdm` to see and search these keys.
 | `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
 | `/` | Filter the tree by id and title |
 | `a` | Show or hide closed beads |
-| `M` | Show your open pull requests or the open pull requests of all authors in the section `Pull requests` |
+| `M` | Show your pull requests or those of all authors in the section `Pull requests` and in the Activity panel |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Alt-Tab` | Go to the agent or the terminal that you used before the current one. A second `Alt-Tab` goes back. During the focus on an agent or a terminal, the focus goes with it. When no other agent or terminal exists, the focused program gets the key. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `d` | Show the diff in the right panel: of the selected pull request (`gh pr diff`), or of the branch of the selected agent with a worktree (`git diff <base>...HEAD`). In the diff view: `j` `k` scroll one line, `g` `G` go to the start or the end, `]` `[` go to the next or previous file, `d` or `Esc` closes the view. The view also closes when the selection changes |
 | `Enter` on `◇ Map of the beads` | Give the focus to the map of the beads in the right panel. In the focus: `h` `j` `k` `l` or the arrows go to the nearest bead in a direction, `Enter` selects the highlighted bead in the tree, `r` makes a new layout of all beads, `Esc` or the exit key (`Ctrl-q`) ends the focus. A click on a bead of the map highlights it. `t` starts or ends the time mode, which shows the beads of one day with events. In the time mode: `[` `]` go one day with events back or forward, `Home` `End` go to the first or the last day with events, the arrows go only to the beads that the day shows, `Esc` or the exit key ends the time mode, and `r` does nothing. See [The map of the beads](guide.md#the-map-of-the-beads) |
+| `Enter` on `◷ Activity` | Give the focus to the [Activity panel](#the-activity-panel) |
 | `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
 | `t` | Open the start window of the selected bead, of the project section or of the selected pull request. The fields are `Start` (the agent, or `Terminal`), `Effort` (the effort level of the agent, or `Default`: the agent uses its own setting; only for an agent with effort levels), `Directory` (a new worktree or the project root for an agent, the project root or a worktree of the row for a terminal), `Branch` (the branch of the new worktree, for example `bug/abc-123`; the session and the worktree directory get the name `bdm-bug-abc-123`) and `Prompt` (the bead prompt, or `Empty`: you type the first prompt). `Tab` and `↑` `↓` select a field, `←` `→` (also `h` `l` `j` `k` and space) change the value, `Enter` starts, `Esc` closes the window (also `q` outside the field `Branch`). The window opens with the default values: the agent of the setting `agent.default`, the effort of the setting `agents.<id>.effort` (else `Default`), a new git worktree (setting `agent.worktree`) and the prompt. Thus `t`, then `Enter`, starts an agent on the bead. On a pull request row, the window starts a review agent in a new detached worktree (ARCHITECTURE 8.17). On a row with a live agent, `bdm` asks before it starts a second agent. `Enter` on the row `+ Start in the project root` also opens the window. An empty field `Branch` gives the default branch `bead/<id>`. A branch has the form `<prefix>/<name>`, with one `/`. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, when the agent does not have the effort level of the setting, or when the sandbox refuses the start |
@@ -47,6 +48,23 @@ Press `?` in `bdm` to see and search these keys.
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
+
+## The Activity panel
+
+Select `◷ Activity` in `⌂ Project root`. The keys `v`, `[` and `]`
+also work before you give the panel the focus. See
+[The Activity panel](guide.md#the-activity-panel) for the groups and counts.
+
+| Key | Action |
+| --- | --- |
+| `v` | Go to the next view in the order `Today`, `Yesterday`, `7 days`, `Today`. Start at the most recent period of that view |
+| `[` `]` | Go back or forward one day, or 7 days in the `7 days` view. Stop at today |
+| `Enter` on the tree row | Give the focus to the panel |
+| `j` `k` or `↓` `↑` in the panel | Go to the next or previous item. Skip the day counts and group titles |
+| `PgUp` `PgDn` in the panel | Move the highlight up or down 3 items |
+| `Ctrl-u` `Ctrl-d` in the panel | Move the highlight up or down half a page |
+| `Enter` on an item | Select the bead, pull request or agent session in the tree. For a pull request without a row, select its bead if it has one |
+| `Esc` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. Keep `◷ Activity` selected |
 
 ## The number keys
 
@@ -115,8 +133,8 @@ A second `Ctrl-z` shows the two panels again.
 
 - The right panel is the active panel while it has the keys: during the
   focus on an agent or a terminal, in the diff view, and during the focus
-  on the map of the beads. In all other conditions, the tree panel is the
-  active panel.
+  on the map of the beads or the Activity panel. In all other conditions,
+  the tree panel is the active panel.
 - In the full-screen mode, the keys work as on a screen of less than 100
   columns. `Tab` shows the other panel on the full screen. In the right
   panel, `Tab` changes the view first, and `Esc` goes back to the tree
@@ -144,10 +162,12 @@ mode, the panel stays in `bdm`, with its status bar and its keys.
 
 | Mouse | Action |
 | --- | --- |
-| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal or a pull request. A click never starts an agent |
+| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal, the map, `◷ Activity` or a pull request. A click never starts an agent |
 | Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
+| Click in the Activity panel | Give the focus to the panel. A click on an item also highlights it |
+| Wheel over the Activity panel during the focus | Move the highlight 3 items for each wheel step |
 | Drag in a panel | Select text in the panel. A drag past the top or the bottom edge scrolls the Details view or the agent output. The release copies the text to the clipboard |
 | Wheel over the tree | Move the selection one row for each wheel step |
 | Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, each wheel step goes to the agent, and Claude Code scrolls as with the wheel in its own terminal. When the program in the alternate screen does not read the mouse, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |

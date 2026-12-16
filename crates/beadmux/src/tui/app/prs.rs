@@ -281,6 +281,10 @@ impl App {
         let height = self.areas().tree.map_or(0, |r| usize::from(r.height));
         let chrome = PROJECT_CHROME + usize::from(self.pr_section_shown());
         let room = (height / 2).saturating_sub(chrome).max(1);
+        // On a short screen the selected pull request takes the only free line.
+        if room == 1 && self.project_row == Some(ProjectRow::Pr) && prs > 0 {
+            return (0, 1);
+        }
         if project + prs <= room {
             return (project, prs);
         }
@@ -501,22 +505,14 @@ impl App {
             let Some(branch) = pr.session_branch() else {
                 continue;
             };
-            let record = self.sessions.iter().find(|s| {
-                !s.session.is_project()
-                    && s.session
-                        .worktree
-                        .as_ref()
-                        .is_some_and(|w| w.branch == branch)
+            let bead = pr_list::linked_bead(branch, &self.sessions, |part| {
+                self.tree
+                    .as_ref()?
+                    .bead(&BeadId::from(part))
+                    .map(|bead| bead.id.as_str())
             });
-            let bead = match record {
-                Some(view) => Some(BeadId::new(view.session.bead_id.clone())),
-                None => pr_list::bead_of_branch(branch, |part| {
-                    let id = BeadId::from(part);
-                    self.tree.as_ref()?.bead(&id).map(|bead| bead.id.clone())
-                }),
-            };
             if let Some(bead) = bead {
-                links.insert(pr.number, bead);
+                links.insert(pr.number, BeadId::from(bead));
             }
         }
         let mut keep: HashSet<BeadId> = if self.pr_list_on() {

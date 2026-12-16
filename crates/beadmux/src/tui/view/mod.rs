@@ -22,7 +22,7 @@ use super::app::{App, PrItem};
 use super::layout::{self, Areas};
 use super::pr_details::{NOT_LISTED, open_count};
 use super::text;
-use super::{details, hit, theme};
+use super::{activity, details, hit, theme};
 
 /// Draws one frame.
 pub fn render(app: &App, frame: &mut Frame<'_>) {
@@ -251,6 +251,10 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
 /// Draws the right panel. Returns the cursor of the agent pane while the
 /// agent has the live focus.
 fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    if app.activity_selected() {
+        activity::render(app, area, buf);
+        return None;
+    }
     if app.map_selected() {
         map::render(app, area, buf);
         return None;
@@ -294,7 +298,7 @@ fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
 }
 
 /// Draws the number of lines below the panel `area` on its bottom border.
-fn more(hidden: usize, area: Rect, buf: &mut Buffer) {
+pub(super) fn more(hidden: usize, area: Rect, buf: &mut Buffer) {
     if hidden > 0 && area.height > 2 {
         let more = Line::styled(format!(" ↓ {hidden} more "), theme::faint());
         let x = area
