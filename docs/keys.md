@@ -15,7 +15,7 @@ Press `?` in `bdm` to see and search these keys.
 | `a` | Show or hide closed beads |
 | `M` | Show your pull requests or those of all authors in the section `Pull requests` and in the Activity panel |
 | `n` `N` | Go to the next or previous agent that waits for input |
-| `Alt-Tab` | Go to the agent or the terminal that you used before the current one. A second `Alt-Tab` goes back. During the focus on an agent or a terminal, the focus goes with it. When no other agent or terminal exists, the focused program gets the key. See [The last pane](#the-last-pane) |
+| `Alt-Tab` | Go to the agent, the terminal or the [Activity panel](#the-activity-panel) that you used before the current one. A second `Alt-Tab` goes back. During the focus on an agent, a terminal or the Activity panel, the focus goes with it. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `d` | Show the diff in the right panel: of the selected pull request (`gh pr diff`), or of the branch of the selected agent with a worktree (`git diff <base>...HEAD`). In the diff view: `j` `k` scroll one line, `g` `G` go to the start or the end, `]` `[` go to the next or previous file, `d` or `Esc` closes the view. The view also closes when the selection changes |
@@ -64,6 +64,7 @@ also work before you give the panel the focus. See
 | `PgUp` `PgDn` in the panel | Move the highlight up or down 3 items |
 | `Ctrl-u` `Ctrl-d` in the panel | Move the highlight up or down half a page |
 | `Enter` on an item | Select the bead, pull request or agent session in the tree. For a pull request without a row, select its bead if it has one |
+| `Alt-Tab` after `Enter` on an item | Go back from the tree to the panel. See [The last pane](#the-last-pane) |
 | `Esc` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. Keep `◷ Activity` selected |
 
 ## The number keys
@@ -98,27 +99,30 @@ digit, for example `keybind = cmd+1=esc:1` in Ghostty or
 
 ## The last pane
 
-`Alt-Tab` goes to the agent or the terminal that you used before the
-current one, as `Alt-Tab` on a desktop goes to the last window. A second
-`Alt-Tab` goes back. Thus `Alt-Tab` changes between two agents, two
-terminals, or an agent and a terminal.
+`Alt-Tab` goes to the agent, the terminal or the Activity panel that you
+used before the current one. `Alt-Tab` on a desktop goes to the last window
+in the same way. A second `Alt-Tab` goes back. Thus `Alt-Tab` changes
+between two of them, for example two agents, an agent and a terminal, or an
+agent and the Activity panel.
 
-- An agent or a terminal counts as used when you select its row with a key
-  that does not move the selection by rows. It also counts when you press
-  such a key on its row. Examples are `Enter`, `Tab`, `n`, `g` and a
-  click. The rows that `j` `k`, the arrows and the wheel only pass do not
-  count. A mouse event that does nothing, for example a right click, does
-  not count.
-- `Alt-Tab` selects the row and shows the Agent view. It expands the
-  parents of a collapsed bead. During the focus, the focus goes to the
-  agent or the terminal of the row, and the agent does not get the key.
+- An agent, a terminal or the Activity panel counts as used in two cases.
+  You select its row with a key that does not move the selection by rows.
+  Or you press such a key on its row. Examples are `Enter`, `Tab`, `n`, `g`
+  and a click. The rows that `j` `k`, the arrows and the wheel only pass do
+  not count. A mouse event that does nothing, for example a right click,
+  does not count.
+- For an agent or a terminal, `Alt-Tab` selects the row and shows the
+  Agent view. It expands the parents of a collapsed bead. For the Activity
+  panel, `Alt-Tab` selects the row `◷ Activity` and shows the panel.
+- During the focus on an agent, a terminal or the Activity panel, the focus
+  goes with the selection. The agent does not get the key.
 - `Alt-Tab` skips an agent that exited, a terminal that ended, and a row
-  that the filter hides. When no other agent or terminal is left, the
-  status bar shows a message.
-- During the focus, when no other agent or terminal is left, the focus
-  stays and the focused program gets `Alt-Tab`. Thus a program in a
-  terminal can use `Alt-Tab` only while no other agent or terminal is in
-  the history.
+  that the filter hides. When there is nothing to go back to, the status
+  bar shows a message.
+- During the focus on an agent or a terminal, when there is nothing to go
+  back to, the focus stays and the focused program gets `Alt-Tab`. Thus a
+  program in a terminal can use `Alt-Tab` only while there is nothing to go
+  back to.
 
 On macOS, `Option` must send `Alt`, as for the number keys. On Linux, the
 desktop often uses `Alt-Tab` to change the window. Then map another key in

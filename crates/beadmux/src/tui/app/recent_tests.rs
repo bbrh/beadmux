@@ -12,6 +12,7 @@ const STORE: &str = "bdm-bdtest-hkd_2";
 const LOGIN: &str = "bdm-bdtest-hkd_1";
 const NODE: &str = "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d";
 const ROOT: &str = "bdmsh-demo-5e6f7a8b";
+const NO_LAST_PANE: &str = "No agent, terminal or Activity panel to go back to.";
 
 fn alt_tab() -> Msg {
     Msg::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::ALT))
@@ -31,6 +32,11 @@ fn focus(app: &App) -> Option<&str> {
 
 fn flash_text(app: &App) -> &str {
     app.flash.as_ref().map_or("", |f| f.text.as_str())
+}
+
+/// The history entry of the pane `name`.
+fn pane(name: &str) -> RecentEntry {
+    RecentEntry::Pane(name.to_owned())
 }
 
 /// A key that does not move the selection: `Tab` twice keeps the view.
@@ -70,7 +76,7 @@ fn a_pane_that_the_selection_only_passes_does_not_count() {
     let cmds = update(&mut app, alt_tab());
     assert!(cmds.is_empty());
     assert_eq!(selected(&app), "bdtest-hkd.3");
-    assert_eq!(flash_text(&app), "No other agent or terminal to go to.");
+    assert_eq!(flash_text(&app), NO_LAST_PANE);
 
     // A key that is not a move makes the pane count, also as the key that
     // leaves it.
@@ -139,7 +145,7 @@ fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Msg {
 fn assert_no_last_pane(app: &mut App) {
     assert_eq!(app.last_pane(), None);
     update(app, alt_tab());
-    assert_eq!(flash_text(app), "No other agent or terminal to go to.");
+    assert_eq!(flash_text(app), NO_LAST_PANE);
 }
 
 #[test]
@@ -211,7 +217,7 @@ fn a_mouse_event_that_does_nothing_does_not_make_a_passed_pane_count() {
     update(&mut app, key(KeyCode::Esc));
     press(&mut app, 'j');
     // Esc in the dialog is a key press: it makes the pane count.
-    assert_eq!(app.last_pane(), Some(LOGIN));
+    assert_eq!(app.last_pane(), Some(&pane(LOGIN)));
 }
 
 #[test]
@@ -223,7 +229,7 @@ fn a_mouse_event_that_changes_something_makes_the_pane_count() {
     // The wheel over the right panel scrolls it.
     update(&mut app, mouse(MouseEventKind::ScrollUp, 100, 5));
     press(&mut app, 'j');
-    assert_eq!(app.last_pane(), Some(LOGIN));
+    assert_eq!(app.last_pane(), Some(&pane(LOGIN)));
 }
 
 #[test]
@@ -280,12 +286,12 @@ fn alt_tab_skips_a_pane_that_stopped() {
             session("bdtest-hkd.1", AgentStatus::Exited { code: Some(0) }),
         ])),
     );
-    assert_eq!(app.last_pane(), Some(STORE));
+    assert_eq!(app.last_pane(), Some(&pane(STORE)));
     update(&mut app, alt_tab());
     assert_eq!(shown(&app), Some(STORE));
     update(&mut app, alt_tab());
     assert_eq!(selected(&app), "bdtest-hkd.2", "the agent of LOGIN exited");
-    assert_eq!(flash_text(&app), "No other agent or terminal to go to.");
+    assert_eq!(flash_text(&app), NO_LAST_PANE);
 }
 
 #[test]
@@ -306,4 +312,157 @@ fn alt_tab_reveals_a_collapsed_bead_and_skips_a_hidden_one() {
     }
     update(&mut app, key(KeyCode::Enter));
     assert_eq!(app.last_pane(), None, "the filter hides bdtest-hkd.2");
+}
+
+/// Selects the Activity row with moves by rows from the title row.
+fn step_to_activity(app: &mut App) {
+    press(app, 'g');
+    for _ in 0..10 {
+        if app.activity_selected() {
+            return;
+        }
+        press(app, 'j');
+    }
+    panic!("no Activity row");
+}
+
+#[test]
+fn alt_tab_goes_between_an_agent_and_the_activity_panel() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    use_pane(&mut app);
+    step_to_activity(&mut app);
+    for _ in 0..2 {
+        update(&mut app, alt_tab());
+        assert_eq!(selected(&app), "bdtest-hkd.2");
+        assert_eq!(shown(&app), Some(STORE));
+        assert_eq!(app.right_view(), PanelView::Agent);
+        assert!(app.focus.is_none());
+        update(&mut app, alt_tab());
+        assert!(app.activity_selected(), "a second Alt-Tab goes back");
+        assert!(!app.activity.focus, "the tree keeps the keys");
+    }
+}
+
+#[test]
+fn alt_tab_goes_back_to_the_activity_panel_after_enter_on_an_item() {
+    let mut app = loaded(120, 30);
+    step_to_activity(&mut app);
+    update(&mut app, key(KeyCode::Enter));
+    assert_no_last_pane(&mut app);
+    assert!(app.activity.focus, "the panel keeps the focus");
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(selected(&app), "bdtest-k2m.1");
+    assert_eq!(shown(&app), None, "the bead has no agent");
+
+    update(&mut app, alt_tab());
+    assert!(app.activity_selected() && !app.activity.focus);
+    // The panel keeps the item of the last focus.
+    update(&mut app, key(KeyCode::Enter));
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(selected(&app), "bdtest-k2m.1");
+}
+
+#[test]
+fn the_focus_goes_between_a_pane_and_the_activity_panel() {
+    for (width, name) in [(120, LOGIN), (80, LOGIN), (120, NODE), (80, NODE)] {
+        let mut app = loaded(width, 30);
+        update(&mut app, Msg::Terminals(testutil::terminals()));
+        step_to_activity(&mut app);
+        press(&mut app, 'v');
+        if name == LOGIN {
+            select(&mut app, "bdtest-hkd.1");
+        } else {
+            select(&mut app, "bdtest-hkd.2");
+            press(&mut app, 'j');
+            press(&mut app, 'j');
+        }
+        update(&mut app, key(KeyCode::Enter));
+        assert_eq!(focus(&app), Some(name));
+        for _ in 0..2 {
+            let cmds = update(&mut app, alt_tab());
+            assert!(
+                !cmds.iter().any(|c| matches!(c, Cmd::SendInput { .. })),
+                "Alt-Tab stays in bdm"
+            );
+            assert_eq!(focus(&app), None);
+            assert!(app.activity_selected() && app.activity.focus);
+            assert!(app.right_visible());
+            update(&mut app, alt_tab());
+            assert_eq!(focus(&app), Some(name));
+            assert!(!app.activity.focus);
+        }
+    }
+}
+
+#[test]
+fn alt_tab_shows_the_activity_panel_on_a_narrow_screen() {
+    let mut app = loaded(80, 30);
+    step_to_activity(&mut app);
+    press(&mut app, 'v');
+    press(&mut app, 'j');
+    assert_eq!(selected(&app), "bdtest-hkd");
+    assert!(!app.right_visible());
+    update(&mut app, alt_tab());
+    assert!(app.activity_selected() && app.right_visible());
+    assert!(!app.activity.focus);
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.activity_selected() && !app.right_visible());
+}
+
+#[test]
+fn moves_by_rows_over_the_activity_row_do_not_count() {
+    let moves = [
+        (key(KeyCode::Char('k')), key(KeyCode::Char('j'))),
+        (key(KeyCode::Up), key(KeyCode::Down)),
+        (
+            mouse(MouseEventKind::ScrollUp, 5, 5),
+            mouse(MouseEventKind::ScrollDown, 5, 5),
+        ),
+    ];
+    for (up, down) in moves {
+        let label = format!("{up:?}");
+        let mut app = loaded(120, 30);
+        update(&mut app, up.clone());
+        assert!(app.activity_selected(), "{label}");
+        // A message of a background task is not an input, and the wheel
+        // does nothing on the panel without the focus.
+        update(&mut app, Msg::Sessions(testutil::sessions()));
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 100, 5));
+        update(&mut app, down);
+        assert_eq!(selected(&app), "bdtest-hkd", "{label}");
+        assert_no_last_pane(&mut app);
+        update(&mut app, up.clone());
+        update(&mut app, up);
+        assert!(app.map_selected(), "{label}");
+        assert_no_last_pane(&mut app);
+    }
+}
+
+#[test]
+fn an_input_on_the_activity_row_makes_the_panel_count() {
+    let areas = loaded(120, 30).areas();
+    let (tree, right) = (areas.tree.unwrap(), areas.right.unwrap());
+    let click = MouseEventKind::Down(MouseButton::Left);
+    let inputs = [
+        key(KeyCode::Enter),
+        key(KeyCode::Char('v')),
+        key(KeyCode::Char('[')),
+        mouse(click, right.x, right.y),
+        mouse(click, tree.x + 2, tree.y + 3),
+    ];
+    for input in inputs {
+        let label = format!("{input:?}");
+        let mut app = loaded(120, 30);
+        press(&mut app, 'k');
+        update(&mut app, input);
+        assert!(app.activity_selected(), "{label}");
+        // The wheel over the tree moves by rows, also during the focus on
+        // the panel.
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 5));
+        assert_eq!(selected(&app), "bdtest-hkd", "{label}");
+        update(&mut app, alt_tab());
+        assert!(app.activity_selected(), "{label}");
+    }
 }

@@ -1,79 +1,113 @@
-//! The last pane (ARCHITECTURE 9.12): `Alt-Tab` selects the agent or
-//! the terminal that the user used before the current one. A pane that the
-//! selection only passes with a move by rows does not count.
+//! The last pane (ARCHITECTURE 9.12): `Alt-Tab` selects the agent, the
+//! terminal or the Activity panel that the user used before the current
+//! one. A row that the selection only passes with a move by rows does not
+//! count.
 
 use beadmux_beads::BeadId;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Level, PROJECT_ID, owner_of, review_number};
 
-/// The number of panes in the history. `Alt-Tab` uses the first pane that
-/// still runs.
-const RECENT_PANES: usize = 8;
+/// The number of entries in the history. `Alt-Tab` uses the first entry
+/// that it can show.
+const RECENT_ENTRIES: usize = 8;
 
 /// True for `Alt-Tab`.
 pub(super) fn is_last_pane_key(key: &KeyEvent) -> bool {
     key.code == KeyCode::Tab && key.modifiers == KeyModifiers::ALT
 }
 
-/// The row of a pane, by the row key that owns it.
-enum PaneRow {
-    Session(BeadId),
-    Terminal(BeadId),
+/// An entry of the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecentEntry {
+    /// The pane of an agent session or of a terminal, by its name.
+    Pane(String),
+    /// The Activity panel (9.15).
+    Activity,
+}
+
+/// The row of an entry. `owner` is the row key that owns a pane.
+enum EntryRow {
+    Session { owner: BeadId, name: String },
+    Terminal { owner: BeadId, name: String },
+    Activity,
 }
 
 impl App {
     /// Updates the history after a message. `input` is true for a key
-    /// press, and for a mouse event or a paste that changes something. A
-    /// pane counts as used when the selection came to it with an input that
-    /// is not a move by rows, or when such an input came while the pane was
-    /// selected. A pane that a message of a background task shows does not
-    /// count until such an input comes.
+    /// press, and for a mouse event or a paste that changes something. An
+    /// entry counts as used when the selection came to its row with an
+    /// input that is not a move by rows, or when such an input came while
+    /// the row was selected. A pane that a message of a background task
+    /// shows does not count until such an input comes.
     pub(super) fn sync_recent(&mut self, input: bool) {
         let stepped = std::mem::take(&mut self.stepped);
-        let pane = self.live_pane().map(str::to_owned);
-        if pane == self.pane {
-            self.pane_passing &= !input || stepped;
+        let entry = self.current_entry();
+        if entry == self.selected_entry {
+            self.entry_passing &= !input || stepped;
             return;
         }
-        let used = !self.pane_passing || (input && !stepped);
-        if let Some(old) = self.pane.take().filter(|_| used) {
-            self.recent.retain(|name| *name != old);
+        let used = !self.entry_passing || (input && !stepped);
+        if let Some(old) = self.selected_entry.take().filter(|_| used) {
+            self.recent.retain(|entry| *entry != old);
             self.recent.insert(0, old);
-            self.recent.truncate(RECENT_PANES);
+            self.recent.truncate(RECENT_ENTRIES);
         }
-        self.pane = pane;
-        self.pane_passing = stepped || !input;
+        self.selected_entry = entry;
+        self.entry_passing = stepped || !input;
     }
 
-    /// The pane of `Alt-Tab`: the most recent pane, other than the pane of
-    /// the selected row, that runs and has a row on the screen.
-    pub fn last_pane(&self) -> Option<&str> {
-        self.last_pane_row().map(|(name, _)| name)
+    /// The entry of the selected row: its live pane, or the Activity panel.
+    fn current_entry(&self) -> Option<RecentEntry> {
+        if self.activity_selected() {
+            return Some(RecentEntry::Activity);
+        }
+        self.live_pane()
+            .map(|name| RecentEntry::Pane(name.to_owned()))
+    }
+
+    /// The entry of `Alt-Tab`: the most recent entry, other than the entry
+    /// of the selected row, that has a row on the screen. A pane must also
+    /// run.
+    pub fn last_pane(&self) -> Option<&RecentEntry> {
+        self.last_pane_row().map(|(entry, _)| entry)
     }
 
     /// [`Self::last_pane`] and its row.
-    fn last_pane_row(&self) -> Option<(&str, PaneRow)> {
-        let current = self.live_pane();
+    fn last_pane_row(&self) -> Option<(&RecentEntry, EntryRow)> {
+        let current = self.current_entry();
         self.recent
             .iter()
-            .map(String::as_str)
-            .filter(|name| Some(*name) != current)
-            .find_map(|name| Some((name, self.pane_row(name)?)))
+            .filter(|entry| Some(*entry) != current.as_ref())
+            .find_map(|entry| Some((entry, self.entry_row(entry)?)))
+    }
+
+    /// The row of `entry`, if the screen has it. The row of the Activity
+    /// panel is always on the screen.
+    fn entry_row(&self, entry: &RecentEntry) -> Option<EntryRow> {
+        match entry {
+            RecentEntry::Pane(name) => self.pane_row(name),
+            RecentEntry::Activity => Some(EntryRow::Activity),
+        }
     }
 
     /// The row of the running pane `name`, if the tree shows it.
-    fn pane_row(&self, name: &str) -> Option<PaneRow> {
-        if let Some(terminal) = self.terminals.iter().find(|t| t.name == name) {
+    fn pane_row(&self, name: &str) -> Option<EntryRow> {
+        let terminal = self.terminals.iter().find(|t| t.name == name);
+        let name = name.to_owned();
+        if let Some(terminal) = terminal {
             let owner = self.terminal_owner(terminal);
-            return self.has_row(&owner).then_some(PaneRow::Terminal(owner));
+            return self
+                .has_row(&owner)
+                .then_some(EntryRow::Terminal { owner, name });
         }
         let view = self
             .sessions
             .iter()
             .find(|s| s.session.name == name && s.is_live())?;
         let owner = owner_of(&view.session);
-        self.has_row(&owner).then_some(PaneRow::Session(owner))
+        self.has_row(&owner)
+            .then_some(EntryRow::Session { owner, name })
     }
 
     /// True when the screen has a row for the row key `id`: the project
@@ -89,32 +123,39 @@ impl App {
     }
 
     /// `Alt-Tab`: selects the row of [`Self::last_pane`] and shows the Agent
-    /// view. During the live focus, the focus goes to that pane.
+    /// view or the Activity panel. The focus on an agent, a terminal or the
+    /// Activity panel goes with the selection.
     pub(super) fn go_to_last_pane(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some((name, row)) = self
-            .last_pane_row()
-            .map(|(name, row)| (name.to_owned(), row))
-        else {
-            self.flash(Level::Info, "No other agent or terminal to go to.");
+        let Some(row) = self.last_pane_row().map(|(_, row)| row) else {
+            let text = "No agent, terminal or Activity panel to go back to.";
+            self.flash(Level::Info, text);
             return;
         };
-        let focused = self.focus.take().is_some();
+        let focused = self.focus.take().is_some() || self.activity.focus;
         match row {
-            PaneRow::Terminal(owner) => {
+            EntryRow::Terminal { owner, name } => {
                 self.select_row(&owner);
                 self.click_terminal(owner, name);
+                self.show_agent();
                 if focused {
                     self.focus_terminal(cmds);
                 }
             }
-            PaneRow::Session(owner) => {
+            EntryRow::Session { owner, name } => {
                 self.select_owner(&owner);
                 self.choose_session(owner.clone(), name.clone());
+                self.show_agent();
                 if focused {
                     self.focus_session(owner, name, cmds);
                 }
             }
+            EntryRow::Activity => {
+                self.select_activity();
+                self.show_activity();
+                if focused {
+                    self.highlight_activity(None);
+                }
+            }
         }
-        self.show_agent();
     }
 }
