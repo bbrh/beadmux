@@ -18,18 +18,20 @@
 //! `permission_mode`. It gets the `project_permission_mode` of the agent
 //! definition, so its permission checks stay on. It never has a sandbox.
 //!
-//! Each session can have an effort level ([`LaunchRequest::effort`]), also
-//! a project session: the level does not change the permission checks. A
-//! start gets its level from [`start_effort`], a resume from its record.
+//! Each session can have a model ([`LaunchRequest::model`]) and an effort
+//! level ([`LaunchRequest::effort`]), also a project session: they do not
+//! change the permission checks. A start gets them from [`start_model`] and
+//! [`start_effort`], a resume from its record. The model replaces a model
+//! in the configured `args`, because an agent can refuse two models.
 //!
 //! A sandboxed bead session ([`LaunchRequest::sandbox`]) needs the
 //! `[sandbox]` table of the agent definition ([`check_sandbox`]). Its
 //! settings file also gets the sandbox settings of the definition, with the
 //! lists of [`SandboxRules`]. Its argv gets the sandbox `args` and one
 //! `config_args` group for each key of the sandbox `config`, after the
-//! permission mode and the effort, and before the prompt. The tmux pane runs `bdm
-//! agent-exec --plan <file>`, which starts the agent with a reduced
-//! environment ([`crate::agent::exec`]). In a workspace in the `bd` server
+//! permission mode, the model and the effort, and before the prompt. The tmux
+//! pane runs `bdm agent-exec --plan <file>`, which starts the agent with a
+//! reduced environment ([`crate::agent::exec`]). In a workspace in the `bd` server
 //! mode, the sandbox must have a rule for the Dolt server
 //! ([`check_bd_server`]).
 //!
@@ -66,6 +68,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::def::{AgentDef, HookDef, SANDBOX_LIST_PLACEHOLDERS, SandboxDef};
 use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
+use crate::agent::models::is_valid_model;
 use crate::agent::prompt::{
     BeadBrief, ReviewBrief, clean_line, render_prompt, render_review_prompt,
 };
@@ -95,6 +98,18 @@ pub enum LaunchMode {
     Resume,
 }
 
+/// The model that the operator chose for a start
+/// ([`crate::runtime::StartOptions::model`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelChoice {
+    /// No model arguments, also when the setting `agents.<id>.model` has a
+    /// value. The agent uses its own setting.
+    NoFlag,
+    /// A model of the agent CLI. `bdm` does not compare it with the model
+    /// list, because the CLIs also accept other names.
+    Model(String),
+}
+
 /// The effort that the operator chose for a start
 /// ([`crate::runtime::StartOptions::effort`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +119,9 @@ pub enum EffortChoice {
     NoFlag,
     /// One of the `efforts` of the agent definition.
     Level(String),
+    /// A level that the model list of the agent CLI gives for the selected
+    /// model. The `efforts` of the agent definition do not limit it.
+    ModelLevel(String),
 }
 
 /// The input of [`LaunchPlan::build`].
@@ -152,6 +170,9 @@ pub struct LaunchRequest<'a> {
     /// The branch of the session worktree, for the placeholder `{branch}`
     /// of the prompt. `None` or an empty branch gives `bead/<bead id>`.
     pub branch: Option<&'a str>,
+    /// The model: the result of [`start_model`] for a start, the model of
+    /// the record for a resume. `None`: no model arguments.
+    pub model: Option<&'a str>,
     /// The effort level: the result of [`start_effort`] for a start, the
     /// level of the record for a resume. `None`: no effort arguments.
     pub effort: Option<&'a str>,
@@ -261,7 +282,12 @@ impl LaunchPlan {
         let mut argv = vec![command.to_string()];
         // The configured arguments can turn off the permission checks.
         if !project {
-            argv.extend(req.config.args.iter().cloned());
+            match req.model {
+                Some(_) if launch.takes_model() => {
+                    argv.extend(launch.args_without_model(&req.config.args));
+                }
+                _ => argv.extend(req.config.args.iter().cloned()),
+            }
         }
         push_expanded(
             &mut argv,
@@ -284,6 +310,9 @@ impl LaunchPlan {
         };
         if let Some(mode) = permission_mode {
             push_expanded(&mut argv, &launch.permission_mode_args, &[("mode", mode)]);
+        }
+        if let Some(model) = req.model {
+            push_expanded(&mut argv, &launch.model_args, &[("model", model)]);
         }
         if let Some(effort) = req.effort {
             push_expanded(&mut argv, &launch.effort_args, &[("effort", effort)]);
@@ -417,6 +446,30 @@ impl LaunchPlan {
     }
 }
 
+/// The model of a start: the model of `choice`, or the setting
+/// `agents.<id>.model` when `choice` is `None`. `Ok(None)` gives no model
+/// arguments. An empty model, a model that starts with `-`, and a model for
+/// an agent without `model_args` give [`CoreError::InvalidModel`].
+pub fn start_model(
+    def: &AgentDef,
+    config: &AgentConfig,
+    choice: Option<&ModelChoice>,
+) -> Result<Option<String>> {
+    let (model, given) = match (choice, &config.model) {
+        (Some(ModelChoice::NoFlag), _) | (None, None) => return Ok(None),
+        (Some(ModelChoice::Model(model)), _) => (model, format!("the model {model:?}")),
+        (None, Some(model)) => (model, format!("agents.{}.model = {model:?}", def.id)),
+    };
+    let reason = if !def.launch.takes_model() {
+        format!("the {} agent has no model choice", def.name)
+    } else if !is_valid_model(model) {
+        "a model cannot be empty or start with -".to_owned()
+    } else {
+        return Ok(Some(model.clone()));
+    };
+    Err(CoreError::InvalidModel { given, reason })
+}
+
 /// The effort level of a start: the level of `choice`, or the setting
 /// `agents.<id>.effort` when `choice` is `None`. `Ok(None)` gives no effort
 /// arguments. A level that is not in the `efforts` of the definition gives
@@ -428,6 +481,7 @@ pub fn start_effort(
 ) -> Result<Option<String>> {
     let (level, given) = match (choice, &config.effort) {
         (Some(EffortChoice::NoFlag), _) | (None, None) => return Ok(None),
+        (Some(EffortChoice::ModelLevel(level)), _) => return Ok(Some(level.clone())),
         (Some(EffortChoice::Level(level)), _) => (level, format!("the effort {level:?}")),
         (None, Some(level)) => (level, format!("agents.{}.effort = {level:?}", def.id)),
     };
@@ -804,6 +858,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            model: None,
             effort: None,
         })
         .unwrap()
@@ -960,6 +1015,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            model: None,
             effort: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1024,6 +1080,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            model: None,
             effort: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
@@ -1131,6 +1188,159 @@ mod tests {
         let without = LaunchPlan::build(&req).unwrap();
         req.effort = Some("high");
         assert_eq!(LaunchPlan::build(&req).unwrap(), without);
+    }
+
+    #[test]
+    fn the_model_comes_directly_before_the_effort_in_each_session() {
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let review = ReviewBrief {
+            number: 7,
+            ..ReviewBrief::default()
+        };
+        let rules = rules();
+        let config = AgentConfig {
+            permission_mode: Some("acceptEdits".to_string()),
+            ..AgentConfig::default()
+        };
+        for id in ["claude", "codex", "opencode"] {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            for mode in [LaunchMode::Start, LaunchMode::Resume] {
+                let bead = request(&def, &config, &paths, &brief, mode);
+                let sandboxed = LaunchRequest {
+                    sandbox: def.sandbox.as_ref().map(|_| &rules),
+                    ..bead
+                };
+                let project = LaunchRequest {
+                    bead_id: "",
+                    ..bead
+                };
+                let reviewed = LaunchRequest {
+                    review: Some(&review),
+                    ..project
+                };
+                for mut req in [bead, sandboxed, project, reviewed] {
+                    let without = LaunchPlan::build(&req).unwrap().argv;
+                    assert!(!without.iter().any(|a| a == "--model"), "{without:?}");
+                    req.effort = Some("high");
+                    let effort = LaunchPlan::build(&req).unwrap().argv;
+                    req.model = Some("model-a");
+                    let mut with = LaunchPlan::build(&req).unwrap().argv;
+                    let at = args_at(&with, &["--model", "model-a"]).expect("the model");
+                    if let Some(flag) = def.launch.effort_args.first() {
+                        assert_eq!(&with[at + 2], flag, "{with:?}");
+                    }
+                    with.drain(at..at + 2);
+                    assert_eq!(with, effort);
+                }
+            }
+            // The sandbox does not refuse the model arguments.
+            let args = ["--model", "model-a"].map(str::to_owned);
+            if let Some(sandbox) = &def.sandbox {
+                assert_eq!(sandbox.refused(&args, None), None);
+            }
+        }
+    }
+
+    #[test]
+    fn the_model_replaces_the_model_of_the_configured_args() {
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let args = [
+            "--search",
+            "--model",
+            "old",
+            "-m",
+            "old",
+            "--model=old",
+            "-mold",
+            "-m=old",
+            "--model-x",
+            "-c",
+            "model=\"old\"",
+        ];
+        let config = AgentConfig {
+            args: args.map(str::to_owned).to_vec(),
+            ..AgentConfig::default()
+        };
+        let mut req = request(&codex, &config, &paths, &brief, LaunchMode::Start);
+        // Without a model, the configured arguments do not change.
+        assert_eq!(LaunchPlan::build(&req).unwrap().argv[1..12], args);
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            req.mode = mode;
+            req.model = Some("model-a");
+            let argv = LaunchPlan::build(&req).unwrap().argv;
+            assert_eq!(argv[1..5], ["--search", "--model-x", "-c", "model=\"old\""]);
+            let models = argv.iter().filter(|arg| *arg == "--model").count();
+            assert_eq!(models, 1, "{argv:?}");
+        }
+
+        // A definition without a model choice keeps the arguments, also when
+        // the record has a model.
+        let mut def = codex.clone();
+        def.launch.model_args.clear();
+        req.def = &def;
+        assert_eq!(LaunchPlan::build(&req).unwrap().argv[1..12], args);
+    }
+
+    #[test]
+    fn the_model_of_a_start_is_not_empty_and_not_a_flag() {
+        let claude = claude();
+        let mut fixed = claude.clone();
+        fixed.launch.model_args.clear();
+        let given = |model: &str| Some(ModelChoice::Model(model.to_owned()));
+        let model = |def: &AgentDef, setting: Option<&str>, choice: Option<ModelChoice>| {
+            let config = AgentConfig {
+                model: setting.map(str::to_owned),
+                ..AgentConfig::default()
+            };
+            start_model(def, &config, choice.as_ref()).map_err(|err| err.to_string())
+        };
+        let a = Ok(Some("model-a".to_owned()));
+        assert_eq!(model(&claude, None, None), Ok(None));
+        assert_eq!(model(&claude, Some("model-a"), None), a);
+        // The choice replaces the setting, also with no model arguments.
+        assert_eq!(model(&claude, Some("model-b"), given("model-a")), a);
+        for setting in [None, Some("model-b"), Some("-x")] {
+            let none = model(&claude, setting, Some(ModelChoice::NoFlag));
+            assert_eq!(none, Ok(None));
+        }
+
+        let reason = "is not valid: a model cannot be empty or start with -";
+        for bad in ["", "  ", "-x", "--dangerous"] {
+            assert_eq!(
+                model(&claude, Some("model-a"), given(bad)),
+                Err(format!("the model {bad:?} {reason}"))
+            );
+            assert_eq!(
+                model(&claude, Some(bad), None),
+                Err(format!("agents.claude.model = {bad:?} {reason}"))
+            );
+        }
+        let no_choice = "is not valid: the Claude Code agent has no model choice";
+        assert_eq!(
+            model(&fixed, Some("model-a"), None),
+            Err(format!("agents.claude.model = \"model-a\" {no_choice}"))
+        );
+        assert_eq!(
+            model(&fixed, None, given("model-a")),
+            Err(format!("the model \"model-a\" {no_choice}"))
+        );
+        assert_eq!(model(&fixed, None, None), Ok(None));
+    }
+
+    #[test]
+    fn a_level_of_the_model_list_can_be_outside_the_levels_of_the_agent() {
+        let config = AgentConfig {
+            effort: Some("low".to_owned()),
+            ..AgentConfig::default()
+        };
+        let level = EffortChoice::ModelLevel("persistent".to_owned());
+        assert_eq!(
+            start_effort(&claude(), &config, Some(&level)).unwrap(),
+            Some("persistent".to_owned())
+        );
     }
 
     #[test]
@@ -1834,6 +2044,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            model: None,
             effort: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
@@ -2033,6 +2244,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            model: None,
             effort: None,
         }
     }
@@ -2357,6 +2569,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            model: None,
             effort: None,
         })
         .unwrap();
@@ -2391,6 +2604,7 @@ mod tests {
             wrapper_bdm: None,
             no_prompt: false,
             branch: None,
+            model: None,
             effort: None,
         })
         .unwrap();

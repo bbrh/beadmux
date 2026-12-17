@@ -6,8 +6,8 @@ use beadmux_core::pr_list::OpenPullRequest;
 
 use super::*;
 use crate::tui::testutil::{
-    self, beads, clock, extra_session, key, loaded, open_pr, open_prs, press, press_start, select,
-    sessions, with_prs,
+    self, beads, clock, extra_session, key, loaded, model, models_loaded, open_pr, open_prs, press,
+    press_start, select, sessions, with_prs,
 };
 
 fn flash_text(app: &App) -> &str {
@@ -533,12 +533,16 @@ fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
         form.fields(),
         [
             StartField::Start,
+            StartField::Model,
             StartField::Effort,
             StartField::Directory,
             StartField::Prompt
         ]
     );
     press(&mut app, 'j');
+    models_loaded(&mut app, "codex", vec![model("model-a", "A", None)]);
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Right));
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'l');
     // The directory of a review does not change.
@@ -558,6 +562,8 @@ fn t_on_a_pull_request_row_selects_the_agent_of_the_review() {
     assert!(options.no_prompt);
     let low = EffortChoice::Level("low".to_owned());
     assert_eq!(options.effort, Some(low));
+    let model = ModelChoice::Model("model-a".to_owned());
+    assert_eq!(options.model, Some(model));
 }
 
 #[test]

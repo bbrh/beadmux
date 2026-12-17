@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use beadmux_core::EffortChoice;
+use beadmux_core::{EffortChoice, ModelChoice};
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
@@ -86,6 +86,10 @@ enum Command {
         /// `agent.wrapper`.
         #[arg(long, conflicts_with = "project")]
         no_wrapper: bool,
+        /// The model of the agent, with a name that the agent CLI accepts.
+        /// Overrides `agents.<id>.model`.
+        #[arg(long, value_name = "MODEL")]
+        model: Option<String>,
         /// The effort level of the agent, for example high. It must be a
         /// level of the agent definition. Overrides `agents.<id>.effort`.
         #[arg(long, value_name = "LEVEL")]
@@ -226,6 +230,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             size,
             agent,
             no_wrapper,
+            model,
             effort,
         } => {
             let target = start_target(bead, next, project)?;
@@ -242,6 +247,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 size,
                 agent,
                 no_wrapper,
+                model: model.map(ModelChoice::Model),
                 effort: effort.map(EffortChoice::Level),
             };
             agent::start(&ctx, &args).await
@@ -333,10 +339,12 @@ mod tests {
                 no_worktree,
                 agent,
                 no_wrapper,
+                model,
                 effort,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
                 assert_eq!(agent, None);
+                assert_eq!(model, None);
                 assert_eq!(effort, None);
                 assert!(!no_wrapper);
                 assert!(!project);
@@ -362,6 +370,21 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["bdm", "start", "--project", "--no-wrapper"]).is_err());
+    }
+
+    #[test]
+    fn start_takes_a_model_for_each_target() {
+        for target in [&["x"][..], &["--next"], &["--project"]] {
+            let args = ["bdm", "start", "--model", "a/one", "--agent", "opencode"];
+            let cli = Cli::parse_from(args.iter().chain(target));
+            assert!(
+                matches!(
+                    &cli.command,
+                    Some(Command::Start { model: Some(model), .. }) if model == "a/one"
+                ),
+                "{cli:?}"
+            );
+        }
     }
 
     #[test]

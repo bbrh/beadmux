@@ -41,8 +41,10 @@
 //! runtime reads the git directories of the session and gives the sandbox
 //! rules to the launch plan. A project session never has a sandbox.
 
+mod agent_cli;
 mod locks;
 mod mirror;
+mod models;
 mod monitor;
 mod session_ids;
 
@@ -60,14 +62,15 @@ use beadmux_tmux::{
 pub use beadmux_tmux::{OPTION_WORKDIR, PaneCursor, PaneMouse, PaneState};
 use chrono::{DateTime, Utc};
 pub use mirror::{MirrorStats, PaneMirror};
+pub use models::ModelListError;
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
 use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{
-    EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, check_bd_server, check_sandbox,
-    start_effort,
+    EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
+    check_sandbox, start_effort, start_model,
 };
 use crate::agent::prompt::{BeadBrief, ReviewBrief};
 use crate::agent::sandbox::{
@@ -150,6 +153,11 @@ pub struct StartOptions {
     /// Start the agent without its first prompt: the operator types it. The
     /// system prompt stays.
     pub no_prompt: bool,
+    /// The model of the agent, also of a review session and of a project
+    /// session. `None` uses the setting `agents.<id>.model`.
+    /// `Some(ModelChoice::NoFlag)` gives no model arguments, also when the
+    /// setting has a value.
+    pub model: Option<ModelChoice>,
     /// The effort of the agent, also of a review session and of a project
     /// session. `None` uses the setting `agents.<id>.effort`.
     /// `Some(EffortChoice::NoFlag)` gives no effort arguments, also when
@@ -663,22 +671,25 @@ impl Runtime {
     }
 
     /// Checks that a bead agent session of the agent `agent` (`None`: the
-    /// setting `agent.default`) can start with the effort `effort`
+    /// setting `agent.default`) can start with the model `model`
+    /// ([`StartOptions::model`]), the effort `effort`
     /// ([`StartOptions::effort`]) and the sandbox setting of this runtime:
-    /// the agent is known and has the effort level, and with the sandbox on,
-    /// its definition has a sandbox and the configured `args` and
-    /// `permission_mode` do not turn off its permission checks. The TUI and
-    /// `bdm start` call it before the claim. [`Runtime::start_agent_with`]
-    /// does the same check.
+    /// the agent is known, can get the model and has the effort level, and
+    /// with the sandbox on, its definition has a sandbox and the configured
+    /// `args` and `permission_mode` do not turn off its permission checks.
+    /// The TUI and `bdm start` call it before the claim.
+    /// [`Runtime::start_agent_with`] does the same check.
     pub fn check_bead_start(
         &self,
         agent: Option<&str>,
+        model: Option<&ModelChoice>,
         effort: Option<&EffortChoice>,
     ) -> Result<()> {
         let inner = &self.inner;
         let id = agent.unwrap_or(&inner.config.agent.default);
         let def = inner.agents.require(id)?;
         let agent_config = inner.config.agent_config(id);
+        start_model(def, &agent_config, model)?;
         start_effort(def, &agent_config, effort)?;
         if inner.config.agent.sandbox {
             check_sandbox(def, &agent_config)?;
@@ -787,11 +798,12 @@ impl Runtime {
             .agent
             .clone()
             .unwrap_or_else(|| inner.config.agent.default.clone());
-        // An unknown agent, an effort that the agent does not have, or an
-        // agent that cannot start in its sandbox, fails before the start
-        // takes a name or a worktree.
+        // An unknown agent, a model or an effort that the agent cannot get,
+        // or an agent that cannot start in its sandbox, fails before the
+        // start takes a name or a worktree.
         let def = inner.agents.require(&agent)?;
         let agent_config = inner.config.agent_config(&agent);
+        let model = start_model(def, &agent_config, options.model.as_ref())?;
         let effort = start_effort(def, &agent_config, options.effort.as_ref())?;
         let sandboxed = (!bead_id.is_empty() || review.is_some()) && inner.config.agent.sandbox;
         // A record of another session never gives its name to a review,
@@ -894,6 +906,7 @@ impl Runtime {
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
             no_prompt: options.no_prompt,
             branch: worktree.as_ref().map(|tree| tree.branch.as_str()),
+            model: model.as_deref(),
             effort: effort.as_deref(),
         })?;
         let plan = self.write_launch_files(plan, &name).await?;
@@ -916,6 +929,7 @@ impl Runtime {
             worktree,
             wrapper: Some(wrapper),
             sandbox: Some(rules.is_some()),
+            model,
             effort,
             custom_name: None,
         };
@@ -1059,6 +1073,7 @@ impl Runtime {
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
             no_prompt: false,
             branch: record.worktree.as_ref().map(|tree| tree.branch.as_str()),
+            model: record.model.as_deref(),
             effort: record.effort.as_deref(),
         })?;
         self.clear_dead_session(&state, name).await?;
@@ -1966,6 +1981,7 @@ mod tests {
             worktree: None,
             wrapper,
             sandbox: None,
+            model: None,
             effort: None,
             custom_name: None,
         }

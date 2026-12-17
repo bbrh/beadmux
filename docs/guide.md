@@ -145,17 +145,26 @@ commit gives `±` again.
   a file in another directory, for example in `~/.local/share`, needs the
   directory of its target also. See [sandbox.md](sandbox.md).
 - The start window (`t`): one window for a start on the selected row. Select
-  the agent or a terminal, the effort of the agent, a new worktree or the
-  project root, the branch of the worktree, and the first prompt: the bead
-  prompt or `Empty`. With `Empty`, the agent starts without a prompt and you
-  type the first prompt. `Enter` without a change starts the default agent in
-  a new worktree with the bead prompt. See [keys.md](keys.md).
+  the agent or a terminal, the model and the effort of the agent, a new
+  worktree or the project root, the branch of the worktree, and the first
+  prompt: the bead prompt or `Empty`. With `Empty`, the agent starts without
+  a prompt and you type the first prompt. `Enter` without a change starts the
+  default agent in a new worktree with the bead prompt. See
+  [keys.md](keys.md).
+- The model of an agent. Select a model in the field `Model` of the start
+  window, or use `bdm start <id> --model <model>`. The list comes from the
+  installed CLI of the agent, so `bdm` needs no update for a new model. Type
+  in the field to filter the list. The setting `agents.<id>.model` gives the
+  model of the other starts, for example of `S`, `w` and `P`. `Default` in
+  the start window gives no model, so the agent uses its own setting. A
+  resume gives the model of the start again. See [agents.md](agents.md).
 - The effort of a Claude Code or Codex agent. Select a level in the field
   `Effort` of the start window, or use `bdm start <id> --effort <level>`. The
   setting `agents.<id>.effort` gives the level of the other starts, for
   example of `S`, `w` and `P`. `Default` in the start window gives no level,
-  so the agent uses its own setting. A resume gives the level of the start
-  again. See [agents.md](agents.md) for the levels.
+  so the agent uses its own setting. When you select a model, the field shows
+  the levels of this model. A resume gives the level of the start again. See
+  [agents.md](agents.md) for the levels.
 - A commit permission in the prompt of a task. The agent commits its work
   on the session branch `bead/<id>` without a question, then closes the
   bead. Before the first commit, the agent checks the branch. On another
@@ -492,8 +501,8 @@ You can also click an item.
   again. See ARCHITECTURE 8.19.
 - Review agents on a pull request: the start window (`t`) on a pull request
   row starts an agent that reviews the pull request. The window selects the
-  agent, the effort and the prompt. Each review agent runs in its own new
-  worktree with the head commit of the pull request checked out, without a
+  agent, the model, the effort and the prompt. Each review agent runs in its
+  own new worktree with the head commit of the pull request checked out, without a
   branch. `bdm` fetches `refs/pull/<n>/head` from `origin` when the
   repository does not have the commit. The agent writes its findings to a
   comment on the bead of the pull request, or to its terminal when the pull
@@ -543,6 +552,7 @@ bdm start <bead-id>             # Start a Claude Code agent on a bead in a new g
 bdm start <bead-id> --no-worktree  # Start the agent in the project root (--worktree: always a worktree)
 bdm start <bead-id> --another   # Start one more agent on a bead that has a live agent
 bdm start <bead-id> --agent codex  # Start a different agent: claude, codex or opencode (setting agent.default)
+bdm start <bead-id> --model <model>  # Start the agent with a model, also with --next and --project (setting agents.<id>.model)
 bdm start <bead-id> --effort high  # Start the agent with an effort level, also with --next and --project (setting agents.<id>.effort)
 bdm start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
 bdm start --next                # Start an agent on the next ready bead

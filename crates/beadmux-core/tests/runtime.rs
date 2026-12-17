@@ -18,8 +18,8 @@ use beadmux_core::terminal::{TerminalView, WindowMode};
 use beadmux_core::worktree::default_branch;
 use beadmux_core::{
     AgentConfig, AgentRegistry, AgentSession, AgentStatus, BeadBrief, BeadContent, Config,
-    CoreError, EffortChoice, HookRecord, HookStatus, Paths, ReviewBrief, RootState, SessionStore,
-    WorktreeCounts, WorktreeState,
+    CoreError, EffortChoice, HookRecord, HookStatus, ModelChoice, Paths, ReviewBrief, RootState,
+    SessionStore, WorktreeCounts, WorktreeState,
 };
 use beadmux_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
 use chrono::{TimeDelta, Utc};
@@ -347,6 +347,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         worktree: None,
         wrapper: Some(Vec::new()),
         sandbox: None,
+        model: None,
         effort: None,
         custom_name: None,
     }
@@ -1377,7 +1378,10 @@ async fn a_start_with_an_unknown_effort_fails_before_it_takes_a_name() {
             effort: effort.clone(),
             ..options(None, false)
         };
-        refused(runtime.check_bead_start(Some(agent), effort.as_ref()), name);
+        refused(
+            runtime.check_bead_start(Some(agent), None, effort.as_ref()),
+            name,
+        );
         let bead = runtime
             .start_agent_with("t.1", &brief("One"), start.clone())
             .await;
@@ -1390,7 +1394,96 @@ async fn a_start_with_an_unknown_effort_fails_before_it_takes_a_name() {
     assert!(env.store().load().expect("load store").is_empty());
     assert!(!env.root.join(".bdm").exists());
     let no_flag = Some(&EffortChoice::NoFlag);
-    assert!(runtime.check_bead_start(Some("opencode"), no_flag).is_ok());
+    assert!(
+        runtime
+            .check_bead_start(Some("opencode"), None, no_flag)
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_start_with_a_model_that_is_not_valid_fails_before_it_takes_a_name() {
+    let env = TestEnv::new(AGENT);
+    let mut config = config_with_all_agents(&env);
+    if let Some(opencode) = config.agents.get_mut("opencode") {
+        opencode.model = Some(String::new());
+    }
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let refused = |result: Result<(), CoreError>| {
+        assert!(
+            matches!(&result, Err(CoreError::InvalidModel { .. })),
+            "{result:?}"
+        );
+    };
+    let review = ReviewBrief {
+        number: 7,
+        ..ReviewBrief::default()
+    };
+    let flag = ModelChoice::Model("--dangerous".to_owned());
+    for (agent, model) in [("claude", Some(flag)), ("opencode", None)] {
+        let start = StartOptions {
+            agent: Some(agent.to_owned()),
+            model: model.clone(),
+            ..options(None, false)
+        };
+        refused(runtime.check_bead_start(Some(agent), model.as_ref(), None));
+        let bead = runtime
+            .start_agent_with("t.1", &brief("One"), start.clone())
+            .await;
+        refused(bead.map(|_| ()));
+        let reviewed = runtime.start_review("t.1", &review, start.clone()).await;
+        refused(reviewed.map(|_| ()));
+        let project = runtime.start_project_session_with(start).await;
+        refused(project.map(|_| ()));
+    }
+    assert!(env.store().load().expect("load store").is_empty());
+    assert!(!env.root.join(".bdm").exists());
+    let no_flag = Some(&ModelChoice::NoFlag);
+    assert!(
+        runtime
+            .check_bead_start(Some("opencode"), no_flag, None)
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_resume_gives_the_model_of_the_start_again() {
+    let env = TestEnv::new(AGENT);
+    let mut config = env.config();
+    if let Some(claude) = config.agents.get_mut("claude") {
+        claude.model = Some("model-a".to_owned());
+    }
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let cases = [
+        ("t.1", "bdm-t_1", None, Some("model-a")),
+        (
+            "t.2",
+            "bdm-t_2",
+            Some(ModelChoice::Model("model-b".to_owned())),
+            Some("model-b"),
+        ),
+        ("t.3", "bdm-t_3", Some(ModelChoice::NoFlag), None),
+    ];
+    for (bead, name, model, expected) in cases {
+        let start = StartOptions {
+            model,
+            ..options(Some(false), false)
+        };
+        let started = runtime
+            .start_agent_with(bead, &brief("One"), start)
+            .await
+            .expect("start");
+        assert_eq!(started.view.session.model.as_deref(), expected);
+        let argv = env.wait_argv(name).await;
+        assert_eq!(arg_after(&argv, "--model"), expected, "{argv:?}");
+
+        runtime.stop_agent(name).await.expect("stop");
+        std::fs::remove_file(env.argv_file(name)).expect("remove argv");
+        let resumed = runtime.resume_agent(name, (80, 24)).await.expect("resume");
+        assert_eq!(resumed.session.model.as_deref(), expected);
+        let argv = env.wait_argv(name).await;
+        assert_eq!(arg_after(&argv, "--model"), expected, "{argv:?}");
+    }
 }
 
 #[tokio::test]
@@ -2869,7 +2962,7 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
     config.agent.sandbox_domains = vec!["crates.io".to_owned()];
     let runtime = open_sandboxed(&env, config.clone()).await;
     runtime
-        .check_bead_start(None, None)
+        .check_bead_start(None, None, None)
         .expect("claude has a sandbox");
     let view = runtime
         .start_agent_with("t.1", &brief("One"), options(Some(true), false))
@@ -3066,7 +3159,7 @@ async fn a_sandboxed_codex_worktree_session_gets_the_permission_profile() {
     config.agent.sandbox_env = vec!["MY_KEY".to_owned()];
     let runtime = open_sandboxed(&env, config).await;
     runtime
-        .check_bead_start(Some("codex"), None)
+        .check_bead_start(Some("codex"), None, None)
         .expect("codex has a sandbox");
     let start = StartOptions {
         agent: Some("codex".to_owned()),
@@ -3146,7 +3239,7 @@ async fn an_agent_without_a_sandbox_fails_before_it_takes_a_name() {
     config.agent.sandbox = true;
     let runtime = open_sandboxed(&env, config).await;
     assert!(matches!(
-        runtime.check_bead_start(Some("opencode"), None),
+        runtime.check_bead_start(Some("opencode"), None, None),
         Err(CoreError::NoSandbox { .. })
     ));
     let start = StartOptions {
@@ -3183,7 +3276,7 @@ async fn a_server_mode_workspace_refuses_a_sandbox_without_a_rule_for_its_server
     let runtime = open_sandboxed(&env, config.clone()).await;
     for agent in ["claude", "codex"] {
         assert!(matches!(
-            runtime.check_bead_start(Some(agent), None),
+            runtime.check_bead_start(Some(agent), None, None),
             Err(CoreError::SandboxBdServer { .. })
         ));
     }
@@ -3201,11 +3294,11 @@ async fn a_server_mode_workspace_refuses_a_sandbox_without_a_rule_for_its_server
     config.agent.sandbox_local_ports = true;
     let runtime = open_sandboxed(&env, config.clone()).await;
     assert_eq!(
-        runtime.check_bead_start(Some("claude"), None).is_ok(),
+        runtime.check_bead_start(Some("claude"), None, None).is_ok(),
         cfg!(target_os = "macos")
     );
     assert!(matches!(
-        runtime.check_bead_start(Some("codex"), None),
+        runtime.check_bead_start(Some("codex"), None, None),
         Err(CoreError::SandboxBdServer { .. })
     ));
 
@@ -3223,17 +3316,17 @@ async fn a_server_mode_workspace_refuses_a_sandbox_without_a_rule_for_its_server
     config.agent.sandbox_local_ports = false;
     let runtime = open_sandboxed(&env, config.clone()).await;
     assert!(matches!(
-        runtime.check_bead_start(Some("claude"), None),
+        runtime.check_bead_start(Some("claude"), None, None),
         Err(CoreError::SandboxBdServer { .. })
     ));
     config.agent.sandbox_sockets = vec![socket];
     let runtime = open_sandboxed(&env, config).await;
     assert_eq!(
-        runtime.check_bead_start(Some("claude"), None).is_ok(),
+        runtime.check_bead_start(Some("claude"), None, None).is_ok(),
         cfg!(target_os = "macos")
     );
     assert!(matches!(
-        runtime.check_bead_start(Some("codex"), None),
+        runtime.check_bead_start(Some("codex"), None, None),
         Err(CoreError::SandboxBdServer { .. })
     ));
 }

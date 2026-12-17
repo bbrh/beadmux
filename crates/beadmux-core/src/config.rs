@@ -431,6 +431,12 @@ pub struct AgentConfig {
     /// the `project_permission_mode` of the agent definition instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// The default model of a start. `None` gives no model arguments, so the
+    /// agent uses its own setting. Only the global file can set it, because
+    /// the model can also select the provider that gets the code. The start
+    /// checks it ([`crate::agent::launch::start_model`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The default effort level of a start: one of the `efforts` of the
     /// agent definition. `None` gives no effort arguments, so the agent
     /// uses its own setting. The start checks the level
@@ -463,6 +469,7 @@ impl Default for AgentConfig {
             command: None,
             args: Vec::new(),
             permission_mode: None,
+            model: None,
             effort: None,
             prompt: DEFAULT_PROMPT.to_string(),
             epic_prompt: None,
@@ -739,6 +746,7 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
     "permission_mode",
+    "model",
     "effort",
     "prompt",
     "epic_prompt",
@@ -752,7 +760,9 @@ const PROJECT_FORBIDDEN_BEADS: &[&str] = &["bd_path", "http_addr", "http_token_f
 /// All projects share one tmux server, and tmux reads its configuration
 /// file only when the server starts. So only the global file sets `[tmux]`.
 const PROJECT_FORBIDDEN_TMUX: &[&str] = TMUX_KEYS;
-const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode"];
+/// The `model` of an agent can also select the provider that gets the code,
+/// for example for OpenCode.
+const PROJECT_FORBIDDEN_AGENT: &[&str] = &["command", "args", "permission_mode", "model"];
 /// `terminal_command`, `editor` and `diff_filter` start a program.
 const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor", "diff_filter"];
 /// `git worktree add` writes a checkout of the repository into this
@@ -1023,6 +1033,26 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         let claude = config.agent_config("claude");
         assert_eq!(claude.epic_prompt.as_deref(), Some("project {id} {title}"));
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_model() {
+        assert_eq!(AgentConfig::default().model, None);
+        let global = "[agents.opencode]\nmodel = \"a/one\"\n";
+        let project = "[agents.opencode]\nmodel = \"b/two\"\n[agents.codex]\nmodel = \"x\"\n";
+        let (config, warnings) = load(global, project);
+        let model = |id: &str| config.agent_config(id).model;
+        assert_eq!(model("opencode").as_deref(), Some("a/one"));
+        assert_eq!(model("codex"), None);
+        let mut ignored: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                assert_eq!(w.kind, ConfigWarningKind::IgnoredInProject);
+                w.key.as_str()
+            })
+            .collect();
+        ignored.sort_unstable();
+        assert_eq!(ignored, ["agents.codex.model", "agents.opencode.model"]);
     }
 
     #[test]

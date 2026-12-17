@@ -272,9 +272,7 @@ impl Executor {
                         let _ = tx.send(Msg::AgentFailed { bead, error });
                         return;
                     }
-                    if let Err(err) =
-                        rt.check_bead_start(options.agent.as_deref(), options.effort.as_ref())
-                    {
+                    if let Err(err) = check_start(&rt, &options) {
                         let error = err.to_string();
                         let _ = tx.send(Msg::AgentFailed { bead, error });
                         return;
@@ -315,9 +313,7 @@ impl Executor {
                 let cli = self.agent_cli(options.agent.as_deref());
                 self.spawn_agent_job(move |rt, tx| async move {
                     let checked = match check_cli(cli).await {
-                        Ok(()) => rt
-                            .check_bead_start(options.agent.as_deref(), options.effort.as_ref())
-                            .map_err(|err| err.to_string()),
+                        Ok(()) => check_start(&rt, &options).map_err(|err| err.to_string()),
                         Err(error) => Err(error),
                     };
                     if let Err(error) = checked {
@@ -342,6 +338,7 @@ impl Executor {
                 size,
                 allow_more,
                 agent,
+                model,
                 effort,
             } => {
                 if self.runtime.is_none() {
@@ -360,6 +357,7 @@ impl Executor {
                     no_wrapper: false,
                     branch: None,
                     no_prompt: false,
+                    model,
                     effort,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
@@ -393,6 +391,12 @@ impl Executor {
                 let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
                 tokio::spawn(async move {
                     let _ = tx.send(create_bead(beads.as_ref(), bead).await);
+                });
+            }
+            Cmd::LoadModels(agent) => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let result = rt.list_models(&agent).await.map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::ModelsLoaded { agent, result });
                 });
             }
             Cmd::LoadReady => {
@@ -703,6 +707,15 @@ impl Executor {
 /// 8.3), as `bdm start` does. `Err` is the error of the start.
 async fn check_cli(cli: Result<AgentCli, String>) -> Result<(), String> {
     cli?.check_start().await
+}
+
+/// The check of the runtime before the claim, with the choices of `options`.
+fn check_start(runtime: &Runtime, options: &StartOptions) -> Result<(), CoreError> {
+    runtime.check_bead_start(
+        options.agent.as_deref(),
+        options.model.as_ref(),
+        options.effort.as_ref(),
+    )
 }
 
 impl Drop for Executor {
@@ -1502,7 +1515,7 @@ mod tests {
     use super::*;
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
     use beadmux_beads::{BeadEdit, BeadStatus};
-    use beadmux_core::{EffortChoice, ReviewBrief};
+    use beadmux_core::{EffortChoice, ModelChoice, ReviewBrief};
 
     #[test]
     fn resize_waits_for_the_capture_interval_of_the_same_session() {
@@ -1598,6 +1611,7 @@ mod tests {
                 no_wrapper: false,
                 branch: None,
                 no_prompt: false,
+                model: None,
                 effort: None,
             },
         };
@@ -1628,6 +1642,7 @@ mod tests {
             size: (80, 24),
             allow_more: false,
             agent: Some("codex".to_owned()),
+            model: None,
             effort: None,
         });
         assert_eq!(
@@ -1690,6 +1705,7 @@ mod tests {
                 no_wrapper: false,
                 branch: None,
                 no_prompt: false,
+                model: None,
                 effort: None,
             },
         };
@@ -1727,6 +1743,7 @@ mod tests {
             size: (80, 24),
             allow_more: false,
             agent: None,
+            model: None,
             effort,
         };
         for (cmd, row) in [
@@ -1742,6 +1759,17 @@ mod tests {
                 "{error}"
             );
         }
+        // A model that is a flag fails in the same way.
+        let mut flag = start(None);
+        if let Cmd::StartAgent { options, .. } = &mut flag {
+            options.model = Some(ModelChoice::Model("--yolo".to_owned()));
+        }
+        exec.run(flag);
+        let (_, error) = next_failure(&mut rx).await;
+        assert!(
+            error.starts_with("the model \"--yolo\" is not valid"),
+            "{error}"
+        );
         assert_eq!(client.calls(FakeOp::Show), 0);
         assert_eq!(client.calls(FakeOp::Claim), 0);
 

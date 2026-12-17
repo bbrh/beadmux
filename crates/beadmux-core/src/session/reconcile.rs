@@ -161,6 +161,7 @@ pub fn reconcile(
             worktree: row.worktree.clone(),
             wrapper: None,
             sandbox: None,
+            model: None,
             effort: None,
             custom_name: None,
         };
@@ -213,6 +214,7 @@ mod tests {
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: None,
+            model: None,
             effort: None,
             custom_name: None,
         }

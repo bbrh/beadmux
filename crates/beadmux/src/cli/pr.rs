@@ -138,6 +138,7 @@ mod tests {
                 }),
                 wrapper: None,
                 sandbox: None,
+                model: None,
                 effort: None,
                 custom_name: None,
             },

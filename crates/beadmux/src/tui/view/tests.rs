@@ -17,7 +17,8 @@ use crate::tui::app::{App, Msg, update};
 use crate::tui::exec::to_text;
 use crate::tui::layout;
 use crate::tui::testutil::{
-    self, beads, clock, ctrl, key, loaded, press, press_start, select, session, type_text,
+    self, beads, clock, ctrl, key, loaded, model, models_loaded, press, press_start, select,
+    session, type_text,
 };
 use crate::tui::theme;
 
@@ -484,7 +485,7 @@ fn start_window_of_a_bead_a_terminal_and_the_project_section() {
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
     press(&mut app, 'j');
-    for _ in 0..3 {
+    for _ in 0..4 {
         update(&mut app, key(KeyCode::Tab));
     }
     let mut at_branch = terminal(&app);
@@ -510,6 +511,68 @@ fn start_window_of_a_bead_a_terminal_and_the_project_section() {
 }
 
 #[test]
+fn start_window_with_the_model_list() {
+    let mut app = loaded(80, 18);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    let loading = draw(&app);
+    let mut first = model("model-a[1m]", "Alpha", Some(&["low", "high"]));
+    first.description = Some("The most capable model for complex work".to_owned());
+    let others = ["Beta", "Gamma", "Delta"].map(|name| model(name, name, Some(&[])));
+    let models = std::iter::once(first).chain(others).collect();
+    models_loaded(&mut app, "claude", models);
+    let short = draw(&app);
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Right));
+    let active = draw(&app);
+    update(&mut app, key(KeyCode::BackTab));
+    press(&mut app, 'l');
+    update(
+        &mut app,
+        Msg::ModelsLoaded {
+            agent: "codex".to_owned(),
+            result: Err("exit status 1".to_owned()),
+        },
+    );
+    let failed = draw(&app);
+    press(&mut app, 'l');
+    let values = (0..78).map(|n| format!("provider-{}/model-number-{n}", n % 3));
+    let models = values.map(|value| model(&value, &value, None)).collect();
+    models_loaded(&mut app, "opencode", models);
+    let closed = draw(&app);
+    update(&mut app, key(KeyCode::Tab));
+    for _ in 0..20 {
+        update(&mut app, key(KeyCode::Right));
+    }
+    let long = draw(&app);
+    type_text(&mut app, "r-7");
+    let filtered = draw(&app);
+    type_text(&mut app, "x");
+    let no_match = draw(&app);
+    let screens = [
+        loading, short, active, failed, closed, long, filtered, no_match,
+    ];
+    assert_snapshot!(screens.join("\n"));
+}
+
+#[test]
+fn the_cursor_is_in_the_filter_of_the_model_field() {
+    let mut app = loaded(80, 18);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    update(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "def");
+    let mut screen = terminal(&app);
+    let text = screen.backend().to_string();
+    let row = text.lines().position(|line| line.contains("› Model"));
+    let row = u16::try_from(row.expect("the model field")).expect("a row");
+    // The border, the padding, the pointer and the label with its spaces.
+    screen
+        .backend_mut()
+        .assert_cursor_position(Position::new(2 + 2 + 2 + 11 + 3, row));
+}
+
+#[test]
 fn start_window_with_the_effort_of_the_setting() {
     let open = |effort: &str, (width, height): (u16, u16)| {
         let mut init = testutil::init(width, height);
@@ -518,6 +581,7 @@ fn start_window_with_the_effort_of_the_setting() {
         update(&mut app, Msg::BeadsLoaded(Ok(beads())));
         select(&mut app, "bdtest-k2m.1");
         press(&mut app, 't');
+        update(&mut app, key(KeyCode::Tab));
         update(&mut app, key(KeyCode::Tab));
         app
     };
@@ -529,7 +593,7 @@ fn start_window_with_the_effort_of_the_setting() {
     assert_snapshot!(format!("{valid}\n{unknown}\n{narrow}"));
     // The smallest screen hides the last fields and their cursor.
     let mut smallest = open("high", layout::MIN_SIZE);
-    for _ in 0..4 {
+    for _ in 0..5 {
         draw(&smallest);
         update(&mut smallest, key(KeyCode::Tab));
     }

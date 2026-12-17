@@ -3,7 +3,8 @@
 Settings are in `config.toml` in the `bdm` config directory
 (`~/.config/bdm` on Linux, `~/Library/Application Support/bdm` on macOS).
 [ARCHITECTURE.md](../ARCHITECTURE.md) section 11 lists all settings. The
-settings of the TUI, the tmux server, the worktrees and the effort:
+settings of the TUI, the tmux server, the worktrees, the model and the
+effort:
 
 ```toml
 [tmux]
@@ -15,8 +16,9 @@ worktree = true         # false: new bead agent sessions run in the project root
 worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
 # base_branch = "main"  # the base branch for the commits that are not merged (default: the branch of the main worktree)
 
-[agents.claude]         # also [agents.codex]
-# effort = "high"       # the effort level of a new agent (default: the agent uses its own setting)
+[agents.claude]         # also [agents.codex] and [agents.opencode]
+# model = "..."         # the model of a new agent, a name that the agent CLI accepts (default: the agent uses its own setting); only the global file sets it
+# effort = "high"       # the effort level of a new agent, not for OpenCode (default: the agent uses its own setting)
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
@@ -41,6 +43,15 @@ terminal_command = ["open", "-a", "Terminal", "{dir}"]     # macOS Terminal
 `bdm` runs the program in the directory, without a shell. The program gets
 no stdin and no output. An exit with an error status in the first 2 seconds
 shows an error.
+
+The setting `agents.<id>.model` applies to each start: a bead, a pull
+request and a project session. The start window (`t`) and
+`bdm start --model <model>` replace the setting for one start. With an empty
+model, or a model that starts with `-`, the start shows an error and does
+not claim the bead. A resume uses the model of the start, not the current
+setting. `bdm` ignores the setting in `.bdm.toml`, with a warning, because a
+model can also select the provider that gets your code. See
+[agents.md](agents.md) for the model list.
 
 The setting `agents.<id>.effort` applies to each start: a bead, a pull
 request and a project session. A `.bdm.toml` can also set it. The start

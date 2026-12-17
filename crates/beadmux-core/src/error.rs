@@ -278,6 +278,16 @@ pub enum CoreError {
     /// because the tokio runtime stops.
     #[error("a background file task stopped: {0}")]
     Task(String),
+    /// The model of a start, or the setting `agents.<id>.model`, is not a
+    /// model that the agent can get.
+    #[error("{given} is not valid: {reason}")]
+    InvalidModel {
+        /// Where the model comes from, with the value, for example
+        /// `agents.claude.model = ""`.
+        given: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// The effort of a start, or the setting `agents.<id>.effort`, is not
     /// one of the `efforts` of the agent definition.
     #[error(

@@ -6,18 +6,18 @@ use beadmux_beads::BeadId;
 use beadmux_core::runtime::session_name_for_branch;
 use beadmux_core::terminal::TerminalDir;
 use beadmux_core::worktree::{BRANCH_MAX, default_branch, is_valid_branch_name};
-use beadmux_core::{EffortChoice, session_name_for_bead};
+use beadmux_core::{EffortChoice, ModelChoice, ModelEntry, session_name_for_bead};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
 use super::prs::not_listed_text;
 use super::terminals::terminal_label;
-use super::{AgentChoice, App, Cmd, Level, Overlay, PROJECT_ID, PrItem, review_number};
+use super::{AgentChoice, App, Cmd, Level, ModelList, Overlay, PROJECT_ID, PrItem, review_number};
 use crate::tui::textarea;
 
 /// The choices of an agent start. The default value starts with the settings
-/// `agent.default`, `agent.worktree` and `agents.<id>.effort`, and with the
-/// first prompt.
+/// `agent.default`, `agent.worktree`, `agents.<id>.model` and
+/// `agents.<id>.effort`, and with the first prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartChoice {
     /// `Some(true)`: a new worktree. `Some(false)`: the project root.
@@ -30,6 +30,8 @@ pub struct StartChoice {
     pub branch: Option<String>,
     /// Start the agent without its first prompt.
     pub no_prompt: bool,
+    /// The model of the agent. `None`: the setting `agents.<id>.model`.
+    pub model: Option<ModelChoice>,
     /// The effort of the agent. `None`: the setting `agents.<id>.effort`.
     pub effort: Option<EffortChoice>,
 }
@@ -39,7 +41,9 @@ pub struct StartChoice {
 pub enum StartField {
     /// The agent or the terminal.
     Start,
-    /// The effort of an agent that has effort levels.
+    /// The model of an agent that can get a model.
+    Model,
+    /// The effort of an agent or of a model that has effort levels.
     Effort,
     /// A new worktree or the project root for an agent, the directory of a
     /// terminal.
@@ -54,6 +58,7 @@ impl StartField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "Start",
+            Self::Model => "Model",
             Self::Effort => "Effort",
             Self::Directory => "Directory",
             Self::Branch => "Branch",
@@ -74,6 +79,42 @@ pub enum StartRow {
     Review,
 }
 
+/// A choice of the model field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelOption<'a> {
+    /// The value for the agent. `None`: the default of the agent.
+    pub value: Option<&'a str>,
+    /// The name in the window.
+    pub name: &'a str,
+    /// A short text about the model.
+    pub description: Option<&'a str>,
+}
+
+impl<'a> ModelOption<'a> {
+    const DEFAULT: ModelOption<'static> = ModelOption {
+        value: None,
+        name: "Default",
+        description: None,
+    };
+
+    fn of(entry: &'a ModelEntry) -> Self {
+        Self {
+            value: Some(&entry.value),
+            name: &entry.name,
+            description: entry.description.as_deref(),
+        }
+    }
+
+    /// True when the name or the value contains each word of `filter`. The
+    /// words have lowercase letters.
+    fn matches(&self, filter: &[String]) -> bool {
+        let name = self.name.to_lowercase();
+        let value = self.value.unwrap_or_default().to_lowercase();
+        let has = |word: &String| name.contains(word) || value.contains(word);
+        filter.iter().all(has)
+    }
+}
+
 /// The state of the start window.
 #[derive(Debug, Clone)]
 pub struct StartForm {
@@ -87,11 +128,16 @@ pub struct StartForm {
     /// The index of the agent in `agents`. The index after the last agent is
     /// the terminal.
     pub start: usize,
-    /// The index of the effort: 0 is the default of the agent, then come
-    /// its levels. `None`: a terminal, or the setting `agents.<id>.effort`
-    /// has a level that the agent does not have and the operator did not
-    /// select an effort.
-    pub effort: Option<usize>,
+    /// The selected model. `None`: the default of the agent.
+    pub model: Option<String>,
+    /// The text filter of the model field. It is empty while another field
+    /// is active.
+    pub filter: Input,
+    /// The effort level that the setting or the operator gives. `None`: the
+    /// default of the agent. The selected model can have other levels, so
+    /// [`StartForm::effort`] gives the selected choice. The level stays
+    /// here, so it comes back with a model that has it.
+    level: Option<String>,
     /// An agent on a bead runs in a new worktree, else in the project root.
     pub worktree: bool,
     /// The value of `worktree` that the setting `agent.worktree` gives.
@@ -133,7 +179,10 @@ impl StartForm {
     /// The fields that the window shows, in their order.
     pub fn fields(&self) -> Vec<StartField> {
         let mut fields = vec![StartField::Start];
-        if self.agent().is_some_and(|agent| !agent.efforts.is_empty()) {
+        if self.agent().is_some_and(|agent| agent.takes_model) {
+            fields.push(StartField::Model);
+        }
+        if !self.efforts().is_empty() {
             fields.push(StartField::Effort);
         }
         fields.push(StartField::Directory);
@@ -149,8 +198,94 @@ impl StartForm {
         fields
     }
 
-    /// Selects the next or the previous field. The order wraps around.
+    /// Selects the agent or the terminal with this index. The model and the
+    /// effort go back to the settings of the agent.
+    fn select_start(&mut self, start: usize) {
+        self.start = start;
+        self.model = self.agent().and_then(|agent| agent.model.clone());
+        self.level = self.agent().and_then(|agent| agent.effort.clone());
+    }
+
+    /// The choices of the model field: the default, the setting
+    /// `agents.<id>.model` when the list does not have it, then the list of
+    /// the agent CLI. With a filter, only the choices that match it.
+    pub fn models(&self) -> Vec<ModelOption<'_>> {
+        let Some(agent) = self.agent().filter(|agent| agent.takes_model) else {
+            return Vec::new();
+        };
+        let entries = agent.models.entries();
+        let setting = agent.model.as_deref();
+        let setting = setting.filter(|model| entries.iter().all(|entry| entry.value != *model));
+        let filter: Vec<String> = self
+            .filter
+            .value()
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        std::iter::once(ModelOption::DEFAULT)
+            .chain(setting.map(|model| ModelOption {
+                value: Some(model),
+                name: model,
+                description: None,
+            }))
+            .chain(entries.iter().map(ModelOption::of))
+            .filter(|option| option.matches(&filter))
+            .collect()
+    }
+
+    /// Selects the first match when the filter hides the selected model.
+    /// Without a match, the selected model stays.
+    pub(super) fn follow_filter(&mut self) {
+        let models = self.models();
+        let hidden = models
+            .iter()
+            .all(|option| option.value != self.model.as_deref());
+        if hidden && let Some(first) = models.first() {
+            self.model = first.value.map(str::to_owned);
+        }
+    }
+
+    /// The effort levels that the list of the agent CLI gives for the
+    /// selected model. `None`: the list does not tell them.
+    fn model_efforts(&self) -> Option<&[String]> {
+        let model = self.model.as_deref()?;
+        let entries = self.agent()?.models.entries();
+        let entry = entries.iter().find(|entry| entry.value == model)?;
+        entry.efforts.as_deref()
+    }
+
+    /// The levels of the effort field: the levels of the selected model,
+    /// else the levels of the agent definition. Empty: no effort field.
+    pub fn efforts(&self) -> &[String] {
+        match self.agent() {
+            Some(agent) if !agent.efforts.is_empty() => {
+                self.model_efforts().unwrap_or(&agent.efforts)
+            }
+            _ => &[],
+        }
+    }
+
+    /// The index of the selected effort: 0 is the default of the agent, then
+    /// come the levels. A level that the selected model does not have gives
+    /// the default. `None`: a terminal, or the setting `agents.<id>.effort`
+    /// has a level that the agent does not have and the operator did not
+    /// select an effort.
+    pub fn effort(&self) -> Option<usize> {
+        let agent = self.agent()?;
+        let Some(level) = &self.level else {
+            return Some(0);
+        };
+        match self.efforts().iter().position(|l| l == level) {
+            Some(index) => Some(index + 1),
+            None if self.model_efforts().is_none() && agent.effort.as_ref() == Some(level) => None,
+            None => Some(0),
+        }
+    }
+
+    /// Selects the next or the previous field. The order wraps around. The
+    /// filter of the model field goes away with the field.
     fn step(&mut self, forward: bool) {
+        self.filter.reset();
         let fields = self.fields();
         let count = fields.len();
         let index = fields.iter().position(|f| *f == self.field).unwrap_or(0);
@@ -163,7 +298,7 @@ impl StartForm {
     }
 
     /// Selects the next or the previous value of the active field. The
-    /// order wraps around. A change of the agent resets the effort.
+    /// order wraps around.
     fn change(&mut self, forward: bool) {
         let cycle = |index: usize, count: usize| {
             if count == 0 {
@@ -175,17 +310,25 @@ impl StartForm {
             }
         };
         match self.field {
-            StartField::Start => {
-                self.start = cycle(self.start, self.agents.len() + 1);
-                self.effort = self.agent().and_then(AgentChoice::default_effort);
+            StartField::Start => self.select_start(cycle(self.start, self.agents.len() + 1)),
+            StartField::Model => {
+                let models = self.models();
+                let selected = |option: &ModelOption| option.value == self.model.as_deref();
+                if let Some(index) = models.iter().position(selected)
+                    && let Some(next) = models.get(cycle(index, models.len()))
+                {
+                    self.model = next.value.map(str::to_owned);
+                }
             }
             StartField::Effort => {
-                let levels = self.agent().map_or(0, |agent| agent.efforts.len());
-                self.effort = Some(match self.effort {
-                    Some(index) => cycle(index, levels + 1),
+                let levels = self.efforts();
+                let index = match self.effort() {
+                    Some(index) => cycle(index, levels.len() + 1),
                     None if forward => 0,
-                    None => levels,
-                });
+                    None => levels.len(),
+                };
+                let level = index.checked_sub(1).and_then(|index| levels.get(index));
+                self.level = level.cloned();
             }
             StartField::Directory if self.terminal() => {
                 self.dir = cycle(self.dir, self.dirs.len());
@@ -250,25 +393,50 @@ impl StartForm {
         }
     }
 
-    /// The effort that the operator selected. The value that the window
-    /// opens with gives `None`: the start uses the setting, and thus reports
-    /// a level that the agent does not have.
-    fn effort_choice(&self) -> Option<EffortChoice> {
+    /// Types a key into the filter of the model field.
+    fn type_filter(&mut self, key: KeyEvent) {
+        textarea::edit(&mut self.filter, key);
+        self.follow_filter();
+    }
+
+    /// True when no model matches the filter of the model field.
+    fn filter_fails(&self) -> bool {
+        self.field == StartField::Model && self.models().is_empty()
+    }
+
+    /// The model that the operator selected. The setting gives `None`: the
+    /// start uses the setting, and thus reports a setting that is not valid.
+    fn model_choice(&self) -> Option<ModelChoice> {
         let agent = self.agent()?;
-        if self.effort == agent.default_effort() {
+        if self.model == agent.model {
             return None;
         }
-        match self.effort? {
-            0 => Some(EffortChoice::NoFlag),
-            index => agent
-                .efforts
-                .get(index - 1)
-                .map(|level| EffortChoice::Level(level.clone())),
+        Some(match &self.model {
+            Some(model) => ModelChoice::Model(model.clone()),
+            None => ModelChoice::NoFlag,
+        })
+    }
+
+    /// The effort that the operator selected. The setting gives `None`: the
+    /// start uses the setting, and thus reports a level that the agent does
+    /// not have. A level of the model list does not need that check.
+    fn effort_choice(&self) -> Option<EffortChoice> {
+        let agent = self.agent()?;
+        let level = match self.effort()? {
+            0 => return agent.effort.as_ref().map(|_| EffortChoice::NoFlag),
+            index => self.efforts().get(index - 1)?,
+        };
+        if self.model_efforts().is_some() {
+            Some(EffortChoice::ModelLevel(level.clone()))
+        } else if agent.effort.as_ref() == Some(level) {
+            None
+        } else {
+            Some(EffortChoice::Level(level.clone()))
         }
     }
 
-    /// The choices of an agent start. An effort, a directory or a branch
-    /// that is the default value gives `None`.
+    /// The choices of an agent start. A model, an effort, a directory or a
+    /// branch that is the default value gives `None`.
     fn choice(&self) -> StartChoice {
         let worktree = (self.row() == StartRow::Bead && self.worktree != self.worktree_default)
             .then_some(self.worktree);
@@ -280,6 +448,7 @@ impl StartForm {
             agent: self.agent().map(|agent| agent.id.clone()),
             branch,
             no_prompt: !self.prompt && self.row() != StartRow::Project,
+            model: self.model_choice(),
             effort: self.effort_choice(),
         }
     }
@@ -292,8 +461,9 @@ fn is_branch_char(c: char) -> bool {
 
 impl App {
     /// `t`: opens the start window for the selected row: a bead, the project
-    /// section or a pull request. The default agent is selected first.
-    pub(super) fn open_start_form(&mut self) {
+    /// section or a pull request. The default agent is selected first. A
+    /// model list that failed gets a new try.
+    pub(super) fn open_start_form(&mut self, cmds: &mut Vec<Cmd>) {
         if !self.require_tmux() {
             return;
         }
@@ -311,12 +481,16 @@ impl App {
                 .map(|b| b.title.clone())
                 .unwrap_or_default(),
         };
+        for agent in &mut self.agents {
+            if matches!(agent.models, ModelList::Failed(_)) {
+                agent.models = ModelList::NotLoaded;
+            }
+        }
         let agents = self.agents.clone();
         let start = agents
             .iter()
             .position(|a| a.id == self.default_agent)
             .unwrap_or(0);
-        let effort = agents.get(start).and_then(AgentChoice::default_effort);
         let dirs = self.start_dirs(&id);
         let current = self
             .selected_session()
@@ -327,13 +501,15 @@ impl App {
             .unwrap_or(0);
         let worktree = self.project.agent.worktree;
         let default_branch = default_branch(id.as_str());
-        self.overlay = Some(Overlay::StartForm(Box::new(StartForm {
+        let mut form = Box::new(StartForm {
             bead: id,
             title,
             field: StartField::Start,
             agents,
             start,
-            effort,
+            model: None,
+            filter: Input::default(),
+            level: None,
             worktree,
             worktree_default: worktree,
             dirs,
@@ -341,7 +517,47 @@ impl App {
             branch: Input::default(),
             default_branch,
             prompt: true,
-        })));
+        });
+        form.select_start(start);
+        self.load_models(&mut form, cmds);
+        self.overlay = Some(Overlay::StartForm(form));
+    }
+
+    /// Asks for the models of the agent that the window shows, when nobody
+    /// asked before.
+    fn load_models(&mut self, form: &mut StartForm, cmds: &mut Vec<Cmd>) {
+        let Some(shown) = form.agents.get_mut(form.start) else {
+            return;
+        };
+        if shown.models != ModelList::NotLoaded {
+            return;
+        }
+        shown.models = ModelList::Loading;
+        if let Some(agent) = self.agents.iter_mut().find(|a| a.id == shown.id) {
+            agent.models = ModelList::Loading;
+        }
+        cmds.push(Cmd::LoadModels(shown.id.clone()));
+    }
+
+    /// Keeps the model list of an agent, also for the open start window.
+    pub(super) fn on_models(&mut self, id: &str, result: Result<Vec<ModelEntry>, String>) {
+        let models = match result {
+            Ok(entries) => ModelList::Loaded(entries),
+            Err(error) => ModelList::Failed(error),
+        };
+        if let Some(Overlay::StartForm(form)) = &mut self.overlay
+            && let Some(agent) = form.agents.iter_mut().find(|a| a.id == id)
+        {
+            agent.models = models.clone();
+            form.follow_filter();
+            // The model of the setting can be a model without effort levels.
+            if !form.fields().contains(&form.field) {
+                form.field = StartField::Model;
+            }
+        }
+        if let Some(agent) = self.agents.iter_mut().find(|a| a.id == id) {
+            agent.models = models;
+        }
     }
 
     /// The directories of a terminal on the row `id`: the project root,
@@ -365,38 +581,49 @@ impl App {
     }
 
     /// The keys of the start window. `Tab`, `↑` and `↓` select a field.
-    /// `←` `→` (also `h` `l` `j` `k` and space outside the branch field)
-    /// change the value. `⏎` starts. `esc`, and `q` outside the branch
-    /// field, close the window.
+    /// `←` `→` change the value. `⏎` starts. `esc` closes the window. In the
+    /// branch field and in the model field, the other keys go into the text.
+    /// In the other fields, `h` `l` `j` `k` and space change the value too,
+    /// and `q` closes the window.
     pub(super) fn on_start_key(
         &mut self,
         mut form: Box<StartForm>,
         key: KeyEvent,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
-        let text = form.field == StartField::Branch;
         match key.code {
             KeyCode::Esc => return None,
             KeyCode::Enter => return self.submit_start(*form, cmds),
             KeyCode::Tab | KeyCode::Down => form.step(true),
             KeyCode::BackTab | KeyCode::Up => form.step(false),
-            _ if text => form.type_branch(key),
+            _ if form.field == StartField::Branch => form.type_branch(key),
+            KeyCode::Right if form.field == StartField::Model => form.change(true),
+            KeyCode::Left if form.field == StartField::Model => form.change(false),
+            _ if form.field == StartField::Model => form.type_filter(key),
             KeyCode::Char('q') => return None,
             KeyCode::Right | KeyCode::Char('l' | 'j' | ' ') => form.change(true),
             KeyCode::Left | KeyCode::Char('h' | 'k') => form.change(false),
             _ => {}
         }
+        self.load_models(&mut form, cmds);
         Some(Overlay::StartForm(form))
     }
 
     /// Starts the agent or the terminal of the start window. On a row with
     /// a live agent, the start confirmation follows and keeps the choices.
     /// A branch that is not valid keeps the window open on the branch field.
+    /// A filter without a match keeps it open on the model field, because the
+    /// window does not show the selected model.
     fn submit_start(&mut self, mut form: StartForm, cmds: &mut Vec<Cmd>) -> Option<Overlay> {
         if form.has_branch() && form.session_name().is_none() {
             let branch = form.typed_branch().to_owned();
             self.flash(Level::Error, invalid_branch_text(&branch));
             form.field = StartField::Branch;
+            return Some(Overlay::StartForm(Box::new(form)));
+        }
+        if form.filter_fails() {
+            let text = no_model_text(form.filter.value());
+            self.flash(Level::Error, text);
             return Some(Overlay::StartForm(Box::new(form)));
         }
         if form.terminal() {
@@ -414,6 +641,11 @@ impl App {
         self.start_or_ask(form.bead, form.title, choice, cmds);
         self.overlay.take()
     }
+}
+
+/// The message for a filter of the model field that no model matches.
+pub fn no_model_text(filter: &str) -> String {
+    format!("No model matches {:?}.", filter.trim())
 }
 
 /// The message for a branch that is not valid.

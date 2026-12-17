@@ -16,10 +16,20 @@ install_hint = "npm install -g opencode-ai, or brew install opencode"
 # OpenCode makes the session when it gets the first prompt.
 session_list_args = ["session", "list", "--format", "json"]
 resume_args = ["--session", "{session_id}"]
+# The model has the form provider/model. OpenCode stops with an error when
+# it gets two models.
+model_args = ["--model", "{model}"]
+model_flags = ["--model", "-m"]
 # OpenCode has no flag for a system prompt, for a permission mode or for an
 # effort.
 # The `=` form keeps a prompt that starts with `-` a prompt.
 prompt_args = ["--prompt={prompt}"]
+
+# One provider/model on each line. The list has the models of the providers
+# that the user can use. It has no effort levels.
+[models]
+args = ["models"]
+format = "lines"
 
 # No [[hooks]]: OpenCode has plugins, but no hook commands. The pane rules
 # give the status.

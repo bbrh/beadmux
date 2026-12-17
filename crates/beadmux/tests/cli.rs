@@ -359,7 +359,16 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     assert_eq!(fx.ls_json()[0]["status"], "exited");
 
     // A project session: the project root, no bead, no prompt.
-    let started = fx.bdm_ok(&["start", "--project", "--effort", "low", "--size", "100x30"]);
+    let started = fx.bdm_ok(&[
+        "start",
+        "--project",
+        "--model",
+        "model-a",
+        "--effort",
+        "low",
+        "--size",
+        "100x30",
+    ]);
     let expected = format!(
         "Started project session bdm-root-project with claude in {} (100x30).",
         fx.project.display()
@@ -368,8 +377,15 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     let argv = fx.argv("bdm-root-project");
     assert_eq!(argv[0], "--session-id");
     assert_eq!(
-        argv[argv.len() - 4..],
-        ["--permission-mode", "default", "--effort", "low"]
+        argv[argv.len() - 6..],
+        [
+            "--permission-mode",
+            "default",
+            "--model",
+            "model-a",
+            "--effort",
+            "low"
+        ]
     );
     let sessions = fx.ls_json();
     assert_eq!(sessions[1]["session"], "bdm-root-project");
@@ -451,6 +467,8 @@ fn start_takes_the_agent_from_the_command_line() {
         "t-1.3",
         "--agent",
         "codex",
+        "--model",
+        "model-a",
         "--effort",
         "high",
         "--size",
@@ -465,7 +483,9 @@ fn start_takes_the_agent_from_the_command_line() {
     assert_eq!(argv[0], "-c");
     assert!(argv[1].starts_with("developer_instructions=\""), "{argv:?}");
     let effort = "model_reasoning_effort=\"high\"".to_owned();
-    assert!(argv.contains(&effort), "{argv:?}");
+    let model_and_effort = ["--model", "model-a", "-c", &effort];
+    let has_both = |argv: &[String]| argv.windows(4).any(|args| args == model_and_effort);
+    assert!(has_both(&argv), "{argv:?}");
     assert_eq!(argv[argv.len() - 2], "--");
     assert!(argv[argv.len() - 1].contains("Fake title of t-1.3"));
     let sessions = fx.ls_json();
@@ -476,7 +496,7 @@ fn start_takes_the_agent_from_the_command_line() {
     fx.bdm_ok(&["resume", "t-1.3", "--size", "100x30", "--no-sandbox"]);
     let argv = fx.argv("bdm-t-1_3");
     assert_eq!(argv[..2], ["resume", "--last"]);
-    assert!(argv.contains(&effort), "{argv:?}");
+    assert!(has_both(&argv), "{argv:?}");
     fx.bdm_ok(&["stop", "t-1.3"]);
 
     let started = fx.bdm_ok(&[
@@ -516,6 +536,35 @@ fn start_takes_the_agent_from_the_command_line() {
         "{}",
         String::from_utf8_lossy(&unknown.stderr)
     );
+}
+
+#[test]
+fn start_refuses_a_model_that_is_empty_or_a_flag() {
+    let fx = Fixture::without_server();
+    let refused = |args: &[&str], given: &str| {
+        let output = fx.bdm(&[&["start"], args].concat());
+        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("bdm: {given} is not valid: a model cannot be empty or start with -\n")
+        );
+    };
+    refused(&["t-1.2", "--model", ""], "the model \"\"");
+    refused(&["--next", "--model=-x"], "the model \"-x\"");
+    refused(&["--project", "--model=--yolo"], "the model \"--yolo\"");
+
+    // Without the option, the setting applies.
+    let config_file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&config_file).expect("config file");
+    let config = config.replace("[agents.claude]\n", "[agents.claude]\nmodel = \"-x\"\n");
+    std::fs::write(&config_file, config).expect("config file");
+    refused(&["t-1.2"], "agents.claude.model = \"-x\"");
+    refused(&["--project"], "agents.claude.model = \"-x\"");
+
+    // The checks come before the claim and before the start takes a name.
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/projects").exists());
+    assert!(!fx.base.join("data/sessions").exists());
 }
 
 #[test]

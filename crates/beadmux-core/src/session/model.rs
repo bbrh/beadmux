@@ -72,6 +72,12 @@ pub struct AgentSession {
     /// for example for an adopted session or an old record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<bool>,
+    /// The model of the start. A resume gives the same model to the agent,
+    /// not the current setting `agents.<id>.model`. `None`: the start gave
+    /// no model, or `bdm` does not know it, for example for an adopted
+    /// session or an old record. A resume then gives no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The effort level of the start. A resume gives the same level to the
     /// agent, not the current setting `agents.<id>.effort`. `None`: the
     /// start gave no level, or `bdm` does not know it, for example for an
@@ -324,6 +330,19 @@ mod tests {
             let back: AgentSession = serde_json::from_str(&text).unwrap();
             assert_eq!(back.sandbox, Some(value));
         }
+    }
+
+    #[test]
+    fn the_record_keeps_the_model_and_an_old_record_has_none() {
+        let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.model, None);
+        assert!(!serde_json::to_string(&session).unwrap().contains("model"));
+        session.model = Some("model-a".to_owned());
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(text.contains(r#""model":"model-a""#), "{text}");
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
     }
 
     #[test]
