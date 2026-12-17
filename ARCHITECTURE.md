@@ -4621,10 +4621,16 @@ after the result, or sooner if the period needs an earlier date.
 Only one load runs at a time.
 
 `pr_list::list_merged` uses the runner, time limit and author setting
-of 8.16. It runs `gh pr list --state merged --search 'merged:>=<date>'
---json number,title,url,mergedAt,author,headRefName,isCrossRepository`.
+of 8.16. It runs `gh pr list --state merged --limit 200 --search
+'merged:>=<date>' --json number,title,url,mergedAt,author,headRefName,isCrossRepository`.
 The date is the UTC date of local midnight at the start of the period.
 This can be the day before the first local day.
+
+The list has at most 200 pull requests (`pr_list::MERGED_LIMIT`). A list
+with this length can be incomplete for each day, because `gh` does not
+sort by the merge time. Then each count of merged pull requests has the
+mark `+`, and the header shows `(list limit 200)`. The header also shows
+when the period has no merged pull request in the list.
 
 `Msg::MergedPrs` gives the result. A change of scope with `M` clears
 the list. A result for the old scope only ends the load. A load error

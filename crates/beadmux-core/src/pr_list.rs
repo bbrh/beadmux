@@ -20,6 +20,10 @@ use crate::worktree::BRANCH_PREFIX;
 /// The most pull requests in the list.
 pub const LIST_LIMIT: u32 = 50;
 
+/// The most merged pull requests in the list. Without `--limit`, `gh` gives
+/// only 30.
+pub const MERGED_LIMIT: usize = 200;
+
 /// The fields of `gh pr list --json`.
 const FIELDS: &str = "number,title,url,headRefName,headRefOid,baseRefName,isDraft,\
                       isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt,createdAt";
@@ -115,7 +119,8 @@ pub async fn list<R: Runner>(
     Ok(list)
 }
 
-/// Pull requests merged on or after `since` (UTC).
+/// Pull requests merged on or after `since` (UTC), at most [`MERGED_LIMIT`].
+/// A list with this length can be incomplete.
 pub async fn list_merged<R: Runner>(
     runner: &R,
     dir: &Path,
@@ -123,11 +128,14 @@ pub async fn list_merged<R: Runner>(
     since: NaiveDate,
 ) -> Result<Vec<MergedPullRequest>, PullRequestError> {
     let search = format!("merged:>={since}");
+    let limit = MERGED_LIMIT.to_string();
     let args = vec![
         "pr",
         "list",
         "--state",
         "merged",
+        "--limit",
+        &limit,
         "--search",
         &search,
         "--json",
@@ -473,6 +481,8 @@ mod tests {
             "list",
             "--state",
             "merged",
+            "--limit",
+            "200",
             "--search",
             "merged:>=2026-12-04",
             "--json",
