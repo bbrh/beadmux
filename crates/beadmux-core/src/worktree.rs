@@ -586,6 +586,13 @@ pub fn is_valid_branch_name(name: &str) -> bool {
     chars && parts && name.len() <= BRANCH_MAX && name.matches('/').count() == 1
 }
 
+/// The branch name that the text of the operator gives: a space becomes `-`.
+/// The start window and `bdm start --branch` use this rule. The result can
+/// be a name that is not valid ([`is_valid_branch_name`]).
+pub fn branch_from_text(text: &str) -> String {
+    text.replace(' ', "-")
+}
+
 /// The directory of a branch below `refs/heads`, for example `bug` for
 /// `bug/abc-123`. `None` for a branch without a prefix.
 pub fn branch_dir(branch: &str) -> Option<&str> {

@@ -16,8 +16,9 @@ Codex.
     embedded Dolt of `bd` writes its global configuration there, and not in
     `~/.dolt`.
   - The git objects, the branches `bead/*` and the administrative directory
-    of the worktree. A branch that you chose in the start window, for
-    example `bug/abc-123`, adds the branches in its directory: `bug/*`.
+    of the worktree. A branch that you chose in the start window or with
+    `bdm start --branch`, for example `bug/abc-123`, adds the branches in
+    its directory: `bug/*`.
     The agent cannot move other branches, for example `main`, and cannot
     change the git configuration or the git hooks.
   - For a session in the project root (`w`, `--no-worktree`): the git

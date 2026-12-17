@@ -5,7 +5,7 @@
 use beadmux_beads::BeadId;
 use beadmux_core::runtime::session_name_for_branch;
 use beadmux_core::terminal::TerminalDir;
-use beadmux_core::worktree::{BRANCH_MAX, default_branch, is_valid_branch_name};
+use beadmux_core::worktree::{BRANCH_MAX, branch_from_text, default_branch, is_valid_branch_name};
 use beadmux_core::{EffortChoice, ModelChoice, ModelEntry, session_name_for_bead};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
@@ -384,8 +384,8 @@ impl StartForm {
     /// letters, digits, `-`, `_`, `.` and `/`), up to [`BRANCH_MAX`]
     /// characters. A space becomes `-`. The other characters do not go in.
     pub(super) fn insert_branch(&mut self, text: &str) {
-        let chars = text.chars().map(|c| if c == ' ' { '-' } else { c });
-        for c in chars.filter(|c| is_branch_char(*c)) {
+        let text = branch_from_text(text);
+        for c in text.chars().filter(|c| is_branch_char(*c)) {
             if self.branch.value().chars().count() >= BRANCH_MAX {
                 break;
             }

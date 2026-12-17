@@ -756,6 +756,70 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn start_refuses_a_branch_before_the_claim() {
+    let fx = Fixture::without_server();
+    for (args, expected) in [
+        (
+            &["t-1.2", "--branch", "main"][..],
+            "invalid branch name \"main\": use a prefix",
+        ),
+        (
+            &["--next", "--branch", "bug/a", "--no-worktree"],
+            "cannot be used with",
+        ),
+        (&["--project", "--branch", "bug/a"], "cannot be used with"),
+        (&["--project", "--no-prompt"], "cannot be used with"),
+    ] {
+        let output = fx.bdm(&[&["start"], args].concat());
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/projects").exists());
+}
+
+#[test]
+fn start_takes_a_branch_and_no_prompt() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project.join("README.md"), "test\n").expect("readme");
+    git(&fx.project, &["init", "-q"]);
+    git(&fx.project, &["add", "README.md"]);
+    git(&fx.project, &["commit", "-q", "-m", "init"]);
+    let started = fx.bdm_ok(&[
+        "start",
+        "t-1",
+        "--branch",
+        "bug/abc 123",
+        "--no-prompt",
+        "--size",
+        "100x30",
+    ]);
+    let tree = fx.project.join(".bdm/worktrees/bdm-bug-abc-123");
+    assert!(
+        started.contains("Started agent session bdm-bug-abc-123 on bead t-1 with claude"),
+        "{started}"
+    );
+    assert!(
+        started.contains(&format!(
+            "Worktree: {} (branch bug/abc-123)",
+            tree.display()
+        )),
+        "{started}"
+    );
+    let argv = fx.argv("bdm-bug-abc-123");
+    assert!(
+        !argv.iter().any(|arg| arg.starts_with("You work on bead")),
+        "{argv:?}"
+    );
+    assert!(
+        argv.iter()
+            .any(|arg| arg.starts_with("You run as an agent")),
+        "the system prompt stays: {argv:?}"
+    );
+}
+
+#[test]
 fn remove_takes_the_worktree_and_the_record_after_a_confirmation() {
     let fx = Fixture::new();
     std::fs::write(fx.project.join("README.md"), "test\n").expect("readme");
