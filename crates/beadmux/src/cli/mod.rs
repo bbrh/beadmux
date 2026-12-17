@@ -94,6 +94,22 @@ enum Command {
         /// level of the agent definition. Overrides `agents.<id>.effort`.
         #[arg(long, value_name = "LEVEL")]
         effort: Option<String>,
+        /// The branch of the new worktree, for example bug/abc-123: a
+        /// prefix, one `/` and a name. The session and the worktree
+        /// directory get the name bdm-bug-abc-123. A space becomes `-`. The
+        /// default is bead/<id>. The agent gets a worktree also with
+        /// `agent.worktree = false`.
+        #[arg(
+            long,
+            value_name = "BRANCH",
+            value_parser = agent::parse_branch,
+            conflicts_with_all = ["no_worktree", "project"]
+        )]
+        branch: Option<String>,
+        /// Start a bead agent without its first prompt. You type the first
+        /// prompt after `bdm attach`. bdm still claims the bead.
+        #[arg(long, conflicts_with = "project")]
+        no_prompt: bool,
     },
     /// List the agent sessions of the workspace.
     Ls {
@@ -232,6 +248,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             no_wrapper,
             model,
             effort,
+            branch,
+            no_prompt,
         } => {
             let target = start_target(bead, next, project)?;
             // The tool check and the runtime then use this agent.
@@ -249,6 +267,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 no_wrapper,
                 model: model.map(ModelChoice::Model),
                 effort: effort.map(EffortChoice::Level),
+                branch,
+                no_prompt,
             };
             agent::start(&ctx, &args).await
         }
@@ -341,12 +361,15 @@ mod tests {
                 no_wrapper,
                 model,
                 effort,
+                branch,
+                no_prompt,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
                 assert_eq!(agent, None);
                 assert_eq!(model, None);
                 assert_eq!(effort, None);
-                assert!(!no_wrapper);
+                assert_eq!(branch, None);
+                assert!(!no_wrapper && !no_prompt);
                 assert!(!project);
                 assert_eq!(
                     size,
@@ -482,6 +505,43 @@ mod tests {
             start(&["bdm", "start", "x", "--no-worktree", "--worktree"]).unwrap(),
             (x, false, Some(true), false)
         );
+    }
+
+    #[test]
+    fn start_takes_a_branch_and_no_prompt_for_a_bead() {
+        for target in ["x", "--next"] {
+            let args = ["bdm", "start", target, "--branch", "bug/abc-123"];
+            match Cli::parse_from(args.iter().chain(&["--no-prompt"])).command {
+                Some(Command::Start {
+                    branch, no_prompt, ..
+                }) => {
+                    assert_eq!(branch.as_deref(), Some("bug/abc-123"));
+                    assert!(no_prompt);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for bad in [
+            &["x", "--branch", "bug/a", "--no-worktree"][..],
+            &["x", "--no-worktree", "--branch", "bug/a"],
+            &["--next", "--branch", "bug/a", "--no-worktree"],
+            // The last worktree flag wins.
+            &["x", "--worktree", "--no-worktree", "--branch", "bug/a"],
+            &["--project", "--branch", "bug/a"],
+            &["--project", "--no-prompt"],
+            &["x", "--branch", "main"],
+            &["x", "--branch", ""],
+        ] {
+            let args = [&["bdm", "start"], bad].concat();
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
+        for good in [
+            &["x", "--worktree", "--branch", "bug/a"][..],
+            &["x", "--no-worktree", "--worktree", "--branch", "bug/a"],
+        ] {
+            let args = [&["bdm", "start"], good].concat();
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
+        }
     }
 
     #[test]

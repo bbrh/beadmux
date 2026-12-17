@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
+use beadmux_core::worktree::{branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, ModelChoice, session_name_for_bead};
 
 use crate::brief;
@@ -92,6 +93,23 @@ pub struct StartArgs {
     pub model: Option<ModelChoice>,
     /// `None`: the setting `agents.<id>.effort`.
     pub effort: Option<EffortChoice>,
+    /// The branch of the worktree of a bead agent ([`parse_branch`]).
+    /// `None`: the default branch `bead/<id>`.
+    pub branch: Option<String>,
+    /// Start a bead agent without its first prompt.
+    pub no_prompt: bool,
+}
+
+/// Reads the value of `--branch`. A space becomes `-`, as in the start
+/// window of the TUI. A branch that is not valid gives an error before the
+/// claim of the bead.
+pub fn parse_branch(text: &str) -> Result<String, CoreError> {
+    let branch = branch_from_text(text.trim());
+    if is_valid_branch_name(&branch) {
+        Ok(branch)
+    } else {
+        Err(CoreError::InvalidBranch(text.to_owned()))
+    }
 }
 
 /// `bdm start <bead>` starts an agent on a bead. `bdm start --next` starts
@@ -148,8 +166,8 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         allow_more: args.another,
         agent: args.agent.clone(),
         no_wrapper: args.no_wrapper,
-        branch: None,
-        no_prompt: false,
+        branch: args.branch.clone(),
+        no_prompt: args.no_prompt,
         model: args.model.clone(),
         effort: args.effort.clone(),
     };
@@ -503,6 +521,21 @@ mod tests {
     use super::*;
     use beadmux_core::{AgentSession, AgentStatus};
     use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn a_branch_changes_a_space_and_needs_a_prefix() {
+        assert_eq!(parse_branch("bug/abc-123").unwrap(), "bug/abc-123");
+        assert_eq!(
+            parse_branch(" bug/fix the login ").unwrap(),
+            "bug/fix-the-login"
+        );
+        for bad in ["", " ", "main", "fix the login", "a/b/c", "bug/a~1"] {
+            assert!(
+                matches!(parse_branch(bad), Err(CoreError::InvalidBranch(text)) if text == bad),
+                "{bad:?}"
+            );
+        }
+    }
 
     fn view(name: &str, status: AgentStatus, minute: u32) -> SessionView {
         let created_at = Utc.with_ymd_and_hms(2026, 12, 4, 10, minute, 0).unwrap();

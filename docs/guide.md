@@ -148,9 +148,9 @@ commit gives `±` again.
   the agent or a terminal, the model and the effort of the agent, a new
   worktree or the project root, the branch of the worktree, and the first
   prompt: the bead prompt or `Empty`. With `Empty`, the agent starts without
-  a prompt and you type the first prompt. `Enter` without a change starts the
-  default agent in a new worktree with the bead prompt. See
-  [keys.md](keys.md).
+  a prompt and you type the first prompt. `bdm start <id> --no-prompt` does
+  the same. `Enter` without a change starts the default agent in a new
+  worktree with the bead prompt. See [keys.md](keys.md).
 - The model of an agent. Select a model in the field `Model` of the start
   window, or use `bdm start <id> --model <model>`. The list comes from the
   installed CLI of the agent, so `bdm` needs no update for a new model. Type
@@ -403,15 +403,16 @@ You can also click an item.
   `bdm start --no-worktree` start an agent in the project root. The setting
   `agent.worktree = false` stops the worktrees. The worktree directory has
   the name of the agent session, for example `bdm-<id>`. The field `Branch`
-  of the start window (`t`) gives another branch, for example
-  `bug/abc-123`. Then the session and the worktree directory get the name
-  `bdm-bug-abc-123`, and the prompt permits commits on `bug/abc-123`. The
-  prefix `bdm-` marks the sessions of `bdm` in tmux. A branch has the form
-  `<prefix>/<name>`, with one `/`, because the sandbox lets the agent write
-  the directory of the branch, for example all `bug/*` branches. `D` can
-  delete a chosen branch. When the project is not in a
-  git repository, the agent runs in the project root and `bdm` shows a
-  warning. A project session never has a worktree. The worktrees are in
+  of the start window (`t`), or `bdm start --branch`, gives another branch,
+  for example `bug/abc-123`. Then the session and the worktree directory get
+  the name `bdm-bug-abc-123`, and the prompt permits commits on
+  `bug/abc-123`. The prefix `bdm-` marks the sessions of `bdm` in tmux. A
+  branch has the form `<prefix>/<name>`, with one `/`, because the sandbox
+  lets the agent write the directory of the branch, for example all `bug/*`
+  branches. A space in the branch becomes `-`. `bdm start` refuses
+  `--branch` together with `--no-worktree`. `D` can delete a chosen branch.
+  When the project is not in a git repository, the agent runs in the project
+  root and `bdm` shows a warning. A project session never has a worktree. The worktrees are in
   `.bdm/worktrees/` below the git top level, and git ignores this directory.
   The setting `agent.worktree_dir` selects another directory, for example a
   directory next to the project. A symbolic link in the repository cannot
@@ -550,6 +551,8 @@ You can also click an item.
 bdm                             # Open the TUI for the beads workspace of the current directory
 bdm start <bead-id>             # Start a Claude Code agent on a bead in a new git worktree, without the TUI
 bdm start <bead-id> --no-worktree  # Start the agent in the project root (--worktree: always a worktree)
+bdm start <bead-id> --branch bug/abc-123  # Start the agent in a new worktree on this branch, also with --next (not with --no-worktree)
+bdm start <bead-id> --no-prompt  # Start the agent without its first prompt, also with --next: you type the prompt
 bdm start <bead-id> --another   # Start one more agent on a bead that has a live agent
 bdm start <bead-id> --agent codex  # Start a different agent: claude, codex or opencode (setting agent.default)
 bdm start <bead-id> --model <model>  # Start the agent with a model, also with --next and --project (setting agents.<id>.model)

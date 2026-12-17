@@ -1101,10 +1101,11 @@ error.
   `bdm-bdtest-hkd_2`. More agent sessions on the same bead get
   `bdm-bdtest-hkd_2-2`, `-3` and so on: the first name that has no live tmux
   session and no record of a different bead. The name never tells the bead:
-  `@bdm_bead` does. The field `Branch` of the start window (`t`, 9.5)
-  gives `StartOptions::branch`: the session name is then `bdm-` and the
-  branch with `-` for each `/` (`session_name_for_branch`), with the same
-  rules, for example `bug/abc-123` gives `bdm-bug-abc-123`. The prefix
+  `@bdm_bead` does. The field `Branch` of the start window (`t`, 9.5) and
+  `bdm start --branch` give `StartOptions::branch`: the session name is
+  then `bdm-` and the branch with `-` for each `/`
+  (`session_name_for_branch`), with the same rules, for example
+  `bug/abc-123` gives `bdm-bug-abc-123`. The prefix
   `bdm-` stays, because it marks the agent sessions of `bdm` in tmux, and
   the worktree directory has the session name (8.9). A project session
   gets `bdm-root-<project directory>`, then `-2`, `-3` and so on (8.12).
@@ -1326,11 +1327,14 @@ complete, the agent commits, then closes the bead. The sandbox (8.13) lets
 default, so a push to the git remote needs the operator.
 
 **No prompt.** The field `Prompt` of the start window (`t`, 9.5) can be
-`Empty`: `StartOptions::no_prompt` and `LaunchRequest::no_prompt`. Then the
-launch plan has no prompt, and the argv has no `prompt_args`, as for a
-project session. The operator types the first prompt. The system prompt
-stays, so the agent knows its bead. The TUI still reads and claims the bead
-before the start. A review agent can also start without its review prompt.
+`Empty`, and `bdm start <id>` and `bdm start --next` have the option
+`--no-prompt`: `StartOptions::no_prompt` and `LaunchRequest::no_prompt`.
+Then the launch plan has no prompt, and the argv has no `prompt_args`, as
+for a project session. The operator types the first prompt. The system
+prompt stays, so the agent knows its bead. The TUI and `bdm start` still
+read and claim the bead before the start. A review agent can also start
+without its review prompt. `bdm start --project` refuses `--no-prompt`,
+because a project session never has a prompt.
 
 **Epic prompt.** A bead of the type `epic` gets the epic prompt template,
 with the same placeholders. `BeadBrief.issue_type` has the type from
@@ -1744,13 +1748,18 @@ these steps:
    `git worktree add`. An absolute setting gets no check, because only the
    global file sets it.
 3. Select the branch: `bead/<id>`, else `bead/<id>-<n>`, the first name that
-   no worktree has checked out. The field `Branch` of the start window
-   (`StartOptions::branch`) chooses another branch, for example
-   `bug/abc-123`. A chosen branch that a worktree has checked out stops the
-   start with `CoreError::BranchCheckedOut`, because git checks out a
-   branch in one worktree only. An existing branch is used again. A new
-   branch starts at `HEAD` of the project root. The record has
-   `Worktree::chosen` for a chosen branch.
+   no worktree has checked out. The field `Branch` of the start window or
+   `bdm start --branch <branch>` (`StartOptions::branch`) chooses another
+   branch, for example `bug/abc-123`. In both, a space becomes `-`
+   (`worktree::branch_from_text`). A chosen branch makes the worktree
+   required, also with `agent.worktree = false`. `bdm start` refuses
+   `--branch` with `--no-worktree` or `--project`, and refuses a branch
+   that is not valid, before it claims the bead. A chosen branch that a
+   worktree has checked out stops the start with
+   `CoreError::BranchCheckedOut`, because git checks out a branch in one
+   worktree only. An existing branch is used again. A new branch starts at
+   `HEAD` of the project root. The record has `Worktree::chosen` for a
+   chosen branch.
 4. Run `git worktree add` for `<worktree directory>/<session name>`, with
    argv elements. A worktree that exists in that directory is used again.
    With a chosen branch, the worktree that exists must have that branch,
