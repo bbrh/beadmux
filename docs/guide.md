@@ -388,6 +388,11 @@ Use `M` to change between your pull requests (`mine`) and those of all
 authors (`all`). With `off`, the panel has no pull request groups or
 merge counts. `bdm` makes no call to `gh` for these lists.
 
+`bdm` loads at most 200 merged pull requests, from the start of the
+selected period until now. When the list reaches this limit, the merge
+counts have the mark `+`, for example `PRs merged · 12+ (list limit 200)`.
+The period can then have more merged pull requests than the panel shows.
+
 Press `Enter` on `◷ Activity` or click in the panel to give it the focus.
 Use `j` and `k` or the down and up arrows to move the highlight.
 You can also click an item.

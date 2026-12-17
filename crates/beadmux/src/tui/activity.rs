@@ -3,7 +3,7 @@
 use beadmux_beads::BeadId;
 use beadmux_core::activity::{self, Digest, Item, PullRequests, Subject, View, Window};
 use beadmux_core::config::PrScope;
-use beadmux_core::pr_list::MergedPullRequest;
+use beadmux_core::pr_list::{MERGED_LIMIT, MergedPullRequest};
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
@@ -31,6 +31,18 @@ struct Merges {
     loaded: Option<(NaiveDate, DateTime<Utc>)>,
     list: Vec<MergedPullRequest>,
     stale: bool,
+}
+
+impl Merges {
+    /// `gh` can have more pull requests than the list.
+    fn limited(&self) -> bool {
+        self.list.len() >= MERGED_LIMIT
+    }
+
+    /// The mark after each count of merged pull requests.
+    fn mark(&self) -> &'static str {
+        if self.limited() { "+" } else { "" }
+    }
 }
 
 impl ActivityState {
@@ -193,8 +205,9 @@ fn title(app: &App, digest: &Digest<'_>, width: u16) -> Line<'static> {
     );
     if prs {
         counts.push_str(&format!(
-            " ⇡{} ↑{}",
+            " ⇡{}{} ↑{}",
             digest.merged.len(),
+            app.activity.merges.mark(),
             digest.opened.len()
         ));
     }
@@ -299,32 +312,38 @@ impl Row<'_> {
 /// The view, the keys and the mouse use the same rows.
 fn rows<'a>(app: &App, d: &Digest<'a>) -> Vec<Row<'a>> {
     let prs = app.pr_list_on();
+    let merges = &app.activity.merges;
+    let loading = || Some("Loading…".to_owned());
+    let merged_note = if !prs {
+        None
+    } else if merges
+        .loaded
+        .is_none_or(|(first, _)| first > app.merged_since())
+    {
+        loading()
+    } else if merges.limited() {
+        Some(format!("{}+ (list limit {MERGED_LIMIT})", d.merged.len()))
+    } else {
+        None
+    };
+    let opened_note = if prs && app.prs.list.is_none() && app.prs.error.is_none() {
+        loading()
+    } else {
+        None
+    };
+    // A note replaces the count and keeps the header of an empty group.
     let groups = [
-        ("Closed", '✓', &d.closed, false),
-        ("Created", '○', &d.created, false),
-        ("Changed", '~', &d.changed, false),
-        (
-            "PRs merged",
-            '⇡',
-            &d.merged,
-            prs && app
-                .activity
-                .merges
-                .loaded
-                .is_none_or(|(first, _)| first > app.merged_since()),
-        ),
-        (
-            "PRs opened",
-            '↑',
-            &d.opened,
-            prs && app.prs.list.is_none() && app.prs.error.is_none(),
-        ),
-        ("Agent sessions", '●', &d.sessions, false),
+        ("Closed", '✓', &d.closed, None),
+        ("Created", '○', &d.created, None),
+        ("Changed", '~', &d.changed, None),
+        ("PRs merged", '⇡', &d.merged, merged_note),
+        ("PRs opened", '↑', &d.opened, opened_note),
+        ("Agent sessions", '●', &d.sessions, None),
     ];
     let mut rows = Vec::new();
     for day in &d.days {
         let merged = if prs {
-            format!(" ⇡{}", day.merged)
+            format!(" ⇡{}{}", day.merged, merges.mark())
         } else {
             String::new()
         };
@@ -334,15 +353,11 @@ fn rows<'a>(app: &App, d: &Digest<'a>) -> Vec<Row<'a>> {
         ]);
         rows.push(Row::Text(row));
     }
-    for (name, glyph, items, loading) in groups {
-        if items.is_empty() && !loading {
+    for (name, glyph, items, note) in groups {
+        if items.is_empty() && note.is_none() {
             continue;
         }
-        let count = if loading {
-            "Loading…".to_owned()
-        } else {
-            items.len().to_string()
-        };
+        let count = note.unwrap_or_else(|| items.len().to_string());
         let header = Line::from(vec![
             Span::styled(name, theme::heading()),
             Span::styled(format!(" · {count}"), theme::dim()),
@@ -643,6 +658,62 @@ mod tests {
         }
         assert_eq!(load(&press(&mut app, 'v')), None, "the list covers today");
         assert!(draw(&app).contains("Today · 2026-12-04"));
+    }
+
+    #[test]
+    fn a_list_at_the_limit_marks_the_merged_counts_also_for_an_empty_period() {
+        let merged = |count| {
+            let mut msg = merged();
+            if let Msg::MergedPrs {
+                result: Ok(list), ..
+            } = &mut msg
+            {
+                *list = vec![list[0].clone(); count];
+            }
+            msg
+        };
+        let mut app = with_prs(130, 36);
+        select_activity(&mut app);
+        update(&mut app, merged(MERGED_LIMIT - 1));
+        press(&mut app, 'v');
+        press(&mut app, 'v');
+        update(&mut app, merged(MERGED_LIMIT - 1));
+        update(&mut app, merged(MERGED_LIMIT - 1));
+        let frame = draw(&app);
+        assert!(frame.contains("PRs merged · 199 "), "{frame}");
+        assert!(frame.contains("Fri 12-04  ✓0 ○0 ⇡199 "), "{frame}");
+        assert!(!frame.contains("list limit"), "{frame}");
+
+        // The result for an earlier period reaches the limit.
+        assert!(load(&press(&mut app, '[')).is_some());
+        update(&mut app, merged(MERGED_LIMIT));
+        let frame = draw(&app);
+        assert!(
+            frame.contains("PRs merged · 0+ (list limit 200)"),
+            "{frame}"
+        );
+        assert!(frame.contains("Fri 11-27  ✓0 ○0 ⇡0+"), "{frame}");
+        press(&mut app, ']');
+        let frame = draw(&app);
+        assert!(
+            frame.contains("PRs merged · 200+ (list limit 200)"),
+            "{frame}"
+        );
+        assert!(frame.contains(" ⇡200+ ↑"), "{frame}");
+        assert!(frame.contains("Fri 12-04  ✓0 ○0 ⇡200+"), "{frame}");
+    }
+
+    #[test]
+    fn the_merged_list_starts_at_the_utc_date_of_local_midnight() {
+        for (hours, since) in [(2, "2026-12-03"), (0, "2026-12-04"), (-5, "2026-12-04")] {
+            let mut app = with_prs(120, 28);
+            app.local_offset = FixedOffset::east_opt(hours * 3600).unwrap();
+            assert_eq!(
+                load(&select_activity(&mut app)),
+                Some((PrScope::Mine, since.parse().unwrap())),
+                "{hours}"
+            );
+        }
     }
 
     #[test]
