@@ -21,8 +21,8 @@ use beadmux_core::runtime::{
 };
 use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
 use beadmux_core::{
-    AgentRegistry, AgentSession, AgentStatus, BaseBranch, Config, EffortChoice, ProjectGit,
-    ReviewBrief, RootState, UiState, Worktree, WorktreeState,
+    AgentRegistry, AgentSession, AgentStatus, BaseBranch, Config, EffortChoice, ModelChoice,
+    ModelEntry, ProjectGit, ReviewBrief, RootState, UiState, Worktree, WorktreeState,
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Utc};
 use crossterm::event::{
@@ -190,6 +190,11 @@ pub enum Msg {
         view: Box<SessionView>,
         warnings: Vec<String>,
     },
+    /// The models of the agent `agent`, or why there is no list.
+    ModelsLoaded {
+        agent: String,
+        result: Result<Vec<ModelEntry>, String>,
+    },
     AgentFailed {
         bead: BeadId,
         error: String,
@@ -307,6 +312,9 @@ pub enum Cmd {
     LoadDetail(BeadId),
     /// Reads the git data of the project summary.
     LoadSummary,
+    /// Asks the CLI of the agent with this id for its models, for the start
+    /// window.
+    LoadModels(String),
     StartAgent {
         bead: BeadId,
         title: String,
@@ -327,6 +335,8 @@ pub enum Cmd {
         allow_more: bool,
         /// The agent id. `None`: the setting `agent.default`.
         agent: Option<String>,
+        /// `None`: the setting `agents.<id>.model`.
+        model: Option<ModelChoice>,
         /// `None`: the setting `agents.<id>.effort`.
         effort: Option<EffortChoice>,
     },
@@ -882,6 +892,12 @@ pub struct AgentChoice {
     pub id: String,
     /// The display name, for example `Codex`.
     pub name: String,
+    /// The agent can get a model (`launch.model_args`).
+    pub takes_model: bool,
+    /// The setting `agents.<id>.model`.
+    pub model: Option<String>,
+    /// The models that the agent can use.
+    pub models: ModelList,
     /// The effort levels of the agent. Empty: the agent has none.
     pub efforts: Vec<String>,
     /// The setting `agents.<id>.effort`.
@@ -894,24 +910,46 @@ impl AgentChoice {
     pub fn all(agents: &AgentRegistry, config: &Config) -> Vec<AgentChoice> {
         agents
             .defs()
-            .map(|def| AgentChoice {
-                id: def.id.clone(),
-                name: def.name.clone(),
-                efforts: def.launch.efforts.clone(),
-                effort: config.agent_config(&def.id).effort,
+            .map(|def| {
+                let config = config.agent_config(&def.id);
+                AgentChoice {
+                    id: def.id.clone(),
+                    name: def.name.clone(),
+                    takes_model: def.launch.takes_model(),
+                    model: config.model,
+                    models: match def.models {
+                        Some(_) => ModelList::NotLoaded,
+                        None => ModelList::Unsupported,
+                    },
+                    efforts: def.launch.efforts.clone(),
+                    effort: config.effort,
+                }
             })
             .collect()
     }
+}
 
-    /// The index of the setting in the effort choices of the start window
-    /// ([`StartForm::effort`]). `None`: the agent does not have the level.
-    fn default_effort(&self) -> Option<usize> {
-        match &self.effort {
-            None => Some(0),
-            Some(effort) => {
-                let index = self.efforts.iter().position(|level| level == effort)?;
-                Some(index + 1)
-            }
+/// The models of an agent in the start window. The list comes from the agent
+/// CLI and stays in memory until the end of the TUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelList {
+    /// The agent definition has no `[models]` table.
+    Unsupported,
+    /// The start window did not show the agent, or the last try failed and
+    /// the window opened again.
+    NotLoaded,
+    Loading,
+    Loaded(Vec<ModelEntry>),
+    /// Why there is no list.
+    Failed(String),
+}
+
+impl ModelList {
+    /// The models, when the list is there.
+    pub fn entries(&self) -> &[ModelEntry] {
+        match self {
+            Self::Loaded(entries) => entries,
+            _ => &[],
         }
     }
 }
@@ -2723,6 +2761,10 @@ impl App {
             Some(Overlay::StartForm(form)) if form.field == StartField::Branch => {
                 form.insert_branch(pasted);
             }
+            Some(Overlay::StartForm(form)) if form.field == StartField::Model => {
+                insert(&mut form.filter);
+                form.follow_filter();
+            }
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
                 self.follow_help_match();
@@ -2975,11 +3017,11 @@ impl App {
                 if self.project_row == Some(ProjectRow::Session)
                     && self.selected_session().is_none() =>
             {
-                self.open_start_form();
+                self.open_start_form(cmds);
             }
             KeyCode::Char('w') => self.start_in_root(cmds),
             KeyCode::Char('P') => self.start_project(cmds),
-            KeyCode::Char('t') => self.open_start_form(),
+            KeyCode::Char('t') => self.open_start_form(cmds),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
             KeyCode::Char('[') => self.cycle_session(false),
@@ -3363,6 +3405,7 @@ impl App {
             no_wrapper: false,
             branch: choice.branch,
             no_prompt: choice.no_prompt,
+            model: choice.model,
             effort: choice.effort,
         }
     }
@@ -3413,6 +3456,7 @@ impl App {
                 size: options.size,
                 allow_more: options.allow_more,
                 agent: options.agent,
+                model: options.model,
                 effort: options.effort,
             });
         } else {
@@ -4397,6 +4441,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::RootState(state) => app.root_state = state,
         Msg::SummaryLoaded(result) => app.on_summary(result),
         Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
+        Msg::ModelsLoaded { agent, result } => app.on_models(&agent, result),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);
             app.apply_marks();
@@ -4511,7 +4556,7 @@ pub use map::MapState;
 pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text, review_brief};
 pub use rename::{RenameDialog, RenameTarget};
-pub use start::{StartChoice, StartField, StartForm, StartRow};
+pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_model_text};
 
 #[cfg(test)]
 mod activity_tests;

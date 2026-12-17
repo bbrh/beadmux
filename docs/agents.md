@@ -15,13 +15,33 @@
   (`read-only`, `workspace-write` or `danger-full-access`). A project session
   of Codex gets `workspace-write`. A sandboxed bead session refuses each
   mode, because the sandbox of `bdm` replaces it.
+- The setting `agents.<id>.model` gives the model of each start. The start
+  window and `bdm start --model <model>` select the model of one start.
+  Without a model, the agent uses its own setting. A resume gives the model
+  of the start again. `bdm` accepts each name that is not empty and does not
+  start with `-`. The agent CLI decides if the name is correct.
+- `bdm` has no list of models. The start window asks the installed CLI:
+  `claude -p` with a control request, `codex debug models` or
+  `opencode models`. These commands send no prompt to a model. Claude Code
+  and Codex also give the effort levels of each model.
+  - When the command fails, the window shows `no model list` and the reason.
+    You can still start the agent with `Default` or with the setting. Open
+    the window again for a new try.
+  - The command does not run in the project. Thus a provider that only the
+    `opencode.json` of the project defines is not in the list. Use
+    `agents.opencode.model` or `bdm start --model` for its models.
+  - A model from `bdm` replaces a `--model` or `-m` flag in
+    `agents.<id>.args`.
 - Claude Code and Codex have effort levels. The setting
   `agents.<id>.effort` gives the level of each start. The start window and
   `bdm start --effort <level>` select the level of one start. Without a
   level, the agent uses its own setting.
   - Claude Code: `low`, `medium`, `high`, `xhigh` and `max`.
   - Codex: `low`, `medium`, `high`, `xhigh`, `max` and `ultra`. Some Codex
-    models do not have `max` or `ultra`. `bdm` does not check the model.
+    models do not have `max` or `ultra`.
+  - When you select a model in the start window, the window shows the levels
+    of this model. `bdm start` and the setting accept only the levels of the
+    two lists above, and `bdm` does not compare them with the model.
 - OpenCode gets the bead prompt with `--prompt`. OpenCode has no flag for a
   system prompt, a permission mode or an effort, so `bdm` gives none.
 - Claude Code and Codex have a sandbox in `bdm`. OpenCode has no sandbox,

@@ -11,7 +11,8 @@ use super::*;
 use crate::tui::editor::Editor;
 use crate::tui::layout::Panel;
 use crate::tui::testutil::{
-    self, beads, clock, ctrl, key, loaded, press, press_start, select, session, sessions, type_text,
+    self, beads, clock, ctrl, key, loaded, model, models_loaded, press, press_start, select,
+    session, sessions, type_text,
 };
 
 fn ids(app: &App) -> Vec<String> {
@@ -294,6 +295,7 @@ fn start_produces_a_command_with_the_pane_size() {
             no_wrapper: false,
             branch: None,
             no_prompt: false,
+            model: None,
             effort: None,
         },
     }));
@@ -2116,6 +2118,7 @@ fn a_second_agent_needs_a_confirmation() {
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        model: None,
         effort: None,
     };
     assert_eq!(
@@ -3165,6 +3168,7 @@ fn project_start(cmds: &[Cmd]) -> Option<((u16, u16), bool)> {
             size,
             allow_more,
             agent: None,
+            model: None,
             effort: None,
         } => Some((*size, *allow_more)),
         _ => None,
@@ -3347,13 +3351,15 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     update(&mut app, Msg::Sessions(sessions()));
     assert!(app.project_selected() && app.selected_session().is_none());
     assert_eq!(app.right_view(), PanelView::Agent);
-    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    let load = Cmd::LoadModels("claude".to_owned());
+    assert_eq!(update(&mut app, key(KeyCode::Enter)), [load]);
     assert_eq!(start_form(&app).row(), StartRow::Project);
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert!(cmds.contains(&Cmd::StartProject {
         size: app.pane_size(),
         allow_more: false,
         agent: Some("claude".to_owned()),
+        model: None,
         effort: None,
     }));
     assert!(app.overlay.is_none());
@@ -3522,6 +3528,7 @@ fn the_agent_keys_on_the_title_row_ask_for_a_session_row() {
         size: app.pane_size(),
         allow_more: false,
         agent: Some("claude".to_owned()),
+        model: None,
         effort: None,
     }));
     assert!(app.project_selected() && !app.title_selected());
@@ -3806,13 +3813,14 @@ fn tab_to(app: &mut App, field: StartField) {
 fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
-    assert!(press(&mut app, 't').is_empty());
+    let load = Cmd::LoadModels("claude".to_owned());
+    assert_eq!(press(&mut app, 't'), [load]);
     let ids: Vec<&str> = app.agents.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(ids, ["claude", "codex", "opencode"]);
     let form = start_form(&app);
     assert_eq!(form.start, 0, "the default agent");
     assert_eq!(form.field, StartField::Start);
-    assert_eq!(form.effort, Some(0), "no setting agents.claude.effort");
+    assert_eq!(form.effort(), Some(0), "no setting agents.claude.effort");
     assert!(form.worktree, "the setting agent.worktree");
     assert!(form.prompt);
     assert_eq!(form.default_branch, "bead/bdtest-k2m.1");
@@ -3821,6 +3829,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         form.fields(),
         [
             StartField::Start,
+            StartField::Model,
             StartField::Effort,
             StartField::Directory,
             StartField::Branch,
@@ -3837,6 +3846,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        model: None,
         effort: None,
     };
     assert_eq!(
@@ -3889,6 +3899,8 @@ fn the_start_window_changes_the_agent_the_directory_the_branch_and_the_prompt() 
     press(&mut app, 'k');
     assert_eq!(start_form(&app).start, 1);
     update(&mut app, key(KeyCode::Down));
+    assert_eq!(start_form(&app).field, StartField::Model);
+    update(&mut app, key(KeyCode::Down));
     assert_eq!(start_form(&app).field, StartField::Effort);
     update(&mut app, key(KeyCode::Down));
     assert_eq!(start_form(&app).field, StartField::Directory);
@@ -3898,6 +3910,7 @@ fn the_start_window_changes_the_agent_the_directory_the_branch_and_the_prompt() 
         start_form(&app).fields(),
         [
             StartField::Start,
+            StartField::Model,
             StartField::Effort,
             StartField::Directory,
             StartField::Prompt
@@ -4086,7 +4099,12 @@ fn the_start_window_on_the_project_section_starts_a_project_session() {
     assert_eq!(form.row(), StartRow::Project);
     assert_eq!(
         form.fields(),
-        [StartField::Start, StartField::Effort, StartField::Directory],
+        [
+            StartField::Start,
+            StartField::Model,
+            StartField::Effort,
+            StartField::Directory
+        ],
         "a project session has no worktree and no prompt"
     );
     press(&mut app, 'j');
@@ -4099,6 +4117,7 @@ fn the_start_window_on_the_project_section_starts_a_project_session() {
         size: app.pane_size(),
         allow_more: false,
         agent: Some("codex".to_owned()),
+        model: None,
         effort: None,
     }));
     assert_eq!(flash_text(&app), "Starting Codex on the project root…");
@@ -4147,13 +4166,318 @@ fn the_effort_field_shows_only_for_an_agent_with_effort_levels() {
     // Without the field, the next field is the directory.
     press(&mut app, 'h');
     assert!(start_form(&app).terminal());
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(start_form(&app).field, StartField::Directory);
+    update(&mut app, key(KeyCode::BackTab));
     press(&mut app, 'h');
-    for _ in 0..2 {
-        update(&mut app, key(KeyCode::Tab));
-        assert_eq!(start_form(&app).field, StartField::Directory);
-        update(&mut app, key(KeyCode::BackTab));
-        press(&mut app, 'l');
+    tab_to(&mut app, StartField::Model);
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(start_form(&app).field, StartField::Directory);
+}
+
+fn given_model(model: &str) -> Option<ModelChoice> {
+    Some(ModelChoice::Model(model.to_owned()))
+}
+
+/// An app with the setting `agents.claude.model`.
+fn with_claude_model(model: &str) -> App {
+    let mut init = testutil::init(120, 30);
+    let claude = init.agents.iter_mut().find(|a| a.id == "claude");
+    claude.expect("claude").model = Some(model.to_owned());
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    update(&mut app, Msg::Sessions(sessions()));
+    app
+}
+
+/// The models of the tests: one with the level `xhigh`, one with a level
+/// that the agent definition does not have, one without levels.
+fn claude_models() -> Vec<ModelEntry> {
+    vec![
+        model("model-a", "Alpha", Some(&["low", "high", "xhigh"])),
+        model("model-b", "Beta 4.6", Some(&["low", "high", "extra"])),
+        model("model-c", "Gamma", Some(&[])),
+    ]
+}
+
+/// The names in the model field.
+fn model_names(app: &App) -> Vec<String> {
+    let models = start_form(app).models();
+    models.iter().map(|m| m.name.to_owned()).collect()
+}
+
+fn selected_model(app: &App) -> Option<&str> {
+    start_form(app).model.as_deref()
+}
+
+#[test]
+fn the_start_window_asks_one_time_for_the_models_of_each_agent() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    let load = |agent: &str| vec![Cmd::LoadModels(agent.to_owned())];
+    let failed = |agent: &str| Msg::ModelsLoaded {
+        agent: agent.to_owned(),
+        result: Err("exit status 1".to_owned()),
+    };
+    assert_eq!(press(&mut app, 't'), load("claude"));
+    // The window is open before the list is there.
+    assert_eq!(model_names(&app), ["Default"]);
+    assert_eq!(press(&mut app, 'l'), load("codex"));
+    assert_eq!(press(&mut app, 'l'), load("opencode"));
+    assert!(press(&mut app, 'l').is_empty(), "a terminal");
+    assert!(press(&mut app, 'l').is_empty(), "claude loads already");
+
+    // The list arrives after the window closed. Codex gives an error.
+    update(&mut app, key(KeyCode::Esc));
+    assert!(models_loaded(&mut app, "claude", claude_models()).is_empty());
+    update(&mut app, failed("codex"));
+    assert!(press(&mut app, 't').is_empty(), "claude has its list");
+    assert_eq!(model_names(&app), ["Default", "Alpha", "Beta 4.6", "Gamma"]);
+    // A new window tries the failed list again, but only one time.
+    assert_eq!(press(&mut app, 'l'), load("codex"));
+    update(&mut app, failed("codex"));
+    press(&mut app, 'h');
+    assert!(press(&mut app, 'l').is_empty());
+    assert_eq!(model_names(&app), ["Default"]);
+    // The error does not stop the start.
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert_eq!(options.model, None);
+}
+
+#[test]
+fn an_agent_without_model_arguments_has_no_model_field() {
+    let mut init = testutil::init(120, 30);
+    init.agents[0].takes_model = false;
+    init.agents[0].models = ModelList::Unsupported;
+    init.agents[1].models = ModelList::Unsupported;
+    init.agents[1].model = Some("model-x".to_owned());
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    select(&mut app, "bdtest-k2m.1");
+    assert!(press(&mut app, 't').is_empty());
+    assert!(!start_form(&app).fields().contains(&StartField::Model));
+    // Without a list command, the field has the default and the setting.
+    assert!(press(&mut app, 'l').is_empty());
+    assert!(start_form(&app).fields().contains(&StartField::Model));
+    assert_eq!(model_names(&app), ["Default", "model-x"]);
+}
+
+#[test]
+fn the_model_field_opens_with_the_setting() {
+    // The list has the setting, with a name.
+    let mut app = with_claude_model("model-b");
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    assert_eq!(model_names(&app), ["Default", "model-b"]);
+    assert_eq!(selected_model(&app), Some("model-b"));
+    models_loaded(&mut app, "claude", claude_models());
+    assert_eq!(model_names(&app), ["Default", "Alpha", "Beta 4.6", "Gamma"]);
+    assert_eq!(selected_model(&app), Some("model-b"));
+    // The start without a change uses the setting.
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, None);
+
+    // The default gives no model arguments against the setting.
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Model);
+    update(&mut app, key(KeyCode::Left));
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(selected_model(&app), None);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, Some(ModelChoice::NoFlag));
+
+    // The list does not have the setting, for example a full model name.
+    let mut app = with_claude_model("model-x");
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    models_loaded(&mut app, "claude", claude_models());
+    assert_eq!(
+        model_names(&app),
+        ["Default", "model-x", "Alpha", "Beta 4.6", "Gamma"]
+    );
+    assert_eq!(selected_model(&app), Some("model-x"));
+    // A change of the agent resets the model.
+    press(&mut app, 'l');
+    assert_eq!(selected_model(&app), None, "codex has no setting");
+    press(&mut app, 'h');
+    assert_eq!(selected_model(&app), Some("model-x"));
+}
+
+#[test]
+fn the_model_goes_into_a_bead_start_and_a_project_start() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    models_loaded(&mut app, "claude", claude_models());
+    tab_to(&mut app, StartField::Model);
+    // The order is Default, Alpha, Beta, Gamma, and it wraps.
+    for expected in [Some("model-a"), Some("model-b"), Some("model-c"), None] {
+        update(&mut app, key(KeyCode::Right));
+        assert_eq!(selected_model(&app), expected);
     }
+    update(&mut app, key(KeyCode::Left));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, given_model("model-c"));
+    assert_eq!(options.effort, None);
+
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Model);
+    update(&mut app, key(KeyCode::Right));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(cmds.contains(&Cmd::StartProject {
+        size: app.pane_size(),
+        allow_more: false,
+        agent: Some("claude".to_owned()),
+        model: given_model("model-a"),
+        effort: None,
+    }));
+
+    // The start confirmation keeps the model.
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Model);
+    update(&mut app, key(KeyCode::Right));
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmStart { .. })));
+    let cmds = press(&mut app, 'y');
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, given_model("model-a"));
+}
+
+#[test]
+fn the_filter_selects_a_model_of_a_long_list() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    press(&mut app, 'l');
+    press(&mut app, 'l');
+    tab_to(&mut app, StartField::Model);
+    // The filter also applies to a list that arrives later.
+    type_text(&mut app, "quick");
+    assert!(model_names(&app).is_empty());
+    let values = (0..78).map(|n| format!("provider-{}/quick-jk-{n}", n % 3));
+    let models = values.map(|value| model(&value, &value, None)).collect();
+    models_loaded(&mut app, "opencode", models);
+    assert_eq!(selected_model(&app), Some("provider-0/quick-jk-0"));
+    // The letters and the space go into the filter, also `q`, `j` and `k`.
+    // Each word must match, in upper or lower case.
+    type_text(&mut app, " JK-7 ");
+    update(&mut app, Msg::Paste("provider-2".to_owned()));
+    assert_eq!(
+        model_names(&app),
+        [
+            "provider-2/quick-jk-71",
+            "provider-2/quick-jk-74",
+            "provider-2/quick-jk-77"
+        ]
+    );
+    assert_eq!(selected_model(&app), Some("provider-2/quick-jk-71"));
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(selected_model(&app), Some("provider-2/quick-jk-77"));
+    // A longer list keeps the selected model.
+    for _ in 0.."provider-2".len() {
+        update(&mut app, key(KeyCode::Backspace));
+    }
+    assert_eq!(model_names(&app).len(), 9);
+    assert_eq!(selected_model(&app), Some("provider-2/quick-jk-77"));
+
+    // Without a match, the start does not use a model that does not show.
+    type_text(&mut app, "zzz");
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(flash_text(&app), "No model matches \"quick JK-7 zzz\".");
+    assert_eq!(start_form(&app).field, StartField::Model);
+    // The next field removes the filter and keeps the model.
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(model_names(&app).len(), 79);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, given_model("provider-2/quick-jk-77"));
+}
+
+#[test]
+fn the_effort_field_follows_the_levels_of_the_model() {
+    let mut app = with_claude_effort("xhigh");
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    models_loaded(&mut app, "claude", claude_models());
+    let effort = |app: &App| {
+        let form = start_form(app);
+        form.effort().map(|index| match index {
+            0 => "Default".to_owned(),
+            index => form.efforts()[index - 1].clone(),
+        })
+    };
+    let has_effort = |app: &App| start_form(app).fields().contains(&StartField::Effort);
+    // The default model has the levels of the agent definition.
+    assert_eq!(start_form(&app).efforts().len(), 5);
+    assert_eq!(effort(&app).as_deref(), Some("xhigh"), "the setting");
+
+    tab_to(&mut app, StartField::Model);
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(start_form(&app).efforts(), ["low", "high", "xhigh"]);
+    assert_eq!(effort(&app).as_deref(), Some("xhigh"));
+    // Beta does not have the level, so the effort goes back to the default.
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(start_form(&app).efforts(), ["low", "high", "extra"]);
+    assert_eq!(effort(&app).as_deref(), Some("Default"));
+    // Gamma has no levels.
+    update(&mut app, key(KeyCode::Right));
+    assert!(!has_effort(&app));
+    // The level comes back with a model that has it.
+    update(&mut app, key(KeyCode::Left));
+    update(&mut app, key(KeyCode::Left));
+    assert_eq!(effort(&app).as_deref(), Some("xhigh"));
+
+    let start = |app: &mut App| {
+        let cmds = update(app, key(KeyCode::Enter));
+        let (_, options) = start_options(&cmds).expect("start");
+        (options.model.clone(), options.effort.clone())
+    };
+    let of_model = |level: &str| Some(EffortChoice::ModelLevel(level.to_owned()));
+    assert_eq!(start(&mut app), (given_model("model-a"), of_model("xhigh")));
+
+    // A level that only the model has.
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Model);
+    type_text(&mut app, "beta");
+    tab_to(&mut app, StartField::Effort);
+    press(&mut app, 'h');
+    assert_eq!(effort(&app).as_deref(), Some("extra"));
+    assert_eq!(start(&mut app), (given_model("model-b"), of_model("extra")));
+
+    // A model without the level of the setting gets no effort arguments.
+    for name in ["beta", "gamma"] {
+        app.starting.clear();
+        press(&mut app, 't');
+        tab_to(&mut app, StartField::Model);
+        type_text(&mut app, name);
+        let (_, effort) = start(&mut app);
+        assert_eq!(effort, Some(EffortChoice::NoFlag), "{name}");
+    }
+}
+
+#[test]
+fn a_list_that_arrives_late_can_remove_the_active_effort_field() {
+    let mut app = with_claude_model("model-c");
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Effort);
+    press(&mut app, 'l');
+    assert_eq!(start_form(&app).effort(), Some(1));
+    models_loaded(&mut app, "claude", claude_models());
+    assert_eq!(start_form(&app).field, StartField::Model);
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, None, "the setting");
+    assert_eq!(options.effort, None, "no level and no setting");
 }
 
 #[test]
@@ -4161,21 +4485,21 @@ fn a_change_of_the_agent_resets_the_effort() {
     let mut app = with_claude_effort("high");
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
-    assert_eq!(start_form(&app).effort, Some(3), "the setting");
+    assert_eq!(start_form(&app).effort(), Some(3), "the setting");
     tab_to(&mut app, StartField::Effort);
     // The order is Default, low, medium, high, xhigh, max, and it wraps.
     for expected in [4, 5, 0, 1] {
         press(&mut app, 'l');
-        assert_eq!(start_form(&app).effort, Some(expected));
+        assert_eq!(start_form(&app).effort(), Some(expected));
     }
     update(&mut app, key(KeyCode::Left));
     update(&mut app, key(KeyCode::Left));
-    assert_eq!(start_form(&app).effort, Some(5));
+    assert_eq!(start_form(&app).effort(), Some(5));
     tab_to(&mut app, StartField::Start);
     press(&mut app, 'l');
-    assert_eq!(start_form(&app).effort, Some(0), "codex has no setting");
+    assert_eq!(start_form(&app).effort(), Some(0), "codex has no setting");
     press(&mut app, 'h');
-    assert_eq!(start_form(&app).effort, Some(3), "the setting of claude");
+    assert_eq!(start_form(&app).effort(), Some(3), "the setting of claude");
 }
 
 #[test]
@@ -4200,6 +4524,7 @@ fn the_effort_goes_into_a_bead_start_and_a_project_start() {
         size: app.pane_size(),
         allow_more: false,
         agent: Some("codex".to_owned()),
+        model: None,
         effort: level("low"),
     }));
 }
@@ -4226,7 +4551,7 @@ fn the_default_effort_gives_no_flag_against_the_setting() {
     press(&mut app, 't');
     tab_to(&mut app, StartField::Effort);
     press(&mut app, 'h');
-    assert_eq!(start_form(&app).effort, Some(0));
+    assert_eq!(start_form(&app).effort(), Some(0));
     let cmds = update(&mut app, key(KeyCode::Enter));
     let (_, options) = start_options(&cmds).expect("start");
     assert_eq!(options.effort, Some(EffortChoice::NoFlag));
@@ -4247,7 +4572,7 @@ fn a_setting_with_an_unknown_effort_stays_until_the_operator_selects_one() {
     let mut app = with_claude_effort("huge");
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
-    assert_eq!(start_form(&app).effort, None, "no choice is selected");
+    assert_eq!(start_form(&app).effort(), None, "no choice is selected");
     // The start without a change uses the setting, so it gives the error.
     let cmds = update(&mut app, key(KeyCode::Enter));
     let (_, options) = start_options(&cmds).expect("start");
@@ -4258,7 +4583,7 @@ fn a_setting_with_an_unknown_effort_stays_until_the_operator_selects_one() {
         press(&mut app, 't');
         tab_to(&mut app, StartField::Effort);
         press(&mut app, c);
-        assert_eq!(start_form(&app).effort, Some(index));
+        assert_eq!(start_form(&app).effort(), Some(index));
         let cmds = update(&mut app, key(KeyCode::Enter));
         let (_, options) = start_options(&cmds).expect("start");
         assert_eq!(options.effort, effort);

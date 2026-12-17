@@ -163,6 +163,7 @@ mod tests {
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: None,
+            model: None,
             effort: None,
             custom_name: None,
         }

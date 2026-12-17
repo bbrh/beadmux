@@ -511,6 +511,16 @@ pub const START_CHOICE_HINTS: &[(&str, &str)] = &[
     ("esc", "cancel"),
 ];
 
+/// The hints while the model field of the start window is active. The
+/// letters go to the filter.
+pub const START_MODEL_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("a-z", "filter"),
+    ("tab ↑↓", "field"),
+    ("⏎", "start"),
+    ("esc", "cancel"),
+];
+
 /// The hints while the branch field of the start window is active.
 pub const START_BRANCH_HINTS: &[(&str, &str)] =
     &[("tab ↑↓", "field"), ("⏎", "start"), ("esc", "cancel")];

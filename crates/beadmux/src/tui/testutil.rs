@@ -11,7 +11,7 @@ use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
 use beadmux_core::{
-    AgentRegistry, AgentSession, AgentStatus, Config, Worktree, session_name_for_bead,
+    AgentRegistry, AgentSession, AgentStatus, Config, ModelEntry, Worktree, session_name_for_bead,
 };
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -118,6 +118,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: Some(!bead_id.is_empty()),
+            model: None,
             effort: None,
             custom_name: None,
         },
@@ -232,11 +233,31 @@ pub fn press(app: &mut App, c: char) -> Vec<Cmd> {
 }
 
 /// `t`, then `Enter`: starts an agent with the default values of the start
-/// window.
+/// window. Returns the commands of `Enter`.
 pub fn press_start(app: &mut App) -> Vec<Cmd> {
-    let mut cmds = press(app, 't');
-    cmds.extend(update(app, key(KeyCode::Enter)));
-    cmds
+    press(app, 't');
+    update(app, key(KeyCode::Enter))
+}
+
+/// A model of the list of an agent CLI.
+pub fn model(value: &str, name: &str, efforts: Option<&[&str]>) -> ModelEntry {
+    ModelEntry {
+        value: value.to_owned(),
+        name: name.to_owned(),
+        description: None,
+        efforts: efforts.map(|levels| levels.iter().map(|l| (*l).to_owned()).collect()),
+    }
+}
+
+/// The list of the agent `agent` arrives.
+pub fn models_loaded(app: &mut App, agent: &str, models: Vec<ModelEntry>) -> Vec<Cmd> {
+    update(
+        app,
+        Msg::ModelsLoaded {
+            agent: agent.to_owned(),
+            result: Ok(models),
+        },
+    )
 }
 
 /// Types each character of `text`.

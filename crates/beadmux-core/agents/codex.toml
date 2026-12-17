@@ -21,15 +21,25 @@ system_prompt_args = ["-c", "developer_instructions={text_toml}"]
 # sandboxed bead session refuses each mode (see [sandbox]).
 permission_mode_args = ["--sandbox", "{mode}"]
 project_permission_mode = "workspace-write"
+# Codex refuses two models ("cannot be used multiple times").
+model_args = ["--model", "{model}"]
+model_flags = ["--model", "-m"]
 # The quotes make the level a TOML string. The levels are from the model
 # catalog of codex-cli 0.177.4 (`codex debug models --bundled`). Each model
-# has low to xhigh. gpt-5.5 has no max, and gpt-5.5 and the luna models have
-# no ultra. The level persistent is not in the list, because only one model
-# has it. Codex loads a configuration with an unknown level without an error.
+# has low to xhigh, but some models have no max or no ultra. The level
+# persistent is not in the list, because only one model has it. When the
+# operator selects a model, the start window shows the levels of this model.
+# Codex loads a configuration with an unknown level without an error.
 effort_args = ["-c", 'model_reasoning_effort="{effort}"']
 efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
 # `--` keeps a prompt that starts with `-` a prompt.
 prompt_args = ["--", "{prompt}"]
+
+# The model catalog of the account, checked with codex-cli 0.177.4. The
+# models also have their effort levels.
+[models]
+args = ["debug", "models"]
+format = "codex"
 
 # The sandbox of a bead session: a Codex permission profile (beta in Codex
 # 0.170) with the lists of bdm. The commands of Codex can write only the

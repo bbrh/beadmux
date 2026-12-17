@@ -20,13 +20,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tokio::process::Command;
 use tokio::time::{Instant, MissedTickBehavior};
 
+use super::agent_cli::agent_output;
 use super::{OPTION_AGENT_SESSION, Runtime};
 use crate::Result;
 use crate::agent::session_list::{SessionQuery, parse_session_list, select_session};
@@ -213,22 +212,9 @@ async fn run_session_list(
     dir: &Path,
 ) -> std::result::Result<String, String> {
     let shown = || format!("{command} {}", args.join(" "));
-    let mut child = Command::new(command);
-    child
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output = match tokio::time::timeout(LIST_TIMEOUT, child.output()).await {
-        Err(_) => {
-            let secs = LIST_TIMEOUT.as_secs();
-            return Err(format!("{}: no result in {secs}s", shown()));
-        }
-        Ok(Err(err)) => return Err(format!("{}: {err}", shown())),
-        Ok(Ok(output)) => output,
-    };
+    let output = agent_output(command, args, dir, None, LIST_TIMEOUT)
+        .await
+        .map_err(|err| format!("{}: {err}", shown()))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }

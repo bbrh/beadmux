@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::hook::{HookInput, HookStatus};
+use crate::agent::models::ModelFormat;
 use crate::agent::status::PaneStatus;
 use crate::config::is_env_name;
 use crate::error::{CoreError, Result, io_err};
@@ -42,9 +43,16 @@ const BUILTIN: &[(&str, &str)] = &[
 /// system_prompt_args = ["--append-system-prompt", "{text}"]  # optional
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
 /// project_permission_mode = "default"                        # optional
+/// model_args = ["--model", "{model}"]                        # optional
+/// model_flags = ["--model", "-m"]                            # optional, needs model_args
 /// effort_args = ["--effort", "{effort}"]                     # optional
 /// efforts = ["low", "medium", "high"]                        # needed with effort_args
 /// prompt_args = ["{prompt}"]                                 # default ["{prompt}"]
+///
+/// [models]                          # optional, needs launch.model_args
+/// args = ["debug", "models"]        # `<command> <args>` writes the model list
+/// stdin = "..."                     # optional input of the command
+/// format = "codex"                  # claude, codex or lines
 ///
 /// [[hooks]]                         # one entry per matcher group
 /// event = "PreToolUse"              # the hook event name of the agent
@@ -103,6 +111,13 @@ const BUILTIN: &[(&str, &str)] = &[
 /// instead of `{text}`: the text as a TOML string, for an agent that reads
 /// the value of a flag as TOML.
 ///
+/// `model_args` give the model that the operator selected. `model_flags` are
+/// the flags that can give a model in the configured `args`. A start with a
+/// selected model removes these flags and their values from `args`, because
+/// an agent can refuse two models. `[models]` ([`ModelsDef`]) tells how to
+/// get the list of the models for the start window. Without it, the model
+/// comes only from `agents.<id>.model` and from `bdm start --model`.
+///
 /// `[sandbox]` tells how a bead agent session starts in a sandbox
 /// ([`SandboxDef`]). Without it, the agent cannot start with the sandbox on.
 ///
@@ -129,6 +144,10 @@ pub struct AgentDef {
     pub epic_prompt: Option<String>,
     /// The launch arguments.
     pub launch: LaunchDef,
+    /// The command that lists the models of the agent. `None`: `bdm` does
+    /// not know the models.
+    #[serde(default)]
+    pub models: Option<ModelsDef>,
     /// The pane rule defaults.
     #[serde(default)]
     pub pane: PaneDef,
@@ -381,7 +400,7 @@ impl SandboxDef {
             ));
         }
         for (flag, template) in &self.config_flags {
-            if flag.len() < 2 || !flag.starts_with('-') || flag.contains(char::is_whitespace) {
+            if !is_flag(flag) {
                 return Err(format!(
                     "sandbox.config_flags has {flag:?}, which is not a flag"
                 ));
@@ -448,6 +467,11 @@ fn sets_key(text: &str, key: &str) -> bool {
         || key
             .match_indices('.')
             .any(|(end, _)| sets(&key[..end], &['=']))
+}
+
+/// True for the name of a flag, for example `-m` or `--model`.
+fn is_flag(text: &str) -> bool {
+    text.len() >= 2 && text.starts_with('-') && !text.contains(char::is_whitespace)
 }
 
 /// The value of `flag` in `arg`, or in `next` when `arg` is the flag only,
@@ -557,6 +581,14 @@ pub struct LaunchDef {
     /// gives no flag: the agent uses its own settings.
     #[serde(default)]
     pub project_permission_mode: Option<String>,
+    /// Arguments that give the model, with `{model}`. Empty means that the
+    /// agent has no model choice.
+    #[serde(default)]
+    pub model_args: Vec<String>,
+    /// The flags that give a model in the configured `args`, for example
+    /// `--model` and `-m` ([`LaunchDef::args_without_model`]).
+    #[serde(default)]
+    pub model_flags: Vec<String>,
     /// Arguments that give the effort, with `{effort}`. Empty means that
     /// the agent has no effort levels.
     #[serde(default)]
@@ -592,6 +624,46 @@ impl LaunchDef {
             .iter()
             .any(|a| SESSION_ID_PLACEHOLDERS.iter().any(|p| a.contains(p)))
     }
+
+    /// True when the agent can get a model from `bdm`.
+    pub fn takes_model(&self) -> bool {
+        !self.model_args.is_empty()
+    }
+
+    /// The configured `args` without the `model_flags` and their values:
+    /// `--flag value`, `--flag=value`, and for a short flag also `-xvalue`.
+    pub fn args_without_model(&self, args: &[String]) -> Vec<String> {
+        let mut kept = Vec::with_capacity(args.len());
+        let mut rest = args.iter();
+        while let Some(arg) = rest.next() {
+            if self.model_flags.contains(arg) {
+                rest.next();
+            } else if !self
+                .model_flags
+                .iter()
+                .any(|flag| flag_value(arg, None, flag).is_some())
+            {
+                kept.push(arg.clone());
+            }
+        }
+        kept
+    }
+}
+
+/// The `[models]` table of an agent definition: the command that lists the
+/// models that the agent can use, with the account and the settings of the
+/// user ([`crate::agent::models`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelsDef {
+    /// The arguments of the command. It must not send a prompt to a model.
+    pub args: Vec<String>,
+    /// The text that the command gets on its standard input. `None`: the
+    /// command gets no input.
+    #[serde(default)]
+    pub stdin: Option<String>,
+    /// The format of the output.
+    pub format: ModelFormat,
 }
 
 /// The placeholders of the agent session id in `resume_args`. `{uuid}` is
@@ -743,7 +815,7 @@ impl AgentDef {
             return fail("the epic_prompt is empty".to_string());
         }
         let launch = &self.launch;
-        let checks: [(&str, &[String], &[&str]); 6] = [
+        let checks: [(&str, &[String], &[&str]); 7] = [
             ("session_id_args", &launch.session_id_args, &["{uuid}"]),
             ("settings_args", &launch.settings_args, &["{path}"]),
             (
@@ -756,6 +828,7 @@ impl AgentDef {
                 &launch.permission_mode_args,
                 &["{mode}"],
             ),
+            ("model_args", &launch.model_args, &["{model}"]),
             ("effort_args", &launch.effort_args, &["{effort}"]),
             ("prompt_args", &launch.prompt_args, &["{prompt}"]),
         ];
@@ -797,6 +870,19 @@ impl AgentDef {
                 );
             }
             _ => {}
+        }
+        if !launch.takes_model() && (!launch.model_flags.is_empty() || self.models.is_some()) {
+            return fail("launch.model_flags and models need launch.model_args".to_string());
+        }
+        if let Some(flag) = launch.model_flags.iter().find(|flag| !is_flag(flag)) {
+            return fail(format!(
+                "launch.model_flags has {flag:?}, which is not a flag"
+            ));
+        }
+        if let Some(models) = &self.models
+            && (models.args.is_empty() || models.args.iter().any(String::is_empty))
+        {
+            return fail("models.args is empty or has an empty element".to_string());
         }
         if launch.effort_args.is_empty() != launch.efforts.is_empty() {
             return fail("launch.effort_args and launch.efforts need each other".to_string());
@@ -977,6 +1063,23 @@ mod tests {
             def.launch.project_permission_mode.as_deref(),
             Some("default")
         );
+        assert_eq!(def.launch.model_args, vec!["--model", "{model}"]);
+        assert_eq!(def.launch.model_flags, vec!["--model"]);
+        let models = def.models.as_ref().unwrap();
+        assert_eq!(models.format, ModelFormat::Claude);
+        // The command does not load the settings of the project and runs no
+        // hooks. The input is one line of JSON.
+        for args in [
+            ["--setting-sources", "user"],
+            ["--settings", "{\"disableAllHooks\":true}"],
+        ] {
+            assert!(models.args.windows(2).any(|pair| pair == args), "{args:?}");
+        }
+        let input = models.stdin.as_deref().unwrap();
+        assert_eq!(input.matches('\n').count(), 1);
+        assert!(input.ends_with('\n'));
+        let input: serde_json::Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input["request"]["subtype"], "initialize");
         assert_eq!(def.launch.effort_args, vec!["--effort", "{effort}"]);
         assert_eq!(
             def.launch.efforts,
@@ -1030,6 +1133,10 @@ mod tests {
             codex.launch.project_permission_mode.as_deref(),
             Some("workspace-write")
         );
+        let models = codex.models.as_ref().unwrap();
+        assert_eq!(models.args, vec!["debug", "models"]);
+        assert_eq!((models.format, &models.stdin), (ModelFormat::Codex, &None));
+        assert_eq!(codex.launch.model_args, vec!["--model", "{model}"]);
         assert_eq!(
             codex.launch.efforts,
             vec!["low", "medium", "high", "xhigh", "max", "ultra"]
@@ -1063,6 +1170,10 @@ mod tests {
         assert!(opencode.launch.system_prompt_args.is_empty());
         assert!(opencode.launch.permission_mode_args.is_empty());
         assert_eq!(opencode.launch.project_permission_mode, None);
+        assert_eq!(opencode.launch.model_args, vec!["--model", "{model}"]);
+        let models = opencode.models.as_ref().unwrap();
+        assert_eq!(models.args, vec!["models"]);
+        assert_eq!(models.format, ModelFormat::Lines);
         assert!(opencode.launch.effort_args.is_empty());
         assert!(opencode.launch.efforts.is_empty());
         assert_eq!(opencode.launch.prompt_args, vec!["--prompt={prompt}"]);
@@ -1156,6 +1267,14 @@ mod tests {
             base.replace("session_id_args = [\"--session-id\", \"{uuid}\"]\n", "")
                 .replace("[launch]\n", "[launch]\nsession_list_args = [\"\"]\n"),
             base.replace("[\"--effort\", \"{effort}\"]", "[\"--effort\"]"),
+            base.replace("[\"--model\", \"{model}\"]", "[\"--model\"]"),
+            base.replace("model_flags = [\"--model\"]", "model_flags = [\"model\"]"),
+            // `model_flags` and `[models]` need `model_args`.
+            base.replace("model_args = [\"--model\", \"{model}\"]\n", ""),
+            base.replace("model_args = [\"--model\", \"{model}\"]\n", "")
+                .replace("model_flags = [\"--model\"]\n", ""),
+            base.replace("  \"-p\",\n", "  \"\",\n"),
+            base.replace("format = \"claude\"", "format = \"xml\""),
             // The effort arguments and the levels need each other.
             base.replace("effort_args = [\"--effort\", \"{effort}\"]\n", ""),
             base.replace(EFFORTS, "efforts = []\n"),
@@ -1195,6 +1314,8 @@ mod tests {
         .unwrap();
         assert_eq!(def.launch.prompt_args, vec!["{prompt}"]);
         assert_eq!(def.launch.project_permission_mode, None);
+        assert!(!def.launch.takes_model());
+        assert_eq!(def.models, None);
         assert!(def.launch.effort_args.is_empty());
         assert!(def.launch.efforts.is_empty());
         assert_eq!(def.epic_prompt, None);
