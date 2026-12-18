@@ -223,6 +223,76 @@ fn the_view_closes_when_the_selection_changes() {
 }
 
 #[test]
+fn the_view_closes_when_the_right_panel_is_not_on_the_screen() {
+    let tab = key(KeyCode::Tab);
+    // The width of the screen, and the messages that hide the right panel.
+    let cases = [
+        (80, vec![tab.clone()]),
+        (120, vec![testutil::ctrl('z'), tab]),
+        (120, vec![Msg::Resize(80, 30)]),
+    ];
+    for (width, hide) in cases {
+        let label = format!("{width}: {hide:?}");
+        let mut app = with_prs(width, 30);
+        select_pr(&mut app, 7);
+        // On a narrow screen, the diff loads when the right panel shows.
+        press(&mut app, 'd');
+        update(&mut app, loaded_msg(7, PATCH));
+        press(&mut app, 'j');
+        assert_eq!(app.diff_scroll(), 1, "{label}");
+        for msg in hide {
+            assert!(app.diff_view.is_some() && app.right_visible(), "{label}");
+            update(&mut app, msg);
+        }
+        assert!(!app.right_visible(), "{label}");
+        assert!(app.diff_view.is_none(), "{label}");
+        let text = screen(&app);
+        assert!(
+            !text.contains("esc close"),
+            "the tree hints, {label}: {text}"
+        );
+        assert_eq!(
+            app.selected_pr().map(PrItem::number),
+            Some(7),
+            "the row stays, {label}"
+        );
+
+        // `d` opens the view again at the top.
+        press(&mut app, 'd');
+        assert!(app.diff_view.is_some() && app.right_visible(), "{label}");
+        assert_eq!(app.diff_scroll(), 0, "{label}");
+        update(&mut app, key(KeyCode::Tab));
+        press(&mut app, 'j');
+        assert!(app.diff_view.is_none(), "{label}");
+        assert_ne!(
+            app.selected_pr().map(PrItem::number),
+            Some(7),
+            "j moves the selection, {label}"
+        );
+    }
+}
+
+#[test]
+fn tab_in_the_diff_view_of_an_agent_shows_the_tree_panel_at_once() {
+    let mut app = loaded(80, 30);
+    let (list, name) = branch_sessions(Some("abc"));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    select(&mut app, "bdtest-hkd.2");
+    assert!(app.has_views());
+    press(&mut app, 'd');
+    let target = app.diff_view.as_ref().map(|view| view.target.clone());
+    assert_eq!(target, Some(DiffTarget::Branch(name)));
+    assert_eq!(app.panel, Panel::Right);
+    let view = app.right_view();
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.panel, Panel::Tree, "one Tab shows the tree panel");
+    assert!(app.diff_view.is_none());
+    assert_eq!(app.right_view(), view, "the view under the diff stays");
+    press(&mut app, 'j');
+    assert_ne!(app.selected_id().map(BeadId::as_str), Some("bdtest-hkd.2"));
+}
+
+#[test]
 fn the_filter_output_shows_and_a_new_width_runs_the_filter_again() {
     let mut app = with_diff();
     let cmds = press(&mut app, 'd');
@@ -301,9 +371,10 @@ fn an_empty_filter_setting_runs_no_filter() {
     assert!(screen(&app).contains("+new"));
 }
 
-#[test]
-fn an_agent_with_a_worktree_shows_the_diff_of_its_branch() {
-    let mut app = loaded(120, 30);
+/// The sessions of [`testutil::sessions`] with a worktree for the agent on
+/// `bdtest-hkd.2`, and the name of its session. `head` is the head commit
+/// of the branch.
+fn branch_sessions(head: Option<&str>) -> (Vec<SessionView>, String) {
     let mut list = testutil::sessions().as_ref().clone();
     let view = list
         .iter_mut()
@@ -315,21 +386,26 @@ fn an_agent_with_a_worktree_shows_the_diff_of_its_branch() {
         branch: "bead/bdtest-hkd.2".to_owned(),
         chosen: false,
     });
-    let counts = |head: Option<&str>| WorktreeCounts {
+    view.worktree_state = Some(WorktreeState::Known(WorktreeCounts {
         base: "main".to_owned(),
         head: head.map(str::to_owned),
         ..WorktreeCounts::default()
-    };
-    view.worktree_state = Some(WorktreeState::Known(counts(None)));
-    update(&mut app, Msg::Sessions(Arc::new(list.clone())));
+    }));
+    (list, name)
+}
+
+#[test]
+fn an_agent_with_a_worktree_shows_the_diff_of_its_branch() {
+    let mut app = loaded(120, 30);
+    let (list, name) = branch_sessions(None);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
     select(&mut app, "bdtest-hkd.2");
     let cmds = press(&mut app, 'd');
     assert_eq!(app.diff_target(), Some(DiffTarget::Branch(name.clone())));
     assert_eq!(load_of(&cmds), None);
     assert!(screen(&app).contains("The head commit of the branch is not known"));
 
-    let view = list.iter_mut().find(|s| s.session.name == name).unwrap();
-    view.worktree_state = Some(WorktreeState::Known(counts(Some("abc"))));
+    let (list, _) = branch_sessions(Some("abc"));
     let cmds = update(&mut app, Msg::Sessions(Arc::new(list)));
     assert_eq!(
         load_of(&cmds),

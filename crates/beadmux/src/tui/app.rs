@@ -3186,6 +3186,10 @@ impl App {
         }
     }
 
+    /// `Tab`: with two panels, the other view of the right panel. In a
+    /// one-panel layout: the right panel, its other view, and the tree
+    /// panel again. The diff view covers both views, so `Tab` there shows
+    /// the tree panel, and [`App::sync_diff`] closes the hidden diff view.
     fn tab(&mut self) {
         if self.one_panel() {
             match self.panel {
@@ -3193,7 +3197,9 @@ impl App {
                     self.panel = Panel::Right;
                     self.narrow_toggled = false;
                 }
-                Panel::Right if self.has_views() && !self.narrow_toggled => {
+                Panel::Right
+                    if self.has_views() && !self.narrow_toggled && self.diff_view.is_none() =>
+                {
                     self.toggle_view();
                     self.narrow_toggled = true;
                 }
