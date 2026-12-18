@@ -245,14 +245,17 @@ impl App {
         (self.right_view() == PanelView::Details).then_some(DiffTarget::Pr(pr.number))
     }
 
-    /// Closes the diff view when its row is not selected or an agent has
-    /// the live focus. Loads the diff that the right panel shows, when the
-    /// cache does not have it for the head commit. Runs the filter for the
-    /// open diff view when the cache does not have its output for the panel
-    /// width. One filter run at a time for each diff.
+    /// Closes the diff view when its row is not selected, when an agent has
+    /// the live focus, and when the right panel is not on the screen: a
+    /// hidden view never has the keys. Loads the diff that the right panel
+    /// shows, when the cache does not have it for the head commit. Runs the
+    /// filter for the open diff view when the cache does not have its
+    /// output for the panel width. One filter run at a time for each diff.
     pub(super) fn sync_diff(&mut self, cmds: &mut Vec<Cmd>) {
         if let Some(view) = &self.diff_view
-            && (self.focus.is_some() || self.diff_target().as_ref() != Some(&view.target))
+            && (self.focus.is_some()
+                || !self.right_visible()
+                || self.diff_target().as_ref() != Some(&view.target))
         {
             self.diff_view = None;
         }

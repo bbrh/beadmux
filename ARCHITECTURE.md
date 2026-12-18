@@ -3342,11 +3342,12 @@ load.
 
 **The diff view.** `d` opens the diff view in the right panel
 (`App::diff_view`), in place of the Agent view or the Details view, and
-`d` or `Esc` closes it. It is not a value of `PanelView`: `Tab` and
-`ui.default_view` do not know it. The first line is the title: `diff`, the
-position of the file at the top of the view, its path and its counts, for
-example `diff · 2/7 · src/store.rs  +12 -3`. The lines of all files follow
-as one text.
+`d` or `Esc` closes it. It is not a value of `PanelView`:
+`ui.default_view` does not know it, and with two panels `Tab` changes the
+view under it. The first line is the title: `diff`, the position of the
+file at the top of the view, its path and its counts, for example
+`diff · 2/7 · src/store.rs  +12 -3`. The lines of all files follow as one
+text.
 
 | Key | Action |
 | --- | --- |
@@ -3355,13 +3356,20 @@ as one text.
 | `g` `G`, `Home` `End` | Go to the start or to the end. |
 | `]` `[` | Go to the next file, or to the start of the file at the top and then to the previous file. |
 | `d`, `Esc` | Close the view. |
+| `Tab` in a one-panel layout | Close the view and show the tree panel. |
 
 The scroll ends when the last line is at the bottom of the panel, or when
 the last file starts at the top, so `]` reaches each file. All other keys
 keep their action. The view closes when the selection changes, when its
-row has another target, and when an agent gets the live focus. On a narrow
-screen, `d` also shows the right panel. A text selection in the view copies
-the text of the screen (9.9).
+row has another target, and when an agent gets the live focus. In a
+one-panel layout (the narrow layout or the full-screen mode, 9.14), `d`
+also shows the right panel.
+
+`App::sync_diff` also closes the view when the right panel is not on the
+screen. Thus a hidden view never has the keys. `Tab` closes the view in a
+one-panel layout, and the scroll position goes away. A wide screen that
+becomes narrow also closes the view when the tree panel is active. A text
+selection in the view copies the text of the screen (9.9).
 
 **The colors.** The setting `ui.diff_filter` is the program that colors a
 patch, with its arguments. The default is `["delta"]`. While the diff view
