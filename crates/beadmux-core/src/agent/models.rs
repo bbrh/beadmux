@@ -253,7 +253,46 @@ mod tests {
         );
     }
 
-    /// Hand-written lines, not a recorded output.
+    /// The output of Claude Code 2.1.353 is one line, the `control_response`.
+    /// The fixture has only its models: the other fields of the answer have
+    /// the data of the account.
+    #[test]
+    fn the_recorded_list_of_claude() {
+        let models = ModelFormat::Claude.parse(&fixture("claude.jsonl"));
+        // Without `default`. The nine models from `claude-fable-5-1` on have
+        // `overflow`.
+        assert_eq!(
+            values(&models),
+            [
+                "opus",
+                "fable",
+                "sonnet",
+                "haiku",
+                "claude-fable-5-1",
+                "claude-haiku-4-5-20251001",
+                "claude-sonnet-5",
+                "claude-opus-5",
+                "claude-fable-5",
+                "claude-opus-4-8",
+                "claude-opus-4-7",
+                "claude-opus-4-6",
+                "claude-sonnet-4-6",
+            ]
+        );
+        assert_eq!(models[0].name, "Opus 5.5");
+        assert_eq!(
+            models[0].description.as_deref(),
+            Some("For complex work and everyday tasks")
+        );
+        let efforts = |value: &str| model(&models, value).efforts.clone().unwrap();
+        assert_eq!(efforts("fable"), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(efforts("claude-opus-4-6"), ["low", "medium", "high", "max"]);
+        // Haiku 4.5 has no `supportedEffortLevels`.
+        assert!(efforts("claude-haiku-4-5-20251001").is_empty());
+    }
+
+    /// Hand-written lines. The recorded list already has the models with
+    /// `overflow` last, and it has no line before the `control_response`.
     #[test]
     fn the_list_of_claude_has_no_default_and_the_overflow_models_last() {
         let text = concat!(
