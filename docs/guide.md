@@ -316,6 +316,27 @@ commit gives `±` again.
   (project)  bdm-root-app-2  bdm-root-app  Running  2m
   ```
 
+  In the section `⌂ Project root`, the row of a helper session is directly
+  below the row of its owner, with more indent. The helper rows of one
+  owner show the oldest first. A helper row shows the status glyph, the
+  label, the status and the age, as the other session rows:
+
+  ```text
+  ⌂ Project root · main · 3 changed
+    ● Plan the release                 Running  1m
+      ◆ codex · started 09:12          Waiting 12m
+      ○ Review #7                      Idle     5m
+    ○ claude · started 08:40           Idle     2h
+  ```
+
+  `j` `k`, the wheel, a click, `[` `]` and `n` `N` go through the rows in
+  this order. `Enter`, `f`, `x`, `r`, `D`, `E`, `Tab` and `Alt-Tab` work on
+  a helper row as on the other session rows. The Agent view of a helper
+  session shows `helper of <owner>` after the tmux session name. When the
+  record of the owner is gone, the helper session has a row of its own, in
+  the order of the start time. A helper session of a bead or of a pull
+  request stays below its bead or on its pull request row.
+
   A resume keeps the owner. A stop or a removal of the owner does not
   change its helper sessions. The TUI starts sessions without an owner.
   The agent of the owner waits for a helper session with

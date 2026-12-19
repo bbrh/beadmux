@@ -3594,6 +3594,180 @@ fn n_goes_to_a_waiting_project_session() {
     assert!(!app.title_selected());
 }
 
+/// A helper session of `owner` in the project root.
+fn helper_session(status: AgentStatus, minute: i64, owner: &str) -> SessionView {
+    let mut view = project_session(status, minute);
+    view.session.owner = Some(owner.to_owned());
+    view
+}
+
+/// The session names of the project section in the drawn order, with `+`
+/// before the name of a helper row.
+fn project_rows(app: &App) -> Vec<String> {
+    app.project_sessions()
+        .iter()
+        .map(|row| {
+            let mark = if row.helper { "+" } else { "" };
+            format!("{mark}{}", row.view.session.name)
+        })
+        .collect()
+}
+
+#[test]
+fn j_and_k_go_through_the_helper_rows_below_their_owner() {
+    let mut app = loaded(120, 30);
+    let mut list = sessions().as_ref().clone();
+    list.extend([
+        project_session(AgentStatus::Running, 0),
+        project_session(AgentStatus::Idle, 1),
+        helper_session(AgentStatus::Waiting, 2, "bdm-root-demo"),
+        helper_session(AgentStatus::Idle, 3, "bdm-root-demo"),
+    ]);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(
+        project_rows(&app),
+        [
+            "bdm-root-demo",
+            "+bdm-root-demo-2",
+            "+bdm-root-demo-3",
+            "bdm-root-demo-1"
+        ]
+    );
+
+    press(&mut app, 'g');
+    let mut down = Vec::new();
+    for _ in 0..4 {
+        press(&mut app, 'j');
+        assert_eq!(app.project_row(), Some(ProjectRow::Session));
+        down.push(selected_name(&app));
+    }
+    assert_eq!(
+        down,
+        [
+            "bdm-root-demo",
+            "bdm-root-demo-2",
+            "bdm-root-demo-3",
+            "bdm-root-demo-1"
+        ],
+        "j selects the rows in the drawn order"
+    );
+    press(&mut app, 'j');
+    assert!(app.map_selected());
+    let mut up = Vec::new();
+    for _ in 0..4 {
+        press(&mut app, 'k');
+        up.push(selected_name(&app));
+    }
+    down.reverse();
+    assert_eq!(up, down, "k selects the rows in the opposite order");
+    press(&mut app, 'k');
+    assert!(app.title_selected());
+
+    // On a helper row, the selected session of the section is the helper
+    // session.
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(app.project_index(), Some(1));
+    assert_eq!(
+        app.session_for(&PROJECT_ID)
+            .map(|s| s.session.name.as_str()),
+        Some("bdm-root-demo-2")
+    );
+    assert_eq!(selected_name(&app), "bdm-root-demo-2");
+    assert_eq!(app.session_position(), Some((2, 4)));
+    assert_eq!(app.right_view(), PanelView::Agent);
+    update(&mut app, key(KeyCode::Tab));
+    assert!(app.summary_visible(), "Tab works on a helper row");
+    update(&mut app, key(KeyCode::Tab));
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.focus,
+        Some(Focus {
+            bead: PROJECT_ID.clone(),
+            name: "bdm-root-demo-2".to_owned(),
+        })
+    );
+    update(&mut app, ctrl('q'));
+    assert!(press(&mut app, 'x').is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmStop { bead, name }) if *bead == PROJECT_ID && name == "bdm-root-demo-2"
+    ));
+    update(&mut app, key(KeyCode::Esc));
+
+    // `]` and `[` follow the drawn order.
+    press(&mut app, ']');
+    assert_eq!(selected_name(&app), "bdm-root-demo-3");
+    press(&mut app, ']');
+    assert_eq!(selected_name(&app), "bdm-root-demo-1");
+    press(&mut app, '[');
+    assert_eq!(selected_name(&app), "bdm-root-demo-3");
+
+    // `n` from the title row goes to the waiting helper session.
+    press(&mut app, 'g');
+    press(&mut app, 'n');
+    assert_eq!(selected_name(&app), "bdm-root-demo-2");
+    assert_eq!(app.project_index(), Some(1));
+}
+
+#[test]
+fn the_project_window_contains_a_selected_helper_row() {
+    // The tree panel has 24 lines: the section shows 8 session rows.
+    let mut app = loaded(120, 28);
+    let mut list = sessions().as_ref().clone();
+    list.extend((0..11).map(|i| project_session(AgentStatus::Idle, i)));
+    // The newest session is a helper of the oldest one, so its row is the
+    // second row.
+    list.push(helper_session(AgentStatus::Idle, 11, "bdm-root-demo"));
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(project_rows(&app)[1], "+bdm-root-demo-11");
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(selected_name(&app), "bdm-root-demo-11");
+    assert_eq!(app.project_index(), Some(1));
+    assert_eq!(app.project_window(), 0..8);
+    // The last row is the newest session without an owner.
+    for _ in 0..10 {
+        press(&mut app, 'j');
+    }
+    assert_eq!(selected_name(&app), "bdm-root-demo-10");
+    assert_eq!(app.project_index(), Some(11));
+    assert_eq!(app.project_window(), 4..12);
+}
+
+#[test]
+fn a_helper_session_without_the_record_of_its_owner_has_a_row_of_its_own() {
+    let mut app = loaded(120, 30);
+    let list = vec![
+        project_session(AgentStatus::Idle, 0),
+        // The record of the owner is gone.
+        helper_session(AgentStatus::Idle, 2, "bdm-root-gone"),
+        project_session(AgentStatus::Idle, 3),
+        helper_session(AgentStatus::Idle, 4, "bdm-root-demo"),
+        // The owner is a helper session, which has no helper rows.
+        helper_session(AgentStatus::Idle, 5, "bdm-root-demo-4"),
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(
+        project_rows(&app),
+        [
+            "bdm-root-demo",
+            "+bdm-root-demo-4",
+            "bdm-root-demo-2",
+            "bdm-root-demo-3",
+            "bdm-root-demo-5"
+        ],
+        "the rows of their own are in the order of the start time"
+    );
+    // `j` and the drawn rows use the same order.
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(selected_name(&app), "bdm-root-demo-2");
+}
+
 #[test]
 fn a_waiting_project_session_gives_a_desktop_notification() {
     let mut init = testutil::init(120, 30);

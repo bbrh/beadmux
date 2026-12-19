@@ -264,6 +264,43 @@ fn a_click_on_the_project_section_selects_a_row_and_starts_no_agent() {
 }
 
 #[test]
+fn a_click_on_a_helper_row_selects_it_and_enter_gives_it_the_focus() {
+    let mut app = loaded(120, 30);
+    let tree = tree_area(&app);
+    let mut helper = root_session(2);
+    helper.session.owner = Some("bdm-root-demo-0".to_owned());
+    let list = vec![root_session(0), root_session(1), helper];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    // The helper row is below the row of its owner.
+    let (_, owner) = locate(&app, "Root 0", tree);
+    let (x, y) = locate(&app, "Root 2", tree);
+    assert_eq!(y, owner + 1);
+    assert_eq!(locate(&app, "Root 1", tree).1, owner + 2);
+    assert_eq!(x, locate(&app, "Root 0", tree).0 + 2, "more indent");
+
+    let cmds = click(&mut app, (x, y));
+    assert!(!starts_something(&cmds));
+    assert_eq!(app.project_row(), Some(ProjectRow::Session));
+    assert_eq!(app.project_index(), Some(1));
+    let name = app.selected_session().map(|s| s.session.name.clone());
+    assert_eq!(name.as_deref(), Some("bdm-root-demo-2"));
+    assert!(app.focus.is_none(), "a click gives no focus");
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.focus,
+        Some(Focus {
+            bead: PROJECT_ID.clone(),
+            name: "bdm-root-demo-2".to_owned(),
+        })
+    );
+    update(&mut app, ctrl('q'));
+    click_on(&mut app, "Root 1", tree);
+    assert_eq!(app.project_index(), Some(2));
+    let name = app.selected_session().map(|s| s.session.name.clone());
+    assert_eq!(name.as_deref(), Some("bdm-root-demo-1"));
+}
+
+#[test]
 fn a_click_outside_the_rows_has_no_effect() {
     let mut app = loaded(120, 30);
     let tree = tree_area(&app);

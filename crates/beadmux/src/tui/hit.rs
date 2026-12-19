@@ -26,7 +26,8 @@ const INDENT: usize = 2;
 pub enum TreeLine {
     /// The title row `⌂ Project root`.
     ProjectTitle,
-    /// A project session row: the position in the project sessions.
+    /// A session row of the project section: the position in
+    /// [`App::project_sessions`].
     ProjectSession(usize),
     /// The start row of the project section without a session.
     ProjectStart,
@@ -229,7 +230,8 @@ pub fn title_tabs(app: &App, left: u16, right: u16) -> Option<TitleTabs> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     ProjectTitle,
-    /// A project session row: the position in the project sessions.
+    /// A session row of the project section: the position in
+    /// [`App::project_sessions`].
     ProjectSession(usize),
     ProjectStart,
     /// The row `Map of the beads`.

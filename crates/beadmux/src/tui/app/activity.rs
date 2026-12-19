@@ -4,7 +4,7 @@ use beadmux_beads::BeadId;
 use beadmux_core::activity::Subject;
 use crossterm::event::KeyCode;
 
-use super::{App, Level, PROJECT_ID, Panel, owner_of, review_key, review_number};
+use super::{App, Level, PROJECT_ID, Panel, review_key, review_number, row_key_of};
 
 impl App {
     pub(super) fn on_activity_key(&mut self, key: KeyCode) -> bool {
@@ -37,7 +37,7 @@ impl App {
     }
 
     fn open_activity_item(&mut self) {
-        let (owner, session) = match self.activity_subject() {
+        let (row_key, session) = match self.activity_subject() {
             Some(Subject::Bead(bead)) => (bead.id.clone(), None),
             Some(Subject::PullRequest { number, bead, .. }) => {
                 // A merged pull request can still have a row for its review agents.
@@ -54,17 +54,17 @@ impl App {
                 }
             }
             Some(Subject::Session(view)) => {
-                (owner_of(&view.session), Some(view.session.name.clone()))
+                (row_key_of(&view.session), Some(view.session.name.clone()))
             }
             None => return,
         };
-        if owner != PROJECT_ID && review_number(&owner).is_none() && !self.show_bead(&owner) {
+        if row_key != PROJECT_ID && review_number(&row_key).is_none() && !self.show_bead(&row_key) {
             return;
         }
         self.end_activity_focus();
-        self.select_owner(&owner);
+        self.select_row_key(&row_key);
         if let Some(name) = session {
-            self.choose_session(owner, name);
+            self.choose_session(row_key, name);
         }
     }
 }

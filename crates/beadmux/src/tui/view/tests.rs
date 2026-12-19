@@ -1194,6 +1194,141 @@ fn project_section_shows_the_pane_titles_the_ages_and_the_git_state() {
     assert_snapshot!(format!("{wide}\n{narrow}\n{narrower}"));
 }
 
+/// A project session of `agent` that started `started` minutes before the
+/// clock. With `owner`, it is a helper session.
+fn helper_session(
+    name: &str,
+    agent: &str,
+    status: AgentStatus,
+    started: i64,
+    idle: i64,
+    owner: Option<&str>,
+) -> beadmux_core::runtime::SessionView {
+    let mut view = project_session(name, status, None, idle);
+    view.session.agent = agent.to_owned();
+    view.session.created_at = clock() - chrono::TimeDelta::minutes(started);
+    view.session.owner = owner.map(str::to_owned);
+    view
+}
+
+/// The project section of ARCHITECTURE 9.7: the owner `bdm-root-demo` with
+/// two helper sessions, and one more project session that started before
+/// the helper sessions.
+fn helper_app(width: u16) -> App {
+    let mut app = loaded(width, 24);
+    let owner = Some("bdm-root-demo");
+    let mut first = helper_session("bdm-root-demo", "claude", AgentStatus::Running, 94, 1, None);
+    first.pane_title = Some("Plan the release".to_owned());
+    let mut review = helper_session("bdm-root-demo-4", "claude", AgentStatus::Idle, 34, 5, owner);
+    review.session.custom_name = Some("Review #7".to_owned());
+    let list = vec![
+        first,
+        helper_session(
+            "bdm-root-demo-2",
+            "claude",
+            AgentStatus::Idle,
+            84,
+            120,
+            None,
+        ),
+        helper_session(
+            "bdm-root-demo-3",
+            "codex",
+            AgentStatus::Waiting,
+            52,
+            12,
+            owner,
+        ),
+        review,
+    ];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let root = beadmux_core::RootState {
+        branch: Some("main".to_owned()),
+        uncommitted: 3,
+    };
+    update(&mut app, Msg::RootState(Some(root)));
+    app
+}
+
+/// The first column of `text` on the line `y` of the screen.
+fn column_of(buf: &ratatui::buffer::Buffer, y: u16, text: &str) -> Option<u16> {
+    let chars: Vec<String> = text.chars().map(String::from).collect();
+    let len = u16::try_from(chars.len()).ok()?;
+    (0..buf.area.width.saturating_sub(len))
+        .find(|&x| (0..len).all(|i| buf[(x + i, y)].symbol() == chars[usize::from(i)]))
+}
+
+#[test]
+fn project_section_shows_the_helper_sessions_below_their_owner() {
+    let mut app = helper_app(140);
+    // The title row, then the first helper row.
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let tree = app.areas().tree.unwrap();
+    let rows = [
+        ("  ● Plan the release", "Running"),
+        ("    ◆ codex · started 09:12", "Waiting"),
+        ("    ○ Review #7", "Idle"),
+        ("  ○ claude · started 08:40", "Idle"),
+    ];
+    let mut status_columns = Vec::new();
+    let mut ends = Vec::new();
+    for (y, (label, status)) in (tree.y + 1..).zip(rows) {
+        assert_eq!(
+            column_of(buf, y, label),
+            Some(tree.x),
+            "line {y}:\n{}",
+            draw(&app)
+        );
+        let status_x = column_of(buf, y, status).filter(|&x| x < tree.right());
+        assert!(status_x.is_some(), "no status on line {y}");
+        status_columns.push(status_x);
+        let end = (tree.x..tree.right())
+            .rev()
+            .find(|&x| buf[(x, y)].symbol() != " ");
+        ends.push(end);
+    }
+    assert!(
+        status_columns.iter().all(|&x| x == status_columns[0]),
+        "the statuses are in one column: {status_columns:?}"
+    );
+    assert!(
+        ends.iter().all(|&x| x == ends[0]),
+        "the ages end in one column: {ends:?}"
+    );
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn the_agent_view_of_a_helper_session_names_its_owner() {
+    let mut app = helper_app(160);
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    let header = |app: &App| {
+        let drawn = terminal(app);
+        let buf = drawn.backend().buffer();
+        let right = app.areas().right.unwrap();
+        (right.x..right.right())
+            .map(|x| buf[(x, right.y)].symbol().to_owned())
+            .collect::<String>()
+    };
+    assert!(!header(&app).contains("helper of"), "{}", header(&app));
+    press(&mut app, 'j');
+    assert!(
+        header(&app).contains("bdm-root-demo-3 · helper of bdm-root-demo"),
+        "{}",
+        header(&app)
+    );
+    // The last project session has no owner.
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert!(header(&app).contains("bdm-root-demo-2"), "{}", header(&app));
+    assert!(!header(&app).contains("helper of"), "{}", header(&app));
+}
+
 #[test]
 fn agent_view_with_a_wider_tree_panel() {
     let mut app = loaded(110, 20);

@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/view/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 4 agents ─────────────────────┬ Project root · demo ──────────────────────────────────────────── Agent │ Details ╮"
+"│ ⌂ Project root · main · 3 changed                     │ 2/4 · ◆ Waiting · codex · 52m · bdm-root-demo-3 · helper of bdm-root-demo        │"
+"│   ● Plan the release                      Running  1m │ Waiting for the agent output…                                                    │"
+"│     ◆ codex · started 09:12               Waiting 12m │                                                                                  │"
+"│     ○ Review #7                           Idle     5m │                                                                                  │"
+"│   ○ claude · started 08:40                Idle     2h │                                                                                  │"
+"│ ◇ Map of the beads                                    │                                                                                  │"
+"│ ◷ Activity                                            │                                                                                  │"
+"│ ───────────────────────────────────────────────────── │                                                                                  │"
+"│ ▾ ○ P1 bdtest-hkd    Epic: auth                bd  2d │                                                                                  │"
+"│     ◐ P2 bdtest-hkd.2  Session store           bd <1m │                                                                                  │"
+"│     ○ P2 bdtest-hkd.1  Login form              bd  3h │                                                                                  │"
+"│     ⊘ P3 bdtest-hkd.3  Logout button           bd  5h │                                                                                  │"
+"│ ▾ ○ P2 bdtest-k2m    Epic: billing             bd 12d │                                                                                  │"
+"│     ○ P2 bdtest-k2m.1  Invoice export with a … bd 45m │                                                                                  │"
+"│   ◌ P3 bdtest-q7d    Dark mode                 bd 30d │                                                                                  │"
+"│                                                       │                                                                                  │"
+"│                                                       │                                                                                  │"
+"│                                                       │                                                                                  │"
+"│                                                       │                                                                                  │"
+"│                                                       │                                                                                  │"
+"├───────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────┤"
+"│ ! The project root waits for input. Press n to go there.                                                                    bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

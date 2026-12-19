@@ -187,7 +187,7 @@ fn usable(app: &App, when: When) -> bool {
         When::ClosedBead => bead.is_some_and(|b| b.status == BeadStatus::Closed),
         When::Start => {
             tmux && app
-                .agent_owner()
+                .agent_row_key()
                 .is_some_and(|id| !app.starting.contains(&id))
         }
         When::Review => {

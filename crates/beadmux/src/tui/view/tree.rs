@@ -235,20 +235,21 @@ fn select_band(x: u16, y: u16, width: u16, buf: &mut Buffer) {
 }
 
 /// Draws the lines of the project section above the beads: a title, a row
-/// for each project session in the window, and a rule. Without a project
-/// session, one row starts a session.
+/// for each project session in the window, and a rule. The row of a helper
+/// session is below the row of its owner. Without a project session, one
+/// row starts a session.
 fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) {
     let width = usize::from(area.width);
-    let sessions = app.sessions_of(&PROJECT_ID);
+    let sessions = app.project_sessions();
     let starting = app.starting.contains(&PROJECT_ID);
     let session_selected = app.project_row() == Some(ProjectRow::Session);
     let current = app.project_index();
     let session_rows: Vec<SessionRow> = lines
         .iter()
         .filter_map(|line| match *line {
-            TreeLine::ProjectSession(i) => sessions.get(i).map(|view| {
+            TreeLine::ProjectSession(i) => sessions.get(i).map(|row| {
                 let selected = session_selected && current == Some(i);
-                SessionRow::new(app, view, selected)
+                SessionRow::new(app, row.view, row.helper, selected)
             }),
             _ => None,
         })
@@ -426,9 +427,13 @@ fn start_line(starting: bool, selected: bool) -> Line<'static> {
     ])
 }
 
-/// The width of the left part of a session row: the indent and the status
+/// The indent of a session row of the project section before its status
 /// glyph.
-const SESSION_LEFT: usize = 4;
+const SESSION_INDENT: usize = 2;
+
+/// The indent of a helper row in the project section, in addition to the
+/// indent of the row of its owner.
+const HELPER_INDENT: usize = 2;
 
 /// The column of the `$` of a terminal row, and of the status glyph of a
 /// session row, from the indent of its bead row: below the priority of the
@@ -521,11 +526,13 @@ struct SessionRow {
     fallback: bool,
     /// The time since the last activity, for example `4m`.
     age: String,
+    /// A helper row below the row of its owner.
+    helper: bool,
     selected: bool,
 }
 
 impl SessionRow {
-    fn new(app: &App, view: &SessionView, selected: bool) -> Self {
+    fn new(app: &App, view: &SessionView, helper: bool, selected: bool) -> Self {
         let (label, fallback) = match view.title() {
             Some(title) => (title.to_owned(), false),
             None => {
@@ -538,14 +545,26 @@ impl SessionRow {
             label,
             fallback,
             age: app.activity_age(view),
+            helper,
             selected,
         }
+    }
+
+    /// The width of the indent before the status glyph.
+    fn indent(&self) -> usize {
+        SESSION_INDENT + if self.helper { HELPER_INDENT } else { 0 }
+    }
+
+    /// The width of the left part: the indent and the status glyph.
+    fn left(&self) -> usize {
+        self.indent() + 2
     }
 
     /// Lays out the row: the status glyph and the label, then on the right
     /// the status and the age in their columns, as the update column of a
     /// bead row. An age column of 0 hides the age. A long label loses its
-    /// end.
+    /// end. The right part ends at the panel edge, so the columns of a
+    /// helper row align with the columns of the other rows.
     fn line(self, (age_column, status_column): (usize, usize), width: usize) -> Line<'static> {
         let status = text::pad(&self.status.to_string(), status_column);
         let mut right = vec![Span::styled(status, theme::faint())];
@@ -555,7 +574,7 @@ impl SessionRow {
                 theme::dim(),
             ));
         }
-        let room = width.saturating_sub(SESSION_LEFT + spans_width(&right) + 1);
+        let room = width.saturating_sub(self.left() + spans_width(&right) + 1);
         let label = text::truncate(&self.label, room);
         let gap = room.saturating_sub(text::width(&label)) + 1;
         let label_style = if self.selected {
@@ -568,7 +587,7 @@ impl SessionRow {
             Style::new()
         };
         let mut spans = vec![
-            Span::raw("  "),
+            Span::raw(" ".repeat(self.indent())),
             Span::styled(
                 format!("{} ", self.status.glyph()),
                 theme::agent(self.status),
@@ -596,7 +615,7 @@ fn session_columns(rows: &[SessionRow], width: usize) -> (usize, usize) {
     let age = column(|row| row.age.clone());
     let fits = rows.iter().all(|row| {
         let label = text::width(&row.label).min(MIN_TITLE);
-        SESSION_LEFT + label + 1 + age + 1 + status <= width
+        row.left() + label + 1 + age + 1 + status <= width
     });
     (if fits { age } else { 0 }, status)
 }
