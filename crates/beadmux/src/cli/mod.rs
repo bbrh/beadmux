@@ -13,6 +13,7 @@ mod hook;
 mod logging;
 mod ls;
 mod pr;
+mod prs;
 mod result;
 mod review;
 mod send;
@@ -307,6 +308,18 @@ enum Command {
         #[arg(long, value_name = "BRANCH")]
         base: Option<String>,
     },
+    /// List the open pull requests of the repository with their beads and
+    /// agent sessions. bdm runs gh pr list at each run and lists at most 50
+    /// pull requests, the newest change first.
+    Prs {
+        /// Write JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+        /// List the pull requests of all authors. Without it, bdm lists the
+        /// pull requests of the gh user, unless ui.pull_requests is all.
+        #[arg(long)]
+        all: bool,
+    },
     /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
     /// Write a hook record. The agent runs this command.
@@ -501,6 +514,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Pr { target, base } => {
             let ctx = AppContext::load(&options).await?;
             pr::run(&ctx, &target, base).await
+        }
+        Command::Prs { json, all } => {
+            let ctx = AppContext::load(&options).await?;
+            prs::run(&ctx, json, all).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
@@ -1078,6 +1095,35 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(Cli::try_parse_from(["bdm", "pr"]).is_err());
+    }
+
+    #[test]
+    fn prs_takes_json_and_all_and_the_help_names_the_limit() {
+        assert!(matches!(
+            Cli::parse_from(["bdm", "prs", "--json", "--all"]).command,
+            Some(Command::Prs {
+                json: true,
+                all: true
+            })
+        ));
+        assert!(matches!(
+            Cli::parse_from(["bdm", "prs"]).command,
+            Some(Command::Prs {
+                json: false,
+                all: false
+            })
+        ));
+        assert!(Cli::try_parse_from(["bdm", "prs", "x-1"]).is_err());
+        let help = Cli::command()
+            .find_subcommand("prs")
+            .and_then(|prs| prs.get_about())
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let limit = format!(
+            "at most {} pull requests",
+            beadmux_core::pr_list::LIST_LIMIT
+        );
+        assert!(help.contains(&limit), "{help}");
     }
 
     #[test]

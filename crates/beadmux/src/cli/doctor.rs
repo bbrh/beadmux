@@ -17,9 +17,9 @@
 //! program below the home directory gives a note with the paths that the
 //! sandbox allows.
 //!
-//! The command also shows `gh` and `gh auth status`. Only `bdm pr` and the
-//! `u` key of the TUI need `gh`, so a missing `gh` gives a warning, not the
-//! exit code 1.
+//! The command also shows `gh` and `gh auth status`. Only `bdm pr`, `bdm
+//! prs` and the `u` key of the TUI need `gh`, so a missing `gh` gives a
+//! warning, not the exit code 1.
 //!
 //! The command does not need a workspace, so it also works when `bd` is
 //! missing.
@@ -297,7 +297,7 @@ impl SandboxState {
 const GH_INSTALL_HINT: &str = "install the GitHub CLI, for example `brew install gh`";
 /// The warning for a `gh` that does not work.
 const GH_MISSING: &str =
-    "bdm pr and the u key of the TUI need gh. Install gh and run `gh auth login`";
+    "bdm pr, bdm prs and the u key of the TUI need gh. Install gh and run `gh auth login`";
 /// The time limit of `gh --version`.
 const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// The time limit of `gh auth status`: it asks the host.

@@ -135,6 +135,7 @@ bdm wait <bead|session>      # wait until an agent is idle, shows a dialog or ex
 bdm result <bead|session>    # print the result file of a helper session
 bdm send <bead|session> --file <file>  # send a prompt to an idle agent
 bdm pr <bead|session>        # push the branch of an agent and open a pull request
+bdm prs [--json]             # list the open pull requests with their beads and agents
 bdm doctor                   # check the setup
 ```
 

@@ -7,6 +7,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use beadmux_core::{AgentSession, Paths, Review, SessionStore, Worktree};
+
 const BDM: &str = env!("CARGO_BIN_EXE_bdm");
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -63,10 +65,12 @@ while IFS= read -r line; do
 done
 "#;
 
-/// Answers `--version`, `auth status` and `pr view <n>`. The tests never run
-/// the real `gh`: `bin/gh` comes first on the `PATH` of `bdm`. `pr view <n>`
-/// writes its arguments to `bin/gh.log` and prints the file `bin/pr-<n>.json`.
-/// Without the file, it fails as `gh` does for an unknown number.
+/// Answers `--version`, `auth status`, `pr view <n>` and `pr list`. The
+/// tests never run the real `gh`: `bin/gh` comes first on the `PATH` of
+/// `bdm`. `pr view <n>` writes its arguments to `bin/gh.log` and prints the
+/// file `bin/pr-<n>.json`. Without the file, it fails as `gh` does for an
+/// unknown number. `pr list` writes its arguments to `bin/gh-calls.log` and
+/// prints `bin/pr-list.json`.
 const FAKE_GH: &str = r#"#!/bin/sh
 case "$*" in
   --version) echo "gh version 9.9.9 (fake)" ;;
@@ -77,6 +81,10 @@ case "$*" in
     if [ -f "$file" ]; then cat "$file"; exit 0; fi
     echo "GraphQL: Could not resolve to a PullRequest with the number of $3. (repository.pullRequest)" >&2
     exit 1
+    ;;
+  "pr list "*)
+    echo "$*" >> "$(dirname "$0")/gh-calls.log"
+    cat "$(dirname "$0")/pr-list.json"
     ;;
   *) echo "fake gh: unknown command $*" >&2; exit 1 ;;
 esac
@@ -141,6 +149,8 @@ impl Fixture {
         }
     }
 
+    /// The command of [`Fixture::bdm`]. The fake `gh` comes first on its
+    /// `PATH`.
     fn command(&self, args: &[&str]) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![self.base.join("bin")];
@@ -2076,4 +2086,241 @@ fn send_gives_a_prompt_only_to_an_idle_session() {
     assert_refused(&output, &expected);
     let output = fx.bdm(&["send", "nothing", "--file", &answer]);
     assert_refused(&output, "bdm: no agent session for nothing.");
+}
+
+/// The output of the fake `gh pr list` for `bdm prs`: a branch of the bead
+/// t-1.2, a fork with the same branch, and a branch without a bead. The
+/// fork has the newest change.
+const PR_LIST: &str = r#"[
+  {"number": 3, "title": "Add the parser", "url": "https://example.test/pull/3",
+   "headRefName": "bead/t-1.2", "headRefOid": "abc", "baseRefName": "main",
+   "isDraft": false, "isCrossRepository": false, "author": {"login": "test"},
+   "reviewDecision": "REVIEW_REQUIRED",
+   "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+   "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-05T09:00:00Z"},
+  {"number": 4, "title": "From a fork", "url": "https://example.test/pull/4",
+   "headRefName": "bead/t-1.2", "headRefOid": "def", "baseRefName": "main",
+   "isDraft": true, "isCrossRepository": true, "author": {"login": "octocat"},
+   "reviewDecision": "", "statusCheckRollup": [],
+   "updatedAt": "2026-12-05T12:00:00Z", "createdAt": "2026-12-05T11:00:00Z"},
+  {"number": 5, "title": "Other work", "url": "https://example.test/pull/5",
+   "headRefName": "feature/other", "headRefOid": "123", "baseRefName": "main",
+   "isDraft": false, "isCrossRepository": false, "author": {"login": "test"},
+   "reviewDecision": "APPROVED", "statusCheckRollup": [{"state": "PENDING"}],
+   "updatedAt": "2026-12-04T10:00:00Z", "createdAt": "2026-12-04T09:00:00Z"}
+]"#;
+
+/// The keys of a pull request in the output of `bdm prs --json`.
+const PR_KEYS: [&str; 16] = [
+    "number",
+    "title",
+    "url",
+    "head",
+    "head_oid",
+    "base",
+    "author",
+    "draft",
+    "cross_repository",
+    "review_decision",
+    "checks",
+    "created_at",
+    "updated_at",
+    "bead_id",
+    "session",
+    "review_sessions",
+];
+
+#[test]
+fn prs_lists_the_open_pull_requests_with_their_beads() {
+    let fx = Fixture::without_server();
+    std::fs::write(fx.base.join("bin/pr-list.json"), PR_LIST).expect("pr list");
+
+    let value: serde_json::Value =
+        serde_json::from_str(&fx.bdm_ok(&["prs", "--json"])).expect("prs json");
+    let prs = value.as_array().expect("array");
+    let numbers: Vec<u64> = prs.iter().filter_map(|pr| pr["number"].as_u64()).collect();
+    assert_eq!(numbers, [4, 3, 5], "the newest change comes first");
+    for pr in prs {
+        let object = pr.as_object().expect("object");
+        assert_eq!(object.len(), PR_KEYS.len(), "{pr}");
+        for key in PR_KEYS {
+            assert!(object.contains_key(key), "{key} in {pr}");
+        }
+    }
+    let null = serde_json::Value::Null;
+    assert_eq!(prs[0]["cross_repository"], true);
+    assert_eq!(prs[0]["bead_id"], null, "a fork never links");
+    assert_eq!(prs[0]["draft"], true);
+    assert_eq!(prs[0]["checks"], null);
+    assert_eq!(prs[0]["review_decision"], null);
+    assert_eq!(prs[1]["bead_id"], "t-1.2");
+    assert_eq!(prs[1]["head"], "bead/t-1.2");
+    assert_eq!(prs[1]["head_oid"], "abc");
+    assert_eq!(prs[1]["author"], "test");
+    assert_eq!(prs[1]["review_decision"], "review_required");
+    assert_eq!(prs[1]["checks"], "passing");
+    assert_eq!(prs[1]["created_at"], "2026-12-05T09:00:00Z");
+    assert_eq!(prs[1]["updated_at"], "2026-12-05T10:00:00Z");
+    assert_eq!(prs[1]["session"], null);
+    assert_eq!(prs[1]["review_sessions"], serde_json::json!([]));
+    assert_eq!(prs[2]["bead_id"], null);
+    assert_eq!(prs[2]["checks"], "pending");
+
+    let table = fx.bdm_ok(&["prs"]);
+    let lines: Vec<Vec<&str>> = table
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(lines.len(), 4, "{table}");
+    assert_eq!(
+        lines[0],
+        ["#", "CHECKS", "REVIEW", "BEAD", "AGENTS", "TITLE"],
+        "{table}"
+    );
+    assert_eq!(
+        lines[2],
+        [
+            "#3", "passing", "required", "t-1.2", "-", "Add", "the", "parser"
+        ],
+        "{table}"
+    );
+
+    // The pull requests of the gh user, also with ui.pull_requests = "off".
+    // --all gives all authors.
+    fx.bdm_ok(&["prs", "--all"]);
+    let config_file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&config_file).expect("config file");
+    let off = format!("{config}[ui]\npull_requests = \"off\"\n");
+    std::fs::write(&config_file, off).expect("config file");
+    fx.bdm_ok(&["prs", "--json"]);
+    let calls = std::fs::read_to_string(fx.base.join("bin/gh-calls.log")).expect("gh calls");
+    let mine: Vec<bool> = calls
+        .lines()
+        .map(|line| line.ends_with(" --author @me"))
+        .collect();
+    assert_eq!(mine, [true, true, false, true], "{calls}");
+}
+
+/// A `PATH` without `gh`: `dir` with a link to `tmux`, then the directories
+/// of the `PATH` that have no `gh`.
+fn path_without_gh(dir: &Path) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let tmux = dirs
+        .iter()
+        .map(|dir| dir.join("tmux"))
+        .find(|file| file.is_file())
+        .expect("tmux on the PATH");
+    std::fs::create_dir_all(dir).expect("directory");
+    std::os::unix::fs::symlink(&tmux, dir.join("tmux")).expect("link to tmux");
+    let mut paths = vec![dir.to_path_buf()];
+    paths.extend(
+        dirs.into_iter()
+            .filter(|dir| dir.join("gh").symlink_metadata().is_err()),
+    );
+    std::env::join_paths(paths).expect("PATH")
+}
+
+#[test]
+fn prs_without_gh_exits_with_1_and_names_gh() {
+    let fx = Fixture::without_server();
+    let path = path_without_gh(&fx.base.join("no-gh"));
+    let output = fx
+        .command(&["prs", "--json"])
+        .env("PATH", path)
+        .output()
+        .expect("run bdm");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "bdm: cannot list the pull requests: gh is not installed. \
+         Install gh and run `gh auth login`\n"
+    );
+}
+
+/// A session record of the bead `bead` with a worktree on `branch`, or a
+/// review session of the pull request `review` in a detached worktree.
+fn session_record(
+    name: &str,
+    bead: &str,
+    agent: &str,
+    branch: &str,
+    review: Option<u64>,
+) -> AgentSession {
+    AgentSession {
+        name: name.to_owned(),
+        bead_id: bead.to_owned(),
+        agent: agent.to_owned(),
+        workdir: PathBuf::from("/repo"),
+        agent_session_id: None,
+        created_at: "2026-12-05T08:00:00Z".parse().expect("time"),
+        resumed_at: None,
+        ended_at: None,
+        exit_code: None,
+        review: review.map(|number| Review {
+            number,
+            url: format!("https://example.test/pull/{number}"),
+            head_oid: "abc".to_owned(),
+        }),
+        branch_review: None,
+        worktree: Some(Worktree {
+            path: PathBuf::from("/repo/.bdm/worktrees").join(name),
+            branch: branch.to_owned(),
+            chosen: !branch.is_empty() && !branch.starts_with("bead/"),
+        }),
+        wrapper: None,
+        sandbox: None,
+        model: None,
+        effort: None,
+        custom_name: None,
+        owner: None,
+    }
+}
+
+#[test]
+fn prs_shows_the_session_and_the_review_sessions_of_the_records() {
+    let fx = Fixture::without_server();
+    std::fs::write(fx.base.join("bin/pr-list.json"), PR_LIST).expect("pr list");
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store = SessionStore::for_workspace(&paths, &fx.project.join(".beads"));
+    store
+        .update(|sessions| {
+            sessions.extend([
+                session_record("bdm-t-1_2", "t-1.2", "claude", "bead/t-1.2", None),
+                session_record("bdm-pr3-project", "t-1.2", "codex", "", Some(3)),
+                session_record("bdm-other", "t-2", "claude", "feature/other", None),
+            ]);
+        })
+        .expect("session records");
+
+    // No tmux session exists, so each session has exited.
+    let value: serde_json::Value =
+        serde_json::from_str(&fx.bdm_ok(&["prs", "--json"])).expect("prs json");
+    let null = serde_json::Value::Null;
+    let numbers: Vec<u64> = value
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|pr| pr["number"].as_u64())
+        .collect();
+    assert_eq!(numbers, [4, 3, 5]);
+    assert_eq!(value[0]["session"], null, "a fork never links");
+    assert_eq!(value[0]["review_sessions"], serde_json::json!([]));
+    assert_eq!(value[1]["bead_id"], "t-1.2");
+    assert_eq!(value[1]["session"], "bdm-t-1_2");
+    assert_eq!(
+        value[1]["review_sessions"],
+        serde_json::json!([{"session": "bdm-pr3-project", "agent": "codex", "status": "exited"}])
+    );
+    // The record of a branch that the operator chose gives the bead.
+    assert_eq!(value[2]["bead_id"], "t-2");
+    assert_eq!(value[2]["session"], "bdm-other");
+
+    let table = fx.bdm_ok(&["prs"]);
+    let row = table.lines().nth(2).unwrap_or_default();
+    assert!(
+        row.contains("bdm-t-1_2 (exited), bdm-pr3-project (exited)"),
+        "{table}"
+    );
 }

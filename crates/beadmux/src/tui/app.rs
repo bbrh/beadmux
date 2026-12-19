@@ -15,7 +15,7 @@ use beadmux_core::config::{
     AgentSection, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
 use beadmux_core::diff::{DiffSource, FileDiff};
-use beadmux_core::pr_list::{MergedPullRequest, OpenPullRequest};
+use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
@@ -132,8 +132,9 @@ pub fn row_key_of(session: &AgentSession) -> BeadId {
 
 /// True when `id` is the row key of `session` ([`row_key_of`]).
 fn has_row_key(session: &AgentSession, id: &BeadId) -> bool {
-    match &session.review {
-        Some(review) => review_number(id) == Some(review.number),
+    match review_number(id) {
+        Some(number) => pr_list::is_review_of(session, number),
+        None if session.review.is_some() => false,
         None if session.is_branch_review() => *id == PROJECT_ID,
         None => session.bead_id == id.as_str(),
     }

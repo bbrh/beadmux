@@ -212,14 +212,22 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
             row
         })
         .collect();
-    let mut widths: Vec<usize> = header.iter().map(|cell| cell.chars().count()).collect();
-    for row in &rows {
+    let mut table = vec![header];
+    table.extend(rows);
+    aligned(&table)
+}
+
+/// The rows as lines with aligned columns, two spaces between two columns.
+/// The first row is the header. The last column has no padding.
+pub(super) fn aligned(rows: &[Vec<String>]) -> String {
+    let mut widths = vec![0; rows.first().map_or(0, Vec::len)];
+    for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
         }
     }
     let mut out = String::new();
-    for row in std::iter::once(&header).chain(&rows) {
+    for row in rows {
         let mut line = String::new();
         for (index, (cell, width)) in row.iter().zip(&widths).enumerate() {
             if index + 1 == row.len() {
