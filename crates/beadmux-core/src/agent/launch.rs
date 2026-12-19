@@ -13,8 +13,13 @@
 //! A bead of the type `epic` gets the epic prompt template, other beads get
 //! the prompt template ([`prompt_template`]).
 //!
-//! A project session (an empty bead id) gets no system prompt and no
-//! `BEADS_ACTOR`. Its start gets the prompt of the caller
+//! A project session (an empty bead id) without an owner gets the project
+//! system prompt (`agents.<id>.project_system_prompt`, default
+//! [`crate::config::PROJECT_SYSTEM_PROMPT`]) with the commands for helper
+//! sessions, at a start and at a resume. `{bdm}` in the text is the
+//! absolute path of `bdm`, quoted for `sh`. A helper session in the project
+//! root gets no system prompt, because it cannot start sessions. A project
+//! session gets no `BEADS_ACTOR`. Its start gets the prompt of the caller
 //! ([`LaunchRequest::project_prompt`]) through `prompt_args`, else no
 //! prompt. It does not use the configured `args` and `permission_mode`. It
 //! gets the `project_permission_mode` of the agent definition, so its
@@ -160,7 +165,8 @@ pub struct LaunchRequest<'a> {
     pub project_root: &'a Path,
     /// The workspace (`.beads`) path.
     pub workspace: &'a Path,
-    /// The absolute path of the `bdm` executable.
+    /// The absolute path of the `bdm` executable, for the hook commands and
+    /// for `{bdm}` in the project system prompt.
     pub bdm_exe: &'a Path,
     /// Start or resume.
     pub mode: LaunchMode,
@@ -197,7 +203,8 @@ pub struct LaunchRequest<'a> {
     pub effort: Option<&'a str>,
     /// The owner of a helper session (ARCHITECTURE 8.20): the name of the
     /// project session that started it. `None`: no owner. The prompt of a
-    /// start with an owner ends with the result note ([`RESULT_NOTE`]).
+    /// start with an owner ends with the result note ([`RESULT_NOTE`]). A
+    /// project session with an owner gets no system prompt.
     pub owner: Option<&'a str>,
 }
 
@@ -276,7 +283,13 @@ impl LaunchPlan {
         let bead_title = clean_line(&req.bead.title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
         let system_prompt = match req.review {
-            _ if project => String::new(),
+            _ if project && req.owner.is_some() => String::new(),
+            _ if project => {
+                let bdm = shell_quote(utf8(req.bdm_exe)?);
+                expand_placeholders(&req.config.project_system_prompt, &[("bdm", &bdm)])
+                    .trim()
+                    .to_string()
+            }
             Some(ReviewTarget::PullRequest(review)) => {
                 let number = review.number.to_string();
                 expand_placeholders(REVIEW_SYSTEM_PROMPT, &[("number", &number)])
@@ -880,8 +893,11 @@ fn check_wrapper_bdm(bdm: &Path, workdir: &Path, rules: Option<&SandboxRules>) -
 mod tests {
     use super::*;
     use crate::agent::hook::HookArgs;
-    use crate::agent::prompt::{BeadContent, ReviewBrief};
-    use crate::config::{DEFAULT_PROMPT, DEFAULT_SYSTEM_PROMPT};
+    use crate::agent::prompt::{BeadContent, PROMPT_LIMIT, ReviewBrief};
+    use crate::config::{
+        Config, ConfigOverrides, ConfigSource, DEFAULT_PROMPT, DEFAULT_SYSTEM_PROMPT,
+        PROJECT_SYSTEM_PROMPT,
+    };
     use crate::session::model::BranchReview;
 
     const UUID: &str = "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10";
@@ -920,6 +936,12 @@ mod tests {
 
     fn system_prompt() -> String {
         DEFAULT_SYSTEM_PROMPT.replace("{id}", "bdtest-hkd.2")
+    }
+
+    /// The system prompt of a project session without an owner, with the
+    /// `bdm` of [`request`].
+    fn project_system_prompt() -> String {
+        PROJECT_SYSTEM_PROMPT.replace("{bdm}", "/usr/local/bin/bdm")
     }
 
     #[test]
@@ -1224,12 +1246,14 @@ mod tests {
                 UUID.to_string(),
                 "--settings".to_string(),
                 settings.clone(),
+                "--append-system-prompt".to_string(),
+                project_system_prompt(),
                 "--permission-mode".to_string(),
                 "default".to_string(),
             ]
         );
         assert_eq!(plan.prompt, None);
-        assert_eq!(plan.system_prompt, "");
+        assert_eq!(plan.system_prompt, project_system_prompt());
         assert!(plan.env.iter().all(|(key, _)| key != BEADS_ACTOR_ENV));
         assert_eq!(plan.settings, hook_settings(&def, req.bdm_exe).unwrap());
 
@@ -1243,6 +1267,8 @@ mod tests {
                 UUID.to_string(),
                 "--settings".to_string(),
                 settings,
+                "--append-system-prompt".to_string(),
+                project_system_prompt(),
                 "--permission-mode".to_string(),
                 "default".to_string(),
             ]
@@ -1289,7 +1315,7 @@ mod tests {
             expected.extend(prompt_args);
             assert_eq!(with.argv, expected, "{id}");
             assert_eq!(with.pane_argv, with.argv, "{id}");
-            assert_eq!(with.system_prompt, "", "{id}");
+            assert_eq!(with.system_prompt, project_system_prompt(), "{id}");
             assert!(with.env.iter().all(|(key, _)| key != BEADS_ACTOR_ENV));
             // The other parts of the plan do not change.
             let rest = LaunchPlan {
@@ -1353,6 +1379,265 @@ mod tests {
         );
     }
 
+    /// A project request of the agent `def`: no bead, the project root.
+    fn project_request<'a>(
+        def: &'a AgentDef,
+        config: &'a AgentConfig,
+        paths: &'a Paths,
+        brief: &'a BeadBrief,
+        mode: LaunchMode,
+    ) -> LaunchRequest<'a> {
+        LaunchRequest {
+            bead_id: "",
+            session_name: "bdm-root-repo",
+            ..request(def, config, paths, brief, mode)
+        }
+    }
+
+    /// The system prompt arguments of the plan of `req`.
+    fn system_prompt_args(req: &LaunchRequest<'_>) -> Vec<String> {
+        let argv = LaunchPlan::build(req).unwrap().argv;
+        let [flag, value] = &req.def.launch.system_prompt_args[..] else {
+            return Vec::new();
+        };
+        // Codex also gives the effort with `-c`, so the value must match.
+        let prefix = value.split('{').next().unwrap_or_default();
+        argv.windows(2)
+            .find(|args| args[0] == *flag && args[1].starts_with(prefix))
+            .map(<[String]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_project_session_gets_the_commands_for_helper_sessions_as_its_system_prompt() {
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let text = project_system_prompt();
+        assert!(!text.contains("{bdm}"), "{text}");
+        assert!(text.contains("use /usr/local/bin/bdm."), "{text}");
+        let cases = [
+            (
+                "claude",
+                vec!["--append-system-prompt".to_owned(), text.clone()],
+            ),
+            (
+                "codex",
+                vec![
+                    "-c".to_owned(),
+                    format!("developer_instructions={}", toml_string(&text)),
+                ],
+            ),
+            ("opencode", Vec::new()),
+        ];
+        for (id, expected) in cases {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            // A start and a resume give the text.
+            for mode in [LaunchMode::Start, LaunchMode::Resume] {
+                let req = project_request(&def, &config, &paths, &brief, mode);
+                assert_eq!(system_prompt_args(&req), expected, "{id} {mode:?}");
+                let plan = LaunchPlan::build(&req).unwrap();
+                assert_eq!(plan.system_prompt, text, "{id} {mode:?}");
+                if id == "opencode" {
+                    // OpenCode has no flag for a system prompt.
+                    assert!(
+                        plan.argv.iter().all(|arg| !arg.contains("project session")),
+                        "{:?}",
+                        plan.argv
+                    );
+                }
+
+                // A helper session in the project root cannot start
+                // sessions, so it gets no system prompt.
+                let helper = LaunchRequest {
+                    owner: Some("bdm-root-repo-2"),
+                    project_prompt: Some("Review #7."),
+                    ..req
+                };
+                assert_eq!(system_prompt_args(&helper), Vec::<String>::new(), "{id}");
+                let plan = LaunchPlan::build(&helper).unwrap();
+                assert_eq!(plan.system_prompt, "", "{id} {mode:?}");
+                assert!(
+                    plan.argv.iter().all(|arg| !arg.contains("project session")),
+                    "{:?}",
+                    plan.argv
+                );
+            }
+        }
+
+        // The value after `=` of Codex is one TOML string with the exact text.
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let req = project_request(&codex, &config, &paths, &brief, LaunchMode::Start);
+        let args = system_prompt_args(&req);
+        let value = args[1].trim_start_matches("developer_instructions=");
+        let parsed: toml::Table = toml::from_str(&format!("x = {value}")).unwrap();
+        assert_eq!(parsed["x"].as_str(), Some(text.as_str()));
+
+        // A bead session and a review session keep their own system prompts.
+        let def = claude();
+        let bead = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        assert_eq!(
+            LaunchPlan::build(&bead).unwrap().system_prompt,
+            system_prompt()
+        );
+        let review = ReviewBrief {
+            number: 7,
+            ..ReviewBrief::default()
+        };
+        let reviewed = LaunchRequest {
+            review: Some(ReviewTarget::PullRequest(&review)),
+            ..project_request(&def, &config, &paths, &brief, LaunchMode::Start)
+        };
+        assert_eq!(
+            LaunchPlan::build(&reviewed).unwrap().system_prompt,
+            REVIEW_SYSTEM_PROMPT.replace("{number}", "7")
+        );
+
+        // `{bdm}` is quoted for `sh` when the path has a space.
+        let req = LaunchRequest {
+            bdm_exe: Path::new("/Applications/My Tools/bdm"),
+            ..project_request(&def, &config, &paths, &brief, LaunchMode::Start)
+        };
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert!(
+            plan.system_prompt
+                .contains("use '/Applications/My Tools/bdm'."),
+            "{}",
+            plan.system_prompt
+        );
+    }
+
+    #[test]
+    fn the_setting_replaces_the_project_system_prompt_and_an_empty_text_gives_none() {
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        fn load(global: &str, project: &str) -> Config {
+            let source = |path: &'static str, text| {
+                let path = Path::new(path);
+                Some(ConfigSource { path, text })
+            };
+            let global = source("/c/config.toml", global);
+            let project = source("/p/.bdm.toml", project);
+            Config::from_sources(global, project, &ConfigOverrides::default())
+                .unwrap()
+                .0
+        }
+        for id in ["claude", "codex"] {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            let section = format!("[agents.{id}]\n");
+
+            // An empty text, or only whitespace, gives no system prompt, also
+            // at a resume.
+            for empty in ["\"\"", "\" \\n \""] {
+                let config = load(&format!("{section}project_system_prompt = {empty}\n"), "");
+                let config = config.agent_config(id);
+                for mode in [LaunchMode::Start, LaunchMode::Resume] {
+                    let req = LaunchRequest {
+                        effort: def.launch.efforts.first().map(String::as_str),
+                        ..project_request(&def, &config, &paths, &brief, mode)
+                    };
+                    let plan = LaunchPlan::build(&req).unwrap();
+                    assert_eq!(plan.system_prompt, "", "{id} {mode:?}");
+                    assert_eq!(system_prompt_args(&req), Vec::<String>::new(), "{id}");
+                    // Only the effort can use the same flag.
+                    let flag = &def.launch.system_prompt_args[0];
+                    let flags = plan.argv.iter().filter(|arg| *arg == flag).count();
+                    assert_eq!(flags, usize::from(id == "codex"), "{:?}", plan.argv);
+                }
+            }
+
+            // Another value replaces the text, with `{bdm}`.
+            let global = format!("{section}project_system_prompt = \"Run {{bdm}} ls --json.\"\n");
+            let config = load(&global, "").agent_config(id);
+            let req = project_request(&def, &config, &paths, &brief, LaunchMode::Start);
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert_eq!(plan.system_prompt, "Run /usr/local/bin/bdm ls --json.");
+            let args = system_prompt_args(&req);
+            assert!(
+                args[1].contains("Run /usr/local/bin/bdm ls --json."),
+                "{args:?}"
+            );
+
+            // The key in `.bdm.toml` has no effect.
+            let project = format!("{section}project_system_prompt = \"\"\n");
+            let config = load("", &project).agent_config(id);
+            let req = project_request(&def, &config, &paths, &brief, LaunchMode::Start);
+            assert_eq!(
+                LaunchPlan::build(&req).unwrap().system_prompt,
+                project_system_prompt()
+            );
+            let config = load(&global, &project).agent_config(id);
+            let req = project_request(&def, &config, &paths, &brief, LaunchMode::Start);
+            assert_eq!(
+                LaunchPlan::build(&req).unwrap().system_prompt,
+                "Run /usr/local/bin/bdm ls --json."
+            );
+        }
+    }
+
+    /// The text of the project system prompt. Each project session gets it,
+    /// so a change of the text shows in the review.
+    #[test]
+    fn the_project_system_prompt_renders_the_commands() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let req = project_request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let plan = LaunchPlan::build(&req).unwrap();
+        insta::assert_snapshot!("project_system_prompt", plan.system_prompt);
+    }
+
+    /// One tmux command starts the agent, and tmux refuses a command of more
+    /// than about 16 KiB (ARCHITECTURE 8.12). The largest start of a project
+    /// session has the system prompt, the largest prompt of the caller, a
+    /// model, an effort and long paths. Its argv and its environment must
+    /// have at most 12 KiB, so 4 KiB stay free for the other words of the
+    /// tmux command and the session options. tmux counts each argument with
+    /// a NUL byte at its end.
+    #[test]
+    fn the_largest_project_start_stays_below_the_tmux_limit() {
+        let home = format!("/Users/{}", "u".repeat(64));
+        let data = format!("{home}/Library/Application Support/bdm");
+        let paths = Paths::new(data.clone(), data);
+        let root = format!("{home}/{}", "p".repeat(128));
+        let workspace = format!("{root}/.beads");
+        let bdm = format!("{home}/.cargo/bin/bdm");
+        let name = format!("bdm-root-{}", "p".repeat(128));
+        let brief = BeadBrief::default();
+        let config = AgentConfig::default();
+        let prompt = format!("{};", "\"".repeat(PROMPT_LIMIT - 1));
+        assert_eq!(prompt.len(), PROMPT_LIMIT);
+        let model = "m".repeat(64);
+        for id in ["claude", "codex", "opencode"] {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            let req = LaunchRequest {
+                session_name: &name,
+                project_root: Path::new(&root),
+                workspace: Path::new(&workspace),
+                bdm_exe: Path::new(&bdm),
+                project_prompt: Some(&prompt),
+                model: Some(&model),
+                effort: def.launch.efforts.last().map(String::as_str),
+                ..project_request(&def, &config, &paths, &brief, LaunchMode::Start)
+            };
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert!(!plan.system_prompt.is_empty(), "{id}");
+            assert_eq!(plan.pane_argv, plan.argv, "{id}");
+            let argv: usize = plan.argv.iter().map(|arg| arg.len() + 1).sum();
+            let env: usize = plan
+                .env
+                .iter()
+                .map(|(key, value)| "-e".len() + 1 + key.len() + 1 + value.len() + 1)
+                .sum();
+            let total = argv + env;
+            assert!(
+                total <= PROMPT_LIMIT + 4 * 1024,
+                "{id}: {total} bytes (argv {argv}, environment {env})"
+            );
+        }
+    }
+
     #[test]
     fn a_helper_session_ends_its_first_prompt_with_the_result_note() {
         let def = claude();
@@ -1391,9 +1676,12 @@ mod tests {
             assert_eq!(plan.prompt.as_deref(), Some(expected.as_str()), "{name}");
             assert!(note.contains(&format!("write your full result to the file {path}.")));
             assert_eq!(plan.argv.last(), Some(&expected), "{name}");
-            // The rest of the plan does not change.
+            // The rest of the plan does not change, except that a helper
+            // session in the project root gets no system prompt.
             let plain = LaunchPlan::build(&req).unwrap();
-            assert_eq!(plan.system_prompt, plain.system_prompt, "{name}");
+            let in_root = req.bead_id.is_empty() && req.review.is_none();
+            let system_prompt = if in_root { "" } else { &plain.system_prompt };
+            assert_eq!(plan.system_prompt, system_prompt, "{name}");
             assert_eq!(plan.env, plain.env, "{name}");
 
             // No prompt, and a resume, give no note.

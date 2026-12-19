@@ -1041,7 +1041,20 @@ fn a_start_from_a_project_session_records_the_owner() {
     let owner: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
     assert_eq!(owner["session"], "bdm-root-project");
     assert_eq!(owner.get("owner"), Some(&serde_json::Value::Null));
-    fx.argv("bdm-root-project");
+    // The project session gets the commands for helper sessions as its
+    // system prompt, with the absolute path of bdm.
+    let argv = fx.argv("bdm-root-project");
+    let at = argv
+        .iter()
+        .position(|arg| arg == "--append-system-prompt")
+        .expect("a system prompt");
+    let text = &argv[at + 1];
+    assert!(
+        text.starts_with("You run in a project session of bdm"),
+        "{text}"
+    );
+    let bdm = std::fs::canonicalize(BDM).expect("the path of bdm");
+    assert!(text.contains(&format!("use {}.", bdm.display())), "{text}");
 
     // The agent of the project session starts a helper session. The live
     // owner does not make --another necessary.
@@ -1067,7 +1080,12 @@ fn a_start_from_a_project_session_records_the_owner() {
         serde_json::from_slice(&output.stdout).expect("one JSON object");
     assert_eq!(helper["session"], "bdm-root-project-2");
     assert_eq!(helper["owner"], "bdm-root-project");
-    fx.argv("bdm-root-project-2");
+    // A helper session cannot start sessions, so it gets no system prompt.
+    let argv = fx.argv("bdm-root-project-2");
+    assert!(
+        !argv.iter().any(|a| a.starts_with("developer_instructions")),
+        "{argv:?}"
+    );
 
     let rows = fx.ls_json();
     let owner_of = |name: &str| {
