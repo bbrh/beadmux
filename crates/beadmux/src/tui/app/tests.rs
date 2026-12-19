@@ -298,6 +298,7 @@ fn start_produces_a_command_with_the_pane_size() {
             project_prompt: None,
             model: None,
             effort: None,
+            caller: None,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -2122,6 +2123,7 @@ fn a_second_agent_needs_a_confirmation() {
         project_prompt: None,
         model: None,
         effort: None,
+        caller: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -3851,6 +3853,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         project_prompt: None,
         model: None,
         effort: None,
+        caller: None,
     };
     assert_eq!(
         start_options(&cmds),

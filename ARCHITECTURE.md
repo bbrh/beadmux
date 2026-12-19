@@ -37,6 +37,11 @@ session.
 root and never has a worktree. It gets no prompt, except the text of
 `--prompt-file`. Its bead id is empty (8.12).
 
+**Helper session**: An agent session that the agent of a project session
+started with a `bdm` command. Its record keeps its owner (8.20).
+
+**Owner**: The project session that started a helper session (8.20).
+
 **Worktree**: A linked git worktree that `bdm` makes for one agent session,
 with its own branch `bead/<id>`. The agent works in it, so its changes do not
 mix with the project root or with other agents.
@@ -319,6 +324,7 @@ pub struct AgentSession {
     pub model: Option<String>,           // the model of the start (8.1); None: no model, or not known
     pub effort: Option<String>,          // the effort level of the start (8.1); None: no level, or not known
     pub custom_name: Option<String>,     // the name that the operator gave the session (`E`, 9.5); None: the default label
+    pub owner: Option<String>,           // the owner of a helper session (8.20); None: not a helper session
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -2063,7 +2069,8 @@ The start has these steps:
 1. With a prompt, refuse a prompt that `check_prompt` does not accept
    (`CoreError::InvalidPrompt`).
 2. Without `allow_more` (`--another`, or `y` in the TUI), refuse when a live
-   project session exists.
+   project session exists. A helper session (8.20) does not need
+   `allow_more`.
 3. Select the name `bdm-root-<project directory>`, else `-2`, `-3` and so
    on. The directory name keeps the names of two projects on one tmux
    server apart.
@@ -2131,6 +2138,10 @@ The status is the status after the start check of `bdm start`: a short wait
 and one monitor tick. The git fields (`changed_files`, `untracked_files`,
 `unmerged_commits` and `base`) are `null`, because no worktree check ran. An
 agent that exits at once gives exit status 1 and no object.
+
+The agent of a project session can start other agent sessions with `bdm`,
+for example a review by Codex. These sessions are helper sessions, and the
+project session is their owner (8.20).
 
 The record has an empty bead id, and the tmux session has no `@bdm_bead`
 option. A tmux session of the workspace without `@bdm_bead` and without a
@@ -3433,6 +3444,65 @@ its patch has more than 512 KiB. When the program is not on the `PATH`,
 `bdm` tells this one time and runs no filter until the end of the TUI. An
 empty `ui.diff_filter` runs no filter. The setting starts a program, so
 only the global file can set it (11).
+
+### 8.20 Helper sessions
+
+The agent of a project session (8.12) can start an agent session of another
+agent with `bdm`, for example a review by Codex. The agent runs `bdm` through
+its shell tool. There is no daemon (principle 3).
+
+**Terms.**
+
+- Helper session: an agent session that a project session started with a
+  `bdm` command.
+- Owner: the project session that started the helper session.
+- Caller: the agent session that runs the `bdm` command. `bdm` sets
+  `BDM_SESSION=<session name>` in the environment of each agent (8.3), and
+  the commands of the agent get this variable.
+
+**The owner in the record.** The record of a helper session has the field
+`owner`: the session name of its owner (`AgentSession::owner`). The field
+is not in the record of another session. A `sessions.json` of an older
+`bdm` has no `owner` field, and it loads without a change. tmux does not
+keep the owner: a session that `bdm` finds in tmux without a record
+(10.2) gets no owner.
+
+**The caller check.** `bdm start` reads `BDM_SESSION` of its own process and
+gives it to the runtime as the caller (`StartOptions::caller`). The function
+`Runtime::check_caller` decides from the caller, with the session list of
+the last monitor tick:
+
+| Caller | Result |
+| --- | --- |
+| Not set, or not a session of this workspace | No owner. The start works as today. |
+| A project session of this workspace without an owner | The new session gets this name as its owner. |
+| A session with an owner (a helper session) | The start fails with `CoreError::HelperCaller`, and nothing starts. A helper session cannot start sessions. |
+| A bead session or a review session | No owner. The start works as today. |
+
+- `Runtime::start` runs the check for each start function:
+  `start_agent_with`, `start_project_session_with` and `start_review`. The
+  check comes after the first monitor tick of the start and before the
+  start takes a name, so a refused start makes no tmux session, no record
+  and no worktree. `bdm start` also runs the check before it claims the
+  bead.
+- The other commands of a caller use the same function.
+- A helper session in the project root is a project session with an owner.
+  Its start does not need `allow_more` (`--another`): the owner is a live
+  project session, so the test for a live project session (8.12) would
+  always refuse.
+- The TUI does not read `BDM_SESSION`. `P`, `t`, `w` and `S` start sessions
+  without an owner, because the operator starts them.
+- A resume keeps the owner. `bdm stop` and `bdm remove` of the owner do not
+  change its helper sessions.
+- The check is a guard against a loop of agents. It is not a security
+  barrier. The sandbox of a bead session and of a review session blocks the
+  tmux socket and the configuration of `bdm` (8.13), so a sandboxed session
+  cannot use these commands.
+
+**Output.** `bdm ls --json` and `bdm start --json` have the field `owner`:
+the session name of the owner, or `null`. When a session has an owner, the
+`bdm ls` table has the column OWNER after SESSION. `-` marks a session
+without an owner.
 
 ## 9. TUI
 

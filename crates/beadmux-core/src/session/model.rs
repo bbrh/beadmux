@@ -89,6 +89,12 @@ pub struct AgentSession {
     /// start time. `None`: the default label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_name: Option<String>,
+    /// The owner of a helper session: the name of the project session that
+    /// started this session with `bdm` (ARCHITECTURE 8.20). `None`: the
+    /// session is not a helper session, for example a start of the operator,
+    /// an adopted session or an old record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// The pull request of a review session.
@@ -128,6 +134,11 @@ impl AgentSession {
     /// Returns true for a review session.
     pub fn is_review(&self) -> bool {
         self.review.is_some()
+    }
+
+    /// Returns true for a helper session: a session with an owner.
+    pub fn is_helper(&self) -> bool {
+        self.owner.is_some()
     }
 
     /// The start time of the current run: the last resume, else the first start.
@@ -371,6 +382,21 @@ mod tests {
         session.custom_name = Some("Web server".to_owned());
         let text = serde_json::to_string(&session).unwrap();
         assert!(text.contains(r#""custom_name":"Web server""#), "{text}");
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
+    }
+
+    #[test]
+    fn the_record_keeps_the_owner_and_an_old_record_has_none() {
+        let old = r#"{"name":"bdm-root-app-2","bead_id":"","agent":"codex","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.owner, None);
+        assert!(!session.is_helper());
+        assert!(!serde_json::to_string(&session).unwrap().contains("owner"));
+        session.owner = Some("bdm-root-app".to_owned());
+        assert!(session.is_helper());
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(text.contains(r#""owner":"bdm-root-app""#), "{text}");
         let back: AgentSession = serde_json::from_str(&text).unwrap();
         assert_eq!(back, session);
     }

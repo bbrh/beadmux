@@ -3430,6 +3430,8 @@ impl App {
             project_prompt: None,
             model: choice.model,
             effort: choice.effort,
+            // The TUI is the operator, so its starts have no owner (8.20).
+            caller: None,
         }
     }
 

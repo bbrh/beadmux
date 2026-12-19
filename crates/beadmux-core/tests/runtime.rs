@@ -350,6 +350,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         model: None,
         effort: None,
         custom_name: None,
+        owner: None,
     }
 }
 
@@ -1792,6 +1793,209 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     let argv = env.wait_argv(&name).await;
     assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
     assert_eq!(argv.last().map(String::as_str), Some("default"));
+}
+
+/// The start options of a start that the agent session `caller` asks for.
+fn from_caller(caller: Option<&str>, allow_more: bool) -> StartOptions {
+    StartOptions {
+        caller: caller.map(str::to_owned),
+        ..options(Some(false), allow_more)
+    }
+}
+
+/// The owner in the record of `name` in the session store.
+fn stored_owner(env: &TestEnv, name: &str) -> Option<String> {
+    let records = env.store().load().expect("load store");
+    let record = records.iter().find(|r| r.name == name).expect("record");
+    record.owner.clone()
+}
+
+#[tokio::test]
+async fn a_project_session_as_the_caller_owns_the_new_session() {
+    let env = TestEnv::new(AGENT);
+    let config = config_with_all_agents(&env);
+    let runtime = env.open_with(config.clone(), Duration::from_secs(1)).await;
+    let owner = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect("start the owner")
+        .session;
+    assert_eq!(owner.owner, None);
+    let owner = owner.name;
+    assert_eq!(owner, "bdm-root-project");
+
+    // The owner is a live project session. The helper project session
+    // starts without allow_more.
+    let helper = runtime
+        .start_project_session_with(StartOptions {
+            agent: Some("codex".to_owned()),
+            project_prompt: Some("Review #7.".to_owned()),
+            ..from_caller(Some(&owner), false)
+        })
+        .await
+        .expect("start the helper")
+        .session;
+    assert_eq!(helper.name, "bdm-root-project-2");
+    assert!(helper.is_project());
+    assert_eq!(helper.owner.as_deref(), Some(owner.as_str()));
+    let argv = env.wait_argv(&helper.name).await;
+    assert_eq!(argv[argv.len() - 2..], ["--", "Review #7."]);
+    // A start of the operator still needs allow_more.
+    let err = runtime
+        .start_project_session_with(from_caller(None, false))
+        .await
+        .expect_err("a start without a caller and without allow_more");
+    assert!(matches!(err, CoreError::SessionLive { .. }), "{err:?}");
+
+    // A bead session that the project session starts gets the owner too.
+    let bead = runtime
+        .start_agent_with("t.1", &brief("One"), from_caller(Some(&owner), false))
+        .await
+        .expect("start on t.1")
+        .view
+        .session;
+    assert_eq!(bead.owner.as_deref(), Some(owner.as_str()));
+
+    // No caller, a name that is not a session of the workspace, and a bead
+    // session without an owner give no owner.
+    let plain = runtime
+        .start_agent_with("t.2", &brief("Two"), from_caller(None, false))
+        .await
+        .expect("start on t.2")
+        .view
+        .session;
+    assert_eq!(plain.owner, None);
+    for caller in [None, Some("bdm-other"), Some(plain.name.as_str())] {
+        let started = runtime
+            .start_agent_with("t.3", &brief("Three"), from_caller(caller, true))
+            .await
+            .expect("start on t.3");
+        assert_eq!(started.view.session.owner, None, "{caller:?}");
+    }
+
+    // The store has the owner of the two helper sessions, and no owner
+    // field for the other sessions.
+    assert_eq!(stored_owner(&env, &helper.name), Some(owner.clone()));
+    assert_eq!(stored_owner(&env, &bead.name), Some(owner.clone()));
+    assert_eq!(stored_owner(&env, &owner), None);
+    let text = std::fs::read_to_string(env.store().path()).expect("store file");
+    assert_eq!(text.matches("\"owner\"").count(), 2, "{text}");
+
+    // A resume keeps the owner.
+    runtime
+        .stop_agent(&helper.name)
+        .await
+        .expect("stop the helper");
+    let resumed = runtime
+        .resume_agent(&helper.name, (80, 24))
+        .await
+        .expect("resume the helper");
+    assert!(resumed.session.resumed_at.is_some());
+    assert_eq!(resumed.session.owner.as_deref(), Some(owner.as_str()));
+    assert_eq!(stored_owner(&env, &helper.name), Some(owner.clone()));
+
+    // A stop and a removal of the owner do not change its helper sessions.
+    runtime.stop_agent(&owner).await.expect("stop the owner");
+    runtime
+        .forget_session(&owner)
+        .await
+        .expect("remove the owner");
+    for name in [&helper.name, &bead.name] {
+        let view = runtime.find_session(name).expect("helper session");
+        assert!(view.is_live(), "{name}");
+        assert_eq!(view.session.owner.as_deref(), Some(owner.as_str()));
+        assert_eq!(stored_owner(&env, name), Some(owner.clone()));
+    }
+
+    // A new runtime reads the owner from the record.
+    drop(runtime);
+    let runtime = env.open_with(config.clone(), Duration::from_secs(1)).await;
+    let view = runtime.find_session(&helper.name).expect("helper session");
+    assert_eq!(view.session.owner.as_deref(), Some(owner.as_str()));
+    // Without a record, tmux gives no owner.
+    drop(runtime);
+    env.store().update(Vec::clear).expect("clear store");
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let sessions = runtime.sessions().borrow().clone();
+    assert!(sessions.iter().any(|v| v.session.name == helper.name));
+    assert!(sessions.iter().all(|v| v.session.owner.is_none()));
+}
+
+#[tokio::test]
+async fn a_helper_session_as_the_caller_starts_nothing() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let owner = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect("start the owner")
+        .session
+        .name;
+    let helper = runtime
+        .start_project_session_with(from_caller(Some(&owner), false))
+        .await
+        .expect("start the helper")
+        .session
+        .name;
+    let records = env.store().load().expect("load store");
+
+    let review = ReviewBrief {
+        number: 7,
+        url: "https://example.test/pull/7".to_owned(),
+        head_oid: "a".repeat(40),
+        ..ReviewBrief::default()
+    };
+    let starts = [
+        runtime
+            .start_agent_with("t.1", &brief("One"), from_caller(Some(&helper), true))
+            .await
+            .map(|started| started.view),
+        runtime
+            .start_project_session_with(from_caller(Some(&helper), true))
+            .await,
+        runtime
+            .start_review("t.1", &review, from_caller(Some(&helper), true))
+            .await
+            .map(|started| started.view),
+    ];
+    for result in starts {
+        assert!(
+            matches!(&result, Err(CoreError::HelperCaller { caller, owner: of })
+                if *caller == helper && *of == owner),
+            "{result:?}"
+        );
+    }
+
+    // No tmux session, no record, no worktree and no launch files exist
+    // after the refused starts.
+    runtime.refresh().await.expect("refresh");
+    let mut names: Vec<String> = env
+        .tmux
+        .list_panes()
+        .await
+        .expect("list panes")
+        .into_iter()
+        .map(|pane| pane.session_name)
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, [owner.clone(), helper.clone()]);
+    assert_eq!(env.store().load().expect("load store"), records);
+    assert_eq!(runtime.sessions().borrow().len(), 2);
+    assert!(!env.root.join(".bdm").exists());
+    for name in ["bdm-t_1", "bdm-root-project-3", "bdm-pr7-project"] {
+        assert!(!env.paths.session_dir(name).exists(), "{name}");
+    }
+
+    // The check is also a public function for the other commands.
+    assert_eq!(runtime.check_caller(None).expect("no caller"), None);
+    assert_eq!(
+        runtime.check_caller(Some(&owner)).expect("the owner"),
+        Some(owner.clone())
+    );
+    assert!(matches!(
+        runtime.check_caller(Some(&helper)),
+        Err(CoreError::HelperCaller { .. })
+    ));
 }
 
 fn terminals(runtime: &Runtime) -> Vec<TerminalView> {

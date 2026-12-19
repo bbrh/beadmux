@@ -994,6 +994,88 @@ fn start_project_with_a_prompt_file_prints_one_json_object() {
     assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(3));
 }
 
+/// Runs `bdm` with `args` and `BDM_SESSION=<caller>`, as the agent of the
+/// session `caller` runs it.
+fn bdm_from(fx: &Fixture, caller: &str, args: &[&str]) -> Output {
+    fx.command(args)
+        .env("BDM_SESSION", caller)
+        .output()
+        .expect("run bdm")
+}
+
+#[test]
+fn a_start_from_a_project_session_records_the_owner() {
+    let fx = Fixture::new();
+    let stdout = fx.bdm_ok(&["start", "--project", "--json", "--size", "100x30"]);
+    let owner: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    assert_eq!(owner["session"], "bdm-root-project");
+    assert_eq!(owner.get("owner"), Some(&serde_json::Value::Null));
+    fx.argv("bdm-root-project");
+
+    // The agent of the project session starts a helper session. The live
+    // owner does not make --another necessary.
+    std::fs::write(fx.base.join("task.md"), "Review #7.\n").expect("prompt file");
+    let task = fx.base.join("task.md").display().to_string();
+    let output = bdm_from(
+        &fx,
+        "bdm-root-project",
+        &[
+            "start",
+            "--project",
+            "--agent",
+            "codex",
+            "--prompt-file",
+            &task,
+            "--json",
+            "--size",
+            "100x30",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let helper: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("one JSON object");
+    assert_eq!(helper["session"], "bdm-root-project-2");
+    assert_eq!(helper["owner"], "bdm-root-project");
+    fx.argv("bdm-root-project-2");
+
+    let rows = fx.ls_json();
+    let owner_of = |name: &str| {
+        let rows = rows.as_array().expect("rows");
+        let row = rows.iter().find(|row| row["session"] == name);
+        row.expect("row")["owner"].clone()
+    };
+    assert_eq!(owner_of("bdm-root-project"), serde_json::Value::Null);
+    assert_eq!(owner_of("bdm-root-project-2"), "bdm-root-project");
+    let table = fx.bdm_ok(&["ls"]);
+    let lines: Vec<&str> = table.lines().collect();
+    assert!(
+        lines[0].starts_with("BEAD       SESSION             OWNER"),
+        "{table}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("bdm-root-project-2  bdm-root-project")),
+        "{table}"
+    );
+
+    // The helper session cannot start sessions: bdm claims no bead and
+    // starts nothing.
+    let expected = "bdm: the agent session bdm-root-project-2 is a helper session of \
+                    bdm-root-project. A helper session cannot start or control agent sessions\n";
+    for args in [
+        &["start", "t-1.2", "--size", "100x30"][..],
+        &["start", "--project", "--another", "--size", "100x30"],
+    ] {
+        let output = bdm_from(&fx, "bdm-root-project-2", args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(2));
+}
+
 #[test]
 fn remove_takes_the_worktree_and_the_record_after_a_confirmation() {
     let fx = Fixture::new();

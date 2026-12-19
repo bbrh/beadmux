@@ -166,7 +166,40 @@ mod tests {
             model: None,
             effort: None,
             custom_name: None,
+            owner: None,
         }
+    }
+
+    #[test]
+    fn a_file_of_an_older_bdm_without_the_owner_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("sessions.json"));
+        let old = r#"{
+          "version": 1,
+          "sessions": [
+            {"name": "bdm-root-app", "bead_id": "", "agent": "claude",
+             "workdir": "/repo", "agent_session_id": null,
+             "created_at": "2026-12-04T10:00:00Z", "ended_at": null,
+             "exit_code": null, "wrapper": [], "sandbox": false},
+            {"name": "bdm-x_1", "bead_id": "x.1", "agent": "codex",
+             "workdir": "/repo", "agent_session_id": null,
+             "created_at": "2026-12-04T10:00:00Z"}
+          ]
+        }"#;
+        fs::write(store.path(), old).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded.iter().all(|session| session.owner.is_none()));
+        // A change of another field writes no owner field.
+        store
+            .update(|sessions| sessions[1].custom_name = Some("Login".to_owned()))
+            .unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(!text.contains("owner"), "{text}");
+        assert_eq!(
+            store.load().unwrap()[1].custom_name.as_deref(),
+            Some("Login")
+        );
     }
 
     #[test]

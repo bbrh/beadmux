@@ -376,6 +376,19 @@ pub enum CoreError {
     /// ([`crate::agent::prompt::check_prompt`]).
     #[error("the prompt {0}")]
     InvalidPrompt(PromptProblem),
+    /// The caller of a command is a helper session: a session with an owner
+    /// (ARCHITECTURE 8.20). A helper session cannot start or control agent
+    /// sessions, so the command does nothing.
+    #[error(
+        "the agent session {caller} is a helper session of {owner}. \
+         A helper session cannot start or control agent sessions"
+    )]
+    HelperCaller {
+        /// The session name of the caller, from `BDM_SESSION`.
+        caller: String,
+        /// The owner of the caller.
+        owner: String,
+    },
 }
 
 /// The owner of the sessions of `bead_id` in a message: `bead <id>`, or

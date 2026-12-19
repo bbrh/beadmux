@@ -639,6 +639,7 @@ mod tests {
             model: None,
             effort: None,
             custom_name: None,
+            owner: None,
         }
     }
 
