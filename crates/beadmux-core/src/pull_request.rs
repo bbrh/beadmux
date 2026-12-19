@@ -43,7 +43,7 @@ pub const SUBJECT_LIMIT: usize = 50;
 /// request.
 const NO_PULL_REQUEST: &str = "no pull requests found";
 
-/// An error of [`open`].
+/// An error of [`open`] and of the calls of [`crate::pr_list`].
 #[derive(Debug, thiserror::Error)]
 pub enum PullRequestError {
     /// The branch has no commits that are not in the base branch.
@@ -88,6 +88,17 @@ pub enum PullRequestError {
         command: String,
         /// The stderr of the program, or its exit status.
         message: String,
+    },
+    /// The repository has no pull request with this number.
+    #[error("the repository has no pull request #{0}")]
+    UnknownPullRequest(u64),
+    /// The pull request is closed or merged.
+    #[error("the pull request #{number} is {state}, not open")]
+    NotOpen {
+        /// The number of the pull request.
+        number: u64,
+        /// The state from `gh` in lowercase, for example `merged`.
+        state: String,
     },
     /// The output of the program does not have the expected form.
     #[error("`{command}` gave an unexpected result: {reason}")]

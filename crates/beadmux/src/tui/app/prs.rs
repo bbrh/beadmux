@@ -8,25 +8,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use beadmux_beads::BeadId;
+use beadmux_core::WorktreeState;
 use beadmux_core::config::PrScope;
 use beadmux_core::pr_list::{self, OpenPullRequest};
 use beadmux_core::runtime::SessionView;
-use beadmux_core::{ReviewBrief, WorktreeState};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{App, Cmd, Level, PROJECT_CHROME, PROJECT_ID, ProjectRow, SubRow};
-
-/// The data of a pull request for the prompt of a review agent.
-pub(super) fn review_brief(pr: &OpenPullRequest) -> ReviewBrief {
-    ReviewBrief {
-        number: pr.number,
-        title: pr.title.clone(),
-        url: pr.url.clone(),
-        head: pr.head.clone(),
-        base: pr.base.clone(),
-        head_oid: pr.head_oid.clone(),
-    }
-}
 
 /// A pull request that is not in the last list but has review sessions
 /// (ARCHITECTURE 8.17): it closed, or `M` changed the scope. The newest

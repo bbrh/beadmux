@@ -3193,6 +3193,9 @@ in the project root, with the runner, the environment and the time limit of
 | `all` | The pull requests of all authors. |
 | `off` | No list, and no call of `gh`, also not for the merged pull requests of 8.9. The section shows only for the review agents of a pull request that is not in the list (8.17). |
 
+`bdm pr` (8.15) and `bdm review` (8.17) run `gh` also with `off`, because
+the operator asks for them.
+
 `M` changes the list between `mine` and `all` until the end of the TUI.
 The Activity panel (9.15) uses `createdAt` from this list. It uses
 `pr_list::list_merged` for the merge times. The same setting and `M`
@@ -3277,10 +3280,53 @@ request.
 **The start.** `t` on a pull request row opens the start window (9.5): the
 agent, the model, the effort, the directory and the prompt. The directory
 of a review is always a new worktree. `Enter` sends `Cmd::StartReview` with
-the data of the pull request (`ReviewBrief`). `w` on a pull request row
-sends it at once with the default values. The executor checks the CLI, the
-model, the effort and the sandbox as for a bead (8.3), then calls
-`Runtime::start_review`. The pull request must be in the last list.
+the data of the pull request (`ReviewBrief`, from
+`OpenPullRequest::review_brief`). `w` on a pull request row sends it at
+once with the default values. The executor checks the CLI, the model, the
+effort and the sandbox as for a bead (8.3), with the function
+`context::check_agent_start`, then calls `Runtime::start_review`. The pull
+request must be in the last list.
+
+**The start from the command line.** `bdm review <number>` starts the same
+review session without the TUI, for example from the agent of a project
+session (8.20). The options `--agent <ID>`, `--model <MODEL>`, `--effort
+<LEVEL>`, `--size <COLSxROWS>` and `--json` have the meanings of `bdm
+start`. The steps (`cli/review.rs`):
+
+1. The caller check of 8.20 (`Runtime::check_caller`). A helper session as
+   the caller fails before `gh` runs.
+2. The checks of the TUI start, with the same function
+   `context::check_agent_start`: the CLI of the agent, the model, the effort
+   and the sandbox.
+3. `pr_list::view` runs `gh pr view <number> --json` with the fields of the
+   list of 8.16 and `state`, in the project root, with the runner, the
+   environment and the time limit of the list. A pull request of each
+   author counts. The setting `ui.pull_requests` does not apply, also not
+   `off`: the operator asks for this pull request, as with `bdm pr`.
+4. A closed or merged pull request gives `PullRequestError::NotOpen`, and a
+   number without a pull request gives
+   `PullRequestError::UnknownPullRequest`. A missing `gh`, and a repository
+   without a remote on a GitHub host (`pr_list::is_unavailable`), give a
+   message that names the cause. In these cases the exit status is 1, and
+   no worktree and no session exist.
+5. The bead of the pull request follows 8.16 (`pr_list::linked_bead`): the
+   session record with the head branch, else the branch name `bead/<id>` or
+   `bead/<id>-<n>`. `bdm` asks `bd` for the ids of the branch name
+   (`pr_list::branch_parts`) with one `bd list --id=<ids>`, and accepts only
+   a bead with the same id. A pull request from a fork has no bead. A
+   failed `bd` call gives a warning, and the review has no bead.
+6. `Runtime::start_review` starts the session. A live review agent on the
+   pull request does not stop the start: the command is explicit, so it
+   does not ask as the TUI does.
+
+Without `--json`, stdout gets the lines of `bdm start`: `Started agent
+session bdm-pr7-myapp on the pull request #7 with claude (200x50).`, the
+worktree with the first 7 characters of the head commit, and the attach
+command. With `--json`, stdout gets only one JSON object with the fields of
+`bdm start --json`, and `review` is the number of the pull request. The
+title and the branch names of the pull request are untrusted text: they go
+only into the prompt and the record, and the head branch goes to `bd list`
+as a part of one argv element. They never go into a shell command.
 
 **The worktree.** Each review agent gets a new worktree in
 `agent.worktree_dir`, with the head commit (`headRefOid` of the list)
@@ -3351,7 +3397,9 @@ bead of the record. A closed bead of a record stays in the tree
 
 The Agents section of the project summary also shows the live review
 agents as `review #<n>`, `bdm ls` shows all of them, and `bdm attach`,
-`bdm stop` and `bdm rm` take their session names.
+`bdm stop` and `bdm rm` take their session names. The TUI shows a review
+session of `bdm review` on the row of its pull request, as a review session
+of `w`.
 
 ### 8.18 The wrapper command of the operator
 
@@ -3535,8 +3583,9 @@ is not in the record of another session. A `sessions.json` of an older
 keep the owner: a session that `bdm` finds in tmux without a record
 (10.2) gets no owner.
 
-**The caller check.** `bdm start` reads `BDM_SESSION` of its own process and
-gives it to the runtime as the caller (`StartOptions::caller`). The function
+**The caller check.** `bdm start` and `bdm review` (8.17) read `BDM_SESSION`
+of their own process and give it to the runtime as the caller
+(`StartOptions::caller`). The function
 `Runtime::check_caller` decides from the caller, with the session list of
 the last monitor tick:
 
@@ -3552,7 +3601,7 @@ the last monitor tick:
   check comes after the first monitor tick of the start and before the
   start takes a name, so a refused start makes no tmux session, no record
   and no worktree. `bdm start` also runs the check before it claims the
-  bead.
+  bead, and `bdm review` before it runs `gh`.
 - The other commands of a caller use the same function.
 - A helper session in the project root is a project session with an owner.
   Its start does not need `allow_more` (`--another`): the owner is a live
