@@ -212,7 +212,7 @@ async fn bead_of(
     if let Some(id) = pr_list::linked_bead(branch, sessions, |_| None) {
         return Some(id.to_owned());
     }
-    let ids: Vec<BeadId> = pr_list::branch_parts(branch)
+    let ids: Vec<BeadId> = pr_list::branch_bead_ids(branch)
         .into_iter()
         .map(BeadId::from)
         .collect();

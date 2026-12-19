@@ -577,7 +577,8 @@ pub enum PrScope {
     Mine,
     /// The pull requests of all authors.
     All,
-    /// No list, and no call of `gh`.
+    /// No list in the TUI, and no call of `gh` for it. `bdm prs` still
+    /// lists the pull requests of the `gh` user.
     Off,
 }
 
@@ -637,7 +638,8 @@ pub struct UiConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
     /// The open pull requests of the pull request section at the start. `M`
-    /// changes between `mine` and `all`.
+    /// changes between `mine` and `all`. `bdm prs` lists all authors with
+    /// `all`, else the pull requests of the `gh` user.
     pub pull_requests: PrScope,
     /// When the tree shows the numbers of `Alt-0` to `Alt-9`.
     pub number_hints: NumberHints,

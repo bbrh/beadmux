@@ -3,19 +3,24 @@
 //! [`list`] runs `gh pr list` in the project root with the `gh` login of the
 //! user, and [`view`] runs `gh pr view` for one pull request. The head
 //! branch links a pull request to its bead: the branch of a session record,
-//! else a branch `bead/<id>` or `bead/<id>-<n>` ([`bead_of_branch`]). The
-//! title, the author and the branch names come from the git host, so they
-//! are untrusted text: [`list`] and [`view`] remove the control characters.
+//! else a branch `bead/<id>` or `bead/<id>-<n>` ([`pr_bead`],
+//! [`bead_of_branch`]). The review session records link it to their review
+//! agents ([`is_review_of`], 8.17). The TUI and `bdm prs` both use
+//! [`pr_bead`] and [`is_review_of`]. Only `bdm prs` uses [`pr_session`]: the
+//! agent session of the head branch. The title, the author and the branch
+//! names come from the git host, so they are untrusted text: [`list`] and
+//! [`view`] remove the control characters.
 
 use std::path::Path;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::agent::prompt::ReviewBrief;
 use crate::config::PrScope;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
 use crate::runtime::SessionView;
+use crate::session::model::AgentSession;
 use crate::worktree::BRANCH_PREFIX;
 
 /// The most pull requests in the list.
@@ -40,16 +45,20 @@ const NOT_GITHUB: [&str; 3] = [
     "not a git repository",
 ];
 
-/// The review decision of a pull request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The review decision of a pull request. JSON: `approved`,
+/// `changes_requested` or `review_required`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReviewDecision {
     Approved,
     ChangesRequested,
     ReviewRequired,
 }
 
-/// The summary of the checks of the head commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The summary of the checks of the head commit. JSON: `passing`,
+/// `failing` or `pending`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Checks {
     /// All checks passed or were skipped.
     Passing,
@@ -237,24 +246,60 @@ pub fn is_unavailable(err: &PullRequestError) -> bool {
     }
 }
 
+/// The bead of an open pull request: [`linked_bead`] of its head branch.
+/// A pull request from a fork has no bead.
+pub fn pr_bead<'a>(
+    pr: &OpenPullRequest,
+    sessions: &'a [SessionView],
+    lookup: impl Fn(&str) -> Option<&'a str>,
+) -> Option<&'a str> {
+    linked_bead(pr.session_branch()?, sessions, lookup)
+}
+
+/// The agent session of an open pull request: the session of a bead whose
+/// worktree has the head branch. A pull request from a fork has no
+/// session.
+pub fn pr_session<'a>(
+    pr: &OpenPullRequest,
+    sessions: &'a [SessionView],
+) -> Option<&'a SessionView> {
+    branch_session(pr.session_branch()?, sessions)
+}
+
+/// True when `session` is a review session of the pull request `number`
+/// (ARCHITECTURE 8.17).
+pub fn is_review_of(session: &AgentSession, number: u64) -> bool {
+    session
+        .review
+        .as_ref()
+        .is_some_and(|review| review.number == number)
+}
+
 /// A session record takes priority over a bead id in the branch name.
 pub fn linked_bead<'a>(
     branch: &str,
     sessions: &'a [SessionView],
     lookup: impl Fn(&str) -> Option<&'a str>,
 ) -> Option<&'a str> {
-    sessions
-        .iter()
-        .find(|view| {
-            let session = &view.session;
-            !session.bead_id.is_empty()
-                && session
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|w| w.branch == branch)
-        })
+    branch_session(branch, sessions)
         .map(|view| view.session.bead_id.as_str())
         .or_else(|| bead_of_branch(branch, lookup))
+}
+
+/// The session of a bead whose worktree has `branch`. The worktree of a
+/// review session has no branch, so an empty branch has no session.
+fn branch_session<'a>(branch: &str, sessions: &'a [SessionView]) -> Option<&'a SessionView> {
+    if branch.is_empty() {
+        return None;
+    }
+    sessions.iter().find(|view| {
+        let session = &view.session;
+        !session.bead_id.is_empty()
+            && session
+                .worktree
+                .as_ref()
+                .is_some_and(|w| w.branch == branch)
+    })
 }
 
 /// The bead id of a session branch `bead/<part>` or `bead/<part>-<n>`.
@@ -262,25 +307,26 @@ pub fn linked_bead<'a>(
 /// valid branch part). The full part wins over a shorter part with the
 /// suffix `-<n>`, because a bead id can end with `-<digits>`.
 pub fn bead_of_branch<T>(branch: &str, lookup: impl Fn(&str) -> Option<T>) -> Option<T> {
-    branch_parts(branch).into_iter().find_map(lookup)
+    branch_bead_ids(branch).into_iter().find_map(lookup)
 }
 
-/// The branch parts that [`bead_of_branch`] gives to its lookup, in its
-/// order: `<part>` of `bead/<part>`, then `<part>` without the suffix
-/// `-<n>`. Empty for a branch outside `bead/`. A caller that asks `bd` for
-/// the beads asks for these ids.
-pub fn branch_parts(branch: &str) -> Vec<&str> {
+/// The parts of a session branch that [`bead_of_branch`] looks up, the
+/// full part first: `bead/<part>` gives `<part>`, and `bead/<part>-<n>`
+/// also gives the part without `-<n>`. A branch outside `bead/` gives none.
+/// A caller that asks `bd` for the beads asks for these ids.
+pub fn branch_bead_ids(branch: &str) -> Vec<&str> {
     let Some(part) = branch.strip_prefix(BRANCH_PREFIX) else {
         return Vec::new();
     };
-    let mut parts = vec![part];
+    let mut ids = vec![part];
     if let Some((short, n)) = part.rsplit_once('-')
         && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())
     {
-        parts.push(short);
+        ids.push(short);
     }
-    parts
+    ids.retain(|id| !id.is_empty());
+    ids
 }
 
 /// One element of the output of `gh pr list --json`.
@@ -631,11 +677,13 @@ mod tests {
         assert_eq!(bead_of_branch("bead/x.1-a", lookup), None);
         assert_eq!(bead_of_branch("bead/y", lookup), None);
         assert_eq!(bead_of_branch("feature/x.1", lookup), None);
-        assert_eq!(branch_parts("bead/x-12-3"), ["x-12-3", "x-12"]);
-        assert_eq!(branch_parts("bead/x.1"), ["x.1"]);
-        assert_eq!(branch_parts("bead/x.1-a"), ["x.1-a"]);
-        assert_eq!(branch_parts("bead/x-"), ["x-"]);
-        assert!(branch_parts("feature/x.1").is_empty());
+        assert_eq!(branch_bead_ids("bead/x-12-3"), ["x-12-3", "x-12"]);
+        assert_eq!(branch_bead_ids("bead/x.1"), ["x.1"]);
+        assert_eq!(branch_bead_ids("bead/x.1-a"), ["x.1-a"]);
+        assert_eq!(branch_bead_ids("bead/x-"), ["x-"]);
+        assert_eq!(branch_bead_ids("bead/-3"), ["-3"]);
+        assert!(branch_bead_ids("bead/").is_empty());
+        assert!(branch_bead_ids("feature/x.1").is_empty());
     }
 
     /// The output of `gh pr view` for the pull request #7 with `state`.
@@ -710,5 +758,69 @@ mod tests {
             err.to_string()
                 .ends_with("failed: HTTP 401: Bad credentials")
         );
+    }
+
+    /// A session record with a worktree on `branch`, or a review session
+    /// of the pull request `review`.
+    fn session_view(
+        name: &str,
+        bead: &str,
+        branch: Option<&str>,
+        review: Option<u64>,
+    ) -> SessionView {
+        let mut record = serde_json::json!({
+            "name": name, "agent": "claude", "workdir": "/repo", "bead_id": bead,
+            "created_at": "2026-12-05T10:00:00Z"
+        });
+        if let Some(branch) = branch {
+            record["worktree"] = serde_json::json!({"path": "/w", "branch": branch});
+        }
+        if let Some(number) = review {
+            record["review"] = serde_json::json!({"number": number, "url": "", "head_oid": "abc"});
+        }
+        SessionView {
+            session: serde_json::from_value(record).unwrap(),
+            status: crate::AgentStatus::Idle,
+            attached: false,
+            last_activity: "2026-12-05T10:00:00Z".parse().unwrap(),
+            worktree_state: None,
+            pane_title: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_links_to_its_bead_its_session_and_its_reviews() {
+        let prs = list(
+            &Fake::new(true, OUTPUT, ""),
+            Path::new("/repo"),
+            PrScope::All,
+        )
+        .await
+        .unwrap();
+        let (fork, mine) = (&prs[0], &prs[1]);
+        let mut empty = mine.clone();
+        empty.head = String::new();
+        let sessions = [
+            session_view("bdm-pr9", "x.1", Some(""), Some(9)),
+            session_view("bdm-root", "", None, None),
+            session_view("bdm-x_1", "x.2", Some("bead/x.1"), None),
+        ];
+        let beads = ["x.1"];
+        let lookup = |part: &str| beads.iter().find(|id| **id == part).copied();
+
+        // The session record wins over the branch name.
+        assert_eq!(pr_bead(mine, &sessions, lookup), Some("x.2"));
+        assert_eq!(pr_bead(mine, &sessions[..2], lookup), Some("x.1"));
+        assert_eq!(pr_bead(fork, &sessions, lookup), None, "a fork never links");
+        let session = pr_session(mine, &sessions).map(|view| view.session.name.as_str());
+        assert_eq!(session, Some("bdm-x_1"));
+        assert!(pr_session(fork, &sessions).is_none());
+        // The detached worktree of a review session has no branch.
+        assert!(pr_session(&empty, &sessions).is_none());
+        assert_eq!(pr_bead(&empty, &sessions, lookup), None);
+
+        assert!(is_review_of(&sessions[0].session, 9));
+        assert!(!is_review_of(&sessions[0].session, 7));
+        assert!(!is_review_of(&sessions[2].session, 9));
     }
 }

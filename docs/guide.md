@@ -575,9 +575,32 @@ You can also click an item.
   show its rows. `bdm` loads the list at the start, every 60 seconds, after
   `u` and on `R`. Without `gh`, and in a repository without a GitHub
   remote, there is no list. Set `ui.pull_requests = "off"` to remove the
-  list and the calls of `gh`. Without a list, the section does not show,
+  list and its calls of `gh` from the TUI. `bdm prs` still lists your pull
+  requests (see below). Without a list, the section does not show,
   but a pull request with review agents still shows its rows (see below).
   See ARCHITECTURE 8.16.
+- The list for agents and scripts: `bdm prs` writes the open pull requests
+  with their beads and agent sessions, the newest change first. An agent,
+  for example the agent of a project session, runs `bdm prs --json` and
+  does not call `gh`. `bdm prs` runs `gh pr list` at each run, with your
+  `gh` login, and lists at most 50 pull requests. It lists your pull
+  requests, and with `--all` or `ui.pull_requests = "all"` the pull
+  requests of all authors. `ui.pull_requests = "off"` does not stop the
+  command. The table has the columns `#`, CHECKS, REVIEW, BEAD, AGENTS and
+  TITLE. Each JSON object has the keys `number`, `title`, `url`, `head`,
+  `head_oid`, `base`, `author`, `draft`, `cross_repository`,
+  `review_decision` (`approved`, `changes_requested`, `review_required` or
+  `null`), `checks` (`passing`, `failing`, `pending` or `null`),
+  `created_at`, `updated_at`, `bead_id` (or `null`), `session` (the agent
+  session whose worktree has the head branch, or `null`) and
+  `review_sessions` (`session`, `agent` and `status` of each review
+  agent). The bead and the review agents have the links of the TUI. Only
+  `bdm prs` gives the session of the head branch. A pull request from a
+  fork has no bead and no session. Without `gh`, and in a repository
+  without a GitHub remote, `bdm prs` writes a message and exits with the
+  status 1. The command changes no bead and no pull request. As for
+  `bdm ls`, bdm updates the session records, for example the end time of
+  an agent that exited. See ARCHITECTURE 8.16.
 - The changed files and the diff: the right panel of a pull request row
   ends with the section `Files`, with the added and removed lines of each
   file. `d` shows the diff in the right panel. On a bead or an agent with
@@ -699,6 +722,8 @@ bdm remove <bead-id|session>    # Remove an exited agent: its record and its wor
 bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
 bdm pr <bead-id|session>        # Push the branch of an agent and open a pull request with gh
 bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
+bdm prs                         # List your open pull requests with their checks, review, bead and agents (at most 50)
+bdm prs --all --json            # List the open pull requests of all authors as JSON, for an agent
 bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
 ```
 

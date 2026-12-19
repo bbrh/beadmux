@@ -186,7 +186,7 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, wait, result, send, stop, resume, remove, pr, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, prs, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -372,7 +372,7 @@ Rules for the model:
 | `bd comments add -- <id> <text>` | Add the comment `PR: <url>` after a pull request (8.15). Also with the `bd serve` backend. | 3 |
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
-| `bd list --all --limit 0 --id=<id>,<id> --json` | Load only the beads of new journal records (7.3). | 3 |
+| `bd list --all --limit 0 --id=<id>,<id> --json` | Load only the beads of new journal records (7.3). Find the beads of the head branches of the open pull requests in `bdm prs` (8.16). | 3 |
 
 With `beads.backend = "http"`, `HttpClient` sends HTTP requests to
 `bd serve` instead of these commands (7.6). `bdm` still runs
@@ -1892,8 +1892,8 @@ show it.
    branch, as the worktree checks do (see below). A call that is less than
    60 seconds old gives the heads, so the deletion and the commit count use
    the same heads.
-   `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh`, the
-   branch stays.
+   `ui.pull_requests = "off"` runs no `gh` for these heads. Then, and
+   without `gh`, the branch stays.
 2. Keep only the heads that the repository has.
 3. Keep a branch that a worktree has checked out
    (`git worktree list --porcelain`).
@@ -1978,9 +1978,9 @@ rules:
   in the count would also hide a missing branch or base. Thus each round
   first runs `git rev-list --no-walk --ignore-missing <head>...` in the
   project root, and the count uses only the heads that it gives.
-- `ui.pull_requests = "off"` runs no `gh`. Then, and without `gh` or in a
-  repository without a GitHub remote, the count uses no heads, so the
-  commits of a squash merge stay in the count. A failed call keeps the
+- `ui.pull_requests = "off"` runs no `gh` for the heads. Then, and without
+  `gh` or in a repository without a GitHub remote, the count uses no
+  heads, so the commits of a squash merge stay in the count. A failed call keeps the
   heads of the last call for the same base branch until the next call. The
   log gets one entry for each new error: a debug entry when
   `pr_list::is_unavailable` is true, else a warning.
@@ -3250,7 +3250,7 @@ in the project root, with the runner, the environment and the time limit of
 | --- | --- |
 | `mine` (default) | The pull requests of the `gh` user: `--author @me`. |
 | `all` | The pull requests of all authors. |
-| `off` | No list, and no call of `gh`, also not for the merged pull requests of 8.9. The section shows only for the review agents of a pull request that is not in the list (8.17). |
+| `off` | No list in the TUI. No call of `gh` for this list and for the merged pull requests of 8.9. The section shows only for the review agents of a pull request that is not in the list (8.17). `bdm prs` still runs `gh` and lists the pull requests of the `gh` user. |
 
 `bdm pr` (8.15) and `bdm review` (8.17) run `gh` also with `off`, because
 the operator asks for them.
@@ -3330,6 +3330,54 @@ agents that are not in the list (8.17), the last error, the reason when
 the list is not available, and the keys. The view of a pull request row
 ends with the Files section, and `d` shows the diff (8.19).
 
+**The command `bdm prs`.** An agent, for example the agent of a project
+session, reads the open pull requests with `bdm prs --json`. It does not
+call `gh` for this data. `bdm prs` runs `pr_list::list` at each run, and
+keeps no cache file. The list has the pull requests of the `gh` user, and
+with `--all` or `ui.pull_requests = "all"` the pull requests of all
+authors. `ui.pull_requests = "off"` gives the pull requests of the `gh`
+user, because `bdm prs` is an explicit command, as `bdm pr`. The command
+changes no bead and no pull request. It needs the agent runtime for the
+session records, as `bdm ls`, and the runtime updates the session records
+as for `bdm ls`, for example `ended_at` of an agent that exited.
+
+The TUI and `bdm prs` use the same functions for the links:
+`pr_list::pr_bead` gives the bead (the link above), and
+`pr_list::is_review_of` gives the review sessions (8.17). Only `bdm prs`
+uses `pr_list::pr_session`: it gives the session of a bead whose worktree
+has the head branch. A pull request from a fork has no bead and no
+session. The TUI looks up a branch part in the snapshot. `bdm prs` has no
+snapshot: one `bd list --all --limit 0 --id=<ids> --json` reads the beads
+of all parts (`pr_list::branch_bead_ids`), and an id that `bd` does not
+know gives no bead. A pull request that is not in the list (8.17) is not in the output.
+
+`--json` writes one array, the newest change first. Each object has these
+keys:
+
+| Key | Value |
+| --- | --- |
+| `number`, `title`, `url` | The pull request. |
+| `head`, `head_oid`, `base` | The head branch, its commit and the base branch. |
+| `author` | The login of the author. |
+| `draft`, `cross_repository` | `true` for a draft, and for a head branch in a fork. |
+| `review_decision` | `approved`, `changes_requested`, `review_required`, or `null` when the repository needs no review. |
+| `checks` | `passing`, `failing`, `pending`, or `null` for a head commit without checks. |
+| `created_at`, `updated_at` | The times in UTC, for example `2026-12-05T09:00:00Z`. |
+| `bead_id` | The bead of the pull request, or `null`. |
+| `session` | The name of the agent session whose worktree has the head branch, or `null`. |
+| `review_sessions` | The review sessions of the pull request, the oldest first. Each one has `session`, `agent` and `status` (`starting`, `running`, `waiting`, `idle`, `exited` or `unknown`). |
+
+Without `--json`, `bdm prs` writes a table with the columns `#`, CHECKS,
+REVIEW, BEAD, AGENTS and TITLE. REVIEW shows `draft`, else `approved`,
+`changes` or `required`. AGENTS shows the session of the head branch, then
+the review sessions, each with its status. `-` marks a cell without a
+value. The title, the author and the branch names have no control
+characters, because `pr_list::list` removes them. A missing `gh`, and a
+project without a remote on a GitHub host (`pr_list::is_unavailable`),
+give a message that tells the cause and the exit status 1. The other
+errors of `gh` and `bd` also give the exit status 1. The list has at most
+50 pull requests (`pr_list::LIST_LIMIT`), and the help text tells this.
+
 ### 8.17 Review agents
 
 A review agent reviews one open pull request of the section 8.16. It does
@@ -3371,7 +3419,7 @@ start`. The steps (`cli/review.rs`):
 5. The bead of the pull request follows 8.16 (`pr_list::linked_bead`): the
    session record with the head branch, else the branch name `bead/<id>` or
    `bead/<id>-<n>`. `bdm` asks `bd` for the ids of the branch name
-   (`pr_list::branch_parts`) with one `bd list --id=<ids>`, and accepts only
+   (`pr_list::branch_bead_ids`) with one `bd list --id=<ids>`, and accepts only
    a bead with the same id. A pull request from a fork has no bead. A
    failed `bd` call gives a warning, and the review has no bead.
 6. `Runtime::start_review` starts the session. A live review agent on the
@@ -3425,7 +3473,9 @@ again and no prompt. `BEADS_ACTOR` gets `pr<n>` as `{id}` without a bead.
 row key is not the owner of a helper session (8.20). `sessions_of`,
 `session_for`, `App::chosen` and
 `App::starting` use it like a bead id, and `label` gives `the pull
-request #<n>`. A review agent is not an agent of its bead: it does not
+request #<n>`. `pr_list::is_review_of` links a review session to its
+pull request, also in `bdm prs` (8.16). A review agent is not an agent of
+its bead: it does not
 count in the marks of the bead, in the `[ ]` of the bead, in the last
 update or in the work marker, and `bead_sessions` and the live check of a
 bead start leave it out. On a pull request row, `App::agent_row_key` is the
@@ -5380,7 +5430,7 @@ tree_width = 40                # the start width of the tree panel, in percent (
 mouse = true                   # read the mouse: clicks select rows, tabs and panels, a drag selects text, the wheel scrolls (9.9); false: the terminal keeps its own text selection
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
-pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off
+pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off; bdm prs lists all authors only with all or --all
 number_hints = "auto"          # the numbers of Alt-0 to Alt-9 in the tree (9.11): auto (while Alt is held), always or never
 diff_filter = ["delta"]        # the program that colors the diff view (8.19), "{width}" is the panel width; []: plain colors; only the global file sets it
 ```
@@ -5456,6 +5506,7 @@ escape applies to the system prompt of a project session.
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
+| Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |

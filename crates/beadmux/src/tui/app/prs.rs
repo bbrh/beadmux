@@ -490,10 +490,7 @@ impl App {
     pub(super) fn relink_prs(&mut self) {
         let mut links = HashMap::new();
         for pr in self.prs.all() {
-            let Some(branch) = pr.session_branch() else {
-                continue;
-            };
-            let bead = pr_list::linked_bead(branch, &self.sessions, |part| {
+            let bead = pr_list::pr_bead(pr, &self.sessions, |part| {
                 self.tree
                     .as_ref()?
                     .bead(&BeadId::from(part))
