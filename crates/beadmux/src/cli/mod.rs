@@ -14,6 +14,7 @@ mod logging;
 mod ls;
 mod pr;
 mod result;
+mod send;
 mod wait;
 
 use std::ffi::OsString;
@@ -168,6 +169,39 @@ enum Command {
     Result {
         /// A session name, or a bead id with one live agent session.
         target: String,
+    },
+    /// Send a follow-up prompt to an idle agent session.
+    ///
+    /// The text comes from a file, or from stdin with `-`. bdm reads the
+    /// status of the session first: only the status Idle passes. Each other
+    /// status gives the exit status 1, and the session gets no key. bdm
+    /// pastes the text into the pane, then presses Enter. The text must not
+    /// be empty, must not have more than 1048576 bytes, and must not have a
+    /// control character other than a line break or a tab. A helper session
+    /// cannot run this command.
+    Send {
+        /// A session name, or a bead id with one live agent session.
+        target: String,
+        /// The prompt, from a UTF-8 text file. `-` reads stdin.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// After the send, wait as `bdm wait` does: until the agent ends its
+        /// turn, shows a dialog or exits. The exit status is then 2 at the
+        /// time limit.
+        #[arg(long)]
+        wait: bool,
+        /// The time limit of --wait in seconds.
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = wait::DEFAULT_TIMEOUT_SECS,
+            requires = "wait"
+        )]
+        timeout: u64,
+        /// Write the outcome of --wait as one JSON object, as `bdm wait
+        /// --json` does.
+        #[arg(long, requires = "wait")]
+        json: bool,
     },
     /// Stop the agent of a bead. The record stays, so a resume is possible.
     Stop {
@@ -342,6 +376,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Result { target } => {
             let ctx = AppContext::load(&options).await?;
             result::run(&ctx, &target).await
+        }
+        Command::Send {
+            target,
+            file,
+            wait,
+            timeout,
+            json,
+        } => {
+            // Before the runtime: a text that bdm cannot use runs no tmux.
+            let text = send::read_text(&file).await?;
+            let ctx = AppContext::load(&options).await?;
+            let wait = wait.then(|| Duration::from_secs(timeout));
+            send::run(&ctx, &target, &text, wait, json).await
         }
         Command::Stop { target } => {
             let ctx = AppContext::load(&options).await?;
@@ -735,6 +782,77 @@ mod tests {
         let result = command.find_subcommand_mut("result").expect("result");
         let help = result.render_long_help().to_string();
         let limit = result::RESULT_LIMIT.to_string();
+        assert!(help.contains(&format!("{limit} bytes")), "{help}");
+    }
+
+    #[test]
+    fn send_takes_a_target_a_file_and_the_options_of_wait() {
+        match Cli::parse_from(["bdm", "send", "bdm-root-demo-2", "--file", "-"]).command {
+            Some(Command::Send {
+                target,
+                file,
+                wait,
+                timeout,
+                json,
+            }) => {
+                assert_eq!(target, "bdm-root-demo-2");
+                assert_eq!(file, Path::new("-"));
+                assert!(!wait && !json);
+                assert_eq!(timeout, 1800);
+            }
+            other => panic!("{other:?}"),
+        }
+        let args = [
+            "bdm",
+            "send",
+            "x-1",
+            "--file",
+            "answer.md",
+            "--wait",
+            "--timeout",
+            "60",
+            "--json",
+        ];
+        match Cli::parse_from(args).command {
+            Some(Command::Send {
+                target,
+                file,
+                wait,
+                timeout,
+                json,
+            }) => {
+                assert_eq!(target, "x-1");
+                assert_eq!(file, Path::new("answer.md"));
+                assert!(wait && json);
+                assert_eq!(timeout, 60);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            &["bdm", "send", "x"][..],
+            &["bdm", "send", "--file", "answer.md"],
+            &["bdm", "send", "x", "answer.md"],
+            &["bdm", "send", "x", "--file"],
+            &["bdm", "send", "x", "--file", "a.md", "--json"],
+            &["bdm", "send", "x", "--file", "a.md", "--timeout", "5"],
+            &[
+                "bdm",
+                "send",
+                "x",
+                "--file",
+                "a.md",
+                "--wait",
+                "--timeout",
+                "-1",
+            ],
+        ] {
+            let err = Cli::try_parse_from(bad).expect_err("a usage error");
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
+        }
+        let mut command = Cli::command();
+        let send = command.find_subcommand_mut("send").expect("send");
+        let help = send.render_long_help().to_string();
+        let limit = beadmux_core::agent::prompt::SEND_LIMIT.to_string();
         assert!(help.contains(&format!("{limit} bytes")), "{help}");
     }
 

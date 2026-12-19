@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::AgentStatus;
 use crate::agent::prompt::PromptProblem;
 
 /// An error from `beadmux-core`.
@@ -371,11 +372,22 @@ pub enum CoreError {
         /// What is wrong.
         reason: String,
     },
-    /// The first prompt of a project session is empty, too large, not
-    /// UTF-8 text, or has a NUL character
-    /// ([`crate::agent::prompt::check_prompt`]).
+    /// A prompt of the caller is empty, too large, not UTF-8 text, or has a
+    /// character that `bdm` refuses. It is the first prompt of a project
+    /// session ([`crate::agent::prompt::check_prompt`]) or a follow-up
+    /// prompt of `bdm send` ([`crate::agent::prompt::check_send_prompt`]).
     #[error("the prompt {0}")]
     InvalidPrompt(PromptProblem),
+    /// `bdm send` gives a prompt only to an agent session with the status
+    /// `Idle` ([`crate::runtime::Runtime::send_prompt`]). The pane got no
+    /// key.
+    #[error("{}", not_idle(name, *status))]
+    SessionNotIdle {
+        /// The session name.
+        name: String,
+        /// The status of the session at the check.
+        status: AgentStatus,
+    },
     /// The caller of a command is a helper session: a session with an owner
     /// (ARCHITECTURE 8.20). A helper session cannot start or control agent
     /// sessions, so the command does nothing.
@@ -398,6 +410,33 @@ fn owner(bead_id: &str) -> String {
         "the project root".to_owned()
     } else {
         format!("bead {bead_id}")
+    }
+}
+
+/// The message of [`CoreError::SessionNotIdle`]: the session, its status
+/// and what the caller can do.
+fn not_idle(name: &str, status: AgentStatus) -> String {
+    let only_idle = "bdm sends a prompt only to an idle agent session";
+    match status {
+        AgentStatus::Waiting => format!(
+            "the agent session {name} has the status waiting: it shows a dialog. \
+             Only the operator answers a dialog, so bdm sends no prompt"
+        ),
+        AgentStatus::Exited { code: Some(code) } => {
+            format!(
+                "the agent session {name} has the status exited (exit code {code}). {only_idle}"
+            )
+        }
+        AgentStatus::Exited { code: None } => {
+            format!("the agent session {name} has the status exited. {only_idle}")
+        }
+        AgentStatus::Starting | AgentStatus::Running | AgentStatus::Idle | AgentStatus::Unknown => {
+            format!(
+                "the agent session {name} has the status {}. {only_idle}. \
+                 Wait with `bdm wait {name}` first",
+                status.label().to_lowercase()
+            )
+        }
     }
 }
 
@@ -437,4 +476,50 @@ pub(crate) fn io_err(
 ) -> impl FnOnce(std::io::Error) -> CoreError {
     let path = path.into();
     move |source| CoreError::Io { op, path, source }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn not_idle(status: AgentStatus) -> String {
+        CoreError::SessionNotIdle {
+            name: "bdm-root-demo-2".to_owned(),
+            status,
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn a_session_that_is_not_idle_names_the_session_and_the_status() {
+        assert_eq!(
+            not_idle(AgentStatus::Waiting),
+            "the agent session bdm-root-demo-2 has the status waiting: it shows a dialog. \
+             Only the operator answers a dialog, so bdm sends no prompt"
+        );
+        assert_eq!(
+            not_idle(AgentStatus::Exited { code: Some(3) }),
+            "the agent session bdm-root-demo-2 has the status exited (exit code 3). \
+             bdm sends a prompt only to an idle agent session"
+        );
+        assert_eq!(
+            not_idle(AgentStatus::Exited { code: None }),
+            "the agent session bdm-root-demo-2 has the status exited. \
+             bdm sends a prompt only to an idle agent session"
+        );
+        for (status, text) in [
+            (AgentStatus::Starting, "starting"),
+            (AgentStatus::Running, "running"),
+            (AgentStatus::Unknown, "unknown"),
+        ] {
+            assert_eq!(
+                not_idle(status),
+                format!(
+                    "the agent session bdm-root-demo-2 has the status {text}. bdm sends a \
+                     prompt only to an idle agent session. Wait with `bdm wait \
+                     bdm-root-demo-2` first"
+                )
+            );
+        }
+    }
 }

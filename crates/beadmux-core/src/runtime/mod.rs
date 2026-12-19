@@ -40,7 +40,8 @@
 //! of its session name ([`prepare_result_dir`]). `bdm wait` runs
 //! [`Runtime::refresh`] one time each second, and [`WaitState`] decides from
 //! the status when the wait ends. The status trackers of the runtime keep
-//! their state between these ticks.
+//! their state between these ticks. `bdm send` gives a follow-up prompt
+//! only to an idle session ([`Runtime::send_prompt`]).
 //!
 //! A terminal (ARCHITECTURE 8.14) is a shell session for the user, with the
 //! user option `@bdm_terminal` and without `@bdm_project`, so the
@@ -85,7 +86,7 @@ use crate::agent::launch::{
     EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
     check_sandbox, start_effort, start_model,
 };
-use crate::agent::prompt::{BeadBrief, ReviewBrief, check_prompt};
+use crate::agent::prompt::{BeadBrief, ReviewBrief, check_prompt, check_send_prompt};
 use crate::agent::sandbox::{
     BdServer, SandboxInput, SandboxRules, bd_read_paths, home_dir, socket_paths,
 };
@@ -117,6 +118,13 @@ const TERMINAL_TRIES: usize = 10;
 
 /// The default time between two monitor ticks.
 pub const DEFAULT_MONITOR_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The time between the paste of a follow-up prompt and its `Enter`
+/// ([`Runtime::send_prompt`]). Codex takes fast key input as a part of a
+/// paste. In a real run, an `Enter` without a delay did not submit the text.
+/// 300 ms is the old Codex value of the removed setting
+/// `send_enter_delay_ms`, and the largest one.
+const SEND_ENTER_DELAY: Duration = Duration::from_millis(300);
 
 /// The time between two worktree checks without a wake signal. The TUI
 /// reads the git data of the project summary at the same interval.
@@ -1312,6 +1320,42 @@ impl Runtime {
         self.live_pane(name)?;
         self.inner.tmux.paste(name, text).await?;
         Ok(())
+    }
+
+    /// Sends a follow-up prompt to the idle agent session `name`: `bdm send`
+    /// (ARCHITECTURE 8.8).
+    ///
+    /// 1. [`check_send_prompt`] checks the text before a tmux call.
+    /// 2. One monitor tick ([`Runtime::refresh`]) reads the status of the
+    ///    session. Only `Idle` passes. Each other status gives
+    ///    [`CoreError::SessionNotIdle`], and the pane gets no key. A name that
+    ///    is not an agent session, for example a terminal, gives
+    ///    [`CoreError::UnknownSession`].
+    /// 3. The text without the whitespace at its end goes to the pane as one
+    ///    paste ([`Runtime::paste`]). After 300 ms, `Enter` follows
+    ///    ([`Runtime::send_keys`]). A line break at the end of the paste
+    ///    would give an empty last line in the input of the agent.
+    ///
+    /// The status check and the paste are two steps. The agent can open a
+    /// dialog between them, and then the paste and `Enter` go to the
+    /// dialog. The caller check of a helper session is a task of the caller
+    /// ([`Runtime::check_caller`]).
+    pub async fn send_prompt(&self, name: &str, text: &str) -> Result<()> {
+        check_send_prompt(text)?;
+        let text = text.trim_end();
+        self.refresh().await?;
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        if view.status != AgentStatus::Idle {
+            return Err(CoreError::SessionNotIdle {
+                name: name.to_owned(),
+                status: view.status,
+            });
+        }
+        self.paste(name, text).await?;
+        tokio::time::sleep(SEND_ENTER_DELAY).await;
+        self.send_keys(name, &["Enter"]).await
     }
 
     /// Captures the pane of a session or of a terminal.
