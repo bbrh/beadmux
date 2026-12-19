@@ -2,17 +2,21 @@
 //! their worktrees.
 
 use std::fmt;
-use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId};
+use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use beadmux_core::worktree::{branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, ModelChoice, session_name_for_bead};
+use chrono::Utc;
 
+use super::ls;
 use crate::brief;
 use crate::context::{AgentCli, AppContext};
 
@@ -98,6 +102,10 @@ pub struct StartArgs {
     pub branch: Option<String>,
     /// Start a bead agent without its first prompt.
     pub no_prompt: bool,
+    /// The file with the first prompt of a project session. `-` reads stdin.
+    pub prompt_file: Option<PathBuf>,
+    /// Print the new session as one JSON object.
+    pub json: bool,
 }
 
 /// Reads the value of `--branch`. A space becomes `-`, as in the start
@@ -115,7 +123,8 @@ pub fn parse_branch(text: &str) -> Result<String, CoreError> {
 /// `bdm start <bead>` starts an agent on a bead. `bdm start --next` starts
 /// an agent on the first bead of `bd ready` that [`next_ready`] accepts.
 /// Before the start, `bdm` reads and claims the bead for the prompt (see
-/// [`crate::brief`]). `bdm start --project` starts a project session.
+/// [`crate::brief`]). `bdm start --project` starts a project session. With
+/// `args.json`, stdout gets only the new session as one JSON object.
 pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     // `--agent` sets `agent.default`, so `tools.claude` is the state of
@@ -151,7 +160,9 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
                 "no ready bead to start: each ready bead is an epic, has an assignee \
                      or has a live agent session",
             )?;
-            println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
+            if !args.json {
+                println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
+            }
             let id = bead.id.as_str().to_owned();
             (id, brief::prepare(beads, &bead.id, &bead.title).await)
         }
@@ -168,6 +179,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         no_wrapper: args.no_wrapper,
         branch: args.branch.clone(),
         no_prompt: args.no_prompt,
+        project_prompt: None,
         model: args.model.clone(),
         effort: args.effort.clone(),
     };
@@ -181,6 +193,9 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }
+    if args.json {
+        return print_json(runtime, view);
+    }
     println!(
         "Started agent session {} on bead {} with {} ({size}).",
         view.session.name, view.session.bead_id, view.session.agent
@@ -193,7 +208,13 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
 }
 
 /// `bdm start --project`: an agent in the project root, without a bead.
+/// With `args.prompt_file`, the agent gets the text of the file as its first
+/// prompt.
 async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<ExitCode> {
+    let project_prompt = match &args.prompt_file {
+        Some(file) => Some(read_prompt(file).await?),
+        None => None,
+    };
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
     let options = StartOptions {
         size: (size.cols, size.rows),
@@ -203,12 +224,16 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        project_prompt,
         model: args.model.clone(),
         effort: args.effort.clone(),
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
+    }
+    if args.json {
+        return print_json(runtime, view);
     }
     println!(
         "Started project session {} with {} in {} ({size}).",
@@ -218,6 +243,64 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
     );
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Prints the new session as one JSON object with the fields of one row of
+/// `bdm ls --json`. The status is the status of the last monitor tick. The
+/// git state of a worktree is `null`, because no worktree check ran.
+fn print_json(runtime: &Runtime, view: SessionView) -> anyhow::Result<ExitCode> {
+    let view = runtime.find_session(&view.session.name).unwrap_or(view);
+    println!("{}", ls::render_json_row(&view, Utc::now())?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The value of `--prompt-file` that reads stdin.
+const STDIN_FILE: &str = "-";
+
+/// Reads the first prompt of a project session from `file`, or from stdin
+/// for `-`. It reads at most one byte more than [`PROMPT_LIMIT`]. A file
+/// that `bdm` cannot read gives an error, and so does a text that
+/// [`prompt_text`] refuses.
+async fn read_prompt(file: &Path) -> anyhow::Result<String> {
+    let stdin = file == Path::new(STDIN_FILE);
+    let source = if stdin {
+        "the prompt from stdin".to_owned()
+    } else {
+        format!("the prompt file {}", file.display())
+    };
+    let path = file.to_path_buf();
+    let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+        let limit = PROMPT_LIMIT as u64 + 1;
+        let mut bytes = Vec::new();
+        if stdin {
+            std::io::stdin()
+                .lock()
+                .take(limit)
+                .read_to_end(&mut bytes)?;
+        } else {
+            std::fs::File::open(&path)?
+                .take(limit)
+                .read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    })
+    .await
+    .context("the read of the prompt stopped")?
+    .with_context(|| format!("cannot read {source}"))?;
+    prompt_text(bytes).with_context(|| format!("cannot use {source}"))
+}
+
+/// The text of the prompt bytes `bytes`. More than [`PROMPT_LIMIT`] bytes,
+/// bytes that are not UTF-8, and a text that [`check_prompt`] refuses give
+/// [`CoreError::InvalidPrompt`].
+fn prompt_text(bytes: Vec<u8>) -> Result<String, CoreError> {
+    if bytes.len() > PROMPT_LIMIT {
+        return Err(CoreError::InvalidPrompt(PromptProblem::TooLarge));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| CoreError::InvalidPrompt(PromptProblem::NotUtf8))?;
+    check_prompt(&text)?;
+    Ok(text)
 }
 
 /// Where a session works, for a message: `on bead <id>`, `in the project
@@ -685,6 +768,60 @@ mod tests {
         assert_eq!(last_lines(text, 2), "b\nc");
         assert_eq!(last_lines(text, 10), "a\nb\nc");
         assert_eq!(last_lines("", 3), "");
+    }
+
+    fn problem(bytes: Vec<u8>) -> PromptProblem {
+        match prompt_text(bytes) {
+            Err(CoreError::InvalidPrompt(problem)) => problem,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_prompt_text_is_utf8_not_empty_and_not_too_large() {
+        assert_eq!(prompt_text(b"Do it.\n".to_vec()).unwrap(), "Do it.\n");
+        let largest = prompt_text(vec![b'x'; PROMPT_LIMIT]).unwrap();
+        assert_eq!(largest.len(), PROMPT_LIMIT);
+        assert_eq!(problem(Vec::new()), PromptProblem::Empty);
+        assert_eq!(problem(b" \n\t".to_vec()), PromptProblem::Empty);
+        assert_eq!(problem(vec![b'a', 0xff, 0xfe]), PromptProblem::NotUtf8);
+        assert_eq!(problem(b"a\0b".to_vec()), PromptProblem::Nul);
+        assert_eq!(
+            problem(vec![b'x'; PROMPT_LIMIT + 1]),
+            PromptProblem::TooLarge
+        );
+        // The read stops after one byte more than the limit, also in the
+        // middle of a character.
+        let mut cut = "ü".repeat(PROMPT_LIMIT / 2).into_bytes();
+        cut.push(0xc3);
+        assert_eq!(problem(cut), PromptProblem::TooLarge);
+    }
+
+    #[tokio::test]
+    async fn read_prompt_names_the_file_in_its_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("task.md");
+        std::fs::write(&file, "Review {id}.\n").unwrap();
+        assert_eq!(read_prompt(&file).await.unwrap(), "Review {id}.\n");
+
+        let missing = dir.path().join("missing.md");
+        let err = format!("{:#}", read_prompt(&missing).await.unwrap_err());
+        let expected = format!("cannot read the prompt file {}: ", missing.display());
+        assert!(err.starts_with(&expected), "{err}");
+        let err = format!("{:#}", read_prompt(dir.path()).await.unwrap_err());
+        let expected = format!("cannot read the prompt file {}: ", dir.path().display());
+        assert!(err.starts_with(&expected), "{err}");
+
+        std::fs::write(&file, "").unwrap();
+        let err = format!("{:#}", read_prompt(&file).await.unwrap_err());
+        let expected = format!(
+            "cannot use the prompt file {}: the prompt is empty",
+            file.display()
+        );
+        assert_eq!(err, expected);
+        std::fs::write(&file, "x".repeat(3 * PROMPT_LIMIT)).unwrap();
+        let err = format!("{:#}", read_prompt(&file).await.unwrap_err());
+        assert!(err.contains("the prompt has more than 8192 bytes"), "{err}");
     }
 
     #[test]

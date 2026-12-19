@@ -110,7 +110,7 @@ impl Fixture {
         }
     }
 
-    fn bdm(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![self.base.join("bin")];
         paths.extend(std::env::split_paths(&path));
@@ -127,7 +127,29 @@ impl Fixture {
             .env_remove("BDM_SESSION")
             .env_remove("TMUX")
             .stdin(Stdio::null());
-        command.output().expect("run bdm")
+        command
+    }
+
+    fn bdm(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("run bdm")
+    }
+
+    /// Runs `bdm` with `input` on stdin.
+    fn bdm_with_input(&self, args: &[&str], input: &str) -> Output {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run bdm");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input.as_bytes())
+            .expect("write stdin");
+        child.wait_with_output().expect("wait for bdm")
     }
 
     fn bdm_ok(&self, args: &[&str]) -> String {
@@ -817,6 +839,159 @@ fn start_takes_a_branch_and_no_prompt() {
             .any(|arg| arg.starts_with("You run as an agent")),
         "the system prompt stays: {argv:?}"
     );
+}
+
+/// Runs `bdm start` with `args` and checks that it fails with exit status 1
+/// and the error `expected`.
+fn refused_start(fx: &Fixture, args: &[&str], expected: &str) {
+    let output = fx.bdm(&[&["start"], args].concat());
+    assert_eq!(output.status.code(), Some(1), "{args:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with(expected), "{args:?}: {stderr}");
+    assert!(output.stdout.is_empty(), "{args:?}");
+}
+
+/// Writes the prompt files of the refused starts, and gives the arguments
+/// and the expected error of each.
+fn refused_prompt_files(fx: &Fixture) -> Vec<(Vec<String>, String)> {
+    let dir = fx.base.join("prompts");
+    std::fs::create_dir_all(&dir).expect("prompt dir");
+    let empty = dir.join("empty.md");
+    std::fs::write(&empty, " \n").expect("empty file");
+    let binary = dir.join("binary.md");
+    std::fs::write(&binary, [b'a', 0xff, b'\n']).expect("binary file");
+    let large = dir.join("large.md");
+    std::fs::write(&large, "x".repeat(8193)).expect("large file");
+    let missing = dir.join("missing.md");
+    let start = |file: &Path| {
+        let file = file.display().to_string();
+        vec!["--project".to_owned(), "--prompt-file".to_owned(), file]
+    };
+    let file = |path: &Path| format!("the prompt file {}", path.display());
+    vec![
+        (
+            start(&missing),
+            format!("bdm: cannot read {}: ", file(&missing)),
+        ),
+        (
+            start(&empty),
+            format!("bdm: cannot use {}: the prompt is empty\n", file(&empty)),
+        ),
+        (
+            start(&binary),
+            format!(
+                "bdm: cannot use {}: the prompt is not UTF-8 text\n",
+                file(&binary)
+            ),
+        ),
+        (
+            start(&large),
+            format!(
+                "bdm: cannot use {}: the prompt has more than 8192 bytes.",
+                file(&large)
+            ),
+        ),
+        (
+            start(Path::new("-")),
+            "bdm: cannot use the prompt from stdin: the prompt is empty\n".to_owned(),
+        ),
+    ]
+}
+
+#[test]
+fn start_refuses_a_prompt_file_before_the_start() {
+    let fx = Fixture::without_server();
+    std::fs::write(fx.base.join("task.md"), "Do it.\n").expect("prompt file");
+    let task = fx.base.join("task.md").display().to_string();
+    for args in [
+        &["t-1.2", "--prompt-file", &task][..],
+        &["--next", "--prompt-file", &task],
+        &["--prompt-file", &task],
+    ] {
+        let output = fx.bdm(&[&["start"], args].concat());
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+    for (args, expected) in refused_prompt_files(&fx) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        refused_start(&fx, &args, &expected);
+    }
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/projects").exists());
+    assert!(!fx.base.join("data/sessions").exists());
+}
+
+#[test]
+fn start_project_with_a_prompt_file_prints_one_json_object() {
+    let fx = Fixture::new();
+    for (args, expected) in refused_prompt_files(&fx) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        refused_start(&fx, &args, &expected);
+    }
+    assert_eq!(fx.ls_json(), serde_json::json!([]));
+
+    // Placeholders and shell text stay as they are.
+    let text = "Review {id} with \"$(x)\" and `y`;\n\nWrite the result.\n";
+    let file = fx.base.join("task.md");
+    std::fs::write(&file, text).expect("prompt file");
+    let file = file.display().to_string();
+    let stdout = fx.bdm_ok(&[
+        "start",
+        "--project",
+        "--prompt-file",
+        &file,
+        "--json",
+        "--size",
+        "100x30",
+    ]);
+    let session: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    assert!(session.is_object(), "{stdout}");
+    assert_eq!(session["session"], "bdm-root-project");
+    assert_eq!(session["agent"], "claude");
+    assert_eq!(session["bead_id"], serde_json::Value::Null);
+    let status = session["status"].as_str().expect("status");
+    assert!(
+        ["starting", "running", "idle"].contains(&status),
+        "{status}"
+    );
+    let argv = fx.argv("bdm-root-project");
+    assert_eq!(argv[0], "--session-id");
+    assert_eq!(
+        argv[argv.len() - 3..],
+        ["--permission-mode", "default", text]
+    );
+
+    // `-` reads stdin.
+    let output = fx.bdm_with_input(
+        &[
+            "start",
+            "--project",
+            "--another",
+            "--agent",
+            "codex",
+            "--prompt-file",
+            "-",
+            "--json",
+            "--size",
+            "100x30",
+        ],
+        "Review #7.\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let session: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("one JSON object");
+    assert_eq!(session["session"], "bdm-root-project-2");
+    assert_eq!(session["agent"], "codex");
+    let argv = fx.argv("bdm-root-project-2");
+    assert_eq!(argv[argv.len() - 2..], ["--", "Review #7.\n"]);
+
+    // `--json` works also for a bead.
+    let stdout = fx.bdm_ok(&["start", "t-1.2", "--json", "--size", "100x30"]);
+    let session: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    assert_eq!(session["session"], "bdm-t-1_2");
+    assert_eq!(session["bead_id"], "t-1.2");
+    assert_eq!(session["agent"], "claude");
+    assert!(session["status"].is_string(), "{stdout}");
+    assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(3));
 }
 
 #[test]

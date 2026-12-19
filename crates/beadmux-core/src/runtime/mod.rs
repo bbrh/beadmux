@@ -72,7 +72,7 @@ use crate::agent::launch::{
     EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
     check_sandbox, start_effort, start_model,
 };
-use crate::agent::prompt::{BeadBrief, ReviewBrief};
+use crate::agent::prompt::{BeadBrief, ReviewBrief, check_prompt};
 use crate::agent::sandbox::{
     BdServer, SandboxInput, SandboxRules, bd_read_paths, home_dir, socket_paths,
 };
@@ -153,6 +153,12 @@ pub struct StartOptions {
     /// Start the agent without its first prompt: the operator types it. The
     /// system prompt stays.
     pub no_prompt: bool,
+    /// The first prompt of a project session, for example the text of
+    /// `bdm start --project --prompt-file` (ARCHITECTURE 8.12). The agent
+    /// gets it as one argument, without a change: `bdm` expands no
+    /// placeholder in it. `None`: no prompt. A bead session and a review
+    /// session ignore it.
+    pub project_prompt: Option<String>,
     /// The model of the agent, also of a review session and of a project
     /// session. `None` uses the setting `agents.<id>.model`.
     /// `Some(ModelChoice::NoFlag)` gives no model arguments, also when the
@@ -733,10 +739,17 @@ impl Runtime {
     }
 
     /// Starts a project session like [`Runtime::start_project_session`],
-    /// with [`StartOptions`]. A project session never has a worktree and
-    /// never has a prompt, so `options.worktree`, `options.branch` and
-    /// `options.no_prompt` have no effect.
+    /// with [`StartOptions`]. A project session never has a worktree, so
+    /// `options.worktree` and `options.branch` have no effect.
+    ///
+    /// `options.project_prompt` gives the first prompt of the agent. Without
+    /// it, or with `options.no_prompt`, the agent gets no prompt. A prompt
+    /// that [`check_prompt`] refuses gives [`CoreError::InvalidPrompt`]
+    /// before the start takes a name.
     pub async fn start_project_session_with(&self, options: StartOptions) -> Result<SessionView> {
+        if let Some(text) = &options.project_prompt {
+            check_prompt(text)?;
+        }
         let base = session_name_for_project(&self.inner.options.project_root);
         let brief = BeadBrief::default();
         let target = Target {
@@ -905,6 +918,7 @@ impl Runtime {
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
             no_prompt: options.no_prompt,
+            project_prompt: options.project_prompt.as_deref(),
             branch: worktree.as_ref().map(|tree| tree.branch.as_str()),
             model: model.as_deref(),
             effort: effort.as_deref(),
@@ -1072,6 +1086,7 @@ impl Runtime {
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
             no_prompt: false,
+            project_prompt: None,
             branch: record.worktree.as_ref().map(|tree| tree.branch.as_str()),
             model: record.model.as_deref(),
             effort: record.effort.as_deref(),

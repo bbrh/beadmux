@@ -229,8 +229,9 @@ commit gives `±` again.
 ## The project root
 
 - A project session: a Claude Code session in the project root, without a
-  bead (`P`, or `bdm start --project`). It gets no prompt and never has a
-  worktree. It does not use the settings `agents.<id>.args` and
+  bead (`P`, or `bdm start --project`). It gets no prompt, except with
+  `--prompt-file` (see below), and it never has a worktree. It does not use
+  the settings `agents.<id>.args` and
   `agents.<id>.permission_mode`, and it starts with the permission mode
   `default`. Thus the agent always asks for permissions. The section
   `⌂ Project root` above the beads shows one row for each project session.
@@ -285,6 +286,21 @@ commit gives `±` again.
   token. The worktree list comes from `git worktree list`, so it also shows
   the worktrees without a session record. The worktrees with work come
   first.
+- A first prompt from a file: `bdm start --project --prompt-file task.md`
+  starts a project session, and the agent gets the text of `task.md` as
+  its first prompt. `--prompt-file -` reads stdin. `bdm` gives the text
+  without a change, and it expands no placeholder in it. The text must be
+  UTF-8 and must not be empty. The limit is 8192 bytes (8 KiB), because one
+  tmux command starts the agent, and tmux refuses a command of more than
+  about 16 KiB. For a longer task, write the task to a file, and give a
+  short prompt that names the file. With a file that `bdm` cannot use,
+  `bdm` starts no session. `--json` prints the new session as one JSON
+  object with the fields of `bdm ls --json`:
+
+  ```bash
+  printf 'Review the pull request #7. Write the findings in this terminal.\n' > task.md
+  bdm start --project --agent codex --prompt-file task.md --json
+  ```
 
 ## The map of the beads
 
@@ -570,6 +586,8 @@ bdm start <bead-id> --effort high  # Start the agent with an effort level, also 
 bdm start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
 bdm start --next                # Start an agent on the next ready bead
 bdm start --project             # Start a project session: the project root, no bead
+bdm start --project --prompt-file task.md  # Start a project session with the text of a file as its first prompt (- reads stdin, at most 8192 bytes)
+bdm start <bead-id> --json      # Print the new session as one JSON object with the fields of bdm ls --json, also with --next and --project
 bdm ls                          # List the agent sessions, their branches, the git state of their worktrees and their status
 bdm attach <bead-id|session>    # Attach to the tmux session of an agent
 bdm stop <bead-id|session>      # Stop an agent

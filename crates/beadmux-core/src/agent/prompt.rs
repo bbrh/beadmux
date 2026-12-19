@@ -32,15 +32,93 @@
 //! - `{findings}`: where the agent writes the findings: a comment on the
 //!   bead, else the terminal.
 //!
+//! A project session can get a first prompt from the caller, for example the
+//! text of `bdm start --project --prompt-file` ([`project_prompt`]). It is
+//! not a template: `bdm` expands no placeholder in it. [`check_prompt`]
+//! refuses an empty text, a text with a NUL character and a text of more
+//! than [`PROMPT_LIMIT`] bytes.
+//!
 //! All bead text and all pull request text is untrusted. The prompt goes to
 //! the agent as one argv element, so the text cannot change the command.
 
+use std::fmt;
+
 use crate::agent::launch::expand_placeholders;
+use crate::error::{CoreError, Result};
 
 /// The maximum length of the sections in `{content}`, in bytes. tmux refuses
 /// a command of more than about 16 KiB, and one tmux command starts the agent
 /// with its whole argv.
 pub const CONTENT_LIMIT: usize = 8 * 1024;
+
+/// The maximum length of the first prompt of a project session
+/// ([`project_prompt`]), in bytes. tmux refuses a command of more than about
+/// 16 KiB, and one tmux command starts the agent with its whole argv, its
+/// environment and the tmux options of the session. The limit keeps 8 KiB
+/// for the other parts.
+pub const PROMPT_LIMIT: usize = 8 * 1024;
+
+/// Why `bdm` refuses the first prompt of a project session
+/// ([`CoreError::InvalidPrompt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptProblem {
+    /// The text is empty, or has only whitespace.
+    Empty,
+    /// The text has more than [`PROMPT_LIMIT`] bytes.
+    TooLarge,
+    /// The bytes are not UTF-8 text.
+    NotUtf8,
+    /// The text has a NUL character. An argv element cannot have one.
+    Nul,
+}
+
+impl fmt::Display for PromptProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("is empty"),
+            Self::TooLarge => write!(
+                f,
+                "has more than {PROMPT_LIMIT} bytes. Give a shorter prompt, \
+                 for example a prompt that names a file for the agent to read"
+            ),
+            Self::NotUtf8 => f.write_str("is not UTF-8 text"),
+            Self::Nul => f.write_str("has a NUL character"),
+        }
+    }
+}
+
+/// Checks the first prompt of a project session. An empty text, a text
+/// with only whitespace, a text with a NUL character and a text of more than
+/// [`PROMPT_LIMIT`] bytes give [`CoreError::InvalidPrompt`].
+pub fn check_prompt(text: &str) -> Result<()> {
+    let problem = if text.len() > PROMPT_LIMIT {
+        PromptProblem::TooLarge
+    } else if text.trim().is_empty() {
+        PromptProblem::Empty
+    } else if text.contains('\0') {
+        PromptProblem::Nul
+    } else {
+        return Ok(());
+    };
+    Err(CoreError::InvalidPrompt(problem))
+}
+
+/// The first prompt of a project session as the agent gets it: the text of
+/// the caller without a change. Only a text that starts with `-` gets a
+/// space before it.
+pub fn project_prompt(text: &str) -> String {
+    not_an_option(text)
+}
+
+/// A leading `-` would make the agent read the prompt as an option, so such
+/// a prompt gets a space before it.
+fn not_an_option(prompt: &str) -> String {
+    if prompt.starts_with('-') {
+        format!(" {prompt}")
+    } else {
+        prompt.to_string()
+    }
+}
 
 /// The bead data for the first prompt of a bead agent session. All text
 /// comes from the bead, so it is untrusted.
@@ -126,13 +204,7 @@ pub fn render_prompt(template: &str, bead_id: &str, branch: &str, brief: &BeadBr
         ("content", content.as_str()),
     ];
     let prompt = expand_placeholders(template, &vars);
-    let prompt = prompt.trim_end();
-    // A leading `-` would make the agent read the prompt as an option.
-    if prompt.starts_with('-') {
-        format!(" {prompt}")
-    } else {
-        prompt.to_string()
-    }
+    not_an_option(prompt.trim_end())
 }
 
 /// Renders the review prompt template (see the module documentation).
@@ -181,13 +253,7 @@ pub fn render_review_prompt(template: &str, bead_id: &str, review: &ReviewBrief)
     while prompt.contains("\n\n\n") {
         prompt = prompt.replace("\n\n\n", "\n\n");
     }
-    let prompt = prompt.trim_end();
-    // A leading `-` would make the agent read the prompt as an option.
-    if prompt.starts_with('-') {
-        format!(" {prompt}")
-    } else {
-        prompt.to_string()
-    }
+    not_an_option(prompt.trim_end())
 }
 
 /// Replaces control characters in untrusted bead text with spaces. The
@@ -445,6 +511,38 @@ When the work is complete, commit the changes, then run `bd close x.1` with a sh
             &BeadBrief::title_only("--help\n"),
         );
         assert_eq!(prompt, " --help");
+    }
+
+    #[test]
+    fn a_project_prompt_stays_unchanged_except_a_leading_dash() {
+        let text = "Review {id} and {title}.\n\n- one;\n\ttwo  \n";
+        assert_eq!(project_prompt(text), text);
+        assert_eq!(
+            project_prompt("--dangerously-skip-permissions"),
+            " --dangerously-skip-permissions"
+        );
+    }
+
+    #[test]
+    fn check_prompt_refuses_an_empty_a_large_and_a_nul_text() {
+        let problem = |text: &str| match check_prompt(text) {
+            Ok(()) => None,
+            Err(CoreError::InvalidPrompt(problem)) => Some(problem),
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(problem("Do the work."), None);
+        assert_eq!(problem(&"ü".repeat(PROMPT_LIMIT / 2)), None);
+        assert_eq!(problem(""), Some(PromptProblem::Empty));
+        assert_eq!(problem(" \n\t\n"), Some(PromptProblem::Empty));
+        let large = "x".repeat(PROMPT_LIMIT + 1);
+        assert_eq!(problem(&large), Some(PromptProblem::TooLarge));
+        assert_eq!(problem("a\0b"), Some(PromptProblem::Nul));
+        let err = CoreError::InvalidPrompt(PromptProblem::TooLarge);
+        assert!(
+            err.to_string()
+                .starts_with("the prompt has more than 8192 bytes."),
+            "{err}"
+        );
     }
 
     fn review() -> ReviewBrief {

@@ -357,6 +357,7 @@ impl Executor {
                     no_wrapper: false,
                     branch: None,
                     no_prompt: false,
+                    project_prompt: None,
                     model,
                     effort,
                 };
@@ -1611,6 +1612,7 @@ mod tests {
                 no_wrapper: false,
                 branch: None,
                 no_prompt: false,
+                project_prompt: None,
                 model: None,
                 effort: None,
             },
@@ -1705,6 +1707,7 @@ mod tests {
                 no_wrapper: false,
                 branch: None,
                 no_prompt: false,
+                project_prompt: None,
                 model: None,
                 effort: None,
             },
