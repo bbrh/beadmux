@@ -1055,10 +1055,7 @@ fn a_drag_of_the_separator_changes_the_tree_width_and_the_pane_size() {
     // The release saves the width at once and ends the drag.
     app.take_dirty();
     let cmds = release(&mut app, (45, 12));
-    let state = UiState {
-        tree_width: 38,
-        tree_width_setting: 40,
-    };
+    let state = testutil::ui_state(38, 40);
     assert_eq!(saves(&cmds), [state]);
     assert!(!app.separator_drag());
     assert!(app.take_dirty());
@@ -1112,10 +1109,7 @@ fn a_press_ends_a_drag_without_a_release() {
         saves(&update(app, Msg::Tick(now)))
     };
     assert!(tick(&mut app, 1).is_empty());
-    let state = UiState {
-        tree_width: 50,
-        tree_width_setting: 40,
-    };
+    let state = testutil::ui_state(50, 40);
     assert_eq!(tick(&mut app, 2), [state]);
 }
 

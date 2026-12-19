@@ -27,5 +27,7 @@ pub use model::{
     Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, Dependency, LinkedBead,
     NewBead, VersionInfo, WhereInfo, clean_labels, natural_cmp,
 };
-pub use tree::{BeadTree, MarkSummary, Marks, StartTimes, TreeFilter, TreeRow, TreeState};
+pub use tree::{
+    BeadTree, MarkSummary, Marks, StartTimes, TreeFilter, TreeRow, TreeSort, TreeState,
+};
 pub use watch::{ReloadReason, WatchConfig, WatchError, WorkspaceWatcher};

@@ -4,14 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
-use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind};
+use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind, TreeSort};
 use beadmux_core::bead_map::{BeadMap, MapPoint};
 use beadmux_core::config::{AgentSection, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
 use beadmux_core::{
-    AgentRegistry, AgentSession, AgentStatus, Config, ModelEntry, Worktree, session_name_for_bead,
+    AgentRegistry, AgentSession, AgentStatus, Config, ModelEntry, UiState, Worktree,
+    session_name_for_bead,
 };
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -98,6 +99,38 @@ pub fn grouped_beads() -> Vec<Bead> {
     beads
 }
 
+/// The beads of [`grouped_beads`] with different priorities, creation
+/// times and change times, so that each sort mode gives a different order.
+pub fn sort_beads() -> Vec<Bead> {
+    let mut beads = grouped_beads();
+    // The priority, then the minutes since the creation and the last change.
+    let values = [
+        (2, 70, 10),
+        (1, 60, 20),
+        (3, 50, 5),
+        (0, 40, 30),
+        (2, 30, 25),
+        (1, 20, 15),
+        (2, 10, 1),
+    ];
+    for (bead, (priority, created, updated)) in beads.iter_mut().zip(values) {
+        bead.priority = priority;
+        bead.created_at = ago(created);
+        bead.updated_at = ago(updated);
+    }
+    beads
+}
+
+/// A TUI state with a tree panel width and the default sort mode.
+pub fn ui_state(tree_width: u16, tree_width_setting: u16) -> UiState {
+    UiState {
+        tree_width,
+        tree_width_setting,
+        sort: TreeSort::Default,
+        sort_setting: TreeSort::Default,
+    }
+}
+
 pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
     let created_at = Utc
         .with_ymd_and_hms(2026, 12, 4, 10, 0, 0)
@@ -181,6 +214,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
         },
         ui_state: None,
         show_closed: false,
+        sort: TreeSort::Default,
         warnings: Vec::new(),
         clock: clock(),
         local_offset: Utc.fix(),

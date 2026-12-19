@@ -7,6 +7,9 @@ settings of the TUI, the tmux server, the worktrees, the model and the
 effort:
 
 ```toml
+[beads]
+sort = "default"        # the sort mode of the bead list at the start: default, priority, updated (the newest change first) or created (the newest bead first); the sort mode from `s` wins until this value changes
+
 [tmux]
 user_config = false     # true: the bdm tmux server reads ~/.tmux.conf
 control_mode = true     # false: the Agent view captures the pane every 100 ms, not through tmux control mode
@@ -46,6 +49,13 @@ terminal_command = ["open", "-a", "Terminal", "{dir}"]     # macOS Terminal
 `bdm` runs the program in the directory, without a shell. The program gets
 no stdin and no output. An exit with an error status in the first 2 seconds
 shows an error.
+
+The setting `beads.sort` gives the sort mode of the bead list at the start.
+The key `s` selects the next sort mode, and `bdm` keeps it for the next
+start of the workspace. The kept sort mode wins until the value of
+`beads.sort` changes. A value that is not a sort mode gives `default`,
+without a warning. A `.bdm.toml` can also set `beads.sort`. See
+[The sort modes](keys.md#the-sort-modes).
 
 The setting `agents.<id>.model` applies to each start: a bead, a pull
 request and a project session. The start window (`t`) and

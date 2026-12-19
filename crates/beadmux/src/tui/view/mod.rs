@@ -10,6 +10,7 @@ mod start;
 mod status;
 mod tree;
 
+use beadmux_beads::TreeSort;
 use beadmux_core::config::PanelView;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -175,6 +176,9 @@ fn tree_title(app: &App) -> Line<'static> {
     }
     if app.filter.agents_only {
         spans.push(Span::styled(" · agents only", theme::accent()));
+    }
+    if app.sort != TreeSort::Default {
+        spans.push(Span::styled(format!(" · by {}", app.sort.name()), dim));
     }
     if app.beads_error.is_some() {
         spans.push(Span::styled(" · stale", theme::error()));

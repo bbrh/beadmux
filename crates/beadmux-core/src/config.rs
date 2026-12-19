@@ -26,7 +26,8 @@
 //!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
-//! error.
+//! error. The key `beads.sort` is different: a value that is not a sort mode
+//! gives the default sort mode, without a warning.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,7 +35,8 @@ use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use beadmux_beads::TreeSort;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::fsutil::read_optional_string;
@@ -219,6 +221,11 @@ pub struct BeadsConfig {
     pub bd_path: String,
     /// Show closed beads at start.
     pub show_closed: bool,
+    /// The sort mode of the bead list at start. A value that is not a sort
+    /// mode gives [`TreeSort::Default`]. A saved sort mode from `s` wins
+    /// until this value changes ([`crate::UiState`]).
+    #[serde(deserialize_with = "sort_or_default")]
+    pub sort: TreeSort,
     /// The fallback reload timer.
     pub reload_interval_secs: u64,
     /// The timeout of one `bd` command or one request to `bd serve`.
@@ -241,6 +248,7 @@ impl Default for BeadsConfig {
         Self {
             bd_path: "bd".to_string(),
             show_closed: false,
+            sort: TreeSort::Default,
             reload_interval_secs: 10,
             command_timeout_secs: 15,
             backend: BeadsBackend::Cli,
@@ -264,6 +272,16 @@ impl BeadsConfig {
         }
         Ok(())
     }
+}
+
+/// Reads `beads.sort`. A value that is not a sort mode gives the default
+/// sort mode.
+fn sort_or_default<'de, D>(deserializer: D) -> std::result::Result<TreeSort, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.try_into().unwrap_or_default())
 }
 
 /// The value of `beads.backend`.
@@ -782,6 +800,7 @@ const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui"];
 const BEADS_KEYS: &[&str] = &[
     "bd_path",
     "show_closed",
+    "sort",
     "reload_interval_secs",
     "command_timeout_secs",
     "backend",
@@ -1079,6 +1098,7 @@ mod tests {
         assert_eq!(config, Config::default());
         assert_eq!(config.beads.bd_path, "bd");
         assert!(!config.beads.show_closed);
+        assert_eq!(config.beads.sort, TreeSort::Default);
         assert_eq!(config.beads.reload_interval_secs, 10);
         assert_eq!(config.beads.command_timeout_secs, 15);
         assert_eq!(config.beads.backend, BeadsBackend::Cli);
@@ -1624,6 +1644,48 @@ mod tests {
             &ConfigOverrides::default(),
         );
         assert!(matches!(err, Err(CoreError::Toml { .. })), "{err:?}");
+    }
+
+    #[test]
+    fn both_files_can_set_the_sort_mode() {
+        for (name, sort) in [
+            ("default", TreeSort::Default),
+            ("priority", TreeSort::Priority),
+            ("updated", TreeSort::Updated),
+            ("created", TreeSort::Created),
+        ] {
+            let text = format!("[beads]\nsort = \"{name}\"\n");
+            let (config, warnings) = load(&text, "");
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(config.beads.sort, sort);
+            let (config, warnings) = load("[beads]\nsort = \"updated\"\n", &text);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(config.beads.sort, sort, "the project file wins");
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_sort_mode_gives_the_default_sort_mode() {
+        for value in [
+            "\"id\"",
+            "\"Priority\"",
+            "\"\"",
+            "5",
+            "true",
+            "[\"priority\"]",
+        ] {
+            let text = format!("[beads]\nsort = {value}\nshow_closed = true\n");
+            let (config, warnings) = load(&text, "");
+            assert!(warnings.is_empty(), "{value}: {warnings:?}");
+            assert_eq!(config.beads.sort, TreeSort::Default, "{value}");
+            assert!(config.beads.show_closed, "{value}: the other keys apply");
+            // The last file decides, also with a value that is not valid.
+            let (config, warnings) = load("[beads]\nsort = \"priority\"\n", &text);
+            assert!(warnings.is_empty(), "{value}: {warnings:?}");
+            assert_eq!(config.beads.sort, TreeSort::Default, "{value}");
+            let (config, _) = load(&text, "[beads]\nsort = \"priority\"\n");
+            assert_eq!(config.beads.sort, TreeSort::Priority, "{value}");
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use beadmux_beads::{
     Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
-    Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeState,
+    Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeSort, TreeState,
 };
 use beadmux_core::bead_map::{BeadMap, MapDoc};
 use beadmux_core::config::{
@@ -73,11 +73,11 @@ const EDGE_TICKS_PER_LINE: u32 = 20;
 /// key scrolls a half screen in Claude Code.
 const WHEEL_EVENTS_PER_KEY: i8 = 3;
 
-/// The wait after the last `<` or `>` before bdm saves the tree panel
-/// width. The tick is one second, so the save comes one to two seconds
-/// after the last key. A drag of the separator uses the wait only when the
-/// release does not come.
-const TREE_WIDTH_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
+/// The wait after the last `<`, `>` or `s` before bdm saves the tree panel
+/// width and the sort mode. The tick is one second, so the save comes one
+/// to two seconds after the last key. A drag of the separator uses the wait
+/// only when the release does not come.
+const UI_STATE_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 
 /// The id of the project section: the section of the project sessions
 /// above the beads. A project session has this empty bead id.
@@ -887,6 +887,8 @@ pub struct AppInit {
     /// The content of the TUI state file, if it has a valid one.
     pub ui_state: Option<UiState>,
     pub show_closed: bool,
+    /// The sort mode of the setting `beads.sort`.
+    pub sort: TreeSort,
     pub warnings: Vec<String>,
     pub clock: DateTime<Utc>,
     /// The offset of the local time zone, for the clock times in the tree.
@@ -989,11 +991,16 @@ pub struct App {
     /// The width of the tree panel in the wide layout, in percent of the
     /// screen width. [`UiState::start_tree_width`] gives the start value.
     pub tree_percent: u16,
-    /// The tree panel width in the TUI state file, or the start value.
-    saved_tree_percent: u16,
-    /// The clock at the last `<`, `>` or drag that changed the width,
-    /// until bdm saves the width.
-    tree_percent_changed: Option<DateTime<Utc>>,
+    /// The sort mode of the bead list. [`UiState::start_sort`] gives the
+    /// start value, and `s` selects the next sort mode.
+    pub sort: TreeSort,
+    /// The sort mode of the setting `beads.sort`.
+    sort_setting: TreeSort,
+    /// The TUI state in the state file, or the start values.
+    saved_ui_state: UiState,
+    /// The clock at the last `<`, `>`, drag or `s` that changed the tree
+    /// panel width or the sort mode, until bdm saves the TUI state.
+    ui_state_changed: Option<DateTime<Utc>>,
     /// A press of the left button on the separator started a drag, and the
     /// release did not come yet.
     separator_drag: bool,
@@ -1108,6 +1115,13 @@ impl App {
         let exit_key = HotKey::parse(&init.ui.focus_exit_key);
         let full_screen_key = HotKey::parse(&init.ui.full_screen_key);
         let tree_percent = UiState::start_tree_width(init.ui_state.as_ref(), init.ui.tree_width);
+        let sort = UiState::start_sort(init.ui_state.as_ref(), init.sort);
+        let saved_ui_state = UiState {
+            tree_width: tree_percent,
+            tree_width_setting: init.ui.tree_width,
+            sort,
+            sort_setting: init.sort,
+        };
         let pr_scope = init.ui.pull_requests;
         let mut app = Self {
             workspace: init.workspace,
@@ -1116,8 +1130,10 @@ impl App {
             tmux: init.tmux,
             view: init.ui.default_view,
             tree_percent,
-            saved_tree_percent: tree_percent,
-            tree_percent_changed: None,
+            sort,
+            sort_setting: init.sort,
+            saved_ui_state,
+            ui_state_changed: None,
             separator_drag: false,
             ui: init.ui,
             clock: init.clock,
@@ -2793,17 +2809,17 @@ impl App {
             return false;
         }
         self.tree_percent = percent;
-        self.tree_percent_changed = Some(self.clock);
+        self.ui_state_changed = Some(self.clock);
         true
     }
 
     /// The release of the left button: it ends a drag of the separator and
-    /// saves a changed width at once. Returns false without a drag.
+    /// saves a changed TUI state at once. Returns false without a drag.
     fn end_separator_drag(&mut self, cmds: &mut Vec<Cmd>) -> bool {
         if !std::mem::take(&mut self.separator_drag) {
             return false;
         }
-        self.save_tree_width(true, cmds);
+        self.save_ui_state(true, cmds);
         true
     }
 
@@ -3083,6 +3099,7 @@ impl App {
                 };
                 self.flash(Level::Info, text);
             }
+            KeyCode::Char('s') => self.next_sort(),
             KeyCode::Char('M') => self.change_pr_scope(),
             KeyCode::Char('n') => self.jump_waiting(true),
             KeyCode::Char('N') => self.jump_waiting(false),
@@ -3355,37 +3372,56 @@ impl App {
             percent = next;
             if width(percent) != start {
                 self.tree_percent = percent;
-                self.tree_percent_changed = Some(self.clock);
+                self.ui_state_changed = Some(self.clock);
                 return;
             }
         }
     }
 
-    /// Asks for a write of the tree panel width when the last change is
-    /// older than [`TREE_WIDTH_SAVE_DELAY`], or at once with `now`. A series
-    /// of `<` and `>` gives one write. A drag of the separator gives one
-    /// write at the release.
-    fn save_tree_width(&mut self, now: bool, cmds: &mut Vec<Cmd>) {
-        let Some(changed) = self.tree_percent_changed else {
-            return;
-        };
-        if !now && self.clock - changed < TREE_WIDTH_SAVE_DELAY {
-            return;
+    /// `s`: selects the next sort mode and sorts the tree again. The
+    /// selection stays on its bead.
+    fn next_sort(&mut self) {
+        self.sort = self.sort.next();
+        if let Some(tree) = &mut self.tree {
+            tree.set_sort(self.sort);
         }
-        self.tree_percent_changed = None;
-        if self.tree_percent == self.saved_tree_percent {
-            return;
-        }
-        self.saved_tree_percent = self.tree_percent;
-        cmds.push(Cmd::SaveUiState(UiState {
-            tree_width: self.tree_percent,
-            tree_width_setting: self.ui.tree_width,
-        }));
+        self.ui_state_changed = Some(self.clock);
+        self.flash(Level::Info, sort_text(self.sort));
     }
 
-    /// Saves a changed tree panel width, then quits.
+    /// The TUI state for the state file.
+    fn ui_state(&self) -> UiState {
+        UiState {
+            tree_width: self.tree_percent,
+            tree_width_setting: self.ui.tree_width,
+            sort: self.sort,
+            sort_setting: self.sort_setting,
+        }
+    }
+
+    /// Asks for a write of the tree panel width and the sort mode when the
+    /// last change is older than [`UI_STATE_SAVE_DELAY`], or at once with
+    /// `now`. A series of `<`, `>` and `s` gives one write. A drag of the
+    /// separator gives one write at the release.
+    fn save_ui_state(&mut self, now: bool, cmds: &mut Vec<Cmd>) {
+        let Some(changed) = self.ui_state_changed else {
+            return;
+        };
+        if !now && self.clock - changed < UI_STATE_SAVE_DELAY {
+            return;
+        }
+        self.ui_state_changed = None;
+        let state = self.ui_state();
+        if state == self.saved_ui_state {
+            return;
+        }
+        self.saved_ui_state = state;
+        cmds.push(Cmd::SaveUiState(state));
+    }
+
+    /// Saves a changed tree panel width or sort mode, then quits.
     fn quit(&mut self, cmds: &mut Vec<Cmd>) {
-        self.save_tree_width(true, cmds);
+        self.save_ui_state(true, cmds);
         cmds.push(Cmd::Quit);
     }
 
@@ -4128,7 +4164,7 @@ impl App {
         match result {
             Ok(beads) => {
                 let first = self.tree.is_none();
-                let mut tree = BeadTree::build(beads, &self.filter, &self.marks());
+                let mut tree = BeadTree::build(beads, &self.filter, self.sort, &self.marks());
                 tree.set_start_times(&self.start_times());
                 if first {
                     for bead in tree.beads() {
@@ -4482,6 +4518,16 @@ fn flash_time(level: Level) -> TimeDelta {
     }
 }
 
+/// The message after `s` selected a sort mode.
+fn sort_text(sort: TreeSort) -> &'static str {
+    match sort {
+        TreeSort::Default => "Sort mode: default.",
+        TreeSort::Priority => "Sort mode: priority.",
+        TreeSort::Updated => "Sort mode: updated. The newest change is first.",
+        TreeSort::Created => "Sort mode: created. The newest bead is first.",
+    }
+}
+
 /// The digit of `Alt-0` to `Alt-9`.
 fn number_key(key: &KeyEvent) -> Option<usize> {
     if key.modifiers != KeyModifiers::ALT {
@@ -4528,7 +4574,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             let new_day = app.activity_selected()
                 && app.local_day() != now.with_timezone(&app.local_offset).date_naive();
             app.clock = now;
-            app.save_tree_width(false, &mut cmds);
+            app.save_ui_state(false, &mut cmds);
             let expired = app.expire_flash();
             changed = new_day || expired || ages(app) != before;
         }
