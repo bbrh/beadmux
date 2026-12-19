@@ -224,7 +224,7 @@ async fn start_project(
     caller: Option<String>,
 ) -> anyhow::Result<ExitCode> {
     let project_prompt = match &args.prompt_file {
-        Some(file) => Some(read_prompt(file).await?),
+        Some(file) => Some(read_prompt(file, FIRST_PROMPT).await?),
         None => None,
     };
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
@@ -262,7 +262,7 @@ async fn start_project(
 /// `BDM_SESSION`. `None` without the variable, or with an empty value or a
 /// value that is not UTF-8. The runtime decides what the caller is
 /// ([`Runtime::check_caller`]).
-fn caller() -> Option<String> {
+pub(super) fn caller() -> Option<String> {
     std::env::var(SESSION_ENV)
         .ok()
         .filter(|name| !name.is_empty())
@@ -277,14 +277,29 @@ fn print_json(runtime: &Runtime, view: SessionView) -> anyhow::Result<ExitCode> 
     Ok(ExitCode::SUCCESS)
 }
 
-/// The value of `--prompt-file` that reads stdin.
+/// The value of `--prompt-file` and of `--file` that reads stdin.
 const STDIN_FILE: &str = "-";
 
-/// Reads the first prompt of a project session from `file`, or from stdin
-/// for `-`. It reads at most one byte more than [`PROMPT_LIMIT`]. A file
-/// that `bdm` cannot read gives an error, and so does a text that
-/// [`prompt_text`] refuses.
-async fn read_prompt(file: &Path) -> anyhow::Result<String> {
+/// A kind of prompt that the caller gives in a file: its size limit and its
+/// check.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PromptRule {
+    /// The maximum length in bytes.
+    pub limit: usize,
+    /// The check of the text, for example [`check_prompt`].
+    pub check: fn(&str) -> Result<(), CoreError>,
+}
+
+/// The first prompt of a project session (`bdm start --prompt-file`).
+const FIRST_PROMPT: PromptRule = PromptRule {
+    limit: PROMPT_LIMIT,
+    check: check_prompt,
+};
+
+/// Reads a prompt from `file`, or from stdin for `-`. It reads at most one
+/// byte more than the limit of `rule`. A file that `bdm` cannot read gives
+/// an error, and so does a text that [`prompt_text`] refuses.
+pub(super) async fn read_prompt(file: &Path, rule: PromptRule) -> anyhow::Result<String> {
     let stdin = file == Path::new(STDIN_FILE);
     let source = if stdin {
         "the prompt from stdin".to_owned()
@@ -293,7 +308,7 @@ async fn read_prompt(file: &Path) -> anyhow::Result<String> {
     };
     let path = file.to_path_buf();
     let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
-        let limit = PROMPT_LIMIT as u64 + 1;
+        let limit = rule.limit as u64 + 1;
         let mut bytes = Vec::new();
         if stdin {
             std::io::stdin()
@@ -310,19 +325,20 @@ async fn read_prompt(file: &Path) -> anyhow::Result<String> {
     .await
     .context("the read of the prompt stopped")?
     .with_context(|| format!("cannot read {source}"))?;
-    prompt_text(bytes).with_context(|| format!("cannot use {source}"))
+    prompt_text(bytes, rule).with_context(|| format!("cannot use {source}"))
 }
 
-/// The text of the prompt bytes `bytes`. More than [`PROMPT_LIMIT`] bytes,
-/// bytes that are not UTF-8, and a text that [`check_prompt`] refuses give
-/// [`CoreError::InvalidPrompt`].
-fn prompt_text(bytes: Vec<u8>) -> Result<String, CoreError> {
-    if bytes.len() > PROMPT_LIMIT {
-        return Err(CoreError::InvalidPrompt(PromptProblem::TooLarge));
+/// The text of the prompt bytes `bytes`. More bytes than the limit of
+/// `rule`, bytes that are not UTF-8, and a text that the check of `rule`
+/// refuses give [`CoreError::InvalidPrompt`].
+fn prompt_text(bytes: Vec<u8>, rule: PromptRule) -> Result<String, CoreError> {
+    if bytes.len() > rule.limit {
+        let problem = PromptProblem::TooLarge { limit: rule.limit };
+        return Err(CoreError::InvalidPrompt(problem));
     }
     let text =
         String::from_utf8(bytes).map_err(|_| CoreError::InvalidPrompt(PromptProblem::NotUtf8))?;
-    check_prompt(&text)?;
+    (rule.check)(&text)?;
     Ok(text)
 }
 
@@ -528,7 +544,7 @@ fn is_yes(answer: &str) -> bool {
 /// The kind of session that a command needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Want {
-    /// `attach`, `stop`, `wait` and `result`.
+    /// `attach`, `stop`, `wait`, `result` and `send`.
     Live,
     /// `resume` and `remove`.
     Exited,
@@ -795,7 +811,7 @@ mod tests {
     }
 
     fn problem(bytes: Vec<u8>) -> PromptProblem {
-        match prompt_text(bytes) {
+        match prompt_text(bytes, FIRST_PROMPT) {
             Err(CoreError::InvalidPrompt(problem)) => problem,
             other => panic!("{other:?}"),
         }
@@ -803,22 +819,23 @@ mod tests {
 
     #[test]
     fn a_prompt_text_is_utf8_not_empty_and_not_too_large() {
-        assert_eq!(prompt_text(b"Do it.\n".to_vec()).unwrap(), "Do it.\n");
-        let largest = prompt_text(vec![b'x'; PROMPT_LIMIT]).unwrap();
+        let text = prompt_text(b"Do it.\n".to_vec(), FIRST_PROMPT).unwrap();
+        assert_eq!(text, "Do it.\n");
+        let largest = prompt_text(vec![b'x'; PROMPT_LIMIT], FIRST_PROMPT).unwrap();
         assert_eq!(largest.len(), PROMPT_LIMIT);
         assert_eq!(problem(Vec::new()), PromptProblem::Empty);
         assert_eq!(problem(b" \n\t".to_vec()), PromptProblem::Empty);
         assert_eq!(problem(vec![b'a', 0xff, 0xfe]), PromptProblem::NotUtf8);
         assert_eq!(problem(b"a\0b".to_vec()), PromptProblem::Nul);
-        assert_eq!(
-            problem(vec![b'x'; PROMPT_LIMIT + 1]),
-            PromptProblem::TooLarge
-        );
+        let too_large = PromptProblem::TooLarge {
+            limit: PROMPT_LIMIT,
+        };
+        assert_eq!(problem(vec![b'x'; PROMPT_LIMIT + 1]), too_large);
         // The read stops after one byte more than the limit, also in the
         // middle of a character.
         let mut cut = "ü".repeat(PROMPT_LIMIT / 2).into_bytes();
         cut.push(0xc3);
-        assert_eq!(problem(cut), PromptProblem::TooLarge);
+        assert_eq!(problem(cut), too_large);
     }
 
     #[tokio::test]
@@ -826,25 +843,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("task.md");
         std::fs::write(&file, "Review {id}.\n").unwrap();
-        assert_eq!(read_prompt(&file).await.unwrap(), "Review {id}.\n");
+        let read = |path: PathBuf| async move { read_prompt(&path, FIRST_PROMPT).await };
+        assert_eq!(read(file.clone()).await.unwrap(), "Review {id}.\n");
 
         let missing = dir.path().join("missing.md");
-        let err = format!("{:#}", read_prompt(&missing).await.unwrap_err());
+        let err = format!("{:#}", read(missing.clone()).await.unwrap_err());
         let expected = format!("cannot read the prompt file {}: ", missing.display());
         assert!(err.starts_with(&expected), "{err}");
-        let err = format!("{:#}", read_prompt(dir.path()).await.unwrap_err());
+        let err = format!("{:#}", read(dir.path().to_owned()).await.unwrap_err());
         let expected = format!("cannot read the prompt file {}: ", dir.path().display());
         assert!(err.starts_with(&expected), "{err}");
 
         std::fs::write(&file, "").unwrap();
-        let err = format!("{:#}", read_prompt(&file).await.unwrap_err());
+        let err = format!("{:#}", read(file.clone()).await.unwrap_err());
         let expected = format!(
             "cannot use the prompt file {}: the prompt is empty",
             file.display()
         );
         assert_eq!(err, expected);
         std::fs::write(&file, "x".repeat(3 * PROMPT_LIMIT)).unwrap();
-        let err = format!("{:#}", read_prompt(&file).await.unwrap_err());
+        let err = format!("{:#}", read(file).await.unwrap_err());
         assert!(err.contains("the prompt has more than 8192 bytes"), "{err}");
     }
 

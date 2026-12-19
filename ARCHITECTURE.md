@@ -186,7 +186,7 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, wait, result, stop, resume, remove, pr, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, ls, attach, wait, result, send, stop, resume, remove, pr, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -1673,9 +1673,10 @@ The pane mirror cuts the CPU time of `bdm` to about 28 % and the CPU time of
 the tmux server to about 25 %. In the busy run, the mirror processed 580
 output records, made 2 resyncs and 20 checks, and found 0 mismatches.
 
-### 8.8 Live focus, attach, stop and resume
+### 8.8 Live focus, attach, send, stop and resume
 
 These actions use the selected agent session of the selected bead (9.5).
+`bdm send` is a command of the CLI only.
 
 - **Live focus** (`Enter`): the keys of the user go to the agent pane, and
   the TUI stays on the screen (9.4). `bdm` uses these tmux calls:
@@ -1702,6 +1703,51 @@ These actions use the selected agent session of the selected bead (9.5).
   user detaches (`Ctrl-b d`), the main task restores the terminal and draws
   again. When `bdm` itself runs inside tmux, the attach makes a nested
   client. The user must press the tmux prefix two times.
+- **Send** (`bdm send <bead|session> --file <FILE>`): a follow-up prompt to
+  an idle agent session. The agent of a project session uses it to answer
+  a question of a helper session (8.20). The operator can run it in a
+  shell too. The function `Runtime::send_prompt(name, text)` does these
+  steps:
+  1. `check_send_prompt` checks the text before a tmux call. An empty
+     text, a text of more than 1 MiB (`SEND_LIMIT`, 1048576 bytes) and a
+     text with a control character other than a line break or a tab give
+     `CoreError::InvalidPrompt`. Older tmux versions paste a control
+     character without a change, so the text `ESC [201~` would end the
+     bracketed paste, and the rest of the text would go to the agent as
+     keys.
+  2. One monitor tick (`Runtime::refresh`) reads the status of the session
+     (8.6). Only `Idle` passes. Each other status gives
+     `CoreError::SessionNotIdle` with the session name and the status, and
+     the pane gets no key. For `Waiting`, the message says that the session
+     shows a dialog and that only the operator answers it. A name that is
+     not an agent session, for example a terminal, gives
+     `CoreError::UnknownSession`.
+  3. The text without the whitespace at its end goes to the pane as one
+     paste (`Runtime::paste`, see Paste above). tmux adds the bracketed
+     paste marks, so the agent does not get each line as a prompt. A line
+     break at the end would give an empty last line in the input of the
+     agent.
+  4. After 300 ms, `Enter` follows (`Runtime::send_keys`). Codex takes fast
+     key input as a part of a paste. In a real run, an `Enter` without a
+     delay did not submit the text. The delay is a constant, not a setting.
+
+  The text comes only from a file or from stdin (`--file -`), never from an
+  argument, so no prompt text is in a shell command line. The command
+  reads the text before it opens the runtime. A helper session as the
+  caller fails before the send (8.20).
+
+  **History.** Bead bdd-8fg removed the old prompt key `p`, the first
+  `Runtime::send_prompt`, the setting `send_enter_delay_ms` and
+  `TmuxClient::send_text`. The old function did not check the status, so
+  its text and `Enter` could go into a permission dialog and select an
+  option. The new function has the status check. The key `p` and the
+  setting do not come back.
+
+  **Limit.** The status check and the paste are two steps. The status can
+  change between them, for example when the operator types a prompt into
+  the session at the same time. When the agent then shows a dialog, the
+  paste and `Enter` go to the dialog. `bdm` cannot close this gap, because
+  tmux has no paste that depends on the screen of the pane.
 - **Stop** (`x`): after a confirmation, `bdm` runs `tmux kill-session`. The
   record stays in the store with the status `Exited`, so the user can resume.
 - **Resume** (`r`): `bdm` starts a new tmux session with the same name and
@@ -3644,6 +3690,33 @@ session can be live or exited.
 - `bdm result` changes no session, so it runs no caller check.
 - Limits: the agent can write the file at each time. A `bdm result` during
   a write can print a part of the result, so run it after `bdm wait`.
+
+**Send.** `bdm send <bead|session> --file <FILE>` gives a follow-up prompt
+to an idle agent session (8.8). The agent of the owner uses it to answer a
+question that a helper session wrote as text, or to ask for more work.
+
+- The target is a session name, or a bead id with one live session, as for
+  `bdm wait`. A terminal is not a target.
+- `--file -` reads stdin. The text never comes from an argument.
+- Only the status `Idle` passes. The other statuses give exit status 1 and
+  a message with the session name and the status, and the pane gets no
+  key. Decision of the operator (2026-12-19): only the operator answers a
+  dialog of a helper session, so no option sends to a `Waiting` session.
+- `bdm send` changes a session, so it runs the caller check
+  (`Runtime::check_caller`) before the send. A helper session as the
+  caller fails with `CoreError::HelperCaller`, and nothing goes to a pane.
+  Without `BDM_SESSION`, for example in a shell of the operator, the
+  command works.
+- Without `--wait`, stdout gets one line, for example `Sent the prompt to
+  the agent session bdm-root-demo-2.`, and the exit status is 0.
+- `--wait` then waits as `bdm wait` does, with the same code
+  (`cli::wait::wait_and_print`): `--timeout <SECONDS>` (default 1800),
+  `--json`, the same output and the same exit status. `--timeout` and
+  `--json` need `--wait`. The first status of the wait comes from the tick
+  of the send, so the wait needs `Running`, or 5 seconds of `Idle`, as
+  above.
+- Not in this version: a send to a terminal, key names (for example
+  `Esc`), and a send to more than one session.
 
 ## 9. TUI
 

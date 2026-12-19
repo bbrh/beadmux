@@ -1407,3 +1407,206 @@ fn a_helper_session_gives_its_result_file_to_wait_and_result() {
     fx.bdm_ok(&["resume", name, "--size", "100x30"]);
     assert_eq!(fx.bdm_ok(&["result", name]), "Final.\n");
 }
+
+/// Writes its arguments to `tmux-calls.log` next to its directory and
+/// fails. It replaces tmux on the `PATH` of `bdm`.
+const RECORDING_TMUX: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/../tmux-calls.log"
+exit 1
+"#;
+
+/// Checks that `output` failed with exit status 1, the error `expected` and
+/// no stdout.
+fn assert_refused(output: &Output, expected: &str) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with(expected), "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn send_refuses_a_prompt_file_before_a_tmux_call() {
+    let fx = Fixture::without_server();
+    write_script(&fx.base.join("bin/tmux"), RECORDING_TMUX);
+    let calls = fx.base.join("tmux-calls.log");
+    let dir = fx.base.join("prompts");
+    std::fs::create_dir_all(&dir).expect("prompt dir");
+    let files: [(&str, Vec<u8>, &str); 5] = [
+        ("empty.md", Vec::new(), "the prompt is empty\n"),
+        ("blank.md", b" \n\t\n".to_vec(), "the prompt is empty\n"),
+        (
+            "binary.md",
+            vec![b'a', 0xff, b'\n'],
+            "the prompt is not UTF-8 text\n",
+        ),
+        (
+            "escape.md",
+            b"Yes.\x1b[201~\r".to_vec(),
+            "the prompt has a control character other than a line break or a tab",
+        ),
+        (
+            "large.md",
+            vec![b'x'; 1024 * 1024 + 1],
+            "the prompt has more than 1048576 bytes.",
+        ),
+    ];
+    for (file, bytes, problem) in files {
+        let path = dir.join(file);
+        std::fs::write(&path, bytes).expect("prompt file");
+        let path = path.display().to_string();
+        let output = fx.bdm(&["send", "bdm-root-project", "--file", &path]);
+        let expected = format!("bdm: cannot use the prompt file {path}: {problem}");
+        assert_refused(&output, &expected);
+    }
+    let missing = dir.join("missing.md").display().to_string();
+    let output = fx.bdm(&["send", "bdm-root-project", "--file", &missing]);
+    assert_refused(
+        &output,
+        &format!("bdm: cannot read the prompt file {missing}: "),
+    );
+    let output = fx.bdm_with_input(&["send", "bdm-root-project", "--file", "-"], "");
+    let expected = "bdm: cannot use the prompt from stdin: the prompt is empty\n";
+    assert_refused(&output, expected);
+    assert!(!calls.exists(), "a tmux call");
+
+    // The fake tmux records the calls of a command that opens the runtime.
+    fx.bdm(&["ls"]);
+    assert!(calls.exists(), "no tmux call");
+}
+
+/// The visible text of the pane of `session`.
+fn pane_text(fx: &Fixture, session: &str) -> String {
+    let output = tmux(&fx.socket)
+        .args(["capture-pane", "-p", "-t", session])
+        .output()
+        .expect("tmux capture-pane");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Captures the pane of `session` until it contains `text`.
+fn wait_for_pane(fx: &Fixture, session: &str, text: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let pane = pane_text(fx, session);
+        if pane.contains(text) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {text:?} in {pane}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn send_gives_a_prompt_only_to_an_idle_session() {
+    let fx = Fixture::new();
+    fx.bdm_ok(&["start", "--project", "--json", "--size", "100x30"]);
+    fx.argv("bdm-root-project");
+    std::fs::write(fx.base.join("task.md"), "Review #7.\n").expect("prompt file");
+    let task = fx.base.join("task.md").display().to_string();
+    let output = bdm_from(
+        &fx,
+        "bdm-root-project",
+        &[
+            "start",
+            "--project",
+            "--agent",
+            "codex",
+            "--prompt-file",
+            &task,
+            "--json",
+            "--size",
+            "100x30",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let name = "bdm-root-project-2";
+    fx.argv(name);
+    let answer = fx.base.join("answer.md");
+    std::fs::write(&answer, "Fix the second finding; keep $HOME.\n").expect("answer");
+    let answer = answer.display().to_string();
+    let sent = "got: Fix the second finding; keep $HOME.";
+
+    // Codex has no hooks, so the pane rules give its status (ARCHITECTURE
+    // 8.6). The fake agent shows no text of a rule, so it is Starting.
+    let output = bdm_from(&fx, "bdm-root-project", &["send", name, "--file", &answer]);
+    let expected = format!(
+        "bdm: the agent session {name} has the status starting. bdm sends a prompt only to \
+         an idle agent session. Wait with `bdm wait {name}` first\n"
+    );
+    assert_refused(&output, &expected);
+    type_line(&fx, name, "ask codex to do anything");
+    wait_for_status(&fx, name, "idle");
+
+    // A helper session cannot send a prompt, also not to itself.
+    let output = bdm_from(&fx, name, &["send", name, "--file", &answer]);
+    let expected = format!(
+        "bdm: the agent session {name} is a helper session of bdm-root-project. \
+         A helper session cannot start or control agent sessions\n"
+    );
+    assert_refused(&output, &expected);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!pane_text(&fx, name).contains(sent));
+
+    // The owner sends the prompt: one paste and one Enter.
+    let output = bdm_from(&fx, "bdm-root-project", &["send", name, "--file", &answer]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("Sent the prompt to the agent session {name}.\n")
+    );
+    wait_for_pane(&fx, name, sent);
+
+    // The operator sends from stdin and waits. The pane keeps the idle
+    // text, so the wait ends after 5 seconds of Idle.
+    let output = fx.bdm_with_input(
+        &[
+            "send",
+            name,
+            "--file",
+            "-",
+            "--wait",
+            "--timeout",
+            "30",
+            "--json",
+        ],
+        "ask codex to do anything\n",
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        one_json_object(&output),
+        serde_json::json!({
+            "session": name,
+            "status": "idle",
+            "exit_code": null,
+            "timed_out": false,
+            "result_file": null,
+        })
+    );
+
+    // A dialog: only the operator answers it, and the pane gets no key.
+    type_line(&fx, name, "press enter to confirm or esc to cancel");
+    wait_for_status(&fx, name, "waiting");
+    let before = pane_text(&fx, name);
+    let output = fx.bdm(&["send", name, "--file", &answer]);
+    let expected = format!(
+        "bdm: the agent session {name} has the status waiting: it shows a dialog. \
+         Only the operator answers a dialog, so bdm sends no prompt\n"
+    );
+    assert_refused(&output, &expected);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(pane_text(&fx, name), before);
+
+    // An exited session and a target without a session.
+    let status = tmux(&fx.socket)
+        .args(["send-keys", "-t", name, "C-d"])
+        .status()
+        .expect("tmux send-keys");
+    assert!(status.success());
+    wait_for_status(&fx, name, "exited");
+    let output = fx.bdm(&["send", name, "--file", &answer]);
+    let expected = format!("bdm: the agent session {name} has the status exited");
+    assert_refused(&output, &expected);
+    let output = fx.bdm(&["send", "nothing", "--file", &answer]);
+    assert_refused(&output, "bdm: no agent session for nothing.");
+}

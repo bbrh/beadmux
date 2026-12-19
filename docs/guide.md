@@ -319,7 +319,10 @@ commit gives `±` again.
   A resume keeps the owner. A stop or a removal of the owner does not
   change its helper sessions. The TUI starts sessions without an owner.
   The agent of the owner waits for a helper session with
-  `bdm wait <session>` (see [Commands](#commands)). See ARCHITECTURE 8.20.
+  `bdm wait <session>`, and sends a follow-up prompt to an idle helper
+  session with `bdm send <session> --file <file>` (see
+  [Commands](#commands)). A helper session cannot send prompts. See
+  ARCHITECTURE 8.20.
 - The result of a helper session. The first prompt of a helper session
   ends with a note: when the work is complete, the agent writes its full
   result to its result file `<data>/sessions/<name>/result/result.md` with
@@ -622,6 +625,8 @@ bdm attach <bead-id|session>    # Attach to the tmux session of an agent
 bdm wait <bead-id|session>      # Wait until an agent is idle, shows a dialog or exited
 bdm wait <bead-id|session> --timeout 600 --json  # Wait at most 600 seconds (default 1800), and print one JSON object
 bdm result <bead-id|session>    # Print the result file of a helper session
+bdm send <bead-id|session> --file answer.md  # Send the text of a file to an idle agent as a prompt (- reads stdin, at most 1 MiB)
+bdm send <bead-id|session> --file answer.md --wait --json  # Send, then wait as bdm wait does (--timeout too)
 bdm stop <bead-id|session>      # Stop an agent
 bdm resume <bead-id|session>    # Resume an agent that exited
 bdm remove <bead-id|session>    # Remove an exited agent: its record and its worktree (alias rm)
@@ -668,3 +673,23 @@ sequences and the control characters other than the line break and the
 tab. The exit status is 1 when the file does not exist, is a symbolic
 link, is not a regular file, has more than one hard link, or is larger than
 1 MiB.
+
+`bdm send` gives a follow-up prompt to an agent session with the status
+`Idle`. It reads the status first. Each other status gives exit status 1
+and a message with the status, and the agent gets no key. When the agent
+shows a dialog (`Waiting`), only the operator answers it: attach to the
+session, or use the live focus of the TUI. Then `bdm` pastes the text into
+the pane and presses `Enter`. The text comes from a file, or from stdin with
+`--file -`, never from an argument. It must not be empty, must not be
+larger than 1 MiB, and must not have a control character other than a line
+break or a tab. A helper session cannot run `bdm send`. With `--wait`, the
+command then waits as `bdm wait` does, with the same output and exit
+status.
+
+```bash
+printf 'Fix the second finding, then run the tests.\n' > answer.md
+bdm send bdm-root-myapp-2 --file answer.md --wait --json
+```
+
+The status check and the paste are two steps. When the agent opens a
+dialog between them, the text and `Enter` go to the dialog.

@@ -38,6 +38,11 @@
 //! refuses an empty text, a text with a NUL character and a text of more
 //! than [`PROMPT_LIMIT`] bytes.
 //!
+//! `bdm send` gives a follow-up prompt to an idle agent session as one paste
+//! (ARCHITECTURE 8.8). [`check_send_prompt`] refuses an empty text, a text of
+//! more than [`SEND_LIMIT`] bytes and a text with a control character other
+//! than a line break or a tab.
+//!
 //! All bead text and all pull request text is untrusted. The prompt goes to
 //! the agent as one argv element, so the text cannot change the command.
 
@@ -58,31 +63,47 @@ pub const CONTENT_LIMIT: usize = 8 * 1024;
 /// for the other parts.
 pub const PROMPT_LIMIT: usize = 8 * 1024;
 
-/// Why `bdm` refuses the first prompt of a project session
-/// ([`CoreError::InvalidPrompt`]).
+/// The maximum length of a follow-up prompt of `bdm send`
+/// ([`check_send_prompt`]), in bytes (1 MiB). The text goes to tmux through
+/// stdin, so the size limit of a tmux command does not apply.
+pub const SEND_LIMIT: usize = 1024 * 1024;
+
+/// Why `bdm` refuses a prompt of the caller: the first prompt of a project
+/// session or a follow-up prompt ([`CoreError::InvalidPrompt`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptProblem {
     /// The text is empty, or has only whitespace.
     Empty,
-    /// The text has more than [`PROMPT_LIMIT`] bytes.
-    TooLarge,
+    /// The text has more than `limit` bytes: [`PROMPT_LIMIT`] or
+    /// [`SEND_LIMIT`].
+    TooLarge {
+        /// The maximum length in bytes.
+        limit: usize,
+    },
     /// The bytes are not UTF-8 text.
     NotUtf8,
     /// The text has a NUL character. An argv element cannot have one.
     Nul,
+    /// The text has a control character other than a line break or a tab.
+    /// Such a character can end the bracketed paste of `bdm send`.
+    Control,
 }
 
 impl fmt::Display for PromptProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("is empty"),
-            Self::TooLarge => write!(
+            Self::TooLarge { limit } => write!(
                 f,
-                "has more than {PROMPT_LIMIT} bytes. Give a shorter prompt, \
+                "has more than {limit} bytes. Give a shorter prompt, \
                  for example a prompt that names a file for the agent to read"
             ),
             Self::NotUtf8 => f.write_str("is not UTF-8 text"),
             Self::Nul => f.write_str("has a NUL character"),
+            Self::Control => f.write_str(
+                "has a control character other than a line break or a tab, \
+                 for example an escape character",
+            ),
         }
     }
 }
@@ -92,11 +113,37 @@ impl fmt::Display for PromptProblem {
 /// [`PROMPT_LIMIT`] bytes give [`CoreError::InvalidPrompt`].
 pub fn check_prompt(text: &str) -> Result<()> {
     let problem = if text.len() > PROMPT_LIMIT {
-        PromptProblem::TooLarge
+        PromptProblem::TooLarge {
+            limit: PROMPT_LIMIT,
+        }
     } else if text.trim().is_empty() {
         PromptProblem::Empty
     } else if text.contains('\0') {
         PromptProblem::Nul
+    } else {
+        return Ok(());
+    };
+    Err(CoreError::InvalidPrompt(problem))
+}
+
+/// Checks a follow-up prompt of `bdm send`
+/// ([`crate::runtime::Runtime::send_prompt`]). An empty text, a text with
+/// only whitespace, a text of more than [`SEND_LIMIT`] bytes and a text with
+/// a control character other than a line break (LF or CR) or a tab give
+/// [`CoreError::InvalidPrompt`].
+///
+/// The text goes to the agent as one bracketed paste. Older tmux versions
+/// paste a control character without a change, so the text `ESC [201~`
+/// would end the paste, and the rest of the text would go to the agent as
+/// keys.
+pub fn check_send_prompt(text: &str) -> Result<()> {
+    let control = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
+    let problem = if text.len() > SEND_LIMIT {
+        PromptProblem::TooLarge { limit: SEND_LIMIT }
+    } else if text.trim().is_empty() {
+        PromptProblem::Empty
+    } else if text.chars().any(control) {
+        PromptProblem::Control
     } else {
         return Ok(());
     };
@@ -535,13 +582,48 @@ When the work is complete, commit the changes, then run `bd close x.1` with a sh
         assert_eq!(problem(""), Some(PromptProblem::Empty));
         assert_eq!(problem(" \n\t\n"), Some(PromptProblem::Empty));
         let large = "x".repeat(PROMPT_LIMIT + 1);
-        assert_eq!(problem(&large), Some(PromptProblem::TooLarge));
+        let too_large = PromptProblem::TooLarge {
+            limit: PROMPT_LIMIT,
+        };
+        assert_eq!(problem(&large), Some(too_large));
         assert_eq!(problem("a\0b"), Some(PromptProblem::Nul));
-        let err = CoreError::InvalidPrompt(PromptProblem::TooLarge);
+        let err = CoreError::InvalidPrompt(too_large);
         assert!(
             err.to_string()
                 .starts_with("the prompt has more than 8192 bytes."),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn check_send_prompt_refuses_an_empty_a_large_and_a_control_text() {
+        let problem = |text: &str| match check_send_prompt(text) {
+            Ok(()) => None,
+            Err(CoreError::InvalidPrompt(problem)) => Some(problem),
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(SEND_LIMIT, 1_048_576);
+        assert_eq!(problem("Check the second finding."), None);
+        assert_eq!(problem("one\r\n\ttwo; $(x) `y`\n"), None);
+        assert_eq!(problem(&"x".repeat(SEND_LIMIT)), None);
+        assert_eq!(problem(""), Some(PromptProblem::Empty));
+        assert_eq!(problem(" \r\n\t"), Some(PromptProblem::Empty));
+        let too_large = PromptProblem::TooLarge { limit: SEND_LIMIT };
+        assert_eq!(problem(&"x".repeat(SEND_LIMIT + 1)), Some(too_large));
+        for text in ["a\u{1b}[201~y", "a\0b", "a\u{7f}", "a\u{9b}201~", "\u{3}"] {
+            assert_eq!(problem(text), Some(PromptProblem::Control), "{text:?}");
+        }
+        let err = CoreError::InvalidPrompt(too_large);
+        assert!(
+            err.to_string()
+                .starts_with("the prompt has more than 1048576 bytes."),
+            "{err}"
+        );
+        let err = CoreError::InvalidPrompt(PromptProblem::Control);
+        assert_eq!(
+            err.to_string(),
+            "the prompt has a control character other than a line break or a tab, \
+             for example an escape character"
         );
     }
 

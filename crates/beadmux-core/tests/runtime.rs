@@ -46,6 +46,10 @@ echo "fake agent ready"
 while IFS= read -r line; do printf '\033]2;%s\007' "$line"; echo "title: $line"; done
 "#;
 
+/// Asks for bracketed paste and shows each byte that it reads: ESC as `^[`
+/// and CR as `^M`.
+const PASTE_AGENT: &str = r"stty raw -echo; printf '\033[?2004hfake agent ready\r\n'; exec cat -uv";
+
 /// Writes its arguments, prints a message and exits with code 3.
 const FAILING_AGENT: &str = r#"
 dir="$BDM_DATA_DIR/argv"
@@ -821,6 +825,118 @@ async fn keys_literal_text_and_paste_reach_a_live_agent_only() {
             "{result:?}"
         );
     }
+}
+
+/// The last line of the pane of `name` that is not empty, without the
+/// spaces at its end.
+async fn last_pane_line(runtime: &Runtime, name: &str) -> String {
+    let pane = runtime
+        .capture(name, CaptureRequest::default())
+        .await
+        .expect("capture");
+    let last = pane.lines().rev().find(|line| !line.trim().is_empty());
+    last.unwrap_or_default().trim_end().to_owned()
+}
+
+#[tokio::test]
+async fn send_prompt_pastes_the_text_and_one_enter_into_an_idle_session() {
+    let env = TestEnv::new(PASTE_AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_pane(&runtime, "bdm-t_1", "fake agent ready").await;
+    env.write_hook("bdm-t_1", HookStatus::Idle, Utc::now());
+    runtime
+        .send_prompt("bdm-t_1", "one\ntwo; 'x' $HOME\n\n")
+        .await
+        .expect("send prompt");
+    // One paste without the line breaks at the end, then one Enter. No key
+    // follows later.
+    let sent = "^[[200~one^Mtwo; 'x' $HOME^[[201~^M";
+    wait_pane(&runtime, "bdm-t_1", sent).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(last_pane_line(&runtime, "bdm-t_1").await, sent);
+}
+
+#[tokio::test]
+async fn send_prompt_sends_no_key_to_a_session_that_is_not_idle() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let name = "bdm-t_1";
+    wait_pane(&runtime, name, "fake agent ready").await;
+    let not_idle = |result: Result<(), CoreError>, expected: AgentStatus| match result {
+        Err(CoreError::SessionNotIdle { name: got, status }) => {
+            assert_eq!((got.as_str(), status), (name, expected));
+        }
+        other => panic!("{expected:?}: {other:?}"),
+    };
+
+    // A text that bdm refuses fails before the status check.
+    for text in ["", " \n", "a\u{1b}[201~y"] {
+        let result = runtime.send_prompt(name, text).await;
+        assert!(
+            matches!(result, Err(CoreError::InvalidPrompt(_))),
+            "{text:?}: {result:?}"
+        );
+    }
+    // No hook record and no pane rule: the agent starts.
+    let before = last_pane_line(&runtime, name).await;
+    not_idle(runtime.send_prompt(name, "hi").await, AgentStatus::Starting);
+    env.write_hook(name, HookStatus::Running, Utc::now());
+    not_idle(runtime.send_prompt(name, "hi").await, AgentStatus::Running);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(last_pane_line(&runtime, name).await, before);
+
+    // Idle passes. The fake agent reads lines, and Enter ends the line.
+    env.write_hook(name, HookStatus::Idle, Utc::now());
+    runtime
+        .send_prompt(name, "hello; $HOME")
+        .await
+        .expect("send prompt");
+    wait_pane(&runtime, name, "got: hello; $HOME").await;
+
+    // A pane that matches a Waiting rule of Claude Code gives Waiting also
+    // with the hook status Running: the hook of a dialog comes late
+    // (ARCHITECTURE 8.6). The pane gets no key.
+    send_line(&runtime, name, "Do you want to proceed?").await;
+    wait_pane(&runtime, name, "got: Do you want to proceed?").await;
+    env.write_hook(name, HookStatus::Running, Utc::now());
+    wait_status(&runtime, name, |status| status == AgentStatus::Waiting).await;
+    let before = runtime
+        .capture(name, CaptureRequest::default())
+        .await
+        .expect("capture");
+    not_idle(runtime.send_prompt(name, "1\n").await, AgentStatus::Waiting);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = runtime
+        .capture(name, CaptureRequest::default())
+        .await
+        .expect("capture");
+    assert_eq!(after, before);
+
+    let result = runtime.send_prompt("bdm-nothing", "hi").await;
+    assert!(
+        matches!(&result, Err(CoreError::UnknownSession(got)) if got == "bdm-nothing"),
+        "{result:?}"
+    );
+    runtime.stop_agent(name).await.expect("stop");
+    let result = runtime.send_prompt(name, "hi").await;
+    assert!(
+        matches!(
+            &result,
+            Err(CoreError::SessionNotIdle {
+                status: AgentStatus::Exited { .. },
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
@@ -1734,7 +1850,12 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     // A refused prompt fails before the start takes a name.
     for (prompt, expected) in [
         (" \n".to_owned(), PromptProblem::Empty),
-        ("x".repeat(PROMPT_LIMIT + 1), PromptProblem::TooLarge),
+        (
+            "x".repeat(PROMPT_LIMIT + 1),
+            PromptProblem::TooLarge {
+                limit: PROMPT_LIMIT,
+            },
+        ),
         ("a\0b".to_owned(), PromptProblem::Nul),
     ] {
         let result = runtime
