@@ -76,6 +76,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
     }
     spans.push(Span::styled(session.name.clone(), theme::dim()));
+    if let Some(owner) = &session.owner {
+        spans.push(sep());
+        spans.push(Span::styled(format!("helper of {owner}"), theme::dim()));
+    }
     if view.attached {
         spans.push(sep());
         spans.push(Span::styled("attached", theme::accent()));

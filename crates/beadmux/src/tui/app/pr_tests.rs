@@ -665,7 +665,7 @@ fn a_pull_request_that_is_not_in_the_list_keeps_the_rows_of_its_reviews() {
         app.selected_session().map(|s| s.session.name.as_str()),
         Some("bdm-pr7-demo")
     );
-    assert_eq!(app.agent_owner(), Some(review_key(7)));
+    assert_eq!(app.agent_row_key(), Some(review_key(7)));
     let text = plain(&details::selected_lines(&app, 120));
     assert!(text.starts_with("#7 not in the list"), "{text}");
     assert!(text.contains("bead     bdtest-hkd.2"), "{text}");
@@ -751,7 +751,7 @@ fn the_section_shows_the_reviews_also_when_the_list_is_off() {
     let cmds = update(&mut app, Msg::Tick(clock()));
     assert!(cmds.iter().all(|c| !matches!(c, Cmd::LoadPullRequests(_))));
     select_row(&mut app, "#5");
-    assert_eq!(app.agent_owner(), Some(review_key(5)));
+    assert_eq!(app.agent_row_key(), Some(review_key(5)));
     let text = plain(&details::selected_lines(&app, 120));
     assert!(!text.contains("bead "), "{text}");
 

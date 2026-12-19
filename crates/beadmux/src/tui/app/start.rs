@@ -467,7 +467,7 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.agent_owner() else {
+        let Some(id) = self.agent_row_key() else {
             return;
         };
         let title = match self.selected_pr() {

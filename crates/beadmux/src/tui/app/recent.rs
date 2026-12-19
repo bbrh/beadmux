@@ -6,7 +6,7 @@
 use beadmux_beads::BeadId;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{App, Cmd, Level, PROJECT_ID, ProjectRow, owner_of, review_number};
+use super::{App, Cmd, Level, PROJECT_ID, ProjectRow, review_number, row_key_of};
 
 /// The number of entries in the history. `Alt-Tab` uses the first entry
 /// that it can show.
@@ -28,10 +28,10 @@ pub enum RecentEntry {
     Activity,
 }
 
-/// The row of an entry. `owner` is the row key that owns a pane.
+/// The row of an entry. `key` is the row key of the row of the pane.
 enum EntryRow {
-    Session { owner: BeadId, name: String },
-    Terminal { owner: BeadId, name: String },
+    Session { key: BeadId, name: String },
+    Terminal { key: BeadId, name: String },
     Map,
     Activity,
 }
@@ -104,18 +104,18 @@ impl App {
         let terminal = self.terminals.iter().find(|t| t.name == name);
         let name = name.to_owned();
         if let Some(terminal) = terminal {
-            let owner = self.terminal_owner(terminal);
+            let key = self.terminal_owner(terminal);
             return self
-                .has_row(&owner)
-                .then_some(EntryRow::Terminal { owner, name });
+                .has_row(&key)
+                .then_some(EntryRow::Terminal { key, name });
         }
         let view = self
             .sessions
             .iter()
             .find(|s| s.session.name == name && s.is_live())?;
-        let owner = owner_of(&view.session);
-        self.has_row(&owner)
-            .then_some(EntryRow::Session { owner, name })
+        let key = row_key_of(&view.session);
+        self.has_row(&key)
+            .then_some(EntryRow::Session { key, name })
     }
 
     /// True when the screen has a row for the row key `id`: the project
@@ -141,20 +141,20 @@ impl App {
         };
         let focused = self.focus.take().is_some() || self.map.focus || self.activity.focus;
         match row {
-            EntryRow::Terminal { owner, name } => {
-                self.select_row(&owner);
-                self.click_terminal(owner, name);
+            EntryRow::Terminal { key, name } => {
+                self.select_row(&key);
+                self.click_terminal(key, name);
                 self.show_agent();
                 if focused {
                     self.focus_terminal(cmds);
                 }
             }
-            EntryRow::Session { owner, name } => {
-                self.select_owner(&owner);
-                self.choose_session(owner.clone(), name.clone());
+            EntryRow::Session { key, name } => {
+                self.select_row_key(&key);
+                self.choose_session(key.clone(), name.clone());
                 self.show_agent();
                 if focused {
-                    self.focus_session(owner, name, cmds);
+                    self.focus_session(key, name, cmds);
                 }
             }
             EntryRow::Map => {

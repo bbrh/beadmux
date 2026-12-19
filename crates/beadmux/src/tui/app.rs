@@ -118,16 +118,17 @@ pub fn review_number(id: &BeadId) -> Option<u64> {
 }
 
 /// The row key of a session: the review key of a review session, else the
-/// bead id. The bead of a review session does not own it.
-pub fn owner_of(session: &AgentSession) -> BeadId {
+/// bead id. A review session is not on the row of its bead. The row key is
+/// not the owner of a helper session (`AgentSession::owner`).
+pub fn row_key_of(session: &AgentSession) -> BeadId {
     match &session.review {
         Some(review) => review_key(review.number),
         None => BeadId::new(session.bead_id.clone()),
     }
 }
 
-/// True when the row key `id` owns `session` ([`owner_of`]).
-fn owned_by(session: &AgentSession, id: &BeadId) -> bool {
+/// True when `id` is the row key of `session` ([`row_key_of`]).
+fn has_row_key(session: &AgentSession, id: &BeadId) -> bool {
     match &session.review {
         Some(review) => review_number(id) == Some(review.number),
         None => session.bead_id == id.as_str(),
@@ -648,6 +649,16 @@ impl ProjectRow {
     pub fn in_pr_section(self) -> bool {
         matches!(self, Self::PrTitle | Self::Pr)
     }
+}
+
+/// A session row of the project section: an item of
+/// [`App::project_sessions`].
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectSessionRow<'a> {
+    pub view: &'a SessionView,
+    /// A helper row: the session is a helper session, and its row is below
+    /// the row of its owner, with more indent.
+    pub helper: bool,
 }
 
 /// A row below a bead row, or a row of a section other than its title and
@@ -1350,20 +1361,22 @@ impl App {
         self.project_selected() && self.right_visible() && self.right_view() == PanelView::Details
     }
 
-    /// The position of the current project session in the project
-    /// sessions. The project section selects this row.
+    /// The position of the current project session in the session rows of
+    /// the project section ([`Self::project_sessions`]). The project section
+    /// selects this row.
     pub fn project_index(&self) -> Option<usize> {
         let name = &self.session_for(&PROJECT_ID)?.session.name;
-        self.sessions_of(&PROJECT_ID)
+        self.sessions_in_row_order(&PROJECT_ID)
             .iter()
             .position(|s| &s.session.name == name)
     }
 
-    /// The project rows on the screen: the session rows, or one row that
-    /// starts a session, then the terminal rows. The sections above the
-    /// beads use at most half of the tree panel, and the window keeps the
-    /// selected terminal row, else the current project session, on the
-    /// screen.
+    /// The project rows on the screen: the session rows
+    /// ([`Self::project_sessions`]), or one row that starts a session, then
+    /// the terminal rows. The sections above the beads use at most half of
+    /// the tree panel, and the window keeps the selected terminal row, else
+    /// the row of the current project session, on the screen. This row can
+    /// be a helper row.
     pub fn project_window(&self) -> Range<usize> {
         let sessions = self.sessions_of(&PROJECT_ID).len().max(1);
         let terminals = self.terminals_of(&PROJECT_ID);
@@ -1393,12 +1406,59 @@ impl App {
         let mut list: Vec<&SessionView> = self
             .sessions
             .iter()
-            .filter(|s| owned_by(&s.session, id))
+            .filter(|s| has_row_key(&s.session, id))
             .collect();
         list.sort_by(|a, b| {
             (a.session.created_at, &a.session.name).cmp(&(b.session.created_at, &b.session.name))
         });
         list
+    }
+
+    /// The session rows of the project section in the drawn order
+    /// (ARCHITECTURE 9.7): the project sessions, the oldest first. The
+    /// helper sessions of an owner come directly below the row of the owner,
+    /// the oldest first. A helper session whose owner has no row of its own
+    /// in the section, for example after the removal of the owner record,
+    /// gets a row of its own.
+    pub fn project_sessions(&self) -> Vec<ProjectSessionRow<'_>> {
+        let list = self.sessions_of(&PROJECT_ID);
+        // Only a session without an owner owns rows, so a helper row never
+        // has helper rows below it.
+        let owns = |owner: &SessionView, helper: &SessionView| {
+            owner.session.owner.is_none()
+                && helper.session.owner.as_deref() == Some(owner.session.name.as_str())
+        };
+        let mut rows = Vec::with_capacity(list.len());
+        for &view in &list {
+            if list.iter().any(|owner| owns(owner, view)) {
+                continue;
+            }
+            rows.push(ProjectSessionRow {
+                view,
+                helper: false,
+            });
+            rows.extend(
+                list.iter()
+                    .filter(|helper| owns(view, helper))
+                    .map(|&view| ProjectSessionRow { view, helper: true }),
+            );
+        }
+        rows
+    }
+
+    /// The agent sessions of the row key `id` in the order of their rows:
+    /// [`Self::project_sessions`] for the project section, else the oldest
+    /// first. `j` `k`, `[` `]` and `n` `N` go through the sessions in this
+    /// order.
+    pub fn sessions_in_row_order(&self, id: &BeadId) -> Vec<&SessionView> {
+        if *id == PROJECT_ID {
+            self.project_sessions()
+                .into_iter()
+                .map(|row| row.view)
+                .collect()
+        } else {
+            self.sessions_of(id)
+        }
     }
 
     /// The agent session rows below a bead row: all sessions of the bead
@@ -1500,7 +1560,7 @@ impl App {
 
     /// The row key of the agent keys: the review key on a pull request row,
     /// else the selected bead or the project.
-    pub fn agent_owner(&self) -> Option<BeadId> {
+    pub fn agent_row_key(&self) -> Option<BeadId> {
         match self.selected_pr() {
             Some(pr) => Some(review_key(pr.number())),
             None => self.selected_id().cloned(),
@@ -1508,11 +1568,11 @@ impl App {
     }
 
     /// The position of the selected session in the sessions of its bead,
-    /// counted from 1, and the number of sessions.
+    /// in the order of the rows, counted from 1, and the number of sessions.
     pub fn session_position(&self) -> Option<(usize, usize)> {
-        let id = self.agent_owner()?;
+        let id = self.agent_row_key()?;
         let name = &self.selected_session()?.session.name;
-        let list = self.sessions_of(&id);
+        let list = self.sessions_in_row_order(&id);
         let index = list.iter().position(|s| &s.session.name == name)?;
         Some((index + 1, list.len()))
     }
@@ -1520,7 +1580,7 @@ impl App {
     fn has_live_session(&self, id: &BeadId) -> bool {
         self.sessions
             .iter()
-            .any(|s| owned_by(&s.session, id) && s.is_live())
+            .any(|s| has_row_key(&s.session, id) && s.is_live())
     }
 
     /// The view of the right panel: the selected view when the row has an
@@ -1619,7 +1679,7 @@ impl App {
         let mut marks: Marks<AgentMark> = HashMap::new();
         for view in self.sessions.iter() {
             marks
-                .entry(owner_of(&view.session))
+                .entry(row_key_of(&view.session))
                 .or_default()
                 .push(AgentMark(view.status));
         }
@@ -1639,7 +1699,7 @@ impl App {
         for view in self.sessions.iter() {
             let at = view.session.run_started_at();
             starts
-                .entry(owner_of(&view.session))
+                .entry(row_key_of(&view.session))
                 .and_modify(|t| *t = (*t).max(at))
                 .or_insert(at);
         }
@@ -1935,10 +1995,11 @@ impl App {
         self.sub_row = None;
     }
 
-    /// Makes a project session the current one, by its position.
+    /// Makes a project session the current one, by its position in the
+    /// session rows of the section ([`Self::project_sessions`]).
     fn choose_project(&mut self, index: usize) {
         let name = self
-            .sessions_of(&PROJECT_ID)
+            .sessions_in_row_order(&PROJECT_ID)
             .get(index)
             .map(|s| s.session.name.clone());
         if let Some(name) = name {
@@ -3084,19 +3145,20 @@ impl App {
     /// `n` and `N`: selects the next or the previous waiting agent session.
     /// The sessions of the selected row come before the next row. The
     /// review agents of the pull request section come after the project
-    /// section and before the first bead.
+    /// section and before the first bead. The sessions of a row come in the
+    /// order of their rows.
     fn jump_waiting(&mut self, forward: bool) {
         let waiting_of = |app: &Self, id: &BeadId| -> Vec<String> {
-            app.sessions_of(id)
+            app.sessions_in_row_order(id)
                 .iter()
                 .filter(|s| s.status == AgentStatus::Waiting)
                 .map(|s| s.session.name.clone())
                 .collect()
         };
-        let owner = self.agent_owner();
-        if let Some(id) = owner.clone() {
+        let row_key = self.agent_row_key();
+        if let Some(id) = row_key.clone() {
             let names: Vec<String> = self
-                .sessions_of(&id)
+                .sessions_in_row_order(&id)
                 .iter()
                 .map(|s| s.session.name.clone())
                 .collect();
@@ -3120,7 +3182,7 @@ impl App {
                 })
             };
             if let Some(name) = next.cloned() {
-                self.select_owner(&id);
+                self.select_row_key(&id);
                 self.choose_session(id, name);
                 return;
             }
@@ -3146,7 +3208,7 @@ impl App {
         let current = if self.pr_title_selected() {
             Some(None)
         } else {
-            owner.map(Some)
+            row_key.map(Some)
         };
         let first = current
             .and_then(|current| order.iter().position(|o| *o == current))
@@ -3159,7 +3221,7 @@ impl App {
             self.flash(Level::Info, "No agent waits for input.");
             return;
         };
-        self.select_owner(&id);
+        self.select_row_key(&id);
         let waiting = waiting_of(self, &id);
         let name = if forward {
             waiting.first()
@@ -3175,9 +3237,9 @@ impl App {
     /// a pull request. A pull request row that is selected stays, below its
     /// bead or in the section. Else the section shows its rows and selects
     /// the pull request.
-    fn select_owner(&mut self, id: &BeadId) {
+    fn select_row_key(&mut self, id: &BeadId) {
         match review_number(id) {
-            Some(_) if self.agent_owner().as_ref() == Some(id) => {}
+            Some(_) if self.agent_row_key().as_ref() == Some(id) => {}
             Some(number) => {
                 self.expand_prs();
                 self.select_section_pr(number);
@@ -3536,15 +3598,15 @@ impl App {
     }
 
     /// `[` and `]`: selects the previous or the next agent session of the
-    /// selected bead. On a session row, the row of that session gets the
-    /// selection.
+    /// selected bead, in the order of the rows. On a session row, the row of
+    /// that session gets the selection.
     fn cycle_session(&mut self, forward: bool) {
-        let Some(id) = self.agent_owner() else {
+        let Some(id) = self.agent_row_key() else {
             return;
         };
         let current = self.selected_session().map(|s| s.session.name.clone());
         let names: Vec<String> = self
-            .sessions_of(&id)
+            .sessions_in_row_order(&id)
             .iter()
             .map(|s| s.session.name.clone())
             .collect();
@@ -3600,7 +3662,7 @@ impl App {
             }
             return;
         }
-        let Some(id) = self.agent_owner() else {
+        let Some(id) = self.agent_row_key() else {
             return;
         };
         if self.focus_terminal(cmds) {
@@ -3643,7 +3705,7 @@ impl App {
 
     /// `f`: the full-screen attach to the agent of the selected bead.
     fn attach(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some(id) = self.agent_owner() else {
+        let Some(id) = self.agent_row_key() else {
             return;
         };
         if let Some(name) = self.selected_terminal().map(|t| t.name.clone()) {
@@ -3680,7 +3742,7 @@ impl App {
         if !self.require_tmux() {
             return None;
         }
-        let id = self.agent_owner()?;
+        let id = self.agent_row_key()?;
         let name = label(&id);
         let text = match self.selected_session() {
             Some(s) if s.is_live() => return Some((id, s.session.name.clone())),
@@ -3735,7 +3797,7 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.agent_owner() else {
+        let Some(id) = self.agent_row_key() else {
             return;
         };
         let session = self.selected_session().map(|s| {
@@ -4023,7 +4085,7 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let Some(id) = self.agent_owner() else {
+        let Some(id) = self.agent_row_key() else {
             return;
         };
         let session = self
@@ -4109,9 +4171,9 @@ impl App {
                 .sessions
                 .iter()
                 .any(|o| o.session.name == view.session.name && o.status == AgentStatus::Waiting);
-            let owner = owner_of(&view.session).0;
-            if !was_waiting && !newly_waiting.contains(&owner) {
-                newly_waiting.push(owner);
+            let row_key = row_key_of(&view.session).0;
+            if !was_waiting && !newly_waiting.contains(&row_key) {
+                newly_waiting.push(row_key);
             }
         }
         if self.sessions_seen && !newly_waiting.is_empty() {
@@ -4162,7 +4224,7 @@ impl App {
     }
 
     fn on_started(&mut self, view: SessionView, warnings: Vec<String>) {
-        let bead = owner_of(&view.session);
+        let bead = row_key_of(&view.session);
         self.starting.remove(&bead);
         let name = view.session.name.clone();
         let mut text = format!("The agent on {} started in {name}", label(&bead));
@@ -4264,7 +4326,7 @@ impl App {
         let text = match session {
             None => format!("The session {} is gone.", focus.name),
             Some(s) if !s.is_live() => format!("The agent on {} exited.", label(&focus.bead)),
-            Some(_) if self.agent_owner().as_ref() != Some(&focus.bead) => {
+            Some(_) if self.agent_row_key().as_ref() != Some(&focus.bead) => {
                 let name = labels_first(std::slice::from_ref(&focus.bead));
                 format!("{name} is not in the tree.")
             }

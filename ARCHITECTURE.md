@@ -3362,12 +3362,14 @@ system prompt is `REVIEW_SYSTEM_PROMPT`. A resume gets the system prompt
 again and no prompt. `BEADS_ACTOR` gets `pr<n>` as `{id}` without a bead.
 
 **The TUI.** The row key of the review agents of a pull request is
-`#<n>` (`review_key`). `sessions_of`, `session_for`, `App::chosen` and
+`#<n>` (`review_key`). `row_key_of` gives the row key of a session. The
+row key is not the owner of a helper session (8.20). `sessions_of`,
+`session_for`, `App::chosen` and
 `App::starting` use it like a bead id, and `label` gives `the pull
 request #<n>`. A review agent is not an agent of its bead: it does not
 count in the marks of the bead, in the `[ ]` of the bead, in the last
 update or in the work marker, and `bead_sessions` and the live check of a
-bead start leave it out. On a pull request row, `App::agent_owner` is the
+bead start leave it out. On a pull request row, `App::agent_row_key` is the
 row key, so `⏎`, `f`, `x`, `r`, `D`, `[` `]` and the Agent view work
 on the review agents. The row shows their most urgent mark on the right,
 with the number when there is more than one (`◆×2`). The Agent view
@@ -3609,6 +3611,8 @@ the last monitor tick:
   always refuse.
 - The TUI does not read `BDM_SESSION`. `P`, `t`, `w` and `S` start sessions
   without an owner, because the operator starts them.
+- The TUI shows the row of a helper session in the project root below the
+  row of its owner, and the Agent view shows `helper of <owner>` (9.7).
 - A resume keeps the owner. `bdm stop` and `bdm remove` of the owner do not
   change its helper sessions.
 - The check is a guard against a loop of agents. It is not a security
@@ -4319,7 +4323,8 @@ terminal too.
 
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
-  oldest first, the terminal rows of the section (8.14), the row
+  oldest first, with the rows of the helper sessions (8.20) below the row of
+  their owner, the terminal rows of the section (8.14), the row
   `◇ Map of the beads` (9.13) and the row `◷ Activity` (9.15). The pull
   request section (8.16) and a rule come next. The sections do not scroll
   with the beads.
@@ -4339,6 +4344,32 @@ terminal too.
   uses the units of 9.8. When a label would get less than 12 columns, or
   less than its full width when it is shorter, the rows hide the ages. The
   label and the status stay.
+- A helper session in the project root is a project session with an owner
+  (8.20). Its row, the helper row, is directly below the row of its owner,
+  with 2 more columns of indent. The helper rows of one owner show the
+  oldest first. A helper row has the parts and the label rules of a session
+  row. The statuses and the ages of the helper rows stay in the columns of
+  the other rows:
+
+  ```text
+  ⌂ Project root · main · 3 changed
+    ● Plan the release                 Running  1m
+      ◆ codex · started 09:12          Waiting 12m
+      ○ Review #7                      Idle     5m
+    ○ claude · started 08:40           Idle     2h
+  ```
+
+  Only a session without an owner has helper rows below it. When the record
+  of the owner is gone, the helper session has a session row of its own, in
+  the order of the start time. A helper session that is a bead session or a
+  review session keeps its row: below its bead (9.5), or on its pull request
+  row (8.17).
+- `App::project_sessions` gives the session rows in the drawn order, and
+  marks the helper rows. `j` `k`, the wheel, a click, `[` `]` and `n` `N` go
+  through the session rows in this order (`App::sessions_in_row_order`).
+  `Enter`, `f`, `x`, `r`, `D`, `E`, `Tab` and `Alt-Tab` work on a helper row
+  as on the other session rows. The Agent view of a session with an owner
+  shows `helper of <owner session name>` after the tmux session name.
 - Without a project session, the session row shows
   `+ Start in the project root`. `Enter` and `t` on this row open the start
   window (9.5). While the first project session starts, the row shows
@@ -4346,7 +4377,8 @@ terminal too.
 - The section and the pull request section (8.16) use at most half of the
   tree panel. With more project sessions and terminals than lines, the
   section shows a window of rows that contains the selected terminal row,
-  else the current project session.
+  else the row of the current project session, also when it is a helper
+  row.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `j` on
