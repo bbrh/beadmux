@@ -1407,6 +1407,17 @@ fn review_of_a_branch_refuses_a_bad_branch_before_the_start() {
             "bdm: invalid branch name \"--all\": ",
         ),
         (
+            &["review", "--branch", "a..b"],
+            "bdm: invalid branch name \"a..b\": use a name that git accepts as a branch name, \
+             with 100 bytes or fewer, for example main or feature/a/b\n",
+        ),
+        // A branch without a prefix passes the name check.
+        (
+            &["review", "--branch", "main"],
+            "bdm: the branch main is the base branch main, so a review has no change to \
+             read\n",
+        ),
+        (
             &["review", "--branch", "bead/t-5", "--base", "bead/t-5"],
             "bdm: the branch bead/t-5 is the base branch bead/t-5, so a review has no change \
              to read\n",

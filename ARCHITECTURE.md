@@ -3416,13 +3416,27 @@ steps (`cli/review.rs`):
 2. The checks of the agent, as for `bdm review <number>`.
 3. `Runtime::branch_review` checks the branch and reads its head commit
    (`worktree::branch_review`). It does not run `git fetch`.
-   - The name must be valid (`worktree::is_valid_branch_name`): a prefix,
-     one `/` and a name. The check comes before git gets the name, so a
-     name that starts with `-` never becomes an option of git. Else the
-     result is `CoreError::InvalidBranch`.
+   - The name must be valid (`worktree::is_valid_review_branch_name`). The
+     rules are the rules of `git check-ref-format --branch`, and the check
+     does not call git. The name is not empty, is not `@` and does not
+     start with `-`. It has no ASCII control character, no space and none
+     of `~ ^ : ? * [ \`. It does not contain `..`, `//` or `@{`. It does
+     not start or end with `/`, and it does not end with `.`. No part
+     between two `/` starts with `.` or ends with `.lock`. The name has
+     `BRANCH_MAX` (100) bytes or fewer. Thus `main`, `fix-login` and
+     `feature/a/b` are valid. Else the result is `CoreError::InvalidBranch`.
+   - The rule of a session branch (`worktree::is_valid_branch_name`, 8.9:
+     a prefix, one `/` and a name) does not apply. Its reasons are the
+     write paths of the sandbox below `refs/heads/<prefix>`. A branch
+     review never writes the branch, and its sandbox gets no write path
+     for it.
+   - The check comes before git gets the name. `bdm` gives the name to git
+     only inside a full ref name (`refs/heads/<branch>`,
+     `refs/remotes/origin/<branch>`), never as an argument of its own. Thus
+     a valid name cannot become an option of git.
    - The base branch is `--base`, else `agent.base_branch`, else the branch
-     of the main worktree, as for `bdm pr` (8.9, `Runtime::base_branch`). An
-     empty base, a base that starts with `-`, and a base with a space give
+     of the main worktree, as for `bdm pr` (8.9, `Runtime::base_branch`). A
+     base that `worktree::is_valid_review_branch_name` refuses gives
      `CoreError::InvalidBaseBranch`.
    - The base branch, also as `origin/<branch>`, gives
      `CoreError::BranchIsBase`: the review has no change to read.
@@ -3447,9 +3461,15 @@ command. With `--json`, the object has `review_branch`, and `review` is
 The worktree is new and detached at the head commit
 (`worktree::prepare_branch_review`, `git worktree add --detach <dir>
 <commit>`). The session name is `bdm-review-<branch>` with `-` for each
-`/`, then `-2`, `-3` (`session_name_for_branch_review`). The key of the
+`/`, then `-2`, `-3` (`session_name_for_branch_review`). Each other
+character that is not an ASCII letter, a digit, `-` or `_` becomes `_`.
+A valid branch name has 100 bytes or fewer, so the session name is always
+a valid tmux session name. Two branches can give the same session name,
+for example `a/b` and `a-b`: the second start gets `-2`. The key of the
 name lock is `#<branch>`, so a record of another session never gives its
-name to a branch review. The record has `branch_review` (`branch`, `base`,
+name to a branch review. The key of the branch `7` is the key of the
+pull request 7 (`#7`). This has no effect, because the name test and the
+live test of a bead start compare a key only with bead ids. The record has `branch_review` (`branch`, `base`,
 `head_oid`), the bead id (empty without a bead), and the worktree with an
 empty branch. `review` stays the pull request, so it is `None`. A session
 that tmux has and the store does not have gets no `branch_review`: no

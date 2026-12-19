@@ -154,8 +154,9 @@ enum Command {
         )]
         number: Option<u64>,
         /// Review this branch without a pull request, for example
-        /// bead/x-1: a local branch, else a branch of origin. The session
-        /// gets the name bdm-review-bead-x-1.
+        /// bead/x-1: a local branch, else a branch of origin. Each name that
+        /// git accepts as a branch name is valid, for example main or
+        /// feature/a/b. The session gets the name bdm-review-bead-x-1.
         #[arg(long, value_name = "BRANCH", allow_hyphen_values = true)]
         branch: Option<String>,
         /// The base branch of the review, only with --branch. The default

@@ -218,7 +218,10 @@ impl StartOptions {
             return Ok(None);
         }
         if !worktree::is_valid_branch_name(branch) {
-            return Err(CoreError::InvalidBranch(branch.to_owned()));
+            return Err(CoreError::InvalidBranch {
+                name: branch.to_owned(),
+                rule: worktree::BranchRule::Session,
+            });
         }
         Ok(Some(branch.to_owned()))
     }
@@ -278,8 +281,10 @@ fn review_key(number: u64) -> String {
 }
 
 /// The key of a branch review session in the name locks and in the name
-/// test: `#<branch>`. The branch has a `/`, so the key is never the key of
-/// a pull request, and the rules of [`review_key`] apply.
+/// test: `#<branch>`. The rules of [`review_key`] apply. The key of the
+/// branch `7` is the key of the pull request 7. This has no effect: the
+/// name test and the live test of a bead start compare a key only with
+/// bead ids.
 fn branch_review_key(branch: &str) -> String {
     format!("#{branch}")
 }
@@ -2341,7 +2346,7 @@ mod tests {
             "a/b/c",
         ] {
             assert!(
-                matches!(on(Some(bad)), Err(CoreError::InvalidBranch(_))),
+                matches!(on(Some(bad)), Err(CoreError::InvalidBranch { .. })),
                 "{bad}"
             );
         }
