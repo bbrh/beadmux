@@ -3953,10 +3953,7 @@ fn tree_width_starts_from_the_setting_and_keeps_the_narrow_layout() {
 }
 
 fn saved(tree_width: u16, tree_width_setting: u16) -> Cmd {
-    Cmd::SaveUiState(UiState {
-        tree_width,
-        tree_width_setting,
-    })
+    Cmd::SaveUiState(testutil::ui_state(tree_width, tree_width_setting))
 }
 
 fn saves(cmds: &[Cmd]) -> Vec<Cmd> {
@@ -3973,10 +3970,7 @@ fn tick(app: &mut App, seconds: i64) -> Vec<Cmd> {
 #[test]
 fn tree_width_starts_from_the_saved_width_of_the_same_setting() {
     let mut init = testutil::init(120, 30);
-    init.ui_state = Some(UiState {
-        tree_width: 55,
-        tree_width_setting: 40,
-    });
+    init.ui_state = Some(testutil::ui_state(55, 40));
     assert_eq!(App::new(init.clone()).tree_percent, 55);
     init.ui.tree_width = 30;
     assert_eq!(
@@ -4049,6 +4043,202 @@ fn beads_in_progress_sort_by_the_newest_agent_start() {
 
     update(&mut app, Msg::BeadsLoaded(Ok(testutil::grouped_beads())));
     assert_eq!(ids(&app)[..2], ["x-a", "x-b"], "a reload keeps the order");
+}
+
+fn gaps(app: &App) -> Vec<String> {
+    app.rows()
+        .iter()
+        .filter(|r| r.gap_above)
+        .map(|r| r.id.to_string())
+        .collect()
+}
+
+#[test]
+fn s_selects_the_next_sort_mode_without_a_reload() {
+    let mut app = App::new(testutil::init(120, 30));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::sort_beads())));
+    let agent = session("x-a", AgentStatus::Running);
+    update(&mut app, Msg::Sessions(Arc::new(vec![agent])));
+    press(&mut app, 'a');
+    assert_eq!(app.sort, TreeSort::Default);
+    assert_eq!(ids(&app), ["x-a", "x-b", "x-d", "x-f", "x-e", "x-c", "x-g"]);
+    assert_eq!(gaps(&app), ["x-d", "x-g"]);
+    select(&mut app, "x-c");
+
+    for (sort, text, order) in [
+        (
+            TreeSort::Priority,
+            "Sort mode: priority.",
+            ["x-b", "x-a", "x-d", "x-f", "x-e", "x-c", "x-g"],
+        ),
+        (
+            TreeSort::Updated,
+            "Sort mode: updated. The newest change is first.",
+            ["x-a", "x-b", "x-c", "x-f", "x-e", "x-d", "x-g"],
+        ),
+        (
+            TreeSort::Created,
+            "Sort mode: created. The newest bead is first.",
+            ["x-b", "x-a", "x-f", "x-e", "x-d", "x-c", "x-g"],
+        ),
+        (
+            TreeSort::Default,
+            "Sort mode: default.",
+            ["x-a", "x-b", "x-d", "x-f", "x-e", "x-c", "x-g"],
+        ),
+    ] {
+        let cmds = press(&mut app, 's');
+        assert!(!cmds.contains(&Cmd::ReloadBeads), "{sort:?}: {cmds:?}");
+        assert_eq!(app.sort, sort);
+        assert_eq!(flash_text(&app), text);
+        assert_eq!(ids(&app), order, "{sort:?}");
+        // The first bead of the second group, and the closed bead.
+        assert_eq!(gaps(&app), [order[2], order[6]], "{sort:?}");
+        assert_eq!(selected(&app), "x-c", "{sort:?}: the selection stays");
+    }
+}
+
+#[test]
+fn a_reload_and_a_new_agent_run_keep_the_sort_mode() {
+    let mut app = App::new(testutil::init(120, 30));
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::sort_beads())));
+    press(&mut app, 'a');
+    press(&mut app, 's');
+    press(&mut app, 's');
+    assert_eq!(app.sort, TreeSort::Updated);
+    let updated = ["x-a", "x-b", "x-c", "x-f", "x-e", "x-d", "x-g"];
+    assert_eq!(ids(&app), updated);
+
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::sort_beads())));
+    assert_eq!(ids(&app), updated, "a reload");
+    // In the default sort mode, the agent puts x-b before x-a.
+    let agent = session("x-b", AgentStatus::Running);
+    update(&mut app, Msg::Sessions(Arc::new(vec![agent])));
+    assert_eq!(ids(&app), updated, "a new agent run");
+
+    // A reload with a new change of x-d.
+    let mut beads = testutil::sort_beads();
+    beads[3].updated_at = clock();
+    update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+    assert_eq!(app.sort, TreeSort::Updated);
+    assert_eq!(
+        ids(&app),
+        ["x-a", "x-b", "x-d", "x-c", "x-f", "x-e", "x-g"],
+        "the newest change is first in its group"
+    );
+}
+
+#[test]
+fn the_selected_bead_stays_visible_after_a_sort_change() {
+    let mut app = App::new(testutil::init(120, 12));
+    // 12 open beads. A bead with a larger number has a newer change.
+    let beads: Vec<Bead> = (1..=12)
+        .map(|n| {
+            let mut bead = beadmux_beads::fake::bead(&format!("x-{n}"), "Row");
+            bead.updated_at = clock() - TimeDelta::minutes(12 - n);
+            bead
+        })
+        .collect();
+    update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+    let height = app.tree_height();
+    assert!((2..12).contains(&height), "{height}");
+    press(&mut app, 'G');
+    assert_eq!(selected(&app), "x-12");
+    assert_eq!(app.tree_offset, 12 - height);
+
+    press(&mut app, 's');
+    assert_eq!(ids(&app)[11], "x-12", "priority: the id decides");
+    assert_eq!(app.tree_offset, 12 - height);
+    press(&mut app, 's');
+    assert_eq!(ids(&app)[0], "x-12", "updated: the newest change is first");
+    assert_eq!(selected(&app), "x-12");
+    assert_eq!(app.tree_offset, 0, "the tree scrolls to the selected bead");
+    press(&mut app, 's');
+    assert_eq!(ids(&app)[11], "x-12", "created: the id decides");
+    assert_eq!(selected(&app), "x-12");
+    assert_eq!(app.tree_offset, 12 - height);
+}
+
+#[test]
+fn the_sort_mode_starts_from_the_setting_or_from_the_saved_sort_mode() {
+    let mut init = testutil::init(120, 30);
+    assert_eq!(App::new(init.clone()).sort, TreeSort::Default);
+    init.sort = TreeSort::Updated;
+    let mut app = App::new(init.clone());
+    assert_eq!(app.sort, TreeSort::Updated);
+    update(&mut app, Msg::BeadsLoaded(Ok(testutil::sort_beads())));
+    assert_eq!(
+        ids(&app),
+        ["x-a", "x-b", "x-c", "x-f", "x-e", "x-d"],
+        "the first tree has the sort mode"
+    );
+
+    init.ui_state = Some(UiState {
+        sort: TreeSort::Created,
+        sort_setting: TreeSort::Updated,
+        ..testutil::ui_state(40, 40)
+    });
+    assert_eq!(
+        App::new(init.clone()).sort,
+        TreeSort::Created,
+        "the saved sort mode wins"
+    );
+    init.sort = TreeSort::Priority;
+    assert_eq!(
+        App::new(init).sort,
+        TreeSort::Priority,
+        "a changed setting wins over the saved sort mode"
+    );
+}
+
+#[test]
+fn the_sort_mode_is_saved_once_after_the_last_key_of_a_series() {
+    let mut app = loaded(120, 30);
+    assert!(saves(&press(&mut app, 's')).is_empty());
+    assert!(saves(&tick(&mut app, 1)).is_empty());
+    assert!(saves(&press(&mut app, 's')).is_empty());
+    assert!(saves(&tick(&mut app, 2)).is_empty(), "the series continues");
+    let state = UiState {
+        sort: TreeSort::Updated,
+        ..testutil::ui_state(40, 40)
+    };
+    assert_eq!(saves(&tick(&mut app, 3)), [Cmd::SaveUiState(state)]);
+    assert!(saves(&tick(&mut app, 10)).is_empty(), "one write");
+
+    // A series back to the saved sort mode gives no write.
+    for _ in 0..4 {
+        press(&mut app, 's');
+    }
+    assert_eq!(app.sort, TreeSort::Updated);
+    assert!(saves(&tick(&mut app, 20)).is_empty());
+
+    // One write has the tree panel width and the sort mode.
+    press(&mut app, '>');
+    press(&mut app, 's');
+    let state = UiState {
+        tree_width: 45,
+        sort: TreeSort::Created,
+        ..state
+    };
+    assert_eq!(
+        update(&mut app, ctrl('c')),
+        [Cmd::SaveUiState(state), Cmd::Quit]
+    );
+}
+
+#[test]
+fn the_saved_sort_mode_has_the_setting_of_the_write() {
+    let mut init = testutil::init(120, 30);
+    init.sort = TreeSort::Priority;
+    let mut app = App::new(init);
+    press(&mut app, 's');
+    press(&mut app, 'q');
+    let state = UiState {
+        sort: TreeSort::Updated,
+        sort_setting: TreeSort::Priority,
+        ..testutil::ui_state(40, 40)
+    };
+    assert_eq!(press(&mut app, 'y'), [Cmd::SaveUiState(state), Cmd::Quit]);
 }
 
 #[test]
@@ -4152,17 +4342,19 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
 }
 
 #[test]
-fn s_does_nothing_in_the_tree() {
+fn s_changes_only_the_sort_mode_on_each_row() {
     let mut app = loaded(120, 30);
     update(&mut app, prs_loaded(testutil::open_prs()));
     select(&mut app, "bdtest-k2m.1");
-    let flash = app.flash.clone();
     press(&mut app, 'g');
     for _ in 0..app.rows().len() + 10 {
-        assert!(press(&mut app, 's').is_empty());
-        assert!(app.overlay.is_none());
-        assert!(app.starting.is_empty());
-        assert_eq!(app.flash, flash);
+        // Each sort mode, then the default sort mode again.
+        for _ in 0..4 {
+            assert!(press(&mut app, 's').is_empty());
+            assert!(app.overlay.is_none());
+            assert!(app.starting.is_empty());
+        }
+        assert_eq!(app.sort, TreeSort::Default);
         press(&mut app, 'j');
     }
     assert_eq!(selected(&app), "bdtest-q7d", "the last row");

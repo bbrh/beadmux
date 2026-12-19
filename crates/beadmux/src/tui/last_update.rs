@@ -77,7 +77,7 @@ pub fn last_updates(
 #[cfg(test)]
 mod tests {
     use beadmux_beads::fake::bead;
-    use beadmux_beads::{Marks, TreeFilter, TreeState};
+    use beadmux_beads::{Marks, TreeFilter, TreeSort, TreeState};
     use beadmux_core::AgentStatus;
     use chrono::TimeDelta;
 
@@ -100,7 +100,12 @@ mod tests {
             b.updated_at = at(10);
             b
         });
-        let tree = BeadTree::build(beads.to_vec(), &TreeFilter::default(), &Marks::new());
+        let tree = BeadTree::build(
+            beads.to_vec(),
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
         let rows = tree.rows(&TreeState::new());
         last_updates(&tree, &rows, sessions, clock())
             .into_iter()

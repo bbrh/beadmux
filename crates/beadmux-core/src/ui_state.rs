@@ -1,12 +1,15 @@
 //! The TUI state that `bdm` keeps for the next start:
 //! `<data>/projects/<hash>/ui.json`.
 //!
-//! The file has the form `{ "tree_width": 45, "tree_width_setting": 40 }`.
-//! `tree_width_setting` is the value of `ui.tree_width` at the write. When
-//! the setting changed after the write, the setting wins.
+//! The file has the form `{ "tree_width": 45, "tree_width_setting": 40,
+//! "sort": "updated", "sort_setting": "default" }`. `tree_width_setting` is
+//! the value of `ui.tree_width` at the write, and `sort_setting` is the value
+//! of `beads.sort` at the write. When a setting changed after the write, the
+//! setting wins.
 
 use std::path::{Path, PathBuf};
 
+use beadmux_beads::TreeSort;
 use serde::{Deserialize, Serialize};
 
 use crate::config::TREE_WIDTH_RANGE;
@@ -21,9 +24,25 @@ pub struct UiState {
     pub tree_width: u16,
     /// The value of `ui.tree_width` when `bdm` wrote the file.
     pub tree_width_setting: u16,
+    /// The last sort mode of the bead list. A file of an older `bdm` does
+    /// not have it.
+    #[serde(default)]
+    pub sort: TreeSort,
+    /// The value of `beads.sort` when `bdm` wrote the file.
+    #[serde(default)]
+    pub sort_setting: TreeSort,
 }
 
 impl UiState {
+    /// The start sort mode of the bead list for the setting `beads.sort`.
+    /// The saved sort mode wins only when the setting did not change after
+    /// the write.
+    pub fn start_sort(state: Option<&UiState>, setting: TreeSort) -> TreeSort {
+        state
+            .filter(|s| s.sort_setting == setting)
+            .map_or(setting, |s| s.sort)
+    }
+
     /// The start width of the tree panel for the setting `ui.tree_width`.
     /// The saved width wins only when the setting did not change after the
     /// write and the saved width is in [`TREE_WIDTH_RANGE`].
@@ -99,6 +118,16 @@ mod tests {
         UiState {
             tree_width,
             tree_width_setting,
+            sort: TreeSort::Default,
+            sort_setting: TreeSort::Default,
+        }
+    }
+
+    fn sorted(sort: TreeSort, sort_setting: TreeSort) -> UiState {
+        UiState {
+            sort,
+            sort_setting,
+            ..state(45, 40)
         }
     }
 
@@ -110,11 +139,24 @@ mod tests {
         assert_eq!(file.load(), Some(state(45, 40)));
         file.save(&state(30, 40)).unwrap();
         assert_eq!(file.load(), Some(state(30, 40)));
+        let saved = sorted(TreeSort::Updated, TreeSort::Priority);
+        file.save(&saved).unwrap();
+        assert_eq!(file.load(), Some(saved));
         let text = std::fs::read_to_string(file.path()).unwrap();
         assert_eq!(
             text,
-            "{\n  \"tree_width\": 30,\n  \"tree_width_setting\": 40\n}\n"
+            "{\n  \"tree_width\": 45,\n  \"tree_width_setting\": 40,\n  \
+             \"sort\": \"updated\",\n  \"sort_setting\": \"priority\"\n}\n"
         );
+    }
+
+    #[test]
+    fn a_file_without_a_sort_mode_gives_the_default_sort_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = UiStateFile::new(dir.path().join("ui.json"));
+        let text = "{\"tree_width\": 45, \"tree_width_setting\": 40}";
+        std::fs::write(file.path(), text).unwrap();
+        assert_eq!(file.load(), Some(state(45, 40)));
     }
 
     #[test]
@@ -128,6 +170,7 @@ mod tests {
             "{\"tree_width\": 45}",
             "{\"tree_width\": -1, \"tree_width_setting\": 40}",
             "{\"tree_width\": \"45\", \"tree_width_setting\": 40}",
+            "{\"tree_width\": 45, \"tree_width_setting\": 40, \"sort\": \"id\"}",
         ] {
             std::fs::write(file.path(), bad).unwrap();
             assert_eq!(file.load(), None, "{bad:?}");
@@ -168,6 +211,31 @@ mod tests {
             UiState::start_tree_width(Some(&state(95, 40)), 40),
             40,
             "the saved width is out of the range"
+        );
+    }
+
+    #[test]
+    fn the_saved_sort_mode_wins_only_for_the_same_setting() {
+        let start = |state: Option<UiState>, setting| UiState::start_sort(state.as_ref(), setting);
+        assert_eq!(start(None, TreeSort::Default), TreeSort::Default);
+        assert_eq!(start(None, TreeSort::Priority), TreeSort::Priority);
+        let saved = sorted(TreeSort::Updated, TreeSort::Default);
+        assert_eq!(start(Some(saved), TreeSort::Default), TreeSort::Updated);
+        assert_eq!(
+            start(Some(saved), TreeSort::Created),
+            TreeSort::Created,
+            "the setting changed after the write"
+        );
+        let saved = sorted(TreeSort::Default, TreeSort::Priority);
+        assert_eq!(
+            start(Some(saved), TreeSort::Priority),
+            TreeSort::Default,
+            "the saved sort mode is the default one"
+        );
+        assert_eq!(
+            start(Some(state(45, 40)), TreeSort::Priority),
+            TreeSort::Priority,
+            "a file without a sort mode"
         );
     }
 

@@ -47,6 +47,13 @@ commit gives `±` again.
 - The tree shows the beads in three groups, with an empty line between them:
   the beads in progress, the newest agent first; the other open beads, by
   priority; and the closed beads, the oldest change first.
+- `s` selects the next sort mode. A sort mode gives the order of the beads
+  in each group: `default` (the order above), `priority`, `updated` (the
+  newest change first) and `created` (the newest bead first). The title of
+  the tree panel shows a sort mode that is not `default`. `bdm` keeps the
+  sort mode for the next start. Without a kept sort mode, the setting
+  `beads.sort` gives the sort mode at the start. See
+  [The sort modes](keys.md#the-sort-modes).
 - An agent marker on each bead that has an agent. A collapsed parent shows a
   count of the agents below it.
 - A right panel with two views:

@@ -115,6 +115,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("/", "Filter the tree by id and title", When::Always),
             ("a", "Show or hide closed beads", When::Always),
             ("A", "Show only beads with an agent", When::Always),
+            (
+                "s",
+                "Sort the beads: default, priority, updated, created",
+                When::Always,
+            ),
             ("tab", "Change the panel view", When::Views),
             ("< >", "Make the tree panel narrower or wider", When::Wide),
             (

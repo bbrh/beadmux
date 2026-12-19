@@ -13,6 +13,7 @@ Press `?` in `bdm` to see and search these keys.
 | `H` `L` or `Shift-←` `Shift-→` | Collapse or expand all beads |
 | `/` | Filter the tree by id and title |
 | `a` | Show or hide closed beads |
+| `s` | Select the next sort mode of the beads: `default`, `priority`, `updated`, `created`, then `default` again. `bdm` keeps the sort mode for the next start of the workspace. A change of the setting `beads.sort` replaces the kept sort mode. See [The sort modes](#the-sort-modes) |
 | `M` | Show your pull requests or those of all authors in the section `Pull requests` and in the Activity panel |
 | `n` `N` | Go to the next or previous agent that waits for input |
 | `Alt-Tab` | Go to the agent, the terminal, the [map of the beads](guide.md#the-map-of-the-beads) or the [Activity panel](#the-activity-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
@@ -66,6 +67,29 @@ also work before you give the panel the focus. See
 | `Enter` on an item | Select the bead, pull request or agent session in the tree. For a pull request without a row, select its bead if it has one |
 | `Alt-Tab` after `Enter` on an item | Go back from the tree to the panel. See [The last pane](#the-last-pane) |
 | `Esc` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. Keep `◷ Activity` selected |
+
+## The sort modes
+
+The tree shows the beads in three groups: the beads in progress, the other
+open beads, and the closed beads. A sort mode gives the order of the beads
+in each group. Each sort mode keeps the three groups. `s` selects the next
+sort mode:
+
+| Sort mode | Order in each group |
+| --- | --- |
+| `default` | The beads in progress: the newest agent start first, then by priority. The other open beads: by priority, then by status (open, blocked, deferred). The closed beads: the oldest change first |
+| `priority` | By priority |
+| `updated` | The newest change first |
+| `created` | The newest bead first |
+
+The id decides the rest. The order applies to the root beads and to the
+children of each bead. The selection stays on its bead. The status bar
+shows the name of the new sort mode. The title of the tree panel shows a
+sort mode that is not `default`, for example `· by priority`.
+
+`bdm` keeps the sort mode for the next start of the workspace. Without a
+kept sort mode, the setting `beads.sort` gives the sort mode at the start.
+A change of the setting replaces the kept sort mode.
 
 ## The number keys
 

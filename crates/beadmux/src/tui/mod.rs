@@ -99,6 +99,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         ui: config.ui.clone(),
         ui_state: files.ui_state.load(),
         show_closed: config.beads.show_closed,
+        sort: config.beads.sort,
         warnings,
         clock: Utc::now(),
         local_offset: *chrono::Local::now().offset(),

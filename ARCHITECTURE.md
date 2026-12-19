@@ -610,7 +610,7 @@ Limits:
 
 ### 7.4 Tree build
 
-`BeadTree::build(snapshot, filter)` does these steps:
+`BeadTree::build(snapshot, filter, sort)` does these steps:
 
 1. Put each bead under its `parent`. A bead without a parent is a root. A
    bead whose parent is not in the snapshot is also a root.
@@ -619,24 +619,43 @@ Limits:
    `blocked`.
 3. Apply the filter. When a bead matches, its ancestors are also visible, in a
    dim style. Closed beads are hidden unless the user presses `a`.
-4. Sort the roots and the children of each node in three groups:
-   - The beads in progress, by the start time of the newest agent run on the
-     bead, the newest first. A bead without an agent comes after them, by
-     priority.
-   - The other beads that are not closed, by priority, then by status (open,
-     blocked, deferred).
-   - The closed beads, by `updated_at`, the oldest first.
+4. Sort the roots and the children of each node in three groups: the beads
+   in progress, the other beads that are not closed, and the closed beads.
+   The sort mode (`TreeSort`) gives the order of the beads in each group:
 
-   The id in natural order (`x.2` before `x.10`) decides the rest. An empty
-   line separates the groups of the roots. The groups of the children have
-   no empty line. `BeadTree::set_start_times` gives the agent start times
-   and sorts again, so a new agent run changes the order without a reload.
+   | Sort mode | Order in each group |
+   | --- | --- |
+   | `default` | The beads in progress: by the start time of the newest agent run on the bead, the newest first. A bead without an agent comes after them, by priority. The other beads that are not closed: by priority, then by status (open, blocked, deferred). The closed beads: by `updated_at`, the oldest first. |
+   | `priority` | By priority. |
+   | `updated` | By `updated_at`, the newest first. |
+   | `created` | By `created_at`, the newest first. |
+
+   The id in natural order (`x.2` before `x.10`) decides the rest in each
+   sort mode. An empty line separates the groups of the roots. The groups of
+   the children have no empty line. `BeadTree::set_start_times` gives the
+   agent start times and sorts again, so a new agent run changes the order
+   without a reload. The start times change the order only in the sort mode
+   `default`.
 5. Calculate the agent roll-up for each node: the count of agent sessions in
    the subtree, and the most urgent status. The order of urgency is
    `Waiting`, `Running`, `Starting`, `Idle`, `Exited`.
 
 The tree keeps the expanded state and the selection by bead id, so a reload
 does not move the cursor.
+
+The key `s` selects the next sort mode, in the order of the table, and then
+`default` again. `BeadTree::set_sort` sorts the tree again, so the order
+changes without a reload. The selection stays on its bead, and the tree
+scrolls to it. A reload and a new agent run keep the sort mode. The title of
+the tree panel shows a sort mode that is not `default`, for example
+`· by priority`.
+
+The setting `beads.sort` gives the sort mode at the start. `bdm` keeps the
+selected sort mode in `ui.json` (10.1) for the next start, with the value of
+`beads.sort` at the write. The write comes one to two seconds after the last
+`s` of a series, or at the quit. At the start, the saved sort mode wins only
+when `beads.sort` did not change after the write. Thus a change of the
+setting has an effect at the next start.
 
 ### 7.5 Facts about `bd` writes
 
@@ -4079,7 +4098,8 @@ Tests call `update` directly with messages. They do not need a terminal,
   write. At the start, the saved width wins only when `ui.tree_width` did
   not change after the write. Thus a change of the setting has an effect at
   the next start. A missing or bad file is not an error: `bdm` uses
-  `ui.tree_width`.
+  `ui.tree_width`. The same file keeps the sort mode of the tree, with the
+  same rule for the setting `beads.sort` (7.4).
 - Below 100 columns, the TUI shows one panel at a time. `Tab` changes the
   panel. `<`, `>` and the mouse do not change this layout.
 - The full-screen mode (9.14) shows one panel at a time on a screen of 100
@@ -5313,7 +5333,7 @@ when a load adds rows above it.
 | `<data>/projects/<hash>/sessions.json` | Agent session records of one workspace. `<hash>` is a hash of the workspace path. | `bdm`, `bdm start`, `bdm stop`, `bdm resume`, `bdm remove`. |
 | `<data>/projects/<hash>/worktree.lock` | A lock file. A worktree start holds it while it selects the branch and runs `git worktree add`. A worktree removal holds it while git removes the worktree and the branch (8.9). | `bdm`, `bdm start`, `bdm remove`. |
 | `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdm`, `bdm start`, `bdm resume`, `bdm remove`. |
-| `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2). | `bdm`. |
+| `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
 | `<data>/projects/<hash>/map.json` | The scale and the position of each bead on the map of the beads (9.13). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
@@ -5375,10 +5395,14 @@ and a relative path without `.` and `..`. A domain cannot be empty or have a
 space, a control character or `/`. A name of `agent.sandbox_env` must have
 only letters, digits and `_`, and cannot start with a digit.
 
+The key `beads.sort` is different. A value that is not a sort mode gives the
+sort mode `default`, without a warning and without an error.
+
 ```toml
 [beads]
 bd_path = "bd"
 show_closed = false
+sort = "default"               # the sort mode of the tree at the start (7.4): default, priority, updated or created
 reload_interval_secs = 10
 command_timeout_secs = 15      # also the time limit of one request to bd serve
 backend = "cli"                # cli: run bd; http: send requests to bd serve (7.6)

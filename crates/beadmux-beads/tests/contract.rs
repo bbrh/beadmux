@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use beadmux_beads::{
     BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsClient, BeadsError, DepKind,
     HttpClient, HttpConfig, Journal, JournalEvent, JournalRecord, JournalStop, Marks, NewBead,
-    ReloadReason, TreeFilter, WatchConfig, WorkspaceWatcher,
+    ReloadReason, TreeFilter, TreeSort, WatchConfig, WorkspaceWatcher,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -237,7 +237,12 @@ async fn real_bd_output_matches_the_model() {
         Err(BeadsError::NotFound(missing))
     );
 
-    let tree: BeadTree = BeadTree::build(beads, &TreeFilter::default(), &Marks::new());
+    let tree: BeadTree = BeadTree::build(
+        beads,
+        &TreeFilter::default(),
+        TreeSort::Default,
+        &Marks::new(),
+    );
     assert_eq!(tree.parent(&child), Some(&epic));
     assert!(tree.is_blocked(&child));
     assert!(!tree.is_visible(&done));

@@ -1917,3 +1917,26 @@ fn number_hints_replace_the_first_cell_of_the_title_and_of_the_roots() {
     assert!(hints[1].1.contains("x-a"), "{hints:?}");
     assert!(hints[2].1.contains("x-b"), "{hints:?}");
 }
+
+#[test]
+fn the_tree_title_shows_a_sort_mode_that_is_not_the_default() {
+    let mut app = loaded(160, 20);
+    let title = |app: &App| draw(app).lines().next().unwrap_or_default().to_owned();
+    assert!(
+        title(&app).contains("╭ beads · demo · 7 open · 2 agents ─"),
+        "{}",
+        title(&app)
+    );
+    press(&mut app, 'a');
+    for name in ["priority", "updated", "created"] {
+        press(&mut app, 's');
+        let expected = format!(" · 2 agents · all · by {name} ─");
+        assert!(title(&app).contains(&expected), "{}", title(&app));
+    }
+    press(&mut app, 's');
+    assert!(
+        title(&app).contains(" · 2 agents · all ─"),
+        "{}",
+        title(&app)
+    );
+}
