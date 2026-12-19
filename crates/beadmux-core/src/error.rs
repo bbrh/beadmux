@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::AgentStatus;
 use crate::agent::prompt::PromptProblem;
+use crate::worktree::BranchRule;
 
 /// An error from `beadmux-core`.
 #[derive(Debug, thiserror::Error)]
@@ -224,12 +225,10 @@ pub enum CoreError {
         /// The base branch.
         base: String,
     },
-    /// The base branch of a branch review is not a name that `bdm` gives to
-    /// the agent.
-    #[error(
-        "invalid base branch {0:?}: a base branch is not empty, does not start with - \
-         and has no space and no control character"
-    )]
+    /// The base branch of a branch review is not a valid branch name
+    /// ([`crate::worktree::is_valid_review_branch_name`]), so `bdm` does not
+    /// give it to the agent.
+    #[error("invalid base branch {0:?}: {rule}", rule = BranchRule::Review)]
     InvalidBaseBranch(String),
     /// The head commit of a branch review is not a commit of the
     /// repository, so the worktree cannot have it.
@@ -287,12 +286,17 @@ pub enum CoreError {
     /// now: a start, a resume, a forget or a worktree removal.
     #[error("another bdm operation changes the agent session {0} now. Try again after it")]
     SessionBusy(String),
-    /// The branch that the operator chose for a start is not a valid branch
-    /// name ([`crate::worktree::is_valid_branch_name`]).
-    #[error(
-        "invalid branch name {0:?}: use a prefix, one / and a name with ASCII letters, digits, -, _ and ., for example bug/abc-123"
-    )]
-    InvalidBranch(String),
+    /// A branch name is not valid. The branch that the operator chose for a
+    /// start follows [`crate::worktree::is_valid_branch_name`]. The branch
+    /// of a branch review follows
+    /// [`crate::worktree::is_valid_review_branch_name`].
+    #[error("invalid branch name {name:?}: {rule}")]
+    InvalidBranch {
+        /// The name as the operator gave it.
+        name: String,
+        /// The name rule that the name does not follow.
+        rule: BranchRule,
+    },
     /// Another worktree has the branch that the operator chose for a start
     /// checked out. git checks out a branch in one worktree only.
     #[error("the branch {branch} is checked out in {}, so a new worktree cannot have it", path.display())]

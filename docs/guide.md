@@ -615,9 +615,10 @@ You can also click an item.
   [Commands](#commands).
 - Review agents on a branch without a pull request: `bdm review --branch
   <branch>` starts a review agent on the head commit of a local branch, for
-  example a bead branch before `bdm pr`. `bdm` reads the commit of the
-  local branch, else of `origin/<branch>`. It does not run `git fetch` and
-  does not run `gh`. The agent reviews the change against the base branch:
+  example a bead branch before `bdm pr`. Each name that git accepts as a
+  branch name is valid, for example `main`, `fix-login` or `feature/a/b`.
+  `bdm` reads the commit of the local branch, else of `origin/<branch>`.
+  It does not run `git fetch` and does not run `gh`. The agent reviews the change against the base branch:
   `--base <branch>`, else `agent.base_branch`, else the branch of the main
   worktree. The agent runs in its own new worktree without a branch, with
   the sandbox of a review agent. The branch name gives the bead, as for a
@@ -713,9 +714,11 @@ Worktree: /home/u/myapp/.bdm/worktrees/bdm-pr7-myapp (detached at 3f2c1ab)
 Attach with: bdm attach bdm-pr7-myapp
 ```
 
-`bdm review --branch <branch>` needs no `gh`. The exit status is 1 when
-the branch name is not valid (a prefix, one `/` and a name, for example
-`bead/x-1`), when the branch does not exist as a local branch or as a
+`bdm review --branch <branch>` needs no `gh`. The branch name and the
+base branch name follow the rules of `git check-ref-format --branch`, with
+100 bytes or fewer. Thus `main` and `feature/a/b` are valid, and `-x`,
+`a..b` and a name with a space are not. The exit status is 1 when a name
+is not valid, when the branch does not exist as a local branch or as a
 branch of `origin`, and when the branch is the base branch. Then `bdm`
 makes no worktree and no session. You give the number or `--branch`, not
 both, and `--base` only with `--branch`. The output has the lines of

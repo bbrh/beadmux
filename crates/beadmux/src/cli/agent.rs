@@ -13,7 +13,7 @@ use beadmux_beads::{Bead, BeadId};
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
-use beadmux_core::worktree::{branch_from_text, is_valid_branch_name};
+use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, ModelChoice, session_name_for_bead};
 use chrono::Utc;
 
@@ -117,7 +117,10 @@ pub fn parse_branch(text: &str) -> Result<String, CoreError> {
     if is_valid_branch_name(&branch) {
         Ok(branch)
     } else {
-        Err(CoreError::InvalidBranch(text.to_owned()))
+        Err(CoreError::InvalidBranch {
+            name: text.to_owned(),
+            rule: BranchRule::Session,
+        })
     }
 }
 
@@ -660,7 +663,7 @@ mod tests {
         );
         for bad in ["", " ", "main", "fix the login", "a/b/c", "bug/a~1"] {
             assert!(
-                matches!(parse_branch(bad), Err(CoreError::InvalidBranch(text)) if text == bad),
+                matches!(parse_branch(bad), Err(CoreError::InvalidBranch { name, .. }) if name == bad),
                 "{bad:?}"
             );
         }

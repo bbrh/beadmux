@@ -304,7 +304,10 @@ pub fn session_name_for_review(project_root: &Path, number: u64) -> String {
 /// Returns the tmux session name for a review of the branch `branch`:
 /// `bdm-review-` and the branch with `-` for each `/`, for example
 /// `bdm-review-bead-x-1` for `bead/x-1`. The rules of
-/// [`session_name_for_bead`] apply.
+/// [`session_name_for_bead`] apply. A branch that
+/// [`crate::worktree::is_valid_review_branch_name`] accepts has
+/// [`crate::worktree::BRANCH_MAX`] bytes or fewer, so its session name is a
+/// valid session name ([`is_valid_session_name`]).
 pub fn session_name_for_branch_review(branch: &str) -> String {
     beadmux_tmux::session_name_for(&format!("review-{}", branch.replace('/', "-")))
 }
@@ -540,6 +543,38 @@ mod tests {
         assert_eq!(
             session_name_for_branch_review("bug/v1.2_a"),
             "bdm-review-bug-v1_2_a"
+        );
+    }
+
+    #[test]
+    fn each_review_branch_gives_a_valid_session_name() {
+        use crate::worktree::{BRANCH_MAX, is_valid_review_branch_name};
+        assert_eq!(
+            session_name_for_branch_review("feature/a/b"),
+            "bdm-review-feature-a-b"
+        );
+        assert_eq!(session_name_for_branch_review("main"), "bdm-review-main");
+        let longest = "a".repeat(BRANCH_MAX);
+        let wide = format!("{}/x", "é".repeat((BRANCH_MAX - 2) / 2));
+        for branch in [
+            "feature/a/b",
+            "main",
+            "a/-x",
+            "fix@home+1",
+            "ветка/x.1",
+            longest.as_str(),
+            wide.as_str(),
+        ] {
+            assert!(is_valid_review_branch_name(branch), "{branch}");
+            let name = session_name_for_branch_review(branch);
+            assert!(is_valid_session_name(&name), "{name}");
+            assert!(beadmux_tmux::is_valid_session_name(&name), "{name}");
+        }
+        // Two branches can give the same session name. The start then takes
+        // the name with `-2`, as for a bead session.
+        assert_eq!(
+            session_name_for_branch_review("a/b"),
+            session_name_for_branch_review("a-b")
         );
     }
 

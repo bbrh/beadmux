@@ -338,8 +338,8 @@ pub(crate) async fn prepare_branch_review(
     session_name: &str,
     review: &BranchReview,
 ) -> Result<Prepared> {
-    if !is_valid_branch_name(&review.branch) {
-        return Err(CoreError::InvalidBranch(review.branch.clone()));
+    if !is_valid_review_branch_name(&review.branch) {
+        return Err(invalid_review_branch(&review.branch));
     }
     let head_oid = review.head_oid.as_str();
     let missing = || CoreError::BranchHead {
@@ -427,11 +427,11 @@ async fn add_detached(
 /// --base`, else the setting `agent.base_branch`. Without it, the base
 /// branch is the branch of the main worktree ([`base_branch`]).
 ///
-/// - A name that is not valid ([`is_valid_branch_name`]) gives
+/// - A name that is not valid ([`is_valid_review_branch_name`]) gives
 ///   [`CoreError::InvalidBranch`] before git runs. Thus a name that starts
 ///   with `-` never becomes an option of git.
-/// - A base that is empty, starts with `-`, or has a space or a control
-///   character gives [`CoreError::InvalidBaseBranch`].
+/// - A base that is not valid ([`is_valid_review_branch_name`]) gives
+///   [`CoreError::InvalidBaseBranch`].
 /// - The base branch, also as `origin/<branch>`, gives
 ///   [`CoreError::BranchIsBase`].
 /// - The head commit is the commit of `refs/heads/<branch>`, else of
@@ -443,13 +443,12 @@ pub async fn branch_review(
     branch: &str,
     base: Option<&str>,
 ) -> Result<BranchReview> {
-    if !is_valid_branch_name(branch) {
-        return Err(CoreError::InvalidBranch(branch.to_owned()));
+    if !is_valid_review_branch_name(branch) {
+        return Err(invalid_review_branch(branch));
     }
     toplevel(project_root).await?;
     let base = base_branch(project_root, base).await?;
-    let bad = |c: char| c.is_whitespace() || c.is_control();
-    if base.is_empty() || base.starts_with('-') || base.contains(bad) {
+    if !is_valid_review_branch_name(&base) {
         return Err(CoreError::InvalidBaseBranch(base));
     }
     let remote_base = base.strip_prefix(REMOTE).and_then(|b| b.strip_prefix('/'));
@@ -493,6 +492,15 @@ async fn branch_head(project_root: &Path, branch: &str) -> Result<String> {
     head_of(&local)
         .or_else(|| head_of(&remote))
         .ok_or_else(|| CoreError::UnknownBranch(branch.to_owned()))
+}
+
+/// The error of the branch name `branch` of a branch review that is not
+/// valid ([`is_valid_review_branch_name`]).
+fn invalid_review_branch(branch: &str) -> CoreError {
+    CoreError::InvalidBranch {
+        name: branch.to_owned(),
+        rule: BranchRule::Review,
+    }
 }
 
 /// True for a full commit id: 40 or 64 hexadecimal digits.
@@ -733,6 +741,67 @@ pub fn is_valid_branch_name(name: &str) -> bool {
             && !part.ends_with(".lock")
     });
     chars && parts && name.len() <= BRANCH_MAX && name.matches('/').count() == 1
+}
+
+/// True for the name of a branch that git only reads: the branch of a
+/// branch review and its base branch (`bdm review --branch` and `--base`,
+/// ARCHITECTURE 8.17). The name has [`BRANCH_MAX`] bytes or fewer and
+/// follows the rules of `git check-ref-format --branch`. The check does not
+/// call git:
+///
+/// - The name is not empty, is not `@` and does not start with `-`.
+/// - The name has no ASCII control character, no space and none of
+///   `~ ^ : ? * [ \`.
+/// - The name does not contain `..`, `//` or `@{`.
+/// - The name does not start or end with `/`, and does not end with `.`.
+/// - No part between two `/` starts with `.` or ends with `.lock`.
+///
+/// A branch review never writes the branch, and the sandbox of the review
+/// gets no write path below `refs/heads` for it. Thus the reasons for the
+/// prefix and the one `/` of [`is_valid_branch_name`] (ARCHITECTURE 8.9) do
+/// not apply: `main`, `fix-login` and `feature/a/b` are valid. `bdm` gives
+/// the name to git only inside a full ref name, for example
+/// `refs/heads/<name>`. Thus a valid name cannot become an option of git.
+pub fn is_valid_review_branch_name(name: &str) -> bool {
+    let bad_char = |c: char| c.is_ascii_control() || " ~^:?*[\\".contains(c);
+    let parts = name
+        .split('/')
+        .all(|part| !part.starts_with('.') && !part.ends_with(".lock"));
+    !name.is_empty()
+        && name.len() <= BRANCH_MAX
+        && name != "@"
+        && !name.starts_with(['-', '/'])
+        && !name.ends_with(['/', '.'])
+        && !name.contains(bad_char)
+        && !["..", "//", "@{"].iter().any(|bad| name.contains(bad))
+        && parts
+}
+
+/// The name rule that a branch name does not follow
+/// ([`CoreError::InvalidBranch`]). The text is the hint for the operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchRule {
+    /// The new branch of a session: [`is_valid_branch_name`].
+    Session,
+    /// A branch that git only reads, for example the branch of a branch
+    /// review: [`is_valid_review_branch_name`].
+    Review,
+}
+
+impl std::fmt::Display for BranchRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Session => f.write_str(
+                "use a prefix, one / and a name with ASCII letters, digits, -, _ and ., for \
+                 example bug/abc-123",
+            ),
+            Self::Review => write!(
+                f,
+                "use a name that git accepts as a branch name, with {BRANCH_MAX} bytes or \
+                 fewer, for example main or feature/a/b"
+            ),
+        }
+    }
 }
 
 /// The branch name that the text of the operator gives: a space becomes `-`.
@@ -1925,9 +1994,13 @@ prunable gitdir file points to non-existent location
         assert_eq!(local.head_oid, main);
 
         // The refusals come before git gets the name.
-        for bad in ["-x", "--all", "main", "a/b/c", "bead/x.lock"] {
+        for bad in ["-x", "--all", "a..b", "bead/x.lock"] {
             let err = branch_review(&root, bad, None).await.unwrap_err();
-            assert!(matches!(err, CoreError::InvalidBranch(_)), "{bad}: {err}");
+            assert!(
+                matches!(&err, CoreError::InvalidBranch { name, rule: BranchRule::Review }
+                    if name == bad),
+                "{bad}: {err}"
+            );
         }
         let err = branch_review(&root, "bead/none", None).await.unwrap_err();
         assert!(
@@ -1944,12 +2017,70 @@ prunable gitdir file points to non-existent location
                 .unwrap_err();
             assert!(matches!(err, CoreError::BranchIsBase { .. }), "{err}");
         }
-        for base in ["", "-x", "ma in"] {
+        for base in ["", "-x", "ma in", "a..b", "main~1"] {
             let err = branch_review(&root, "bead/x-1", Some(base))
                 .await
                 .unwrap_err();
             assert!(matches!(err, CoreError::InvalidBaseBranch(_)), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_branch_review_takes_a_branch_without_a_prefix_or_with_two_slashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let main = stdout(&root, &["rev-parse", "main"]).await;
+        run(&root, &["checkout", "-q", "-b", "feature/a/b"]);
+        std::fs::write(root.join("change.txt"), "change\n").unwrap();
+        run(&root, &["add", "change.txt"]);
+        run(&root, &["commit", "-q", "-m", "change"]);
+        let head = stdout(&root, &["rev-parse", "HEAD"]).await;
+        run(&root, &["checkout", "-q", "main"]);
+
+        let review = branch_review(&root, "feature/a/b", None).await.unwrap();
+        assert_eq!(review.base, "main");
+        assert_eq!(review.head_oid, head);
+        let review = branch_review(&root, "main", Some("feature/a/b"))
+            .await
+            .unwrap();
+        assert_eq!(review.branch, "main");
+        assert_eq!(review.base, "feature/a/b");
+        assert_eq!(review.head_oid, main);
+        // `main` is the branch of the main worktree, so it is the default
+        // base branch.
+        let err = branch_review(&root, "main", None).await.unwrap_err();
+        assert!(matches!(err, CoreError::BranchIsBase { .. }), "{err}");
+
+        // A name that starts with `-` gives the error before git runs: git
+        // fails for a directory that does not exist.
+        let missing = dir.path().join("missing");
+        let err = branch_review(&missing, "main", None).await.unwrap_err();
+        assert!(!matches!(err, CoreError::InvalidBranch { .. }), "{err}");
+        for bad in ["-x", "--all", "-a/x"] {
+            let err = branch_review(&missing, bad, None).await.unwrap_err();
+            assert!(
+                matches!(&err, CoreError::InvalidBranch { name, rule: BranchRule::Review }
+                    if name == bad),
+                "{bad}: {err}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "invalid branch name {bad:?}: use a name that git accepts as a branch name, \
+                     with 100 bytes or fewer, for example main or feature/a/b"
+                )
+            );
+            let review = BranchReview {
+                branch: bad.to_owned(),
+                base: "main".to_owned(),
+                head_oid: head.clone(),
+            };
+            let err = prepare_branch_review(&missing, default_dir(), "bdm-review-x", &review)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::InvalidBranch { .. }), "{err}");
+        }
+        assert!(!missing.exists());
     }
 
     #[tokio::test]
@@ -2294,6 +2425,66 @@ prunable gitdir file points to non-existent location
         }
         assert_eq!(branch_dir("team/v1.2/x"), Some("team/v1.2"));
         assert_eq!(branch_dir("main"), None);
+    }
+
+    #[test]
+    fn a_review_branch_name_follows_the_rules_of_git() {
+        let longest = "a".repeat(BRANCH_MAX);
+        let good = [
+            "main",
+            "fix-login",
+            "bead/x-1",
+            "feature/a/b",
+            "a/-x",
+            "fix@home",
+            "a+b",
+            "v1.2/x_y",
+            "a.b",
+            "a/b.lock.x",
+            "ветка/x",
+            longest.as_str(),
+        ];
+        for name in good {
+            assert!(is_valid_review_branch_name(name), "{name}");
+        }
+        let long = "a".repeat(BRANCH_MAX + 1);
+        let bad = [
+            "",
+            "@",
+            "-x",
+            "--all",
+            "-a/x",
+            "a..b",
+            "a//b",
+            "/a",
+            "a/",
+            "a.",
+            "a.lock",
+            "a/b.lock",
+            "a/.b",
+            ".a",
+            "a@{b",
+            "a b",
+            "a~1",
+            "a^1",
+            "a:b",
+            "a?",
+            "a*",
+            "a[b",
+            "a\\b",
+            "a\tb",
+            "a\nb",
+            "a\u{7f}b",
+            long.as_str(),
+        ];
+        for name in bad {
+            assert!(!is_valid_review_branch_name(name), "{name:?}");
+        }
+        // Each name of a session branch is also a valid review branch name.
+        for name in ["bug/abc-123", "v1.2/x_y", "bead/x.1-2"] {
+            assert!(is_valid_branch_name(name), "{name}");
+            assert!(is_valid_review_branch_name(name), "{name}");
+        }
     }
 
     #[tokio::test]
