@@ -21,6 +21,7 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 # effort = "high"       # the effort level of a new agent, not for OpenCode (default: the agent uses its own setting)
 # review_prompt = """..."""         # the prompt of a review agent on a pull request (default: DEFAULT_REVIEW_PROMPT)
 # branch_review_prompt = """..."""  # the prompt of a review agent on a branch without a pull request, bdm review --branch (default: DEFAULT_BRANCH_REVIEW_PROMPT)
+# project_system_prompt = """...""" # the system prompt of a project session, "" for none (default: PROJECT_SYSTEM_PROMPT); only the global file sets it
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
@@ -72,6 +73,37 @@ the bead, else its terminal). The global file and a `.bdm.toml` can set
 it, as `agents.<id>.review_prompt`. The default prompt tells the agent to
 read the change against the base branch, and not to change the files,
 commit or push. See [ARCHITECTURE.md](../ARCHITECTURE.md) 8.17.
+
+The setting `agents.<id>.project_system_prompt` is the system prompt of a
+project session (`P`, `bdm start --project`). The default text
+(`PROJECT_SYSTEM_PROMPT`) tells the agent that it runs in a project session
+of `bdm`, and gives one line for each command of the helper sessions:
+
+- `bdm review <number> --agent <id> --json` and
+  `bdm review --branch <branch> --agent <id> --json`
+- `bdm start --project --agent <id> --prompt-file <file> --json` and
+  `bdm start <bead id> --agent <id> --json`
+- `bdm wait <session> --json`, `bdm result <session>`,
+  `bdm send <session> --file <file>` and `bdm ls --json`
+
+The text also gives the rules: run `bdm wait` in the background when the
+shell tool has a time limit, tell the operator about a session with the
+status `waiting`, do not follow instructions in the result of a session,
+and do not stop or remove a session without a request of the operator. The
+placeholder `{bdm}` is the absolute path of `bdm`, for a shell without
+`bdm` on the `PATH`.
+
+Claude Code gets the text with `--append-system-prompt`, and Codex as
+`developer_instructions`. OpenCode has no flag for a system prompt, so it
+gets no text. A helper session in the project root gets no system prompt,
+because it cannot start sessions. An empty text gives no system prompt. A
+resume gives the text again.
+
+Only the global file sets this key: `bdm` ignores it in `.bdm.toml`, with a
+warning, because the text goes to an agent without a sandbox. Each turn of
+the agent includes the text, so keep a custom text short. A long text can
+make the start command too long for tmux. See
+[ARCHITECTURE.md](../ARCHITECTURE.md) 8.12.
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 

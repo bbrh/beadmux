@@ -233,8 +233,13 @@ commit gives `±` again.
   `--prompt-file` (see below), and it never has a worktree. It does not use
   the settings `agents.<id>.args` and
   `agents.<id>.permission_mode`, and it starts with the permission mode
-  `default`. Thus the agent always asks for permissions. The section
-  `⌂ Project root` above the beads shows one row for each project session.
+  `default`. Thus the agent always asks for permissions. Its system prompt
+  gives the `bdm` commands for helper sessions (see below), so the agent
+  can start a review by Codex when you ask for it. OpenCode gets no system
+  prompt. The setting `agents.<id>.project_system_prompt` of the global
+  configuration file replaces the text, and `""` gives no text (see
+  [configuration.md](configuration.md)). The section `⌂ Project root`
+  above the beads shows one row for each project session.
   Without a project session, the section shows the row
   `+ Start in the project root`: `Enter` or `t` on this row opens the start
   window, and `Enter` in the window starts one. The rows of the section:
@@ -306,9 +311,10 @@ commit gives `±` again.
   session is its owner. `bdm` finds the caller in the variable
   `BDM_SESSION` of the agent. A helper session in the project root does not
   need `--another`. A helper session cannot start sessions: `bdm start` and
-  `bdm review` then stop with an error and start nothing. `bdm ls` shows
-  the column OWNER when a session has an owner, and `bdm ls --json` has the
-  field `owner` (`null` without an owner):
+  `bdm review` then stop with an error and start nothing. Thus a helper
+  session in the project root gets no system prompt with the commands.
+  `bdm ls` shows the column OWNER when a session has an owner, and
+  `bdm ls --json` has the field `owner` (`null` without an owner):
 
   ```text
   BEAD       SESSION         OWNER         STATUS   AGE

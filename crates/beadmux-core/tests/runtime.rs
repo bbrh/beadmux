@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, render_prompt};
-use beadmux_core::config::DEFAULT_PROMPT;
+use beadmux_core::config::{DEFAULT_PROMPT, PROJECT_SYSTEM_PROMPT};
 use beadmux_core::runtime::{
     BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
     OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
@@ -1205,6 +1205,12 @@ fn options(worktree: Option<bool>, allow_more: bool) -> StartOptions {
 
 /// The configuration of [`TestEnv::config`], with the fake agent also for
 /// Codex and OpenCode.
+/// The system prompt of a project session without an owner, with the
+/// `bdm_exe` of [`TestEnv::options`].
+fn project_system_prompt() -> String {
+    PROJECT_SYSTEM_PROMPT.replace("{bdm}", "/usr/local/bin/bdm")
+}
+
 fn config_with_all_agents(env: &TestEnv) -> Config {
     let mut config = env.config();
     for id in ["codex", "opencode"] {
@@ -1771,11 +1777,14 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     let argv = env.wait_argv(name).await;
     let uuid = view.session.agent_session_id.expect("uuid").to_string();
     let settings = env.paths.session_settings_file(name).display().to_string();
+    let system_prompt = project_system_prompt();
     let expected = [
         "--session-id",
         &uuid,
         "--settings",
         &settings,
+        "--append-system-prompt",
+        &system_prompt,
         "--permission-mode",
         "default",
     ];
@@ -1812,13 +1821,17 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
         Err(CoreError::EmptyBeadId)
     ));
 
-    // A resume keeps the permission checks too.
+    // A resume keeps the permission checks and the system prompt too.
     runtime.stop_agent(name).await.expect("stop");
     std::fs::remove_file(env.argv_file(name)).expect("remove argv");
     runtime.resume_agent(name, (80, 24)).await.expect("resume");
     let argv = env.wait_argv(name).await;
     assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
     assert_eq!(arg_after(&argv, "--permission-mode"), Some("default"));
+    assert_eq!(
+        arg_after(&argv, "--append-system-prompt"),
+        Some(system_prompt.as_str())
+    );
     assert!(!argv.iter().any(|a| a == "--dangerously-skip-permissions"));
 
     // Without a record, a session without `@bdm_bead` is a project session.
@@ -1871,6 +1884,7 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     assert!(runtime.bead_sessions("").is_empty());
 
     // The largest prompt, with placeholders, shell text and a final `;`.
+    // With the system prompt, the tmux command stays below its size limit.
     let line = "Review {id} on {branch}: \"$(x)\", `y` and \u{fc}.\n";
     let mut text = line.repeat(PROMPT_LIMIT / line.len());
     while text.len() < PROMPT_LIMIT - 1 {
@@ -1888,11 +1902,14 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     let argv = env.wait_argv(&name).await;
     let uuid = view.session.agent_session_id.expect("uuid").to_string();
     let settings = env.paths.session_settings_file(&name).display().to_string();
+    let system_prompt = project_system_prompt();
     let expected = [
         "--session-id",
         &uuid,
         "--settings",
         &settings,
+        "--append-system-prompt",
+        &system_prompt,
         "--permission-mode",
         "default",
         &text,
@@ -1900,20 +1917,29 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     assert_eq!(argv, expected);
 
     let codex = runtime
-        .start_project_session_with(start("codex", "Review #7."))
+        .start_project_session_with(start("codex", &text))
         .await
         .expect("start codex");
     assert_eq!(codex.session.name, "bdm-root-project-2");
     let argv = env.wait_argv(&codex.session.name).await;
-    assert_eq!(argv[argv.len() - 2..], ["--", "Review #7."]);
-    assert!(!argv.iter().any(|a| a.starts_with("developer_instructions")));
+    assert_eq!(argv[argv.len() - 2..], ["--", text.as_str()]);
+    let instructions = arg_after(&argv, "-c").expect("the system prompt of Codex");
+    let value = instructions
+        .strip_prefix("developer_instructions=")
+        .expect("developer_instructions");
+    let parsed: toml::Table = toml::from_str(&format!("x = {value}")).expect("one TOML string");
+    assert_eq!(parsed["x"].as_str(), Some(system_prompt.as_str()));
 
-    // A resume gives no prompt.
+    // A resume gives no prompt, but the system prompt again.
     runtime.stop_agent(&name).await.expect("stop");
     std::fs::remove_file(env.argv_file(&name)).expect("remove argv");
     runtime.resume_agent(&name, (80, 24)).await.expect("resume");
     let argv = env.wait_argv(&name).await;
     assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
+    assert_eq!(
+        arg_after(&argv, "--append-system-prompt"),
+        Some(system_prompt.as_str())
+    );
     assert_eq!(argv.last().map(String::as_str), Some("default"));
 }
 
@@ -1960,8 +1986,16 @@ async fn a_project_session_as_the_caller_owns_the_new_session() {
     assert_eq!(helper.name, "bdm-root-project-2");
     assert!(helper.is_project());
     assert_eq!(helper.owner.as_deref(), Some(owner.as_str()));
+    // The prompt ends with the result note. A helper session cannot start
+    // sessions, so it gets no system prompt.
     let argv = env.wait_argv(&helper.name).await;
-    assert_eq!(argv[argv.len() - 2..], ["--", "Review #7."]);
+    assert_eq!(argv[argv.len() - 2], "--");
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.starts_with("Review #7.\n\nWhen the work is complete"),
+        "{prompt}"
+    );
+    assert!(!argv.iter().any(|a| a.starts_with("developer_instructions")));
     // A start of the operator still needs allow_more.
     let err = runtime
         .start_project_session_with(from_caller(None, false))

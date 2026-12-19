@@ -15,6 +15,12 @@
   (`read-only`, `workspace-write` or `danger-full-access`). A project session
   of Codex gets `workspace-write`. A sandboxed bead session refuses each
   mode, because the sandbox of `bdm` replaces it.
+- A project session of Claude Code or Codex gets a different system prompt:
+  the `bdm` commands that start and control helper sessions, for example
+  `bdm review <number> --agent codex --json`. A helper session in the
+  project root gets no system prompt. The setting
+  `agents.<id>.project_system_prompt` replaces the text, and `""` gives no
+  text. See [configuration.md](configuration.md).
 - The setting `agents.<id>.model` gives the model of each start. The start
   window and `bdm start --model <model>` select the model of one start.
   Without a model, the agent uses its own setting. A resume gives the model
@@ -43,7 +49,9 @@
     of this model. `bdm start` and the setting accept only the levels of the
     two lists above, and `bdm` does not compare them with the model.
 - OpenCode gets the bead prompt with `--prompt`. OpenCode has no flag for a
-  system prompt, a permission mode or an effort, so `bdm` gives none.
+  system prompt, a permission mode or an effort, so `bdm` gives none. Thus
+  the agent of an OpenCode project session does not get the commands for
+  helper sessions.
 - Claude Code and Codex have a sandbox in `bdm`. OpenCode has no sandbox,
   so a bead start of OpenCode needs `--no-sandbox` or
   `agent.sandbox = false`. See [sandbox.md](sandbox.md).
