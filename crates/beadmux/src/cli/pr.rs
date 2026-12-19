@@ -141,6 +141,7 @@ mod tests {
                 model: None,
                 effort: None,
                 custom_name: None,
+                owner: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,

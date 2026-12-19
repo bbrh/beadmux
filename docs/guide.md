@@ -301,6 +301,24 @@ commit gives `±` again.
   printf 'Review the pull request #7. Write the findings in this terminal.\n' > task.md
   bdm start --project --agent codex --prompt-file task.md --json
   ```
+- Helper sessions. When the agent of a project session runs `bdm start`,
+  the new session is a helper session, and the project session is its
+  owner. `bdm` finds the caller in the variable `BDM_SESSION` of the agent.
+  A helper session in the project root does not need `--another`. A helper
+  session cannot start sessions: `bdm start` then stops with an error and
+  starts nothing. `bdm ls` shows the column OWNER when a session has an
+  owner, and `bdm ls --json` has the field `owner` (`null` without an
+  owner):
+
+  ```text
+  BEAD       SESSION         OWNER         STATUS   AGE
+  (project)  bdm-root-app    -             Idle     9m
+  (project)  bdm-root-app-2  bdm-root-app  Running  2m
+  ```
+
+  A resume keeps the owner. A stop or a removal of the owner does not
+  change its helper sessions. The TUI starts sessions without an owner.
+  See ARCHITECTURE 8.20.
 
 ## The map of the beads
 
@@ -588,7 +606,7 @@ bdm start --next                # Start an agent on the next ready bead
 bdm start --project             # Start a project session: the project root, no bead
 bdm start --project --prompt-file task.md  # Start a project session with the text of a file as its first prompt (- reads stdin, at most 8192 bytes)
 bdm start <bead-id> --json      # Print the new session as one JSON object with the fields of bdm ls --json, also with --next and --project
-bdm ls                          # List the agent sessions, their branches, the git state of their worktrees and their status
+bdm ls                          # List the agent sessions, their owners, their branches, the git state of their worktrees and their status
 bdm attach <bead-id|session>    # Attach to the tmux session of an agent
 bdm stop <bead-id|session>      # Stop an agent
 bdm resume <bead-id|session>    # Resume an agent that exited

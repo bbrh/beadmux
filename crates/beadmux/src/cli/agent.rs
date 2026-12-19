@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId};
+use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use beadmux_core::worktree::{branch_from_text, is_valid_branch_name};
@@ -125,8 +126,14 @@ pub fn parse_branch(text: &str) -> Result<String, CoreError> {
 /// Before the start, `bdm` reads and claims the bead for the prompt (see
 /// [`crate::brief`]). `bdm start --project` starts a project session. With
 /// `args.json`, stdout gets only the new session as one JSON object.
+///
+/// `BDM_SESSION` of this process gives the caller, and thus the owner of
+/// the new session (ARCHITECTURE 8.20). A helper session as the caller
+/// fails before the claim.
 pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
+    let caller = caller();
+    runtime.check_caller(caller.as_deref())?;
     // `--agent` sets `agent.default`, so `tools.claude` is the state of
     // this agent.
     let id = &ctx.config.agent.default;
@@ -145,7 +152,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         )?;
     }
     let (id, prepared) = match &args.target {
-        StartTarget::Project => return start_project(runtime, args).await,
+        StartTarget::Project => return start_project(runtime, args, caller).await,
         StartTarget::Bead(bead) => {
             let detail = beads
                 .show(&BeadId::new(bead))
@@ -182,6 +189,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         project_prompt: None,
         model: args.model.clone(),
         effort: args.effort.clone(),
+        caller,
     };
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
@@ -209,8 +217,12 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
 
 /// `bdm start --project`: an agent in the project root, without a bead.
 /// With `args.prompt_file`, the agent gets the text of the file as its first
-/// prompt.
-async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<ExitCode> {
+/// prompt. `caller` is the value of `BDM_SESSION` ([`caller`]).
+async fn start_project(
+    runtime: &Runtime,
+    args: &StartArgs,
+    caller: Option<String>,
+) -> anyhow::Result<ExitCode> {
     let project_prompt = match &args.prompt_file {
         Some(file) => Some(read_prompt(file).await?),
         None => None,
@@ -227,6 +239,7 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
         project_prompt,
         model: args.model.clone(),
         effort: args.effort.clone(),
+        caller,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -243,6 +256,16 @@ async fn start_project(runtime: &Runtime, args: &StartArgs) -> anyhow::Result<Ex
     );
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The agent session that runs this `bdm` process: the value of
+/// `BDM_SESSION`. `None` without the variable, or with an empty value or a
+/// value that is not UTF-8. The runtime decides what the caller is
+/// ([`Runtime::check_caller`]).
+fn caller() -> Option<String> {
+    std::env::var(SESSION_ENV)
+        .ok()
+        .filter(|name| !name.is_empty())
 }
 
 /// Prints the new session as one JSON object with the fields of one row of
@@ -640,6 +663,7 @@ mod tests {
                 model: None,
                 effort: None,
                 custom_name: None,
+                owner: None,
             },
             status,
             attached: false,

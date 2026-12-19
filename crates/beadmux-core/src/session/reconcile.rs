@@ -96,7 +96,8 @@ impl Reconciled {
 /// Rows of other workspaces are ignored. `workspace` and the `project` of each
 /// row must both be canonical paths. An adopted session gets the `workdir` of
 /// its row, else `project_root`, as its working directory. `now` is the time for `ended_at` and for an unknown
-/// start time.
+/// start time. An adopted session has no owner, because tmux does not keep
+/// the owner (ARCHITECTURE 8.20).
 pub fn reconcile(
     records: &[AgentSession],
     rows: &[LiveRow],
@@ -164,6 +165,7 @@ pub fn reconcile(
             model: None,
             effort: None,
             custom_name: None,
+            owner: None,
         };
         if let TmuxState::Dead { code } = tmux {
             mark_ended(&mut session, code, now);
@@ -217,6 +219,7 @@ mod tests {
             model: None,
             effort: None,
             custom_name: None,
+            owner: None,
         }
     }
 
@@ -246,6 +249,17 @@ mod tests {
         assert_eq!(out.sessions[0].kind, ReconcileKind::Live);
         assert_eq!(out.sessions[0].tmux, TmuxState::Alive);
         assert!(!out.changed);
+    }
+
+    #[test]
+    fn a_record_keeps_its_owner_live_and_exited() {
+        let mut helper = record("bdm-a");
+        helper.owner = Some("bdm-root-repo".to_owned());
+        for rows in [vec![row("bdm-a", WS)], Vec::new()] {
+            let out = run(std::slice::from_ref(&helper), &rows);
+            let owner = out.sessions[0].session.owner.as_deref();
+            assert_eq!(owner, Some("bdm-root-repo"));
+        }
     }
 
     #[test]
@@ -297,8 +311,9 @@ mod tests {
         assert_eq!(adopted.session.bead_id, "y.2");
         assert_eq!(adopted.session.workdir, PathBuf::from("/repo"));
         assert_eq!(adopted.session.agent_session_id, Some(id));
-        // bdm does not know the wrapper of an adopted session.
+        // bdm does not know the wrapper and the owner of an adopted session.
         assert_eq!(adopted.session.wrapper, None);
+        assert_eq!(adopted.session.owner, None);
         assert_eq!(adopted.session.created_at, live_created());
         assert!(out.changed);
     }

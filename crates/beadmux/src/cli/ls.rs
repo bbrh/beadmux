@@ -1,6 +1,7 @@
 //! `bdm ls`: the agent sessions of the workspace, as a table or as JSON. When
 //! a session has a git worktree, the table has the columns BRANCH, CHANGED
-//! and UNMERGED (ARCHITECTURE 8.9).
+//! and UNMERGED (ARCHITECTURE 8.9). When a session has an owner, the table
+//! has the column OWNER (ARCHITECTURE 8.20).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -30,7 +31,7 @@ pub async fn run(ctx: &AppContext, json: bool) -> anyhow::Result<ExitCode> {
 const PROJECT_CELL: &str = "(project)";
 /// The branch cell of the detached worktree of a review session.
 const DETACHED_CELL: &str = "(detached)";
-/// A cell without a value: the session has no worktree.
+/// A cell without a value: the session has no worktree, or no owner.
 const NONE_CELL: &str = "-";
 /// A cell with an unknown value: the git state of the worktree is unknown.
 const UNKNOWN_CELL: &str = "?";
@@ -44,6 +45,8 @@ struct JsonRow<'a> {
     /// The number of the pull request of a review session, else `null`.
     review: Option<u64>,
     session: &'a str,
+    /// The owner of a helper session, else `null`.
+    owner: Option<&'a str>,
     agent: &'a str,
     /// `starting`, `running`, `waiting`, `idle`, `exited` or `unknown`.
     status: String,
@@ -80,6 +83,7 @@ impl<'a> JsonRow<'a> {
             bead_id: (!session.bead_id.is_empty()).then_some(session.bead_id.as_str()),
             review: session.review.as_ref().map(|review| review.number),
             session: &session.name,
+            owner: session.owner.as_deref(),
             agent: &session.agent,
             status: view.status.label().to_lowercase(),
             exit_code: match view.status {
@@ -145,7 +149,11 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
         return "No agent sessions.\n".to_owned();
     }
     let branches = sessions.iter().any(|view| view.session.worktree.is_some());
+    let owners = sessions.iter().any(|view| view.session.is_helper());
     let mut header = vec!["BEAD", "SESSION"];
+    if owners {
+        header.push("OWNER");
+    }
     if branches {
         header.extend(["BRANCH", "CHANGED", "UNMERGED"]);
     }
@@ -165,6 +173,10 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
                 None => view.session.bead_id.clone(),
             };
             let mut row = vec![bead, view.session.name.clone()];
+            if owners {
+                let owner = view.session.owner.as_deref().unwrap_or(NONE_CELL);
+                row.push(owner.to_owned());
+            }
             if branches {
                 let branch = match view.session.worktree.as_ref() {
                     Some(tree) if tree.branch.is_empty() => DETACHED_CELL,
@@ -246,6 +258,7 @@ mod tests {
                 model: None,
                 effort: None,
                 custom_name: None,
+                owner: None,
             },
             status,
             attached: false,
@@ -362,6 +375,36 @@ x.1        bdm-x_1        Running  4m
     }
 
     #[test]
+    fn the_owner_column_shows_only_when_a_session_has_an_owner() {
+        let mut project = view("", AgentStatus::Idle, TimeDelta::minutes(9));
+        project.session.name = "bdm-root-repo".to_owned();
+        let mut helper = view("", AgentStatus::Running, TimeDelta::minutes(2));
+        helper.session.name = "bdm-root-repo-2".to_owned();
+        helper.session.agent = "codex".to_owned();
+        helper.session.owner = Some("bdm-root-repo".to_owned());
+        let mut bead = view("x.1", AgentStatus::Waiting, TimeDelta::minutes(1));
+        bead.session.owner = Some("bdm-root-repo".to_owned());
+        let sessions = [project, helper, bead];
+        let expected = "\
+BEAD       SESSION          OWNER          STATUS   AGE
+(project)  bdm-root-repo    -              Idle     9m
+(project)  bdm-root-repo-2  bdm-root-repo  Running  2m
+x.1        bdm-x_1          bdm-root-repo  Waiting  1m
+";
+        assert_eq!(render_table(&sessions, now()), expected);
+        assert!(!render_table(&sessions[..1], now()).contains("OWNER"));
+
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json(&sessions, now()).unwrap()).unwrap();
+        assert_eq!(value[0]["owner"], serde_json::Value::Null);
+        assert_eq!(value[1]["owner"], "bdm-root-repo");
+        assert_eq!(value[2]["owner"], "bdm-root-repo");
+        let row: serde_json::Value =
+            serde_json::from_str(&render_json_row(&sessions[1], now()).unwrap()).unwrap();
+        assert_eq!(row["owner"], "bdm-root-repo");
+    }
+
+    #[test]
     fn json_has_the_worktree_the_branch_and_the_git_state() {
         let mut known_state = with_worktree(
             view("x.1", AgentStatus::Running, TimeDelta::minutes(4)),
@@ -446,5 +489,7 @@ x.1        bdm-x_1        Running  4m
         assert_eq!(row["agent"], "claude");
         assert_eq!(row["status"], "starting");
         assert_eq!(row["bead_id"], serde_json::Value::Null);
+        // A session without an owner has the field, with `null`.
+        assert_eq!(row.get("owner"), Some(&serde_json::Value::Null));
     }
 }

@@ -360,6 +360,8 @@ impl Executor {
                     project_prompt: None,
                     model,
                     effort,
+                    // The TUI is the operator, so its starts have no owner.
+                    caller: None,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -1615,6 +1617,7 @@ mod tests {
                 project_prompt: None,
                 model: None,
                 effort: None,
+                caller: None,
             },
         };
         let codex_missing = "the Codex CLI is not installed: \
@@ -1710,6 +1713,7 @@ mod tests {
                 project_prompt: None,
                 model: None,
                 effort: None,
+                caller: None,
             },
         };
 

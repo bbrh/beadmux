@@ -31,6 +31,11 @@
 //! names are `bdm-root-<project directory>`, then `-2`, `-3` and so on. It has
 //! no `@bdm_bead` option.
 //!
+//! A helper session (ARCHITECTURE 8.20) is a session that a project session
+//! started with `bdm`. Its record has the owner: the name of that project
+//! session. [`Runtime::check_caller`] gives the owner, and refuses a helper
+//! session as the caller. tmux does not keep the owner.
+//!
 //! A terminal (ARCHITECTURE 8.14) is a shell session for the user, with the
 //! user option `@bdm_terminal` and without `@bdm_project`, so the
 //! reconciliation never adopts it. The monitor tick publishes the terminals
@@ -169,6 +174,11 @@ pub struct StartOptions {
     /// `Some(EffortChoice::NoFlag)` gives no effort arguments, also when
     /// the setting has a value.
     pub effort: Option<EffortChoice>,
+    /// The agent session that asks for the start: the value of
+    /// `BDM_SESSION` of the `bdm` process (ARCHITECTURE 8.20). `None`: the
+    /// operator, for example the TUI. [`Runtime::check_caller`] gives the
+    /// owner of the new session from it.
+    pub caller: Option<String>,
 }
 
 impl StartOptions {
@@ -647,6 +657,11 @@ impl Runtime {
     ///
     /// `bead` gives the bead content and the claim result for the prompt
     /// (see [`crate::agent::prompt`]). The runtime does not run `bd`.
+    ///
+    /// `options.caller` gives the owner of the session
+    /// ([`Runtime::check_caller`]). A helper session as the caller gives
+    /// [`CoreError::HelperCaller`] before the start takes a name. This
+    /// applies to each start function.
     pub async fn start_agent_with(
         &self,
         bead_id: &str,
@@ -704,6 +719,28 @@ impl Runtime {
         Ok(())
     }
 
+    /// Checks the caller of a command and gives the owner of a new session
+    /// (ARCHITECTURE 8.20). `caller` is the session name in `BDM_SESSION` of
+    /// the `bdm` process, `None` without it. The session list of the last
+    /// monitor tick gives the caller:
+    ///
+    /// - No caller, or a name that is not an agent session of this
+    ///   workspace: no owner.
+    /// - A session with an owner (a helper session):
+    ///   [`CoreError::HelperCaller`].
+    /// - A project session without an owner: the owner is the caller.
+    /// - A bead session or a review session without an owner: no owner.
+    ///
+    /// [`Runtime::start_agent_with`], [`Runtime::start_project_session_with`]
+    /// and [`Runtime::start_review`] call it with [`StartOptions::caller`].
+    /// `bdm start` also calls it before the claim of the bead.
+    pub fn check_caller(&self, caller: Option<&str>) -> Result<Option<String>> {
+        match caller.and_then(|name| self.view(name)) {
+            Some(view) => owner_of_caller(&view.session),
+            None => Ok(None),
+        }
+    }
+
     /// Checks that the sandbox of `def` can reach the Dolt server of the
     /// workspace in the `bd` server mode.
     fn check_bd_server(&self, def: &crate::AgentDef) -> Result<()> {
@@ -746,6 +783,10 @@ impl Runtime {
     /// it, or with `options.no_prompt`, the agent gets no prompt. A prompt
     /// that [`check_prompt`] refuses gives [`CoreError::InvalidPrompt`]
     /// before the start takes a name.
+    ///
+    /// A start with an owner ([`Runtime::check_caller`]) is a helper session
+    /// of a project session. It does not need `options.allow_more`, because
+    /// its owner is a live project session.
     pub async fn start_project_session_with(&self, options: StartOptions) -> Result<SessionView> {
         if let Some(text) = &options.project_prompt {
             check_prompt(text)?;
@@ -842,7 +883,13 @@ impl Runtime {
         // The tick comes after the selection lock: a start of another process
         // that ended before it is visible.
         self.tick(&mut state, false).await?;
-        if !allow_more {
+        // A helper session as the caller fails before the start takes a name.
+        let owner = self.check_caller(options.caller.as_deref())?;
+        // The owner of a helper project session is a live project session,
+        // so the test for a live project session would always refuse.
+        let helper_project = owner.is_some() && bead_id.is_empty() && review.is_none();
+        let refuse_live = !allow_more && !helper_project;
+        if refuse_live {
             self.refuse_live_bead(bead_id, None).await?;
         }
         let reservation = self.reserve_name(&state, &base, &key).await?;
@@ -875,7 +922,7 @@ impl Runtime {
             // A tmux session from outside `bdm` can have used the name in the
             // meantime.
             self.tick(&mut state, false).await?;
-            if !allow_more {
+            if refuse_live {
                 self.refuse_live_bead(bead_id, Some(&name)).await?;
             }
             if !self.name_is_free(&state, &name, &key) {
@@ -946,6 +993,7 @@ impl Runtime {
             model,
             effort,
             custom_name: None,
+            owner,
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -959,7 +1007,8 @@ impl Runtime {
         // The tmux session and the record hold the name now.
         release_name(reservation).await;
         let project = record.is_project();
-        tracing::info!(session = %name, bead = bead_id, project, "agent started");
+        let owner = record.owner.as_deref().unwrap_or_default();
+        tracing::info!(session = %name, bead = bead_id, project, owner, "agent started");
         self.tick(&mut state, false).await?;
         let view = self
             .view(&name)
@@ -1947,6 +1996,18 @@ fn path_text(path: &Path) -> Result<String> {
         .ok_or_else(|| CoreError::NonUtf8Path(path.to_path_buf()))
 }
 
+/// The owner of a session that the agent session `caller` starts
+/// ([`Runtime::check_caller`]).
+fn owner_of_caller(caller: &AgentSession) -> Result<Option<String>> {
+    if let Some(owner) = &caller.owner {
+        return Err(CoreError::HelperCaller {
+            caller: caller.name.clone(),
+            owner: owner.clone(),
+        });
+    }
+    Ok(caller.is_project().then(|| caller.name.clone()))
+}
+
 /// The wrapper of a start: the setting `agent.wrapper`. A project session
 /// and a start with `--no-wrapper` have no wrapper. A review session also
 /// without a bead gets the wrapper (ARCHITECTURE 8.17, 8.18).
@@ -1999,6 +2060,7 @@ mod tests {
             model: None,
             effort: None,
             custom_name: None,
+            owner: None,
         }
     }
 
@@ -2073,6 +2135,42 @@ mod tests {
         }
         assert_eq!(session_name_for_branch("bug/abc-123"), "bdm-bug-abc-123");
         assert_eq!(session_name_for_branch("team/v1.2/x"), "bdm-team-v1_2-x");
+    }
+
+    #[test]
+    fn only_a_project_session_without_an_owner_gives_its_name_as_the_owner() {
+        let mut project = record("", None);
+        project.name = "bdm-root-repo".to_owned();
+        assert_eq!(
+            owner_of_caller(&project).unwrap().as_deref(),
+            Some("bdm-root-repo")
+        );
+        // A bead session and a review session give no owner.
+        assert_eq!(owner_of_caller(&record("x.1", None)).unwrap(), None);
+        let mut review = record("", None);
+        review.review = Some(Review {
+            number: 7,
+            url: "https://example.com/pull/7".to_owned(),
+            head_oid: "abc123".to_owned(),
+        });
+        assert_eq!(owner_of_caller(&review).unwrap(), None);
+        // Each session with an owner is a helper session and cannot start
+        // sessions.
+        for mut helper in [project, record("x.1", None), review] {
+            helper.name = "bdm-helper".to_owned();
+            helper.owner = Some("bdm-root-repo".to_owned());
+            let err = owner_of_caller(&helper).unwrap_err();
+            assert!(
+                matches!(&err, CoreError::HelperCaller { caller, owner }
+                    if caller == "bdm-helper" && owner == "bdm-root-repo"),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                "the agent session bdm-helper is a helper session of bdm-root-repo. \
+                 A helper session cannot start or control agent sessions"
+            );
+        }
     }
 
     #[test]
