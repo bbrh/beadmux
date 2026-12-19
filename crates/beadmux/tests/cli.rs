@@ -1370,6 +1370,219 @@ fn a_review_from_a_project_session_records_the_owner() {
     assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(2));
 }
 
+/// Makes the project a git repository with the branch `main` and the branch
+/// `bead/t-5` one commit after it, with `main` checked out. Gives the head
+/// commit of `bead/t-5`.
+fn branch_repository(fx: &Fixture) -> String {
+    std::fs::write(fx.project.join("README.md"), "test\n").expect("readme");
+    git(&fx.project, &["init", "-q", "-b", "main"]);
+    git(&fx.project, &["add", "README.md"]);
+    git(&fx.project, &["commit", "-q", "-m", "init"]);
+    git(&fx.project, &["checkout", "-q", "-b", "bead/t-5"]);
+    std::fs::write(fx.project.join("change.txt"), "change\n").expect("change");
+    git(&fx.project, &["add", "change.txt"]);
+    git(&fx.project, &["commit", "-q", "-m", "change"]);
+    let head = git(&fx.project, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(&fx.project, &["checkout", "-q", "main"]);
+    head
+}
+
+#[test]
+fn review_of_a_branch_refuses_a_bad_branch_before_the_start() {
+    let fx = Fixture::without_server();
+    branch_repository(&fx);
+    for (args, expected) in [
+        (
+            &["review", "--branch", "bead/none"][..],
+            "bdm: the branch bead/none does not exist: the repository has no \
+             refs/heads/bead/none and no refs/remotes/origin/bead/none. bdm does not run git \
+             fetch\n",
+        ),
+        (
+            &["review", "--branch", "-x"],
+            "bdm: invalid branch name \"-x\": ",
+        ),
+        (
+            &["review", "--branch=--all"],
+            "bdm: invalid branch name \"--all\": ",
+        ),
+        (
+            &["review", "--branch", "bead/t-5", "--base", "bead/t-5"],
+            "bdm: the branch bead/t-5 is the base branch bead/t-5, so a review has no change \
+             to read\n",
+        ),
+        (
+            &[
+                "review",
+                "--branch",
+                "bead/t-5",
+                "--base",
+                "origin/bead/t-5",
+            ],
+            "bdm: the branch bead/t-5 is the base branch origin/bead/t-5, so a review has no \
+             change to read\n",
+        ),
+    ] {
+        let mut args = args.to_vec();
+        args.extend(["--size", "100x30"]);
+        let output = fx.bdm(&args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with(expected), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    // A number with --branch or --base is a usage error.
+    for args in [
+        &["review", "7", "--branch", "bead/t-5"][..],
+        &["review", "7", "--base", "main"],
+        &["review", "--base", "main"],
+    ] {
+        assert_eq!(fx.bdm(args).status.code(), Some(2), "{args:?}");
+    }
+    // No worktree, no record, no session directory and no `gh` call.
+    assert!(!fx.project.join(".bdm").exists());
+    assert_eq!(git(&fx.project, &["worktree", "list"]).lines().count(), 1);
+    assert!(!fx.base.join("data/projects").exists());
+    assert!(!fx.base.join("data/sessions").exists());
+    assert!(!fx.base.join("bin/gh.log").exists());
+}
+
+#[test]
+fn review_of_a_branch_starts_a_session_on_the_head_commit_of_the_branch() {
+    let fx = Fixture::new();
+    let head = branch_repository(&fx);
+    let name = "bdm-review-bead-t-5";
+    let stdout = fx.bdm_ok(&["review", "--branch", "bead/t-5", "--size", "100x30"]);
+    let tree = fx.project.join(".bdm/worktrees").join(name);
+    let worktree_line = format!("Worktree: {} (detached at {})", tree.display(), &head[..7]);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "Started agent session bdm-review-bead-t-5 on the branch bead/t-5 with claude \
+             (100x30).",
+            worktree_line.as_str(),
+            "Attach with: bdm attach bdm-review-bead-t-5",
+        ]
+    );
+
+    // The worktree has the head commit of the branch and no branch.
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]).trim(), head);
+    let branch = Command::new("git")
+        .arg("-C")
+        .arg(&tree)
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .expect("run git");
+    assert!(!branch.status.success(), "the worktree has a branch");
+
+    // The record has the branch review. The branch name gives the bead.
+    let saved = record(&fx, name);
+    assert_eq!(saved["branch_review"]["branch"], "bead/t-5");
+    assert_eq!(saved["branch_review"]["base"], "main");
+    assert_eq!(saved["branch_review"]["head_oid"], head.as_str());
+    assert!(saved.get("review").is_none(), "{saved}");
+    assert_eq!(saved["bead_id"], "t-5");
+    assert_eq!(saved["worktree"]["branch"], "");
+    assert_eq!(saved["sandbox"], true);
+    let argv = fx.argv(name);
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.starts_with("You review the branch `bead/t-5`. The branch has no pull request."),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&head), "{prompt}");
+    assert!(prompt.contains("The base branch is `main`."), "{prompt}");
+    assert!(
+        prompt.contains("The branch belongs to bead t-5."),
+        "{prompt}"
+    );
+    assert!(
+        argv.iter().any(|arg| arg.starts_with(
+            "You run as a review agent under bdm, a terminal UI for beads. You review the \
+             branch `bead/t-5`."
+        )),
+        "{argv:?}"
+    );
+    // The review needs no `gh`.
+    assert!(!fx.base.join("bin/gh.log").exists());
+
+    // A live review of the branch does not stop a second start.
+    let stdout = fx.bdm_ok(&[
+        "review", "--branch", "bead/t-5", "--base", "main", "--json", "--size", "100x30",
+    ]);
+    let session: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    assert_eq!(session["session"], "bdm-review-bead-t-5-2");
+    assert_eq!(session["review_branch"], "bead/t-5");
+    assert_eq!(session["review"], serde_json::Value::Null);
+    assert_eq!(session["bead_id"], "t-5");
+    assert_eq!(session["branch"], serde_json::Value::Null);
+    let table = fx.bdm_ok(&["ls"]);
+    assert!(table.contains("t-5 review bead/t-5"), "{table}");
+
+    // `bdm pr` refuses the session: its worktree has no branch.
+    let output = fx.bdm(&["pr", name]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "bdm: the agent session bdm-review-bead-t-5 reviews the branch bead/t-5 in a \
+         worktree without a branch, so it has no branch for a pull request\n"
+    );
+    assert!(!fx.base.join("bin/gh.log").exists());
+
+    // `bdm rm` removes the worktree. The branch stays and gets no message.
+    fx.bdm_ok(&["stop", name]);
+    let removed = fx.bdm_ok(&["rm", name, "--yes", "--delete-branch"]);
+    assert!(
+        removed.contains("Branch: none (the worktree of a review is detached)"),
+        "{removed}"
+    );
+    assert!(!removed.contains("stays"), "{removed}");
+    assert!(!tree.exists());
+    assert_eq!(
+        git(&fx.project, &["branch", "--list", "bead/t-5"]).trim(),
+        "bead/t-5"
+    );
+}
+
+#[test]
+fn a_review_of_a_branch_from_a_project_session_records_the_owner() {
+    let fx = Fixture::new();
+    branch_repository(&fx);
+    fx.bdm_ok(&["start", "--project", "--size", "100x30"]);
+    fx.argv("bdm-root-project");
+
+    let name = "bdm-review-bead-t-5";
+    let args = [
+        "review", "--branch", "bead/t-5", "--json", "--size", "100x30",
+    ];
+    let output = bdm_from(&fx, "bdm-root-project", &args);
+    assert!(output.status.success(), "{output:?}");
+    let helper: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("one JSON object");
+    assert_eq!(helper["session"], name);
+    assert_eq!(helper["owner"], "bdm-root-project");
+    assert_eq!(helper["review_branch"], "bead/t-5");
+    assert_eq!(record(&fx, name)["owner"], "bdm-root-project");
+    // The prompt of a helper session ends with the result note.
+    let argv = fx.argv(name);
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.contains("sessions/bdm-review-bead-t-5/result/result.md"),
+        "{prompt}"
+    );
+
+    // A helper session cannot start a review, and git does not run.
+    let output = bdm_from(&fx, name, &["review", "--branch", "bead/none"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "bdm: the agent session bdm-review-bead-t-5 is a helper session of bdm-root-project. \
+         A helper session cannot start or control agent sessions\n"
+    );
+    assert!(output.stdout.is_empty());
+    assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(2));
+}
+
 /// Types `text` and `Enter` into the pane of `session`. The fake agent
 /// echoes the line, so the pane rules of the agent see the text.
 fn type_line(fx: &Fixture, session: &str, text: &str) {

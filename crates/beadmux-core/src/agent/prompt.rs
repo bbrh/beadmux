@@ -32,6 +32,12 @@
 //! - `{findings}`: where the agent writes the findings: a comment on the
 //!   bead, else the terminal.
 //!
+//! A branch review session reviews a local branch without a pull request
+//! (`bdm review --branch`). It gets the branch review prompt template
+//! ([`render_branch_review_prompt`]) with the placeholders `{branch}`,
+//! `{base}`, `{commit}`, `{bead}` and `{findings}`. `{bead}` and
+//! `{findings}` name the branch in place of the pull request.
+//!
 //! A project session can get a first prompt from the caller, for example the
 //! text of `bdm start --project --prompt-file` ([`project_prompt`]). It is
 //! not a template: `bdm` expands no placeholder in it. [`check_prompt`]
@@ -50,6 +56,7 @@ use std::fmt;
 
 use crate::agent::launch::expand_placeholders;
 use crate::error::{CoreError, Result};
+use crate::session::model::BranchReview;
 
 /// The maximum length of the sections in `{content}`, in bytes. tmux refuses
 /// a command of more than about 16 KiB, and one tmux command starts the agent
@@ -202,6 +209,15 @@ impl BeadBrief {
 /// The bead type of an epic.
 pub const EPIC_TYPE: &str = "epic";
 
+/// What a review session reviews (ARCHITECTURE 8.17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewTarget<'a> {
+    /// An open pull request: `bdm review <number>`, `w` and `t`.
+    PullRequest(&'a ReviewBrief),
+    /// A local branch without a pull request: `bdm review --branch`.
+    Branch(&'a BranchReview),
+}
+
 /// The pull request data for the first prompt of a review session. The
 /// text comes from GitHub, so it is untrusted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -265,26 +281,8 @@ pub fn render_review_prompt(template: &str, bead_id: &str, review: &ReviewBrief)
     let head = clean_line(&review.head);
     let base = clean_line(&review.base);
     let commit = clean_line(&review.head_oid);
-    let (bead, findings) = if id.is_empty() {
-        (
-            String::new(),
-            "The pull request has no bead. When the review is complete, write the findings \
-             in this terminal."
-                .to_owned(),
-        )
-    } else {
-        (
-            format!(
-                "The pull request belongs to bead {id}. Run `bd show {id}` and check the \
-                 change against its description and its acceptance criteria."
-            ),
-            format!(
-                "When the review is complete, add the findings to bead {id} in one comment: \
-                 `bd comments add {id} \"<findings>\"`. Start the comment with \
-                 \"Review of #{number}\". Then tell the operator that the comment is there."
-            ),
-        )
-    };
+    let heading = format!("Review of #{number}");
+    let (bead, findings) = bead_and_findings(&id, "pull request", &heading);
     let vars = [
         ("number", number.as_str()),
         ("title", title.as_str()),
@@ -295,8 +293,60 @@ pub fn render_review_prompt(template: &str, bead_id: &str, review: &ReviewBrief)
         ("bead", bead.as_str()),
         ("findings", findings.as_str()),
     ];
+    finish_review_prompt(template, &vars)
+}
+
+/// Renders the branch review prompt template of a review of a branch
+/// without a pull request (see the module documentation). `bead_id` is the
+/// bead of the branch, empty when it has none. The text has no whitespace
+/// at the end.
+pub fn render_branch_review_prompt(template: &str, bead_id: &str, review: &BranchReview) -> String {
+    let id = clean_line(bead_id);
+    let branch = clean_line(&review.branch);
+    let base = clean_line(&review.base);
+    let commit = clean_line(&review.head_oid);
+    let heading = format!("Review of {branch}");
+    let (bead, findings) = bead_and_findings(&id, "branch", &heading);
+    let vars = [
+        ("branch", branch.as_str()),
+        ("base", base.as_str()),
+        ("commit", commit.as_str()),
+        ("bead", bead.as_str()),
+        ("findings", findings.as_str()),
+    ];
+    finish_review_prompt(template, &vars)
+}
+
+/// The texts of `{bead}` and `{findings}` of a review prompt. `subject`
+/// names what the agent reviews, for example `pull request`, and `heading`
+/// is the start of the comment on the bead, for example `Review of #7`.
+fn bead_and_findings(id: &str, subject: &str, heading: &str) -> (String, String) {
+    if id.is_empty() {
+        return (
+            String::new(),
+            format!(
+                "The {subject} has no bead. When the review is complete, write the findings \
+                 in this terminal."
+            ),
+        );
+    }
+    (
+        format!(
+            "The {subject} belongs to bead {id}. Run `bd show {id}` and check the change \
+             against its description and its acceptance criteria."
+        ),
+        format!(
+            "When the review is complete, add the findings to bead {id} in one comment: \
+             `bd comments add {id} \"<findings>\"`. Start the comment with \"{heading}\". \
+             Then tell the operator that the comment is there."
+        ),
+    )
+}
+
+/// Expands the placeholders of a review prompt template.
+fn finish_review_prompt(template: &str, vars: &[(&str, &str)]) -> String {
     // An empty `{bead}` on its own line leaves no second empty line.
-    let mut prompt = expand_placeholders(template, &vars);
+    let mut prompt = expand_placeholders(template, vars);
     while prompt.contains("\n\n\n") {
         prompt = prompt.replace("\n\n\n", "\n\n");
     }
@@ -406,7 +456,7 @@ fn cut(text: &str, limit: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{DEFAULT_PROMPT, DEFAULT_REVIEW_PROMPT};
+    use crate::config::{DEFAULT_BRANCH_REVIEW_PROMPT, DEFAULT_PROMPT, DEFAULT_REVIEW_PROMPT};
 
     fn content(description: &str) -> BeadContent {
         BeadContent {
@@ -653,5 +703,41 @@ When the work is complete, commit the changes, then run `bd close x.1` with a sh
         assert!(!prompt.contains("bd comments"));
         assert!(prompt.ends_with("write the findings in this terminal."));
         assert!(!prompt.contains("\n\n\n"), "{prompt}");
+    }
+
+    #[test]
+    fn the_branch_review_prompt_names_the_branch_the_base_and_the_commit() {
+        let review = BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        };
+        let prompt = render_branch_review_prompt(DEFAULT_BRANCH_REVIEW_PROMPT, "x-1", &review);
+        assert!(
+            prompt.starts_with("You review the branch `bead/x-1`. The branch has no pull request."),
+            "{prompt}"
+        );
+        assert!(prompt.contains(&format!("head commit {}", "a".repeat(40))));
+        assert!(prompt.contains("The base branch is `main`."), "{prompt}");
+        assert!(prompt.contains("git diff main...HEAD"), "{prompt}");
+        assert!(prompt.contains("Do not change the files of the worktree. Do not commit."));
+        assert!(prompt.contains("The branch belongs to bead x-1. Run `bd show x-1`"));
+        assert!(prompt.contains("Start the comment with \"Review of bead/x-1\"."));
+        assert!(!prompt.contains('{'), "{prompt}");
+
+        let prompt = render_branch_review_prompt(DEFAULT_BRANCH_REVIEW_PROMPT, "", &review);
+        assert!(!prompt.contains("bd show") && !prompt.contains("bd comments"));
+        assert!(prompt.ends_with(
+            "The branch has no bead. When the review is complete, write the findings in this \
+             terminal."
+        ));
+        assert!(!prompt.contains("\n\n\n"), "{prompt}");
+        // A line break in a name becomes a space.
+        let odd = BranchReview {
+            base: "ma\nin".to_owned(),
+            ..review
+        };
+        let prompt = render_branch_review_prompt("{base}|{branch}", "", &odd);
+        assert_eq!(prompt, "ma in|bead/x-1");
     }
 }

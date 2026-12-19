@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/view/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 6 agents ─────────────────────┬ Project root · demo ──────────────────────────────────────────── Agent │ Details ╮"
+"│ ⌂ Project root · main · 3 changed                     │ Path                                                                             │"
+"│   ● Plan the release                      Running  1m │ root      ~/demo                                                                 │"
+"│     ◆ codex · started 09:12               Waiting 12m │ beads     ~/demo/.beads                                                          │"
+"│     ○ Review #7                           Idle     5m │ backend   bd CLI (bd) · bd 1.0.5                                                 │"
+"│     ◆ review bead/x-1                     Waiting  3m │                                                                                  │"
+"│   ○ claude · started 08:40                Idle     2h │ Git                                                                              │"
+"│   ● review bug/parser                     Running  3m │ Loading the git data…                                                            │"
+"│ ◇ Map of the beads                                    │                                                                                  │"
+"│ ◷ Activity                                            │ Agents                                                                           │"
+"│ ───────────────────────────────────────────────────── │ ● 2 Running · ◆ 2 Waiting · ○ 2 Idle · ✕ 0 Exited                                │"
+"│ ▾ ○ P1 bdtest-hkd    Epic: auth                bd  2d │ ◆ project root       codex   Waiting  12m                                        │"
+"│     ◐ P2 bdtest-hkd.2  Session store           bd <1m │ ◆ review bead/x-1    claude  Waiting  3m                                         │"
+"│     ○ P2 bdtest-hkd.1  Login form              bd  3h │ ● project root       claude  Running  1m                                         │"
+"│     ⊘ P3 bdtest-hkd.3  Logout button           bd  5h │ ● review bug/parser  claude  Running  3m                                         │"
+"│ ▾ ○ P2 bdtest-k2m    Epic: billing             bd 12d │ ○ Review #7          claude  Idle     5m                                         │"
+"│     ○ P2 bdtest-k2m.1  Invoice export with a … bd 45m │ ○ project root       claude  Idle     2h                                         │"
+"│   ◌ P3 bdtest-q7d    Dark mode                 bd 30d │                                                                                  │"
+"│                                                       │ Sandboxes                                                                        │"
+"│                                                       │ sandbox   on for bead and review sessions                                        │"
+"│                                                       │ wrapper   none                                                                   │"
+"├───────────────────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────── ↓ 9 more ─┤"
+"│ ! The project root waits for input. Press n to go there.                                                                    bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

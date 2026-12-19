@@ -208,6 +208,38 @@ pub enum CoreError {
         /// The head commit from the list of the pull requests.
         oid: String,
     },
+    /// The branch of a branch review is not a local branch and not a branch
+    /// of `origin` that git knows. `bdm` does not run `git fetch`.
+    #[error(
+        "the branch {0} does not exist: the repository has no refs/heads/{0} and no \
+         refs/remotes/origin/{0}. bdm does not run git fetch"
+    )]
+    UnknownBranch(String),
+    /// The branch of a branch review is the base branch, so the review has
+    /// no change to read.
+    #[error("the branch {branch} is the base branch {base}, so a review has no change to read")]
+    BranchIsBase {
+        /// The reviewed branch.
+        branch: String,
+        /// The base branch.
+        base: String,
+    },
+    /// The base branch of a branch review is not a name that `bdm` gives to
+    /// the agent.
+    #[error(
+        "invalid base branch {0:?}: a base branch is not empty, does not start with - \
+         and has no space and no control character"
+    )]
+    InvalidBaseBranch(String),
+    /// The head commit of a branch review is not a commit of the
+    /// repository, so the worktree cannot have it.
+    #[error("the head commit {oid:?} of the branch {branch} is not in the repository")]
+    BranchHead {
+        /// The reviewed branch.
+        branch: String,
+        /// The head commit of the start.
+        oid: String,
+    },
     /// The worktree directory of a new session exists, but `bdm` cannot use
     /// it.
     #[error("cannot use the worktree directory {}: {reason}", path.display())]

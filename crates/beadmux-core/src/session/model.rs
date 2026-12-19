@@ -21,13 +21,16 @@ const PROJECT_NAME_MAX: usize = 40;
 ///
 /// A review session reviews an open pull request in a detached worktree
 /// (ARCHITECTURE 8.17). Its bead id is the bead of the pull request, or
-/// empty when the pull request has no bead.
+/// empty when the pull request has no bead. A branch review session is a
+/// review session of a local branch without a pull request (`bdm review
+/// --branch`). Its bead id is the bead of the branch, or empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSession {
     /// The tmux session name, for example `bdm-bdtest-hkd_2`.
     pub name: String,
     /// The bead id, for example `bdtest-hkd.2`. Empty for a project session,
-    /// and for a review session of a pull request without a bead.
+    /// and for a review session of a pull request or a branch without a
+    /// bead.
     pub bead_id: String,
     /// The agent definition id, for example `claude`.
     pub agent: String,
@@ -54,6 +57,11 @@ pub struct AgentSession {
     /// sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// The branch that a branch review session reviews (`bdm review
+    /// --branch`, ARCHITECTURE 8.17). `None` for other sessions, also for a
+    /// review session of a pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_review: Option<BranchReview>,
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
@@ -108,6 +116,19 @@ pub struct Review {
     pub head_oid: String,
 }
 
+/// The branch of a branch review session: a local branch without a pull
+/// request (ARCHITECTURE 8.17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchReview {
+    /// The reviewed branch, for example `bead/x-1`.
+    pub branch: String,
+    /// The base branch of the review, for example `main`.
+    pub base: String,
+    /// The head commit of the branch at the start. The worktree of the
+    /// review has it checked out.
+    pub head_oid: String,
+}
+
 /// A git worktree that `bdm` made for one agent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
@@ -128,12 +149,18 @@ impl AgentSession {
     /// Returns true for a project session: an agent session without a bead
     /// that is not a review session.
     pub fn is_project(&self) -> bool {
-        self.bead_id.is_empty() && self.review.is_none()
+        self.bead_id.is_empty() && !self.is_review()
     }
 
-    /// Returns true for a review session.
+    /// Returns true for a review session: the review of a pull request or
+    /// of a branch.
     pub fn is_review(&self) -> bool {
-        self.review.is_some()
+        self.review.is_some() || self.branch_review.is_some()
+    }
+
+    /// Returns true for a branch review session (`bdm review --branch`).
+    pub fn is_branch_review(&self) -> bool {
+        self.branch_review.is_some()
     }
 
     /// Returns true for a helper session: a session with an owner.
@@ -272,6 +299,14 @@ pub fn session_name_for_review(project_root: &Path, number: u64) -> String {
     } else {
         beadmux_tmux::session_name_for(&format!("pr{number}-{dir}"))
     }
+}
+
+/// Returns the tmux session name for a review of the branch `branch`:
+/// `bdm-review-` and the branch with `-` for each `/`, for example
+/// `bdm-review-bead-x-1` for `bead/x-1`. The rules of
+/// [`session_name_for_bead`] apply.
+pub fn session_name_for_branch_review(branch: &str) -> String {
+    beadmux_tmux::session_name_for(&format!("review-{}", branch.replace('/', "-")))
 }
 
 /// The start of the directory name of the project root, for a session name
@@ -498,6 +533,51 @@ mod tests {
             "bdm-pr7-my_app"
         );
         assert_eq!(session_name_for_review(Path::new("/"), 12), "bdm-pr12");
+        assert_eq!(
+            session_name_for_branch_review("bead/x-1"),
+            "bdm-review-bead-x-1"
+        );
+        assert_eq!(
+            session_name_for_branch_review("bug/v1.2_a"),
+            "bdm-review-bug-v1_2_a"
+        );
+    }
+
+    #[test]
+    fn a_branch_review_is_a_review_and_an_old_record_loads_without_it() {
+        let old = r#"{"name":"bdm-pr7-app","bead_id":"","agent":"claude","workdir":"/w","created_at":"2026-12-04T10:00:00Z","review":{"number":7,"url":"https://example.test/pull/7","head_oid":"abc"}}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.branch_review, None);
+        assert!(session.is_review() && !session.is_branch_review());
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("branch_review")
+        );
+
+        session.name = "bdm-review-bead-x-1".to_owned();
+        session.review = None;
+        assert!(session.is_project());
+        session.branch_review = Some(BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        });
+        assert!(session.is_review() && session.is_branch_review());
+        assert!(!session.is_project());
+        // A branch review with a bead is not a bead session either.
+        session.bead_id = "x-1".to_owned();
+        assert!(session.is_review() && !session.is_project());
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(
+            text.contains(&format!(
+                r#""branch_review":{{"branch":"bead/x-1","base":"main","head_oid":"{}"}}"#,
+                "a".repeat(40)
+            )),
+            "{text}"
+        );
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
     }
 
     #[test]

@@ -337,6 +337,14 @@ commit gives `±` again.
   the order of the start time. A helper session of a bead or of a pull
   request stays below its bead or on its pull request row.
 
+  A review of a branch without a pull request (`bdm review --branch`) also
+  has a row in the section `⌂ Project root`. When a project session started
+  it, the row is a helper row below the row of its owner. Else the row
+  comes after the rows of the project sessions. The label is
+  `review <branch>`, unless the session has a custom name or a pane title.
+  A live review of a branch does not count as a live project session, so
+  `P` starts a project session without a question.
+
   A resume keeps the owner. A stop or a removal of the owner does not
   change its helper sessions. The TUI starts sessions without an owner.
   The agent of the owner waits for a helper session with
@@ -605,6 +613,22 @@ You can also click an item.
   bead of the pull request comes from the head branch, as in the section.
   The TUI shows the new agent on the row of the pull request. See
   [Commands](#commands).
+- Review agents on a branch without a pull request: `bdm review --branch
+  <branch>` starts a review agent on the head commit of a local branch, for
+  example a bead branch before `bdm pr`. `bdm` reads the commit of the
+  local branch, else of `origin/<branch>`. It does not run `git fetch` and
+  does not run `gh`. The agent reviews the change against the base branch:
+  `--base <branch>`, else `agent.base_branch`, else the branch of the main
+  worktree. The agent runs in its own new worktree without a branch, with
+  the sandbox of a review agent. The branch name gives the bead, as for a
+  pull request, and the agent writes its findings to a comment on the bead,
+  or to its terminal without a bead. The setting
+  `agents.<id>.branch_review_prompt` replaces the prompt. The session name
+  is `bdm-review-<branch>` with `-` for each `/`, for example
+  `bdm-review-bead-x-1`. The TUI shows the agent in the section
+  `⌂ Project root`, and the Agent view shows `review of <branch> at
+  <commit>`. `bdm pr` and `u` refuse the agent, because its worktree has no
+  branch. See ARCHITECTURE 8.17.
 
 ## Terminals
 
@@ -653,6 +677,8 @@ bdm start --project --prompt-file task.md  # Start a project session with the te
 bdm start <bead-id> --json      # Print the new session as one JSON object with the fields of bdm ls --json, also with --next and --project
 bdm review <number>             # Start a review agent on an open pull request in a new worktree, without the TUI
 bdm review <number> --agent codex --json  # Review with another agent (also --model, --effort, --size), and print the new session as one JSON object
+bdm review --branch bead/x-1    # Start a review agent on a branch without a pull request, in a new worktree at its head commit
+bdm review --branch bead/x-1 --base release  # Review the branch against another base branch (default: agent.base_branch, else the branch of the main worktree)
 bdm ls                          # List the agent sessions, their owners, their branches, the git state of their worktrees and their status
 bdm attach <bead-id|session>    # Attach to the tmux session of an agent
 bdm wait <bead-id|session>      # Wait until an agent is idle, shows a dialog or exited
@@ -685,6 +711,22 @@ $ bdm review 7
 Started agent session bdm-pr7-myapp on the pull request #7 with claude (200x50).
 Worktree: /home/u/myapp/.bdm/worktrees/bdm-pr7-myapp (detached at 3f2c1ab)
 Attach with: bdm attach bdm-pr7-myapp
+```
+
+`bdm review --branch <branch>` needs no `gh`. The exit status is 1 when
+the branch name is not valid (a prefix, one `/` and a name, for example
+`bead/x-1`), when the branch does not exist as a local branch or as a
+branch of `origin`, and when the branch is the base branch. Then `bdm`
+makes no worktree and no session. You give the number or `--branch`, not
+both, and `--base` only with `--branch`. The output has the lines of
+`bdm review <number>`, and `bdm ls` shows the agent as
+`review <branch>`:
+
+```text
+$ bdm review --branch bead/x-1
+Started agent session bdm-review-bead-x-1 on the branch bead/x-1 with claude (200x50).
+Worktree: /home/u/myapp/.bdm/worktrees/bdm-review-bead-x-1 (detached at 9d81e0c)
+Attach with: bdm attach bdm-review-bead-x-1
 ```
 
 `bdm wait` checks the status of the agent one time each second, without

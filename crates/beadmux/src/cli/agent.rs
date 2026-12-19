@@ -343,13 +343,15 @@ fn prompt_text(bytes: Vec<u8>, rule: PromptRule) -> Result<String, CoreError> {
 }
 
 /// Where a session works, for a message: `on bead <id>`, `in the project
-/// root` for a project session, or `on the pull request #<n>` for a review
-/// session.
+/// root` for a project session, `on the pull request #<n>` for a review
+/// session, or `on the branch <branch>` for a branch review session.
 pub(super) fn place(view: &SessionView) -> String {
-    match &view.session.review {
-        Some(review) => format!("on the pull request #{}", review.number),
-        None if view.session.is_project() => "in the project root".to_owned(),
-        None => format!("on bead {}", view.session.bead_id),
+    let session = &view.session;
+    match (&session.review, &session.branch_review) {
+        (Some(review), _) => format!("on the pull request #{}", review.number),
+        (None, Some(review)) => format!("on the branch {}", review.branch),
+        (None, None) if session.is_project() => "in the project root".to_owned(),
+        (None, None) => format!("on bead {}", session.bead_id),
     }
 }
 
@@ -473,6 +475,8 @@ pub async fn remove(
     }
     let branch = &removed.worktree.branch;
     match removed.branch {
+        // A detached worktree has no branch to keep.
+        BranchOutcome::Kept if branch.is_empty() => {}
         BranchOutcome::Kept => {
             println!("The branch {branch} stays. Delete it with `git branch -d {branch}`.");
         }
@@ -676,6 +680,7 @@ mod tests {
                 ended_at: None,
                 exit_code: None,
                 review: None,
+                branch_review: None,
                 worktree: None,
                 wrapper: Some(Vec::new()),
                 sandbox: None,

@@ -160,6 +160,7 @@ mod tests {
             ended_at: None,
             exit_code: None,
             review: None,
+            branch_review: None,
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: None,

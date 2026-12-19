@@ -128,6 +128,7 @@ bdm                          # open the TUI
 bdm start <bead>             # start an agent on a bead, without the TUI
 bdm start --next             # start an agent on the next ready bead
 bdm review <number>          # start a review agent on an open pull request
+bdm review --branch <branch> # start a review agent on a branch without a pull request
 bdm ls                       # list the agents, their branches and their git state
 bdm attach <bead|session>    # attach to an agent
 bdm wait <bead|session>      # wait until an agent is idle, shows a dialog or exited

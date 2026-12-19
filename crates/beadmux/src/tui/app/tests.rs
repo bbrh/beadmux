@@ -3710,6 +3710,106 @@ fn j_and_k_go_through_the_helper_rows_below_their_owner() {
     assert_eq!(app.project_index(), Some(1));
 }
 
+/// A branch review session (`bdm review --branch`) of the bead `bead_id`
+/// with a detached worktree. It started `minute` minutes after the first
+/// project session.
+fn branch_review(
+    name: &str,
+    status: AgentStatus,
+    minute: i64,
+    bead_id: &str,
+    owner: Option<&str>,
+) -> SessionView {
+    let mut view = project_session(status, minute);
+    view.session.name = name.to_owned();
+    view.session.bead_id = bead_id.to_owned();
+    view.session.owner = owner.map(str::to_owned);
+    view.session.branch_review = Some(beadmux_core::BranchReview {
+        branch: format!("bead/{bead_id}"),
+        base: "main".to_owned(),
+        head_oid: "a".repeat(40),
+    });
+    view.session.worktree = Some(beadmux_core::Worktree {
+        path: format!("/home/test/demo/.bdm/worktrees/{name}").into(),
+        branch: String::new(),
+        chosen: false,
+    });
+    view
+}
+
+#[test]
+fn a_branch_review_has_a_row_in_the_project_section_and_takes_the_live_focus() {
+    let mut app = loaded(120, 30);
+    let mut list = sessions().as_ref().clone();
+    list.extend([
+        project_session(AgentStatus::Exited { code: Some(0) }, 0),
+        branch_review(
+            "bdm-review-bead-bdtest-hkd.1",
+            AgentStatus::Running,
+            1,
+            "bdtest-hkd.1",
+            None,
+        ),
+        branch_review(
+            "bdm-review-bead-bdtest-hkd.2",
+            AgentStatus::Idle,
+            2,
+            "bdtest-hkd.2",
+            Some("bdm-root-demo"),
+        ),
+    ]);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    // The review with an owner is below its owner. The review without an
+    // owner comes after the project sessions.
+    assert_eq!(
+        project_rows(&app),
+        [
+            "bdm-root-demo",
+            "+bdm-review-bead-bdtest-hkd.2",
+            "bdm-review-bead-bdtest-hkd.1"
+        ]
+    );
+    // A branch review is not an agent of its bead.
+    let bead = BeadId::from("bdtest-hkd.1");
+    let names: Vec<&str> = app
+        .sessions_of(&bead)
+        .iter()
+        .map(|s| s.session.name.as_str())
+        .collect();
+    assert_eq!(names, ["bdm-bdtest-hkd_1"]);
+
+    // Enter on the row gives the live focus to the review.
+    press(&mut app, 'g');
+    for _ in 0..3 {
+        press(&mut app, 'j');
+    }
+    assert_eq!(app.project_row(), Some(ProjectRow::Session));
+    assert_eq!(selected_name(&app), "bdm-review-bead-bdtest-hkd.1");
+    assert_eq!(app.right_view(), PanelView::Agent);
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.focus,
+        Some(Focus {
+            bead: PROJECT_ID.clone(),
+            name: "bdm-review-bead-bdtest-hkd.1".to_owned(),
+        })
+    );
+    update(&mut app, ctrl('q'));
+    assert!(press(&mut app, 'x').is_empty());
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::ConfirmStop { bead, name })
+            if *bead == PROJECT_ID && name == "bdm-review-bead-bdtest-hkd.1"
+    ));
+    update(&mut app, key(KeyCode::Esc));
+
+    // A live branch review is not a live project session: P starts a
+    // project session without a question.
+    let cmds = press(&mut app, 'P');
+    assert_eq!(project_start(&cmds), Some((app.pane_size(), false)));
+    assert!(app.overlay.is_none());
+}
+
 #[test]
 fn the_project_window_contains_a_selected_helper_row() {
     // The tree panel has 24 lines: the section shows 8 session rows.

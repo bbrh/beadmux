@@ -348,6 +348,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         ended_at: None,
         exit_code: None,
         review: None,
+        branch_review: None,
         worktree: None,
         wrapper: Some(Vec::new()),
         sandbox: None,
@@ -3849,4 +3850,86 @@ async fn review_start_without_bead_runs_in_wrapper() {
     let stored = env.store().load().expect("load");
     let record = stored.iter().find(|r| r.name == name).expect("record");
     assert_eq!(record.wrapper.as_ref(), Some(&wrapper));
+}
+
+#[tokio::test]
+async fn a_branch_review_is_no_session_of_its_bead_and_no_project_session() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    git(&env.root, &["branch", "bug/parser"]);
+    let head = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    let runtime = env.open().await;
+    runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(false), false))
+        .await
+        .expect("bead start");
+    let review = runtime
+        .branch_review("bug/parser", None)
+        .await
+        .expect("branch check");
+    assert_eq!(review.head_oid, head);
+    let view = runtime
+        .start_branch_review("t.1", &review, options(None, false))
+        .await
+        .expect("branch review start")
+        .view;
+    let name = view.session.name.clone();
+    assert_eq!(name, "bdm-review-bug-parser");
+    assert_eq!(view.session.bead_id, "t.1");
+    assert!(view.session.is_branch_review() && !view.session.is_project());
+    let tree = view.session.worktree.clone().expect("worktree");
+    assert_eq!(tree.path, env.root.join(".bdm/worktrees").join(&name));
+    assert_eq!(tree.branch, "");
+    assert_eq!(view.session.workdir, tree.path);
+    assert_eq!(git(&tree.path, &["rev-parse", "HEAD"]).trim(), head);
+    let stored = env.store().load().expect("load");
+    let record = stored.iter().find(|r| r.name == name).expect("record");
+    assert_eq!(record.branch_review.as_ref(), Some(&review));
+    assert_eq!(record.review, None);
+
+    // The review is not a session of the bead, and a bead start does not
+    // see it as a live agent of the bead.
+    let bead: Vec<String> = runtime
+        .bead_sessions("t.1")
+        .into_iter()
+        .map(|view| view.session.name)
+        .collect();
+    assert_eq!(bead, ["bdm-t_1"]);
+    runtime
+        .stop_agent("bdm-t_1")
+        .await
+        .expect("stop the bead agent");
+    runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(false), false))
+        .await
+        .expect("a bead start next to a live branch review");
+
+    // A live branch review is not a live project session.
+    let project = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect("project start next to a live branch review");
+    assert!(project.session.is_project());
+
+    // A second review of the branch gets a new name and a new worktree.
+    let second = runtime
+        .start_branch_review("", &review, options(None, false))
+        .await
+        .expect("second branch review")
+        .view;
+    assert_eq!(second.session.name, "bdm-review-bug-parser-2");
+    assert!(!second.session.is_project());
+
+    // A resume keeps the branch review.
+    runtime.stop_agent(&name).await.expect("stop");
+    let resumed = runtime.resume_agent(&name, (80, 24)).await.expect("resume");
+    assert_eq!(resumed.session.branch_review.as_ref(), Some(&review));
+    assert_eq!(resumed.session.workdir, tree.path);
+
+    // The worktree of a branch review has no branch to delete.
+    runtime.stop_agent(&name).await.expect("stop again");
+    let removed = runtime.remove_worktree(&name, true).await.expect("remove");
+    assert_eq!(removed.branch, BranchOutcome::Kept);
+    assert!(!tree.path.exists());
+    assert!(git(&env.root, &["branch", "--list", "bug/parser"]).contains("bug/parser"));
 }

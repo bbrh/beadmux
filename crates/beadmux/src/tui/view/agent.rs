@@ -61,12 +61,19 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     ]);
     // The session name comes last: a narrow panel cuts it first.
     if let Some(worktree) = &session.worktree {
-        let place = match &session.review {
-            Some(review) => {
-                let commit: String = review.head_oid.chars().take(7).collect();
-                format!("review of #{} at {commit}", review.number)
+        let short = |oid: &str| -> String { oid.chars().take(7).collect() };
+        let place = match (&session.review, &session.branch_review) {
+            (Some(review), _) => {
+                format!(
+                    "review of #{} at {}",
+                    review.number,
+                    short(&review.head_oid)
+                )
             }
-            None => worktree.branch.clone(),
+            (None, Some(review)) => {
+                format!("review of {} at {}", review.branch, short(&review.head_oid))
+            }
+            (None, None) => worktree.branch.clone(),
         };
         spans.push(Span::styled(place, theme::accent()));
         spans.push(sep());

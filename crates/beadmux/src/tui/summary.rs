@@ -438,15 +438,18 @@ fn sandboxes(out: &mut Vec<DocLine>, app: &App) {
 }
 
 /// The row of a session in the Agents section: the custom name, else the
-/// bead id, `project root`, or `review #7` for a review session.
+/// bead id, `project root`, `review #7` for a review session of a pull
+/// request, or `review <branch>` for a branch review session.
 fn row_label(view: &SessionView) -> String {
-    if let Some(name) = &view.session.custom_name {
+    let session = &view.session;
+    if let Some(name) = &session.custom_name {
         return name.clone();
     }
-    match &view.session.review {
-        Some(review) => format!("review #{}", review.number),
-        None if view.session.is_project() => "project root".to_owned(),
-        None => view.session.bead_id.clone(),
+    match (&session.review, &session.branch_review) {
+        (Some(review), _) => format!("review #{}", review.number),
+        (None, Some(review)) => format!("review {}", review.branch),
+        (None, None) if session.is_project() => "project root".to_owned(),
+        (None, None) => session.bead_id.clone(),
     }
 }
 

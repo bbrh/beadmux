@@ -117,12 +117,15 @@ pub fn review_number(id: &BeadId) -> Option<u64> {
     id.as_str().strip_prefix('#')?.parse().ok()
 }
 
-/// The row key of a session: the review key of a review session, else the
-/// bead id. A review session is not on the row of its bead. The row key is
-/// not the owner of a helper session (`AgentSession::owner`).
+/// The row key of a session: the review key of a review session of a pull
+/// request, [`PROJECT_ID`] for a branch review session (`bdm review
+/// --branch`), else the bead id. A review session is not on the row of its
+/// bead. The row key is not the owner of a helper session
+/// (`AgentSession::owner`).
 pub fn row_key_of(session: &AgentSession) -> BeadId {
     match &session.review {
         Some(review) => review_key(review.number),
+        None if session.is_branch_review() => PROJECT_ID.clone(),
         None => BeadId::new(session.bead_id.clone()),
     }
 }
@@ -131,6 +134,7 @@ pub fn row_key_of(session: &AgentSession) -> BeadId {
 fn has_row_key(session: &AgentSession, id: &BeadId) -> bool {
     match &session.review {
         Some(review) => review_number(id) == Some(review.number),
+        None if session.is_branch_review() => *id == PROJECT_ID,
         None => session.bead_id == id.as_str(),
     }
 }
@@ -1415,21 +1419,27 @@ impl App {
     }
 
     /// The session rows of the project section in the drawn order
-    /// (ARCHITECTURE 9.7): the project sessions, the oldest first. The
+    /// (ARCHITECTURE 9.7): the project sessions, the oldest first, then the
+    /// branch review sessions (`bdm review --branch`), the oldest first. The
     /// helper sessions of an owner come directly below the row of the owner,
-    /// the oldest first. A helper session whose owner has no row of its own
-    /// in the section, for example after the removal of the owner record,
-    /// gets a row of its own.
+    /// the oldest first. A branch review session with an owner is a helper
+    /// session too. A helper session whose owner has no row of its own in
+    /// the section, for example after the removal of the owner record, gets
+    /// a row of its own.
     pub fn project_sessions(&self) -> Vec<ProjectSessionRow<'_>> {
         let list = self.sessions_of(&PROJECT_ID);
-        // Only a session without an owner owns rows, so a helper row never
-        // has helper rows below it.
+        // Only a project session without an owner owns rows, so a helper
+        // row never has helper rows below it.
         let owns = |owner: &SessionView, helper: &SessionView| {
-            owner.session.owner.is_none()
+            owner.session.is_project()
+                && owner.session.owner.is_none()
                 && helper.session.owner.as_deref() == Some(owner.session.name.as_str())
         };
+        let (reviews, projects): (Vec<&SessionView>, Vec<&SessionView>) = list
+            .iter()
+            .partition(|view| view.session.is_branch_review());
         let mut rows = Vec::with_capacity(list.len());
-        for &view in &list {
+        for &view in projects.iter().chain(&reviews) {
             if list.iter().any(|owner| owns(owner, view)) {
                 continue;
             }
@@ -1577,10 +1587,13 @@ impl App {
         Some((index + 1, list.len()))
     }
 
+    /// True when the row key `id` has a live agent session. A branch review
+    /// session is on the project section, but it is not a project session,
+    /// so it does not count for `P`.
     fn has_live_session(&self, id: &BeadId) -> bool {
         self.sessions
             .iter()
-            .any(|s| has_row_key(&s.session, id) && s.is_live())
+            .any(|s| has_row_key(&s.session, id) && !s.session.is_branch_review() && s.is_live())
     }
 
     /// The view of the right panel: the selected view when the row has an
