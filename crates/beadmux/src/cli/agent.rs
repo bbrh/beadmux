@@ -527,15 +527,15 @@ fn is_yes(answer: &str) -> bool {
 
 /// The kind of session that a command needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Want {
-    /// `attach` and `stop`.
+pub(super) enum Want {
+    /// `attach`, `stop` and `wait`.
     Live,
     /// `resume` and `remove`.
     Exited,
 }
 
 /// Finds a session by session name or bead id.
-fn resolve(runtime: &Runtime, target: &str, want: Want) -> anyhow::Result<SessionView> {
+pub(super) fn resolve(runtime: &Runtime, target: &str, want: Want) -> anyhow::Result<SessionView> {
     let found = runtime
         .find_session(target)
         .filter(|view| view.session.name == target);

@@ -13,10 +13,12 @@ mod hook;
 mod logging;
 mod ls;
 mod pr;
+mod wait;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use beadmux_core::{EffortChoice, ModelChoice};
 use clap::{Parser, Subcommand};
@@ -137,6 +139,22 @@ enum Command {
     Attach {
         /// A session name, or a bead id with one live agent session.
         target: String,
+    },
+    /// Wait until the agent of a session ends its turn, shows a dialog or
+    /// exits.
+    ///
+    /// The status Idle ends the wait after the status Running, or after 5
+    /// seconds of Idle at each check. The exit status is 0 at the end of the
+    /// wait, 2 at the time limit and 1 for an error.
+    Wait {
+        /// A session name, or a bead id with one live agent session.
+        target: String,
+        /// The time limit in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = wait::DEFAULT_TIMEOUT_SECS)]
+        timeout: u64,
+        /// Write the outcome as one JSON object instead of a line of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Stop the agent of a bead. The record stays, so a resume is possible.
     Stop {
@@ -299,6 +317,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Attach { target } => {
             let ctx = AppContext::load(&options).await?;
             agent::attach(&ctx, &target).await
+        }
+        Command::Wait {
+            target,
+            timeout,
+            json,
+        } => {
+            let ctx = AppContext::load(&options).await?;
+            wait::run(&ctx, &target, Duration::from_secs(timeout), json).await
         }
         Command::Stop { target } => {
             let ctx = AppContext::load(&options).await?;
@@ -633,6 +659,51 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn wait_takes_a_target_a_time_limit_and_json() {
+        match Cli::parse_from(["bdm", "wait", "x-1"]).command {
+            Some(Command::Wait {
+                target,
+                timeout,
+                json,
+            }) => {
+                assert_eq!(target, "x-1");
+                assert_eq!(timeout, 1800);
+                assert!(!json);
+            }
+            other => panic!("{other:?}"),
+        }
+        let args = ["bdm", "wait", "bdm-root-demo-2", "--timeout", "1", "--json"];
+        match Cli::parse_from(args).command {
+            Some(Command::Wait {
+                target,
+                timeout,
+                json,
+            }) => {
+                assert_eq!(target, "bdm-root-demo-2");
+                assert_eq!(timeout, 1);
+                assert!(json);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            &["bdm", "wait"][..],
+            &["bdm", "wait", "x", "--timeout", "-1"],
+            &["bdm", "wait", "x", "--timeout", "soon"],
+        ] {
+            let err = Cli::try_parse_from(bad).expect_err("a usage error");
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
+        }
+        let mut command = Cli::command();
+        let wait = command.find_subcommand_mut("wait").expect("wait");
+        let help = wait.render_long_help().to_string();
+        let settle = beadmux_core::runtime::IDLE_SETTLE.as_secs();
+        assert!(
+            help.contains(&format!("{settle} seconds of Idle")),
+            "{help}"
+        );
     }
 
     #[test]

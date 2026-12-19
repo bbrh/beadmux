@@ -169,7 +169,7 @@ beadmux/
 │   │       │   ├── model.rs    # AgentSession, AgentStatus
 │   │       │   ├── store.rs    # sessions.json, with a file lock
 │   │       │   └── reconcile.rs
-│   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs), session id search (session_ids.rs), model list (models.rs)
+│   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs), session id search (session_ids.rs), model list (models.rs), the end of a wait (wait.rs)
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
 │   │       ├── project_git.rs  # the git data of the project summary
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
@@ -186,7 +186,7 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, stop, resume, remove, pr, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, ls, attach, wait, stop, resume, remove, pr, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -3503,6 +3503,62 @@ the last monitor tick:
 the session name of the owner, or `null`. When a session has an owner, the
 `bdm ls` table has the column OWNER after SESSION. `-` marks a session
 without an owner.
+
+**Wait.** `bdm wait <bead|session>` blocks until the agent of a session ends
+its turn, shows a dialog or exits. The agent of a project session runs it
+to wait for a helper session. The command needs no TUI.
+
+- The target is a session name, or a bead id with one live session, as for
+  `bdm attach`. A terminal (8.14) is not a target.
+- `bdm` reads the status of the session from the monitor tick of its start.
+  Then it runs `Runtime::refresh` one time each second and reads the status
+  again. The monitor of the TUI uses the same interval, so the wait runs no
+  tmux command more frequently than the monitor. A tick of `bdm wait`
+  changes the session records only as a tick of `bdm ls` does, so a TUI can
+  run at the same time.
+- The runtime of the `bdm wait` process keeps the status tracker of each
+  session between its ticks. Thus the third correction of rule 2 (8.6)
+  works during the wait: it needs 10 seconds without a `Running` pattern.
+- The function `WaitState::observe`
+  (`crates/beadmux-core/src/runtime/wait.rs`) decides from the status of
+  each tick. It needs no tmux, so a unit test gives it status sequences.
+
+| Status of the tick | Result |
+| --- | --- |
+| `Waiting` | The wait ends at once, also when the session has this status before the wait. |
+| `Exited` | The wait ends at once, with the exit code. |
+| `Idle` | The wait ends when the wait saw `Running` for this session, or when the session was `Idle` at each tick for 5 seconds (`IDLE_SETTLE`). |
+| `Starting`, `Running`, `Unknown` | The wait continues. The next `Idle` tick starts the 5 seconds again. |
+
+The 5 seconds have two reasons. Codex and OpenCode get their status from
+the pane rules (8.6), and their pane can show the idle text before the first
+turn starts. Also, a turn can end before the wait starts. Then the wait
+sees no `Running`, and the 5 seconds end the wait.
+
+- `--timeout <SECONDS>` sets the time limit. The default is 1800 seconds (30
+  minutes). At the time limit, the wait stops with the last status.
+- Without `--json`, stdout gets one line, for example `The agent session
+  bdm-root-demo-2 is idle.` With `--json`, stdout gets one JSON object:
+
+  ```json
+  {
+    "session": "bdm-root-demo-2",
+    "status": "idle",
+    "exit_code": null,
+    "timed_out": false
+  }
+  ```
+
+  `status` is `idle`, `waiting` or `exited`. At the time limit, it is the
+  last status: `starting`, `running`, `idle` or `unknown`. `exit_code` is the
+  exit code of an agent that exited, when tmux gives it, else `null`.
+- The exit status is 0 when a status ended the wait, 2 at the time limit,
+  and 1 for an error, for example a target without an agent session.
+- `bdm wait` changes no session, so it runs no caller check. A helper
+  session in a sandbox cannot run it, because the sandbox blocks the tmux
+  socket.
+- Limits: one wait checks one session. It does not look for a text in the
+  pane.
 
 ## 9. TUI
 
