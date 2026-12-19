@@ -14,6 +14,7 @@ mod logging;
 mod ls;
 mod pr;
 mod result;
+mod review;
 mod send;
 mod wait;
 
@@ -27,6 +28,7 @@ use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
 use agent::{PaneSize, StartArgs, StartTarget};
+use review::ReviewArgs;
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
 #[derive(Debug, Parser)]
@@ -126,6 +128,37 @@ enum Command {
         /// prompt after `bdm attach`. bdm still claims the bead.
         #[arg(long, conflicts_with = "project")]
         no_prompt: bool,
+        /// Write the new session as one JSON object, with the fields of
+        /// `bdm ls --json`, instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a review agent on an open pull request, without the TUI.
+    ///
+    /// bdm reads the pull request with `gh pr view`. The agent reviews the
+    /// head commit in a new worktree without a branch, as `w` in the TUI. A
+    /// closed or merged pull request, and a number without a pull request,
+    /// give the exit status 1. A live review agent on the pull request does
+    /// not stop the start.
+    Review {
+        /// The number of the pull request.
+        #[arg(value_parser = clap::value_parser!(u64).range(1..))]
+        number: u64,
+        /// The agent: the id of an agent definition, for example claude,
+        /// codex or opencode. Overrides `agent.default`.
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
+        /// The model of the agent, with a name that the agent CLI accepts.
+        /// Overrides `agents.<id>.model`.
+        #[arg(long, value_name = "MODEL")]
+        model: Option<String>,
+        /// The effort level of the agent, for example high. It must be a
+        /// level of the agent definition. Overrides `agents.<id>.effort`.
+        #[arg(long, value_name = "LEVEL")]
+        effort: Option<String>,
+        /// The pane size, COLUMNSxROWS. The default is the terminal size.
+        #[arg(long, value_name = "COLSxROWS")]
+        size: Option<PaneSize>,
         /// Write the new session as one JSON object, with the fields of
         /// `bdm ls --json`, instead of text.
         #[arg(long)]
@@ -356,6 +389,31 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 json,
             };
             agent::start(&ctx, &args).await
+        }
+        Command::Review {
+            number,
+            agent,
+            model,
+            effort,
+            size,
+            json,
+        } => {
+            // As for `bdm start`: the tool check and the runtime use this
+            // agent.
+            let options = LoadOptions {
+                agent: agent.clone(),
+                ..options
+            };
+            let ctx = AppContext::load(&options).await?;
+            let args = ReviewArgs {
+                number,
+                size,
+                agent,
+                model: model.map(ModelChoice::Model),
+                effort: effort.map(EffortChoice::Level),
+                json,
+            };
+            review::run(&ctx, &args).await
         }
         Command::Ls { json } => {
             let ctx = AppContext::load(&options).await?;
@@ -722,6 +780,66 @@ mod tests {
                 }
                 other => panic!("{other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn review_takes_a_number_and_the_options_of_start() {
+        match Cli::parse_from(["bdm", "review", "7"]).command {
+            Some(Command::Review {
+                number,
+                agent,
+                model,
+                effort,
+                size,
+                json,
+            }) => {
+                assert_eq!(number, 7);
+                assert_eq!((agent, model, effort, size), (None, None, None, None));
+                assert!(!json);
+            }
+            other => panic!("{other:?}"),
+        }
+        let args = [
+            "bdm", "review", "12", "--agent", "codex", "--model", "m", "--effort", "high",
+            "--size", "100x30", "--json",
+        ];
+        match Cli::parse_from(args).command {
+            Some(Command::Review {
+                number,
+                agent,
+                model,
+                effort,
+                size,
+                json,
+            }) => {
+                assert_eq!(number, 12);
+                assert_eq!(agent.as_deref(), Some("codex"));
+                assert_eq!(model.as_deref(), Some("m"));
+                assert_eq!(effort.as_deref(), Some("high"));
+                assert_eq!(
+                    size,
+                    Some(PaneSize {
+                        cols: 100,
+                        rows: 30
+                    })
+                );
+                assert!(json);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            &["bdm", "review"][..],
+            &["bdm", "review", "0"],
+            &["bdm", "review", "-1"],
+            &["bdm", "review", "#7"],
+            &["bdm", "review", "7", "8"],
+            &["bdm", "review", "7", "--size", "0x3"],
+            &["bdm", "review", "7", "--worktree"],
+            &["bdm", "review", "7", "--prompt-file", "task.md"],
+        ] {
+            let err = Cli::try_parse_from(bad).expect_err("a usage error");
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
         }
     }
 

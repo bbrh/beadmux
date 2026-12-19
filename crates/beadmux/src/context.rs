@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use beadmux_beads::{
     BdCli, BdCliConfig, BeadsClient, BeadsError, HttpClient, HttpConfig, WhereInfo, bd_actor,
 };
-use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
+use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions, StartOptions};
 use beadmux_core::{AgentRegistry, BeadsBackend, Config, ConfigOverrides, Paths};
 use beadmux_tmux::{Tmux, TmuxError};
 
@@ -178,6 +178,27 @@ impl AgentCli {
             None => Ok(()),
         }
     }
+}
+
+/// The checks before the start of a bead session or of a review session
+/// (ARCHITECTURE 8.3 and 8.17): the CLI of the agent with `--version`, then
+/// [`Runtime::check_bead_start`] for the agent, the model, the effort and
+/// the sandbox of `options`. `cli` is the CLI of the agent of `options`, or
+/// the error for an agent id without a definition. The TUI and `bdm review`
+/// call it. `Err` is the error of the start.
+pub async fn check_agent_start(
+    runtime: &Runtime,
+    cli: Result<AgentCli, String>,
+    options: &StartOptions,
+) -> Result<(), String> {
+    cli?.check_start().await?;
+    runtime
+        .check_bead_start(
+            options.agent.as_deref(),
+            options.model.as_ref(),
+            options.effort.as_ref(),
+        )
+        .map_err(|err| err.to_string())
 }
 
 /// Everything that the TUI and the CLI commands need.

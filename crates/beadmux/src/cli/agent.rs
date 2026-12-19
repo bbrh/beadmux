@@ -40,7 +40,7 @@ pub struct PaneSize {
 
 impl PaneSize {
     /// The size of the terminal of the user, else 200x50.
-    fn of_terminal() -> PaneSize {
+    pub(super) fn of_terminal() -> PaneSize {
         match crossterm::terminal::size() {
             Ok((cols, rows)) if cols > 0 && rows > 0 => PaneSize { cols, rows },
             _ => FALLBACK_SIZE,
@@ -271,7 +271,7 @@ pub(super) fn caller() -> Option<String> {
 /// Prints the new session as one JSON object with the fields of one row of
 /// `bdm ls --json`. The status is the status of the last monitor tick. The
 /// git state of a worktree is `null`, because no worktree check ran.
-fn print_json(runtime: &Runtime, view: SessionView) -> anyhow::Result<ExitCode> {
+pub(super) fn print_json(runtime: &Runtime, view: SessionView) -> anyhow::Result<ExitCode> {
     let view = runtime.find_session(&view.session.name).unwrap_or(view);
     println!("{}", ls::render_json_row(&view, Utc::now())?);
     Ok(ExitCode::SUCCESS)
@@ -345,7 +345,7 @@ fn prompt_text(bytes: Vec<u8>, rule: PromptRule) -> Result<String, CoreError> {
 /// Where a session works, for a message: `on bead <id>`, `in the project
 /// root` for a project session, or `on the pull request #<n>` for a review
 /// session.
-fn place(view: &SessionView) -> String {
+pub(super) fn place(view: &SessionView) -> String {
     match &view.session.review {
         Some(review) => format!("on the pull request #{}", review.number),
         None if view.session.is_project() => "in the project root".to_owned(),
@@ -594,7 +594,10 @@ fn pick(
 
 /// Waits a short time and reports an agent that exited at once, with its
 /// last output. Returns the exit code of the command in that case.
-async fn check_started(runtime: &Runtime, name: &str) -> anyhow::Result<Option<ExitCode>> {
+pub(super) async fn check_started(
+    runtime: &Runtime,
+    name: &str,
+) -> anyhow::Result<Option<ExitCode>> {
     tokio::time::sleep(START_CHECK_DELAY).await;
     runtime.refresh().await?;
     let Some(view) = runtime.find_session(name) else {

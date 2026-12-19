@@ -301,14 +301,14 @@ commit gives `±` again.
   printf 'Review the pull request #7. Write the findings in this terminal.\n' > task.md
   bdm start --project --agent codex --prompt-file task.md --json
   ```
-- Helper sessions. When the agent of a project session runs `bdm start`,
-  the new session is a helper session, and the project session is its
-  owner. `bdm` finds the caller in the variable `BDM_SESSION` of the agent.
-  A helper session in the project root does not need `--another`. A helper
-  session cannot start sessions: `bdm start` then stops with an error and
-  starts nothing. `bdm ls` shows the column OWNER when a session has an
-  owner, and `bdm ls --json` has the field `owner` (`null` without an
-  owner):
+- Helper sessions. When the agent of a project session runs `bdm start` or
+  `bdm review`, the new session is a helper session, and the project
+  session is its owner. `bdm` finds the caller in the variable
+  `BDM_SESSION` of the agent. A helper session in the project root does not
+  need `--another`. A helper session cannot start sessions: `bdm start` and
+  `bdm review` then stop with an error and start nothing. `bdm ls` shows
+  the column OWNER when a session has an owner, and `bdm ls --json` has the
+  field `owner` (`null` without an owner):
 
   ```text
   BEAD       SESSION         OWNER         STATUS   AGE
@@ -574,6 +574,16 @@ You can also click an item.
   removes its last review agent. The setting
   `agents.<id>.review_prompt` replaces the review prompt. See ARCHITECTURE
   8.17.
+- Review agents from the command line: `bdm review <number>` starts the
+  same review agent without the TUI, for example from the agent of a
+  project session. `bdm` reads the pull request with `gh pr view`, also
+  when `ui.pull_requests = "off"`, and for a pull request of each author.
+  The pull request must be open: a closed or merged pull request, and a
+  number without a pull request, give an error, and `bdm` starts nothing.
+  A live review agent on the pull request does not stop the start. The
+  bead of the pull request comes from the head branch, as in the section.
+  The TUI shows the new agent on the row of the pull request. See
+  [Commands](#commands).
 
 ## Terminals
 
@@ -620,6 +630,8 @@ bdm start --next                # Start an agent on the next ready bead
 bdm start --project             # Start a project session: the project root, no bead
 bdm start --project --prompt-file task.md  # Start a project session with the text of a file as its first prompt (- reads stdin, at most 8192 bytes)
 bdm start <bead-id> --json      # Print the new session as one JSON object with the fields of bdm ls --json, also with --next and --project
+bdm review <number>             # Start a review agent on an open pull request in a new worktree, without the TUI
+bdm review <number> --agent codex --json  # Review with another agent (also --model, --effort, --size), and print the new session as one JSON object
 bdm ls                          # List the agent sessions, their owners, their branches, the git state of their worktrees and their status
 bdm attach <bead-id|session>    # Attach to the tmux session of an agent
 bdm wait <bead-id|session>      # Wait until an agent is idle, shows a dialog or exited
@@ -639,6 +651,20 @@ bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each a
 When a bead has more than one live agent, give the session name. `bdm ls`
 shows the session names. For a project session, always give the session
 name, for example `bdm attach bdm-root-myapp`.
+
+`bdm review` reads the pull request with `gh pr view <number>`, then starts
+a review agent on its head commit, as `w` in the TUI. The exit status is 1
+when `gh` is not installed, when the repository has no remote on a GitHub
+host, when the pull request is closed or merged, and when no pull request
+has the number. Then `bdm` makes no worktree and no session. Without
+`--json`, the output gives the session, the worktree and the head commit:
+
+```text
+$ bdm review 7
+Started agent session bdm-pr7-myapp on the pull request #7 with claude (200x50).
+Worktree: /home/u/myapp/.bdm/worktrees/bdm-pr7-myapp (detached at 3f2c1ab)
+Attach with: bdm attach bdm-pr7-myapp
+```
 
 `bdm wait` checks the status of the agent one time each second, without
 the TUI. `Waiting` and `Exited` end the wait at once, also when the agent

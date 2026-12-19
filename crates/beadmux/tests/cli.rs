@@ -12,8 +12,9 @@ const WAIT: Duration = Duration::from_secs(5);
 
 static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
 
-/// Answers `where`, `version`, `show` and `update` like `bd`. `@WS@` is the
-/// workspace. `update` writes its arguments to `bd-updates.log`.
+/// Answers `where`, `version`, `show`, `list --id=<ids>` and `update` like
+/// `bd`. `@WS@` is the workspace. `list` knows each id that starts with
+/// `t-`. `update` writes its arguments to `bd-updates.log`.
 const FAKE_BD: &str = r#"#!/bin/sh
 case "$1" in
   where) echo '{"path": "@WS@", "prefix": "t"}' ;;
@@ -21,6 +22,19 @@ case "$1" in
   show)
     id="$4"
     printf '[{"id": "%s", "title": "Fake title of %s", "description": "Fake description of %s", "status": "open", "priority": 2, "issue_type": "task", "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z"}]\n' "$id" "$id" "$id"
+    ;;
+  list)
+    ids=''
+    for arg in "$@"; do case "$arg" in --id=*) ids="${arg#--id=}" ;; esac; done
+    sep=''
+    printf '['
+    IFS=','
+    for id in $ids; do
+      case "$id" in t-*) ;; *) continue ;; esac
+      printf '%s{"id": "%s", "title": "Fake title of %s", "status": "open", "priority": 2, "issue_type": "task", "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z"}' "$sep" "$id" "$id"
+      sep=','
+    done
+    echo ']'
     ;;
   update) echo "$*" >> "$(dirname "$0")/bd-updates.log" ;;
   *) echo "fake bd: unknown command $1" >&2; exit 1 ;;
@@ -49,12 +63,21 @@ while IFS= read -r line; do
 done
 "#;
 
-/// Answers `--version` and `auth status`. The tests never run the real
-/// `gh`: `bin/gh` comes first on the `PATH` of `bdm`.
+/// Answers `--version`, `auth status` and `pr view <n>`. The tests never run
+/// the real `gh`: `bin/gh` comes first on the `PATH` of `bdm`. `pr view <n>`
+/// writes its arguments to `bin/gh.log` and prints the file `bin/pr-<n>.json`.
+/// Without the file, it fails as `gh` does for an unknown number.
 const FAKE_GH: &str = r#"#!/bin/sh
 case "$*" in
   --version) echo "gh version 9.9.9 (fake)" ;;
   "auth status") printf 'github.com\n  \342\234\223 Logged in to github.com account test (fake)\n  - Token: gho_****\n' ;;
+  "pr view "*)
+    echo "$*" >> "$(dirname "$0")/gh.log"
+    file="$(dirname "$0")/pr-$3.json"
+    if [ -f "$file" ]; then cat "$file"; exit 0; fi
+    echo "GraphQL: Could not resolve to a PullRequest with the number of $3. (repository.pullRequest)" >&2
+    exit 1
+    ;;
   *) echo "fake gh: unknown command $*" >&2; exit 1 ;;
 esac
 "#;
@@ -1143,6 +1166,208 @@ fn remove_takes_the_worktree_and_the_record_after_a_confirmation() {
     assert!(!tree.exists());
     assert_eq!(fx.ls_json(), serde_json::json!([]));
     assert_eq!(git(&fx.project, &["branch", "--list", "bead/*"]), "");
+}
+
+/// Makes the project a git repository with one commit, and writes the open
+/// pull request #7 at this commit for the fake `gh`. Gives the commit.
+fn review_repository(fx: &Fixture) -> String {
+    std::fs::write(fx.project.join("README.md"), "test\n").expect("readme");
+    git(&fx.project, &["init", "-q"]);
+    git(&fx.project, &["add", "README.md"]);
+    git(&fx.project, &["commit", "-q", "-m", "init"]);
+    let head = git(&fx.project, &["rev-parse", "HEAD"]).trim().to_owned();
+    write_pr(fx, 7, "OPEN", &head);
+    head
+}
+
+/// Writes the pull request `number` of the branch `bead/t-5` for the fake
+/// `gh`, with the state `state` and the head commit `head`.
+fn write_pr(fx: &Fixture, number: u64, state: &str, head: &str) {
+    let pr = serde_json::json!({
+        "number": number,
+        "title": "Fix the parser",
+        "url": format!("https://example.test/pull/{number}"),
+        "headRefName": "bead/t-5",
+        "headRefOid": head,
+        "baseRefName": "main",
+        "isDraft": false,
+        "isCrossRepository": false,
+        "author": {"login": "me"},
+        "reviewDecision": "",
+        "statusCheckRollup": [],
+        "updatedAt": "2026-12-05T10:00:00Z",
+        "createdAt": "2026-12-04T08:15:00Z",
+        "state": state,
+    });
+    let file = fx.base.join(format!("bin/pr-{number}.json"));
+    std::fs::write(file, pr.to_string()).expect("pull request file");
+}
+
+/// The record of the session `name` in the session store of the project.
+fn record(fx: &Fixture, name: &str) -> serde_json::Value {
+    let projects = fx.base.join("data/projects");
+    let mut dirs = std::fs::read_dir(projects).expect("projects dir");
+    let dir = dirs.next().expect("one project").expect("project dir");
+    let text = std::fs::read_to_string(dir.path().join("sessions.json")).expect("sessions file");
+    let store: serde_json::Value = serde_json::from_str(&text).expect("sessions json");
+    let records = store["sessions"].as_array().expect("records");
+    let found = records.iter().find(|record| record["name"] == name);
+    found.cloned().expect("record")
+}
+
+#[test]
+fn review_refuses_a_pull_request_that_is_not_open() {
+    let fx = Fixture::without_server();
+    let head = review_repository(&fx);
+    write_pr(&fx, 8, "CLOSED", &head);
+    write_pr(&fx, 9, "MERGED", &head);
+    for (number, expected) in [
+        ("8", "bdm: the pull request #8 is closed, not open\n"),
+        ("9", "bdm: the pull request #9 is merged, not open\n"),
+        ("10", "bdm: the repository has no pull request #10\n"),
+    ] {
+        let output = fx.bdm(&["review", number, "--size", "100x30"]);
+        assert_eq!(output.status.code(), Some(1), "{number}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        assert!(output.stdout.is_empty(), "{number}");
+    }
+    let calls = std::fs::read_to_string(fx.base.join("bin/gh.log")).expect("gh log");
+    let fields = "number,title,url,headRefName,headRefOid,baseRefName,isDraft,\
+                  isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt,\
+                  createdAt,state";
+    let expected: String = ["8", "9", "10"]
+        .iter()
+        .map(|n| format!("pr view {n} --json {fields}\n"))
+        .collect();
+    assert_eq!(calls, expected);
+    // No worktree, no record and no session directory.
+    assert!(!fx.project.join(".bdm").exists());
+    assert_eq!(git(&fx.project, &["worktree", "list"]).lines().count(), 1);
+    assert!(!fx.base.join("data/projects").exists());
+    assert!(!fx.base.join("data/sessions").exists());
+
+    // A check of the agent comes before `gh`.
+    let output = fx.bdm(&["review", "7", "--effort", "huge"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("bdm: the effort \"huge\" is not valid"),
+        "{stderr}"
+    );
+    let output = fx.bdm(&["review", "7", "--agent", "nope"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "bdm: unknown agent \"nope\"\n"
+    );
+    let calls = std::fs::read_to_string(fx.base.join("bin/gh.log")).expect("gh log");
+    assert_eq!(calls.lines().count(), 3);
+}
+
+#[test]
+fn review_starts_a_session_on_the_head_commit_of_an_open_pull_request() {
+    let fx = Fixture::new();
+    let head = review_repository(&fx);
+    let stdout = fx.bdm_ok(&["review", "7", "--size", "100x30"]);
+    let tree = fx.project.join(".bdm/worktrees/bdm-pr7-project");
+    let worktree_line = format!("Worktree: {} (detached at {})", tree.display(), &head[..7]);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "Started agent session bdm-pr7-project on the pull request #7 with claude (100x30).",
+            worktree_line.as_str(),
+            "Attach with: bdm attach bdm-pr7-project",
+        ]
+    );
+
+    // The worktree has the head commit and no branch.
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]).trim(), head);
+    let branch = Command::new("git")
+        .arg("-C")
+        .arg(&tree)
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .expect("run git");
+    assert!(!branch.status.success(), "the worktree has a branch");
+
+    // The record of 8.17. The branch name bead/t-5 gives the bead.
+    let saved = record(&fx, "bdm-pr7-project");
+    assert_eq!(saved["review"]["number"], 7);
+    assert_eq!(saved["review"]["head_oid"], head.as_str());
+    assert_eq!(saved["review"]["url"], "https://example.test/pull/7");
+    assert_eq!(saved["bead_id"], "t-5");
+    assert_eq!(saved["worktree"]["branch"], "");
+    assert_eq!(saved["sandbox"], true);
+    assert!(saved.get("owner").is_none(), "{saved}");
+    let argv = fx.argv("bdm-pr7-project");
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.starts_with("You review pull request #7: \"Fix the parser\""),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&head), "{prompt}");
+    assert!(
+        prompt.contains("The pull request belongs to bead t-5."),
+        "{prompt}"
+    );
+    assert!(
+        argv.iter()
+            .any(|arg| arg.starts_with("You run as a review agent under bdm")),
+        "{argv:?}"
+    );
+
+    // A live review agent on the pull request does not stop a second start.
+    let stdout = fx.bdm_ok(&["review", "7", "--json", "--size", "100x30"]);
+    let session: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    assert!(session.is_object(), "{stdout}");
+    assert_eq!(session["session"], "bdm-pr7-project-2");
+    assert_eq!(session["review"], 7);
+    assert_eq!(session["bead_id"], "t-5");
+    assert_eq!(session["branch"], serde_json::Value::Null);
+    let second = fx.project.join(".bdm/worktrees/bdm-pr7-project-2");
+    assert_eq!(session["worktree"], second.display().to_string());
+    assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn a_review_from_a_project_session_records_the_owner() {
+    let fx = Fixture::new();
+    review_repository(&fx);
+    fx.bdm_ok(&["start", "--project", "--size", "100x30"]);
+    fx.argv("bdm-root-project");
+
+    let output = bdm_from(
+        &fx,
+        "bdm-root-project",
+        &["review", "7", "--json", "--size", "100x30"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let helper: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("one JSON object");
+    assert_eq!(helper["session"], "bdm-pr7-project");
+    assert_eq!(helper["owner"], "bdm-root-project");
+    assert_eq!(helper["review"], 7);
+    assert_eq!(record(&fx, "bdm-pr7-project")["owner"], "bdm-root-project");
+    // The prompt of a helper session ends with the result note.
+    let argv = fx.argv("bdm-pr7-project");
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.contains("sessions/bdm-pr7-project/result/result.md"),
+        "{prompt}"
+    );
+
+    // A helper session cannot start a review: no `gh` call and no session.
+    std::fs::remove_file(fx.base.join("bin/gh.log")).expect("remove gh log");
+    let output = bdm_from(&fx, "bdm-pr7-project", &["review", "7", "--size", "100x30"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "bdm: the agent session bdm-pr7-project is a helper session of bdm-root-project. \
+         A helper session cannot start or control agent sessions\n"
+    );
+    assert!(output.stdout.is_empty());
+    assert!(!fx.base.join("bin/gh.log").exists());
+    assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(2));
 }
 
 /// Types `text` and `Enter` into the pane of `session`. The fake agent

@@ -3444,7 +3444,7 @@ impl App {
     ) {
         let review = match review_number(&id) {
             Some(number) => match self.prs.all().iter().find(|pr| pr.number == number) {
-                Some(pr) => Some((self.prs.bead_of(number).cloned(), review_brief(pr))),
+                Some(pr) => Some((self.prs.bead_of(number).cloned(), pr.review_brief())),
                 None => {
                     let text = format!("The pull request #{number} is not open now.");
                     self.flash(Level::Error, text);
@@ -4579,7 +4579,7 @@ pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};
 pub use map::MapState;
 pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
-use prs::{PrSend, not_listed_text, review_brief};
+use prs::{PrSend, not_listed_text};
 pub use recent::RecentEntry;
 pub use rename::{RenameDialog, RenameTarget};
 pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_model_text};

@@ -1,17 +1,18 @@
 //! The open and merged pull requests of the repository (ARCHITECTURE 8.16).
 //!
 //! [`list`] runs `gh pr list` in the project root with the `gh` login of the
-//! user. The head branch links a pull request to its bead: the branch of a
-//! session record, else a branch `bead/<id>` or `bead/<id>-<n>`
-//! ([`bead_of_branch`]). The title, the author and the branch names
-//! come from the git host, so they are untrusted text: [`list`] removes the
-//! control characters.
+//! user, and [`view`] runs `gh pr view` for one pull request. The head
+//! branch links a pull request to its bead: the branch of a session record,
+//! else a branch `bead/<id>` or `bead/<id>-<n>` ([`bead_of_branch`]). The
+//! title, the author and the branch names come from the git host, so they
+//! are untrusted text: [`list`] and [`view`] remove the control characters.
 
 use std::path::Path;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, de::DeserializeOwned};
 
+use crate::agent::prompt::ReviewBrief;
 use crate::config::PrScope;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
 use crate::runtime::SessionView;
@@ -28,6 +29,9 @@ pub const MERGED_LIMIT: usize = 200;
 const FIELDS: &str = "number,title,url,headRefName,headRefOid,baseRefName,isDraft,\
                       isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt,createdAt";
 const MERGED_FIELDS: &str = "number,title,url,mergedAt,author,headRefName,isCrossRepository";
+
+/// The text of `gh pr view <number>` for a number without a pull request.
+const UNKNOWN_NUMBER: &str = "Could not resolve to a PullRequest";
 
 /// The texts of `gh` for a directory without a repository on a GitHub host.
 const NOT_GITHUB: [&str; 3] = [
@@ -99,6 +103,19 @@ impl OpenPullRequest {
     pub fn session_branch(&self) -> Option<&str> {
         (!self.cross_repository).then_some(self.head.as_str())
     }
+
+    /// The data of the pull request for the prompt of a review agent (8.17).
+    /// The TUI and `bdm review` use it.
+    pub fn review_brief(&self) -> ReviewBrief {
+        ReviewBrief {
+            number: self.number,
+            title: self.title.clone(),
+            url: self.url.clone(),
+            head: self.head.clone(),
+            base: self.base.clone(),
+            head_oid: self.head_oid.clone(),
+        }
+    }
 }
 
 /// The open pull requests of the repository in `dir`, the newest change
@@ -117,6 +134,37 @@ pub async fn list<R: Runner>(
     let mut list: Vec<_> = raw.into_iter().map(RawPullRequest::into_open).collect();
     list.sort_by(|a, b| (b.updated_at, b.number).cmp(&(a.updated_at, a.number)));
     Ok(list)
+}
+
+/// The open pull request `number` of the repository in `dir`: `gh pr view
+/// <number> --json` with the fields of [`list`] and `state`, with the same
+/// runner, environment and time limit. A pull request of each author
+/// counts, and the setting `ui.pull_requests` does not apply: the operator
+/// asks for this pull request. A closed or merged pull request gives
+/// [`PullRequestError::NotOpen`], and a number without a pull request gives
+/// [`PullRequestError::UnknownPullRequest`].
+pub async fn view<R: Runner>(
+    runner: &R,
+    dir: &Path,
+    number: u64,
+) -> Result<OpenPullRequest, PullRequestError> {
+    let text = number.to_string();
+    let fields = format!("{FIELDS},state");
+    let call = Call::new(Program::Gh, dir, &["pr", "view", &text, "--json", &fields]);
+    let finished = runner.run(&call).await?;
+    if !finished.success {
+        if finished.stderr.contains(UNKNOWN_NUMBER) {
+            return Err(PullRequestError::UnknownPullRequest(number));
+        }
+        return Err(call.failed(&finished));
+    }
+    let raw: RawView = serde_json::from_str(finished.stdout.trim())
+        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))?;
+    if raw.state != "OPEN" {
+        let state = clean(&raw.state).to_lowercase();
+        return Err(PullRequestError::NotOpen { number, state });
+    }
+    Ok(raw.pr.into_open())
 }
 
 /// Pull requests merged on or after `since` (UTC), at most [`MERGED_LIMIT`].
@@ -214,15 +262,25 @@ pub fn linked_bead<'a>(
 /// valid branch part). The full part wins over a shorter part with the
 /// suffix `-<n>`, because a bead id can end with `-<digits>`.
 pub fn bead_of_branch<T>(branch: &str, lookup: impl Fn(&str) -> Option<T>) -> Option<T> {
-    let part = branch.strip_prefix(BRANCH_PREFIX)?;
-    if let Some(id) = lookup(part) {
-        return Some(id);
+    branch_parts(branch).into_iter().find_map(lookup)
+}
+
+/// The branch parts that [`bead_of_branch`] gives to its lookup, in its
+/// order: `<part>` of `bead/<part>`, then `<part>` without the suffix
+/// `-<n>`. Empty for a branch outside `bead/`. A caller that asks `bd` for
+/// the beads asks for these ids.
+pub fn branch_parts(branch: &str) -> Vec<&str> {
+    let Some(part) = branch.strip_prefix(BRANCH_PREFIX) else {
+        return Vec::new();
+    };
+    let mut parts = vec![part];
+    if let Some((short, n)) = part.rsplit_once('-')
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        parts.push(short);
     }
-    let (part, n) = part.rsplit_once('-')?;
-    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    lookup(part)
+    parts
 }
 
 /// One element of the output of `gh pr list --json`.
@@ -252,6 +310,15 @@ struct RawPullRequest {
     status_check_rollup: Option<Vec<RawCheck>>,
     updated_at: DateTime<Utc>,
     created_at: DateTime<Utc>,
+}
+
+/// The output of `gh pr view --json`: the fields of the list and `state`.
+#[derive(Deserialize)]
+struct RawView {
+    #[serde(flatten)]
+    pr: RawPullRequest,
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    state: String,
 }
 
 #[derive(Deserialize)]
@@ -564,5 +631,84 @@ mod tests {
         assert_eq!(bead_of_branch("bead/x.1-a", lookup), None);
         assert_eq!(bead_of_branch("bead/y", lookup), None);
         assert_eq!(bead_of_branch("feature/x.1", lookup), None);
+        assert_eq!(branch_parts("bead/x-12-3"), ["x-12-3", "x-12"]);
+        assert_eq!(branch_parts("bead/x.1"), ["x.1"]);
+        assert_eq!(branch_parts("bead/x.1-a"), ["x.1-a"]);
+        assert_eq!(branch_parts("bead/x-"), ["x-"]);
+        assert!(branch_parts("feature/x.1").is_empty());
+    }
+
+    /// The output of `gh pr view` for the pull request #7 with `state`.
+    fn viewed(state: &str) -> String {
+        format!(
+            r#"{{"number": 7, "title": "Fix\u001b[31m it", "url": "https://example.test/pull/7",
+               "headRefName": "bead/x.1", "headRefOid": "abc", "baseRefName": "main",
+               "isDraft": false, "isCrossRepository": false, "author": {{"login": "me"}},
+               "reviewDecision": "APPROVED", "statusCheckRollup": [],
+               "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-04T08:15:00Z",
+               "state": "{state}"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn view_gives_one_open_pull_request() {
+        let dir = Path::new("/repo");
+        let fake = Fake::new(true, &viewed("OPEN"), "");
+        let pr = view(&fake, dir, 7).await.unwrap();
+        assert_eq!(
+            fake.lines(),
+            [format!("gh pr view 7 --json {FIELDS},state")]
+        );
+        assert_eq!(pr.title, "Fix [31m it");
+        assert_eq!(pr.review, Some(ReviewDecision::Approved));
+        assert_eq!(
+            pr.review_brief(),
+            ReviewBrief {
+                number: 7,
+                title: "Fix [31m it".to_owned(),
+                url: "https://example.test/pull/7".to_owned(),
+                head: "bead/x.1".to_owned(),
+                base: "main".to_owned(),
+                head_oid: "abc".to_owned(),
+            }
+        );
+
+        for (state, text) in [("CLOSED", "closed"), ("MERGED", "merged")] {
+            let fake = Fake::new(true, &viewed(state), "");
+            let err = view(&fake, dir, 7).await.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("the pull request #7 is {text}, not open")
+            );
+            assert!(matches!(err, PullRequestError::NotOpen { number: 7, .. }));
+        }
+
+        let fake = Fake::new(true, r#"{"number": 7, "title": "x"}"#, "");
+        let err = view(&fake, dir, 7).await.unwrap_err();
+        assert!(matches!(err, PullRequestError::Output { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn view_tells_an_unknown_number_from_an_unavailable_gh() {
+        let dir = Path::new("/repo");
+        let stderr = "GraphQL: Could not resolve to a PullRequest with the number of 9. \
+                      (repository.pullRequest)\n";
+        let fake = Fake::new(false, "", stderr);
+        let err = view(&fake, dir, 9).await.unwrap_err();
+        assert!(matches!(err, PullRequestError::UnknownPullRequest(9)));
+        assert_eq!(err.to_string(), "the repository has no pull request #9");
+        assert!(!is_unavailable(&err));
+
+        let fake = Fake::new(false, "", "no git remotes found\n");
+        let err = view(&fake, dir, 9).await.unwrap_err();
+        assert!(is_unavailable(&err), "{err}");
+
+        let fake = Fake::new(false, "", "HTTP 401: Bad credentials\n");
+        let err = view(&fake, dir, 9).await.unwrap_err();
+        assert!(!is_unavailable(&err));
+        assert!(
+            err.to_string()
+                .ends_with("failed: HTTP 401: Bad credentials")
+        );
     }
 }

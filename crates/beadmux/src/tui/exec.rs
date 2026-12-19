@@ -35,7 +35,7 @@ use super::app::{
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
-use crate::context::{AgentCli, project_root_of, workspace_bd};
+use crate::context::{AgentCli, check_agent_start, project_root_of, workspace_bd};
 use crate::pull_request::{self, Target};
 
 /// The wait after the last selection change before the details load.
@@ -268,12 +268,7 @@ impl Executor {
                     // The checks come before the claim, so a missing CLI or
                     // an agent that cannot start in its sandbox does not
                     // claim the bead.
-                    if let Err(error) = check_cli(cli).await {
-                        let _ = tx.send(Msg::AgentFailed { bead, error });
-                        return;
-                    }
-                    if let Err(err) = check_start(&rt, &options) {
-                        let error = err.to_string();
+                    if let Err(error) = check_agent_start(&rt, cli, &options).await {
                         let _ = tx.send(Msg::AgentFailed { bead, error });
                         return;
                     }
@@ -312,11 +307,8 @@ impl Executor {
                 }
                 let cli = self.agent_cli(options.agent.as_deref());
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let checked = match check_cli(cli).await {
-                        Ok(()) => check_start(&rt, &options).map_err(|err| err.to_string()),
-                        Err(error) => Err(error),
-                    };
-                    if let Err(error) = checked {
+                    // `bdm review` runs the same checks.
+                    if let Err(error) = check_agent_start(&rt, cli, &options).await {
                         let _ = tx.send(Msg::AgentFailed { bead: key, error });
                         return;
                     }
@@ -706,19 +698,11 @@ impl Executor {
     }
 }
 
-/// Runs the version check of the agent CLI before a start (ARCHITECTURE
-/// 8.3), as `bdm start` does. `Err` is the error of the start.
+/// Runs the version check of the agent CLI before the start of a project
+/// session (ARCHITECTURE 8.3), as `bdm start` does. `Err` is the error of
+/// the start.
 async fn check_cli(cli: Result<AgentCli, String>) -> Result<(), String> {
     cli?.check_start().await
-}
-
-/// The check of the runtime before the claim, with the choices of `options`.
-fn check_start(runtime: &Runtime, options: &StartOptions) -> Result<(), CoreError> {
-    runtime.check_bead_start(
-        options.agent.as_deref(),
-        options.model.as_ref(),
-        options.effort.as_ref(),
-    )
 }
 
 impl Drop for Executor {
