@@ -1329,6 +1329,105 @@ fn the_agent_view_of_a_helper_session_names_its_owner() {
     assert!(!header(&app).contains("helper of"), "{}", header(&app));
 }
 
+/// A branch review session of `branch` (`bdm review --branch`) with a
+/// detached worktree, `started` minutes before the clock.
+fn branch_review_session(
+    name: &str,
+    branch: &str,
+    status: AgentStatus,
+    started: i64,
+    owner: Option<&str>,
+) -> beadmux_core::runtime::SessionView {
+    let mut view = helper_session(name, "claude", status, started, 3, owner);
+    view.session.branch_review = Some(beadmux_core::BranchReview {
+        branch: branch.to_owned(),
+        base: "main".to_owned(),
+        head_oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+    });
+    view.session.worktree = Some(beadmux_core::Worktree {
+        path: format!("/repo/.bdm/worktrees/{name}").into(),
+        branch: String::new(),
+        chosen: false,
+    });
+    view.session.sandbox = Some(true);
+    view
+}
+
+/// [`helper_app`] with two branch review sessions: the older one has no
+/// owner, the newer one is a helper session of `bdm-root-demo`.
+fn branch_review_app(width: u16) -> App {
+    let mut app = helper_app(width);
+    let mut list = app.sessions.as_ref().clone();
+    list.extend([
+        branch_review_session(
+            "bdm-review-bug-parser",
+            "bug/parser",
+            AgentStatus::Running,
+            99,
+            None,
+        ),
+        branch_review_session(
+            "bdm-review-bead-x-1",
+            "bead/x-1",
+            AgentStatus::Waiting,
+            20,
+            Some("bdm-root-demo"),
+        ),
+    ]);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    app
+}
+
+#[test]
+fn project_section_shows_a_branch_review_below_its_owner_or_at_the_end() {
+    let mut app = branch_review_app(140);
+    press(&mut app, 'g');
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let tree = app.areas().tree.unwrap();
+    // The project sessions and their helper rows come first, the oldest
+    // first. The branch review without an owner comes last, also when it
+    // is the oldest session.
+    let rows = [
+        "  ● Plan the release",
+        "    ◆ codex · started 09:12",
+        "    ○ Review #7",
+        "    ◆ review bead/x-1",
+        "  ○ claude · started 08:40",
+        "  ● review bug/parser",
+    ];
+    for (y, label) in (tree.y + 1..).zip(rows) {
+        assert_eq!(
+            column_of(buf, y, label),
+            Some(tree.x),
+            "line {y}:\n{}",
+            draw(&app)
+        );
+    }
+    assert_snapshot!(draw(&app));
+}
+
+#[test]
+fn the_agent_view_of_a_branch_review_names_the_branch_and_the_commit() {
+    let mut app = branch_review_app(160);
+    press(&mut app, 'g');
+    for _ in 0..6 {
+        press(&mut app, 'j');
+    }
+    let drawn = terminal(&app);
+    let buf = drawn.backend().buffer();
+    let right = app.areas().right.unwrap();
+    let header: String = (right.x..right.right())
+        .map(|x| buf[(x, right.y)].symbol().to_owned())
+        .collect();
+    assert!(
+        header.contains("review of bug/parser at 0123456 · "),
+        "{header}"
+    );
+    assert!(header.contains("bdm-review-bug-parser"), "{header}");
+    assert!(!header.contains("helper of"), "{header}");
+}
+
 #[test]
 fn agent_view_with_a_wider_tree_panel() {
     let mut app = loaded(110, 20);

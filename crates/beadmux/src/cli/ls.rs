@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use beadmux_core::runtime::SessionView;
-use beadmux_core::{AgentStatus, WorktreeCounts, WorktreeState};
+use beadmux_core::{AgentSession, AgentStatus, WorktreeCounts, WorktreeState};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -40,10 +40,13 @@ const UNKNOWN_CELL: &str = "?";
 #[derive(Debug, Serialize)]
 struct JsonRow<'a> {
     /// `null` for a project session, and for a review session of a pull
-    /// request without a bead.
+    /// request or a branch without a bead.
     bead_id: Option<&'a str>,
     /// The number of the pull request of a review session, else `null`.
     review: Option<u64>,
+    /// The branch of a branch review session (`bdm review --branch`), else
+    /// `null`.
+    review_branch: Option<&'a str>,
     session: &'a str,
     /// The owner of a helper session, else `null`.
     owner: Option<&'a str>,
@@ -82,6 +85,10 @@ impl<'a> JsonRow<'a> {
         JsonRow {
             bead_id: (!session.bead_id.is_empty()).then_some(session.bead_id.as_str()),
             review: session.review.as_ref().map(|review| review.number),
+            review_branch: session
+                .branch_review
+                .as_ref()
+                .map(|review| review.branch.as_str()),
             session: &session.name,
             owner: session.owner.as_deref(),
             agent: &session.agent,
@@ -144,6 +151,23 @@ fn git_cells(view: &SessionView) -> [String; 2] {
     }
 }
 
+/// The BEAD cell of a session: the bead id, [`PROJECT_CELL`], `#7` for the
+/// review of a pull request, or `review <branch>` for a branch review. A
+/// review with a bead gets the bead id first.
+fn bead_cell(session: &AgentSession) -> String {
+    let review = match (&session.review, &session.branch_review) {
+        (Some(review), _) => format!("#{}", review.number),
+        (None, Some(review)) => format!("review {}", review.branch),
+        (None, None) if session.is_project() => return PROJECT_CELL.to_owned(),
+        (None, None) => return session.bead_id.clone(),
+    };
+    if session.bead_id.is_empty() {
+        review
+    } else {
+        format!("{} {review}", session.bead_id)
+    }
+}
+
 fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
     if sessions.is_empty() {
         return "No agent sessions.\n".to_owned();
@@ -166,12 +190,7 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
             if view.attached {
                 status.push_str(", attached");
             }
-            let bead = match &view.session.review {
-                Some(review) if view.session.bead_id.is_empty() => format!("#{}", review.number),
-                Some(review) => format!("{} #{}", view.session.bead_id, review.number),
-                None if view.session.is_project() => PROJECT_CELL.to_owned(),
-                None => view.session.bead_id.clone(),
-            };
+            let bead = bead_cell(&view.session);
             let mut row = vec![bead, view.session.name.clone()];
             if owners {
                 let owner = view.session.owner.as_deref().unwrap_or(NONE_CELL);
@@ -229,7 +248,7 @@ fn format_age(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beadmux_core::{AgentSession, Worktree};
+    use beadmux_core::{BranchReview, Review, Worktree};
     use chrono::{TimeDelta, TimeZone};
     use std::path::PathBuf;
 
@@ -252,6 +271,7 @@ mod tests {
                 ended_at: None,
                 exit_code: None,
                 review: None,
+                branch_review: None,
                 worktree: None,
                 wrapper: Some(Vec::new()),
                 sandbox: None,
@@ -372,6 +392,47 @@ x.1        bdm-x_1        Running  4m
         assert_eq!(value[0]["bead_id"], serde_json::Value::Null);
         assert_eq!(value[0]["session"], "bdm-root-repo");
         assert_eq!(value[1]["bead_id"], "x.1");
+    }
+
+    #[test]
+    fn a_review_names_its_pull_request_or_its_branch() {
+        let mut pr = view("", AgentStatus::Idle, TimeDelta::minutes(3));
+        pr.session.name = "bdm-pr7-repo".to_owned();
+        pr.session.review = Some(Review {
+            number: 7,
+            url: "https://example.test/pull/7".to_owned(),
+            head_oid: "a".repeat(40),
+        });
+        let pr = with_worktree(pr, "");
+        let mut branch = view("", AgentStatus::Running, TimeDelta::minutes(2));
+        branch.session.name = "bdm-review-bead-x-1".to_owned();
+        branch.session.branch_review = Some(BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "b".repeat(40),
+        });
+        let branch = with_worktree(branch, "");
+        let mut with_bead = branch.clone();
+        with_bead.session.name = "bdm-review-bead-x-1-2".to_owned();
+        with_bead.session.bead_id = "x-1".to_owned();
+        let sessions = [pr, branch, with_bead];
+        let expected =
+            "BEAD                 SESSION                BRANCH      CHANGED  UNMERGED  STATUS   AGE
+#7                   bdm-pr7-repo           (detached)  ?        ?         Idle     3m
+review bead/x-1      bdm-review-bead-x-1    (detached)  ?        ?         Running  2m
+x-1 review bead/x-1  bdm-review-bead-x-1-2  (detached)  ?        ?         Running  2m
+";
+        assert_eq!(render_table(&sessions, now()), expected);
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json(&sessions, now()).unwrap()).unwrap();
+        let null = serde_json::Value::Null;
+        assert_eq!(value[0]["review"], 7);
+        assert_eq!(value[0]["review_branch"], null);
+        assert_eq!(value[1]["review"], null);
+        assert_eq!(value[1]["review_branch"], "bead/x-1");
+        assert_eq!(value[1]["bead_id"], null);
+        assert_eq!(value[1]["branch"], null);
+        assert_eq!(value[2]["bead_id"], "x-1");
     }
 
     #[test]

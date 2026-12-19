@@ -28,7 +28,7 @@ use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
 use agent::{PaneSize, StartArgs, StartTarget};
-use review::ReviewArgs;
+use review::{ReviewArgs, ReviewSubject};
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
 #[derive(Debug, Parser)]
@@ -133,17 +133,42 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Start a review agent on an open pull request, without the TUI.
+    /// Start a review agent on an open pull request, or with --branch on a
+    /// branch without a pull request, without the TUI.
     ///
     /// bdm reads the pull request with `gh pr view`. The agent reviews the
     /// head commit in a new worktree without a branch, as `w` in the TUI. A
     /// closed or merged pull request, and a number without a pull request,
     /// give the exit status 1. A live review agent on the pull request does
     /// not stop the start.
+    ///
+    /// With --branch, bdm reads the head commit of the local branch, else of
+    /// origin/<branch>, without `git fetch` and without `gh`. A branch that
+    /// does not exist, and the base branch, give the exit status 1.
     Review {
         /// The number of the pull request.
-        #[arg(value_parser = clap::value_parser!(u64).range(1..))]
-        number: u64,
+        #[arg(
+            value_parser = clap::value_parser!(u64).range(1..),
+            required_unless_present = "branch",
+            conflicts_with = "branch"
+        )]
+        number: Option<u64>,
+        /// Review this branch without a pull request, for example
+        /// bead/x-1: a local branch, else a branch of origin. The session
+        /// gets the name bdm-review-bead-x-1.
+        #[arg(long, value_name = "BRANCH", allow_hyphen_values = true)]
+        branch: Option<String>,
+        /// The base branch of the review, only with --branch. The default
+        /// is agent.base_branch, else the branch of the main worktree.
+        // clap does not enforce `requires` when the number is given,
+        // because `--branch` conflicts with the number.
+        #[arg(
+            long,
+            value_name = "BRANCH",
+            requires = "branch",
+            conflicts_with = "number"
+        )]
+        base: Option<String>,
         /// The agent: the id of an agent definition, for example claude,
         /// codex or opencode. Overrides `agent.default`.
         #[arg(long, value_name = "ID")]
@@ -392,12 +417,20 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Review {
             number,
+            branch,
+            base,
             agent,
             model,
             effort,
             size,
             json,
         } => {
+            let subject = match (number, branch) {
+                (Some(number), _) => ReviewSubject::PullRequest(number),
+                (None, Some(branch)) => ReviewSubject::Branch { branch, base },
+                // clap needs the number or `--branch`.
+                (None, None) => anyhow::bail!("bdm review needs a number or --branch"),
+            };
             // As for `bdm start`: the tool check and the runtime use this
             // agent.
             let options = LoadOptions {
@@ -406,7 +439,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             };
             let ctx = AppContext::load(&options).await?;
             let args = ReviewArgs {
-                number,
+                subject,
                 size,
                 agent,
                 model: model.map(ModelChoice::Model),
@@ -788,13 +821,16 @@ mod tests {
         match Cli::parse_from(["bdm", "review", "7"]).command {
             Some(Command::Review {
                 number,
+                branch,
+                base,
                 agent,
                 model,
                 effort,
                 size,
                 json,
             }) => {
-                assert_eq!(number, 7);
+                assert_eq!(number, Some(7));
+                assert_eq!((branch, base), (None, None));
                 assert_eq!((agent, model, effort, size), (None, None, None, None));
                 assert!(!json);
             }
@@ -812,8 +848,9 @@ mod tests {
                 effort,
                 size,
                 json,
+                ..
             }) => {
-                assert_eq!(number, 12);
+                assert_eq!(number, Some(12));
                 assert_eq!(agent.as_deref(), Some("codex"));
                 assert_eq!(model.as_deref(), Some("m"));
                 assert_eq!(effort.as_deref(), Some("high"));
@@ -837,9 +874,52 @@ mod tests {
             &["bdm", "review", "7", "--size", "0x3"],
             &["bdm", "review", "7", "--worktree"],
             &["bdm", "review", "7", "--prompt-file", "task.md"],
+            &["bdm", "review", "7", "--branch", "x"],
+            &["bdm", "review", "7", "--base", "main"],
+            &["bdm", "review", "--base", "main"],
+            &["bdm", "review", "--branch"],
+            &["bdm", "review", "--branch", "bead/x", "--base"],
         ] {
             let err = Cli::try_parse_from(bad).expect_err("a usage error");
             assert_eq!(err.exit_code(), 2, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn review_takes_a_branch_and_a_base_without_a_number() {
+        let args = [
+            "bdm", "review", "--branch", "bead/x-1", "--base", "dev", "--agent", "codex", "--json",
+        ];
+        match Cli::parse_from(args).command {
+            Some(Command::Review {
+                number,
+                branch,
+                base,
+                agent,
+                json,
+                ..
+            }) => {
+                assert_eq!(number, None);
+                assert_eq!(branch.as_deref(), Some("bead/x-1"));
+                assert_eq!(base.as_deref(), Some("dev"));
+                assert_eq!(agent.as_deref(), Some("codex"));
+                assert!(json);
+            }
+            other => panic!("{other:?}"),
+        }
+        // A name that starts with `-` goes to the check of bdm, which gives
+        // the exit status 1, not to clap.
+        for args in [
+            &["bdm", "review", "--branch", "-x"][..],
+            &["bdm", "review", "--branch=-x"],
+        ] {
+            match Cli::parse_from(args).command {
+                Some(Command::Review { branch, base, .. }) => {
+                    assert_eq!(branch.as_deref(), Some("-x"));
+                    assert_eq!(base, None);
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 

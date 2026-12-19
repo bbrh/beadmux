@@ -2,11 +2,15 @@
 //! without the TUI (ARCHITECTURE 8.17). The session is the review session of
 //! `w` in the TUI: a new detached worktree at the head commit, the sandbox
 //! of a bead session, the review prompt and the review system prompt.
+//!
+//! `bdm review --branch <branch>` starts a branch review session: the same
+//! review of a local branch without a pull request, with the branch review
+//! prompt. It needs no `gh` and runs no `git fetch`.
 
 use std::process::ExitCode;
 
 use beadmux_beads::{BeadId, BeadsClient};
-use beadmux_core::pr_list::{self, OpenPullRequest};
+use beadmux_core::pr_list;
 use beadmux_core::pull_request::{PullRequestError, SystemRunner};
 use beadmux_core::runtime::{Runtime, SessionView, StartOptions, Started};
 use beadmux_core::{CoreError, EffortChoice, ModelChoice};
@@ -18,11 +22,26 @@ use crate::context::{AgentCli, AppContext, check_agent_start};
 /// view of the TUI.
 const SHORT_COMMIT: usize = 7;
 
+/// What `bdm review` reviews.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewSubject {
+    /// The open pull request with this number.
+    PullRequest(u64),
+    /// A branch without a pull request (`--branch`).
+    Branch {
+        /// The branch, as the operator gives it. The runtime checks it.
+        branch: String,
+        /// The base branch of `--base`. `None`: the setting
+        /// `agent.base_branch`, else the branch of the main worktree.
+        base: Option<String>,
+    },
+}
+
 /// The arguments of `bdm review`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewArgs {
-    /// The number of the pull request.
-    pub number: u64,
+    /// The pull request or the branch.
+    pub subject: ReviewSubject,
     pub size: Option<PaneSize>,
     /// The agent id. `None`: the setting `agent.default`.
     pub agent: Option<String>,
@@ -40,28 +59,51 @@ pub struct ReviewArgs {
 /// worktree and no session. With `args.json`, stdout gets only the new
 /// session as one JSON object.
 ///
+/// With `--branch`, the checks of the branch
+/// ([`beadmux_core::runtime::Runtime::branch_review`]) replace `gh pr
+/// view`, and [`beadmux_core::runtime::Runtime::start_branch_review`]
+/// starts the session.
+///
 /// `BDM_SESSION` of this process gives the caller, and thus the owner of
 /// the new session (ARCHITECTURE 8.20). A helper session as the caller
-/// fails before `gh` runs.
+/// fails before `gh` and git run.
 pub async fn run(ctx: &AppContext, args: &ReviewArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
     let options = checked_options(ctx, runtime, args, size).await?;
-    // The setting `ui.pull_requests` does not apply: the operator asks for
-    // this pull request, as with `bdm pr`.
-    let pr = pr_list::view(&SystemRunner::default(), &ctx.project_root, args.number)
-        .await
-        .map_err(|err| view_error(args.number, err))?;
-    let sessions = runtime.sessions().borrow().clone();
-    let bead = bead_of(ctx.beads.as_ref(), &sessions, &pr).await;
-    let started = runtime
-        .start_review(
-            bead.as_deref().unwrap_or_default(),
-            &pr.review_brief(),
-            options,
-        )
-        .await?;
-    report(runtime, started, size, &pr.head_oid, args.json).await
+    let (started, commit) = match &args.subject {
+        ReviewSubject::PullRequest(number) => {
+            // The setting `ui.pull_requests` does not apply: the operator
+            // asks for this pull request, as with `bdm pr`.
+            let pr = pr_list::view(&SystemRunner::default(), &ctx.project_root, *number)
+                .await
+                .map_err(|err| view_error(*number, err))?;
+            let sessions = runtime.sessions().borrow().clone();
+            let bead = match pr.session_branch() {
+                Some(branch) => bead_of(ctx.beads.as_ref(), &sessions, branch).await,
+                None => None,
+            };
+            let started = runtime
+                .start_review(
+                    bead.as_deref().unwrap_or_default(),
+                    &pr.review_brief(),
+                    options,
+                )
+                .await?;
+            (started, pr.head_oid)
+        }
+        ReviewSubject::Branch { branch, base } => {
+            let review = runtime.branch_review(branch, base.as_deref()).await?;
+            let sessions = runtime.sessions().borrow().clone();
+            let bead = bead_of(ctx.beads.as_ref(), &sessions, &review.branch).await;
+            let bead_id = bead.as_deref().unwrap_or_default();
+            let started = runtime
+                .start_branch_review(bead_id, &review, options)
+                .await?;
+            (started, review.head_oid)
+        }
+    };
+    report(runtime, started, size, &commit, args.json).await
 }
 
 /// The start options of `args` after the caller check and the checks of the
@@ -156,17 +198,17 @@ fn view_error(number: u64, err: PullRequestError) -> anyhow::Error {
     anyhow::anyhow!("cannot read the pull request #{number}: {reason}")
 }
 
-/// The bead of the pull request `pr` (ARCHITECTURE 8.16, `pr_list::linked_bead`):
-/// the bead of the session record with the head branch, else the bead of
-/// the branch name `bead/<id>` or `bead/<id>-<n>` when `bd` has it. A pull
-/// request from a fork has no bead. When `bd` fails, a warning goes to
-/// stderr and the review has no bead.
+/// The bead of the branch `branch` of a review (ARCHITECTURE 8.16,
+/// `pr_list::linked_bead`): the bead of the session record with the
+/// branch, else the bead of the branch name `bead/<id>` or `bead/<id>-<n>`
+/// when `bd` has it. A pull request from a fork has no bead, so the caller
+/// gives no branch for it ([`pr_list::OpenPullRequest::session_branch`]). When `bd`
+/// fails, a warning goes to stderr and the review has no bead.
 async fn bead_of(
     beads: &dyn BeadsClient,
     sessions: &[SessionView],
-    pr: &OpenPullRequest,
+    branch: &str,
 ) -> Option<String> {
-    let branch = pr.session_branch()?;
     if let Some(id) = pr_list::linked_bead(branch, sessions, |_| None) {
         return Some(id.to_owned());
     }
@@ -200,6 +242,7 @@ mod tests {
     use super::*;
     use beadmux_beads::BeadsError;
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
+    use beadmux_core::pr_list::OpenPullRequest;
     use beadmux_core::{AgentSession, AgentStatus, Worktree};
     use chrono::{TimeZone, Utc};
 
@@ -237,6 +280,7 @@ mod tests {
                 ended_at: None,
                 exit_code: None,
                 review: None,
+                branch_review: None,
                 worktree: Some(Worktree {
                     path: "/repo/.bdm/worktrees/bdm-fix".into(),
                     branch: branch.to_owned(),
@@ -265,7 +309,10 @@ mod tests {
             let pr = pr(head, fork);
             let beads = &beads;
             let records = &records;
-            async move { bead_of(beads, records, &pr).await }
+            async move {
+                let branch = pr.session_branch()?;
+                bead_of(beads, records, branch).await
+            }
         };
         // The session record wins, and `bd` gets no call.
         assert_eq!(of("bug/fix", false).await.as_deref(), Some("y"));

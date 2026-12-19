@@ -64,7 +64,7 @@ use crate::fsutil::blocking;
 use crate::merged::Merged;
 use crate::paths::canonical_path;
 use crate::project_git::{self, GitStatus};
-use crate::session::model::Worktree;
+use crate::session::model::{BranchReview, Worktree};
 
 /// The default of the setting `agent.worktree_dir`, relative to the git top
 /// level.
@@ -307,16 +307,7 @@ pub(crate) async fn prepare_review(
             oid: head_oid.to_owned(),
         });
     }
-    let toplevel = toplevel(project_root).await?;
-    let root = worktrees_root(&toplevel, setting);
-    let path = root.join(session_name);
-    if setting.is_relative() {
-        let (toplevel, relative) = (toplevel.clone(), setting.join(session_name));
-        blocking(move || check_links(&toplevel, &relative)).await?;
-    }
-    if path.symlink_metadata().is_ok() {
-        return Err(conflict(&path, "the directory exists already"));
-    }
+    let place = detached_place(project_root, setting, session_name).await?;
     if !has_commit(project_root, head_oid).await {
         let refspec = format!("refs/pull/{number}/head");
         let args = ["fetch", "--no-tags", "--quiet", REMOTE, &refspec];
@@ -329,6 +320,92 @@ pub(crate) async fn prepare_review(
             });
         }
     }
+    let prepared = add_detached(project_root, place, head_oid).await?;
+    let path = prepared.worktree.path.display();
+    tracing::info!(%path, number, head_oid, "review worktree added");
+    Ok(prepared)
+}
+
+/// Makes the detached worktree of a branch review session in the directory
+/// `setting` (ARCHITECTURE 8.17). The worktree has the head commit
+/// `review.head_oid` of the branch checked out, without a branch. `bdm`
+/// does not run `git fetch`. A commit that the repository does not have
+/// gives [`CoreError::BranchHead`], and a directory that exists already
+/// gives [`CoreError::WorktreeConflict`].
+pub(crate) async fn prepare_branch_review(
+    project_root: &Path,
+    setting: &Path,
+    session_name: &str,
+    review: &BranchReview,
+) -> Result<Prepared> {
+    if !is_valid_branch_name(&review.branch) {
+        return Err(CoreError::InvalidBranch(review.branch.clone()));
+    }
+    let head_oid = review.head_oid.as_str();
+    let missing = || CoreError::BranchHead {
+        branch: review.branch.clone(),
+        oid: head_oid.to_owned(),
+    };
+    if !is_commit_id(head_oid) {
+        return Err(missing());
+    }
+    let place = detached_place(project_root, setting, session_name).await?;
+    if !has_commit(project_root, head_oid).await {
+        return Err(missing());
+    }
+    let prepared = add_detached(project_root, place, head_oid).await?;
+    let (path, branch) = (prepared.worktree.path.display(), &review.branch);
+    tracing::info!(%path, branch, head_oid, "branch review worktree added");
+    Ok(prepared)
+}
+
+/// The place of a new detached worktree.
+struct DetachedPlace {
+    /// The git top level of the project root.
+    toplevel: PathBuf,
+    /// The worktree directory of all sessions.
+    root: PathBuf,
+    /// The directory of the new worktree.
+    path: PathBuf,
+}
+
+/// The place of the detached worktree of the session `session_name` in the
+/// directory `setting`. A symbolic link on the way gives
+/// [`CoreError::WorktreeDirLink`] ([`check_links`]), and a directory that
+/// exists already gives [`CoreError::WorktreeConflict`].
+async fn detached_place(
+    project_root: &Path,
+    setting: &Path,
+    session_name: &str,
+) -> Result<DetachedPlace> {
+    let toplevel = toplevel(project_root).await?;
+    let root = worktrees_root(&toplevel, setting);
+    let path = root.join(session_name);
+    if setting.is_relative() {
+        let (toplevel, relative) = (toplevel.clone(), setting.join(session_name));
+        blocking(move || check_links(&toplevel, &relative)).await?;
+    }
+    if path.symlink_metadata().is_ok() {
+        return Err(conflict(&path, "the directory exists already"));
+    }
+    Ok(DetachedPlace {
+        toplevel,
+        root,
+        path,
+    })
+}
+
+/// Runs `git worktree add --detach` for the commit `head_oid` at `place`.
+async fn add_detached(
+    project_root: &Path,
+    place: DetachedPlace,
+    head_oid: &str,
+) -> Result<Prepared> {
+    let DetachedPlace {
+        toplevel,
+        root,
+        path,
+    } = place;
     {
         let (root, toplevel) = (root.clone(), toplevel.clone());
         blocking(move || make_worktrees_root(&root, &toplevel)).await?;
@@ -341,9 +418,81 @@ pub(crate) async fn prepare_review(
         head_oid.into(),
     ];
     git(project_root, &args).await?;
-    tracing::info!(path = %path.display(), number, head_oid, "review worktree added");
     let project_root = project_root.to_path_buf();
     blocking(move || workdir_in(&project_root, &toplevel, path, String::new(), false)).await
+}
+
+/// Checks the branch `branch` for a branch review and reads its head
+/// commit (ARCHITECTURE 8.17). `base` is the base branch of `bdm review
+/// --base`, else the setting `agent.base_branch`. Without it, the base
+/// branch is the branch of the main worktree ([`base_branch`]).
+///
+/// - A name that is not valid ([`is_valid_branch_name`]) gives
+///   [`CoreError::InvalidBranch`] before git runs. Thus a name that starts
+///   with `-` never becomes an option of git.
+/// - A base that is empty, starts with `-`, or has a space or a control
+///   character gives [`CoreError::InvalidBaseBranch`].
+/// - The base branch, also as `origin/<branch>`, gives
+///   [`CoreError::BranchIsBase`].
+/// - The head commit is the commit of `refs/heads/<branch>`, else of
+///   `refs/remotes/origin/<branch>` ([`branch_head`]). Without both, the
+///   result is [`CoreError::UnknownBranch`]. `bdm` does not run `git
+///   fetch`.
+pub async fn branch_review(
+    project_root: &Path,
+    branch: &str,
+    base: Option<&str>,
+) -> Result<BranchReview> {
+    if !is_valid_branch_name(branch) {
+        return Err(CoreError::InvalidBranch(branch.to_owned()));
+    }
+    toplevel(project_root).await?;
+    let base = base_branch(project_root, base).await?;
+    let bad = |c: char| c.is_whitespace() || c.is_control();
+    if base.is_empty() || base.starts_with('-') || base.contains(bad) {
+        return Err(CoreError::InvalidBaseBranch(base));
+    }
+    let remote_base = base.strip_prefix(REMOTE).and_then(|b| b.strip_prefix('/'));
+    if base == branch || remote_base == Some(branch) {
+        return Err(CoreError::BranchIsBase {
+            branch: branch.to_owned(),
+            base,
+        });
+    }
+    let head_oid = branch_head(project_root, branch).await?;
+    Ok(BranchReview {
+        branch: branch.to_owned(),
+        base,
+        head_oid,
+    })
+}
+
+/// The head commit of the branch `branch`: the commit of
+/// `refs/heads/<branch>`, else of `refs/remotes/origin/<branch>`. Only
+/// these full ref names count, not a ref below them. A missing branch, and
+/// a ref that does not point to a commit, give
+/// [`CoreError::UnknownBranch`].
+async fn branch_head(project_root: &Path, branch: &str) -> Result<String> {
+    let local = format!("refs/heads/{branch}");
+    let remote = format!("refs/remotes/{REMOTE}/{branch}");
+    let args: Vec<OsString> = vec![
+        NO_OPTIONAL_LOCKS.into(),
+        "for-each-ref".into(),
+        "--format=%(refname) %(objecttype) %(objectname)".into(),
+        local.as_str().into(),
+        remote.as_str().into(),
+    ];
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    let head_of = |wanted: &str| {
+        text.lines().find_map(|line| {
+            let mut parts = line.split(' ');
+            let (name, kind, oid) = (parts.next()?, parts.next()?, parts.next()?);
+            (name == wanted && kind == "commit" && is_commit_id(oid)).then(|| oid.to_owned())
+        })
+    };
+    head_of(&local)
+        .or_else(|| head_of(&remote))
+        .ok_or_else(|| CoreError::UnknownBranch(branch.to_owned()))
 }
 
 /// True for a full commit id: 40 or 64 hexadecimal digits.
@@ -1701,6 +1850,106 @@ prunable gitdir file points to non-existent location
             );
         }
         assert!(!root.join(".bdm/worktrees/bdm-pr7-y").exists());
+    }
+
+    #[tokio::test]
+    async fn a_branch_review_reads_the_head_of_the_branch_and_detaches_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        run(&root, &["checkout", "-q", "-b", "bead/x-1"]);
+        std::fs::write(root.join("change.txt"), "change\n").unwrap();
+        run(&root, &["add", "change.txt"]);
+        run(&root, &["commit", "-q", "-m", "change"]);
+        let head = stdout(&root, &["rev-parse", "HEAD"]).await;
+        run(&root, &["checkout", "-q", "main"]);
+
+        let review = branch_review(&root, "bead/x-1", None).await.unwrap();
+        let expected = BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: head.clone(),
+        };
+        assert_eq!(review, expected);
+        let name = "bdm-review-bead-x-1";
+        let tree = prepare_branch_review(&root, default_dir(), name, &review)
+            .await
+            .unwrap()
+            .worktree;
+        assert_eq!(tree.branch, "");
+        assert_eq!(tree.path, root.join(".bdm/worktrees").join(name));
+        assert_eq!(stdout(&tree.path, &["rev-parse", "HEAD"]).await, head);
+        let args: Vec<OsString> = ["symbolic-ref", "-q", "HEAD"].map(OsString::from).to_vec();
+        assert!(run_git(&tree.path, &args, STATE_TIMEOUT).await.is_err());
+        // The state check counts the commit of the branch.
+        assert_eq!(counts(&root, &tree).await, (0, 0, 1));
+        let err = prepare_branch_review(&root, default_dir(), name, &review)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err}");
+
+        // A commit that the repository does not have, and a text that is not
+        // a commit id, make no worktree.
+        for oid in ["b".repeat(40), "HEAD".to_owned()] {
+            let missing = BranchReview {
+                head_oid: oid,
+                ..review.clone()
+            };
+            let err = prepare_branch_review(&root, default_dir(), "bdm-review-y", &missing)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::BranchHead { .. }), "{err}");
+        }
+        assert!(!root.join(".bdm/worktrees/bdm-review-y").exists());
+
+        // A branch only on origin: git knows it without a fetch.
+        let base = dir.path().canonicalize().unwrap();
+        let origin = base.join("origin.git");
+        run(&base, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        run(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        run(
+            &root,
+            &["push", "-q", "origin", "main", "bead/x-1:bug/remote"],
+        );
+        let remote = branch_review(&root, "bug/remote", Some("dev/next"))
+            .await
+            .unwrap();
+        assert_eq!(remote.head_oid, head);
+        assert_eq!(remote.base, "dev/next");
+        // The local branch wins over the branch of origin.
+        run(&root, &["branch", "bug/remote", "main"]);
+        let local = branch_review(&root, "bug/remote", None).await.unwrap();
+        let main = stdout(&root, &["rev-parse", "main"]).await;
+        assert_eq!(local.head_oid, main);
+
+        // The refusals come before git gets the name.
+        for bad in ["-x", "--all", "main", "a/b/c", "bead/x.lock"] {
+            let err = branch_review(&root, bad, None).await.unwrap_err();
+            assert!(matches!(err, CoreError::InvalidBranch(_)), "{bad}: {err}");
+        }
+        let err = branch_review(&root, "bead/none", None).await.unwrap_err();
+        assert!(
+            matches!(&err, CoreError::UnknownBranch(b) if b == "bead/none"),
+            "{err}"
+        );
+        // A tag is not a branch.
+        run(&root, &["tag", "bead/tag"]);
+        let err = branch_review(&root, "bead/tag", None).await.unwrap_err();
+        assert!(matches!(err, CoreError::UnknownBranch(_)), "{err}");
+        for base in ["bead/x-1", "origin/bead/x-1"] {
+            let err = branch_review(&root, "bead/x-1", Some(base))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::BranchIsBase { .. }), "{err}");
+        }
+        for base in ["", "-x", "ma in"] {
+            let err = branch_review(&root, "bead/x-1", Some(base))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::InvalidBaseBranch(_)), "{err}");
+        }
     }
 
     #[tokio::test]

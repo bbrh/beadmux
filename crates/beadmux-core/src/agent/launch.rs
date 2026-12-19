@@ -79,10 +79,14 @@ use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::models::is_valid_model;
 use crate::agent::prompt::{
-    BeadBrief, ReviewBrief, clean_line, project_prompt, render_prompt, render_review_prompt,
+    BeadBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
+    render_prompt, render_review_prompt,
 };
 use crate::agent::sandbox::{BdServer, SandboxRules};
-use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT, RESULT_NOTE, REVIEW_SYSTEM_PROMPT};
+use crate::config::{
+    AgentConfig, BRANCH_REVIEW_SYSTEM_PROMPT, DEFAULT_EPIC_PROMPT, RESULT_NOTE,
+    REVIEW_SYSTEM_PROMPT,
+};
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
@@ -163,10 +167,11 @@ pub struct LaunchRequest<'a> {
     /// The sandbox rules of a sandboxed bead session. `None`: no sandbox.
     /// A project session ignores them.
     pub sandbox: Option<&'a SandboxRules>,
-    /// The pull request of a review session (ARCHITECTURE 8.17). The
-    /// session gets the review prompt and the review system prompt. A
-    /// review session is not a project session, also without a bead.
-    pub review: Option<&'a ReviewBrief>,
+    /// What a review session reviews (ARCHITECTURE 8.17): a pull request
+    /// or a branch. The session gets the review prompt and the review
+    /// system prompt of the target. A review session is not a project
+    /// session, also without a bead.
+    pub review: Option<ReviewTarget<'a>>,
     /// The command before the pane command (setting `agent.wrapper`).
     /// Empty: no wrapper. A project session ignores it.
     pub wrapper: &'a [String],
@@ -270,21 +275,28 @@ impl LaunchPlan {
         let bead_id = clean_line(req.bead_id);
         let bead_title = clean_line(&req.bead.title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
-        let number = req.review.map(|review| review.number.to_string());
-        let system_prompt = match &number {
+        let system_prompt = match req.review {
             _ if project => String::new(),
-            Some(number) => expand_placeholders(REVIEW_SYSTEM_PROMPT, &[("number", number)]),
+            Some(ReviewTarget::PullRequest(review)) => {
+                let number = review.number.to_string();
+                expand_placeholders(REVIEW_SYSTEM_PROMPT, &[("number", &number)])
+            }
+            Some(ReviewTarget::Branch(review)) => {
+                let branch = clean_line(&review.branch);
+                expand_placeholders(BRANCH_REVIEW_SYSTEM_PROMPT, &[("branch", &branch)])
+            }
             None => expand_placeholders(&req.config.system_prompt, &vars)
                 .trim()
                 .to_string(),
         };
         let prompt = match (req.mode, req.review) {
             _ if req.no_prompt => None,
-            (LaunchMode::Start, Some(review)) => Some(render_review_prompt(
-                &req.config.review_prompt,
-                req.bead_id,
-                review,
-            )),
+            (LaunchMode::Start, Some(ReviewTarget::PullRequest(review))) => Some(
+                render_review_prompt(&req.config.review_prompt, req.bead_id, review),
+            ),
+            (LaunchMode::Start, Some(ReviewTarget::Branch(review))) => Some(
+                render_branch_review_prompt(&req.config.branch_review_prompt, req.bead_id, review),
+            ),
             (LaunchMode::Start, None) if !project => {
                 let template = prompt_template(req.def, req.config, req.bead);
                 let branch = match req.branch.filter(|branch| !branch.is_empty()) {
@@ -373,10 +385,13 @@ impl LaunchPlan {
             (BEADS_DIR_ENV.to_string(), utf8(req.workspace)?.to_string()),
         ];
         if let Some(actor) = req.config.actor.as_ref().filter(|_| !project) {
-            // A review without a bead has the id `pr<number>`.
-            let id = match &number {
-                Some(number) if bead_id.is_empty() => format!("pr{number}"),
-                _ => bead_id.clone(),
+            // A review without a bead has the id `pr<number>`, a branch
+            // review without a bead the id `review`.
+            let id = match req.review {
+                _ if !bead_id.is_empty() => bead_id.clone(),
+                Some(ReviewTarget::PullRequest(review)) => format!("pr{}", review.number),
+                Some(ReviewTarget::Branch(_)) => "review".to_owned(),
+                None => bead_id.clone(),
             };
             let actor = expand_placeholders(
                 actor,
@@ -865,8 +880,9 @@ fn check_wrapper_bdm(bdm: &Path, workdir: &Path, rules: Option<&SandboxRules>) -
 mod tests {
     use super::*;
     use crate::agent::hook::HookArgs;
-    use crate::agent::prompt::BeadContent;
+    use crate::agent::prompt::{BeadContent, ReviewBrief};
     use crate::config::{DEFAULT_PROMPT, DEFAULT_SYSTEM_PROMPT};
+    use crate::session::model::BranchReview;
 
     const UUID: &str = "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10";
 
@@ -1048,7 +1064,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
-            review: Some(&review),
+            review: Some(ReviewTarget::PullRequest(&review)),
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
@@ -1089,6 +1105,79 @@ mod tests {
         assert_eq!(
             plan.system_prompt,
             REVIEW_SYSTEM_PROMPT.replace("{number}", "7")
+        );
+    }
+
+    #[test]
+    fn a_branch_review_gets_the_branch_review_prompts_and_the_result_note() {
+        let config = AgentConfig {
+            args: vec!["--model".to_string(), "opus".to_string()],
+            permission_mode: Some("acceptEdits".to_string()),
+            actor: Some("{agent}-{id}".to_string()),
+            ..AgentConfig::default()
+        };
+        let def = claude();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let review = BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        };
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        req.bead_id = "";
+        req.session_name = "bdm-review-bead-x-1";
+        req.project_root = Path::new("/repo/.bdm/worktrees/bdm-review-bead-x-1");
+        req.review = Some(ReviewTarget::Branch(&review));
+        let plan = LaunchPlan::build(&req).unwrap();
+        let prompt = plan.prompt.clone().unwrap();
+        assert_eq!(
+            prompt,
+            render_branch_review_prompt(&config.branch_review_prompt, "", &review)
+        );
+        assert!(prompt.starts_with("You review the branch `bead/x-1`."));
+        assert!(prompt.contains("The base branch is `main`."), "{prompt}");
+        assert!(prompt.contains(&"a".repeat(40)), "{prompt}");
+        assert_eq!(plan.argv.last(), Some(&prompt));
+        assert_eq!(
+            plan.system_prompt,
+            BRANCH_REVIEW_SYSTEM_PROMPT.replace("{branch}", "bead/x-1")
+        );
+        // The configured arguments, the permission mode and the actor apply,
+        // as for a bead. Without a bead, the actor has the id `review`.
+        assert!(plan.argv.contains(&"opus".to_string()));
+        assert!(plan.argv.contains(&"acceptEdits".to_string()));
+        let actor = |plan: &LaunchPlan| {
+            let found = plan.env.iter().find(|(key, _)| key == BEADS_ACTOR_ENV);
+            found.map(|(_, value)| value.clone())
+        };
+        assert_eq!(actor(&plan).as_deref(), Some("claude-review"));
+        req.bead_id = "x-1";
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(actor(&plan).as_deref(), Some("claude-x-1"));
+        assert!(plan.prompt.unwrap().contains("bd comments add x-1"));
+
+        // A helper session gets the result note at the end of the prompt.
+        let helper = LaunchRequest {
+            owner: Some("bdm-root-repo"),
+            ..req
+        };
+        let plan = LaunchPlan::build(&helper).unwrap();
+        let plain = LaunchPlan::build(&req).unwrap().prompt.unwrap();
+        let path = "/data/sessions/bdm-review-bead-x-1/result/result.md";
+        let note = RESULT_NOTE.replace("{path}", path);
+        assert_eq!(plan.prompt, Some(format!("{plain}\n\n{note}")));
+
+        // A resume gets the system prompt again and no prompt.
+        let plan = LaunchPlan::build(&LaunchRequest {
+            mode: LaunchMode::Resume,
+            ..helper
+        })
+        .unwrap();
+        assert_eq!(plan.prompt, None);
+        assert_eq!(
+            plan.system_prompt,
+            BRANCH_REVIEW_SYSTEM_PROMPT.replace("{branch}", "bead/x-1")
         );
     }
 
@@ -1254,7 +1343,7 @@ mod tests {
         };
         let reviewed = LaunchRequest {
             bead_id: "",
-            review: Some(&review),
+            review: Some(ReviewTarget::PullRequest(&review)),
             ..bead
         };
         let plan = LaunchPlan::build(&reviewed).unwrap();
@@ -1277,7 +1366,7 @@ mod tests {
         let bead = request(&def, &config, &paths, &brief, LaunchMode::Start);
         let reviewed = LaunchRequest {
             bead_id: "",
-            review: Some(&review),
+            review: Some(ReviewTarget::PullRequest(&review)),
             session_name: "bdm-pr7-repo",
             ..bead
         };
@@ -1381,7 +1470,7 @@ mod tests {
                     ..bead
                 };
                 let reviewed = LaunchRequest {
-                    review: Some(&review),
+                    review: Some(ReviewTarget::PullRequest(&review)),
                     ..project
                 };
                 for mut req in [bead, sandboxed, project, reviewed] {
@@ -1437,7 +1526,7 @@ mod tests {
                     ..bead
                 };
                 let reviewed = LaunchRequest {
-                    review: Some(&review),
+                    review: Some(ReviewTarget::PullRequest(&review)),
                     ..project
                 };
                 for mut req in [bead, sandboxed, project, reviewed] {
@@ -2373,7 +2462,7 @@ mod tests {
         let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
         req.bead_id = "";
         req.session_name = "bdm-pr7-repo";
-        req.review = Some(&review);
+        req.review = Some(ReviewTarget::PullRequest(&review));
         req.wrapper = &wrapper;
         let plan = LaunchPlan::build(&req).unwrap();
         let exec_path = paths.session_plan_file(req.session_name);

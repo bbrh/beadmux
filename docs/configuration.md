@@ -19,6 +19,8 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 [agents.claude]         # also [agents.codex] and [agents.opencode]
 # model = "..."         # the model of a new agent, a name that the agent CLI accepts (default: the agent uses its own setting); only the global file sets it
 # effort = "high"       # the effort level of a new agent, not for OpenCode (default: the agent uses its own setting)
+# review_prompt = """..."""         # the prompt of a review agent on a pull request (default: DEFAULT_REVIEW_PROMPT)
+# branch_review_prompt = """..."""  # the prompt of a review agent on a branch without a pull request, bdm review --branch (default: DEFAULT_BRANCH_REVIEW_PROMPT)
 
 [ui]
 desktop_notify = false  # true: a desktop notification when an agent waits for input
@@ -60,6 +62,16 @@ start. The level must be a level of the agent, see
 [agents.md](agents.md). With a different level, the start shows an error and
 does not claim the bead. A resume uses the level of the start, not the
 current setting.
+
+The setting `agents.<id>.branch_review_prompt` is the first prompt of a
+review agent that `bdm review --branch` starts. The placeholders are
+`{branch}` (the reviewed branch), `{base}` (the base branch), `{commit}`
+(the head commit), `{bead}` (a line about the bead of the branch, or
+empty) and `{findings}` (where the agent writes the findings: a comment on
+the bead, else its terminal). The global file and a `.bdm.toml` can set
+it, as `agents.<id>.review_prompt`. The default prompt tells the agent to
+read the change against the base branch, and not to change the files,
+commit or push. See [ARCHITECTURE.md](../ARCHITECTURE.md) 8.17.
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 

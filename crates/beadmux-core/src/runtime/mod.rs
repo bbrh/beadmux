@@ -31,6 +31,13 @@
 //! names are `bdm-root-<project directory>`, then `-2`, `-3` and so on. It has
 //! no `@bdm_bead` option.
 //!
+//! A review session (ARCHITECTURE 8.17) reviews an open pull request
+//! ([`Runtime::start_review`]) or a local branch without a pull request
+//! ([`Runtime::start_branch_review`]) in a new detached worktree. It is not
+//! a session of its bead and not a project session. Its key in the name
+//! locks starts with `#`, so a record of another session never gives its
+//! name to a review.
+//!
 //! A helper session (ARCHITECTURE 8.20) is a session that a project session
 //! started with `bdm`. Its record has the owner: the name of that project
 //! session. [`Runtime::check_caller`] gives the owner, and refuses a helper
@@ -86,7 +93,7 @@ use crate::agent::launch::{
     EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
     check_sandbox, start_effort, start_model,
 };
-use crate::agent::prompt::{BeadBrief, ReviewBrief, check_prompt, check_send_prompt};
+use crate::agent::prompt::{BeadBrief, ReviewBrief, ReviewTarget, check_prompt, check_send_prompt};
 use crate::agent::sandbox::{
     BdServer, SandboxInput, SandboxRules, bd_read_paths, home_dir, socket_paths,
 };
@@ -96,12 +103,13 @@ use crate::fsutil::blocking;
 use crate::merged::MergedHeads;
 use crate::paths::{canonical_path, workspace_hash};
 use crate::pull_request::SystemRunner;
-use crate::session::model::Review;
+use crate::session::model::{BranchReview, Review};
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
     SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
-    session_name_for_bead, session_name_for_project, session_name_for_review, tmux_conf, worktree,
+    session_name_for_bead, session_name_for_branch_review, session_name_for_project,
+    session_name_for_review, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdm` process
@@ -269,12 +277,29 @@ fn review_key(number: u64) -> String {
     format!("#{number}")
 }
 
-/// The key of a session in the name locks: the review key of a review
+/// The key of a branch review session in the name locks and in the name
+/// test: `#<branch>`. The branch has a `/`, so the key is never the key of
+/// a pull request, and the rules of [`review_key`] apply.
+fn branch_review_key(branch: &str) -> String {
+    format!("#{branch}")
+}
+
+/// The key of a new session in the name locks: the review key of a review
 /// session, else the bead id.
-fn name_key(bead_id: &str, review: Option<&Review>) -> String {
+fn target_key(bead_id: &str, review: Option<ReviewTarget<'_>>) -> String {
     match review {
-        Some(review) => review_key(review.number),
+        Some(ReviewTarget::PullRequest(review)) => review_key(review.number),
+        Some(ReviewTarget::Branch(review)) => branch_review_key(&review.branch),
         None => bead_id.to_owned(),
+    }
+}
+
+/// The key of the session `session` in the name locks ([`target_key`]).
+fn name_key(session: &AgentSession) -> String {
+    match (&session.review, &session.branch_review) {
+        (Some(review), _) => review_key(review.number),
+        (None, Some(review)) => branch_review_key(&review.branch),
+        (None, None) => session.bead_id.clone(),
     }
 }
 
@@ -329,15 +354,15 @@ fn make_branch_dirs(common: &Path, chosen: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// What a new session works on: a bead, a pull request, or nothing for a
-/// project session.
+/// What a new session works on: a bead, a pull request, a branch, or
+/// nothing for a project session.
 #[derive(Debug, Clone, Copy)]
 struct Target<'a> {
     /// The bead id. Empty for a project session and for a review without a
     /// bead.
     bead_id: &'a str,
-    /// The pull request of a review session.
-    review: Option<&'a ReviewBrief>,
+    /// The pull request or the branch of a review session.
+    review: Option<ReviewTarget<'a>>,
     /// The branch that the operator chose ([`StartOptions::branch`]).
     branch: Option<&'a str>,
 }
@@ -841,7 +866,53 @@ impl Runtime {
         let brief = BeadBrief::default();
         let target = Target {
             bead_id,
-            review: Some(review),
+            review: Some(ReviewTarget::PullRequest(review)),
+            branch: None,
+        };
+        self.start(target, &brief, base, WorktreeMode::Required, &options)
+            .await
+    }
+
+    /// The base branch of a pull request or of a review: `given` (for
+    /// example `--base` of `bdm pr` and `bdm review --branch`), else the
+    /// setting `agent.base_branch`, else the branch of the main worktree
+    /// (ARCHITECTURE 8.9).
+    pub async fn base_branch(&self, given: Option<&str>) -> Result<String> {
+        let setting = given.or(self.inner.config.agent.base_branch.as_deref());
+        worktree::base_branch(&self.inner.options.project_root, setting).await
+    }
+
+    /// Checks the branch `branch` for a branch review and reads its head
+    /// commit (ARCHITECTURE 8.17, [`worktree::branch_review`]). `base` is
+    /// the base branch of the caller. Without it, the base branch follows
+    /// [`Runtime::base_branch`]. `bdm` does not run `git fetch`. Nothing
+    /// starts: [`Runtime::start_branch_review`] takes the result.
+    pub async fn branch_review(&self, branch: &str, base: Option<&str>) -> Result<BranchReview> {
+        let base = base.or(self.inner.config.agent.base_branch.as_deref());
+        worktree::branch_review(&self.inner.options.project_root, branch, base).await
+    }
+
+    /// Starts a branch review session (ARCHITECTURE 8.17): an agent that
+    /// reviews the local branch of `review` without a pull request, in a
+    /// new detached worktree at the head commit `review.head_oid`.
+    /// [`Runtime::branch_review`] gives `review`. `bead_id` is the bead of
+    /// the branch, empty when it has none.
+    ///
+    /// The session name is `bdm-review-<branch>` with `-` for each `/`,
+    /// then `-2`, `-3`. The rules of [`Runtime::start_review`] apply: each
+    /// review gets its own session and worktree, the sandbox setting
+    /// applies, and the session is not an agent of its bead.
+    pub async fn start_branch_review(
+        &self,
+        bead_id: &str,
+        review: &BranchReview,
+        options: StartOptions,
+    ) -> Result<Started> {
+        let base = session_name_for_branch_review(&review.branch);
+        let brief = BeadBrief::default();
+        let target = Target {
+            bead_id,
+            review: Some(ReviewTarget::Branch(review)),
             branch: None,
         };
         self.start(target, &brief, base, WorktreeMode::Required, &options)
@@ -878,10 +949,7 @@ impl Runtime {
         let sandboxed = (!bead_id.is_empty() || review.is_some()) && inner.config.agent.sandbox;
         // A record of another session never gives its name to a review,
         // because its worktree can stay.
-        let key = match review {
-            Some(review) => review_key(review.number),
-            None => bead_id.to_owned(),
-        };
+        let key = target_key(bead_id, review);
         let allow_more = options.allow_more || review.is_some();
         if sandboxed {
             check_sandbox(def, &agent_config)?;
@@ -918,7 +986,10 @@ impl Runtime {
             // git can take seconds, so the monitor runs while git works.
             drop(state);
             let prepared = match review {
-                Some(review) => self.prepare_review(&name, review).await,
+                Some(ReviewTarget::PullRequest(review)) => self.prepare_review(&name, review).await,
+                Some(ReviewTarget::Branch(review)) => {
+                    self.prepare_branch_review(&name, review).await
+                }
                 None => self.prepare_worktree(&name, bead_id, branch).await,
             };
             if sandboxed && let Ok(prepared) = &prepared {
@@ -1005,11 +1076,18 @@ impl Runtime {
             resumed_at: None,
             ended_at: None,
             exit_code: None,
-            review: review.map(|review| Review {
-                number: review.number,
-                url: review.url.clone(),
-                head_oid: review.head_oid.clone(),
-            }),
+            review: match review {
+                Some(ReviewTarget::PullRequest(review)) => Some(Review {
+                    number: review.number,
+                    url: review.url.clone(),
+                    head_oid: review.head_oid.clone(),
+                }),
+                _ => None,
+            },
+            branch_review: match review {
+                Some(ReviewTarget::Branch(review)) => Some(review.clone()),
+                _ => None,
+            },
             worktree,
             wrapper: Some(wrapper),
             sandbox: Some(rules.is_some()),
@@ -1065,7 +1143,7 @@ impl Runtime {
         let mut state = self.inner.state.lock().await;
         let key = self
             .view(name)
-            .map(|view| name_key(&view.session.bead_id, view.session.review.as_ref()))
+            .map(|view| name_key(&view.session))
             .unwrap_or_default();
         let hold = self.hold_name(name, locks::Purpose::Run(key)).await?;
         // The tick comes after the name lock: an operation of another
@@ -1137,12 +1215,17 @@ impl Runtime {
         // The agent finds its old session only in the old working directory.
         // The plan comes before the kill of the dead pane, so a session that
         // cannot resume keeps its last output.
-        let review = record.review.as_ref().map(|review| ReviewBrief {
+        let pull_request = record.review.as_ref().map(|review| ReviewBrief {
             number: review.number,
             url: review.url.clone(),
             head_oid: review.head_oid.clone(),
             ..ReviewBrief::default()
         });
+        let review = match (&pull_request, &record.branch_review) {
+            (Some(review), _) => Some(ReviewTarget::PullRequest(review)),
+            (None, Some(review)) => Some(ReviewTarget::Branch(review)),
+            (None, None) => None,
+        };
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
             config: &agent_config,
@@ -1156,7 +1239,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Resume,
             sandbox: rules.as_ref(),
-            review: review.as_ref(),
+            review,
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
             no_prompt: false,
@@ -1855,6 +1938,26 @@ impl Runtime {
         .await
     }
 
+    /// Makes the detached worktree of a branch review session with the git
+    /// lock and the worktree lock, like [`Runtime::prepare_worktree`].
+    async fn prepare_branch_review(
+        &self,
+        name: &str,
+        review: &BranchReview,
+    ) -> Result<worktree::Prepared> {
+        let inner = &self.inner;
+        let _git = inner.git.lock().await;
+        let path = inner.worktree_lock.clone();
+        let _lock = blocking(move || locks::lock(&path)).await?;
+        worktree::prepare_branch_review(
+            &inner.options.project_root,
+            &inner.config.agent.worktree_dir,
+            name,
+            review,
+        )
+        .await
+    }
+
     /// Makes the worktree of a new session. The worktree lock of the project
     /// stays only during the git work, not while the agent starts.
     async fn prepare_worktree(
@@ -2121,7 +2224,7 @@ fn prepare_result_dir(dir: &Path, mode: LaunchMode, helper: bool) -> Result<()> 
 /// without a bead gets the wrapper (ARCHITECTURE 8.17, 8.18).
 fn start_wrapper(
     bead_id: &str,
-    review: Option<&ReviewBrief>,
+    review: Option<ReviewTarget<'_>>,
     no_wrapper: bool,
     current: &[String],
 ) -> Vec<String> {
@@ -2162,6 +2265,7 @@ mod tests {
             ended_at: None,
             exit_code: None,
             review: None,
+            branch_review: None,
             worktree: None,
             wrapper,
             sandbox: None,
@@ -2262,9 +2366,16 @@ mod tests {
             head_oid: "abc123".to_owned(),
         });
         assert_eq!(owner_of_caller(&review).unwrap(), None);
+        let mut branch_review = record("", None);
+        branch_review.branch_review = Some(BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        });
+        assert_eq!(owner_of_caller(&branch_review).unwrap(), None);
         // Each session with an owner is a helper session and cannot start
         // sessions.
-        for mut helper in [project, record("x.1", None), review] {
+        for mut helper in [project, record("x.1", None), review, branch_review] {
             helper.name = "bdm-helper".to_owned();
             helper.owner = Some("bdm-root-repo".to_owned());
             let err = owner_of_caller(&helper).unwrap_err();
@@ -2279,6 +2390,29 @@ mod tests {
                  A helper session cannot start or control agent sessions"
             );
         }
+    }
+
+    #[test]
+    fn a_review_never_shares_the_name_key_of_a_bead() {
+        let mut session = record("x-1", None);
+        assert_eq!(name_key(&session), "x-1");
+        session.review = Some(Review {
+            number: 7,
+            url: "https://example.com/pull/7".to_owned(),
+            head_oid: "abc123".to_owned(),
+        });
+        assert_eq!(name_key(&session), "#7");
+        session.review = None;
+        let branch = BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        };
+        session.branch_review = Some(branch.clone());
+        assert_eq!(name_key(&session), "#bead/x-1");
+        let target = Some(ReviewTarget::Branch(&branch));
+        assert_eq!(target_key("x-1", target), name_key(&session));
+        assert_eq!(target_key("x-1", None), "x-1");
     }
 
     #[test]
@@ -2309,7 +2443,8 @@ mod tests {
             head_oid: "abc123".to_owned(),
             ..ReviewBrief::default()
         };
-        let wrapper = start_wrapper("", Some(&review), false, &current);
+        let pull_request = Some(ReviewTarget::PullRequest(&review));
+        let wrapper = start_wrapper("", pull_request, false, &current);
         assert_eq!(wrapper, current.to_vec());
         // The record keeps the wrapper, and a resume uses it.
         let mut stored = record("", Some(wrapper));
@@ -2321,15 +2456,30 @@ mod tests {
         assert_eq!(resume_wrapper(&stored, &[]), current.to_vec());
         // A review with a bead and a bead session get the wrapper.
         assert_eq!(
-            start_wrapper("x.1", Some(&review), false, &current),
+            start_wrapper("x.1", pull_request, false, &current),
             current.to_vec()
         );
+        // A branch review also without a bead gets the wrapper.
+        let branch = BranchReview {
+            branch: "bead/x-1".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        };
+        let branch_review = Some(ReviewTarget::Branch(&branch));
+        assert_eq!(
+            start_wrapper("", branch_review, false, &current),
+            current.to_vec()
+        );
+        stored.review = None;
+        stored.branch_review = Some(branch.clone());
+        assert_eq!(resume_wrapper(&stored, &[]), current.to_vec());
+        assert!(start_wrapper("", branch_review, true, &current).is_empty());
         assert_eq!(
             start_wrapper("x.1", None, false, &current),
             current.to_vec()
         );
         // `--no-wrapper` and a project session start without the wrapper.
-        assert!(start_wrapper("", Some(&review), true, &current).is_empty());
+        assert!(start_wrapper("", pull_request, true, &current).is_empty());
         assert!(start_wrapper("x.1", None, true, &current).is_empty());
         assert!(start_wrapper("", None, false, &current).is_empty());
     }

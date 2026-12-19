@@ -3403,6 +3403,84 @@ agents as `review #<n>`, `bdm ls` shows all of them, and `bdm attach`,
 session of `bdm review` on the row of its pull request, as a review session
 of `w`.
 
+**The review of a branch without a pull request.** `bdm review --branch
+<BRANCH>` starts a branch review session: a review agent on a local
+branch that has no pull request, for example a bead branch before `bdm
+pr`. The command takes the number or `--branch`, not both. `--base
+<BRANCH>` sets the base branch and works only with `--branch`. The other
+options are the options of `bdm review <number>`. `gh` does not run. The
+steps (`cli/review.rs`):
+
+1. The caller check of 8.20, as for `bdm review <number>`. A helper
+   session as the caller fails before git runs.
+2. The checks of the agent, as for `bdm review <number>`.
+3. `Runtime::branch_review` checks the branch and reads its head commit
+   (`worktree::branch_review`). It does not run `git fetch`.
+   - The name must be valid (`worktree::is_valid_branch_name`): a prefix,
+     one `/` and a name. The check comes before git gets the name, so a
+     name that starts with `-` never becomes an option of git. Else the
+     result is `CoreError::InvalidBranch`.
+   - The base branch is `--base`, else `agent.base_branch`, else the branch
+     of the main worktree, as for `bdm pr` (8.9, `Runtime::base_branch`). An
+     empty base, a base that starts with `-`, and a base with a space give
+     `CoreError::InvalidBaseBranch`.
+   - The base branch, also as `origin/<branch>`, gives
+     `CoreError::BranchIsBase`: the review has no change to read.
+   - One `git for-each-ref` reads `refs/heads/<branch>` and
+     `refs/remotes/origin/<branch>`. The local branch wins. Only these full
+     ref names count, and the ref must point to a commit. Else the result
+     is `CoreError::UnknownBranch`.
+
+   In these cases the exit status is 1, and no worktree and no session
+   exist.
+4. The bead of the branch follows 8.16 (`pr_list::linked_bead`), as in
+   step 5 of `bdm review <number>`. Without a bead, the bead id is empty.
+5. `Runtime::start_branch_review` starts the session. A live review of the
+   branch does not stop the start.
+
+The output is the output of `bdm review <number>`: `Started agent session
+bdm-review-bead-x-1 on the branch bead/x-1 with claude (200x50).`, the
+worktree with the first 7 characters of the head commit, and the attach
+command. With `--json`, the object has `review_branch`, and `review` is
+`null`.
+
+The worktree is new and detached at the head commit
+(`worktree::prepare_branch_review`, `git worktree add --detach <dir>
+<commit>`). The session name is `bdm-review-<branch>` with `-` for each
+`/`, then `-2`, `-3` (`session_name_for_branch_review`). The key of the
+name lock is `#<branch>`, so a record of another session never gives its
+name to a branch review. The record has `branch_review` (`branch`, `base`,
+`head_oid`), the bead id (empty without a bead), and the worktree with an
+empty branch. `review` stays the pull request, so it is `None`. A session
+that tmux has and the store does not have gets no `branch_review`: no
+tmux option holds it.
+
+`AgentSession::is_review` is true and `AgentSession::is_project` is false,
+so the rules of a review session apply: the sandbox, the wrapper, the
+configured `args` and the `permission_mode`. `BEADS_ACTOR` gets the bead id
+as `{id}`, else `review`. A branch review session is not an agent of its
+bead: `Runtime::bead_sessions`, the bead marks and the live check of a bead
+start leave it out. It is also not a live project session for `bdm start
+--project` and `P`. `bdm pr` and `u` refuse it, and `bdm rm` and `D`
+remove its worktree; there is no branch to delete.
+
+The first prompt comes from the setting `agents.<id>.branch_review_prompt`
+(default `DEFAULT_BRANCH_REVIEW_PROMPT`), with the placeholders
+`{branch}`, `{base}`, `{commit}`, `{bead}` and `{findings}`
+(`agent::prompt::render_branch_review_prompt`). The steps and the limits
+are the steps and the limits of `DEFAULT_REVIEW_PROMPT`: read the change
+against the base branch, do not change the files of the worktree, do not
+commit, do not push. With a bead, the comment on the bead starts with
+`Review of <branch>`. The system prompt is `BRANCH_REVIEW_SYSTEM_PROMPT`.
+A resume gets the system prompt again and no prompt. A branch review with
+an owner (8.20) gets the result note at the end of the prompt.
+
+In the TUI, the row key of a branch review session is the project section
+(`PROJECT_ID`), so it has a row in the section `⌂ Project root` (9.7). The
+Agent view shows `review of <branch> at <commit>` in place of the branch,
+and the Agents section of the project summary shows `review <branch>`.
+The TUI has no key that starts a branch review.
+
 ### 8.18 The wrapper command of the operator
 
 `bdm` does not make a VM or a container. The global setting
@@ -3599,11 +3677,12 @@ the last monitor tick:
 | A bead session or a review session | No owner. The start works as today. |
 
 - `Runtime::start` runs the check for each start function:
-  `start_agent_with`, `start_project_session_with` and `start_review`. The
-  check comes after the first monitor tick of the start and before the
-  start takes a name, so a refused start makes no tmux session, no record
-  and no worktree. `bdm start` also runs the check before it claims the
-  bead, and `bdm review` before it runs `gh`.
+  `start_agent_with`, `start_project_session_with`, `start_review` and
+  `start_branch_review`. The check comes after the first monitor tick of
+  the start and before the start takes a name, so a refused start makes no
+  tmux session, no record and no worktree. `bdm start` also runs the check
+  before it claims the bead, `bdm review <number>` before it runs `gh`, and
+  `bdm review --branch` before it runs git.
 - The other commands of a caller use the same function.
 - A helper session in the project root is a project session with an owner.
   Its start does not need `allow_more` (`--another`): the owner is a live
@@ -3612,7 +3691,9 @@ the last monitor tick:
 - The TUI does not read `BDM_SESSION`. `P`, `t`, `w` and `S` start sessions
   without an owner, because the operator starts them.
 - The TUI shows the row of a helper session in the project root below the
-  row of its owner, and the Agent view shows `helper of <owner>` (9.7).
+  row of its owner, and the Agent view shows `helper of <owner>` (9.7). A
+  branch review session with an owner (`bdm review --branch`, 8.17) is a
+  helper session too, and its row is also below the row of its owner.
 - A resume keeps the owner. `bdm stop` and `bdm remove` of the owner do not
   change its helper sessions.
 - The check is a guard against a loop of agents. It is not a security
@@ -3695,7 +3776,7 @@ history of their output.
 - A start with an owner and with a prompt adds the result note
   (`RESULT_NOTE` in `config.rs`) to the end of the first prompt, after an
   empty line (`LaunchRequest::owner`). This applies to a bead session, a
-  review session and a project session. The placeholder `{path}` of the
+  review session (also of a branch) and a project session. The placeholder `{path}` of the
   note is the absolute path of the result file, quoted for `sh` when it has
   a special character, for example the space of `Application Support` on
   macOS. The note tells the agent to write its full result to the file
@@ -4324,7 +4405,9 @@ terminal too.
 - The tree panel always shows the section `⌂ Project root` above the beads.
   The section has a title, one row for each project session (8.12), the
   oldest first, with the rows of the helper sessions (8.20) below the row of
-  their owner, the terminal rows of the section (8.14), the row
+  their owner, one row for each branch review session (8.17) without an
+  owner row, the oldest first, the terminal rows of the section (8.14), the
+  row
   `◇ Map of the beads` (9.13) and the row `◷ Activity` (9.15). The pull
   request section (8.16) and a rule come next. The sections do not scroll
   with the beads.
@@ -4356,19 +4439,29 @@ terminal too.
     ● Plan the release                 Running  1m
       ◆ codex · started 09:12          Waiting 12m
       ○ Review #7                      Idle     5m
+      ◆ review bead/x-1                Waiting  3m
     ○ claude · started 08:40           Idle     2h
+    ● review bug/parser                Running  3m
   ```
 
   Only a session without an owner has helper rows below it. When the record
   of the owner is gone, the helper session has a session row of its own, in
   the order of the start time. A helper session that is a bead session or a
-  review session keeps its row: below its bead (9.5), or on its pull request
-  row (8.17).
+  review session of a pull request keeps its row: below its bead (9.5), or
+  on its pull request row (8.17).
+- A branch review session (`bdm review --branch`, 8.17) is not a project
+  session, but its row key is the section (`row_key_of` gives
+  `PROJECT_ID`), so its row is in the section. With an owner that has a row
+  in the section, the row is a helper row below the owner. Else the row
+  comes after the rows of the project sessions and their helper rows, the
+  oldest first. The label is the custom name, else the pane title, else
+  `review <branch>` in the normal style. A live branch review session does
+  not count as a live project session for `P`.
 - `App::project_sessions` gives the session rows in the drawn order, and
   marks the helper rows. `j` `k`, the wheel, a click, `[` `]` and `n` `N` go
   through the session rows in this order (`App::sessions_in_row_order`).
   `Enter`, `f`, `x`, `r`, `D`, `E`, `Tab` and `Alt-Tab` work on a helper row
-  as on the other session rows. The Agent view of a session with an owner
+  and on a branch review row as on the other session rows. The Agent view of a session with an owner
   shows `helper of <owner session name>` after the tmux session name.
 - Without a project session, the session row shows
   `+ Start in the project root`. `Enter` and `t` on this row open the start
@@ -4423,8 +4516,8 @@ terminal too.
   - **Agents**: the count of the sessions for each status (Running,
     Waiting, Idle, Exited, and Starting or Unknown when a session has it),
     then one line for each live session, the most urgent first: the
-    custom name (9.5), else the bead id, `project root` or `review #<n>`,
-    then the agent, the status and the age.
+    custom name (9.5), else the bead id, `project root`, `review #<n>` or
+    `review <branch>`, then the agent, the status and the age.
   - **Sandboxes**: the sandbox setting of this `bdm` process (8.13):
     `on for bead and review sessions`, or `off` after `agent.sandbox =
     false` or `--no-sandbox`. With the sandbox on, one line for each
@@ -5191,6 +5284,7 @@ permission_mode = "default"    # Codex: the sandbox mode, refused in the sandbox
 # prompt = """..."""           # the prompt of a task (8.4); default: DEFAULT_PROMPT
 # epic_prompt = """..."""      # the prompt for an epic (8.4); default: the epic_prompt of the agent definition, else DEFAULT_EPIC_PROMPT
 # review_prompt = """..."""    # the prompt of a review agent (8.17); default: DEFAULT_REVIEW_PROMPT
+# branch_review_prompt = """...""" # the prompt of a branch review agent (bdm review --branch, 8.17); default: DEFAULT_BRANCH_REVIEW_PROMPT
 
 [ui]
 default_view = "agent"         # agent or details

@@ -111,6 +111,33 @@ pub const REVIEW_SYSTEM_PROMPT: &str = "\
 You run as a review agent under bdm, a terminal UI for beads. You review pull request #{number}. \
 The operator can see your terminal output and can send you prompts.";
 
+/// The default prompt template of a branch review session: the review of a
+/// local branch without a pull request (`bdm review --branch`, ARCHITECTURE
+/// 8.17). The placeholders are `{branch}`, `{base}`, `{commit}`, `{bead}`
+/// and `{findings}` (see [`crate::agent::prompt`]).
+pub const DEFAULT_BRANCH_REVIEW_PROMPT: &str = "\
+You review the branch `{branch}`. The branch has no pull request.
+The worktree has the head commit {commit} of the branch checked out, without a branch. The base branch is `{base}`.
+{bead}
+
+Follow these steps:
+
+1. Read the commits and the change: `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`. When `{base}` does not exist, use `origin/{base}`.
+2. Read the instructions of the repository (for example AGENTS.md or CLAUDE.md). Check the change against them.
+3. Find bugs, security problems, missing tests and unclear code. For each finding, give the file, the line, the problem and a fix. Give the most important findings first.
+4. You can run the build, the tests and the linters of the repository.
+
+Do not change the files of the worktree. Do not commit. Do not push.
+
+{findings}
+";
+
+/// The system prompt of a branch review session. `{branch}` is the
+/// reviewed branch.
+pub const BRANCH_REVIEW_SYSTEM_PROMPT: &str = "\
+You run as a review agent under bdm, a terminal UI for beads. You review the branch `{branch}`. \
+The operator can see your terminal output and can send you prompts.";
+
 /// The default system prompt template. `{id}` and `{title}` are placeholders.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 You run as an agent under bdm, a terminal UI for beads. You work on bead {id}. \
@@ -468,6 +495,10 @@ pub struct AgentConfig {
     /// The prompt template of a review session (ARCHITECTURE 8.17), with
     /// the placeholders of [`DEFAULT_REVIEW_PROMPT`].
     pub review_prompt: String,
+    /// The prompt template of a branch review session (`bdm review
+    /// --branch`, ARCHITECTURE 8.17), with the placeholders of
+    /// [`DEFAULT_BRANCH_REVIEW_PROMPT`].
+    pub branch_review_prompt: String,
     /// The `BEADS_ACTOR` value for the agent, with the placeholders `{id}`,
     /// `{agent}` and `{session}`. `None` does not set the variable.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -486,6 +517,7 @@ impl Default for AgentConfig {
             epic_prompt: None,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
             review_prompt: DEFAULT_REVIEW_PROMPT.to_string(),
+            branch_review_prompt: DEFAULT_BRANCH_REVIEW_PROMPT.to_string(),
             actor: None,
         }
     }
@@ -763,6 +795,7 @@ const AGENT_CONFIG_KEYS: &[&str] = &[
     "epic_prompt",
     "system_prompt",
     "review_prompt",
+    "branch_review_prompt",
     "actor",
 ];
 /// `bd_path` starts a program. bdm sends the bead data to `http_addr`, and
@@ -1044,6 +1077,24 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         let claude = config.agent_config("claude");
         assert_eq!(claude.epic_prompt.as_deref(), Some("project {id} {title}"));
+    }
+
+    #[test]
+    fn both_files_can_set_the_branch_review_prompt() {
+        let claude = Config::default().agent_config("claude");
+        assert_eq!(claude.branch_review_prompt, DEFAULT_BRANCH_REVIEW_PROMPT);
+        let global = "[agents.claude]\nbranch_review_prompt = \"global {branch}\"\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.branch_review_prompt, "global {branch}");
+        assert_eq!(claude.review_prompt, DEFAULT_REVIEW_PROMPT);
+
+        let project = "[agents.claude]\nbranch_review_prompt = \"project {base}\"\n";
+        let (config, warnings) = load(global, project);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let claude = config.agent_config("claude");
+        assert_eq!(claude.branch_review_prompt, "project {base}");
     }
 
     #[test]

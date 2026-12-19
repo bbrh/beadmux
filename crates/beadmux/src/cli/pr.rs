@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use beadmux_beads::BeadId;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{Runtime, SessionView};
-use beadmux_core::{CoreError, WorktreeState, worktree};
+use beadmux_core::{CoreError, WorktreeState};
 
 use crate::context::{AppContext, workspace_bd};
 use crate::pull_request::{self, CommentOutcome, Target, comment_text};
@@ -25,18 +25,16 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
         .clone()
         .ok_or_else(|| CoreError::NoWorktree(name.clone()))?;
     if tree.branch.is_empty() {
+        let review = match &view.session.branch_review {
+            Some(review) => format!("the branch {}", review.branch),
+            None => "a pull request".to_owned(),
+        };
         anyhow::bail!(
-            "the agent session {name} reviews a pull request in a worktree without a branch, \
-             so it has no branch for a pull request"
+            "the agent session {name} reviews {review} in a worktree without a branch, so it \
+             has no branch for a pull request"
         );
     }
-    let base = match base {
-        Some(base) => base,
-        None => {
-            let setting = ctx.config.agent.base_branch.as_deref();
-            worktree::base_branch(&ctx.project_root, setting).await?
-        }
-    };
+    let base = runtime.base_branch(base.as_deref()).await?;
     if let Some(WorktreeState::Known(counts)) = &view.worktree_state
         && counts.uncommitted() > 0
     {
@@ -131,6 +129,7 @@ mod tests {
                 ended_at: None,
                 exit_code: None,
                 review: None,
+                branch_review: None,
                 worktree: worktree.then(|| Worktree {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: format!("bead/{name}"),

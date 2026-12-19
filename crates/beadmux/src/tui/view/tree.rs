@@ -235,9 +235,9 @@ fn select_band(x: u16, y: u16, width: u16, buf: &mut Buffer) {
 }
 
 /// Draws the lines of the project section above the beads: a title, a row
-/// for each project session in the window, and a rule. The row of a helper
-/// session is below the row of its owner. Without a project session, one
-/// row starts a session.
+/// for each project session and each branch review session in the window,
+/// and a rule. The row of a helper session is below the row of its owner.
+/// Without a session, one row starts a project session.
 fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) {
     let width = usize::from(area.width);
     let sessions = app.project_sessions();
@@ -518,11 +518,10 @@ fn terminal_line(
 /// The parts of a project session row before the layout.
 struct SessionRow {
     status: AgentStatus,
-    /// The custom name, else the pane title, else the agent and the start
-    /// time.
+    /// The custom name, else the pane title, else `review <branch>` for a
+    /// branch review session, else the agent and the start time.
     label: String,
-    /// The session has no custom name and no pane title, so the label is
-    /// the agent and the start time.
+    /// The label is the agent and the start time.
     fallback: bool,
     /// The time since the last activity, for example `4m`.
     age: String,
@@ -533,9 +532,10 @@ struct SessionRow {
 
 impl SessionRow {
     fn new(app: &App, view: &SessionView, helper: bool, selected: bool) -> Self {
-        let (label, fallback) = match view.title() {
-            Some(title) => (title.to_owned(), false),
-            None => {
+        let (label, fallback) = match (view.title(), &view.session.branch_review) {
+            (Some(title), _) => (title.to_owned(), false),
+            (None, Some(review)) => (format!("review {}", review.branch), false),
+            (None, None) => {
                 let started = app.started_text(view);
                 (format!("{} · {started}", view.session.agent), true)
             }
