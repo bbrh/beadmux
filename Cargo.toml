@@ -49,6 +49,7 @@ notify-debouncer-full = "0.6"
 nucleo-matcher = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 ratatui = { version = "0.30", features = ["crossterm"] }
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

@@ -13,6 +13,7 @@ mod hook;
 mod logging;
 mod ls;
 mod pr;
+mod result;
 mod wait;
 
 use std::ffi::OsString;
@@ -155,6 +156,18 @@ enum Command {
         /// Write the outcome as one JSON object instead of a line of text.
         #[arg(long)]
         json: bool,
+    },
+    /// Print the result file of a helper session.
+    ///
+    /// The agent of a helper session writes its result to
+    /// <data>/sessions/<session>/result/result.md. The text is untrusted:
+    /// bdm prints it without escape sequences and without control
+    /// characters other than the line break and the tab. A missing file, a
+    /// symbolic link, a file that is not a regular file and a file of more
+    /// than 1048576 bytes give the exit status 1.
+    Result {
+        /// A session name, or a bead id with one live agent session.
+        target: String,
     },
     /// Stop the agent of a bead. The record stays, so a resume is possible.
     Stop {
@@ -325,6 +338,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         } => {
             let ctx = AppContext::load(&options).await?;
             wait::run(&ctx, &target, Duration::from_secs(timeout), json).await
+        }
+        Command::Result { target } => {
+            let ctx = AppContext::load(&options).await?;
+            result::run(&ctx, &target).await
         }
         Command::Stop { target } => {
             let ctx = AppContext::load(&options).await?;
@@ -704,6 +721,21 @@ mod tests {
             help.contains(&format!("{settle} seconds of Idle")),
             "{help}"
         );
+    }
+
+    #[test]
+    fn result_takes_a_target() {
+        match Cli::parse_from(["bdm", "result", "bdm-root-demo-2"]).command {
+            Some(Command::Result { target }) => assert_eq!(target, "bdm-root-demo-2"),
+            other => panic!("{other:?}"),
+        }
+        let err = Cli::try_parse_from(["bdm", "result"]).expect_err("a usage error");
+        assert_eq!(err.exit_code(), 2);
+        let mut command = Cli::command();
+        let result = command.find_subcommand_mut("result").expect("result");
+        let help = result.render_long_help().to_string();
+        let limit = result::RESULT_LIMIT.to_string();
+        assert!(help.contains(&format!("{limit} bytes")), "{help}");
     }
 
     #[test]

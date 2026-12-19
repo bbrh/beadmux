@@ -15,6 +15,12 @@ Codex.
   - Its own Dolt root `<data>/sessions/<name>/dolt` (`DOLT_ROOT_PATH`). The
     embedded Dolt of `bd` writes its global configuration there, and not in
     `~/.dolt`.
+  - For a helper session (a session that the agent of a project session
+    started, see [the guide](guide.md#the-project-root)): its result
+    directory `<data>/sessions/<name>/result`. The agent writes its result
+    file `result.md` there with a shell command. The other files of the
+    session directory, for example the settings file with the sandbox
+    settings, stay out of reach.
   - The git objects, the branches `bead/*` and the administrative directory
     of the worktree. A branch that you chose in the start window or with
     `bdm start --branch`, for example `bug/abc-123`, adds the branches in
@@ -317,6 +323,19 @@ conversation of the agent continues.
   `.bdm/worktrees/`. It can write to the `bead/*` branches of other
   sessions. With a chosen branch, it can also write to the other branches
   in the directory of that branch, for example `bug/*`.
+- The result file of a helper session is untrusted text, and `bdm result`
+  reads it outside the sandbox. The agent can put a symbolic link, a FIFO
+  or a hard link in its result directory. `bdm result` does not follow a
+  symbolic link, and prints only a regular file with one link and at most
+  1 MiB. It removes the escape sequences and the control characters other
+  than the line break and the tab. A check on macOS in the Bash sandbox of
+  Claude Code 2.1.353: the sandbox refuses a hard link in a write path to a
+  file outside the write paths, also to a file that the agent can read.
+  Nobody checked this for Codex and for Linux, but the link check of
+  `bdm result` applies there too.
+- The file tools of Claude Code write only in the working directory, so
+  they can refuse the result file of a helper session. The first prompt of
+  a helper session tells the agent to write the file with a shell command.
 - In the `bd` server mode, `bd` connects to its Dolt server, and the
   sandbox blocks this connection without a rule. Without a rule, a
   sandboxed start stops with an error, and `bdm doctor` shows a warning.

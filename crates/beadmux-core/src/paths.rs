@@ -17,6 +17,9 @@ pub const CONFIG_DIR_ENV: &str = "BDM_CONFIG_DIR";
 pub const DATA_DIR_ENV: &str = "BDM_DATA_DIR";
 /// The name of the project configuration file in the project root.
 pub const PROJECT_CONFIG_FILE: &str = ".bdm.toml";
+/// The name of the result file in the result directory of a session
+/// ([`Paths::session_result_dir`]).
+pub const RESULT_FILE_NAME: &str = "result.md";
 
 /// The configuration directory and the data directory of `bdm`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +132,20 @@ impl Paths {
     /// a sandboxed session.
     pub fn session_dolt_dir(&self, session: &str) -> PathBuf {
         self.session_dir(session).join("dolt")
+    }
+
+    /// `<data>/sessions/<session>/result`, the result directory of a helper
+    /// session (ARCHITECTURE 8.20). The sandbox of a helper session can
+    /// write it. The other files of the session directory stay out of reach.
+    pub fn session_result_dir(&self, session: &str) -> PathBuf {
+        self.session_dir(session).join("result")
+    }
+
+    /// `<data>/sessions/<session>/result/result.md`, the result file of a
+    /// helper session. The agent writes its result there, and `bdm result`
+    /// prints it.
+    pub fn session_result_file(&self, session: &str) -> PathBuf {
+        self.session_result_dir(session).join(RESULT_FILE_NAME)
     }
 
     /// `<data>/projects/<hash>`. The hash comes from the canonical workspace path.
@@ -264,6 +281,14 @@ mod tests {
         assert_eq!(
             paths.session_settings_file("bdm-x_1"),
             Path::new("/d/sessions/bdm-x_1/settings.json")
+        );
+        assert_eq!(
+            paths.session_result_dir("bdm-x_1"),
+            Path::new("/d/sessions/bdm-x_1/result")
+        );
+        assert_eq!(
+            paths.session_result_file("bdm-x_1"),
+            Path::new("/d/sessions/bdm-x_1/result/result.md")
         );
         assert_eq!(
             project_config_file(Path::new("/repo")),

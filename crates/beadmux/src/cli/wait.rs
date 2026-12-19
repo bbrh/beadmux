@@ -1,11 +1,14 @@
 //! `bdm wait <bead|session>`: blocks until the agent of a session ends its
 //! turn, shows a dialog or exits (ARCHITECTURE 8.20). It needs no TUI.
+//! The JSON output also gives the result file of the session when it
+//! exists, for `bdm result`.
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, SessionView, WaitState};
-use beadmux_core::{AgentStatus, CoreError};
+use beadmux_core::{AgentStatus, CoreError, Paths};
 use serde::Serialize;
 use tokio::time::MissedTickBehavior;
 
@@ -68,11 +71,13 @@ async fn wait(runtime: &Runtime, name: &str, timeout: Duration) -> anyhow::Resul
         let ended = state.observe(view.status, now).is_some();
         let timed_out = !ended && now.saturating_duration_since(started) >= timeout;
         if ended || timed_out {
+            let result_file = result_file(runtime.paths(), name);
             return Ok(Outcome {
                 session: view.session.name,
                 status: view.status,
                 timed_out,
                 timeout,
+                result_file,
             });
         }
         timer.tick().await;
@@ -88,6 +93,13 @@ fn session(runtime: &Runtime, name: &str) -> Result<SessionView, CoreError> {
         .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))
 }
 
+/// The result file of the session `name` when an entry with its name
+/// exists (ARCHITECTURE 8.20). `bdm result` checks the entry.
+fn result_file(paths: &Paths, name: &str) -> Option<PathBuf> {
+    let path = paths.session_result_file(name);
+    std::fs::symlink_metadata(&path).is_ok().then_some(path)
+}
+
 /// The outcome of a wait.
 #[derive(Debug, Clone, PartialEq)]
 struct Outcome {
@@ -97,6 +109,9 @@ struct Outcome {
     timed_out: bool,
     /// The time limit of the wait.
     timeout: Duration,
+    /// The result file of the session at the end of the wait, when it
+    /// exists.
+    result_file: Option<PathBuf>,
 }
 
 /// The outcome of a wait in the JSON output.
@@ -109,6 +124,8 @@ struct JsonOutcome<'a> {
     /// The exit code of an agent that exited, when it is known, else `null`.
     exit_code: Option<i32>,
     timed_out: bool,
+    /// The absolute path of the result file when it exists, else `null`.
+    result_file: Option<&'a Path>,
 }
 
 impl Outcome {
@@ -129,6 +146,7 @@ impl Outcome {
                 _ => None,
             },
             timed_out: self.timed_out,
+            result_file: self.result_file.as_deref(),
         })
     }
 
@@ -170,6 +188,7 @@ mod tests {
             status,
             timed_out,
             timeout: Duration::from_secs(1800),
+            result_file: None,
         }
     }
 
@@ -179,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn the_json_output_is_one_object_with_four_fields() {
+    fn the_json_output_is_one_object_with_five_fields() {
         let exited = outcome(AgentStatus::Exited { code: Some(3) }, false);
         assert_eq!(
             json(&exited),
@@ -188,6 +207,7 @@ mod tests {
                 "status": "exited",
                 "exit_code": 3,
                 "timed_out": false,
+                "result_file": null,
             })
         );
         let running = outcome(AgentStatus::Running, true);
@@ -198,6 +218,7 @@ mod tests {
                 "status": "running",
                 "exit_code": null,
                 "timed_out": true,
+                "result_file": null,
             })
         );
         let idle = json(&outcome(AgentStatus::Idle, false));
@@ -205,6 +226,25 @@ mod tests {
         assert_eq!(idle["exit_code"], serde_json::Value::Null);
         let unknown = json(&outcome(AgentStatus::Exited { code: None }, false));
         assert_eq!(unknown["exit_code"], serde_json::Value::Null);
+        let result = "/d/sessions/bdm-root-demo-2/result/result.md";
+        let with_result = Outcome {
+            result_file: Some(PathBuf::from(result)),
+            ..outcome(AgentStatus::Idle, false)
+        };
+        assert_eq!(json(&with_result)["result_file"], result);
+    }
+
+    #[test]
+    fn the_result_file_is_in_the_outcome_only_when_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("c"), dir.path().join("d"));
+        let name = "bdm-root-demo-2";
+        assert_eq!(result_file(&paths, name), None);
+        let file = paths.session_result_file(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert_eq!(result_file(&paths, name), None);
+        std::fs::write(&file, "Result.\n").unwrap();
+        assert_eq!(result_file(&paths, name), Some(file));
     }
 
     #[test]

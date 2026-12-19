@@ -34,7 +34,10 @@
 //! A helper session (ARCHITECTURE 8.20) is a session that a project session
 //! started with `bdm`. Its record has the owner: the name of that project
 //! session. [`Runtime::check_caller`] gives the owner, and refuses a helper
-//! session as the caller. tmux does not keep the owner. `bdm wait` runs
+//! session as the caller. tmux does not keep the owner. A helper session
+//! gets the result note at the end of its first prompt, and its sandbox can
+//! write its result directory. Each start removes the old result directory
+//! of its session name ([`prepare_result_dir`]). `bdm wait` runs
 //! [`Runtime::refresh`] one time each second, and [`WaitState`] decides from
 //! the status when the wait ends. The status trackers of the runtime keep
 //! their state between these ticks.
@@ -940,9 +943,13 @@ impl Runtime {
         };
         self.clear_dead_session(&state, &name).await?;
 
+        let helper = owner.is_some();
         let rules = if sandboxed {
             let (tree, git) = (worktree.as_ref(), git_dirs.as_ref());
-            Some(self.sandbox_rules(def, &name, &workdir, tree, git).await?)
+            Some(
+                self.sandbox_rules(def, &name, &workdir, tree, git, helper)
+                    .await?,
+            )
         } else {
             None
         };
@@ -974,8 +981,11 @@ impl Runtime {
             branch: worktree.as_ref().map(|tree| tree.branch.as_str()),
             model: model.as_deref(),
             effort: effort.as_deref(),
+            owner: owner.as_deref(),
         })?;
-        let plan = self.write_launch_files(plan, &name).await?;
+        let plan = self
+            .write_launch_files(plan, &name, LaunchMode::Start, helper)
+            .await?;
 
         let record = AgentSession {
             name: name.clone(),
@@ -1093,6 +1103,7 @@ impl Runtime {
             record.agent_session_id = Some(id);
         }
         let agent_config = inner.config.agent_config(&record.agent);
+        let helper = record.owner.is_some();
         let rules = if self.sandboxed(&record) {
             let git = match sandbox_git {
                 Some(git) => git,
@@ -1102,8 +1113,9 @@ impl Runtime {
                 }
             };
             let tree = record.worktree.as_ref();
+            let workdir = &record.workdir;
             Some(
-                self.sandbox_rules(def, name, &record.workdir, tree, git.as_ref())
+                self.sandbox_rules(def, name, workdir, tree, git.as_ref(), helper)
                     .await?,
             )
         } else {
@@ -1144,9 +1156,12 @@ impl Runtime {
             branch: record.worktree.as_ref().map(|tree| tree.branch.as_str()),
             model: record.model.as_deref(),
             effort: record.effort.as_deref(),
+            owner: record.owner.as_deref(),
         })?;
         self.clear_dead_session(&state, name).await?;
-        let plan = self.write_launch_files(plan, name).await?;
+        let plan = self
+            .write_launch_files(plan, name, LaunchMode::Resume, helper)
+            .await?;
 
         record.resumed_at = Some(Utc::now());
         record.ended_at = None;
@@ -1537,6 +1552,12 @@ impl Runtime {
         &self.inner.options
     }
 
+    /// The directories of `bdm`, for example for the result file of a
+    /// session ([`Paths::session_result_file`]).
+    pub fn paths(&self) -> &Paths {
+        &self.inner.paths
+    }
+
     fn capture_opts(&self, name: &str, request: CaptureRequest) -> Result<CaptureOpts> {
         if self.view(name).is_none() && self.terminal(name).is_none() {
             return Err(CoreError::UnknownSession(name.to_owned()));
@@ -1820,7 +1841,9 @@ impl Runtime {
 
     /// The sandbox rules of the session `name` in `workdir`.
     /// A worktree session gets the directories of the branch refs and the
-    /// reflogs that the sandbox opens ([`make_branch_dirs`]).
+    /// reflogs that the sandbox opens ([`make_branch_dirs`]). A helper
+    /// session (`helper`, a session with an owner) can also write its result
+    /// directory ([`Paths::session_result_dir`]).
     async fn sandbox_rules(
         &self,
         def: &crate::AgentDef,
@@ -1828,11 +1851,13 @@ impl Runtime {
         workdir: &Path,
         tree: Option<&Worktree>,
         git: Option<&worktree::GitDirs>,
+        helper: bool,
     ) -> Result<SandboxRules> {
         let inner = &self.inner;
         let branch = tree
             .filter(|tree| tree.chosen)
             .map(|tree| tree.branch.as_str());
+        let result_dir = helper.then(|| inner.paths.session_result_dir(name));
         if let (Some(_), Some(git)) = (tree, git) {
             let (common, branch) = (git.common.clone(), branch.map(str::to_owned));
             blocking(move || make_branch_dirs(&common, branch.as_deref())).await?;
@@ -1848,6 +1873,7 @@ impl Runtime {
             workdir,
             workspace: &inner.options.workspace,
             dolt_root: &inner.paths.session_dolt_dir(name),
+            result_dir: result_dir.as_deref(),
             worktree: tree.map(|tree| tree.path.as_path()),
             branch,
             git,
@@ -1882,7 +1908,14 @@ impl Runtime {
     /// Writes the hook settings of a launch plan and deletes the old hook
     /// record of the session, on a blocking thread. A sandboxed session also
     /// gets its Dolt root: bubblewrap cannot bind a path that does not exist.
-    async fn write_launch_files(&self, plan: LaunchPlan, name: &str) -> Result<LaunchPlan> {
+    /// The result directory follows [`prepare_result_dir`].
+    async fn write_launch_files(
+        &self,
+        plan: LaunchPlan,
+        name: &str,
+        mode: LaunchMode,
+        helper: bool,
+    ) -> Result<LaunchPlan> {
         let (paths, name) = (self.inner.paths.clone(), name.to_owned());
         blocking(move || {
             plan.write_files()?;
@@ -1890,6 +1923,7 @@ impl Runtime {
                 let dir = paths.session_dolt_dir(&name);
                 std::fs::create_dir_all(&dir).map_err(io_err("create", dir.clone()))?;
             }
+            prepare_result_dir(&paths.session_result_dir(&name), mode, helper)?;
             delete_hook_record(&paths, &name)?;
             Ok(plan)
         })
@@ -2011,6 +2045,31 @@ fn owner_of_caller(caller: &AgentSession) -> Result<Option<String>> {
         });
     }
     Ok(caller.is_project().then(|| caller.name.clone()))
+}
+
+/// Prepares the result directory `dir` of a session before its agent starts
+/// (ARCHITECTURE 8.20). A start removes the old directory, so the result
+/// file of an older session with the same name does not stay. A resume
+/// keeps the result file. An entry that is not a directory goes away: the
+/// sandbox of the agent would follow a symbolic link there. A helper session
+/// (`helper`) then gets the directory, because bubblewrap cannot bind a path
+/// that does not exist.
+fn prepare_result_dir(dir: &Path, mode: LaunchMode, helper: bool) -> Result<()> {
+    let is_dir = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => Some(meta.is_dir()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(io_err("read", dir.to_path_buf())(err)),
+    };
+    let removed = match is_dir {
+        Some(true) if mode == LaunchMode::Start => std::fs::remove_dir_all(dir),
+        Some(false) => std::fs::remove_file(dir),
+        _ => Ok(()),
+    };
+    removed.map_err(io_err("delete", dir.to_path_buf()))?;
+    if helper {
+        std::fs::create_dir_all(dir).map_err(io_err("create", dir.to_path_buf()))?;
+    }
+    Ok(())
 }
 
 /// The wrapper of a start: the setting `agent.wrapper`. A project session
@@ -2229,5 +2288,45 @@ mod tests {
         assert!(start_wrapper("", Some(&review), true, &current).is_empty());
         assert!(start_wrapper("x.1", None, true, &current).is_empty());
         assert!(start_wrapper("", None, false, &current).is_empty());
+    }
+
+    #[test]
+    fn a_start_removes_the_old_result_and_a_resume_keeps_it() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("sessions/bdm-x_1/result");
+        let file = dir.join("result.md");
+        // A helper session gets an empty directory.
+        prepare_result_dir(&dir, LaunchMode::Start, true).unwrap();
+        assert!(dir.is_dir());
+        std::fs::write(&file, "old result\n").unwrap();
+        prepare_result_dir(&dir, LaunchMode::Resume, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old result\n");
+        prepare_result_dir(&dir, LaunchMode::Start, true).unwrap();
+        assert!(dir.is_dir() && !file.exists());
+        // A start without an owner removes the old result and makes no
+        // directory.
+        std::fs::write(&file, "old result\n").unwrap();
+        prepare_result_dir(&dir, LaunchMode::Start, false).unwrap();
+        assert!(!dir.exists());
+        prepare_result_dir(&dir, LaunchMode::Resume, false).unwrap();
+        assert!(!dir.exists());
+
+        // A symbolic link in place of the directory goes, and its target
+        // stays.
+        let outside = base.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("result.md"), "secret\n").unwrap();
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            std::os::unix::fs::symlink(&outside, &dir).unwrap();
+            prepare_result_dir(&dir, mode, true).unwrap();
+            let meta = std::fs::symlink_metadata(&dir).unwrap();
+            assert!(meta.is_dir() && !file.exists(), "{mode:?}");
+            assert!(outside.join("result.md").is_file(), "{mode:?}");
+            std::fs::remove_dir(&dir).unwrap();
+        }
+        // A file in place of the directory goes too.
+        std::fs::write(&dir, "file").unwrap();
+        prepare_result_dir(&dir, LaunchMode::Resume, true).unwrap();
+        assert!(dir.is_dir());
     }
 }

@@ -166,6 +166,7 @@ dependencies = [
  "insta",
  "pulldown-cmark",
  "ratatui",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
