@@ -295,6 +295,7 @@ fn start_produces_a_command_with_the_pane_size() {
             no_wrapper: false,
             branch: None,
             no_prompt: false,
+            project_prompt: None,
             model: None,
             effort: None,
         },
@@ -2118,6 +2119,7 @@ fn a_second_agent_needs_a_confirmation() {
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        project_prompt: None,
         model: None,
         effort: None,
     };
@@ -3846,6 +3848,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         no_wrapper: false,
         branch: None,
         no_prompt: false,
+        project_prompt: None,
         model: None,
         effort: None,
     };

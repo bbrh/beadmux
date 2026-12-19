@@ -35,7 +35,7 @@ const NONE_CELL: &str = "-";
 /// A cell with an unknown value: the git state of the worktree is unknown.
 const UNKNOWN_CELL: &str = "?";
 
-/// One session in the JSON output.
+/// One session in the JSON output. `bdm start --json` prints one row.
 #[derive(Debug, Serialize)]
 struct JsonRow<'a> {
     /// `null` for a project session, and for a review session of a pull
@@ -71,43 +71,54 @@ struct JsonRow<'a> {
     ended_at: Option<DateTime<Utc>>,
 }
 
+impl<'a> JsonRow<'a> {
+    /// The row of `view` at the time `now`.
+    fn of(view: &'a SessionView, now: DateTime<Utc>) -> Self {
+        let session = &view.session;
+        let counts = counts(view);
+        JsonRow {
+            bead_id: (!session.bead_id.is_empty()).then_some(session.bead_id.as_str()),
+            review: session.review.as_ref().map(|review| review.number),
+            session: &session.name,
+            agent: &session.agent,
+            status: view.status.label().to_lowercase(),
+            exit_code: match view.status {
+                AgentStatus::Exited { code } => code,
+                _ => None,
+            },
+            attached: view.attached,
+            age_secs: (now - session.run_started_at()).num_seconds().max(0),
+            agent_session_id: session.agent_session_id.as_deref(),
+            workdir: &session.workdir,
+            worktree: session.worktree.as_ref().map(|tree| tree.path.as_path()),
+            branch: session
+                .worktree
+                .as_ref()
+                .map(|tree| tree.branch.as_str())
+                .filter(|branch| !branch.is_empty()),
+            changed_files: counts.map(|c| c.changed_files),
+            untracked_files: counts.map(|c| c.untracked_files),
+            unmerged_commits: counts.map(|c| c.unmerged_commits),
+            base: counts.map(|c| c.base.as_str()),
+            created_at: session.created_at,
+            resumed_at: session.resumed_at,
+            ended_at: session.ended_at,
+        }
+    }
+}
+
 fn render_json(sessions: &[SessionView], now: DateTime<Utc>) -> serde_json::Result<String> {
-    let rows: Vec<JsonRow<'_>> = sessions
-        .iter()
-        .map(|view| {
-            let session = &view.session;
-            let counts = counts(view);
-            JsonRow {
-                bead_id: (!session.bead_id.is_empty()).then_some(session.bead_id.as_str()),
-                review: session.review.as_ref().map(|review| review.number),
-                session: &session.name,
-                agent: &session.agent,
-                status: view.status.label().to_lowercase(),
-                exit_code: match view.status {
-                    AgentStatus::Exited { code } => code,
-                    _ => None,
-                },
-                attached: view.attached,
-                age_secs: (now - session.run_started_at()).num_seconds().max(0),
-                agent_session_id: session.agent_session_id.as_deref(),
-                workdir: &session.workdir,
-                worktree: session.worktree.as_ref().map(|tree| tree.path.as_path()),
-                branch: session
-                    .worktree
-                    .as_ref()
-                    .map(|tree| tree.branch.as_str())
-                    .filter(|branch| !branch.is_empty()),
-                changed_files: counts.map(|c| c.changed_files),
-                untracked_files: counts.map(|c| c.untracked_files),
-                unmerged_commits: counts.map(|c| c.unmerged_commits),
-                base: counts.map(|c| c.base.as_str()),
-                created_at: session.created_at,
-                resumed_at: session.resumed_at,
-                ended_at: session.ended_at,
-            }
-        })
-        .collect();
+    let rows: Vec<JsonRow<'_>> = sessions.iter().map(|view| JsonRow::of(view, now)).collect();
     serde_json::to_string_pretty(&rows)
+}
+
+/// One session as one JSON object, with the fields of one row of
+/// [`render_json`].
+pub(super) fn render_json_row(
+    view: &SessionView,
+    now: DateTime<Utc>,
+) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&JsonRow::of(view, now))
 }
 
 /// The result of the last worktree check, when it is known.
@@ -411,5 +422,29 @@ x.1        bdm-x_1        Running  4m
         assert_eq!(value[1]["exit_code"], 1);
         assert_eq!(value[1]["agent_session_id"], SESSION_ID);
         assert_eq!(render_json(&[], now()).unwrap(), "[]");
+    }
+
+    #[test]
+    fn one_json_row_is_the_object_of_the_list() {
+        let mut project = view("", AgentStatus::Starting, TimeDelta::seconds(1));
+        project.session.name = "bdm-root-repo".to_owned();
+        let sessions = [
+            view("a.1", AgentStatus::Idle, TimeDelta::seconds(30)),
+            project,
+        ];
+        let list: serde_json::Value =
+            serde_json::from_str(&render_json(&sessions, now()).unwrap()).unwrap();
+        for (index, view) in sessions.iter().enumerate() {
+            let row: serde_json::Value =
+                serde_json::from_str(&render_json_row(view, now()).unwrap()).unwrap();
+            assert!(row.is_object(), "{row}");
+            assert_eq!(row, list[index]);
+        }
+        let row: serde_json::Value =
+            serde_json::from_str(&render_json_row(&sessions[1], now()).unwrap()).unwrap();
+        assert_eq!(row["session"], "bdm-root-repo");
+        assert_eq!(row["agent"], "claude");
+        assert_eq!(row["status"], "starting");
+        assert_eq!(row["bead_id"], serde_json::Value::Null);
     }
 }

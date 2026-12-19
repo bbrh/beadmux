@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::agent::prompt::PromptProblem;
+
 /// An error from `beadmux-core`.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -369,6 +371,11 @@ pub enum CoreError {
         /// What is wrong.
         reason: String,
     },
+    /// The first prompt of a project session is empty, too large, not
+    /// UTF-8 text, or has a NUL character
+    /// ([`crate::agent::prompt::check_prompt`]).
+    #[error("the prompt {0}")]
+    InvalidPrompt(PromptProblem),
 }
 
 /// The owner of the sessions of `bead_id` in a message: `bead <id>`, or

@@ -13,10 +13,12 @@
 //! A bead of the type `epic` gets the epic prompt template, other beads get
 //! the prompt template ([`prompt_template`]).
 //!
-//! A project session (an empty bead id) gets no prompt, no system prompt and
-//! no `BEADS_ACTOR`. It does not use the configured `args` and
-//! `permission_mode`. It gets the `project_permission_mode` of the agent
-//! definition, so its permission checks stay on. It never has a sandbox.
+//! A project session (an empty bead id) gets no system prompt and no
+//! `BEADS_ACTOR`. Its start gets the prompt of the caller
+//! ([`LaunchRequest::project_prompt`]) through `prompt_args`, else no
+//! prompt. It does not use the configured `args` and `permission_mode`. It
+//! gets the `project_permission_mode` of the agent definition, so its
+//! permission checks stay on. It never has a sandbox.
 //!
 //! Each session can have a model ([`LaunchRequest::model`]) and an effort
 //! level ([`LaunchRequest::effort`]), also a project session: they do not
@@ -70,7 +72,7 @@ use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::models::is_valid_model;
 use crate::agent::prompt::{
-    BeadBrief, ReviewBrief, clean_line, render_prompt, render_review_prompt,
+    BeadBrief, ReviewBrief, clean_line, project_prompt, render_prompt, render_review_prompt,
 };
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT, REVIEW_SYSTEM_PROMPT};
@@ -167,6 +169,11 @@ pub struct LaunchRequest<'a> {
     /// A start without the first prompt: the operator types it. The system
     /// prompt stays.
     pub no_prompt: bool,
+    /// The first prompt of a project session, for example the text of
+    /// `bdm start --project --prompt-file`. It is not a template
+    /// ([`project_prompt`]). `None`: no prompt. A resume, a bead session and
+    /// a review session ignore it.
+    pub project_prompt: Option<&'a str>,
     /// The branch of the session worktree, for the placeholder `{branch}`
     /// of the prompt. `None` or an empty branch gives `bead/<bead id>`.
     pub branch: Option<&'a str>,
@@ -275,7 +282,8 @@ impl LaunchPlan {
                 };
                 Some(render_prompt(template, req.bead_id, &branch, req.bead))
             }
-            (LaunchMode::Start | LaunchMode::Resume, _) => None,
+            (LaunchMode::Start, None) => req.project_prompt.map(project_prompt),
+            (LaunchMode::Resume, _) => None,
         };
 
         let command = req.config.command.as_deref().unwrap_or(&req.def.command);
@@ -857,6 +865,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            project_prompt: None,
             branch: None,
             model: None,
             effort: None,
@@ -1014,6 +1023,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            project_prompt: None,
             branch: None,
             model: None,
             effort: None,
@@ -1079,6 +1089,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            project_prompt: None,
             branch: None,
             model: None,
             effort: None,
@@ -1122,6 +1133,104 @@ mod tests {
         req.def = &def;
         let plan = LaunchPlan::build(&req).unwrap();
         assert!(!plan.argv.iter().any(|a| a == "--permission-mode"));
+    }
+
+    #[test]
+    fn a_project_session_gets_the_prompt_of_the_caller_as_one_argument() {
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let config = AgentConfig {
+            args: vec!["--dangerously-skip-permissions".to_string()],
+            permission_mode: Some("bypassPermissions".to_string()),
+            actor: Some("{agent}@{session}".to_string()),
+            ..AgentConfig::default()
+        };
+        // Placeholders, shell text and a trailing line break stay as they are.
+        let text = "Review {id} on {branch} with {prompt}: \"$(x)\" `y`;\n\n- one\n";
+        let cases = [
+            ("claude", vec![text.to_string()]),
+            ("codex", vec!["--".to_string(), text.to_string()]),
+            ("opencode", vec![format!("--prompt={text}")]),
+        ];
+        for (id, prompt_args) in cases {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            let mut req = LaunchRequest {
+                bead_id: "",
+                session_name: "bdm-root-repo",
+                model: Some("model-a"),
+                ..request(&def, &config, &paths, &brief, LaunchMode::Start)
+            };
+            let without = LaunchPlan::build(&req).unwrap();
+            assert_eq!(without.prompt, None, "{id}");
+            req.project_prompt = Some(text);
+            let with = LaunchPlan::build(&req).unwrap();
+            assert_eq!(with.prompt.as_deref(), Some(text), "{id}");
+            let mut expected = without.argv.clone();
+            expected.extend(prompt_args);
+            assert_eq!(with.argv, expected, "{id}");
+            assert_eq!(with.pane_argv, with.argv, "{id}");
+            assert_eq!(with.system_prompt, "", "{id}");
+            assert!(with.env.iter().all(|(key, _)| key != BEADS_ACTOR_ENV));
+            // The other parts of the plan do not change.
+            let rest = LaunchPlan {
+                argv: without.argv.clone(),
+                pane_argv: without.pane_argv.clone(),
+                prompt: None,
+                ..with
+            };
+            assert_eq!(rest, without, "{id}");
+
+            // A resume gives no prompt.
+            req.mode = LaunchMode::Resume;
+            let resumed = LaunchPlan::build(&req).unwrap();
+            req.project_prompt = None;
+            assert_eq!(resumed, LaunchPlan::build(&req).unwrap(), "{id}");
+        }
+
+        // A leading `-` gets a space, so the agent does not read an option.
+        let def = claude();
+        let req = LaunchRequest {
+            bead_id: "",
+            project_prompt: Some("--dangerously-skip-permissions"),
+            ..request(&def, &config, &paths, &brief, LaunchMode::Start)
+        };
+        let plan = LaunchPlan::build(&req).unwrap();
+        assert_eq!(
+            plan.argv.last().map(String::as_str),
+            Some(" --dangerously-skip-permissions")
+        );
+        assert_eq!(
+            plan.argv
+                .iter()
+                .filter(|a| a.contains("--dangerously-skip-permissions"))
+                .count(),
+            1
+        );
+
+        // A bead session and a review session keep their own prompts.
+        let bead = LaunchRequest {
+            project_prompt: Some(text),
+            ..request(&def, &config, &paths, &brief, LaunchMode::Start)
+        };
+        let plan = LaunchPlan::build(&bead).unwrap();
+        assert!(
+            plan.prompt
+                .is_some_and(|prompt| prompt.starts_with("You work on bead bdtest-hkd.2"))
+        );
+        let review = ReviewBrief {
+            number: 7,
+            ..ReviewBrief::default()
+        };
+        let reviewed = LaunchRequest {
+            bead_id: "",
+            review: Some(&review),
+            ..bead
+        };
+        let plan = LaunchPlan::build(&reviewed).unwrap();
+        assert!(
+            plan.prompt
+                .is_some_and(|prompt| prompt.starts_with("You review pull request #7"))
+        );
     }
 
     /// The index of the elements `args` in `argv`.
@@ -2043,6 +2152,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            project_prompt: None,
             branch: None,
             model: None,
             effort: None,
@@ -2243,6 +2353,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            project_prompt: None,
             branch: None,
             model: None,
             effort: None,
@@ -2568,6 +2679,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            project_prompt: None,
             branch: None,
             model: None,
             effort: None,
@@ -2603,6 +2715,7 @@ mod tests {
             wrapper: &[],
             wrapper_bdm: None,
             no_prompt: false,
+            project_prompt: None,
             branch: None,
             model: None,
             effort: None,

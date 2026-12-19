@@ -3427,6 +3427,7 @@ impl App {
             no_wrapper: false,
             branch: choice.branch,
             no_prompt: choice.no_prompt,
+            project_prompt: None,
             model: choice.model,
             effort: choice.effort,
         }

@@ -57,13 +57,25 @@ enum Command {
         #[arg(long, conflicts_with_all = ["bead", "another"])]
         next: bool,
         /// Start a project session: an agent in the project root, without a
-        /// bead and without a prompt. It never has a worktree, and it keeps
-        /// the permission checks of the agent.
+        /// bead. It gets no prompt, except with --prompt-file. It never has
+        /// a worktree, and it keeps the permission checks of the agent.
         #[arg(
             long,
             conflicts_with_all = ["bead", "next", "worktree", "no_worktree"]
         )]
         project: bool,
+        /// The first prompt of a project session, from a UTF-8 text file. `-`
+        /// reads stdin. The agent gets the text without a change. The limit
+        /// is 8192 bytes.
+        // clap does not ask for an argument that conflicts with a given
+        // argument, so `requires` alone accepts a bead and --next.
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "project",
+            conflicts_with_all = ["bead", "next"]
+        )]
+        prompt_file: Option<PathBuf>,
         /// Run the agent in a new git worktree. Overrides `agent.worktree`.
         /// Outside git, the start fails.
         #[arg(long, overrides_with = "no_worktree")]
@@ -110,6 +122,10 @@ enum Command {
         /// prompt after `bdm attach`. bdm still claims the bead.
         #[arg(long, conflicts_with = "project")]
         no_prompt: bool,
+        /// Write the new session as one JSON object, with the fields of
+        /// `bdm ls --json`, instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// List the agent sessions of the workspace.
     Ls {
@@ -250,6 +266,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             effort,
             branch,
             no_prompt,
+            prompt_file,
+            json,
         } => {
             let target = start_target(bead, next, project)?;
             // The tool check and the runtime then use this agent.
@@ -269,6 +287,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 effort: effort.map(EffortChoice::Level),
                 branch,
                 no_prompt,
+                prompt_file,
+                json,
             };
             agent::start(&ctx, &args).await
         }
@@ -363,13 +383,16 @@ mod tests {
                 effort,
                 branch,
                 no_prompt,
+                prompt_file,
+                json,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
                 assert_eq!(agent, None);
                 assert_eq!(model, None);
                 assert_eq!(effort, None);
                 assert_eq!(branch, None);
-                assert!(!no_wrapper && !no_prompt);
+                assert_eq!(prompt_file, None);
+                assert!(!no_wrapper && !no_prompt && !json);
                 assert!(!project);
                 assert_eq!(
                     size,
@@ -553,6 +576,47 @@ mod tests {
         assert!(start(&["bdm", "start"]).is_err());
         assert!(start(&["bdm", "start", "x", "--next"]).is_err());
         assert!(start(&["bdm", "start", "--next", "--another"]).is_err());
+    }
+
+    #[test]
+    fn start_takes_a_prompt_file_only_with_project() {
+        for (file, expected) in [("task.md", "task.md"), ("-", "-")] {
+            let args = ["bdm", "start", "--project", "--prompt-file", file];
+            match Cli::parse_from(args).command {
+                Some(Command::Start {
+                    prompt_file: Some(path),
+                    project: true,
+                    ..
+                }) => assert_eq!(path, Path::new(expected)),
+                other => panic!("{other:?}"),
+            }
+        }
+        for bad in [
+            &["x", "--prompt-file", "task.md"][..],
+            &["--next", "--prompt-file", "task.md"],
+            &["--prompt-file", "task.md"],
+            &["--project", "--prompt-file"],
+        ] {
+            let args = [&["bdm", "start"], bad].concat();
+            let err = Cli::try_parse_from(&args).expect_err("a usage error");
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+        }
+        let mut command = Cli::command();
+        let start = command.find_subcommand_mut("start").expect("start");
+        let help = start.render_long_help().to_string();
+        let limit = beadmux_core::agent::prompt::PROMPT_LIMIT.to_string();
+        assert!(help.contains(&format!("{limit} bytes")), "{help}");
+    }
+
+    #[test]
+    fn start_takes_json_for_each_target() {
+        for target in [&["x"][..], &["--next"], &["--project"]] {
+            let cli = Cli::parse_from([&["bdm", "start", "--json"], target].concat());
+            assert!(
+                matches!(cli.command, Some(Command::Start { json: true, .. })),
+                "{target:?}"
+            );
+        }
     }
 
     #[test]

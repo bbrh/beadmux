@@ -34,7 +34,8 @@ It has a record in the session store. A bead can have more than one agent
 session.
 
 **Project session**: An agent session without a bead. It runs in the project
-root, gets no prompt and never has a worktree. Its bead id is empty (8.12).
+root and never has a worktree. It gets no prompt, except the text of
+`--prompt-file`. Its bead id is empty (8.12).
 
 **Worktree**: A linked git worktree that `bdm` makes for one agent session,
 with its own branch `bead/<id>`. The agent works in it, so its changes do not
@@ -1334,7 +1335,7 @@ for a project session. The operator types the first prompt. The system
 prompt stays, so the agent knows its bead. The TUI and `bdm start` still
 read and claim the bead before the start. A review agent can also start
 without its review prompt. `bdm start --project` refuses `--no-prompt`,
-because a project session never has a prompt.
+because a project session has no prompt without `--prompt-file` (8.12).
 
 **Epic prompt.** A bead of the type `epic` gets the epic prompt template,
 with the same placeholders. `BeadBrief.issue_type` has the type from
@@ -2055,21 +2056,25 @@ operator does with the agent directly. `P` in the TUI (9.7), the start
 window (`t`, or `Enter` on the start row) on the project section and
 `bdm start --project` start one with `Runtime::start_project_session_with`.
 The start window and the options `--agent <id>`, `--model <model>` and
-`--effort <level>` give the agent, the model and the effort. The start has
-these steps:
+`--effort <level>` give the agent, the model and the effort. The option
+`--prompt-file <file>` gives the first prompt (see "The prompt file" below).
+The start has these steps:
 
-1. Without `allow_more` (`--another`, or `y` in the TUI), refuse when a live
+1. With a prompt, refuse a prompt that `check_prompt` does not accept
+   (`CoreError::InvalidPrompt`).
+2. Without `allow_more` (`--another`, or `y` in the TUI), refuse when a live
    project session exists.
-2. Select the name `bdm-root-<project directory>`, else `-2`, `-3` and so
+3. Select the name `bdm-root-<project directory>`, else `-2`, `-3` and so
    on. The directory name keeps the names of two projects on one tmux
    server apart.
-3. Start the agent in the project root. A project session never has a
+4. Start the agent in the project root. A project session never has a
    worktree, also with `agent.worktree = true`.
 
 The launch plan of a project session differs from the plan of a bead:
 
-- There is no prompt and no system prompt. The operator types the first
-  prompt.
+- There is no system prompt. Without `--prompt-file`, there is no prompt,
+  and the operator types the first prompt. With `--prompt-file`, the prompt
+  is the text of the file.
 - There is no `BEADS_ACTOR`, because the operator is the actor. `BEADS_DIR`
   and `BDM_SESSION` stay, so `bd` and the hooks work.
 - The plan does not use `agents.<id>.args` and `agents.<id>.permission_mode`.
@@ -2086,7 +2091,46 @@ The launch plan of a project session differs from the plan of a bead:
 - The plan has no sandbox arguments. Claude Code thus loads all its
   setting sources, also `.claude/settings.json`, `.mcp.json` and
   `CLAUDE.md` of the project (8.13).
-- A resume follows the same rules.
+- A resume follows the same rules. A resume gives no prompt, as each
+  resume (8.8).
+
+**The prompt file.** `bdm start --project --prompt-file <file>` gives the
+text of the file to the agent as its first prompt. `-` reads stdin. The
+caller, for example the operator or a script, gives the task. The rules:
+
+- The text goes to the agent through `launch.prompt_args` of the agent
+  definition, as the prompt of a bead session (8.3): `claude … <text>`,
+  `codex … -- <text>` or `opencode --prompt=<text>`. The text is one argv
+  element (`LaunchRequest::project_prompt`).
+- The text is not a template: `bdm` expands no placeholder in it. `bdm`
+  does not change the text. Only a text that starts with `-` gets a space
+  before it, so that the agent does not read an option (8.4).
+- tmux starts the agent without a shell (8.3), so the text never goes into
+  a shell command (principle 6).
+- `bdm` stops before the start, with a message and without a session, for:
+  a file that it cannot read, bytes that are not UTF-8, an empty text, a
+  text with only whitespace, a text with a NUL character, and a text of
+  more than 8192 bytes (`PROMPT_LIMIT`). `bdm` reads at most one byte more
+  than the limit.
+- Only `--project` accepts `--prompt-file`. With a bead or with `--next`,
+  the option is a usage error (exit status 2).
+
+The size limit comes from tmux. One tmux command starts the agent with its
+whole argv, its environment and the tmux options of the session (8.3).
+The tmux client refuses a command when its arguments have more than about
+16 KiB together (the message `command too long`). The limit of 8 KiB keeps the
+other 8 KiB for the paths, the environment, the options and the other
+arguments. For a longer task, write the task to a file, and give a short
+prompt that names the file.
+
+**JSON output.** `bdm start --json` prints the new session as one JSON
+object with the fields of one row of `bdm ls --json`. It works for each
+target: a bead, `--next` and `--project`. stdout then has only the object,
+also without the line `Next ready bead`. Warnings and errors go to stderr.
+The status is the status after the start check of `bdm start`: a short wait
+and one monitor tick. The git fields (`changed_files`, `untracked_files`,
+`unmerged_commits` and `base`) are `null`, because no worktree check ran. An
+agent that exits at once gives exit status 1 and no object.
 
 The record has an empty bead id, and the tmux session has no `@bdm_bead`
 option. A tmux session of the workspace without `@bdm_bead` and without a

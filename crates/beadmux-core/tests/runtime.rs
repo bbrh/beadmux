@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use beadmux_core::agent::prompt::render_prompt;
+use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, render_prompt};
 use beadmux_core::config::DEFAULT_PROMPT;
 use beadmux_core::runtime::{
     BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
@@ -1716,6 +1716,82 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
             .iter()
             .all(|v| v.is_live() && v.session.is_project())
     );
+}
+
+#[tokio::test]
+async fn a_project_session_gets_the_prompt_of_the_caller() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env
+        .open_with(config_with_all_agents(&env), Duration::from_secs(1))
+        .await;
+    let start = |agent: &str, prompt: &str| StartOptions {
+        agent: Some(agent.to_owned()),
+        project_prompt: Some(prompt.to_owned()),
+        ..options(None, true)
+    };
+
+    // A refused prompt fails before the start takes a name.
+    for (prompt, expected) in [
+        (" \n".to_owned(), PromptProblem::Empty),
+        ("x".repeat(PROMPT_LIMIT + 1), PromptProblem::TooLarge),
+        ("a\0b".to_owned(), PromptProblem::Nul),
+    ] {
+        let result = runtime
+            .start_project_session_with(start("claude", &prompt))
+            .await;
+        assert!(
+            matches!(&result, Err(CoreError::InvalidPrompt(problem)) if *problem == expected),
+            "{result:?}"
+        );
+    }
+    assert!(env.store().load().expect("load store").is_empty());
+    assert!(runtime.bead_sessions("").is_empty());
+
+    // The largest prompt, with placeholders, shell text and a final `;`.
+    let line = "Review {id} on {branch}: \"$(x)\", `y` and \u{fc}.\n";
+    let mut text = line.repeat(PROMPT_LIMIT / line.len());
+    while text.len() < PROMPT_LIMIT - 1 {
+        text.push('x');
+    }
+    text.push(';');
+    assert_eq!(text.len(), PROMPT_LIMIT);
+    let view = runtime
+        .start_project_session_with(start("claude", &text))
+        .await
+        .expect("start");
+    let name = view.session.name.clone();
+    assert_eq!(name, "bdm-root-project");
+    assert!(view.session.is_project());
+    let argv = env.wait_argv(&name).await;
+    let uuid = view.session.agent_session_id.expect("uuid").to_string();
+    let settings = env.paths.session_settings_file(&name).display().to_string();
+    let expected = [
+        "--session-id",
+        &uuid,
+        "--settings",
+        &settings,
+        "--permission-mode",
+        "default",
+        &text,
+    ];
+    assert_eq!(argv, expected);
+
+    let codex = runtime
+        .start_project_session_with(start("codex", "Review #7."))
+        .await
+        .expect("start codex");
+    assert_eq!(codex.session.name, "bdm-root-project-2");
+    let argv = env.wait_argv(&codex.session.name).await;
+    assert_eq!(argv[argv.len() - 2..], ["--", "Review #7."]);
+    assert!(!argv.iter().any(|a| a.starts_with("developer_instructions")));
+
+    // A resume gives no prompt.
+    runtime.stop_agent(&name).await.expect("stop");
+    std::fs::remove_file(env.argv_file(&name)).expect("remove argv");
+    runtime.resume_agent(&name, (80, 24)).await.expect("resume");
+    let argv = env.wait_argv(&name).await;
+    assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
+    assert_eq!(argv.last().map(String::as_str), Some("default"));
 }
 
 fn terminals(runtime: &Runtime) -> Vec<TerminalView> {
