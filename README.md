@@ -130,6 +130,7 @@ bdm start --next             # start an agent on the next ready bead
 bdm ls                       # list the agents, their branches and their git state
 bdm attach <bead|session>    # attach to an agent
 bdm wait <bead|session>      # wait until an agent is idle, shows a dialog or exited
+bdm result <bead|session>    # print the result file of a helper session
 bdm pr <bead|session>        # push the branch of an agent and open a pull request
 bdm doctor                   # check the setup
 ```

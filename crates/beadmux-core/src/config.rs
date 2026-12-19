@@ -117,6 +117,17 @@ You run as an agent under bdm, a terminal UI for beads. You work on bead {id}. \
 The operator can see your terminal output and can send you prompts. \
 Use the `bd` command to read and update the bead.";
 
+/// The note at the end of the first prompt of a helper session
+/// (ARCHITECTURE 8.20). `{path}` is the absolute path of the result file,
+/// quoted for `sh` when it has a special character. The file tools of
+/// Claude Code write only in the working directory of a sandboxed session,
+/// so the note asks for a shell command.
+pub const RESULT_NOTE: &str = "\
+When the work is complete, write your full result to the file {path}. \
+Use a shell command for the write, for example `cat > {path} <<'EOF'`, because the file tools can refuse this path. \
+For a new result, replace the file. \
+The agent session that started you reads only this file, not your terminal.";
+
 /// The complete configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

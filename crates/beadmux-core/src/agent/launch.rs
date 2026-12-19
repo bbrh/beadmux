@@ -20,6 +20,13 @@
 //! gets the `project_permission_mode` of the agent definition, so its
 //! permission checks stay on. It never has a sandbox.
 //!
+//! A helper session has an owner ([`LaunchRequest::owner`], ARCHITECTURE
+//! 8.20). The first prompt of its start ends with the result note
+//! ([`RESULT_NOTE`]) and the absolute path of its result file
+//! ([`Paths::session_result_file`]). This applies to a bead session, a
+//! review session and a project session. A start without a prompt and a
+//! resume get no note.
+//!
 //! Each session can have a model ([`LaunchRequest::model`]) and an effort
 //! level ([`LaunchRequest::effort`]), also a project session: they do not
 //! change the permission checks. A start gets them from [`start_model`] and
@@ -75,7 +82,7 @@ use crate::agent::prompt::{
     BeadBrief, ReviewBrief, clean_line, project_prompt, render_prompt, render_review_prompt,
 };
 use crate::agent::sandbox::{BdServer, SandboxRules};
-use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT, REVIEW_SYSTEM_PROMPT};
+use crate::config::{AgentConfig, DEFAULT_EPIC_PROMPT, RESULT_NOTE, REVIEW_SYSTEM_PROMPT};
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
@@ -183,6 +190,10 @@ pub struct LaunchRequest<'a> {
     /// The effort level: the result of [`start_effort`] for a start, the
     /// level of the record for a resume. `None`: no effort arguments.
     pub effort: Option<&'a str>,
+    /// The owner of a helper session (ARCHITECTURE 8.20): the name of the
+    /// project session that started it. `None`: no owner. The prompt of a
+    /// start with an owner ends with the result note ([`RESULT_NOTE`]).
+    pub owner: Option<&'a str>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -284,6 +295,13 @@ impl LaunchPlan {
             }
             (LaunchMode::Start, None) => req.project_prompt.map(project_prompt),
             (LaunchMode::Resume, _) => None,
+        };
+        let prompt = match prompt {
+            Some(prompt) if req.owner.is_some() => {
+                let file = req.paths.session_result_file(req.session_name);
+                Some(with_result_note(&prompt, &file)?)
+            }
+            prompt => prompt,
         };
 
         let command = req.config.command.as_deref().unwrap_or(&req.def.command);
@@ -683,6 +701,16 @@ pub fn prompt_template<'a>(
         .unwrap_or(DEFAULT_EPIC_PROMPT)
 }
 
+/// `prompt` with the result note of a helper session at its end, after an
+/// empty line. `result_file` is the absolute path of the result file. The
+/// note gives it quoted for `sh`, because the data directory of macOS has a
+/// space.
+fn with_result_note(prompt: &str, result_file: &Path) -> Result<String> {
+    let path = shell_quote(utf8(result_file)?);
+    let note = expand_placeholders(RESULT_NOTE, &[("path", &path)]);
+    Ok(format!("{}\n\n{note}", prompt.trim_end()))
+}
+
 /// The settings JSON with one matcher group per `[[hooks]]` entry:
 /// `{ "hooks": { "<event>": [ { "matcher": "...", "hooks": [ { "type":
 /// "command", "command": "...", "timeout": 10 } ] } ] } }`.
@@ -869,6 +897,7 @@ mod tests {
             branch: None,
             model: None,
             effort: None,
+            owner: None,
         })
         .unwrap()
     }
@@ -1027,6 +1056,7 @@ mod tests {
             branch: None,
             model: None,
             effort: None,
+            owner: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_review_prompt(&config.review_prompt, "", &review);
@@ -1093,6 +1123,7 @@ mod tests {
             branch: None,
             model: None,
             effort: None,
+            owner: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1230,6 +1261,87 @@ mod tests {
         assert!(
             plan.prompt
                 .is_some_and(|prompt| prompt.starts_with("You review pull request #7"))
+        );
+    }
+
+    #[test]
+    fn a_helper_session_ends_its_first_prompt_with_the_result_note() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let review = ReviewBrief {
+            number: 7,
+            ..ReviewBrief::default()
+        };
+        let bead = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let reviewed = LaunchRequest {
+            bead_id: "",
+            review: Some(&review),
+            session_name: "bdm-pr7-repo",
+            ..bead
+        };
+        let project = LaunchRequest {
+            bead_id: "",
+            session_name: "bdm-root-repo-2",
+            project_prompt: Some("Review the pull request #7.\n"),
+            ..bead
+        };
+        for req in [bead, reviewed, project] {
+            let name = req.session_name;
+            let without = LaunchPlan::build(&req).unwrap().prompt.unwrap();
+            assert!(!without.contains("result.md"), "{name}: {without}");
+            let helper = LaunchRequest {
+                owner: Some("bdm-root-repo"),
+                ..req
+            };
+            let plan = LaunchPlan::build(&helper).unwrap();
+            let path = format!("/data/sessions/{name}/result/result.md");
+            let note = RESULT_NOTE.replace("{path}", &path);
+            let expected = format!("{}\n\n{note}", without.trim_end());
+            assert_eq!(plan.prompt.as_deref(), Some(expected.as_str()), "{name}");
+            assert!(note.contains(&format!("write your full result to the file {path}.")));
+            assert_eq!(plan.argv.last(), Some(&expected), "{name}");
+            // The rest of the plan does not change.
+            let plain = LaunchPlan::build(&req).unwrap();
+            assert_eq!(plan.system_prompt, plain.system_prompt, "{name}");
+            assert_eq!(plan.env, plain.env, "{name}");
+
+            // No prompt, and a resume, give no note.
+            for (no_prompt, mode) in [(true, LaunchMode::Start), (false, LaunchMode::Resume)] {
+                let plan = LaunchPlan::build(&LaunchRequest {
+                    no_prompt,
+                    mode,
+                    ..helper
+                })
+                .unwrap();
+                assert_eq!(plan.prompt, None, "{name} {mode:?}");
+                assert!(plan.argv.iter().all(|arg| !arg.contains("result.md")));
+            }
+        }
+        // A project session without the prompt of the caller gets no note.
+        let plan = LaunchPlan::build(&LaunchRequest {
+            project_prompt: None,
+            owner: Some("bdm-root-repo"),
+            ..project
+        })
+        .unwrap();
+        assert_eq!(plan.prompt, None);
+
+        // The note quotes a path with a space for `sh`.
+        let mac = Paths::new("/cfg", "/Users/u/Library/Application Support/bdm");
+        let plan = LaunchPlan::build(&LaunchRequest {
+            paths: &mac,
+            owner: Some("bdm-root-repo"),
+            ..project
+        })
+        .unwrap();
+        let quoted =
+            "'/Users/u/Library/Application Support/bdm/sessions/bdm-root-repo-2/result/result.md'";
+        let prompt = plan.prompt.unwrap();
+        assert!(
+            prompt.contains(&format!("`cat > {quoted} <<'EOF'`")),
+            "{prompt}"
         );
     }
 
@@ -2156,6 +2268,7 @@ mod tests {
             branch: None,
             model: None,
             effort: None,
+            owner: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -2357,6 +2470,7 @@ mod tests {
             branch: None,
             model: None,
             effort: None,
+            owner: None,
         }
     }
 
@@ -2683,6 +2797,7 @@ mod tests {
             branch: None,
             model: None,
             effort: None,
+            owner: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -2719,6 +2834,7 @@ mod tests {
             branch: None,
             model: None,
             effort: None,
+            owner: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

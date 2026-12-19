@@ -28,7 +28,9 @@ esac
 "#;
 
 /// Answers `--version`, and `session list` with an empty list. Else writes
-/// its arguments and its environment, and echoes input lines.
+/// its arguments and its environment, and echoes input lines. The line
+/// `write the result <text>` writes `<text>` to the result file of the
+/// session, as a helper session does (ARCHITECTURE 8.20).
 const FAKE_AGENT: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
 if [ "$1" = "session" ]; then exit 0; fi
@@ -38,7 +40,13 @@ env > "$dir/$BDM_SESSION.env"
 for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDM_SESSION.tmp"
 mv "$dir/$BDM_SESSION.tmp" "$dir/$BDM_SESSION"
 echo "fake agent ready"
-while IFS= read -r line; do echo "got: $line"; done
+while IFS= read -r line; do
+  case "$line" in
+    "write the result "*)
+      printf '%s\n' "${line#write the result }" > "$BDM_DATA_DIR/sessions/$BDM_SESSION/result/result.md" ;;
+  esac
+  echo "got: $line"
+done
 "#;
 
 /// Answers `--version` and `auth status`. The tests never run the real
@@ -1234,6 +1242,7 @@ fn wait_ends_at_idle_at_a_dialog_and_at_an_exit_and_stops_at_the_time_limit() {
             "status": "waiting",
             "exit_code": null,
             "timed_out": false,
+            "result_file": null,
         })
     );
 
@@ -1251,6 +1260,7 @@ fn wait_ends_at_idle_at_a_dialog_and_at_an_exit_and_stops_at_the_time_limit() {
             "status": "running",
             "exit_code": null,
             "timed_out": true,
+            "result_file": null,
         })
     );
 
@@ -1289,4 +1299,111 @@ fn wait_ends_at_idle_at_a_dialog_and_at_an_exit_and_stops_at_the_time_limit() {
         stdout.starts_with(&format!("The agent session {name} exited")),
         "{stdout}"
     );
+}
+
+/// Waits until the file `path` exists.
+fn wait_for_file(path: &Path) {
+    let deadline = Instant::now() + WAIT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "no file {}", path.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_helper_session_gives_its_result_file_to_wait_and_result() {
+    let fx = Fixture::new();
+    fx.bdm_ok(&["start", "--project", "--json", "--size", "100x30"]);
+    fx.argv("bdm-root-project");
+    std::fs::write(fx.base.join("task.md"), "Review #7.\n").expect("prompt file");
+    let task = fx.base.join("task.md").display().to_string();
+    let output = bdm_from(
+        &fx,
+        "bdm-root-project",
+        &[
+            "start",
+            "--project",
+            "--agent",
+            "codex",
+            "--prompt-file",
+            &task,
+            "--json",
+            "--size",
+            "100x30",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let name = "bdm-root-project-2";
+    let file = fx
+        .base
+        .join("data/sessions")
+        .join(name)
+        .join("result/result.md");
+    // The prompt ends with the result note and the path of the result
+    // file, and the start made the result directory.
+    let argv = fx.argv(name);
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.starts_with("Review #7.\n\nWhen the work is complete"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&file.display().to_string()), "{prompt}");
+    assert!(file.parent().expect("result dir").is_dir());
+    // The owner has no owner, so it got no note and has no result.
+    assert!(
+        fx.argv("bdm-root-project")
+            .iter()
+            .all(|arg| !arg.contains("result.md"))
+    );
+    let output = fx.bdm(&["result", "bdm-root-project"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+
+    // Before the write: no result file.
+    let output = fx.bdm(&["wait", name, "--timeout", "0", "--json"]);
+    assert_eq!(
+        one_json_object(&output)["result_file"],
+        serde_json::Value::Null
+    );
+    let output = fx.bdm(&["result", name]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(&format!(
+            "bdm: cannot read the result of the agent session {name}: the result file"
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.contains("does not exist"), "{stderr}");
+
+    // The fake agent writes the result.
+    type_line(&fx, name, "write the result Two findings.");
+    wait_for_file(&file);
+    let output = fx.bdm(&["wait", name, "--timeout", "0", "--json"]);
+    assert_eq!(
+        one_json_object(&output)["result_file"],
+        file.display().to_string()
+    );
+    assert_eq!(fx.bdm_ok(&["result", name]), "Two findings.\n");
+
+    // An escape sequence in the file does not reach stdout.
+    std::fs::write(&file, "\u{1b}]0;title\u{7}Done.\u{1b}[31m\r\n").expect("result");
+    assert_eq!(fx.bdm_ok(&["result", name]), "Done.\n");
+
+    // A symbolic link fails, also to a file that bdm can read.
+    std::fs::remove_file(&file).expect("remove the result");
+    std::os::unix::fs::symlink(fx.base.join("task.md"), &file).expect("link");
+    let output = fx.bdm(&["result", name]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("result.md is a symbolic link"), "{stderr}");
+    std::fs::remove_file(&file).expect("remove the link");
+
+    // An exited session keeps its result, and a resume keeps it too.
+    std::fs::write(&file, "Final.\n").expect("result");
+    fx.bdm_ok(&["stop", name]);
+    assert_eq!(fx.bdm_ok(&["result", name]), "Final.\n");
+    fx.bdm_ok(&["resume", name, "--size", "100x30"]);
+    assert_eq!(fx.bdm_ok(&["result", name]), "Final.\n");
 }

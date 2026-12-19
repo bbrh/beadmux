@@ -528,7 +528,7 @@ fn is_yes(answer: &str) -> bool {
 /// The kind of session that a command needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Want {
-    /// `attach`, `stop` and `wait`.
+    /// `attach`, `stop`, `wait` and `result`.
     Live,
     /// `resume` and `remove`.
     Exited,

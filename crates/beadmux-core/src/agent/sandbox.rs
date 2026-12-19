@@ -19,6 +19,10 @@
 //!   `config_global.json` below `$DOLT_ROOT_PATH`, else below the home
 //!   directory, where `~/.dolt/creds` can have DoltHub keys. Thus the
 //!   session gets its own empty Dolt root.
+//! - The result directory of a helper session (a session with an owner,
+//!   ARCHITECTURE 8.20), where the agent writes its result file. The
+//!   settings file and the plan file in the same session directory hold
+//!   the sandbox settings, so they stay out of reach.
 //!
 //! The deny list keeps the files that make the git of the host run a
 //! command, or send the bead data elsewhere, out of reach: `commondir`,
@@ -359,6 +363,10 @@ pub struct SandboxInput<'a> {
     pub workspace: &'a Path,
     /// The Dolt root of the session, `<data>/sessions/<name>/dolt`.
     pub dolt_root: &'a Path,
+    /// The result directory of a helper session,
+    /// `<data>/sessions/<name>/result` (ARCHITECTURE 8.20). `None` for a
+    /// session without an owner.
+    pub result_dir: Option<&'a Path>,
     /// The worktree of the session, if it has one.
     pub worktree: Option<&'a Path>,
     /// The branch of the worktree when the operator chose it at the start,
@@ -397,6 +405,11 @@ impl SandboxRules {
         rules
             .vars
             .push((DOLT_ROOT_ENV.to_owned(), text(input.dolt_root)?));
+        // Only this directory: the session directory also holds the
+        // settings file and the plan file with the sandbox settings.
+        if let Some(dir) = input.result_dir {
+            add(&mut rules.write, dir)?;
+        }
         match (input.git, input.worktree) {
             (Some(git), Some(tree)) => {
                 let admin = git
@@ -749,6 +762,7 @@ mod tests {
             workdir: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            result_dir: None,
             worktree: None,
             branch: None,
             git: None,
@@ -890,6 +904,7 @@ mod tests {
             workdir: Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1"),
             workspace: Path::new("/home/u/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            result_dir: None,
             worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
             branch: None,
             git: Some(&git),
@@ -962,6 +977,62 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_session_writes_its_result_dir_but_not_its_settings() {
+        let paths = crate::Paths::new("/c", "/data");
+        let name = "bdm-x_1";
+        let section = AgentSection::default();
+        let dolt = paths.session_dolt_dir(name);
+        let result_dir = paths.session_result_dir(name);
+        for (tree, git) in [
+            (
+                Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
+                git(Some("/home/u/repo/.git/worktrees/bdm-x_1")),
+            ),
+            (None, git(None)),
+        ] {
+            let rules = |result_dir| {
+                SandboxRules::for_session(&SandboxInput {
+                    home: Some(Path::new("/home/u")),
+                    project_root: Path::new("/home/u/repo"),
+                    workdir: tree.unwrap_or(Path::new("/home/u/repo")),
+                    workspace: Path::new("/home/u/repo/.beads"),
+                    dolt_root: &dolt,
+                    result_dir,
+                    worktree: tree,
+                    branch: None,
+                    git: Some(&git),
+                    section: &section,
+                    agent_domains: &[],
+                    bd_server: None,
+                })
+                .unwrap()
+            };
+            let helper = rules(Some(&result_dir));
+            let dir = result_dir.to_str().unwrap().to_owned();
+            assert!(helper.write.contains(&dir), "{:?}", helper.write);
+            assert!(helper.read.contains(&dir), "{:?}", helper.read);
+            // No write path is the session directory or contains it.
+            let settings = paths.session_settings_file(name);
+            let plan = paths.session_plan_file(name);
+            for path in &helper.write {
+                let path = Path::new(path);
+                assert!(!settings.starts_with(path), "{}", path.display());
+                assert!(!plan.starts_with(path), "{}", path.display());
+            }
+            // A session without an owner has no result directory.
+            let other = rules(None);
+            assert!(!other.write.contains(&dir), "{:?}", other.write);
+            let mut expected = other.write.clone();
+            let at = 1 + expected
+                .iter()
+                .position(|path| Path::new(path) == dolt)
+                .unwrap();
+            expected.insert(at, dir.clone());
+            assert_eq!(helper.write, expected);
+        }
+    }
+
+    #[test]
     fn a_chosen_branch_adds_only_the_directory_of_its_ref() {
         let git = git(Some("/r/.git/worktrees/bdm-bug-a"));
         let section = AgentSection::default();
@@ -972,6 +1043,7 @@ mod tests {
                 workdir: Path::new("/r/.bdm/worktrees/bdm-bug-a"),
                 workspace: Path::new("/r/.beads"),
                 dolt_root: Path::new("/d"),
+                result_dir: None,
                 worktree: Some(Path::new("/r/.bdm/worktrees/bdm-bug-a")),
                 branch,
                 git: Some(&git),
@@ -1121,6 +1193,7 @@ mod tests {
                 workdir: Path::new("/r"),
                 workspace: Path::new("/r/.beads"),
                 dolt_root: Path::new("/d/sessions/s/dolt"),
+                result_dir: None,
                 worktree: None,
                 branch: None,
                 git: None,
@@ -1174,6 +1247,7 @@ mod tests {
             workdir: Path::new("/r"),
             workspace: Path::new("/r/.beads"),
             dolt_root: Path::new("/d/sessions/s/dolt"),
+            result_dir: None,
             worktree: None,
             branch: None,
             git: None,
@@ -1196,6 +1270,7 @@ mod tests {
             workdir: Path::new("/home/u/repo/sub"),
             workspace: Path::new("/home/u/repo/sub/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            result_dir: None,
             worktree: None,
             branch: None,
             git: Some(&git),
@@ -1272,6 +1347,7 @@ mod tests {
             workdir: Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1"),
             workspace: Path::new("/home/u/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            result_dir: None,
             worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
             git: Some(&git),
             branch: None,
@@ -1366,6 +1442,7 @@ mod tests {
             workdir: Path::new(tree),
             workspace: Path::new("/home/u/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
+            result_dir: None,
             worktree: Some(Path::new(tree)),
             git: Some(&git),
             branch: None,
@@ -1509,6 +1586,7 @@ mod tests {
             workdir: Path::new("/r/.bdm/worktrees/s"),
             workspace: Path::new("/r/.beads"),
             dolt_root: Path::new("/d/sessions/s/dolt"),
+            result_dir: None,
             worktree: Some(Path::new("/r/.bdm/worktrees/s")),
             branch: None,
             git: Some(&git),

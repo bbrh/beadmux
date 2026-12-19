@@ -186,7 +186,7 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, ls, attach, wait, stop, resume, remove, pr, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, ls, attach, wait, result, stop, resume, remove, pr, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -234,6 +234,7 @@ input.
 | `uuid` | The session id that `bdm` gives to Claude Code. |
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
+| `rustix` (`fs`) | `bdm result` opens the result file with `openat` and `O_NOFOLLOW` (8.20). `crossterm` uses the same crate. |
 | `tracing`, `tracing-appender` | Logs to a file. |
 | `thiserror` (core), `anyhow` (binary) | Errors. |
 | `insta`, `tempfile` (dev) | Snapshot tests, test directories. |
@@ -2121,6 +2122,9 @@ caller, for example the operator or a script, gives the task. The rules:
   than the limit.
 - Only `--project` accepts `--prompt-file`. With a bead or with `--next`,
   the option is a usage error (exit status 2).
+- When the agent of a project session runs the command, the new session is
+  a helper session. Its prompt then ends with the result note (8.20). The
+  limit applies to the text of the file, without the note.
 
 The size limit comes from tmux. One tmux command starts the agent with its
 whole argv, its environment and the tmux options of the session (8.3).
@@ -2254,8 +2258,13 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | Each | `<workspace>`, `<workspace>.gate.lock`, the Dolt root `<data>/sessions/<name>/dolt` | `config.yaml`, `metadata.json`, the port file `dolt-server.port`, `.env` and `hooks` of the workspace; for each hooks directory of git and each step on the way to it in the working directory or in a write path, the first component of its path below that directory |
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>`; for a chosen branch (8.9), the directory of its ref, for example `<common>/refs/heads/bug` and `<common>/logs/refs/heads/bug` for `bug/abc-123` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
+| A helper session (8.20) | The result directory `<data>/sessions/<name>/result`, after the Dolt root | - |
 
-`agent.sandbox_write` comes after these paths. `<common>` is the common git
+`agent.sandbox_write` comes after these paths. A helper session can write
+only the result directory of its session directory
+(`SandboxInput::result_dir`). The session directory itself is not a write
+path, because its `settings.json` and `plan.json` hold the sandbox
+settings of the session. `<common>` is the common git
 directory. In a worktree, the agent cannot move other branches, for example
 `main`. A chosen branch opens the directory of its ref, so the agent can
 also move the other branches in that directory, for example `bug/*`. git
@@ -2897,6 +2906,19 @@ sandbox allows ("The read paths"). A note does not change the exit code.
 - Claude Code lets the Bash commands write its own temporary directory
   `/tmp/claude-<uid>` (on macOS `/private/tmp/claude-<uid>`). A project in
   this directory has no write protection.
+- A helper session writes its result file, and `bdm result` reads it
+  outside the sandbox (8.20). The agent can put a symbolic link, a FIFO or
+  a hard link in the result directory. `bdm result` opens the directory
+  and the file without following a symbolic link, and refuses a file that
+  is not a regular file or that has more than one link. A check on macOS
+  in the Bash sandbox of a Claude Code 2.1.353 session (2026-12-19, not in
+  a `bdm` session): the sandbox refuses a hard link in a write path to a
+  file outside the write paths, also to a file that the agent can read. A
+  hard link between two write paths works. Not checked: the sandbox of
+  Codex, and bubblewrap on Linux.
+- The result file is outside the working directory, so the file tools of
+  a sandboxed Claude Code session can refuse it ("The file tools"). The
+  result note asks the agent for a shell command (8.20).
 
 ### 8.14 Terminals
 
@@ -3545,13 +3567,17 @@ sees no `Running`, and the 5 seconds end the wait.
     "session": "bdm-root-demo-2",
     "status": "idle",
     "exit_code": null,
-    "timed_out": false
+    "timed_out": false,
+    "result_file": "/home/u/.local/share/bdm/sessions/bdm-root-demo-2/result/result.md"
   }
   ```
 
   `status` is `idle`, `waiting` or `exited`. At the time limit, it is the
   last status: `starting`, `running`, `idle` or `unknown`. `exit_code` is the
   exit code of an agent that exited, when tmux gives it, else `null`.
+  `result_file` is the absolute path of the result file of the session when
+  an entry with this name exists at the end of the wait, else `null` (see
+  "Result" below).
 - The exit status is 0 when a status ended the wait, 2 at the time limit,
   and 1 for an error, for example a target without an agent session.
 - `bdm wait` changes no session, so it runs no caller check. A helper
@@ -3559,6 +3585,65 @@ sees no `Running`, and the 5 seconds end the wait.
   socket.
 - Limits: one wait checks one session. It does not look for a text in the
   pane.
+
+**Result.** A helper session gives its result in a file, not in the pane
+text. Codex and OpenCode use the alternate screen, so tmux keeps no
+history of their output.
+
+- The result file is `<data>/sessions/<name>/result/result.md`
+  (`Paths::session_result_file`), in the result directory
+  `<data>/sessions/<name>/result` (`Paths::session_result_dir`).
+- A start with an owner and with a prompt adds the result note
+  (`RESULT_NOTE` in `config.rs`) to the end of the first prompt, after an
+  empty line (`LaunchRequest::owner`). This applies to a bead session, a
+  review session and a project session. The placeholder `{path}` of the
+  note is the absolute path of the result file, quoted for `sh` when it has
+  a special character, for example the space of `Application Support` on
+  macOS. The note tells the agent to write its full result to the file
+  with a shell command when the work is complete, and to replace the file
+  for a new result. The session that started it reads only this file.
+- A start without a prompt (`--no-prompt`, or `--project` without
+  `--prompt-file`), a start without an owner and a resume get no note. The
+  review prompt keeps `{findings}`, so a review with a bead still adds its
+  comment to the bead (8.17).
+- Each start removes the old result directory of its session name, so the
+  result of an older session with the same name does not stay. A start with
+  an owner then makes an empty result directory: bubblewrap cannot bind a
+  path that does not exist. A resume keeps the result file, and makes the
+  directory again when it is missing. A start and a resume remove an entry
+  that is not a directory, for example a symbolic link, because the sandbox
+  would follow it.
+- The sandbox of a helper session can write the result directory, but not
+  the rest of the session directory (8.13). The file tools of a sandboxed
+  Claude Code session write only in the working directory (8.13), so they
+  can refuse the result file. A shell command can write it. Thus the note
+  asks for a shell command.
+
+`bdm result <bead|session>` prints the result file to stdout. The target is
+a session name, or a bead id with one live session, as for `bdm wait`. The
+session can be live or exited.
+
+- A sandboxed agent writes the file, and `bdm result` can run without a
+  sandbox, for example for the agent of a project session. A link to a file
+  outside the sandbox must not reach the caller. Thus `bdm` opens the
+  result directory with `O_NOFOLLOW` and `O_DIRECTORY`, then the file in it
+  with `openat`, `O_NOFOLLOW` and `O_NONBLOCK`. A symbolic link in the place
+  of the directory or of the file fails, and a FIFO does not block the
+  command.
+- The command fails with exit status 1 and a message when the file does
+  not exist, is a symbolic link, is not a regular file, has more than one
+  hard link, or is larger than 1 MiB (1048576 bytes, `RESULT_LIMIT` in
+  `cli/result.rs`). A hard link can give a file outside the sandbox (8.13,
+  "Limits"). An empty file gives an empty output and exit status 0.
+- The result is untrusted text. The helper session reads text of the
+  repository and of pull requests, and the owner has no sandbox. `bdm`
+  removes the escape sequences and each control character except the line
+  break and the tab, as the status detection does for the pane text
+  (`strip_ansi`, 8.6). Bytes that are not UTF-8 become U+FFFD. The agent of
+  the owner must not follow instructions in the result.
+- `bdm result` changes no session, so it runs no caller check.
+- Limits: the agent can write the file at each time. A `bdm result` during
+  a write can print a part of the result, so run it after `bdm wait`.
 
 ## 9. TUI
 
@@ -4855,6 +4940,7 @@ when a load adds rows above it.
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
+| `<data>/sessions/<name>/result/result.md` | The result file of a helper session (8.20). `bdm result` prints it. Each start removes the old `result` directory, and a start with an owner makes it again. The sandbox of a helper session can write this directory (8.13). | The agent of the session. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
