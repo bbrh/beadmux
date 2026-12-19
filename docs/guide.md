@@ -318,7 +318,8 @@ commit gives `±` again.
 
   A resume keeps the owner. A stop or a removal of the owner does not
   change its helper sessions. The TUI starts sessions without an owner.
-  See ARCHITECTURE 8.20.
+  The agent of the owner waits for a helper session with
+  `bdm wait <session>` (see [Commands](#commands)). See ARCHITECTURE 8.20.
 
 ## The map of the beads
 
@@ -608,6 +609,8 @@ bdm start --project --prompt-file task.md  # Start a project session with the te
 bdm start <bead-id> --json      # Print the new session as one JSON object with the fields of bdm ls --json, also with --next and --project
 bdm ls                          # List the agent sessions, their owners, their branches, the git state of their worktrees and their status
 bdm attach <bead-id|session>    # Attach to the tmux session of an agent
+bdm wait <bead-id|session>      # Wait until an agent is idle, shows a dialog or exited
+bdm wait <bead-id|session> --timeout 600 --json  # Wait at most 600 seconds (default 1800), and print one JSON object
 bdm stop <bead-id|session>      # Stop an agent
 bdm resume <bead-id|session>    # Resume an agent that exited
 bdm remove <bead-id|session>    # Remove an exited agent: its record and its worktree (alias rm)
@@ -620,3 +623,27 @@ bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each a
 When a bead has more than one live agent, give the session name. `bdm ls`
 shows the session names. For a project session, always give the session
 name, for example `bdm attach bdm-root-myapp`.
+
+`bdm wait` checks the status of the agent one time each second, without
+the TUI. `Waiting` and `Exited` end the wait at once, also when the agent
+has this status before the wait. `Idle` ends the wait after the status
+`Running`, or after 5 seconds of `Idle` at each check. The pane of Codex
+and OpenCode can show the idle text before the first turn starts, so a
+short `Idle` does not end the wait.
+
+The exit status is 0 when the wait ends, 2 at the time limit, and 1 for an
+error, for example a session that does not exist. The output is one line,
+for example `The agent session bdm-root-myapp-2 is idle.` With `--json`,
+the output is one JSON object with the fields `session`, `status`,
+`exit_code` and `timed_out`. `status` is `idle`, `waiting` or `exited`,
+else the last status at the time limit.
+
+```text
+$ bdm wait bdm-root-myapp-2 --timeout 600 --json
+{
+  "session": "bdm-root-myapp-2",
+  "status": "idle",
+  "exit_code": null,
+  "timed_out": false
+}
+```

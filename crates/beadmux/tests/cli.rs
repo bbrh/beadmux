@@ -1136,3 +1136,157 @@ fn remove_takes_the_worktree_and_the_record_after_a_confirmation() {
     assert_eq!(fx.ls_json(), serde_json::json!([]));
     assert_eq!(git(&fx.project, &["branch", "--list", "bead/*"]), "");
 }
+
+/// Types `text` and `Enter` into the pane of `session`. The fake agent
+/// echoes the line, so the pane rules of the agent see the text.
+fn type_line(fx: &Fixture, session: &str, text: &str) {
+    for keys in [&["-l", text][..], &["Enter"]] {
+        let status = tmux(&fx.socket)
+            .args(["send-keys", "-t", session])
+            .args(keys)
+            .status()
+            .expect("tmux send-keys");
+        assert!(status.success(), "{keys:?}");
+    }
+}
+
+/// Runs `bdm ls --json` until the session `name` has the status `status`.
+fn wait_for_status(fx: &Fixture, name: &str, status: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let rows = fx.ls_json();
+        let current = rows
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["session"] == name))
+            .map(|row| row["status"].clone());
+        if current.as_ref().is_some_and(|current| current == status) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{name}: {current:?}, not {status}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The stdout of `bdm wait --json`: exactly one JSON object.
+fn one_json_object(output: &Output) -> serde_json::Value {
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|err| panic!("not one JSON object: {err}: {output:?}"));
+    assert!(value.is_object(), "{value}");
+    value
+}
+
+#[test]
+fn wait_ends_at_idle_at_a_dialog_and_at_an_exit_and_stops_at_the_time_limit() {
+    let fx = Fixture::new();
+    // Codex has no hooks, so the pane rules give its status (ARCHITECTURE
+    // 8.6). The fake agent shows no text of a rule, so it is Starting.
+    let stdout = fx.bdm_ok(&[
+        "start",
+        "--project",
+        "--agent",
+        "codex",
+        "--json",
+        "--size",
+        "100x30",
+    ]);
+    let session: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    let name = session["session"]
+        .as_str()
+        .expect("session name")
+        .to_owned();
+    fx.argv(&name);
+
+    let output = fx.bdm(&["wait", "nothing", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no agent session for nothing"), "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+
+    // Idle without Running ends the wait only after 5 seconds.
+    type_line(&fx, &name, "ask codex to do anything");
+    wait_for_status(&fx, &name, "idle");
+    let output = fx.bdm(&["wait", &name, "--timeout", "2", "--json"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let outcome = one_json_object(&output);
+    assert_eq!(outcome["status"], "idle", "{outcome}");
+    assert_eq!(outcome["timed_out"], true, "{outcome}");
+    let started = Instant::now();
+    let output = fx.bdm(&["wait", &name]);
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("The agent session {name} is idle.\n")
+    );
+
+    // A dialog ends the wait at once.
+    type_line(&fx, &name, "press enter to confirm or esc to cancel");
+    wait_for_status(&fx, &name, "waiting");
+    let output = fx.bdm(&["wait", &name, "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        one_json_object(&output),
+        serde_json::json!({
+            "session": name,
+            "status": "waiting",
+            "exit_code": null,
+            "timed_out": false,
+        })
+    );
+
+    // A running turn: the wait stops at the time limit.
+    type_line(&fx, &name, "esc to interrupt");
+    wait_for_status(&fx, &name, "running");
+    let started = Instant::now();
+    let output = fx.bdm(&["wait", &name, "--timeout", "1", "--json"]);
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        one_json_object(&output),
+        serde_json::json!({
+            "session": name,
+            "status": "running",
+            "exit_code": null,
+            "timed_out": true,
+        })
+    );
+
+    // The agent exits during the wait: Ctrl-D ends the input of the fake
+    // agent.
+    let child = fx
+        .command(&["wait", &name, "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run bdm wait");
+    std::thread::sleep(Duration::from_millis(1500));
+    let status = tmux(&fx.socket)
+        .args(["send-keys", "-t", &name, "C-d"])
+        .status()
+        .expect("tmux send-keys");
+    assert!(status.success());
+    let output = child.wait_with_output().expect("wait for bdm wait");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let outcome = one_json_object(&output);
+    assert_eq!(outcome["session"], name.as_str());
+    assert_eq!(outcome["status"], "exited");
+    assert_eq!(outcome["timed_out"], false);
+    // On Linux, tmux can mark a pane dead before it gets the exit status.
+    let code = &outcome["exit_code"];
+    assert!(
+        *code == 0 || (cfg!(target_os = "linux") && code.is_null()),
+        "{outcome}"
+    );
+
+    // An exited session ends the wait at once.
+    let output = fx.bdm(&["wait", &name]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with(&format!("The agent session {name} exited")),
+        "{stdout}"
+    );
+}

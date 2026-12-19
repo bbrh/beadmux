@@ -34,7 +34,10 @@
 //! A helper session (ARCHITECTURE 8.20) is a session that a project session
 //! started with `bdm`. Its record has the owner: the name of that project
 //! session. [`Runtime::check_caller`] gives the owner, and refuses a helper
-//! session as the caller. tmux does not keep the owner.
+//! session as the caller. tmux does not keep the owner. `bdm wait` runs
+//! [`Runtime::refresh`] one time each second, and [`WaitState`] decides from
+//! the status when the wait ends. The status trackers of the runtime keep
+//! their state between these ticks.
 //!
 //! A terminal (ARCHITECTURE 8.14) is a shell session for the user, with the
 //! user option `@bdm_terminal` and without `@bdm_project`, so the
@@ -52,6 +55,7 @@ mod mirror;
 mod models;
 mod monitor;
 mod session_ids;
+mod wait;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -70,6 +74,7 @@ pub use mirror::{MirrorStats, PaneMirror};
 pub use models::ModelListError;
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
+pub use wait::{IDLE_SETTLE, WaitEnd, WaitState};
 
 use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
