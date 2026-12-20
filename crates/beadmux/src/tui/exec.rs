@@ -719,10 +719,13 @@ impl Drop for Executor {
 /// Runs one bead action and returns the message with its result.
 async fn bead_action(beads: &dyn BeadsClient, action: BeadAction) -> Msg {
     let result = match &action {
-        BeadAction::Claim(id) => beads.claim(id).await,
-        BeadAction::SetStatus(id, status) => beads.set_status(id, *status).await,
-        BeadAction::Close { bead, reason } => beads.close(bead, reason).await,
-        BeadAction::Reopen(id) => beads.reopen(id).await,
+        BeadAction::Claim(target) => beads.claim_all(target.ids()).await,
+        BeadAction::SetStatus(target, status) => beads.set_status_all(target.ids(), *status).await,
+        BeadAction::Close {
+            beads: target,
+            reason,
+        } => beads.close_all(target.ids(), reason).await,
+        BeadAction::Reopen(target) => beads.reopen_all(target.ids()).await,
         BeadAction::Edit { bead, edit } => beads.edit(bead, edit).await,
     };
     Msg::BeadActionDone(action, result.map_err(|e| e.to_string()))
@@ -2414,7 +2417,7 @@ mod tests {
     async fn bead_actions_change_the_beads_through_the_client() {
         let client = FakeBeadsClient::with_beads(vec![bead("x-1", "One")]);
         let id = BeadId::from("x-1");
-        let msg = bead_action(&client, BeadAction::Claim(id.clone())).await;
+        let msg = bead_action(&client, BeadAction::Claim(id.clone().into())).await;
         assert!(matches!(
             msg,
             Msg::BeadActionDone(BeadAction::Claim(_), Ok(()))
@@ -2422,16 +2425,16 @@ mod tests {
         assert_eq!(client.calls(FakeOp::Claim), 1);
         assert_eq!(first_status(&client).await, Some(BeadStatus::InProgress));
 
-        let blocked = BeadAction::SetStatus(id.clone(), BeadStatus::Blocked);
+        let blocked = BeadAction::SetStatus(id.clone().into(), BeadStatus::Blocked);
         bead_action(&client, blocked).await;
         assert_eq!(first_status(&client).await, Some(BeadStatus::Blocked));
         let close = BeadAction::Close {
-            bead: id.clone(),
+            beads: id.clone().into(),
             reason: "Done".to_owned(),
         };
         bead_action(&client, close).await;
         assert_eq!(first_status(&client).await, Some(BeadStatus::Closed));
-        bead_action(&client, BeadAction::Reopen(id.clone())).await;
+        bead_action(&client, BeadAction::Reopen(id.clone().into())).await;
         assert_eq!(first_status(&client).await, Some(BeadStatus::Open));
         let edit = BeadAction::Edit {
             bead: id.clone(),
@@ -2446,10 +2449,58 @@ mod tests {
         assert_eq!(client.calls(FakeOp::Edit), 1);
 
         client.fail_next(FakeOp::Claim, beadmux_beads::BeadsError::Closed);
-        match bead_action(&client, BeadAction::Claim(id)).await {
+        match bead_action(&client, BeadAction::Claim(id.into())).await {
             Msg::BeadActionDone(BeadAction::Claim(_), Err(error)) => assert!(!error.is_empty()),
             other => panic!("unexpected message: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_bead_action_on_picked_beads_is_one_call_of_the_client() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "One"), bead("x-2", "Two")]);
+        let picked = |ids: &[&str]| crate::tui::app::BeadTarget::Picked {
+            ids: ids.iter().map(|id| BeadId::from(*id)).collect(),
+            skipped: 0,
+        };
+        let statuses = || async {
+            let beads = client.list_all().await.unwrap_or_default();
+            beads.iter().map(|b| b.status).collect::<Vec<_>>()
+        };
+        let both = picked(&["x-1", "x-2"]);
+
+        bead_action(&client, BeadAction::Claim(both.clone())).await;
+        assert_eq!(statuses().await, [BeadStatus::InProgress; 2]);
+        let blocked = BeadAction::SetStatus(both.clone(), BeadStatus::Blocked);
+        bead_action(&client, blocked).await;
+        assert_eq!(statuses().await, [BeadStatus::Blocked; 2]);
+        let close = BeadAction::Close {
+            beads: both.clone(),
+            reason: "Done".to_owned(),
+        };
+        bead_action(&client, close).await;
+        assert_eq!(statuses().await, [BeadStatus::Closed; 2]);
+        let msg = bead_action(&client, BeadAction::Reopen(both)).await;
+        assert!(matches!(msg, Msg::BeadActionDone(_, Ok(()))));
+        assert_eq!(statuses().await, [BeadStatus::Open; 2]);
+        for op in [
+            FakeOp::Claim,
+            FakeOp::SetStatus,
+            FakeOp::Close,
+            FakeOp::Reopen,
+        ] {
+            assert_eq!(client.calls(op), 1, "{op:?}");
+        }
+
+        // One bead fails: the error names it, and the other bead changes.
+        let close = BeadAction::Close {
+            beads: picked(&["x-1", "x-nope"]),
+            reason: String::new(),
+        };
+        match bead_action(&client, close).await {
+            Msg::BeadActionDone(_, Err(error)) => assert!(error.contains("x-nope"), "{error}"),
+            other => panic!("unexpected message: {other:?}"),
+        }
+        assert_eq!(statuses().await, [BeadStatus::Closed, BeadStatus::Open]);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 //! [`BeadTree`]: the parent-child tree of a snapshot, with filter, sort,
 //! blocked marker and mark roll-up. [`TreeState`]: the expanded beads, the
-//! selection and the navigation.
+//! selection, the picked beads and the navigation.
 //!
 //! Marks are generic. A mark is a `Copy + Ord` value per bead, for example an
 //! agent status. A greater value is more urgent. A bead can have many marks.
@@ -155,6 +155,8 @@ pub struct TreeRow<M> {
     /// True when an empty line shows above the row: the row is the first root
     /// of a group, and a root of another group comes before it.
     pub gap_above: bool,
+    /// True when the bead is one of the picked beads of the state.
+    pub picked: bool,
     /// The marks of the bead, the most urgent first.
     pub marks: Vec<M>,
     /// The marks of all descendants, also the hidden ones.
@@ -480,6 +482,7 @@ impl<M: Copy + Ord> BeadTree<M> {
                 blocked: node.blocked,
                 dimmed: !node.matched,
                 gap_above,
+                picked: state.is_picked(&node.bead.id),
                 marks: node.marks.clone(),
                 descendants: node.descendants.clone(),
             });
@@ -600,16 +603,22 @@ fn compare_default<M>(group: Group, a: &Node<M>, b: &Node<M>) -> Ordering {
     }
 }
 
-/// The expanded beads and the selected bead of a tree view.
+/// The expanded beads, the selected bead and the picked beads of a tree
+/// view.
 ///
 /// The state keeps bead ids, so it stays valid when a new snapshot gives a
 /// new [`BeadTree`]. Each navigation function first calls
 /// [`TreeState::sync`].
+///
+/// The picked beads are a set for an action on more than one bead. A picked
+/// bead stays picked when the filter hides it or when its parent collapses.
+/// [`TreeState::sync`] removes the beads that are not in the tree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TreeState {
     expanded: HashSet<BeadId>,
     selected: Option<BeadId>,
     selected_row: usize,
+    picked: HashSet<BeadId>,
 }
 
 impl TreeState {
@@ -658,11 +667,49 @@ impl TreeState {
         self.expanded.clear();
     }
 
+    /// Returns true when the bead is picked.
+    pub fn is_picked(&self, id: &BeadId) -> bool {
+        self.picked.contains(id)
+    }
+
+    /// Returns the number of picked beads, the hidden ones included.
+    pub fn picked_count(&self) -> usize {
+        self.picked.len()
+    }
+
+    /// Returns the picked beads in the order of the tree: parents before
+    /// children, as with all beads expanded. The beads that the filter hides
+    /// are included.
+    pub fn picked<M: Copy + Ord>(&self, tree: &BeadTree<M>) -> Vec<BeadId> {
+        tree.beads()
+            .filter(|bead| self.picked.contains(&bead.id))
+            .map(|bead| bead.id.clone())
+            .collect()
+    }
+
+    /// Picks the selected bead, or removes it from the picked beads when it
+    /// is picked. Returns false when no bead is selected.
+    pub fn toggle_picked<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) -> bool {
+        let Some(row) = self.current_row(tree) else {
+            return false;
+        };
+        if !self.picked.remove(&row.id) {
+            self.picked.insert(row.id);
+        }
+        true
+    }
+
+    /// Removes all beads from the picked beads.
+    pub fn clear_picked(&mut self) {
+        self.picked.clear();
+    }
+
     /// Makes the selection valid for `tree` and returns its row index.
     ///
     /// When the selected bead is not visible, the nearest visible ancestor is
     /// selected. When the bead is gone, the row at the last index is selected.
-    /// With no rows, nothing is selected.
+    /// With no rows, nothing is selected. A picked bead that is not in the
+    /// tree leaves the picked beads.
     pub fn sync<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) -> Option<usize> {
         self.sync_rows(tree).1
     }
@@ -815,6 +862,7 @@ impl TreeState {
     }
 
     fn sync_rows<M: Copy + Ord>(&mut self, tree: &BeadTree<M>) -> (Vec<TreeRow<M>>, Option<usize>) {
+        self.picked.retain(|id| tree.contains(id));
         let rows = tree.rows(self);
         if rows.is_empty() {
             self.selected = None;
@@ -1540,6 +1588,142 @@ mod tests {
             !state.reveal(&tree, &id("ws1-eml")),
             "closed bead is hidden"
         );
+    }
+
+    fn picked_rows<M>(rows: &[TreeRow<M>]) -> Vec<&str> {
+        rows.iter()
+            .filter(|r| r.picked)
+            .map(|r| r.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn toggle_picked_adds_and_removes_the_selected_bead() {
+        let tree: BeadTree = BeadTree::build(
+            fixture(),
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
+        let mut state = TreeState::new();
+        assert_eq!(state.picked_count(), 0);
+        assert!(state.toggle_picked(&tree), "the first row is selected");
+        assert!(state.is_picked(&id("ws1-nz6")));
+        assert_eq!(state.selected(), Some(&id("ws1-nz6")), "no move");
+        state.bottom(&tree);
+        assert!(state.toggle_picked(&tree));
+        assert_eq!(state.picked_count(), 2);
+        assert_eq!(picked_rows(&tree.rows(&state)), ["ws1-nz6", "ws1-7on"]);
+
+        assert!(state.toggle_picked(&tree));
+        assert!(!state.is_picked(&id("ws1-7on")), "the second toggle");
+        assert_eq!(picked_rows(&tree.rows(&state)), ["ws1-nz6"]);
+        state.clear_picked();
+        assert_eq!(state.picked_count(), 0);
+        assert!(picked_rows(&tree.rows(&state)).is_empty());
+
+        let empty: BeadTree = BeadTree::build(
+            Vec::new(),
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
+        assert!(!state.toggle_picked(&empty), "no row");
+    }
+
+    #[test]
+    fn picked_beads_are_in_the_order_of_the_tree() {
+        let tree: BeadTree = BeadTree::build(
+            fixture(),
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
+        let mut state = TreeState::new();
+        // The picks come in the opposite order of the tree.
+        for bead in ["ws1-7on", "ws1-ofc.2", "ws1-ofc.1.1", "ws1-ofc", "ws1-nz6"] {
+            assert!(state.reveal(&tree, &id(bead)));
+            assert!(state.toggle_picked(&tree));
+        }
+        assert_eq!(
+            state.picked(&tree),
+            [
+                id("ws1-nz6"),
+                id("ws1-ofc"),
+                id("ws1-ofc.1.1"),
+                id("ws1-ofc.2"),
+                id("ws1-7on")
+            ]
+        );
+    }
+
+    #[test]
+    fn picked_beads_stay_after_a_collapse_a_filter_and_a_rebuild() {
+        let mut tree: BeadTree = BeadTree::build(
+            fixture(),
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
+        let mut state = TreeState::new();
+        for bead in ["ws1-ofc.1.1", "ws1-7on"] {
+            assert!(state.reveal(&tree, &id(bead)));
+            assert!(state.toggle_picked(&tree));
+        }
+        let picked = [id("ws1-ofc.1.1"), id("ws1-7on")];
+
+        state.collapse_all();
+        assert_eq!(state.sync(&tree), Some(2));
+        assert_eq!(picked_rows(&tree.rows(&state)), ["ws1-7on"]);
+        assert_eq!(state.picked(&tree), picked, "a collapsed parent");
+
+        tree.set_filter(&TreeFilter {
+            query: "ws1-nz6".into(),
+            ..TreeFilter::default()
+        });
+        state.sync(&tree);
+        assert!(picked_rows(&tree.rows(&state)).is_empty());
+        assert_eq!(state.picked(&tree), picked, "the filter hides the beads");
+        assert_eq!(state.picked_count(), 2);
+
+        let mut beads = fixture();
+        beads.reverse();
+        let tree: BeadTree = BeadTree::build(
+            beads,
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
+        state.sync(&tree);
+        assert_eq!(state.picked(&tree), picked, "a new snapshot");
+    }
+
+    #[test]
+    fn a_picked_bead_that_is_gone_leaves_the_picked_beads() {
+        let tree: BeadTree = BeadTree::build(
+            fixture(),
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
+        let mut state = TreeState::new();
+        for bead in ["ws1-nz6", "ws1-7on"] {
+            assert!(state.reveal(&tree, &id(bead)));
+            assert!(state.toggle_picked(&tree));
+        }
+        let beads: Vec<Bead> = fixture()
+            .into_iter()
+            .filter(|b| b.id != id("ws1-7on"))
+            .collect();
+        let tree: BeadTree = BeadTree::build(
+            beads,
+            &TreeFilter::default(),
+            TreeSort::Default,
+            &Marks::new(),
+        );
+        state.sync(&tree);
+        assert_eq!(state.picked_count(), 1);
+        assert_eq!(state.picked(&tree), [id("ws1-nz6")]);
     }
 
     #[test]

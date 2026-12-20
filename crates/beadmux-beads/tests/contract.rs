@@ -402,6 +402,95 @@ async fn real_bd_close_refuses_open_children_and_live_blockers() {
     client.close(&epic, "x").await.unwrap();
 }
 
+/// One `bd` process changes each bead of a write of more than one bead. A
+/// bead that `bd` refuses does not stop the change of the other beads, and
+/// the error names the bead.
+#[tokio::test]
+async fn real_bd_writes_of_more_than_one_bead_change_each_bead() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let version = client.version().await.unwrap().semver();
+    if version.is_none_or(|v| v < (1, 3, 0)) {
+        eprintln!("skipped: the results are those of bd 1.3.4, not of bd {version:?}");
+        return;
+    }
+    let alpha = ws.create(&["Alpha"]);
+    let beta = ws.create(&["Beta"]);
+    let epic = ws.create(&["Epic", "-t", "epic"]);
+    let child = ws.create(&["Child", "--parent", epic.as_str()]);
+    let missing = BeadId::from("zz-missing");
+    let both = [alpha.clone(), beta.clone()];
+    let with_missing = [alpha.clone(), missing.clone(), beta.clone()];
+    let statuses = |ids: &[BeadId]| {
+        let client = &client;
+        let ids = ids.to_vec();
+        async move {
+            let mut statuses = Vec::new();
+            for id in &ids {
+                statuses.push(client.show(id).await.unwrap().status);
+            }
+            statuses
+        }
+    };
+    // The check reads stderr: the short message can lose the end of the text.
+    let failed = |result: Result<(), BeadsError>, text: &str| {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, BeadsError::Failed { stderr, .. } if stderr.contains(text)),
+            "expected {text:?}: {err:?}"
+        );
+    };
+
+    client.claim_all(&both).await.unwrap();
+    let detail = client.show(&beta).await.unwrap();
+    assert_eq!(detail.status, BeadStatus::InProgress);
+    assert!(detail.assignee.is_some());
+
+    // An unknown id fails, and the other beads change.
+    failed(
+        client
+            .set_status_all(&with_missing, BeadStatus::Blocked)
+            .await,
+        "1 of 3 issues failed to update",
+    );
+    assert_eq!(statuses(&both).await, [BeadStatus::Blocked; 2]);
+
+    // `bd close` stops before the first change when it does not know an id.
+    failed(client.close_all(&with_missing, "x").await, "zz-missing");
+    assert_eq!(statuses(&both).await, [BeadStatus::Blocked; 2]);
+
+    // A bead that `bd` refuses to close does not stop the other beads.
+    let with_epic = [alpha.clone(), epic.clone(), beta.clone()];
+    failed(client.close_all(&with_epic, "Done").await, "open child");
+    assert_eq!(statuses(&both).await, [BeadStatus::Closed; 2]);
+    assert_eq!(
+        statuses(std::slice::from_ref(&epic)).await,
+        [BeadStatus::Open]
+    );
+    let detail = client.show(&beta).await.unwrap();
+    assert_eq!(detail.close_reason.as_deref(), Some("Done"));
+
+    // A claim of a closed bead fails, and the open bead changes.
+    failed(
+        client.claim_all(&[alpha.clone(), child.clone()]).await,
+        "not claimable",
+    );
+    assert_eq!(
+        statuses(std::slice::from_ref(&child)).await,
+        [BeadStatus::InProgress]
+    );
+
+    failed(client.reopen_all(&with_missing).await, "zz-missing");
+    assert_eq!(statuses(&both).await, [BeadStatus::Open; 2]);
+    // A reopen of a bead that is not closed is not a failure.
+    client.reopen_all(&both).await.unwrap();
+    client.close_all(&both, "").await.unwrap();
+    assert_eq!(statuses(&both).await, [BeadStatus::Closed; 2]);
+}
+
 #[tokio::test]
 async fn real_bd_writes_of_an_unknown_bead_are_not_found() {
     if !enabled() {

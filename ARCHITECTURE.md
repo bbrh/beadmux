@@ -364,9 +364,9 @@ Rules for the model:
 | `bd show <id> --json` | Load the Details view, and the bead content for the prompt of a new agent (8.4). | 0 |
 | `bd comments <id> --json` | Load the comments in the Details view. | 0 |
 | `bd ready --limit 0 --json` | Find the next bead for an agent (`S`, `bdm start --next`). | 2 |
-| `bd update --claim -- <id>` | Claim a bead from the UI (`c`), and before the start of an agent on the bead (8.4). | 2 |
-| `bd update --status <s> -- <id>` | Change the status from the UI (`m`). | 2 |
-| `bd close [--reason=<r>] -- <id>`, `bd reopen -- <id>` | Close (`C`) and reopen (`o`) from the UI. | 2 |
+| `bd update --claim -- <id>...` | Claim a bead from the UI (`c`), and before the start of an agent on the bead (8.4). | 2 |
+| `bd update --status <s> -- <id>...` | Change the status from the UI (`m`). | 2 |
+| `bd close [--reason=<r>] -- <id>...`, `bd reopen -- <id>...` | Close (`C`) and reopen (`o`) from the UI. | 2 |
 | `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--labels="<l>"]... --json` | Create a bead from the UI (`+`). | 2 |
 | `bd update [--title=<t>] [--type=<type>] [--status=<s>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
 | `bd comments add -- <id> <text>` | Add the comment `PR: <url>` after a pull request (8.15). Also with the `bd serve` backend. | 3 |
@@ -385,6 +385,14 @@ give the close reason as one argv element (`--reason=<r>`), so bead text
 cannot become a flag. `bd create` and the `bd update` of an edit give each
 flag and its value as one argv element, for example `--title=<t>`, for the
 same reason.
+
+An action of the UI on the picked beads (9.6) is one `bd` process with all
+ids after `--`, each id as one argv element, for example
+`bd close --reason=<r> -- <id> <id>`. `bdm` does not start one process for
+each bead: each process waits for the database lock (7.2). The functions
+`claim_all`, `set_status_all`, `close_all` and `reopen_all` of `BeadsClient`
+take the ids. The functions for one bead call them with one id. Without
+ids, no process runs.
 
 ### 7.2 One command at a time
 
@@ -412,7 +420,9 @@ times out, `BdCli` kills the process, but the change can be in place. Then
 a claim, the new status for a status change, `closed` for a close, not
 `closed` for a reopen, and all the new values for an edit. When the change is
 in place, the write succeeds. Else `BdCli` reports the timeout. The check
-cannot tell this change from an earlier change with the same result.
+cannot tell this change from an earlier change with the same result. After
+a write of more than one bead, `BdCli` checks each bead with `bd show`, and
+the write succeeds when all beads have the change.
 
 A create has no write check, because `bdm` does not know the id before `bd`
 answers. After a timeout, the bead can exist. The next reload shows it.
@@ -693,6 +703,20 @@ fact that is different in the two versions names the version.
 - `bd update --status closed` closes the bead without a reason. Thus
   `set_status` refuses `closed` (`BeadsError::StatusNotAllowed`), and the UI
   uses `bd close`.
+- `bd update`, `bd close` and `bd reopen` of `bd` 1.3.4 accept more than one
+  id after `--`. `bd` changes each bead that it can change. When a bead
+  fails, the exit code is 1, and the other beads keep the change. stderr
+  names each bead that failed: `Error updating <id>: <reason>` or
+  `Error resolving <id>: no issue found matching "<id>"` for `bd update`,
+  and `cannot close <id>: <reason>` for `bd close`. `bd update` and
+  `bd close` add the line `Error: <n> of <m> issues failed to update` (or
+  `to close`). Below this line, `bd update` gives the failed beads again.
+  One exception: `bd close` with an id that it does not know changes no
+  bead (`Error: resolving ID <id>: no issue found matching "<id>"`).
+  `bd reopen` of a bead that is not closed is not a failure:
+  `<id> is not closed (status: <s>); nothing to do`. With more than one id,
+  `BdCli` reports `BeadsError::Failed` with the text of `bd`, also for an
+  unknown id, because the other beads can have the change.
 - An unknown id gives exit code 1 and `no issue found matching "<id>"`.
   `bd show` of `bd` 1.3.4 prints `Issue <id> not found` instead. `BdCli`
   maps both texts to `BeadsError::NotFound`. The second text must name the
@@ -822,6 +846,14 @@ address, because `bd serve` answers only to `127.0.0.1`, `::1` and
 The path encodes the id: all bytes except the unreserved characters of
 RFC 3986. The JSON bodies carry the bead text, so no text can become a flag
 or a path.
+
+The API has no write for more than one bead. For an action on the picked
+beads (9.6), `HttpClient` sends one request for each bead, in the order of
+the ids. A bead that the server refuses does not stop the requests for the
+next beads. The result is then `BeadsError::SomeFailed` with each failed
+bead and its error. A request without an answer (an I/O error or a timeout)
+stops the sequence, because the next requests would wait for the time limit
+too: the error names the beads that got no request.
 
 **Facts** (contract test with `bd` 1.3.4):
 
@@ -4424,6 +4456,51 @@ terminal too.
 - Each action is a `Cmd::Bead`. The executor runs it through the
   `BeadsClient`. After a success, the TUI reloads the snapshot and shows a
   message. After a failure, it shows the error of `bd`.
+- **The picked beads.** `TreeState` holds a set of picked bead ids, and each
+  `TreeRow` has the flag `picked`. Space on a bead row adds the bead to the
+  set or removes it, then selects the next bead row. The rows of the agent
+  sessions, the terminals and the pull requests below the bead are not in
+  this step. Space on a different row does not change the set, and space on
+  the pull request section hides or shows its rows (9.7). A picked bead
+  stays in the set when the filter hides it and when its parent collapses.
+  `TreeState::sync` removes the beads that are not in the tree, thus a bead
+  that leaves the workspace leaves the set. Only `h` and `l` collapse and
+  expand a bead.
+- A picked row shows `▌` in the padding column at the left of the row. The
+  selection highlight colors only the background of this column, so the
+  marker shows on the selected row. The right side of the status bar shows
+  `▌ <n> picked` before the tool health while the set is not empty, also
+  during a message, a dialog and the live focus: an action applies to all
+  picked beads, also to those that are not on the screen. The key hints
+  then start with `space pick` and `esc clear`.
+- While the set is not empty, `c`, `m`, `C`, `o` and `y` apply to the
+  picked beads and not to the selected bead. `BeadTarget` is the target of
+  an action and of the two dialogs: `One(id)` for the selected bead, or
+  `Picked { ids, skipped }` with the beads that change, in the order of the
+  tree, and the number of skipped beads. `c`, `m` and `C` skip the closed
+  beads. `o` skips the beads that are not closed. The status menu opens on
+  its first status and marks no current status, and the chosen status goes
+  to `bd` also when the beads have it. The titles of the status menu and of
+  the close reason input give the numbers, for example
+  `Close 2 of 3 picked beads`. When the action skips all picked beads, no
+  `Cmd::Bead` goes out, the message is `Changed 0 beads. Skipped <n> …`,
+  and the set stays.
+- `y` copies the ids of all picked beads on one line, with one space
+  between them, in the order of the tree. The line is correct input for
+  `bd close` or `bd show`. `y` does not change the set.
+- One action on the picked beads is one `Cmd::Bead` and one `bd` process
+  (7.1). After a success, the TUI empties the set, loads the detail of each
+  bead of the action again, and shows the number of changed beads, and the
+  number of skipped beads when it is not zero. After a failure, some beads
+  can have the change (7.5). Thus the TUI also reloads the snapshot, shows
+  the error of `bd`, which names the failed ids, and keeps the set.
+- `Esc` in the tree does the first of these steps that applies: it sets the
+  scroll of the agent view to zero, it sends a scrolled pane to its live
+  end, it shows the tree panel in the narrow layout, it empties the set of
+  picked beads, it clears the filter.
+- The agent keys (`t`, `w`, `x`, `D`, `u`, `r`) and the edit form (`e`)
+  always apply to the selected row. The mouse does not pick, and no key
+  picks a range of rows.
 - `+` opens the form for a new bead. The fields are the title (required),
   the description, the design, the acceptance criteria, the notes, the type
   (`task`, `bug`, `feature`, `epic` or `chore`), the priority (`P0` to `P4`,

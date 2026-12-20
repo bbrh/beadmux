@@ -115,7 +115,7 @@ fn navigation_keys_move_collapse_and_expand() {
         "bdtest-hkd",
         "h on a leaf selects the parent"
     );
-    press(&mut app, ' ');
+    press(&mut app, 'h');
     assert_eq!(ids(&app).len(), 4);
 }
 
@@ -1559,16 +1559,19 @@ fn claim_reloads_after_a_success_and_shows_a_failure() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.1");
     let cmds = press(&mut app, 'c');
-    assert_eq!(bead_cmds(&cmds), [BeadAction::Claim(id("bdtest-hkd.1"))]);
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::Claim(id("bdtest-hkd.1").into())]
+    );
     assert_eq!(flash_text(&app), "Claiming bdtest-hkd.1…");
 
-    let done = Msg::BeadActionDone(BeadAction::Claim(id("bdtest-hkd.1")), Ok(()));
+    let done = Msg::BeadActionDone(BeadAction::Claim(id("bdtest-hkd.1").into()), Ok(()));
     let cmds = update(&mut app, done);
     assert!(cmds.contains(&Cmd::ReloadBeads));
     assert_eq!(flash_text(&app), "You claimed bdtest-hkd.1.");
 
     let failed = Msg::BeadActionDone(
-        BeadAction::Claim(id("bdtest-hkd.1")),
+        BeadAction::Claim(id("bdtest-hkd.1").into()),
         Err("bd: database is locked".to_owned()),
     );
     let cmds = update(&mut app, failed);
@@ -1609,7 +1612,7 @@ fn status_menu_sets_a_status() {
     assert_eq!(
         bead_cmds(&cmds),
         [BeadAction::SetStatus(
-            id("bdtest-hkd.1"),
+            id("bdtest-hkd.1").into(),
             BeadStatus::InProgress
         )]
     );
@@ -1623,11 +1626,11 @@ fn status_menu_sets_a_status() {
     assert_eq!(
         bead_cmds(&cmds),
         [BeadAction::SetStatus(
-            id("bdtest-hkd.1"),
+            id("bdtest-hkd.1").into(),
             BeadStatus::Deferred
         )]
     );
-    let done = BeadAction::SetStatus(id("bdtest-hkd.1"), BeadStatus::Deferred);
+    let done = BeadAction::SetStatus(id("bdtest-hkd.1").into(), BeadStatus::Deferred);
     update(&mut app, Msg::BeadActionDone(done, Ok(())));
     assert_eq!(
         flash_text(&app),
@@ -1659,7 +1662,7 @@ fn close_asks_for_an_optional_reason() {
     assert_eq!(
         bead_cmds(&cmds),
         [BeadAction::Close {
-            bead: id("bdtest-hkd.3"),
+            beads: id("bdtest-hkd.3").into(),
             reason: String::new(),
         }],
         "an empty reason closes the bead"
@@ -1673,7 +1676,7 @@ fn close_asks_for_an_optional_reason() {
     assert_eq!(
         bead_cmds(&cmds),
         [BeadAction::Close {
-            bead: id("bdtest-hkd.3"),
+            beads: id("bdtest-hkd.3").into(),
             reason: "Done in main".to_owned(),
         }]
     );
@@ -1709,8 +1712,11 @@ fn reopen_only_a_closed_bead() {
     assert_eq!(flash_text(&app), "bdtest-a91 is closed already.");
     assert!(app.overlay.is_none());
     let cmds = press(&mut app, 'o');
-    assert_eq!(bead_cmds(&cmds), [BeadAction::Reopen(id("bdtest-a91"))]);
-    let done = Msg::BeadActionDone(BeadAction::Reopen(id("bdtest-a91")), Ok(()));
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::Reopen(id("bdtest-a91").into())]
+    );
+    let done = Msg::BeadActionDone(BeadAction::Reopen(id("bdtest-a91").into()), Ok(()));
     assert!(update(&mut app, done).contains(&Cmd::ReloadBeads));
     assert_eq!(flash_text(&app), "Reopened bdtest-a91.");
 }
@@ -1721,12 +1727,414 @@ fn bead_action_failure_with_the_focus_shows_a_message() {
     select(&mut app, "bdtest-hkd.1");
     update(&mut app, key(KeyCode::Enter));
     let failed = Msg::BeadActionDone(
-        BeadAction::Reopen(id("bdtest-a91")),
+        BeadAction::Reopen(id("bdtest-a91").into()),
         Err("no such bead".to_owned()),
     );
     update(&mut app, failed);
     assert!(app.overlay.is_none());
     assert_eq!(flash_text(&app), "Cannot reopen bdtest-a91: no such bead");
+}
+
+/// The ids of the picked beads, in the order of the tree.
+fn picked(app: &App) -> Vec<String> {
+    let beads = app.picked_beads();
+    beads.iter().map(|b| b.id.to_string()).collect()
+}
+
+/// Picks each bead of `beads` with `space`.
+fn pick(app: &mut App, beads: &[&str]) {
+    for bead in beads {
+        select(app, bead);
+        press(app, ' ');
+    }
+}
+
+/// The target of an action on picked beads.
+fn picked_target(ids: &[&str], skipped: usize) -> BeadTarget {
+    BeadTarget::Picked {
+        ids: ids.iter().map(|s| id(s)).collect(),
+        skipped,
+    }
+}
+
+/// An app that shows the closed bead `bdtest-a91`, with three picked beads:
+/// two open beads and the closed bead.
+fn with_picked() -> App {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'a');
+    pick(&mut app, &["bdtest-a91", "bdtest-k2m.1", "bdtest-hkd.1"]);
+    assert_eq!(
+        picked(&app),
+        ["bdtest-hkd.1", "bdtest-k2m.1", "bdtest-a91"],
+        "the order of the tree, not the order of the picks"
+    );
+    app.flash = None;
+    app
+}
+
+#[test]
+fn space_picks_the_bead_and_selects_the_next_bead() {
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.2");
+    let cmds = press(&mut app, ' ');
+    assert!(bead_cmds(&cmds).is_empty(), "a pick runs no bd process");
+    assert_eq!(picked(&app), ["bdtest-hkd.2"]);
+    assert_eq!(selected(&app), "bdtest-hkd.1", "one row down");
+    press(&mut app, ' ');
+    assert_eq!(picked(&app), ["bdtest-hkd.2", "bdtest-hkd.1"]);
+    assert_eq!(selected(&app), "bdtest-hkd.3");
+    let flags: Vec<bool> = app.rows().iter().map(|r| r.picked).collect();
+    assert_eq!(flags, [false, true, true, false, false, false, false]);
+    assert_eq!(app.picked_count(), 2);
+
+    // A second space on the row removes the bead.
+    press(&mut app, 'k');
+    press(&mut app, ' ');
+    assert_eq!(picked(&app), ["bdtest-hkd.2"]);
+    assert_eq!(selected(&app), "bdtest-hkd.3");
+
+    // Space does not collapse a bead. `h` and `l` do that.
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, ' ');
+    assert_eq!(ids(&app).len(), 7);
+    assert_eq!(picked(&app), ["bdtest-hkd", "bdtest-hkd.2"]);
+    press(&mut app, 'h');
+    assert_eq!(
+        selected(&app),
+        "bdtest-hkd",
+        "h on a leaf selects the parent"
+    );
+    press(&mut app, 'h');
+    assert_eq!(ids(&app).len(), 4);
+    press(&mut app, 'l');
+    assert_eq!(ids(&app).len(), 7);
+
+    // The last row keeps the selection.
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, ' ');
+    assert_eq!(selected(&app), "bdtest-q7d");
+    assert_eq!(app.picked_count(), 3);
+}
+
+#[test]
+fn space_on_a_row_that_is_not_a_bead_row_picks_nothing() {
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Waiting)));
+    // The title row, the start row, the map and Activity.
+    press(&mut app, 'g');
+    for _ in 0..4 {
+        assert!(!app.bead_row_selected());
+        assert!(press(&mut app, ' ').is_empty());
+        press(&mut app, 'j');
+    }
+    assert_eq!(selected(&app), "bdtest-hkd");
+    assert!(app.bead_row_selected());
+
+    // The row of an agent session below a bead.
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'j');
+    assert_eq!(session_row(&app), Some("bdm-bdtest-hkd_2"));
+    assert!(!app.bead_row_selected());
+    press(&mut app, ' ');
+    assert_eq!(session_row(&app), Some("bdm-bdtest-hkd_2"), "no move");
+    assert_eq!(app.picked_count(), 0);
+
+    // Space on the bead row goes to the next bead, not to the session row.
+    press(&mut app, 'k');
+    press(&mut app, ' ');
+    assert_eq!(picked(&app), ["bdtest-hkd.2"]);
+    assert_eq!(selected(&app), "bdtest-hkd.1");
+    assert_eq!(session_row(&app), None);
+}
+
+#[test]
+fn y_copies_the_ids_of_the_picked_beads_in_the_order_of_the_tree() {
+    let mut app = with_picked();
+    select(&mut app, "bdtest-q7d");
+    let cmds = press(&mut app, 'y');
+    assert_eq!(
+        cmds,
+        [copy(
+            "bdtest-hkd.1 bdtest-k2m.1 bdtest-a91",
+            "the ids of 3 beads"
+        )]
+    );
+    assert_eq!(app.picked_count(), 3, "y keeps the picked beads");
+    // A row of the project section has no bead, but the beads stay picked.
+    press(&mut app, 'g');
+    assert_eq!(press(&mut app, 'y'), cmds);
+
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-k2m"]);
+    select(&mut app, "bdtest-hkd.1");
+    let cmds = press(&mut app, 'y');
+    assert_eq!(cmds, [copy("bdtest-k2m", "bdtest-k2m")], "not the selected");
+}
+
+#[test]
+fn c_claims_the_picked_beads_that_are_not_closed() {
+    let mut app = with_picked();
+    select(&mut app, "bdtest-q7d");
+    let cmds = press(&mut app, 'c');
+    let claim = BeadAction::Claim(picked_target(&["bdtest-hkd.1", "bdtest-k2m.1"], 1));
+    assert_eq!(
+        bead_cmds(&cmds),
+        std::slice::from_ref(&claim),
+        "one action for all"
+    );
+    assert_eq!(flash_text(&app), "Claiming 2 beads…");
+    assert_eq!(app.picked_count(), 3);
+
+    let cmds = update(&mut app, Msg::BeadActionDone(claim, Ok(())));
+    assert!(cmds.contains(&Cmd::ReloadBeads));
+    assert_eq!(
+        flash_text(&app),
+        "You claimed 2 beads. Skipped 1 closed bead."
+    );
+    assert_eq!(app.picked_count(), 0, "a success empties the picked beads");
+
+    // With no picked beads, the key applies to the selected bead again.
+    let cmds = press(&mut app, 'c');
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::Claim(id("bdtest-q7d").into())]
+    );
+}
+
+#[test]
+fn m_sets_the_status_of_the_picked_beads_that_are_not_closed() {
+    let mut app = with_picked();
+    select(&mut app, "bdtest-hkd.2");
+    assert!(press(&mut app, 'm').is_empty());
+    let target = picked_target(&["bdtest-hkd.1", "bdtest-k2m.1"], 1);
+    assert!(
+        matches!(
+            &app.overlay,
+            Some(Overlay::StatusMenu { beads, index: 0 }) if *beads == target
+        ),
+        "the menu starts on the first status"
+    );
+    // `open` is the status of the two beads. It applies all the same.
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let open = BeadAction::SetStatus(target.clone(), BeadStatus::Open);
+    assert_eq!(bead_cmds(&cmds), [open]);
+
+    press(&mut app, 'm');
+    let cmds = press(&mut app, 'b');
+    let blocked = BeadAction::SetStatus(target, BeadStatus::Blocked);
+    assert_eq!(bead_cmds(&cmds), std::slice::from_ref(&blocked));
+    assert_eq!(
+        flash_text(&app),
+        "Changing the status of 2 beads to blocked…"
+    );
+    update(&mut app, Msg::BeadActionDone(blocked, Ok(())));
+    assert_eq!(
+        flash_text(&app),
+        "The status of 2 beads is now blocked. Skipped 1 closed bead."
+    );
+    assert_eq!(app.picked_count(), 0);
+}
+
+#[test]
+fn shift_c_closes_the_picked_beads_with_one_reason() {
+    let mut app = with_picked();
+    assert!(press(&mut app, 'C').is_empty());
+    let target = picked_target(&["bdtest-hkd.1", "bdtest-k2m.1"], 1);
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::CloseReason { beads, .. }) if *beads == target
+    ));
+    type_text(&mut app, "Done in main");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let close = BeadAction::Close {
+        beads: target,
+        reason: "Done in main".to_owned(),
+    };
+    assert_eq!(bead_cmds(&cmds), std::slice::from_ref(&close));
+    assert_eq!(flash_text(&app), "Closing 2 beads…");
+    update(&mut app, Msg::BeadActionDone(close, Ok(())));
+    assert_eq!(flash_text(&app), "Closed 2 beads. Skipped 1 closed bead.");
+    assert_eq!(app.picked_count(), 0);
+
+    // No skipped bead: the message has only the number of changed beads.
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
+    press(&mut app, 'C');
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.picked_count(), 2, "esc in the dialog keeps the beads");
+    press(&mut app, 'C');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let close = BeadAction::Close {
+        beads: picked_target(&["bdtest-hkd.3", "bdtest-q7d"], 0),
+        reason: String::new(),
+    };
+    assert_eq!(bead_cmds(&cmds), std::slice::from_ref(&close));
+    update(&mut app, Msg::BeadActionDone(close, Ok(())));
+    assert_eq!(flash_text(&app), "Closed 2 beads.");
+}
+
+#[test]
+fn o_reopens_the_picked_beads_that_are_closed() {
+    let mut app = with_picked();
+    let cmds = press(&mut app, 'o');
+    let reopen = BeadAction::Reopen(picked_target(&["bdtest-a91"], 2));
+    assert_eq!(bead_cmds(&cmds), std::slice::from_ref(&reopen));
+    assert_eq!(flash_text(&app), "Reopening 1 bead…");
+    update(&mut app, Msg::BeadActionDone(reopen, Ok(())));
+    assert_eq!(
+        flash_text(&app),
+        "Reopened 1 bead. Skipped 2 beads that are not closed."
+    );
+    assert_eq!(app.picked_count(), 0);
+}
+
+#[test]
+fn an_action_that_applies_to_no_picked_bead_changes_nothing() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.1", "bdtest-k2m"]);
+    assert!(press(&mut app, 'o').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "Changed 0 beads. Skipped 2 beads that are not closed."
+    );
+    assert_eq!(app.picked_count(), 2, "the beads stay picked");
+
+    let mut app = loaded(120, 30);
+    press(&mut app, 'a');
+    pick(&mut app, &["bdtest-a91"]);
+    for c in ['c', 'm', 'C'] {
+        app.flash = None;
+        assert!(press(&mut app, c).is_empty(), "key {c}");
+        assert!(app.overlay.is_none(), "key {c}");
+        assert_eq!(flash_text(&app), "Changed 0 beads. Skipped 1 closed bead.");
+    }
+    assert_eq!(app.picked_count(), 1);
+    // A reopen skips the beads that are not closed: one bead here.
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, ' ');
+    let cmds = press(&mut app, 'o');
+    let reopen = BeadAction::Reopen(picked_target(&["bdtest-a91"], 1));
+    assert_eq!(bead_cmds(&cmds), std::slice::from_ref(&reopen));
+    update(&mut app, Msg::BeadActionDone(reopen, Ok(())));
+    assert_eq!(
+        flash_text(&app),
+        "Reopened 1 bead. Skipped 1 bead that is not closed."
+    );
+}
+
+#[test]
+fn a_failed_action_on_picked_beads_reloads_and_keeps_the_picked_beads() {
+    let mut app = with_picked();
+    let cmds = press(&mut app, 'c');
+    let claim = bead_cmds(&cmds).remove(0);
+    let error = "`bd update --claim -- bdtest-hkd.1 bdtest-k2m.1` failed with exit code 1: \
+                 Error: 1 of 2 issues failed to update";
+    let cmds = update(&mut app, Msg::BeadActionDone(claim, Err(error.to_owned())));
+    assert!(
+        cmds.contains(&Cmd::ReloadBeads),
+        "bd can change some of the beads before it fails"
+    );
+    let Some(Overlay::Error { title, body }) = &app.overlay else {
+        panic!("no error dialog: {:?}", app.overlay);
+    };
+    assert_eq!(title, "Cannot claim 2 beads");
+    assert_eq!(
+        *body,
+        format!("{error}\n\nSome of the beads can have the change. The picked beads stay picked.")
+    );
+    assert_eq!(picked(&app), ["bdtest-hkd.1", "bdtest-k2m.1", "bdtest-a91"]);
+}
+
+#[tokio::test]
+async fn an_action_on_picked_beads_loads_the_detail_of_each_bead_again() {
+    let mut app = loaded(120, 30);
+    let client = FakeBeadsClient::with_beads(beads());
+    // Three beads without an agent: the right panel shows their details.
+    pick(&mut app, &["bdtest-k2m.1", "bdtest-q7d"]);
+    for bead in ["bdtest-k2m", "bdtest-k2m.1", "bdtest-q7d"] {
+        select(&mut app, bead);
+        update(&mut app, testutil::detail(&client, bead).await);
+    }
+    let loads = |cmds: &[Cmd]| -> Vec<BeadId> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Cmd::LoadDetail(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut cmds = press(&mut app, 'k');
+    cmds.extend(press(&mut app, 'k'));
+    assert_eq!(selected(&app), "bdtest-k2m");
+    assert!(loads(&cmds).is_empty(), "the fresh details are cached");
+
+    let claim = BeadAction::Claim(picked_target(&["bdtest-k2m.1", "bdtest-q7d"], 0));
+    let cmds = update(&mut app, Msg::BeadActionDone(claim, Ok(())));
+    assert!(loads(&cmds).is_empty(), "not a bead of the action");
+    assert_eq!(loads(&press(&mut app, 'j')), [id("bdtest-k2m.1")]);
+    assert_eq!(loads(&press(&mut app, 'j')), [id("bdtest-q7d")]);
+}
+
+#[test]
+fn escape_empties_the_picked_beads_before_it_clears_the_filter() {
+    let mut app = loaded(120, 30);
+    press(&mut app, '/');
+    type_text(&mut app, "epic");
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(ids(&app), ["bdtest-hkd", "bdtest-k2m"]);
+    pick(&mut app, &["bdtest-hkd", "bdtest-k2m"]);
+
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(
+        app.picked_count(),
+        0,
+        "the first esc empties the picked beads"
+    );
+    assert_eq!(app.filter.query, "epic");
+    assert!(app.rows().iter().all(|r| !r.picked));
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.filter.query, "", "the next esc clears the filter");
+    assert_eq!(ids(&app).len(), 7);
+}
+
+#[test]
+fn picked_beads_stay_after_a_filter_a_collapse_and_a_reload() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.1", "bdtest-hkd.3", "bdtest-q7d"]);
+    let all = ["bdtest-hkd.1", "bdtest-hkd.3", "bdtest-q7d"];
+
+    // The filter hides two of the picked beads.
+    press(&mut app, '/');
+    type_text(&mut app, "logout");
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(ids(&app), ["bdtest-hkd", "bdtest-hkd.3"]);
+    assert_eq!(picked(&app), all);
+
+    // An action applies also to the picked beads that are not on screen.
+    let cmds = press(&mut app, 'c');
+    assert_eq!(
+        bead_cmds(&cmds),
+        [BeadAction::Claim(picked_target(&all, 0))]
+    );
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.picked_count(), 0);
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.filter.query, "");
+
+    // The parent of two picked beads collapses.
+    pick(&mut app, &all);
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, 'h');
+    assert_eq!(ids(&app).len(), 4);
+    assert_eq!(picked(&app), all);
+
+    // A reload keeps the picked beads that are in the workspace.
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert_eq!(picked(&app), all);
+    let mut changed = beads();
+    changed.retain(|b| b.id.as_str() != "bdtest-hkd.3");
+    update(&mut app, Msg::BeadsLoaded(Ok(changed)));
+    assert_eq!(picked(&app), ["bdtest-hkd.1", "bdtest-q7d"]);
+    assert_eq!(app.picked_count(), 2);
 }
 
 /// Two sessions on `bdtest-hkd.2`: the running first session and a second

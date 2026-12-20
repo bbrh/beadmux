@@ -72,6 +72,9 @@ enum Job {
 /// When a write times out, the client reads the bead to find out if the
 /// change is in place. The methods of [`BeadsClient`] tell the check.
 ///
+/// A write of more than one bead is one `bd` process with all ids, so the
+/// beads of one action do not compete for the database.
+///
 /// The background task starts at the first call, so the first call must run
 /// inside a tokio runtime. The task stops when all clones are dropped.
 #[derive(Debug, Clone)]
@@ -146,15 +149,28 @@ impl BdCli {
         rx.await.map_err(|_| BeadsError::Closed)?
     }
 
-    /// Runs a `bd` write. After a timeout, it reads the bead and returns
-    /// `Ok(())` when `done` is true for the bead.
-    async fn write(&self, id: &BeadId, args: Vec<String>, done: Done) -> Result<(), BeadsError> {
-        let result = self
-            .run(args)
-            .await
-            .map(|_| ())
-            .map_err(|e| not_found(e, id));
-        check_write(self, id, result, &done).await
+    /// Runs one `bd` write on the beads of `ids`: `args`, then `--` and the
+    /// ids, so an id that starts with `-` stays a value. After a timeout, it
+    /// reads the beads and returns `Ok(())` when `done` is true for all of
+    /// them. Without ids, no `bd` process runs.
+    async fn write(
+        &self,
+        ids: &[BeadId],
+        mut args: Vec<String>,
+        done: Done,
+    ) -> Result<(), BeadsError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        args.push("--".to_owned());
+        args.extend(ids.iter().map(|id| id.as_str().to_owned()));
+        let result = self.run(args).await.map(|_| ());
+        let result = match ids {
+            [id] => result.map_err(|e| not_found(e, id)),
+            // The message of `bd` names each failed id.
+            _ => result,
+        };
+        check_write(self, ids, result, &done).await
     }
 
     async fn run_list(&self) -> Output {
@@ -241,33 +257,31 @@ impl BeadsClient for BdCli {
         parse(&command, &self.run(args).await?)
     }
 
-    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError> {
-        let args = argv(&["update", "--claim", "--", id.as_str()]);
-        self.write(id, args, Done::Claimed).await
+    async fn claim_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
+        let args = argv(&["update", "--claim"]);
+        self.write(ids, args, Done::Claimed).await
     }
 
-    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
+    async fn set_status_all(&self, ids: &[BeadId], status: BeadStatus) -> Result<(), BeadsError> {
         if !status.is_settable() {
             return Err(BeadsError::StatusNotAllowed(status));
         }
-        let args = argv(&["update", "--status", status.as_str(), "--", id.as_str()]);
-        self.write(id, args, Done::Status(status)).await
+        let args = argv(&["update", "--status", status.as_str()]);
+        self.write(ids, args, Done::Status(status)).await
     }
 
-    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError> {
+    async fn close_all(&self, ids: &[BeadId], reason: &str) -> Result<(), BeadsError> {
         let reason = reason.trim();
         let mut args = argv(&["close"]);
         if !reason.is_empty() {
             // One element, so a reason that starts with `-` stays a value.
             args.push(format!("--reason={reason}"));
         }
-        args.extend(argv(&["--", id.as_str()]));
-        self.write(id, args, Done::Closed).await
+        self.write(ids, args, Done::Closed).await
     }
 
-    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError> {
-        let args = argv(&["reopen", "--", id.as_str()]);
-        self.write(id, args, Done::Reopened).await
+    async fn reopen_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
+        self.write(ids, argv(&["reopen"]), Done::Reopened).await
     }
 
     async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError> {
@@ -343,9 +357,9 @@ impl BeadsClient for BdCli {
             Some(labels) => args.extend(labels.iter().map(|l| label_flag("set-labels", l))),
             None => {}
         }
-        args.extend(argv(&["--", id.as_str()]));
         let parent = edit.parent.clone().flatten();
-        self.write(id, args, Done::Edited(Box::new(edit)))
+        let ids = std::slice::from_ref(id);
+        self.write(ids, args, Done::Edited(Box::new(edit)))
             .await
             .map_err(|e| match &parent {
                 Some(parent) => not_found(e, parent),

@@ -22,10 +22,18 @@ pub enum When {
     Always,
     /// A bead row is selected.
     Bead,
-    /// A bead row is selected, and the bead is not closed.
+    /// A bead row is selected, and the bead is not closed. With picked
+    /// beads: one of them is not closed.
     OpenBead,
-    /// A bead row is selected, and the bead is closed.
+    /// A bead row is selected, and the bead is closed. With picked beads:
+    /// one of them is closed.
     ClosedBead,
+    /// A bead row is selected, or some beads are picked.
+    BeadOrPicked,
+    /// The row of a bead is selected, and not a row below it.
+    BeadRow,
+    /// Some beads are picked.
+    Picked,
     /// tmux runs, and a bead or a row of the project section is selected.
     Start,
     /// tmux runs.
@@ -98,7 +106,6 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::Always,
             ),
             ("h l  ← →", "Collapse or expand a bead", When::Bead),
-            ("space", "Collapse or expand a bead", When::Bead),
             ("H L  ⇧← ⇧→", "Collapse or expand all beads", When::Always),
             ("n N", "Next or previous agent that waits", When::Waiting),
             ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
@@ -255,13 +262,39 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
     (
         "Beads",
         &[
-            ("c", "Claim the bead", When::OpenBead),
-            ("m", "Change the status of the bead", When::OpenBead),
-            ("C", "Close the bead with a reason", When::OpenBead),
-            ("o", "Reopen a closed bead", When::ClosedBead),
+            (
+                "space",
+                "Pick the bead, or remove it from the picked beads",
+                When::BeadRow,
+            ),
+            (
+                "esc",
+                "Remove all beads from the picked beads",
+                When::Picked,
+            ),
+            ("c", "Claim the bead, or the picked beads", When::OpenBead),
+            (
+                "m",
+                "Change the status of the bead, or of the picked beads",
+                When::OpenBead,
+            ),
+            (
+                "C",
+                "Close the bead, or the picked beads, with a reason",
+                When::OpenBead,
+            ),
+            (
+                "o",
+                "Reopen a closed bead, or the closed picked beads",
+                When::ClosedBead,
+            ),
             ("+", "Create a new bead", When::Always),
             ("e", "Edit the bead in the form", When::Bead),
-            ("y", "Copy the bead id", When::Bead),
+            (
+                "y",
+                "Copy the bead id, or the ids of the picked beads",
+                When::BeadOrPicked,
+            ),
             ("R", "Reload the beads and the pull requests", When::Always),
         ],
     ),
@@ -324,6 +357,19 @@ pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("+", "new"),
     ("/", "filter"),
     ("q", "quit"),
+];
+
+/// The hints while some beads are picked: the keys that apply to the
+/// picked beads. `space` and `esc` come first, so they show on a narrow
+/// screen.
+pub const PICKED_HINTS: &[(&str, &str)] = &[
+    ("space", "pick"),
+    ("esc", "clear"),
+    ("c", "claim"),
+    ("m", "status"),
+    ("C", "close"),
+    ("o", "reopen"),
+    ("y", "copy ids"),
 ];
 
 /// The hints for the project section without a project session.
@@ -460,6 +506,9 @@ pub const FILTER_HINTS: &[(&str, &str)] = &[("⏎", "keep"), ("esc", "clear"), (
 
 /// The hints while the input for the close reason is open.
 pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "cancel")];
+
+/// The hints for the close reason input of the picked beads.
+pub const REASON_PICKED_HINTS: &[(&str, &str)] = &[("⏎", "close the beads"), ("esc", "cancel")];
 
 /// The hints of the rename dialog (`E`).
 pub const RENAME_HINTS: &[(&str, &str)] = &[

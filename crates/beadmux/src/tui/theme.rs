@@ -94,6 +94,16 @@ pub const PUSH_GLYPH: char = '↑';
 /// its worktrees. It replaces [`WORK_GLYPH`].
 pub const SENT_GLYPH: char = '↑';
 
+/// The marker of a picked bead (`space`). It is in the padding column at
+/// the left of the row, so the selection highlight does not hide it.
+pub const PICKED_GLYPH: char = '▌';
+
+/// The style of the marker [`PICKED_GLYPH`] and of the number of picked
+/// beads in the status bar.
+pub fn picked() -> Style {
+    Style::new().fg(ACCENT_BRIGHT).add_modifier(Modifier::BOLD)
+}
+
 /// The style of the marker [`SENT_GLYPH`].
 pub fn sent() -> Style {
     Style::new().fg(GREEN)

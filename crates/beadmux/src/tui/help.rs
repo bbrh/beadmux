@@ -2,7 +2,7 @@
 //! do nothing now. `update` and the view use the same functions, so the
 //! scroll limit agrees with the drawn dialog.
 
-use beadmux_beads::BeadStatus;
+use beadmux_beads::{Bead, BeadStatus};
 use beadmux_core::AgentStatus;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -169,7 +169,12 @@ fn legend(key_width: usize) -> Vec<DocLine> {
             theme::dim(),
         ),
     ];
-    [agents, beads, worktree, push, sent]
+    let picked = vec![
+        Span::styled(text::pad("Picked", key_width), theme::dim()),
+        Span::styled(theme::PICKED_GLYPH.to_string(), theme::picked()),
+        Span::styled(" the bead is one of the picked beads", theme::dim()),
+    ];
+    [agents, beads, picked, worktree, push, sent]
         .into_iter()
         .map(|spans| DocLine::new(spans).indented(key_width))
         .collect()
@@ -180,11 +185,23 @@ fn usable(app: &App, when: When) -> bool {
     let tmux = app.tmux.is_ok();
     let bead = app.selected_bead();
     let session = app.selected_session();
+    // The bead keys apply to the picked beads, else to the selected bead.
+    let any_target = |closed: bool| {
+        let is = |b: &Bead| (b.status == BeadStatus::Closed) == closed;
+        if app.picked_count() > 0 {
+            app.picked_beads().into_iter().any(is)
+        } else {
+            bead.is_some_and(is)
+        }
+    };
     match when {
         When::Always => true,
         When::Bead => bead.is_some(),
-        When::OpenBead => bead.is_some_and(|b| b.status != BeadStatus::Closed),
-        When::ClosedBead => bead.is_some_and(|b| b.status == BeadStatus::Closed),
+        When::OpenBead => any_target(false),
+        When::ClosedBead => any_target(true),
+        When::BeadOrPicked => bead.is_some() || app.picked_count() > 0,
+        When::BeadRow => app.bead_row_selected(),
+        When::Picked => app.picked_count() > 0,
         When::Start => {
             tmux && app
                 .agent_row_key()

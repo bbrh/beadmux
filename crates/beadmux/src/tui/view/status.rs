@@ -1,5 +1,5 @@
-//! The status bar: key hints or a message on the left, tool health on the
-//! right.
+//! The status bar: key hints or a message on the left, the number of
+//! picked beads and the tool health on the right.
 
 use beadmux_beads::BeadStatus;
 use beadmux_core::WorktreeState;
@@ -93,6 +93,9 @@ impl Hints {
 fn hint_set(app: &App) -> Hints {
     let set = match app.overlay {
         Some(Overlay::Filter(_)) => keymap::FILTER_HINTS,
+        Some(Overlay::CloseReason { ref beads, .. }) if beads.skipped().is_some() => {
+            keymap::REASON_PICKED_HINTS
+        }
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::Rename(_)) => keymap::RENAME_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
@@ -184,6 +187,19 @@ fn bead_hints(app: &App) -> Hints {
         return Hints {
             set: set.to_vec(),
             last,
+        };
+    }
+    if app.picked_count() > 0 {
+        let mut set = keymap::PICKED_HINTS.to_vec();
+        if app.pr_section_selected() {
+            set[0] = ("space", "hide or show");
+        } else if !app.bead_row_selected() {
+            // `space` picks only the bead of a bead row.
+            set.remove(0);
+        }
+        return Hints {
+            set,
+            last: Some(keymap::HELP_HINT),
         };
     }
     let pr_row = app.pr_section_selected() || app.selected_pr().is_some();
@@ -292,6 +308,10 @@ fn push_hint(spans: &mut Vec<Span<'static>>, (key, label): (String, &str)) {
     spans.push(Span::styled(format!(" {label}"), theme::dim()));
 }
 
+/// The right side of the status bar: the number of picked beads, when
+/// some beads are picked, then the tool health. An action applies to all
+/// picked beads, also to those that are not on the screen, so the number
+/// shows at all times.
 fn health(app: &App) -> Line<'static> {
     let bd = match (&app.beads_error, &app.tools.bd) {
         (Some(_), _) => ('!', theme::error()),
@@ -301,12 +321,20 @@ fn health(app: &App) -> Line<'static> {
         (Err(_), ToolState::Ok(_)) => ('!', Style::new().fg(theme::AMBER)),
         (_, state) => tool_glyph(state),
     };
-    Line::from(vec![
+    let mut spans = Vec::new();
+    let picked = app.picked_count();
+    if picked > 0 {
+        let text = format!("{} {picked} picked", theme::PICKED_GLYPH);
+        spans.push(Span::styled(text, theme::picked()));
+        spans.push(Span::raw("  "));
+    }
+    spans.extend([
         Span::styled("bd ", theme::dim()),
         Span::styled(bd.0.to_string(), bd.1),
         Span::styled("  tmux ", theme::dim()),
         Span::styled(tmux.0.to_string(), tmux.1),
-    ])
+    ]);
+    Line::from(spans)
 }
 
 fn tool_glyph(state: &ToolState) -> (char, Style) {

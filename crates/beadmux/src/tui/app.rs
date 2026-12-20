@@ -478,17 +478,96 @@ fn is_editor_key(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL
 }
 
-/// A change of a bead through `bd`.
+/// The beads of a bead action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeadTarget {
+    /// The selected bead.
+    One(BeadId),
+    /// The picked beads that the action changes, in the order of the tree.
+    /// `skipped` is the number of picked beads to which the action does not
+    /// apply.
+    Picked { ids: Vec<BeadId>, skipped: usize },
+}
+
+impl From<BeadId> for BeadTarget {
+    fn from(id: BeadId) -> Self {
+        Self::One(id)
+    }
+}
+
+impl BeadTarget {
+    /// The beads that the action changes.
+    pub fn ids(&self) -> &[BeadId] {
+        match self {
+            Self::One(id) => std::slice::from_ref(id),
+            Self::Picked { ids, .. } => ids,
+        }
+    }
+
+    /// The number of picked beads that the action skips. `None` for the
+    /// selected bead.
+    pub fn skipped(&self) -> Option<usize> {
+        match self {
+            Self::One(_) => None,
+            Self::Picked { skipped, .. } => Some(*skipped),
+        }
+    }
+
+    /// The beads in a message: the id of the selected bead, or the number
+    /// of picked beads that the action changes, for example `3 beads`.
+    pub fn name(&self) -> String {
+        match self {
+            Self::One(id) => id.to_string(),
+            Self::Picked { ids, .. } => bead_count(ids.len()),
+        }
+    }
+
+    /// The beads in the title of a dialog: the id of the selected bead, or
+    /// the number of picked beads that the action changes, for example
+    /// `3 picked beads`, or `3 of 4 picked beads` when the action skips one.
+    pub fn title(&self) -> String {
+        match self {
+            Self::One(id) => id.to_string(),
+            Self::Picked { ids, skipped: 0 } => {
+                let noun = if ids.len() == 1 { "bead" } else { "beads" };
+                format!("{} picked {noun}", ids.len())
+            }
+            Self::Picked { ids, skipped } => {
+                format!("{} of {} picked beads", ids.len(), ids.len() + skipped)
+            }
+        }
+    }
+}
+
+/// A number of beads in a message: `1 bead`, `3 beads`.
+pub fn bead_count(count: usize) -> String {
+    let noun = if count == 1 { "bead" } else { "beads" };
+    format!("{count} {noun}")
+}
+
+/// The sentence about the picked beads that a change skips. A reopen skips
+/// the beads that are not closed. The other changes skip the closed beads.
+fn skipped_text(skipped: usize, reopen: bool) -> String {
+    let noun = if skipped == 1 { "bead" } else { "beads" };
+    match (reopen, skipped) {
+        (false, _) => format!("Skipped {skipped} closed {noun}."),
+        (true, 1) => "Skipped 1 bead that is not closed.".to_owned(),
+        (true, _) => format!("Skipped {skipped} beads that are not closed."),
+    }
+}
+
+/// A change of a bead through `bd`. The changes of `c`, `m`, `C` and `o`
+/// apply to the selected bead or to the picked beads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BeadAction {
-    Claim(BeadId),
+    Claim(BeadTarget),
     /// A status other than `closed`.
-    SetStatus(BeadId, BeadStatus),
+    SetStatus(BeadTarget, BeadStatus),
     Close {
-        bead: BeadId,
+        beads: BeadTarget,
         reason: String,
     },
-    Reopen(BeadId),
+    Reopen(BeadTarget),
     /// A change of the fields of a bead (`e`).
     Edit {
         bead: BeadId,
@@ -497,16 +576,45 @@ pub enum BeadAction {
 }
 
 impl BeadAction {
-    pub fn bead(&self) -> &BeadId {
+    /// The target of the action. `None` for the change of `e`, which has
+    /// one bead at all times.
+    fn target(&self) -> Option<&BeadTarget> {
         match self {
-            Self::Claim(id) | Self::SetStatus(id, _) | Self::Reopen(id) => id,
-            Self::Close { bead, .. } | Self::Edit { bead, .. } => bead,
+            Self::Claim(beads) | Self::SetStatus(beads, _) | Self::Reopen(beads) => Some(beads),
+            Self::Close { beads, .. } => Some(beads),
+            Self::Edit { .. } => None,
+        }
+    }
+
+    /// The beads that the action changes.
+    pub fn beads(&self) -> &[BeadId] {
+        match self {
+            Self::Edit { bead, .. } => std::slice::from_ref(bead),
+            _ => self.target().map_or(&[], BeadTarget::ids),
+        }
+    }
+
+    /// True when the action applies to the picked beads.
+    fn is_picked(&self) -> bool {
+        self.skipped().is_some()
+    }
+
+    /// The number of picked beads that the action skips.
+    fn skipped(&self) -> Option<usize> {
+        self.target().and_then(BeadTarget::skipped)
+    }
+
+    /// The beads in a message: an id, or a number of picked beads.
+    fn name(&self) -> String {
+        match self {
+            Self::Edit { bead, .. } => bead.to_string(),
+            _ => self.target().map(BeadTarget::name).unwrap_or_default(),
         }
     }
 
     /// The status bar message while the action runs.
     fn progress_text(&self) -> String {
-        let id = self.bead();
+        let id = self.name();
         match self {
             Self::Claim(_) => format!("Claiming {id}…"),
             Self::SetStatus(_, status) => {
@@ -518,10 +626,12 @@ impl BeadAction {
         }
     }
 
-    /// The status bar message after a success.
+    /// The status bar message after a success. For the picked beads, it
+    /// gives the number of changed beads, and the number of skipped beads
+    /// when the action skipped some.
     fn done_text(&self) -> String {
-        let id = self.bead();
-        match self {
+        let id = self.name();
+        let done = match self {
             Self::Claim(_) => format!("You claimed {id}."),
             Self::SetStatus(_, status) => {
                 format!("The status of {id} is now {}.", status_label(*status))
@@ -529,12 +639,19 @@ impl BeadAction {
             Self::Close { .. } => format!("Closed {id}."),
             Self::Reopen(_) => format!("Reopened {id}."),
             Self::Edit { .. } => format!("Changed {id}."),
+        };
+        match self.skipped() {
+            Some(skipped) if skipped > 0 => {
+                let reopen = matches!(self, Self::Reopen(_));
+                format!("{done} {}", skipped_text(skipped, reopen))
+            }
+            _ => done,
         }
     }
 
     /// The title of the error after a failure.
     fn failed_title(&self) -> String {
-        let id = self.bead();
+        let id = self.name();
         match self {
             Self::Claim(_) => format!("Cannot claim {id}"),
             Self::SetStatus(..) => format!("Cannot change the status of {id}"),
@@ -820,12 +937,12 @@ pub enum Overlay {
     /// The status menu (`m`). `index` is the selected choice of
     /// [`STATUS_CHOICES`].
     StatusMenu {
-        bead: BeadId,
+        beads: BeadTarget,
         index: usize,
     },
     /// The input of the close reason (`C`). The reason is optional.
     CloseReason {
-        bead: BeadId,
+        beads: BeadTarget,
         input: Input,
     },
     /// The rename dialog (`E`) of an agent session or a terminal.
@@ -1420,6 +1537,28 @@ impl App {
 
     pub fn selected_bead(&self) -> Option<&Bead> {
         self.tree.as_ref()?.bead(self.selected_id()?)
+    }
+
+    /// The number of picked beads. While it is not zero, the bead keys
+    /// `c`, `m`, `C`, `o` and `y` apply to the picked beads.
+    pub fn picked_count(&self) -> usize {
+        self.tree_state.picked_count()
+    }
+
+    /// True when the row of a bead is selected, and not a row below it.
+    /// `space` picks the bead of this row.
+    pub fn bead_row_selected(&self) -> bool {
+        !self.header_selected() && self.sub_row.is_none() && self.selected_bead().is_some()
+    }
+
+    /// The picked beads in the order of the tree, also those that the
+    /// filter or a collapsed bead hides.
+    pub fn picked_beads(&self) -> Vec<&Bead> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let picked = self.tree_state.picked(tree);
+        picked.iter().filter_map(|id| tree.bead(id)).collect()
     }
 
     /// The agent sessions of a bead, the oldest first.
@@ -2902,7 +3041,9 @@ impl App {
                 }),
             },
             Overlay::StartForm(form) => self.on_start_key(form, key, cmds),
-            Overlay::StatusMenu { bead, index } => self.on_status_key(bead, index, key.code, cmds),
+            Overlay::StatusMenu { beads, index } => {
+                self.on_status_key(beads, index, key.code, cmds)
+            }
             Overlay::TerminalMenu { dirs, index } => {
                 self.on_terminal_menu_key(dirs, index, key.code, cmds)
             }
@@ -2940,17 +3081,17 @@ impl App {
                 }),
             },
             Overlay::BeadForm(form) => self.on_form_key(form, key, cmds),
-            Overlay::CloseReason { bead, mut input } => match key.code {
+            Overlay::CloseReason { beads, mut input } => match key.code {
                 KeyCode::Esc => None,
                 KeyCode::Enter => {
                     // `bd` sets the reason `Closed` for an empty reason.
                     let reason = input.value().trim().to_owned();
-                    self.bead_action(BeadAction::Close { bead, reason }, cmds);
+                    self.bead_action(BeadAction::Close { beads, reason }, cmds);
                     None
                 }
                 _ => {
                     textarea::edit(&mut input, key);
-                    Some(Overlay::CloseReason { bead, input })
+                    Some(Overlay::CloseReason { beads, input })
                 }
             },
             Overlay::Rename(dialog) => self.on_rename_key(dialog, key, cmds),
@@ -3070,7 +3211,7 @@ impl App {
             KeyCode::Char(' ') if self.pr_section_selected() => self.toggle_prs(),
             KeyCode::Char('h') | KeyCode::Left => self.with_tree(TreeState::collapse_or_parent),
             KeyCode::Char('l') | KeyCode::Right => self.with_tree(TreeState::expand),
-            KeyCode::Char(' ') => self.with_tree(TreeState::toggle),
+            KeyCode::Char(' ') => self.toggle_picked(),
             KeyCode::Char('g') | KeyCode::Home => self.select_top(),
             KeyCode::Char('G') | KeyCode::End => self.select_bottom(),
             KeyCode::PageUp => self.scroll(-WHEEL_LINES, cmds),
@@ -3167,9 +3308,27 @@ impl App {
             self.pane_to_live_end(name, cmds);
         } else if self.one_panel() && self.panel == Panel::Right {
             self.panel = Panel::Tree;
+        } else if self.picked_count() > 0 {
+            self.tree_state.clear_picked();
         } else if !self.filter.query.is_empty() {
             self.filter.query.clear();
             self.apply_filter();
+        }
+    }
+
+    /// `space` on a bead row: picks the bead, or removes it from the picked
+    /// beads, then selects the next bead. A row that is not a bead row does
+    /// not change the picked beads.
+    fn toggle_picked(&mut self) {
+        if !self.bead_row_selected() {
+            return;
+        }
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        if self.tree_state.toggle_picked(tree) {
+            self.stepped = true;
+            self.tree_state.down(tree);
         }
     }
 

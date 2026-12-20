@@ -134,6 +134,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             TreeLine::Bead(i) => numbers.get(&rows[i].id).copied(),
             _ => None,
         };
+        let picked = matches!(*line, TreeLine::Bead(i) if rows[i].picked);
         let (line, band) = match *line {
             TreeLine::Bead(i) => {
                 let line = parts[i].take().map_or_else(Line::default, |parts| {
@@ -167,6 +168,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             select_band(area.x, y, area.width, buf);
         }
         buf.set_line(area.x, y, &line, area.width);
+        if picked {
+            picked_marker(area.x, y, buf);
+        }
         if let Some(n) = number {
             number_hint(area.x, y, n, buf);
         }
@@ -232,6 +236,18 @@ fn work_mark(app: &App, work: &HashMap<&str, Work>, id: &BeadId) -> Option<Span<
 fn select_band(x: u16, y: u16, width: u16, buf: &mut Buffer) {
     let band = Rect::new(x.saturating_sub(1), y, width + 2, 1);
     buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
+}
+
+/// Draws the marker of a picked bead in the padding column at the left of
+/// the row. The selection band colors only the background of this column.
+fn picked_marker(x: u16, y: u16, buf: &mut Buffer) {
+    let Some(x) = x.checked_sub(1) else {
+        return;
+    };
+    if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
+        cell.set_char(theme::PICKED_GLYPH)
+            .set_style(theme::picked());
+    }
 }
 
 /// Draws the lines of the project section above the beads: a title, a row

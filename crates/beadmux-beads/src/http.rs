@@ -52,6 +52,9 @@ const EVENTS_POLL: Duration = Duration::from_secs(1);
 /// The longest wait before a new read after failed reads.
 const EVENTS_MAX_BACKOFF: Duration = Duration::from_secs(16);
 const EXCERPT_CHARS: usize = 200;
+/// The error text of a bead of a write of more than one bead that got no
+/// request, because the server did not answer an earlier request.
+const NOT_SENT: &str = "bdm sent no request, because the server did not answer";
 
 /// The settings of an [`HttpClient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +74,9 @@ pub struct HttpConfig {
 ///
 /// When a write times out, the client reads the bead to find out if the
 /// change is in place, as [`crate::BdCli`] does (ARCHITECTURE 7.2).
+///
+/// The API has no write for more than one bead, so such a write is one
+/// request for each bead, in order.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     config: Arc<HttpConfig>,
@@ -329,21 +335,62 @@ impl HttpClient {
     }
 
     /// Sends a write for the bead `id` and runs the write check after a
-    /// timeout.
+    /// timeout. `operation` follows the id in the path, for example
+    /// `:claim`.
     async fn write(
         &self,
         id: &BeadId,
         method: Method,
-        path: &str,
-        body: Value,
-        done: Done,
+        operation: &str,
+        body: &Value,
+        done: &Done,
     ) -> Result<(), BeadsError> {
         let result = self
-            .send(method, path, Some(&body))
+            .send(method, &issue_path(id, operation), Some(body))
             .await
             .map(drop)
             .map_err(|e| not_found(e, id));
-        check_write(self, id, result, &done).await
+        check_write(self, std::slice::from_ref(id), result, done).await
+    }
+
+    /// Sends the write of [`HttpClient::write`] for each bead of `ids`, in
+    /// order. With one bead, the result is the result of its write. With
+    /// more than one bead, an error of one bead does not stop the writes of
+    /// the next beads, and the result is [`BeadsError::SomeFailed`] with
+    /// each failed bead. Only a request without an answer stops the writes:
+    /// the next requests would wait for the time limit too.
+    async fn write_all(
+        &self,
+        ids: &[BeadId],
+        method: Method,
+        operation: &str,
+        body: &Value,
+        done: &Done,
+    ) -> Result<(), BeadsError> {
+        if let [id] = ids {
+            return self.write(id, method, operation, body, done).await;
+        }
+        let mut failed = Vec::new();
+        let mut rest = ids.iter();
+        for id in rest.by_ref() {
+            let result = self.write(id, method.clone(), operation, body, done).await;
+            if let Err(error) = result {
+                let no_answer = matches!(error, BeadsError::Io { .. } | BeadsError::Timeout { .. });
+                failed.push((id.clone(), error.to_string()));
+                if no_answer {
+                    break;
+                }
+            }
+        }
+        failed.extend(rest.map(|id| (id.clone(), NOT_SENT.to_owned())));
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(BeadsError::SomeFailed {
+                total: ids.len(),
+                failed,
+            })
+        }
     }
 
     /// Returns [`BeadsError::NotFound`] when the server has no bead
@@ -449,38 +496,34 @@ impl BeadsClient for HttpClient {
         self.pages("/v0/beads/ready?limit=0").await
     }
 
-    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError> {
+    async fn claim_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
         let body = json!({ "actor": self.actor() });
-        let path = issue_path(id, ":claim");
-        self.write(id, Method::POST, &path, body, Done::Claimed)
+        self.write_all(ids, Method::POST, ":claim", &body, &Done::Claimed)
             .await
     }
 
-    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
+    async fn set_status_all(&self, ids: &[BeadId], status: BeadStatus) -> Result<(), BeadsError> {
         if !status.is_settable() {
             return Err(BeadsError::StatusNotAllowed(status));
         }
         let body = json!({ "actor": self.actor(), "patch": { "status": status.as_str() } });
-        let path = issue_path(id, "");
-        self.write(id, Method::PATCH, &path, body, Done::Status(status))
+        self.write_all(ids, Method::PATCH, "", &body, &Done::Status(status))
             .await
     }
 
-    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError> {
+    async fn close_all(&self, ids: &[BeadId], reason: &str) -> Result<(), BeadsError> {
         let mut body = json!({ "actor": self.actor() });
         let reason = reason.trim();
         if !reason.is_empty() {
             body["reason"] = Value::String(reason.to_owned());
         }
-        let path = issue_path(id, ":close");
-        self.write(id, Method::POST, &path, body, Done::Closed)
+        self.write_all(ids, Method::POST, ":close", &body, &Done::Closed)
             .await
     }
 
-    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError> {
+    async fn reopen_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
         let body = json!({ "actor": self.actor() });
-        let path = issue_path(id, ":reopen");
-        self.write(id, Method::POST, &path, body, Done::Reopened)
+        self.write_all(ids, Method::POST, ":reopen", &body, &Done::Reopened)
             .await
     }
 
@@ -561,8 +604,8 @@ impl BeadsClient for HttpClient {
         if let Some(parent) = &parent {
             self.require_parent(parent).await?;
         }
-        let path = issue_path(id, "");
-        self.write(id, Method::PATCH, &path, body, Done::Edited(Box::new(edit)))
+        let done = Done::Edited(Box::new(edit));
+        self.write(id, Method::PATCH, "", &body, &done)
             .await
             .map_err(|e| match &parent {
                 Some(parent) => unknown_parent(e, parent),

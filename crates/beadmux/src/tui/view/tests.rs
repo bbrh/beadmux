@@ -340,6 +340,107 @@ fn status_menu_and_close_reason_dialogs() {
     assert_snapshot!(format!("{menu}\n{empty}\n{reason}"));
 }
 
+/// Picks each bead of `beads` with `space`.
+fn pick(app: &mut App, beads: &[&str]) {
+    for bead in beads {
+        select(app, bead);
+        press(app, ' ');
+    }
+}
+
+#[test]
+fn picked_rows_have_a_marker_and_the_status_bar_shows_their_number() {
+    let mut app = loaded(110, 20);
+    press(&mut app, 'a');
+    pick(&mut app, &["bdtest-hkd.1", "bdtest-hkd.3", "bdtest-a91"]);
+    select(&mut app, "bdtest-hkd.3");
+    // The message of `a` leaves the status bar: the hints show.
+    update(
+        &mut app,
+        Msg::Tick(clock() + chrono::TimeDelta::seconds(10)),
+    );
+    let tree = draw(&app);
+    // The closed bead is skipped: the titles give the two numbers.
+    press(&mut app, 'm');
+    let menu = draw(&app);
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'C');
+    type_text(&mut app, "Done in main");
+    let reason = draw(&app);
+    assert!(reason.contains("⏎ close the beads  esc cancel"), "{reason}");
+    assert_snapshot!(format!("{tree}\n{menu}\n{reason}"));
+}
+
+#[test]
+fn the_picked_marker_shows_together_with_the_selection_highlight() {
+    let mut app = loaded(110, 20);
+    pick(&mut app, &["bdtest-hkd.2"]);
+    select(&mut app, "bdtest-hkd.2");
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    // The rows 7 and 8 are `bdtest-hkd.2` and `bdtest-hkd.1`. The marker is
+    // in the padding column between the border and the row.
+    assert!(tree_line(buf, 7).contains("bdtest-hkd.2"));
+    let marker = &buf[(1, 7)];
+    assert_eq!(marker.symbol(), theme::PICKED_GLYPH.to_string());
+    assert_eq!(marker.fg, theme::ACCENT_BRIGHT);
+    assert_eq!(marker.bg, theme::SELECTION_BG, "the selected row");
+    assert_eq!(buf[(1, 8)].symbol(), " ", "a row that is not picked");
+
+    // The marker stays when the selection goes to a different row.
+    press(&mut app, 'j');
+    let terminal = self::terminal(&app);
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf[(1, 7)].symbol(), theme::PICKED_GLYPH.to_string());
+    assert_ne!(buf[(1, 7)].bg, theme::SELECTION_BG);
+    let status = (0..buf.area.width)
+        .map(|x| buf[(x, buf.area.height - 2)].symbol().to_owned())
+        .collect::<String>();
+    assert!(status.contains("▌ 1 picked  bd ✓"), "{status}");
+    assert!(
+        status.contains("space pick  esc clear  c claim"),
+        "{status}"
+    );
+}
+
+#[test]
+fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
+    let mut app = loaded(110, 32);
+    press(&mut app, 'g');
+    press(&mut app, '?');
+    type_text(&mut app, "picked");
+    let terminal = terminal(&app);
+    let buf = terminal.backend().buffer();
+    let fg = |text: &str| {
+        let (x, y) = find_text(buf, text).unwrap_or_else(|| panic!("no text {text}"));
+        buf[(x, y)].fg
+    };
+    // No bead is picked, and the title row of the project is selected.
+    assert_eq!(fg("Remove all beads from the"), theme::DIM);
+    assert_eq!(fg("Copy the bead id, or"), theme::DIM);
+    update(&mut app, key(KeyCode::Esc));
+
+    // A closed picked bead: `o` applies, and `c` does not.
+    press(&mut app, 'a');
+    pick(&mut app, &["bdtest-a91"]);
+    press(&mut app, 'g');
+    press(&mut app, '?');
+    type_text(&mut app, "picked");
+    let terminal = self::terminal(&app);
+    let buf = terminal.backend().buffer();
+    let fg = |text: &str| {
+        let (x, y) = find_text(buf, text).unwrap_or_else(|| panic!("no text {text}"));
+        buf[(x, y)].fg
+    };
+    let usable = ratatui::style::Color::Reset;
+    assert_eq!(fg("Remove all beads from the"), usable);
+    assert_eq!(fg("Copy the bead id, or"), usable);
+    assert_eq!(fg("Reopen a closed bead, or"), usable);
+    assert_eq!(fg("Claim the bead, or"), theme::DIM);
+    assert_eq!(fg("Pick the bead, or"), theme::DIM, "not on a bead row");
+    assert_snapshot!(terminal.backend().to_string());
+}
+
 /// Loads the beads again with these labels: `auth` and `ui` on 3 beads,
 /// `backend` on 2 beads, `billing` and `docs` on 1 bead.
 fn with_labels(app: &mut App) {
