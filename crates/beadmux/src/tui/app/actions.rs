@@ -1,15 +1,41 @@
 //! The bead actions (`c`, `m`, `C`, `o`, and the change of `e`), the copy
 //! keys (`y`, `Y`), the keys of the status menu, and the keys and the
 //! search of the help.
+//!
+//! While some beads are picked (`space`), `c`, `m`, `C`, `o` and `y` apply
+//! to the picked beads and not to the selected bead.
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus};
 use crossterm::event::{KeyCode, KeyEvent};
 use tui_input::Input;
 
-use super::{App, BeadAction, Cmd, Level, Overlay, STATUS_CHOICES, help};
+use super::{
+    App, BeadAction, BeadTarget, Cmd, Level, Overlay, STATUS_CHOICES, bead_count, help,
+    skipped_text,
+};
 use crate::tui::{summary, textarea};
 
 impl App {
+    /// The picked beads for a change: the closed beads for a reopen, else
+    /// the beads that are not closed. The change skips the other picked
+    /// beads. When it skips all picked beads, this function shows a message
+    /// and returns `None`.
+    fn picked_target(&mut self, reopen: bool) -> Option<BeadTarget> {
+        let picked = self.picked_beads();
+        let ids: Vec<BeadId> = picked
+            .iter()
+            .filter(|bead| (bead.status == BeadStatus::Closed) == reopen)
+            .map(|bead| bead.id.clone())
+            .collect();
+        let skipped = picked.len() - ids.len();
+        if ids.is_empty() {
+            let text = format!("Changed 0 beads. {}", skipped_text(skipped, reopen));
+            self.flash(Level::Info, text);
+            return None;
+        }
+        Some(BeadTarget::Picked { ids, skipped })
+    }
+
     /// The selected bead and its status, or `None` without a selection.
     fn selected_status(&self) -> Option<(BeadId, BeadStatus)> {
         self.selected_bead().map(|b| (b.id.clone(), b.status))
@@ -27,19 +53,38 @@ impl App {
         closed
     }
 
-    /// `c`: claims the selected bead.
+    /// `c`: claims the picked beads that are not closed, else the selected
+    /// bead.
     pub(super) fn claim(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.picked_count() > 0 {
+            if let Some(beads) = self.picked_target(false) {
+                self.bead_action(BeadAction::Claim(beads), cmds);
+            }
+            return;
+        }
         let Some((id, status)) = self.selected_status() else {
             return;
         };
         if !self.refuse_closed(&id, status) {
-            self.bead_action(BeadAction::Claim(id), cmds);
+            self.bead_action(BeadAction::Claim(id.into()), cmds);
         }
     }
 
-    /// `y`: copies the id of the selected bead.
+    /// `y`: copies the ids of all picked beads on one line, with one space
+    /// between them, in the order of the tree. This is correct input for
+    /// `bd close` or `bd show`. Without picked beads, it copies the id of
+    /// the selected bead.
     pub(super) fn copy_id(&mut self, cmds: &mut Vec<Cmd>) {
-        let Some(bead) = self.selected_bead() else {
+        let picked = self.picked_beads();
+        if let [_, _, ..] = picked.as_slice() {
+            let ids: Vec<&str> = picked.iter().map(|bead| bead.id.as_str()).collect();
+            cmds.push(Cmd::Copy {
+                text: ids.join(" "),
+                label: format!("the ids of {}", bead_count(ids.len())),
+            });
+            return;
+        }
+        let Some(bead) = picked.first().copied().or(self.selected_bead()) else {
             return;
         };
         let text = bead.id.as_str().to_owned();
@@ -73,8 +118,16 @@ impl App {
         }
     }
 
-    /// `m`: opens the status menu on the current status of the bead.
+    /// `m`: opens the status menu on the current status of the bead. For
+    /// the picked beads, the menu opens on its first status, because the
+    /// beads can have different statuses.
     pub(super) fn open_status_menu(&mut self) {
+        if self.picked_count() > 0 {
+            if let Some(beads) = self.picked_target(false) {
+                self.overlay = Some(Overlay::StatusMenu { beads, index: 0 });
+            }
+            return;
+        }
         let Some((id, status)) = self.selected_status() else {
             return;
         };
@@ -85,31 +138,48 @@ impl App {
             .iter()
             .position(|(s, _)| *s == status)
             .unwrap_or(0);
-        self.overlay = Some(Overlay::StatusMenu { bead: id, index });
+        let beads = id.into();
+        self.overlay = Some(Overlay::StatusMenu { beads, index });
     }
 
-    /// `C`: opens the input of the close reason.
+    /// `C`: opens the input of the close reason. The one reason applies to
+    /// all picked beads that are not closed.
     pub(super) fn open_close_reason(&mut self) {
-        let Some((id, status)) = self.selected_status() else {
-            return;
+        let beads = if self.picked_count() > 0 {
+            match self.picked_target(false) {
+                Some(beads) => beads,
+                None => return,
+            }
+        } else {
+            let Some((id, status)) = self.selected_status() else {
+                return;
+            };
+            if status == BeadStatus::Closed {
+                self.flash(Level::Info, format!("{id} is closed already."));
+                return;
+            }
+            id.into()
         };
-        if status == BeadStatus::Closed {
-            self.flash(Level::Info, format!("{id} is closed already."));
-            return;
-        }
         self.overlay = Some(Overlay::CloseReason {
-            bead: id,
+            beads,
             input: Input::default(),
         });
     }
 
-    /// `o`: reopens the selected bead when it is closed.
+    /// `o`: reopens the picked beads that are closed, else the selected
+    /// bead when it is closed.
     pub(super) fn reopen(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.picked_count() > 0 {
+            if let Some(beads) = self.picked_target(true) {
+                self.bead_action(BeadAction::Reopen(beads), cmds);
+            }
+            return;
+        }
         let Some((id, status)) = self.selected_status() else {
             return;
         };
         if status == BeadStatus::Closed {
-            self.bead_action(BeadAction::Reopen(id), cmds);
+            self.bead_action(BeadAction::Reopen(id.into()), cmds);
         } else {
             self.flash(
                 Level::Info,
@@ -126,6 +196,10 @@ impl App {
     /// Reloads the beads after a success. Shows the error after a failure.
     /// After a failed change, the next form of the bead shows the values of
     /// that change again.
+    ///
+    /// A success of an action on the picked beads empties the picked beads.
+    /// A failure keeps them. `bd` can change some of the beads before it
+    /// fails, so the beads reload also after the failure.
     pub(super) fn on_bead_action(
         &mut self,
         action: &BeadAction,
@@ -134,13 +208,11 @@ impl App {
     ) {
         match result {
             Ok(()) => {
-                for id in self.changed_details(action) {
-                    if let Some(entry) = self.details.get_mut(&id) {
-                        entry.key = None;
-                    }
+                self.reload_changed(action, cmds);
+                if action.is_picked() {
+                    self.tree_state.clear_picked();
                 }
                 self.flash(Level::Info, action.done_text());
-                cmds.push(Cmd::ReloadBeads);
             }
             Err(mut error) => {
                 if let BeadAction::Edit { bead, edit } = action {
@@ -149,16 +221,34 @@ impl App {
                         "\n\nPress e on {bead} to open the form again with your values."
                     ));
                 }
+                if action.is_picked() {
+                    self.reload_changed(action, cmds);
+                    error.push_str(
+                        "\n\nSome of the beads can have the change. \
+                         The picked beads stay picked.",
+                    );
+                }
                 self.report_error(action.failed_title(), error);
             }
         }
     }
 
-    /// The beads with a detail that the action changes: the bead, and after
-    /// a new parent also the old parent and the new parent. Their lists of
-    /// children change.
+    /// Reloads the beads, and makes the details of the beads of the action
+    /// load again.
+    fn reload_changed(&mut self, action: &BeadAction, cmds: &mut Vec<Cmd>) {
+        for id in self.changed_details(action) {
+            if let Some(entry) = self.details.get_mut(&id) {
+                entry.key = None;
+            }
+        }
+        cmds.push(Cmd::ReloadBeads);
+    }
+
+    /// The beads with a detail that the action changes: all beads of the
+    /// action, and after a new parent also the old parent and the new
+    /// parent. Their lists of children change.
     fn changed_details(&self, action: &BeadAction) -> Vec<BeadId> {
-        let mut ids = vec![action.bead().clone()];
+        let mut ids = action.beads().to_vec();
         if let BeadAction::Edit {
             bead,
             edit: BeadEdit {
@@ -176,7 +266,7 @@ impl App {
 
     pub(super) fn on_status_key(
         &mut self,
-        bead: BeadId,
+        beads: BeadTarget,
         index: usize,
         code: KeyCode,
         cmds: &mut Vec<Cmd>,
@@ -186,11 +276,11 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') => return None,
             KeyCode::Char('j') | KeyCode::Down => {
                 let index = (index + 1).min(last);
-                return Some(Overlay::StatusMenu { bead, index });
+                return Some(Overlay::StatusMenu { beads, index });
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 let index = index.saturating_sub(1);
-                return Some(Overlay::StatusMenu { bead, index });
+                return Some(Overlay::StatusMenu { beads, index });
             }
             KeyCode::Enter => STATUS_CHOICES.get(index).map(|(s, _)| *s),
             KeyCode::Char(c) => STATUS_CHOICES
@@ -200,18 +290,20 @@ impl App {
             _ => None,
         };
         let Some(status) = chosen else {
-            return Some(Overlay::StatusMenu { bead, index });
+            return Some(Overlay::StatusMenu { beads, index });
         };
-        let current = self
-            .tree
-            .as_ref()
-            .and_then(|t| t.bead(&bead))
-            .map(|b| b.status);
-        if current == Some(status) {
-            let label = super::status_label(status);
-            self.flash(Level::Info, format!("{bead} is {label} already."));
-        } else {
-            self.bead_action(BeadAction::SetStatus(bead, status), cmds);
+        // The picked beads can have different statuses, so the status
+        // applies to all of them.
+        let current = match &beads {
+            BeadTarget::One(id) => self.tree.as_ref().and_then(|t| t.bead(id)),
+            BeadTarget::Picked { .. } => None,
+        };
+        match current {
+            Some(bead) if bead.status == status => {
+                let label = super::status_label(status);
+                self.flash(Level::Info, format!("{} is {label} already.", bead.id));
+            }
+            _ => self.bead_action(BeadAction::SetStatus(beads, status), cmds),
         }
         None
     }

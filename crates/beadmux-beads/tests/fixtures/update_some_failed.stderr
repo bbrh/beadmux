@@ -1,0 +1,8 @@
+warning: beads.role not configured (GH#2950).
+  Fix: git config beads.role maintainer
+  Or:  git config beads.role contributor
+Error updating t-13l: issue not claimable: status closed
+Error resolving t-nope: no issue found matching "t-nope"
+Error: 2 of 4 issues failed to update
+  t-13l: updating issue: issue not claimable: status closed
+  t-nope: resolving issue: no issue found matching "t-nope"

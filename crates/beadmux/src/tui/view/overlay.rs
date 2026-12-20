@@ -2,7 +2,6 @@
 //! dialog, the status menu, the start window, the terminal menu, the base
 //! branch menu of a pull request, the bead form, confirmations and errors.
 
-use beadmux_beads::BeadId;
 use beadmux_core::BaseBranch;
 use beadmux_core::terminal::TerminalDir;
 use ratatui::buffer::Buffer;
@@ -12,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
-use crate::tui::app::{App, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label};
+use crate::tui::app::{App, BeadTarget, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label};
 use crate::tui::help;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
@@ -22,8 +21,8 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     match app.overlay.as_ref()? {
         Overlay::Filter(_) => None,
         Overlay::Help { scroll, query } => Some(help(app, *scroll, query, area, buf)),
-        Overlay::CloseReason { bead, input } => {
-            let title = format!(" Close {bead} ");
+        Overlay::CloseReason { beads, input } => {
+            let title = format!(" Close {} ", beads.title());
             let hint = "Reason (optional)";
             Some(input_dialog(area, buf, &title, input, hint, Vec::new()))
         }
@@ -38,8 +37,8 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             let (input, hint) = (&dialog.input, dialog.default.as_str());
             Some(input_dialog(area, buf, &title, input, hint, vec![note]))
         }
-        Overlay::StatusMenu { bead, index } => {
-            status_menu(app, bead, *index, area, buf);
+        Overlay::StatusMenu { beads, index } => {
+            status_menu(app, beads, *index, area, buf);
             None
         }
         Overlay::StartForm(form) => super::start::render(form, area, buf),
@@ -369,12 +368,13 @@ fn mark_hidden(inner: Rect, buf: &mut Buffer, above: usize, below: usize) {
 }
 
 /// The status menu: one row for each choice, the current status marked.
-fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buffer) {
-    let current = app
-        .tree
-        .as_ref()
-        .and_then(|t| t.bead(bead))
-        .map(|b| b.status);
+fn status_menu(app: &App, beads: &BeadTarget, index: usize, area: Rect, buf: &mut Buffer) {
+    // The picked beads can have different statuses: no choice is current.
+    let current = match beads {
+        BeadTarget::One(id) => app.tree.as_ref().and_then(|t| t.bead(id)),
+        BeadTarget::Picked { .. } => None,
+    }
+    .map(|b| b.status);
     let lines: Vec<Line<'static>> = STATUS_CHOICES
         .iter()
         .enumerate()
@@ -399,7 +399,7 @@ fn status_menu(app: &App, bead: &BeadId, index: usize, area: Rect, buf: &mut Buf
             Line::from(spans)
         })
         .collect();
-    let title = format!(" Status of {bead} ");
+    let title = format!(" Status of {} ", beads.title());
     dialog(area, buf, &title, theme::ACCENT_BRIGHT, 44, &lines);
 }
 

@@ -98,6 +98,15 @@ pub enum BeadsError {
         /// The message of `bd serve`.
         message: String,
     },
+    /// A write of more than one bead failed for some of the beads. The other
+    /// beads of the write have the change.
+    #[error("{} of {total} beads did not change: {}", failed.len(), failed_text(failed))]
+    SomeFailed {
+        /// The number of beads of the write.
+        total: usize,
+        /// Each bead that did not change, with the error text.
+        failed: Vec<(BeadId, String)>,
+    },
     /// The `bd serve` at this address cannot be the backend of `bdm`.
     #[error("bd serve at {addr}: {message}")]
     Server {
@@ -106,6 +115,15 @@ pub enum BeadsError {
         /// The problem.
         message: String,
     },
+}
+
+/// The failed beads of [`BeadsError::SomeFailed`] on one line.
+fn failed_text(failed: &[(BeadId, String)]) -> String {
+    let parts: Vec<String> = failed
+        .iter()
+        .map(|(id, error)| format!("{id}: {error}"))
+        .collect();
+    parts.join("; ")
 }
 
 impl BeadsError {

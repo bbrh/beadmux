@@ -115,6 +115,7 @@ all keys, or read [docs/keys.md](docs/keys.md).
 | `Ctrl-z` | Show only the active panel on the full screen. `Ctrl-z` shows the two panels again |
 | `Tab` | Show the bead details or the agent output |
 | `+` `e` | Create or edit a bead |
+| Space | Pick the selected bead, or remove it from the picked beads. `c` `m` `C` `o` then claim, change, close or reopen all picked beads, `y` copies their ids, and `Esc` removes all beads from the picked beads |
 | `u` | Push the branch of the agent and open a pull request |
 | `T` | Open a terminal in the project root or in a worktree |
 | `x` `r` `D` | Stop, resume or remove the agent |

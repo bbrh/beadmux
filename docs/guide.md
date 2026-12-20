@@ -39,7 +39,8 @@ pull request, until the list of pull requests loads again. A green `↑`
 replaces `±` when open pull requests have all the work of the worktrees:
 no changes that are not committed, and the head commit of each branch is
 the head commit of an open pull request in the list. A new change or a new
-commit gives `±` again.
+commit gives `±` again. `▌` at the left of a row marks a picked bead (see
+[Bead actions](#bead-actions)).
 
 - A tree of beads from the beads parent-child hierarchy. Each row shows the
   status, the priority, the id and the title. A bead with an open blocker shows
@@ -198,6 +199,20 @@ commit gives `±` again.
 
 - Bead actions in the UI: claim, change the status, close with a reason, and
   reopen.
+- One bead action for some beads. Space on a bead row picks the bead, and
+  the selection goes to the next bead. A second space on the row removes
+  the bead from the picked beads. `▌` marks each picked bead, and the
+  status bar shows the number of picked beads, for example `▌ 3 picked`.
+  While some beads are picked, `c`, `m`, `C` and `o` apply to all picked
+  beads, also to those that the filter or a collapsed bead hides. `bdm`
+  skips the picked beads to which the action does not apply: the closed
+  beads for `c`, `m` and `C`, and the beads that are not closed for `o`.
+  The message in the status bar gives the number of changed beads and of
+  skipped beads. `y` copies the ids of all picked beads on one line, in the
+  order of the tree, as input for `bd close` or `bd show`. `Esc` removes
+  all beads from the picked beads, and the next `Esc` clears the filter. A
+  successful action also removes them. See
+  [The picked beads](keys.md#the-picked-beads).
 - Create a bead in the UI (`+`). The form fills the screen above the status
   bar. The title is at the top. The left column has the description, the
   design, the acceptance criteria and the notes. The right column has the

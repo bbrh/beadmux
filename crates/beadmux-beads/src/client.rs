@@ -15,6 +15,27 @@ use crate::model::{
 /// An unknown id gives [`BeadsError::NotFound`]. `BdCli` retries reads and
 /// writes after a lock error, as [`crate::BdCliConfig::lock_retry_delays`]
 /// tells.
+///
+/// # Writes of more than one bead
+///
+/// [`BeadsClient::claim_all`], [`BeadsClient::set_status_all`],
+/// [`BeadsClient::close_all`] and [`BeadsClient::reopen_all`] apply one
+/// change to each bead of `ids`. `BdCli` runs one `bd` process with all ids
+/// after `--`, and `HttpClient` sends one request for each bead, in the
+/// order of `ids`. An empty `ids` gives `Ok(())`, and no `bd` process runs.
+///
+/// With one bead, the result is that of the function for one bead. With more
+/// than one bead, a bead that `bd` refuses does not stop the change of the
+/// other beads, so some beads can have the change after an error. The error
+/// names each bead that did not change. `BdCli` gives the
+/// [`BeadsError::Failed`] of `bd`, because `bd` writes each failed id to
+/// stderr. `HttpClient` gives [`BeadsError::SomeFailed`]. An unknown id is
+/// in these errors, not in a [`BeadsError::NotFound`]. One exception:
+/// `bd close` 1.3.4 stops before the first change when it does not know one
+/// of the ids.
+///
+/// The write check (see [`BeadsClient::claim`]) reads each bead of `ids`
+/// after a timeout. The result is `Ok(())` when all beads have the change.
 #[async_trait]
 pub trait BeadsClient: Send + Sync {
     /// Runs `bd where --json`: the workspace path and the id prefix.
@@ -73,7 +94,13 @@ pub trait BeadsClient: Send + Sync {
     /// Else the result is the timeout error. The check cannot tell this
     /// change from an earlier change with the same result, for example a
     /// claim by a different user.
-    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError>;
+    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError> {
+        self.claim_all(std::slice::from_ref(id)).await
+    }
+
+    /// Runs `bd update --claim -- <id>...`: [`BeadsClient::claim`] for each
+    /// bead of `ids`. See "Writes of more than one bead" in the trait.
+    async fn claim_all(&self, ids: &[BeadId]) -> Result<(), BeadsError>;
 
     /// Runs `bd update --status <status> -- <id>`. The status must be `open`,
     /// `in_progress`, `blocked` or `deferred`. Else the result is
@@ -86,7 +113,14 @@ pub trait BeadsClient: Send + Sync {
     ///
     /// The write check (see [`BeadsClient::claim`]): the stored status is
     /// `status`.
-    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError>;
+    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
+        self.set_status_all(std::slice::from_ref(id), status).await
+    }
+
+    /// Runs `bd update --status <status> -- <id>...`:
+    /// [`BeadsClient::set_status`] for each bead of `ids`. See "Writes of
+    /// more than one bead" in the trait.
+    async fn set_status_all(&self, ids: &[BeadId], status: BeadStatus) -> Result<(), BeadsError>;
 
     /// Runs `bd close --reason=<reason> -- <id>`. The client removes the
     /// spaces at the start and at the end of `reason`. When the result is
@@ -95,7 +129,14 @@ pub trait BeadsClient: Send + Sync {
     /// reason and a new close time.
     ///
     /// The write check (see [`BeadsClient::claim`]): the status is `closed`.
-    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError>;
+    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError> {
+        self.close_all(std::slice::from_ref(id), reason).await
+    }
+
+    /// Runs `bd close --reason=<reason> -- <id>...`: [`BeadsClient::close`]
+    /// for each bead of `ids`, with the same reason. See "Writes of more
+    /// than one bead" in the trait.
+    async fn close_all(&self, ids: &[BeadId], reason: &str) -> Result<(), BeadsError>;
 
     /// Runs `bd reopen -- <id>`. The status becomes `open` from all other
     /// statuses, and `bd` removes the close time and the close reason. The
@@ -104,7 +145,13 @@ pub trait BeadsClient: Send + Sync {
     ///
     /// The write check (see [`BeadsClient::claim`]): the status is not
     /// `closed`.
-    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError>;
+    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError> {
+        self.reopen_all(std::slice::from_ref(id)).await
+    }
+
+    /// Runs `bd reopen -- <id>...`: [`BeadsClient::reopen`] for each bead of
+    /// `ids`. See "Writes of more than one bead" in the trait.
+    async fn reopen_all(&self, ids: &[BeadId]) -> Result<(), BeadsError>;
 
     /// Runs `bd create --title=<title> --type=<type> --priority=<p>
     /// [--parent=<id>] [--description=<text>] [--design=<text>]
@@ -177,27 +224,28 @@ impl Done {
     }
 }
 
-/// The write check: after a [`BeadsError::Timeout`], reads the bead with
-/// `client` and returns `Ok(())` when the change of `done` is in place. Other
-/// results do not change.
+/// The write check: after a [`BeadsError::Timeout`], reads each bead of
+/// `ids` with `client` and returns `Ok(())` when the change of `done` is in
+/// place in all of them. Other results do not change.
 pub(crate) async fn check_write<C: BeadsClient + ?Sized>(
     client: &C,
-    id: &BeadId,
+    ids: &[BeadId],
     result: Result<(), BeadsError>,
     done: &Done,
 ) -> Result<(), BeadsError> {
     let Err(timeout @ BeadsError::Timeout { .. }) = result else {
         return result;
     };
-    match client.show(id).await {
-        Ok(detail) if done.matches(&detail) => {
-            tracing::warn!(%id, %timeout, "write timed out, but the change is in place");
-            Ok(())
-        }
-        Ok(_) => Err(timeout),
-        Err(error) => {
-            tracing::warn!(%id, %error, "cannot check a write after a timeout");
-            Err(timeout)
+    for id in ids {
+        match client.show(id).await {
+            Ok(detail) if done.matches(&detail) => {}
+            Ok(_) => return Err(timeout),
+            Err(error) => {
+                tracing::warn!(%id, %error, "cannot check a write after a timeout");
+                return Err(timeout);
+            }
         }
     }
+    tracing::warn!(?ids, %timeout, "write timed out, but the change is in place");
+    Ok(())
 }

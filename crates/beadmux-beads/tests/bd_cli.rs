@@ -503,6 +503,70 @@ async fn writes_pass_the_id_after_a_double_dash() {
 }
 
 #[tokio::test]
+async fn a_write_of_more_than_one_bead_is_one_process_with_all_ids() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let ids = [
+        BeadId::from("t-1"),
+        BeadId::from("-t 2"),
+        BeadId::from("t-3"),
+    ];
+    client.claim_all(&ids).await.unwrap();
+    client
+        .set_status_all(&ids, BeadStatus::Blocked)
+        .await
+        .unwrap();
+    client.close_all(&ids, " Done ").await.unwrap();
+    client.close_all(&ids, "").await.unwrap();
+    client.reopen_all(&ids).await.unwrap();
+    assert_eq!(
+        argv_log(&bd),
+        [
+            "[update][--claim][--][t-1][-t 2][t-3]",
+            "[update][--status][blocked][--][t-1][-t 2][t-3]",
+            "[close][--reason=Done][--][t-1][-t 2][t-3]",
+            "[close][--][t-1][-t 2][t-3]",
+            "[reopen][--][t-1][-t 2][t-3]",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_write_of_no_beads_runs_no_process() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    client.claim_all(&[]).await.unwrap();
+    client.set_status_all(&[], BeadStatus::Open).await.unwrap();
+    client.close_all(&[], "x").await.unwrap();
+    client.reopen_all(&[]).await.unwrap();
+    assert!(bd.calls().is_empty(), "no bd process");
+}
+
+#[tokio::test]
+async fn a_write_that_fails_for_some_beads_names_them() {
+    let bd = FakeBd::new("cat \"$F/update_some_failed.stderr\" >&2\nexit 1");
+    let ids = ["t-cr8", "t-13l", "t-nope", "t-puw"].map(BeadId::from);
+    let err = bd.client().claim_all(&ids).await.unwrap_err();
+    // The error is not `NotFound`: `bd` changed the other beads.
+    let BeadsError::Failed {
+        command, message, ..
+    } = &err
+    else {
+        panic!("unexpected {err:?}");
+    };
+    assert_eq!(command, "update --claim -- t-cr8 t-13l t-nope t-puw");
+    assert_eq!(
+        message,
+        "Error: 2 of 4 issues failed to update \
+         t-13l: updating issue: issue not claimable: status closed \
+         t-nope: resolving issue: no issue found matching \"t-nope\" \
+         Error updating t-13l: issue not claimable: status closed \
+         Error resolving t-nope: no issue found matching \"t-nope\""
+    );
+    assert_eq!(bd.calls().len(), 1, "no retry and no check");
+}
+
+#[tokio::test]
 async fn close_with_a_blank_reason_gives_no_reason_flag() {
     let bd = FakeBd::new(&write_script());
     let client = bd.client();
@@ -898,6 +962,53 @@ async fn timed_out_write_is_checked_with_show() {
             calls[1].ends_with("|show --json -- t-1"),
             "{case}: {calls:?}"
         );
+    }
+}
+
+/// A write hangs until the timeout. `show` prints `show-<id>.json`.
+const HANGING_WRITE_OF_MORE: &str = r#"case "$1" in
+  version) cat "$F/version.json" ;;
+  show) cat "$D/show-$4.json" ;;
+  *) exec sleep 30 ;;
+esac"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timed_out_write_of_more_than_one_bead_checks_each_bead() {
+    FakeBd::new(HANGING_WRITE_OF_MORE)
+        .client()
+        .version()
+        .await
+        .unwrap();
+    let ids = [BeadId::from("t-1"), BeadId::from("t-2")];
+    // (status of t-2, true when the write check succeeds)
+    let cases = [("closed", true), ("open", false)];
+    let mut runs = Vec::new();
+    for (second, ok) in cases {
+        let bd = FakeBd::new(HANGING_WRITE_OF_MORE);
+        std::fs::write(bd.path("show-t-1.json"), show_json("closed", None)).unwrap();
+        let show = show_json(second, None).replace(r#""t-1""#, r#""t-2""#);
+        std::fs::write(bd.path("show-t-2.json"), show).unwrap();
+        let client = BdCli::new(BdCliConfig {
+            timeout: CHECK_TIMEOUT,
+            ..bd.config()
+        });
+        let ids = ids.clone();
+        let handle = tokio::spawn(async move { client.close_all(&ids, "x").await });
+        runs.push((bd, second, ok, handle));
+    }
+    for (bd, second, ok, handle) in runs {
+        let result = handle.await.unwrap();
+        let case = format!("t-2 is {second}: {result:?}");
+        if ok {
+            assert_eq!(result, Ok(()), "{case}");
+        } else {
+            assert!(matches!(result, Err(BeadsError::Timeout { .. })), "{case}");
+        }
+        let calls = bd.calls();
+        assert_eq!(calls.len(), 3, "{case}: {calls:?}");
+        assert!(calls[0].ends_with("|close --reason=x -- t-1 t-2"), "{case}");
+        assert!(calls[1].ends_with("|show --json -- t-1"), "{case}");
+        assert!(calls[2].ends_with("|show --json -- t-2"), "{case}");
     }
 }
 

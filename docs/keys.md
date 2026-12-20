@@ -38,13 +38,15 @@ Press `?` in `bdm` to see and search these keys.
 | `E` | Rename the selected agent or terminal. The dialog shows the custom name in a text field, and the default label below it. `Enter` saves the name, `Ctrl-r` or an empty name resets it to the default label, `Esc` closes the dialog. The custom name replaces the pane title or the program name in the tree, in the Agent view and in the project summary. It stays when `bdm` restarts |
 | `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`, or as the branch of a merged pull request. git keeps a worktree with changes or untracked files, and `bdm` keeps a branch that is not merged. For an agent without a worktree, for example a project session, `y` in the dialog removes only the record |
 | `u` | Push the branch of the selected agent and open a pull request. `j` `k` select the base branch, `Enter` pushes and opens the pull request, `Esc` closes the menu. The status bar shows `u pull request` for a branch with commits that are not in the base branch |
-| `c` | Claim the bead (`bd update --claim`) |
-| `m` | Change the status of the bead: open, in progress, blocked or deferred |
-| `C` | Close the bead. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
-| `o` | Reopen a closed bead |
+| Space | Pick the bead of the selected row, or remove it from the picked beads. Then the selection goes to the next bead. While some beads are picked, `c` `m` `C` `o` and `y` apply to all picked beads. See [The picked beads](#the-picked-beads) |
+| `c` | Claim the bead (`bd update --claim`), or the picked beads that are not closed |
+| `m` | Change the status of the bead, or of the picked beads that are not closed: open, in progress, blocked or deferred |
+| `C` | Close the bead, or the picked beads that are not closed. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
+| `o` | Reopen a closed bead, or the picked beads that are closed |
 | `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
-| `y` | Copy the id of the selected bead to the clipboard |
+| `y` | Copy the id of the selected bead to the clipboard. With picked beads, copy the ids of all picked beads on one line |
+| `Esc` | Close a dialog. In the tree, one press does the first of these steps that applies: go back to the live end of the agent output, remove all beads from the picked beads, clear the filter |
 | `Y` | Copy the path of the directory of the selected agent or terminal to the clipboard. On a row without an agent or a terminal, copy the path of the project root |
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
@@ -67,6 +69,56 @@ also work before you give the panel the focus. See
 | `Enter` on an item | Select the bead, pull request or agent session in the tree. For a pull request without a row, select its bead if it has one |
 | `Alt-Tab` after `Enter` on an item | Go back from the tree to the panel. See [The last pane](#the-last-pane) |
 | `Esc` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. Keep `◷ Activity` selected |
+
+## The picked beads
+
+To apply one bead action to some beads, pick the beads, then press the key
+of the action.
+
+Space on a bead row picks the bead. A second space on the row removes the
+bead from the picked beads. After each space, the selection goes to the
+next bead, so some presses of space pick the beads of some rows in
+sequence. Space on a row that is not a bead row changes nothing. On the
+section `Pull requests`, space hides or shows the rows of the section.
+
+A picked bead has the marker `▌` at the left of its row. The status bar
+shows the number of picked beads at all times, for example `▌ 3 picked`. A
+picked bead stays picked when the filter hides it, when its parent
+collapses, and when the beads load again. A bead that leaves the workspace
+leaves the picked beads. An action applies to all picked beads, also to
+those that the tree does not show.
+
+While some beads are picked, these keys apply to the picked beads and not
+to the selected bead:
+
+| Key | Action |
+| --- | --- |
+| `y` | Copy the ids of all picked beads on one line, with one space between them, in the order of the tree. The line is correct input for `bd close` or `bd show` |
+| `c` | Claim all picked beads that are not closed |
+| `m` | Open the status menu. The status applies to all picked beads that are not closed |
+| `C` | Open the input of the close reason. The one reason applies to all picked beads that are not closed |
+| `o` | Reopen all picked beads that are closed |
+| `Esc` | Remove all beads from the picked beads. The next `Esc` clears the filter |
+
+The other keys, for example `e` and the agent keys, apply to the selected
+row.
+
+`bdm` skips a picked bead to which the action does not apply. The titles of
+the status menu and of the close reason input give the number of beads that
+change, for example `Close 2 of 3 picked beads`. The message in the status
+bar gives the number of changed beads, and the number of skipped beads when
+the action skipped some: `Closed 2 beads. Skipped 1 closed bead.` When the
+action applies to no picked bead, `bdm` runs no `bd` command, and the beads
+stay picked.
+
+`bdm` runs one `bd` command for one action on the picked beads. After a
+success of `c`, `m`, `C` or `o`, no bead is picked. `y` keeps the picked
+beads. When `bd` fails for some of the beads, the other beads have the
+change. Then `bdm` loads the beads again, shows the error of `bd` with the
+ids of the beads that failed, and keeps the picked beads. One exception:
+`bd close` 1.3 changes no bead when it does not know one of the ids.
+
+A pick with the mouse and a pick of a range of rows are not available.
 
 ## The sort modes
 

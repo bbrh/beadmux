@@ -461,6 +461,114 @@ async fn refusals_give_typed_errors() {
 }
 
 #[tokio::test]
+async fn a_write_of_more_than_one_bead_is_one_request_for_each_bead() {
+    let server = FakeServe::start(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/v0/beads/issues/t-gone:claim") => problem(
+            404,
+            json!({"code": "not_found", "detail": "no issue or wisp with that id"}),
+        ),
+        ("POST", "/v0/beads/issues/t-2:claim") => problem(
+            409,
+            json!({"code": "already_claimed", "detail": "issue is claimed by another actor",
+                   "assignee": "bob"}),
+        ),
+        ("POST" | "PATCH", _) => ok(json!({"issue": detail("open", None)})),
+        _ => no_route(),
+    })
+    .await;
+    let client = server.client();
+    let ids = ["t-1", "t-gone", "t-2", "t-3"].map(BeadId::from);
+
+    // A refused bead does not stop the requests for the next beads.
+    let err = client.claim_all(&ids).await.unwrap_err();
+    let BeadsError::SomeFailed { total, failed } = &err else {
+        panic!("unexpected {err:?}");
+    };
+    assert_eq!(*total, 4);
+    let failed_ids: Vec<&str> = failed.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(failed_ids, ["t-gone", "t-2"]);
+    assert!(
+        failed[1].1.contains("claimed by another actor: bob"),
+        "{err}"
+    );
+
+    let ok_ids = [ids[0].clone(), ids[3].clone()];
+    client
+        .set_status_all(&ok_ids, BeadStatus::Deferred)
+        .await
+        .unwrap();
+    client.close_all(&ok_ids, " done ").await.unwrap();
+    client.reopen_all(&ok_ids).await.unwrap();
+    client.reopen_all(&[]).await.unwrap();
+    // One bead gives the error of the write for one bead.
+    assert_eq!(
+        client.claim_all(&ids[1..2]).await,
+        Err(BeadsError::NotFound(ids[1].clone()))
+    );
+
+    let sent: Vec<(String, String, Value)> = server
+        .seen()
+        .into_iter()
+        .map(|r| (r.method, r.path, r.body))
+        .collect();
+    let actor = json!({"actor": "tester"});
+    let patch = json!({"actor": "tester", "patch": {"status": "deferred"}});
+    let reason = json!({"actor": "tester", "reason": "done"});
+    let expected = [
+        ("POST", "/v0/beads/issues/t-1:claim", &actor),
+        ("POST", "/v0/beads/issues/t-gone:claim", &actor),
+        ("POST", "/v0/beads/issues/t-2:claim", &actor),
+        ("POST", "/v0/beads/issues/t-3:claim", &actor),
+        ("PATCH", "/v0/beads/issues/t-1", &patch),
+        ("PATCH", "/v0/beads/issues/t-3", &patch),
+        ("POST", "/v0/beads/issues/t-1:close", &reason),
+        ("POST", "/v0/beads/issues/t-3:close", &reason),
+        ("POST", "/v0/beads/issues/t-1:reopen", &actor),
+        ("POST", "/v0/beads/issues/t-3:reopen", &actor),
+        ("POST", "/v0/beads/issues/t-gone:claim", &actor),
+    ];
+    let expected: Vec<(String, String, Value)> = expected
+        .into_iter()
+        .map(|(m, p, b)| (m.to_owned(), p.to_owned(), b.clone()))
+        .collect();
+    assert_eq!(sent, expected);
+}
+
+#[tokio::test]
+async fn a_write_of_more_than_one_bead_stops_when_the_server_does_not_answer() {
+    let server = FakeServe::start(|r| match r.method.as_str() {
+        // The write check finds that the change is not in place.
+        "GET" => ok(detail("open", None)),
+        _ => Answer {
+            delay: Duration::from_secs(5),
+            ..ok(json!({}))
+        },
+    })
+    .await;
+    let client = HttpClient::new(HttpConfig {
+        timeout: Duration::from_millis(300),
+        ..server.config()
+    });
+    let ids = ["t-1", "t-2", "t-3"].map(BeadId::from);
+
+    let err = client.close_all(&ids, "").await.unwrap_err();
+    let BeadsError::SomeFailed { total: 3, failed } = &err else {
+        panic!("unexpected {err:?}");
+    };
+    let failed_ids: Vec<&str> = failed.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(failed_ids, ["t-1", "t-2", "t-3"]);
+    assert!(failed[0].1.contains("did not finish"), "{err}");
+    assert!(failed[1].1.contains("sent no request"), "{err}");
+    assert_eq!(failed[1].1, failed[2].1);
+    let paths: Vec<String> = server.seen().into_iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        ["/v0/beads/issues/t-1:close", "/v0/beads/issues/t-1"],
+        "no request for the next beads"
+    );
+}
+
+#[tokio::test]
 async fn a_timed_out_write_is_checked_with_show() {
     let show_status = Arc::new(Mutex::new("in_progress"));
     let status = Arc::clone(&show_status);

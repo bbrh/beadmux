@@ -33,13 +33,13 @@ pub enum FakeOp {
     Comments,
     /// [`BeadsClient::ready`].
     Ready,
-    /// [`BeadsClient::claim`].
+    /// [`BeadsClient::claim`] and [`BeadsClient::claim_all`].
     Claim,
-    /// [`BeadsClient::set_status`].
+    /// [`BeadsClient::set_status`] and [`BeadsClient::set_status_all`].
     SetStatus,
-    /// [`BeadsClient::close`].
+    /// [`BeadsClient::close`] and [`BeadsClient::close_all`].
     Close,
-    /// [`BeadsClient::reopen`].
+    /// [`BeadsClient::reopen`] and [`BeadsClient::reopen_all`].
     Reopen,
     /// [`BeadsClient::create`].
     Create,
@@ -79,6 +79,12 @@ struct State {
 /// succeeds. Unlike `bd` 1.3.4, the fake does not refuse a close of a bead
 /// with open children or with a blocker that is not closed, and a close of a
 /// closed bead sets a new reason.
+///
+/// A write of more than one bead is one call of its [`FakeOp`]. It changes
+/// each bead that the write for one bead changes. When some beads fail, the
+/// error is [`BeadsError::SomeFailed`] with each failed bead, as
+/// `HttpClient` gives it. Unlike `bd close` 1.3.4, an unknown id does not
+/// stop the close of the other beads.
 /// `ready` returns the open beads that have no `blocks` dependency on a bead
 /// that is not closed, sorted by priority and id.
 ///
@@ -207,40 +213,63 @@ impl FakeBeadsClient {
         }
     }
 
-    /// Applies `change` to the bead in the list and to the detail from
-    /// [`FakeBeadsClient::set_detail`], so `list_all` and `show` agree.
+    /// Applies `change` to each bead of `ids`: to the bead in the list and
+    /// to the detail from [`FakeBeadsClient::set_detail`], so `list_all` and
+    /// `show` agree. One call of `op` counts for all beads.
     fn write(
         &self,
         op: FakeOp,
-        id: &BeadId,
+        ids: &[BeadId],
         change: impl Fn(Fields<'_>),
     ) -> Result<(), BeadsError> {
-        self.write_checked(op, id, |_| Ok(()), change)
+        self.write_checked(op, ids, |_, _| Ok(()), change)
     }
 
-    /// Like [`FakeBeadsClient::write`], but `check` can refuse the write
-    /// first. `check` gets the list bead, else the stored detail.
+    /// Like [`FakeBeadsClient::write`], but `check` can refuse the write of
+    /// a bead first. `check` gets the list bead, else the stored detail. A
+    /// bead that fails does not stop the write of the other beads.
     fn write_checked(
         &self,
         op: FakeOp,
-        id: &BeadId,
-        check: impl Fn(&Fields<'_>) -> Result<(), BeadsError>,
+        ids: &[BeadId],
+        check: impl Fn(&BeadId, &Fields<'_>) -> Result<(), BeadsError>,
         change: impl Fn(Fields<'_>),
     ) -> Result<(), BeadsError> {
         let mut guard = self.begin(op)?;
         let state = &mut *guard;
-        let bead = state
-            .beads
-            .iter_mut()
-            .find(|b| &b.id == id)
-            .map(Fields::of_bead);
-        let detail = state.details.get_mut(id).map(Fields::of_detail);
-        match bead.as_ref().or(detail.as_ref()) {
-            Some(fields) => check(fields)?,
-            None => return Err(BeadsError::NotFound(id.clone())),
+        let mut errors = Vec::new();
+        for id in ids {
+            let bead = state
+                .beads
+                .iter_mut()
+                .find(|b| &b.id == id)
+                .map(Fields::of_bead);
+            let detail = state.details.get_mut(id).map(Fields::of_detail);
+            let checked = match bead.as_ref().or(detail.as_ref()) {
+                Some(fields) => check(id, fields),
+                None => Err(BeadsError::NotFound(id.clone())),
+            };
+            match checked {
+                Ok(()) => bead.into_iter().chain(detail).for_each(&change),
+                Err(error) => errors.push((id.clone(), error)),
+            }
         }
-        bead.into_iter().chain(detail).for_each(change);
-        Ok(())
+        if ids.len() == 1
+            && let Some((_, error)) = errors.pop()
+        {
+            // One bead gives its own error, as the write for one bead does.
+            return Err(error);
+        }
+        if errors.is_empty() {
+            return Ok(());
+        }
+        Err(BeadsError::SomeFailed {
+            total: ids.len(),
+            failed: errors
+                .into_iter()
+                .map(|(id, error)| (id, error.to_string()))
+                .collect(),
+        })
     }
 }
 
@@ -327,20 +356,19 @@ impl BeadsClient for FakeBeadsClient {
         Ok(ready)
     }
 
-    async fn claim(&self, id: &BeadId) -> Result<(), BeadsError> {
-        let check = |f: &Fields<'_>| refuse_claim(id, f);
-        self.write_checked(FakeOp::Claim, id, check, |f| {
+    async fn claim_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
+        self.write_checked(FakeOp::Claim, ids, refuse_claim, |f| {
             *f.status = BeadStatus::InProgress;
             *f.assignee = Some(FAKE_USER.to_owned());
         })
     }
 
-    async fn set_status(&self, id: &BeadId, status: BeadStatus) -> Result<(), BeadsError> {
+    async fn set_status_all(&self, ids: &[BeadId], status: BeadStatus) -> Result<(), BeadsError> {
         if !status.is_settable() {
             drop(self.begin(FakeOp::SetStatus)?);
             return Err(BeadsError::StatusNotAllowed(status));
         }
-        self.write(FakeOp::SetStatus, id, |f| {
+        self.write(FakeOp::SetStatus, ids, |f| {
             if *f.status == BeadStatus::Closed {
                 *f.closed_at = None;
                 *f.close_reason = None;
@@ -349,21 +377,21 @@ impl BeadsClient for FakeBeadsClient {
         })
     }
 
-    async fn close(&self, id: &BeadId, reason: &str) -> Result<(), BeadsError> {
+    async fn close_all(&self, ids: &[BeadId], reason: &str) -> Result<(), BeadsError> {
         let reason = match reason.trim() {
             "" => DEFAULT_CLOSE_REASON,
             reason => reason,
         };
         let now = Utc::now();
-        self.write(FakeOp::Close, id, |f| {
+        self.write(FakeOp::Close, ids, |f| {
             *f.status = BeadStatus::Closed;
             *f.closed_at = Some(now);
             *f.close_reason = Some(reason.to_owned());
         })
     }
 
-    async fn reopen(&self, id: &BeadId) -> Result<(), BeadsError> {
-        self.write(FakeOp::Reopen, id, |f| {
+    async fn reopen_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
+        self.write(FakeOp::Reopen, ids, |f| {
             if *f.status != BeadStatus::Open {
                 *f.status = BeadStatus::Open;
                 *f.closed_at = None;
@@ -763,6 +791,66 @@ mod tests {
         assert_eq!(client.calls(FakeOp::SetStatus), 2);
         assert_eq!(client.calls(FakeOp::Close), 2);
         assert_eq!(client.calls(FakeOp::Reopen), 1);
+    }
+
+    #[tokio::test]
+    async fn a_write_of_more_than_one_bead_is_one_call_and_names_the_failed_beads() {
+        let mut taken = bead("x-3", "C");
+        taken.assignee = Some("bob".to_owned());
+        let client =
+            FakeBeadsClient::with_beads(vec![bead("x-1", "A"), bead("x-2", "B"), taken.clone()]);
+        let ids = ["x-1", "nope", "x-3", "x-2"].map(BeadId::from);
+        let status = |beads: &[Bead], id: &str| {
+            let bead = beads.iter().find(|b| b.id.as_str() == id).unwrap();
+            bead.status
+        };
+
+        let err = client.claim_all(&ids).await.unwrap_err();
+        let BeadsError::SomeFailed { total, failed } = &err else {
+            panic!("unexpected {err:?}");
+        };
+        assert_eq!(*total, 4);
+        let failed_ids: Vec<&str> = failed.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(failed_ids, ["nope", "x-3"]);
+        assert!(failed[1].1.contains("already claimed by bob"), "{err}");
+        assert!(
+            err.to_string()
+                .starts_with("2 of 4 beads did not change: nope: "),
+            "{err}"
+        );
+        let beads = client.list_all().await.unwrap();
+        assert_eq!(status(&beads, "x-1"), BeadStatus::InProgress);
+        assert_eq!(status(&beads, "x-2"), BeadStatus::InProgress);
+        assert_eq!(beads[2], taken);
+
+        let all = ["x-1", "x-2", "x-3"].map(BeadId::from);
+        client
+            .set_status_all(&all, BeadStatus::Blocked)
+            .await
+            .unwrap();
+        client.close_all(&all[..2], "Done").await.unwrap();
+        let beads = client.list_all().await.unwrap();
+        assert_eq!(beads[0].close_reason.as_deref(), Some("Done"));
+        assert_eq!(beads[1].close_reason.as_deref(), Some("Done"));
+        assert_eq!(status(&beads, "x-3"), BeadStatus::Blocked);
+        client.reopen_all(&all).await.unwrap();
+        let beads = client.list_all().await.unwrap();
+        assert_eq!(status(&beads, "x-1"), BeadStatus::Open);
+        assert_eq!(status(&beads, "x-2"), BeadStatus::Open);
+
+        // No beads: the call counts, and nothing changes.
+        client.reopen_all(&[]).await.unwrap();
+        // One bead gives the error of the write for one bead.
+        let missing = [BeadId::from("nope")];
+        assert_eq!(
+            client.close_all(&missing, "x").await,
+            Err(BeadsError::NotFound(BeadId::from("nope")))
+        );
+
+        assert_eq!(client.calls(FakeOp::Claim), 1);
+        assert_eq!(client.calls(FakeOp::SetStatus), 1);
+        assert_eq!(client.calls(FakeOp::Close), 2);
+        assert_eq!(client.calls(FakeOp::Reopen), 2);
     }
 
     #[tokio::test]
