@@ -14,7 +14,7 @@ use beadmux_core::pr_list::{self, OpenPullRequest};
 use beadmux_core::runtime::SessionView;
 use chrono::{DateTime, TimeDelta, Utc};
 
-use super::{App, Cmd, Level, PROJECT_CHROME, PROJECT_ID, ProjectRow, SubRow};
+use super::{App, Cmd, Level, PROJECT_ID, ProjectRow, SubRow};
 
 /// A pull request that is not in the last list but has review sessions
 /// (ARCHITECTURE 8.17): it closed, or `M` changed the scope. The newest
@@ -267,8 +267,7 @@ impl App {
             self.sessions_of(&PROJECT_ID).len().max(1) + self.terminals_of(&PROJECT_ID).len();
         let prs = self.section_prs().len();
         let height = self.areas().tree.map_or(0, |r| usize::from(r.height));
-        let chrome = PROJECT_CHROME + usize::from(self.pr_section_shown());
-        let room = (height / 2).saturating_sub(chrome).max(1);
+        let room = (height / 2).saturating_sub(self.header_chrome()).max(1);
         // On a short screen the selected pull request takes the only free line.
         if room == 1 && self.project_row == Some(ProjectRow::Pr) && prs > 0 {
             return (0, 1);

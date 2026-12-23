@@ -15,6 +15,7 @@ use beadmux_core::config::{
     AgentSection, DelegateConfig, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
 use beadmux_core::decisions::Inspection;
+use beadmux_core::deployments::Deployment;
 use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
 use beadmux_core::runtime::{
@@ -37,6 +38,7 @@ use tui_input::{Input, InputRequest};
 
 use super::activity::ActivityState;
 use super::decisions::{DecisionAction, Inbox};
+use super::deployments::{DeploymentsError, DeploymentsLink, DeploymentsState};
 use super::editor::{self, EditResult};
 use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, HotKey};
@@ -86,7 +88,8 @@ const UI_STATE_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 pub static PROJECT_ID: BeadId = BeadId(String::new());
 
 /// The lines of the project section other than its rows: the title, the
-/// map, Activity and the rule below the rows.
+/// map, Activity and the rule below the rows. The Deployments row is one
+/// more line when the section shows it.
 pub const PROJECT_CHROME: usize = 4;
 
 /// The name of the project section in a message.
@@ -287,6 +290,9 @@ pub enum Msg {
         scope: PrScope,
         result: Result<Vec<MergedPullRequest>, String>,
     },
+    /// The deployments of the project of `Cmd::LoadDeployments`, or the
+    /// error.
+    Deployments(Result<Vec<Deployment>, DeploymentsError>),
     /// The map of the beads of `Cmd::LayoutMap` (ARCHITECTURE 9.13).
     MapReady(Arc<BeadMap>),
     /// The files of the diff of `target` at the head commit `head`
@@ -451,6 +457,8 @@ pub enum Cmd {
         scope: PrScope,
         since: NaiveDate,
     },
+    /// Lists the deployments of the project that the project root links.
+    LoadDeployments,
     /// Makes the map of the beads from their texts and the stored
     /// positions, and stores the new positions (ARCHITECTURE 9.13). `fresh`
     /// ignores the stored positions.
@@ -782,6 +790,10 @@ pub enum ProjectRow {
     /// section. The right panel shows the map.
     Map,
     Activity,
+    /// The row `Deployments`, below Activity. The section shows it only
+    /// when the project root has a link to its deployments. The right
+    /// panel shows the deployments.
+    Deployments,
     /// The title row of the pull request section.
     PrTitle,
     /// A row of the pull request section: [`App::selected_pr`].
@@ -1047,6 +1059,10 @@ pub struct AppInit {
     /// How the terminal menu opens a window outside bdm. `None`: the menu
     /// has no window.
     pub window: Option<WindowMode>,
+    /// The link of the project root to its deployments
+    /// ([`super::deployments::link`]). `None`: no Deployments row and no
+    /// load.
+    pub deployments: Option<DeploymentsLink>,
 }
 
 /// An agent definition in the start window.
@@ -1254,6 +1270,8 @@ pub struct App {
     /// The map of the beads.
     pub map: MapState,
     pub activity: ActivityState,
+    /// The deployments of the project, for the Deployments row.
+    pub deployments: DeploymentsState,
     stream: Option<StreamTarget>,
     dirty: bool,
 }
@@ -1349,6 +1367,7 @@ impl App {
             filter_missing: false,
             map: MapState::default(),
             activity: ActivityState::default(),
+            deployments: DeploymentsState::new(init.deployments),
             stream: None,
             dirty: true,
         };
@@ -1456,10 +1475,10 @@ impl App {
 
     /// The selected row: [`PROJECT_ID`] for a row of the project section,
     /// else the selected bead. `None` for a row of the pull request section
-    /// and for the map and Activity rows.
+    /// and for the map, Activity and Deployments rows.
     pub fn selected_id(&self) -> Option<&BeadId> {
         match self.project_row {
-            Some(ProjectRow::Map | ProjectRow::Activity) => None,
+            Some(ProjectRow::Map | ProjectRow::Activity | ProjectRow::Deployments) => None,
             Some(row) if row.in_pr_section() => None,
             Some(_) => Some(&PROJECT_ID),
             None => self.tree_state.selected(),
@@ -1561,10 +1580,19 @@ impl App {
         first..first + shown
     }
 
+    /// The lines of the sections above the beads other than the rows of
+    /// [`Self::header_rows`]: [`PROJECT_CHROME`], the Deployments row and
+    /// the title row of the pull request section.
+    fn header_chrome(&self) -> usize {
+        PROJECT_CHROME
+            + usize::from(self.deployments_shown())
+            + usize::from(self.pr_section_shown())
+    }
+
     /// The number of lines of the sections above the beads.
     fn project_height(&self) -> usize {
         let (project, prs) = self.header_rows();
-        PROJECT_CHROME + usize::from(self.pr_section_shown()) + project + prs
+        self.header_chrome() + project + prs
     }
 
     pub fn selected_bead(&self) -> Option<&Bead> {
@@ -2009,7 +2037,8 @@ impl App {
             }
             Some(ProjectRow::Map) => self.select_last_project_row(),
             Some(ProjectRow::Activity) => self.select_map(),
-            Some(ProjectRow::PrTitle) => self.select_activity(),
+            Some(ProjectRow::Deployments) => self.select_activity(),
+            Some(ProjectRow::PrTitle) => self.select_above_prs(),
             Some(ProjectRow::Pr) => {
                 if !self.pr_up() {
                     self.select_pr_title();
@@ -2058,10 +2087,10 @@ impl App {
     }
 
     /// Selects the last row above the beads: the last row of the pull
-    /// request section, else Activity.
+    /// request section, else the Deployments row, else Activity.
     fn select_last_header_row(&mut self) {
         if !self.pr_section_shown() {
-            self.select_activity();
+            self.select_above_prs();
             return;
         }
         let last = self.section_prs().last().map(|pr| pr.number());
@@ -2076,8 +2105,8 @@ impl App {
 
     /// Selects the row below. The first session row, or the start row,
     /// is below the title row, the terminal rows of the project section
-    /// follow, then the map, Activity, the pull request section and
-    /// the first bead. The
+    /// follow, then the map, Activity, the Deployments row, the pull request
+    /// section and the first bead. The
     /// terminal rows and the pull request rows of a bead are below the bead.
     fn select_down(&mut self) {
         match self.project_row {
@@ -2106,7 +2135,8 @@ impl App {
                 }
             }
             Some(ProjectRow::Map) => self.select_activity(),
-            Some(ProjectRow::Activity) => self.select_after_project(),
+            Some(ProjectRow::Activity) if self.deployments_shown() => self.select_deployments(),
+            Some(ProjectRow::Activity | ProjectRow::Deployments) => self.select_after_project(),
             Some(ProjectRow::PrTitle | ProjectRow::Pr) => {
                 if !self.pr_down() {
                     self.first_bead();
@@ -2133,7 +2163,23 @@ impl App {
         self.select_sub(None);
     }
 
-    /// Selects the row below Activity: the title row of the pull
+    /// Selects the Deployments row.
+    fn select_deployments(&mut self) {
+        self.project_row = Some(ProjectRow::Deployments);
+        self.select_sub(None);
+    }
+
+    /// Selects the row above the pull request section: the Deployments row,
+    /// else Activity.
+    fn select_above_prs(&mut self) {
+        if self.deployments_shown() {
+            self.select_deployments();
+        } else {
+            self.select_activity();
+        }
+    }
+
+    /// Selects the row below the project section: the title row of the pull
     /// request section, else the first bead.
     fn select_after_project(&mut self) {
         if self.pr_section_shown() {
@@ -2581,10 +2627,12 @@ impl App {
         // A selection that did not get its release goes away.
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
-            // The wheel does nothing on the map, and on Activity without
-            // its focus.
+            // The wheel does nothing on the map, on Activity without its
+            // focus, and on the Deployments panel.
             (Some(_), Some(Panel::Right))
-                if self.map_selected() || (self.activity_selected() && !self.activity.focus) =>
+                if self.map_selected()
+                    || (self.activity_selected() && !self.activity.focus)
+                    || self.deployments_selected() =>
             {
                 false
             }
@@ -2908,6 +2956,7 @@ impl App {
             }
             Target::Map => self.select_map(),
             Target::Activity => self.select_activity(),
+            Target::Deployments => self.select_deployments(),
             Target::Session { bead, name } => self.click_session(bead, name),
             Target::Terminal { bead, name } => self.click_terminal(bead, name),
             Target::PrTitle { arrow } => {
@@ -3337,6 +3386,7 @@ impl App {
                 self.flash(Level::Info, "Reloading the beads…");
                 cmds.push(Cmd::ReloadBeads);
                 self.reload_prs();
+                self.deployments.reload();
                 self.reload_diffs();
             }
             KeyCode::Char('?') => {
@@ -4568,6 +4618,7 @@ impl App {
         self.sync_map(cmds);
         self.sync_activity(cmds);
         self.sync_decisions(cmds);
+        self.sync_deployments(cmds);
         self.sync_stream(cmds);
     }
 
@@ -4779,7 +4830,14 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         }
         Msg::Tick(now) => {
             let rows = app.rows();
-            let ages = |app: &App| (app.age_label(), app.last_updates(&rows), app.project_ages());
+            let ages = |app: &App| {
+                (
+                    app.age_label(),
+                    app.last_updates(&rows),
+                    app.project_ages(),
+                    app.deployment_times(),
+                )
+            };
             let before = ages(app);
             let new_day = app.activity_selected()
                 && app.local_day() != now.with_timezone(&app.local_offset).date_naive();
@@ -4879,6 +4937,12 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             app.prune_diffs();
         }
         Msg::MergedPrs { scope, result } => app.on_merged_prs(scope, result),
+        Msg::Deployments(result) => {
+            // The status bar shows an error one time.
+            if let Some(text) = app.deployments.on_result(result, app.clock) {
+                app.notice(Level::Error, text);
+            }
+        }
         Msg::MapReady(map) => app.on_map_ready(map),
         Msg::DiffLoaded {
             target,

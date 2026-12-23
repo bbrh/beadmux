@@ -6,6 +6,7 @@ mod activity;
 mod app;
 mod clipboard;
 mod decisions;
+mod deployments;
 mod details;
 mod diff;
 mod editor;
@@ -86,6 +87,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
     let files = StateFiles::for_workspace(&paths, &workspace.path);
     // The terminal title uses the name of the session names.
     let name = project_dir_name(&project_root);
+    let deployments = deployments::link(&config.ui, &project_root);
     let project = ProjectInfo {
         root: project_root,
         workspace: workspace.path.clone(),
@@ -113,6 +115,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
             .unwrap_or_default(),
         default_agent: config.agent.default.clone(),
         window: WindowMode::detect(&config.ui),
+        deployments,
     });
     // The conversation history: off unless the global file turns it on.
     let history = history::jobs::Jobs::new(&paths, &config, &app.project.root, &workspace.path);

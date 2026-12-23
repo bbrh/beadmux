@@ -25,7 +25,7 @@ use super::app::{App, PrItem};
 use super::layout::{self, Areas};
 use super::pr_details::{NOT_LISTED, open_count};
 use super::text;
-use super::{activity, details, hit, theme};
+use super::{activity, deployments, details, hit, theme};
 
 /// Draws one frame.
 pub fn render(app: &App, frame: &mut Frame<'_>) {
@@ -259,6 +259,10 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
 fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     if app.activity_selected() {
         activity::render(app, area, buf);
+        return None;
+    }
+    if app.deployments_selected() {
+        deployments::render(app, area, buf);
         return None;
     }
     if app.map_selected() {

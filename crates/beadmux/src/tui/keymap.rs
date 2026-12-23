@@ -305,7 +305,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Copy the bead id, or the ids of the picked beads",
                 When::BeadOrPicked,
             ),
-            ("R", "Reload the beads and the pull requests", When::Always),
+            (
+                "R",
+                "Reload the beads, the pull requests and the deployments",
+                When::Always,
+            ),
         ],
     ),
     (
@@ -449,6 +453,15 @@ pub const ACTIVITY_HINTS: &[(&str, &str)] = &[
     ("v", "view"),
     ("[ ]", "period"),
     ("esc", "back"),
+];
+
+/// The hints for the Deployments row. `tab` shows only when the screen
+/// shows one panel.
+pub const DEPLOYMENTS_ROW_HINTS: &[(&str, &str)] = &[
+    ("R", "reload"),
+    ("tab", "view"),
+    ("/", "filter"),
+    ("q", "quit"),
 ];
 
 /// The hints for the row of the map of the beads.

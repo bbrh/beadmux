@@ -187,6 +187,16 @@ fn bead_hints(app: &App) -> Hints {
             last: Some(keymap::HELP_HINT),
         };
     }
+    if app.deployments_selected() {
+        let mut set = keymap::DEPLOYMENTS_ROW_HINTS.to_vec();
+        if !app.one_panel() {
+            set.retain(|(key, _)| *key != "tab");
+        }
+        return Hints {
+            set,
+            last: Some(keymap::HELP_HINT),
+        };
+    }
     if app.map_selected() {
         let (set, last) = if app.map_time().is_some() {
             (keymap::MAP_TIME_HINTS, Some(keymap::HELP_HINT))
