@@ -3062,6 +3062,14 @@ sandbox allows ("The read paths"). A note does not change the exit code.
 - The Codex commands can read a `CODEX_HOME` outside the home directory,
   with the login in `auth.json`. They can write `$TMPDIR` and `/tmp`, so a
   project in one of these directories has no write protection.
+- `bdm` does not compare its data directory with the write paths. The
+  user must keep the data directory out of the write paths and out of the
+  working directory of each session. Thus do not name the data directory
+  or one of its parent directories in `agent.sandbox_write`. Do not set
+  `BDM_DATA_DIR` to a directory in `$TMPDIR` or in `/tmp`. An agent that
+  can write the data directory can change the settings file and the plan
+  file of a session. It can also change the private directory of the
+  Vercel CLI (8.21), and the Vercel CLI runs outside the sandbox.
 - `--no-daemon` in `agents.codex.args` stops a sandboxed start: Codex
   refuses a flag that occurs two times.
 - The worktree, and in the project root the main checkout, contain what
@@ -4947,14 +4955,18 @@ Thus each call of `vercel::list` does these steps:
 1. It reads the link file of the project root with `vercel::detect`.
    Without a valid link, it starts no program and returns
    `VercelError::NoLink`.
-2. It makes the private directory: a new directory `bdm-vercel-<random>`
-   in the temporary directory of the system. The mode is 0700.
-3. It writes the link file `.vercel/project.json` into the private
+2. It makes the directory `<data>/vercel` (`Paths::vercel_dir`, 10.1)
+   when this directory is missing, and gives it the mode 0700.
+3. It removes the old private directories of `<data>/vercel` (see the
+   rules below).
+4. It makes the private directory: a new directory `call-<random>` in
+   `<data>/vercel`. The mode is 0700.
+5. It writes the link file `.vercel/project.json` into the private
    directory. The directory `.vercel` has the mode 0700, and the link
    file has the mode 0600.
-4. It runs the Vercel CLI with the private directory as the working
+6. It runs the Vercel CLI with the private directory as the working
    directory.
-5. It removes the private directory.
+7. It removes the private directory.
 
 Rules of the private directory:
 
@@ -4964,33 +4976,65 @@ Rules of the private directory:
   link file of the repository.
 - The private directory has no other file. A `vercel.json`, a
   `vercel.ts` and each other file of the project root are not in it.
-- Only the user can read and write the private directory and the link
-  file.
+- Only the user can read and write the directory `<data>/vercel`, the
+  private directory and the link file. `vercel::list` sets the mode 0700
+  of `<data>/vercel` again when the mode is different.
 - `SystemRunner` sets the variable `PWD` of the Vercel CLI to the private
   directory. The `PWD` of `bdm` can name the project root.
-- The place is the temporary directory of the system
-  (`std::env::temp_dir`): the variable `TMPDIR`, else the default of the
-  system.
-- The life is one call. Thus no state stays between two calls, and a
+- The place is the data directory of `bdm`, not the temporary directory
+  of the system. The sandbox of an agent session can write temporary
+  directories: `$TMPDIR` and `/tmp` for Codex, and `/tmp/claude-<uid>`
+  for Claude Code (8.13). The mode 0700 does not stop a process of the
+  same user. An agent that can write the private directory can add a
+  `vercel.json` or change the link file during a call. The Vercel CLI
+  then reads this content outside the sandbox, with the Vercel login of
+  the user.
+- With the default settings, no write path of a sandboxed session
+  contains `<data>/vercel` or is in it (8.13). The write paths in the
+  data directory are only `<data>/sessions/<name>/dolt` and
+  `<data>/sessions/<name>/result`. A test of the sandbox rules shows
+  this fact for a session in a worktree and in the project root.
+- `bdm` does not compare `<data>/vercel` with the write paths of the
+  sandbox. The write paths are different for each session, and
+  `vercel::list` runs without a session. The temporary directories that
+  Codex and Claude Code permit are not in the sandbox rules of `bdm`.
+  Thus the user must keep the data directory out of the write paths
+  (8.13).
+- Each call has its own private directory, and the life of a private
+  directory is one call. Thus no state stays between two calls, and a
   file that the Vercel CLI writes into the private directory goes away
-  with it. A changed link file applies at the next call.
-- `bdm` keeps no directory for the Vercel CLI in its data directory. A
-  kept directory needs a removal of old files before each call, and two
-  TUIs of one project would share it.
+  with it. A changed link file applies at the next call. Two TUIs do not
+  share a private directory.
 - The private directory stays until the Vercel CLI ends, or until the
   runner stops the Vercel CLI at the time limit. Then `vercel::list`
   removes it, also after an error. A removal that fails gives a warning
   in the log.
-- When a signal stops `bdm` during a call, the private directory can
-  stay in the temporary directory of the system. It has only the two ids
-  and the project name.
+- When `bdm` stops during a call, the private directory of the call
+  stays in `<data>/vercel`. It has only the two ids and the project name.
+  This private directory is then an old private directory.
+- Each call removes the old private directories first: the directories
+  `call-*` of `<data>/vercel` without a change in the last hour
+  (`OLD_DIR_AGE`). A call has a time limit of 60 seconds. Thus the
+  removal does not touch the private directory of a call that another
+  `bdm` runs now.
+- The removal of the old private directories does not follow a symbolic
+  link. It reads the metadata of the entry itself and removes only a
+  directory. In a directory, it removes a symbolic link and not the
+  target of the symbolic link. An entry with another name, a file and a
+  symbolic link stay in `<data>/vercel`. A removal that fails gives a
+  warning in the log.
+- A limit of the removal: the computer can sleep for more than one hour
+  during a call. Then a call of another `bdm` can remove the private
+  directory of the first call. The first call can then fail. The next
+  load makes a new private directory.
+- The parent directories of the private directory are `<data>/vercel`,
+  the data directory and the directories above it. Nobody checked if the
+  Vercel CLI reads a file of a parent directory. With the default
+  settings, a sandboxed agent cannot write these parent directories.
 - The private directory is never in the project root. `vercel::list`
-  compares the real paths, without symbolic links. When the temporary
-  directory of the system is in the project root, `vercel::list` makes
-  no directory and returns `VercelError::PrivateDir`.
-- `bdm` does not check the parent directories of the temporary directory
-  of the system. On a system where `/tmp` is the temporary directory,
-  other users can write to this parent directory.
+  compares the real paths, without symbolic links. `BDM_DATA_DIR` can
+  put the data directory into the project root. Then `vercel::list`
+  makes no directory and returns `VercelError::PrivateDir`.
 
 **The fields.** `bdm` reads these keys of each element of `deployments`.
 Only `createdAt` is necessary. `bdm` ignores the other keys of an element.
@@ -5055,7 +5099,7 @@ documentation.
 | `NotInstalled` | The program `vercel` is not on the `PATH`. |
 | `NoJson` | The call failed, and its stderr has the text `unknown or unexpected option: --json`. The Vercel CLI is too old. |
 | `NoLink` | The project root has no valid link file at the time of the call. No program starts. |
-| `PrivateDir` | `bdm` cannot make the private directory, or cannot write the link file into it, or the temporary directory of the system is in the project root. No program starts. The text names the temporary directory of the system and has no random name. |
+| `PrivateDir` | `bdm` cannot make the directory `<data>/vercel` or the private directory, or cannot write the link file, or `<data>/vercel` is in the project root. No program starts. The text names the directory `<data>/vercel` and has no random name. For a directory in the project root, the text tells the user to set `BDM_DATA_DIR` to a directory outside the project. |
 | `Failed` | The exit status is not 0. When stdout is a JSON object with the keys `status` and `message`, the message of the error is the value of `message`. Else the message is the stderr, or `the exit status is not 0` for an empty stderr. |
 | `Output` | The exit status is 0, but stdout is not a JSON object with the key `deployments`, or an element is not valid. |
 | `Timeout` | The call did not end in 60 seconds. |
@@ -5068,9 +5112,8 @@ stop until `R` (9.16). After each other error, the TUI keeps the last
 list and the loads continue. `vercel::is_unavailable` is false for
 `NoLink` and `PrivateDir`: the cause is not the Vercel CLI, and a later
 load can be a success without `R`. Examples are a new link file, and a
-temporary directory that has room again. The text of a `PrivateDir` error
-has no random name, so the status bar shows the same failure one time
-(9.16).
+disk that has room again. The text of a `PrivateDir` error has no random
+name, so the status bar shows the same failure one time (9.16).
 
 Vercel CLI 48.12.1 gives the exit status 1, an empty stdout and the stderr
 `Error: unknown or unexpected option: --json`. In a directory without a
@@ -6601,7 +6644,8 @@ the tree panel. One load runs at a time. A project without the row starts
 no load.
 
 The executor runs `vercel::list` (8.21) with `SystemRunner` in a
-background task, and sends the result as `Msg::Deployments`.
+background task, and sends the result as `Msg::Deployments`. The executor
+gives `vercel::list` the directory `<data>/vercel` (`Paths::vercel_dir`).
 `DeploymentsState::on_result` uses the result:
 
 - A list replaces the last list and clears the error.
@@ -6711,6 +6755,7 @@ not change the panel.
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
 | `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
+| `<data>/vercel/call-<random>/` | The private directory of one call of the Vercel CLI, with only the link file `.vercel/project.json` (8.21). The mode of `<data>/vercel` and of the private directory is 700. `bdm` removes the private directory after the call, and an old private directory at a later call. With the default settings, no write path of the sandbox contains `<data>/vercel` (8.13). | `bdm`, then the Vercel CLI. |
 | `<git top level>/.bdm/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdm/worktrees/.gitignore` has `*`. | `bdm`, then the agent. |
 
 The conversation history (8.23) has no file: `bdm` keeps no index and no
@@ -6718,7 +6763,8 @@ copy of a conversation.
 
 `<config>` and `<data>` come from the `directories` crate. On Linux they are
 `~/.config/bdm` and `~/.local/share/bdm`. On macOS both are
-`~/Library/Application Support/bdm`.
+`~/Library/Application Support/bdm`. The variables `BDM_CONFIG_DIR` and
+`BDM_DATA_DIR` select other directories (`Paths::from_env`).
 
 The TUI and the CLI can both write `sessions.json`. Each write takes a file
 lock, reads the file, changes it, writes a temporary file and renames it.
@@ -6936,7 +6982,7 @@ escape applies to the system prompt of a project session.
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
-| Unit | The Vercel source of the deployments (8.21): the link file, the rules of its values, the call, the fields, the states, the environments, the control characters, the order and the errors. The private directory: its place, its content, its modes, its removal, the variable `PWD`, and a temporary directory in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
+| Unit | The Vercel source of the deployments (8.21): the link file, the rules of its values, the call, the fields, the states, the environments, the control characters, the order and the errors. The private directory: its place in the given directory of `bdm`, its content, its modes, its removal and the variable `PWD`. The old private directories: the removal, a newer private directory that stays, and a symbolic link that the removal does not follow. A directory of `bdm` that is in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
 | Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the groups, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, `Enter` on an item, `y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |

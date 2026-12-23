@@ -323,6 +323,16 @@ conversation of the agent continues.
   `.bdm/worktrees/`. It can write to the `bead/*` branches of other
   sessions. With a chosen branch, it can also write to the other branches
   in the directory of that branch, for example `bug/*`.
+- `bdm` does not compare its data directory with the write paths of the
+  sandbox. Keep the data directory out of the write paths and out of the
+  working directory of each session. Do not name the data directory or
+  one of its parent directories in `agent.sandbox_write`. Do not set
+  `BDM_DATA_DIR` to a directory in `$TMPDIR` or in `/tmp`. The data
+  directory has the settings file and the plan file of each session, with
+  the sandbox settings. It also has the private directory of the Vercel
+  CLI (see [The Vercel CLI](guide.md#the-vercel-cli)). An agent that can
+  write the data directory can change these sandbox settings. It can also
+  change the files that the Vercel CLI reads outside the sandbox.
 - The result file of a helper session is untrusted text, and `bdm result`
   reads it outside the sandbox. The agent can put a symbolic link, a FIFO
   or a hard link in its result directory. `bdm result` does not follow a

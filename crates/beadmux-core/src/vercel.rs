@@ -9,11 +9,18 @@
 //! A repository controls the files of the project root, and the Vercel CLI
 //! reads files of its working directory, for example `vercel.json`. So
 //! [`list`] does not run the Vercel CLI in the project root. Each call gets
-//! a new private directory in the temporary directory of the system. The
-//! private directory has only a new link file with the checked values of
-//! the link. Only the user can read and write the private directory, and
-//! [`list`] removes it after the call. Thus no state stays between two
-//! calls.
+//! a new private directory below `<data>/vercel`
+//! ([`crate::Paths::vercel_dir`]). The private directory has only a new
+//! link file with the checked values of the link. Only the user can read
+//! and write the private directory, and [`list`] removes it after the
+//! call. Thus no state stays between two calls.
+//!
+//! The private directory is not in the temporary directory of the system:
+//! the sandbox of an agent session can write `$TMPDIR` and `/tmp`
+//! (ARCHITECTURE 8.13). An agent that can write the working directory of
+//! the Vercel CLI controls what the Vercel CLI reads outside the sandbox.
+//! With the default settings, no write path of the sandbox contains
+//! `<data>/vercel`.
 //!
 //! A [`Runner`] runs the Vercel CLI, as it runs `gh` for
 //! [`crate::pr_list`]: with argv elements, with stdin from `/dev/null` and
@@ -27,6 +34,7 @@ use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::serde::{ts_milliseconds, ts_milliseconds_option};
 use chrono::{DateTime, Utc};
@@ -55,11 +63,21 @@ const ID_LIMIT: usize = 128;
 const NAME_LIMIT: usize = 100;
 
 /// The start of the name of a private directory.
-const PRIVATE_DIR_PREFIX: &str = "bdm-vercel-";
+const PRIVATE_DIR_PREFIX: &str = "call-";
+
+/// A private directory with this age is old: its call did not end,
+/// because `bdm` stopped during the call. A call has a time limit of 60
+/// seconds, so the directory of a call that runs is much newer.
+const OLD_DIR_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// The text of a Vercel CLI that has no `vercel list --json`, for example
 /// version 48.12.1.
 const NO_JSON: &str = "unknown or unexpected option: --json";
+
+/// The reason of [`VercelError::PrivateDir`] for a data directory of `bdm`
+/// that is in the project root.
+const IN_PROJECT_ROOT: &str = "the directory is in the project root. Set BDM_DATA_DIR to a \
+                               directory outside the project";
 
 /// The link of a project root to a Vercel project: the checked values of
 /// the link file. Its JSON form is the link file of a private directory.
@@ -93,7 +111,7 @@ pub enum VercelError {
     /// two equal failures is equal.
     #[error("cannot make a private directory for the Vercel CLI in {}: {reason}", dir.display())]
     PrivateDir {
-        /// The temporary directory of the system.
+        /// The directory of `bdm` for the private directories.
         dir: PathBuf,
         /// What is wrong.
         reason: String,
@@ -203,12 +221,17 @@ fn is_word(text: &str, limit: usize, marks: &str) -> bool {
 /// The deployments of the Vercel project that `project_root` links, the
 /// newest first, at most [`LIST_LIMIT`]. Each call reads the link file
 /// again with [`detect`], and runs the Vercel CLI in a new private
-/// directory, not in the project root.
+/// directory, not in the project root. `base` is the directory of `bdm`
+/// for the private directories ([`crate::Paths::vercel_dir`]). [`list`]
+/// makes `base` when it is missing, and gives it the mode 0700. The
+/// sandbox of an agent session must not have a write path that contains
+/// `base`.
 pub async fn list<R: Runner>(
     runner: &R,
     project_root: &Path,
+    base: &Path,
 ) -> Result<Vec<Deployment>, VercelError> {
-    let dir = new_private_dir(project_root).await?;
+    let dir = new_private_dir(project_root, base).await?;
     let limit = LIST_LIMIT.to_string();
     let call = Call::new(
         Program::Vercel,
@@ -238,16 +261,12 @@ pub async fn list<R: Runner>(
 }
 
 /// Makes the private directory of one call, off the async threads.
-async fn new_private_dir(project_root: &Path) -> Result<TempDir, VercelError> {
-    let root = project_root.to_path_buf();
-    let base = std::env::temp_dir();
-    let task = {
-        let base = base.clone();
-        tokio::task::spawn_blocking(move || private_dir(&root, &base))
-    };
+async fn new_private_dir(project_root: &Path, base: &Path) -> Result<TempDir, VercelError> {
+    let (root, dir) = (project_root.to_path_buf(), base.to_path_buf());
+    let task = tokio::task::spawn_blocking(move || private_dir(&root, &dir));
     task.await.unwrap_or_else(|err| {
         Err(VercelError::PrivateDir {
-            dir: base,
+            dir: base.to_path_buf(),
             reason: err.to_string(),
         })
     })
@@ -273,18 +292,11 @@ fn write_private_dir(
     base: &Path,
     link: &VercelLink,
 ) -> Result<TempDir, String> {
-    // The real paths show a `base` that a symbolic link puts into the
-    // project root.
     let root = project_root
         .canonicalize()
         .map_err(|err| format!("cannot find the project root: {err}"))?;
-    let base = base.canonicalize().map_err(|err| err.to_string())?;
-    if base.starts_with(&root) {
-        return Err(
-            "the directory is in the project root. Set TMPDIR to a directory outside the project"
-                .to_owned(),
-        );
-    }
+    let base = private_base(&root, base)?;
+    remove_old_dirs(&base, OLD_DIR_AGE);
     let dir = tempfile::Builder::new()
         .prefix(PRIVATE_DIR_PREFIX)
         .permissions(Permissions::from_mode(0o700))
@@ -305,6 +317,80 @@ fn write_private_dir(
         .and_then(|mut file| file.write_all(&text))
         .map_err(failed)?;
     Ok(dir)
+}
+
+/// Makes the directory `base` when it is missing, and gives its real
+/// path. Only the user can read and write `base`. A `base` in the project
+/// root `root` is refused, because a repository controls the project root.
+/// `root` is a real path.
+fn private_base(root: &Path, base: &Path) -> Result<PathBuf, String> {
+    let failed = |err: std::io::Error| err.to_string();
+    // The real paths show a `base` that a symbolic link puts into the
+    // project root.
+    let refuse_in_root = |dir: &Path| match dir.canonicalize() {
+        Ok(dir) if dir.starts_with(root) => Err(IN_PROJECT_ROOT.to_owned()),
+        Ok(dir) => Ok(dir),
+        Err(err) => Err(failed(err)),
+    };
+    let base = std::path::absolute(base).map_err(failed)?;
+    // `bdm` makes no directory in the project root. Thus the first check
+    // is on the first parent of `base` that exists.
+    if let Some(parent) = base.ancestors().find(|dir| dir.exists()) {
+        refuse_in_root(parent)?;
+    }
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&base)
+        .map_err(failed)?;
+    let base = refuse_in_root(&base)?;
+    let mode = std::fs::metadata(&base)
+        .map_err(failed)?
+        .permissions()
+        .mode();
+    if mode & 0o777 != 0o700 {
+        std::fs::set_permissions(&base, Permissions::from_mode(0o700)).map_err(failed)?;
+    }
+    Ok(base)
+}
+
+/// Removes the private directories of `base` that are older than `age`.
+/// Such a directory stayed because `bdm` stopped during its call. A newer
+/// directory stays: another `bdm` can run its call now. An entry that is
+/// not a directory stays, and the function does not follow a symbolic
+/// link.
+fn remove_old_dirs(base: &Path, age: Duration) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(PRIVATE_DIR_PREFIX) {
+            continue;
+        }
+        // The metadata of an entry is the metadata of a symbolic link, not
+        // of its target.
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|elapsed| elapsed > age);
+        if !old {
+            continue;
+        }
+        let path = entry.path();
+        // The removal removes a symbolic link in the directory, not the
+        // target of the symbolic link.
+        if let Err(err) = std::fs::remove_dir_all(&path) {
+            tracing::warn!(
+                path = %path.display(),
+                %err,
+                "bdm cannot remove an old private directory of the Vercel CLI"
+            );
+        }
+    }
 }
 
 /// Removes the private directory of a call that ended, off the async
@@ -638,9 +724,11 @@ mod tests {
         }
     }
 
-    /// Lists the deployments of a new project root with a link file.
+    /// Lists the deployments of a new project root with a link file. The
+    /// private directory of the call is in a new directory.
     async fn listed<R: Runner>(runner: &R) -> Result<Vec<Deployment>, VercelError> {
-        list(runner, project().path()).await
+        let data = tempfile::tempdir().unwrap();
+        list(runner, project().path(), &data.path().join("vercel")).await
     }
 
     fn time(millis: i64) -> DateTime<Utc> {
@@ -988,30 +1076,31 @@ fi
         let program = base.join("fake-vercel");
         beadmux_testutil::write_executable(&program, FAKE_VERCEL);
         let runner = SystemRunner::with_vercel(&program);
+        let vercel_dir = base.join("data").join("vercel");
 
         // The exit status 1 with a JSON object on stdout.
-        let err = list(&runner, &root).await.unwrap_err();
+        let err = list(&runner, &root, &vercel_dir).await.unwrap_err();
         assert!(
             matches!(&err, VercelError::Failed { message, .. } if message == "Example message."),
             "{err:?}"
         );
 
         std::fs::write(base.join("answer"), fixture("list.json")).unwrap();
-        let deployments = list(&runner, &root).await.unwrap();
+        let deployments = list(&runner, &root, &vercel_dir).await.unwrap();
         assert_eq!(deployments.len(), 4);
         assert_eq!(deployments[0].id, "dpl_Example3");
 
         let log = std::fs::read_to_string(base.join("vercel.log")).unwrap();
         let lines: Vec<Vec<&str>> = log.lines().map(|l| l.splitn(5, '|').collect()).collect();
         assert_eq!(lines.len(), 2, "{log}");
-        let temp = std::env::temp_dir().canonicalize().unwrap();
         for line in &lines {
             // The argv elements, and an empty stdin.
             assert_eq!(line[0], "list --json --limit 50");
             assert_eq!(line[2], "");
-            // A private directory, not the project root.
+            // A private directory in the directory of `bdm`, not the
+            // project root.
             let cwd = Path::new(line[1]);
-            assert_eq!(cwd.parent(), Some(temp.as_path()), "{log}");
+            assert_eq!(cwd.parent(), Some(vercel_dir.as_path()), "{log}");
             assert!(!cwd.starts_with(&root), "{log}");
             assert!(!cwd.exists(), "{log}");
             // Only the new link file: no `vercel.json` of the project root.
@@ -1022,7 +1111,7 @@ fi
         assert_ne!(lines[0][1], lines[1][1]);
 
         let missing = SystemRunner::with_vercel(base.join("no-vercel"));
-        let err = list(&missing, &root).await.unwrap_err();
+        let err = list(&missing, &root, &vercel_dir).await.unwrap_err();
         assert!(matches!(err, VercelError::NotInstalled), "{err:?}");
         assert!(is_unavailable(&err));
     }
@@ -1046,21 +1135,6 @@ fi
         assert_eq!(found, [pwd.as_str()]);
     }
 
-    /// The private directories for the project id `id` in the temporary
-    /// directory of the system. Other tests make private directories at
-    /// the same time.
-    fn private_dirs_of(id: &str) -> Vec<PathBuf> {
-        std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                let link = std::fs::read_to_string(path.join(LINK_FILE)).unwrap_or_default();
-                name.starts_with(PRIVATE_DIR_PREFIX) && link.contains(id)
-            })
-            .collect()
-    }
-
     #[tokio::test]
     async fn the_call_runs_in_a_private_directory_with_only_a_new_link_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -1078,10 +1152,13 @@ fi
         std::fs::write(root.join("vercel.json"), "not JSON").unwrap();
         std::fs::write(root.join("vercel.ts"), "throw new Error()").unwrap();
         std::fs::write(root.join(".env"), "KEY=value").unwrap();
+        // `bdm` makes its directory of the private directories.
+        let data = tempfile::tempdir().unwrap();
+        let base = data.path().canonicalize().unwrap().join("vercel");
 
         let fake = Fake::new(true, r#"{"deployments": []}"#, "");
-        assert!(list(&fake, &root).await.unwrap().is_empty());
-        assert!(list(&fake, &root).await.unwrap().is_empty());
+        assert!(list(&fake, &root, &base).await.unwrap().is_empty());
+        assert!(list(&fake, &root, &base).await.unwrap().is_empty());
         let calls = fake.calls.lock().unwrap().clone();
         let seen = fake.seen();
         assert_eq!(seen.len(), 2);
@@ -1091,7 +1168,10 @@ fi
             assert_eq!(call.dir, seen.dir);
             assert_ne!(seen.dir, root);
             assert!(!seen.dir.starts_with(&root), "{}", seen.dir.display());
-            assert_eq!(seen.dir.parent(), Some(temp.as_path()));
+            // In the directory of `bdm`, not in the temporary directory
+            // of the system.
+            assert_eq!(seen.dir.parent(), Some(base.as_path()));
+            assert_ne!(seen.dir.parent(), Some(temp.as_path()));
             let name = seen.dir.file_name().unwrap().to_string_lossy();
             assert!(name.starts_with(PRIVATE_DIR_PREFIX), "{name}");
             // Only the user can read and write the directory and the file.
@@ -1110,6 +1190,10 @@ fi
         }
         // Each call has its own directory.
         assert_ne!(seen[0].dir, seen[1].dir);
+        // Only the user can read and write the directory of `bdm`. It is
+        // empty after the calls.
+        assert_eq!(mode(&base), 0o700);
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
         // The project root did not change.
         assert_eq!(std::fs::read_to_string(root.join(LINK_FILE)).unwrap(), text);
 
@@ -1119,7 +1203,7 @@ fi
             &root,
             r#"{"projectId": "prj_Other", "orgId": "user-1", "projectName": "web app"}"#,
         );
-        list(&fake, &root).await.unwrap();
+        list(&fake, &root, &base).await.unwrap();
         assert_eq!(
             fake.seen()[2].link,
             r#"{"projectId":"prj_Other","orgId":"user-1"}"#
@@ -1140,6 +1224,8 @@ fi
     #[tokio::test]
     async fn a_project_root_without_a_valid_link_file_gives_an_error_and_no_call() {
         let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let base = data.path().join("vercel");
         let fake = Fake::new(true, r#"{"deployments": []}"#, "");
         for text in [
             None,
@@ -1149,7 +1235,7 @@ fi
             if let Some(text) = text {
                 link_file(dir.path(), text);
             }
-            let err = list(&fake, dir.path()).await.unwrap_err();
+            let err = list(&fake, dir.path(), &base).await.unwrap_err();
             assert!(matches!(err, VercelError::NoLink), "{text:?}: {err:?}");
             assert!(!is_unavailable(&err));
             assert_eq!(
@@ -1158,11 +1244,81 @@ fi
             );
         }
         assert!(fake.calls.lock().unwrap().is_empty());
-        assert_eq!(private_dirs_of("prj_NoCall"), Vec::<PathBuf>::new());
+        // `bdm` made no directory.
+        assert!(!base.exists());
+    }
+
+    /// Sets the time of the last change of `path` to `secs` seconds before
+    /// now.
+    fn set_age(path: &Path, secs: u64) {
+        let time = std::time::SystemTime::now() - Duration::from_secs(secs);
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_call_removes_the_old_private_directories_and_keeps_the_new_ones() {
+        let data = tempfile::tempdir().unwrap();
+        let base = data.path().join("vercel");
+        let outside = data.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "").unwrap();
+        let private = |name: &str| {
+            let path = base.join(name);
+            link_file(&path, PRIVATE_LINK_TEXT);
+            path
+        };
+        // `bdm` stopped during the call of this directory, 2 hours ago.
+        let old = private("call-old");
+        std::os::unix::fs::symlink(&outside, old.join("link")).unwrap();
+        set_age(&old, 2 * 60 * 60);
+        // Another `bdm` can run the call of this directory now.
+        let new = private("call-new");
+        set_age(&new, 30 * 60);
+        // Not private directories of `bdm`: another name, a file and a
+        // symbolic link.
+        let other = private("other");
+        set_age(&other, 2 * 60 * 60);
+        let file = base.join("call-file");
+        std::fs::write(&file, "").unwrap();
+        set_age(&file, 2 * 60 * 60);
+        let link = base.join("call-link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let fake = Fake::new(true, r#"{"deployments": []}"#, "");
+        list(&fake, project().path(), &base).await.unwrap();
+        assert!(!old.exists());
+        assert_eq!(Seen::of(&new).link, PRIVATE_LINK_TEXT);
+        let kept = |paths: &[&Path]| {
+            for path in paths {
+                assert!(path.symlink_metadata().is_ok(), "{}", path.display());
+            }
+            // The removal did not follow a symbolic link.
+            assert!(outside.join("keep").exists());
+        };
+        kept(&[&other, &file, &link]);
+        let names = |dir: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(&base),
+            ["call-file", "call-link", "call-new", "other"]
+        );
+
+        // Without an age limit, each private directory goes away. A file
+        // and a symbolic link with the name of a private directory stay.
+        remove_old_dirs(&base, Duration::ZERO);
+        kept(&[&other, &file, &link]);
+        assert_eq!(names(&base), ["call-file", "call-link", "other"]);
     }
 
     #[test]
-    fn a_temporary_directory_that_bdm_cannot_use_gives_an_error() {
+    fn a_directory_that_bdm_cannot_use_gives_an_error() {
         let root = project();
         let outside = tempfile::tempdir().unwrap();
         let reason = |base: &Path| {
@@ -1183,34 +1339,48 @@ fi
             }
         };
 
-        // A temporary directory in the project root is not private.
-        let inside = root.path().join("tmp");
+        // A directory in the project root is not private: a repository
+        // controls the project root.
+        let inside = root.path().join("data");
         std::fs::create_dir(&inside).unwrap();
-        let in_project =
-            "the directory is in the project root. Set TMPDIR to a directory outside the project";
+        let in_project = "the directory is in the project root. Set BDM_DATA_DIR to a directory \
+                          outside the project";
         assert_eq!(reason(root.path()), in_project);
         assert_eq!(reason(&inside), in_project);
+        // `bdm` does not make a missing directory in the project root.
+        assert_eq!(reason(&inside.join("bdm").join("vercel")), in_project);
         // Also through a symbolic link.
         let link = outside.path().join("link");
         std::os::unix::fs::symlink(&inside, &link).unwrap();
         assert_eq!(reason(&link), in_project);
+        assert_eq!(reason(&link.join("vercel")), in_project);
         assert_eq!(std::fs::read_dir(&inside).unwrap().count(), 0);
 
-        // A directory that is missing, and a file.
-        let missing = outside.path().join("missing");
-        assert!(reason(&missing).starts_with("No such file or directory"));
+        // A file, and a directory below a file. The text has no random
+        // name.
         let file = outside.path().join("file");
         std::fs::write(&file, "").unwrap();
-        // The text has no random name.
-        assert_eq!(reason(&file), "not a directory");
+        assert!(reason(&file).starts_with("File exists"));
+        assert!(reason(&file.join("vercel")).starts_with("Not a directory"));
 
-        // A directory outside the project root works.
-        let dir = private_dir(root.path(), outside.path()).unwrap();
+        // `bdm` makes a missing directory outside the project root. Only
+        // the user can read and write it.
+        let base = outside.path().join("data").join("vercel");
+        let dir = private_dir(root.path(), &base).unwrap();
+        assert_eq!(mode(&base), 0o700);
+        let real = base.canonicalize().unwrap();
+        assert_eq!(dir.path().parent(), Some(real.as_path()));
         assert_eq!(Seen::of(dir.path()).link, PRIVATE_LINK_TEXT);
+        drop(dir);
+        // A directory with another mode gets the mode 0700.
+        std::fs::set_permissions(&base, Permissions::from_mode(0o755)).unwrap();
+        drop(private_dir(root.path(), &base).unwrap());
+        assert_eq!(mode(&base), 0o700);
         // No link file: no private directory.
         let unlinked = tempfile::tempdir().unwrap();
-        let err = private_dir(unlinked.path(), outside.path()).unwrap_err();
+        let err = private_dir(unlinked.path(), &base).unwrap_err();
         assert!(matches!(err, VercelError::NoLink), "{err:?}");
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
     }
 
     #[test]

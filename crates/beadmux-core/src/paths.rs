@@ -102,6 +102,14 @@ impl Paths {
         self.data_dir.join("edit")
     }
 
+    /// `<data>/vercel`, the directory of the private directories of the
+    /// Vercel CLI ([`crate::vercel::list`]). The sandbox of an agent session
+    /// must not have a write path that contains it, so it is not below
+    /// `<data>/sessions`.
+    pub fn vercel_dir(&self) -> PathBuf {
+        self.data_dir.join("vercel")
+    }
+
     /// `<data>/hooks`, the directory of hook records.
     pub fn hooks_dir(&self) -> PathBuf {
         self.data_dir.join("hooks")
@@ -280,6 +288,7 @@ mod tests {
         assert_eq!(paths.log_file(), Path::new("/d/logs/bdm.log"));
         assert_eq!(paths.tmux_conf_file(), Path::new("/d/tmux.conf"));
         assert_eq!(paths.edit_dir(), Path::new("/d/edit"));
+        assert_eq!(paths.vercel_dir(), Path::new("/d/vercel"));
         assert_eq!(
             paths.hook_record_file("bdm-x_1"),
             Path::new("/d/hooks/bdm-x_1.json")
