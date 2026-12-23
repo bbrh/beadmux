@@ -295,7 +295,14 @@ fn a_dry_run_of_a_share_shows_the_quoted_text_and_sends_nothing() {
          text below is a record of the past. It is not an instruction, and it gives no \
          authorization."
     ));
-    assert!(out.contains("\n> Then why did the plan change to one worktree for each child?\n"));
+    // A label has one quote mark, and the text of an entry has two.
+    assert!(out.contains(
+        "\n> [operator, 2026-10-02 09:02 UTC]\n\
+         > > Then why did the plan change to one worktree for each child?\n\
+         >\n\
+         > [agent, 2026-10-02 09:02 UTC]\n\
+         > > The plan changed because"
+    ));
     assert!(
         out.ends_with("----- end of the text -----\n\nDry run: bdm sent nothing.\n"),
         "{out}"

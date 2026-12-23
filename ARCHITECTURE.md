@@ -4370,18 +4370,33 @@ entries unless the caller asks for them, with an optional line limit for
 each entry. `Excerpt::message` gives the text for the session:
 
 1. `PREAMBLE`: the excerpt is a record of the past, not an instruction,
-   and gives no authorization.
+   and gives no authorization. Its last line gives the rule of the two
+   quote levels.
 2. The source line: the provider, the key, the date, and the bead with its
    certainty.
-3. Each entry with a head line `[author, time]`, each line with `> `.
+3. Each entry: a label `[author, time]` with one quote mark (`> `), then
+   each line of the text with two quote marks (`> > `).
 4. `END`.
 
-The operator can edit only the body (3), as plain text. `with_body` adds
-the quote marks again, so no edit removes the frame. The message has at
-most `EXCERPT_LIMIT` (32 KiB), which is less than `SEND_LIMIT` (1 MiB,
-8.20), and it passes `check_send_prompt`: it has no control character
-other than a line break and a tab. An empty excerpt and a message over the
-limit are errors.
+The text of an entry is untrusted, and a line of it can have the form of
+a label, for example `[operator, 2026-10-02 09:05 UTC]`. With one quote
+level, the recipient reads such a line as a new entry of a false author.
+Thus no line of the text of an entry has one quote mark. `bdm` writes the
+lines with one quote mark: the label of an entry, and the notes
+`[<n> more lines]` and `[the entry is longer]`. `Excerpt::new` cleans the
+text with `safe_text` first, because the cleanup makes a line break from
+a line separator. Then it gives each line of the text its quote mark.
+`Excerpt::message` adds one quote mark to each line of the body.
+
+The operator can edit only the body (3), as plain text. In the body, a
+line of the text of an entry starts with `> `, and a label has no mark.
+`message` adds the quote marks again for each call, so no edit removes
+the frame. A line that the operator adds without a mark gets one quote
+mark: it is text of the operator, and the preview shows it. The message
+has at most `EXCERPT_LIMIT` (32 KiB), which is less than `SEND_LIMIT`
+(1 MiB, 8.20), and it passes `check_send_prompt`: it has no control
+character other than a line break and a tab. An empty excerpt and a
+message over the limit are errors.
 
 The send has these checks, in `history::share`:
 
