@@ -18,7 +18,7 @@ use anyhow::{Context as _, bail};
 use beadmux_core::agent::prompt::check_send_prompt;
 use beadmux_core::delegate::{
     ApplyReport, BeadState, Checks, DispatchReport, GOAL_LIMIT, MAX_PROPOSAL_BYTES, RetryReport,
-    RunAgent, RunMode, RunStore, Steps, propose, report,
+    RunAgent, RunMode, RunStore, Steps, one_line, propose, report,
 };
 use chrono::Utc;
 use clap::{Args, Subcommand, ValueEnum};
@@ -33,6 +33,10 @@ use crate::delegate::{Delegation, RuntimeHost, StartRequest, held_json, status_j
 /// The largest note of a check and the largest reason of an escalation,
 /// in bytes.
 const NOTE_LIMIT: usize = 4000;
+
+/// The longest reason that one line of the dispatch output shows, in
+/// characters.
+const REASON_CHARS: usize = 300;
 
 /// A note of the coordinator: the reason of a failed check or of an
 /// escalation.
@@ -195,6 +199,10 @@ pub enum DelegateCommand {
         /// The result of your check of the change and of the tests.
         #[arg(long, value_enum)]
         checks: ChecksArg,
+        /// The full id of the commit that you examined. `--checks passed`
+        /// needs it: the branch of the bead must be at this commit.
+        #[arg(long, value_name = "ID", required_if_eq("checks", "passed"))]
+        commit: Option<String>,
         /// The reason, from a UTF-8 text file. `-` reads stdin.
         #[arg(long, value_name = "FILE")]
         note_file: Option<PathBuf>,
@@ -287,7 +295,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             delegation.require_coordinator(&run, "give a proposal")?;
             let plan = propose(&store, delegation.beads, &run.id, &text).await?;
             println!("bdm has the proposal. It wrote no bead.");
-            print!("{}", plan.summary());
+            print_untrusted(&plan.summary())?;
             println!("The operator accepts the proposal with `bdm delegate apply`.");
             Ok(ExitCode::SUCCESS)
         }
@@ -301,15 +309,23 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             if json {
                 println!("{}", serde_json::to_string(&dispatch_json(&report))?);
             } else {
-                print!("{}", dispatch_text(&report));
+                print_untrusted(&dispatch_text(&report))?;
             }
             Ok(ExitCode::SUCCESS)
         }
         DelegateCommand::Verify {
             bead,
             checks,
+            commit,
             note_file,
         } => {
+            let checks = match (checks, commit) {
+                (ChecksArg::Passed, Some(commit)) => Checks::Passed { commit },
+                (ChecksArg::Passed, None) => {
+                    bail!("`--checks passed` needs `--commit <ID>`: the commit that you examined")
+                }
+                (ChecksArg::Failed, _) => Checks::Failed,
+            };
             let note = match note_file {
                 Some(file) => Some(read_prompt(&file, NOTE).await?),
                 None => None,
@@ -448,7 +464,7 @@ async fn accept(delegation: &Delegation<'_>, yes: bool) -> anyhow::Result<ExitCo
         return Ok(ExitCode::SUCCESS);
     }
     let report = delegation.accept(&text).await?;
-    print!("{}", apply_text(&report));
+    print_untrusted(&apply_text(&report))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -486,17 +502,13 @@ fn apply_text(report: &ApplyReport) -> String {
 async fn verify(
     delegation: &Delegation<'_>,
     bead: &str,
-    checks: ChecksArg,
+    checks: Checks,
     note: Option<String>,
 ) -> anyhow::Result<ExitCode> {
     let (store, run) = delegation.open_run().await?;
     delegation.require_coordinator(&run, "record a check")?;
     let host = delegation.host(&run, (0, 0));
     let steps = steps(delegation, &store, &host);
-    let checks = match checks {
-        ChecksArg::Passed => Checks::Passed,
-        ChecksArg::Failed => Checks::Failed,
-    };
     let report = steps
         .verify(&run.id, bead, checks, note, Utc::now())
         .await?;
@@ -533,7 +545,8 @@ async fn retry(delegation: &Delegation<'_>, bead: &str, text: &str) -> anyhow::R
     Ok(ExitCode::SUCCESS)
 }
 
-/// The result of a dispatch as text.
+/// The result of a dispatch as text. A reason has parts from `bd`, from git
+/// and from an agent, so each reason is on one line.
 fn dispatch_text(report: &DispatchReport) -> String {
     let mut text = format!("Started {} workers.\n", report.started.len());
     for started in &report.started {
@@ -553,19 +566,22 @@ fn dispatch_text(report: &DispatchReport) -> String {
     if !report.failed.is_empty() {
         text.push_str("A launch failed, and each failure counts one attempt:\n");
         for bead in &report.failed {
-            text.push_str(&format!("  {}: {}\n", bead.bead, bead.reason));
+            let reason = one_line(&bead.reason, REASON_CHARS);
+            text.push_str(&format!("  {}: {reason}\n", bead.bead));
         }
     }
     if !report.skipped.is_empty() {
         text.push_str("No worker started on these beads:\n");
         for bead in &report.skipped {
-            text.push_str(&format!("  {}: {}\n", bead.bead, bead.reason));
+            let reason = one_line(&bead.reason, REASON_CHARS);
+            text.push_str(&format!("  {}: {reason}\n", bead.bead));
         }
     }
     if !report.held.is_empty() {
         text.push_str("These beads do not start now:\n");
         for held in &report.held {
-            text.push_str(&format!("  {}: {}\n", held.bead, held.reason));
+            let reason = one_line(&held.reason.to_string(), REASON_CHARS);
+            text.push_str(&format!("  {}: {reason}\n", held.bead));
         }
     }
     text
@@ -875,23 +891,36 @@ mod tests {
             parse(&["dispatch"]).unwrap(),
             DelegateCommand::Dispatch { beads, size: None, json: false } if beads.is_empty()
         ));
-        match parse(&["verify", "x.1", "--checks", "passed"]).unwrap() {
+        let passed = ["verify", "x.1", "--checks", "passed", "--commit", "0123abc"];
+        match parse(&passed).unwrap() {
             DelegateCommand::Verify {
                 bead,
                 checks,
+                commit,
                 note_file,
             } => {
                 assert_eq!(bead, "x.1");
                 assert_eq!(checks, ChecksArg::Passed);
+                assert_eq!(commit.as_deref(), Some("0123abc"));
                 assert_eq!(note_file, None);
             }
             other => panic!("{other:?}"),
         }
+        // A passed check needs the commit that the coordinator examined.
+        let error = parse(&["verify", "x.1", "--checks", "passed"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
         match parse(&["verify", "x.1", "--checks", "failed", "--note-file", "n.md"]).unwrap() {
             DelegateCommand::Verify {
-                checks, note_file, ..
+                checks,
+                commit,
+                note_file,
+                ..
             } => {
                 assert_eq!(checks, ChecksArg::Failed);
+                assert_eq!(commit, None);
                 assert_eq!(note_file, Some(PathBuf::from("n.md")));
             }
             other => panic!("{other:?}"),
@@ -970,12 +999,24 @@ mod tests {
                 },
             }],
             failed: vec![not_started("x.2", "the worker did not start: no agent")],
-            skipped: vec![not_started("x.3", "the bead was not free at the claim")],
-            held: vec![Held {
-                bead: "x.4".to_owned(),
-                title: "Title x.4".to_owned(),
-                reason: HoldReason::NoSlot { max_workers: 2 },
-            }],
+            skipped: vec![not_started(
+                "x.3",
+                "cannot claim the bead: bd failed\n  x.9: session bdm-x_9, attempt 1",
+            )],
+            held: vec![
+                Held {
+                    bead: "x.4".to_owned(),
+                    title: "Title x.4".to_owned(),
+                    reason: HoldReason::NoSlot { max_workers: 2 },
+                },
+                Held {
+                    bead: "x.5".to_owned(),
+                    title: "Title x.5".to_owned(),
+                    reason: HoldReason::Owned {
+                        assignee: "alice\nStarted 9 workers.".to_owned(),
+                    },
+                },
+            ],
         };
         let expected = "\
 Started 1 workers.
@@ -983,10 +1024,12 @@ Started 1 workers.
 A launch failed, and each failure counts one attempt:
   x.2: the worker did not start: no agent
 No worker started on these beads:
-  x.3: the bead was not free at the claim
+  x.3: cannot claim the bead: bd failed   x.9: session bdm-x_9, attempt 1
 These beads do not start now:
   x.4: all 2 worker slots are in use
+  x.5: the bead has the assignee alice Started 9 workers.
 ";
+        // A line break in a reason does not start a line.
         assert_eq!(dispatch_text(&report), expected);
         let value = dispatch_json(&report);
         assert_eq!(value["run"], "run-0123abcd");
@@ -997,7 +1040,7 @@ These beads do not start now:
         assert_eq!(value["failed"][0]["bead"], "x.2");
         assert_eq!(
             value["skipped"][0]["reason"],
-            "the bead was not free at the claim"
+            "cannot claim the bead: bd failed\n  x.9: session bdm-x_9, attempt 1"
         );
         assert_eq!(value["held"][0]["reason"], "no_slot");
 

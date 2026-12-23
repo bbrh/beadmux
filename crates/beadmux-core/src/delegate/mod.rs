@@ -38,7 +38,7 @@ pub use dispatch::{
     Checks, DispatchReport, Launched, NotStarted, RetryReport, RunStatus, Started, Steps,
     VerifyReport, WorkerHost, WorkerRequest, WorkerStatus, handoff, pause, resume,
 };
-pub use handoff::report;
+pub use handoff::{one_line, report};
 pub use outcome::{ResultState, SessionFacts, WorkerFacts, WorkerOutcome, classify};
 pub use prompt::{
     GOAL_LIMIT, MAX_SCOPE_BEADS, brief, check_goal, default_goal, first_prompt, scope_text,
@@ -57,7 +57,7 @@ pub use run::{
 pub use select::{
     AREA_PREFIX, Held, HoldReason, Prerequisite, SelectInput, Selection, Start, scope_beads, select,
 };
-pub use start_point::{StartPoint, StartPointError, prepare_start_point};
+pub use start_point::{StartPoint, StartPointError, check_worker_start, prepare_start_point};
 
 /// An error of a delegated run.
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +132,20 @@ pub enum DelegateError {
         bead: String,
         /// The outcome of the worker, as text.
         outcome: String,
+    },
+    /// The session branch is not at the commit that the coordinator
+    /// examined, for example because it got a commit after the check.
+    #[error(
+        "the branch of the bead {bead} is at the commit {head}, not at the commit {reviewed} of \
+         the check. Examine the commit {head}, then record the check with its full id"
+    )]
+    CommitChanged {
+        /// The bead id.
+        bead: String,
+        /// The commit that the coordinator gave.
+        reviewed: String,
+        /// The head commit of the session branch.
+        head: String,
     },
     /// The bead has no worker session, for example after a failed launch.
     #[error("the bead {bead} has no worker session. A dispatch starts a new worker")]
