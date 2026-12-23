@@ -14,6 +14,7 @@ use beadmux_core::bead_map::{BeadMap, MapDoc};
 use beadmux_core::config::{
     AgentSection, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
+use beadmux_core::decisions::Inspection;
 use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
 use beadmux_core::runtime::{
@@ -35,6 +36,7 @@ use ratatui::text::{Line, Text};
 use tui_input::{Input, InputRequest};
 
 use super::activity::ActivityState;
+use super::decisions::{DecisionAction, Inbox};
 use super::editor::{self, EditResult};
 use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, HotKey};
@@ -300,6 +302,11 @@ pub enum Msg {
         width: u16,
         result: Result<RenderedFiles, String>,
     },
+    /// The decision records for the inbox (`i`), or the error text.
+    DecisionsLoaded(Result<Vec<Inspection>, String>),
+    /// The result of an action of the inbox: the message, or the error
+    /// text.
+    DecisionDone(Result<String, String>),
 }
 
 /// A command for the executor.
@@ -456,6 +463,10 @@ pub enum Cmd {
         width: u16,
         files: Arc<Vec<FileDiff>>,
     },
+    /// Loads the decision records for the inbox (`i`).
+    LoadDecisions,
+    /// Answers or defers a decision record, or ends its deferral.
+    Decision(DecisionAction),
 }
 
 /// The number of lines of `text` in a message: `1 line`, `3 lines`.
@@ -976,6 +987,8 @@ pub enum Overlay {
         title: String,
         body: String,
     },
+    /// The decision inbox (`i`, ARCHITECTURE 8.21).
+    Decisions(Box<Inbox>),
 }
 
 /// The session of the base branch menu (`u`), and the base branches when
@@ -2994,6 +3007,10 @@ impl App {
             }
             Some(Overlay::CloseReason { input, .. }) => insert(input),
             Some(Overlay::Rename(dialog)) => insert(&mut dialog.input),
+            Some(Overlay::Decisions(inbox)) => match &mut inbox.prompt {
+                Some(prompt) => insert(&mut prompt.input),
+                None => return false,
+            },
             Some(Overlay::BeadForm(form)) => form.paste(pasted),
             Some(Overlay::StartForm(form)) if form.field == StartField::Branch => {
                 form.insert_branch(pasted);
@@ -3095,6 +3112,7 @@ impl App {
                 }
             },
             Overlay::Rename(dialog) => self.on_rename_key(dialog, key, cmds),
+            Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
                     self.filter.query.clear();
@@ -3273,6 +3291,7 @@ impl App {
             KeyCode::Char('+') => self.open_new_bead(),
             KeyCode::Char('e') => self.open_edit_bead(),
             KeyCode::Char('E') => self.open_rename(),
+            KeyCode::Char('i') => self.open_inbox(),
             KeyCode::Char('y') => self.copy_id(cmds),
             KeyCode::Char('Y') => self.copy_dir(cmds),
             KeyCode::Enter => self.enter(cmds),
@@ -3775,7 +3794,8 @@ impl App {
     /// Starts an agent on the first ready bead without a live agent, and
     /// selects the bead. `bd ready` also gives epics and beads with an
     /// assignee: `S` skips them, because the claim of the agent fails on a
-    /// bead with a different assignee.
+    /// bead with a different assignee. `S` also skips a decision record:
+    /// only the operator answers it.
     fn on_ready(&mut self, result: Result<Vec<Bead>, BeadsError>, cmds: &mut Vec<Cmd>) {
         let beads = match result {
             Ok(beads) => beads,
@@ -3787,6 +3807,7 @@ impl App {
         let next = beads.into_iter().find(|b| {
             let assigned = b.assignee.as_deref().is_some_and(|a| !a.trim().is_empty());
             b.issue_type != "epic"
+                && !beadmux_core::decisions::is_record(b)
                 && !assigned
                 && !self.has_live_session(&b.id)
                 && !self.starting.contains(&b.id)
@@ -4517,6 +4538,7 @@ impl App {
         self.sync_diff(cmds);
         self.sync_map(cmds);
         self.sync_activity(cmds);
+        self.sync_decisions(cmds);
         self.sync_stream(cmds);
     }
 
@@ -4838,6 +4860,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             width,
             result,
         } => app.on_diff_rendered(&target, &head, width, result),
+        Msg::DecisionsLoaded(result) => app.on_decisions_loaded(result),
+        Msg::DecisionDone(result) => app.on_decision_done(result, &mut cmds),
     }
     app.sync(&mut cmds);
     app.sync_recent(input);
@@ -4847,6 +4871,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 
 mod actions;
 mod activity;
+mod decisions;
 mod diff;
 mod form;
 mod map;
@@ -4867,6 +4892,8 @@ pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_mo
 
 #[cfg(test)]
 mod activity_tests;
+#[cfg(test)]
+mod decision_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]

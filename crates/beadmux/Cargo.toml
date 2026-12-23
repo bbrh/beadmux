@@ -41,6 +41,7 @@ vt100 = { workspace = true }
 [dev-dependencies]
 beadmux-testutil = { workspace = true }
 beadmux-beads = { workspace = true, features = ["fake"] }
+beadmux-core = { workspace = true, features = ["fake"] }
 insta = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

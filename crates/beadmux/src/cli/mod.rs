@@ -8,6 +8,7 @@
 
 mod agent;
 mod agent_exec;
+mod decisions;
 mod doctor;
 mod hook;
 mod logging;
@@ -320,6 +321,12 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// The decision inbox: the questions that need the judgment of the
+    /// operator. Without a subcommand, bdm lists the records.
+    Decisions {
+        #[command(subcommand)]
+        command: Option<decisions::DecisionsCommand>,
+    },
     /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
     /// Write a hook record. The agent runs this command.
@@ -518,6 +525,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Prs { json, all } => {
             let ctx = AppContext::load(&options).await?;
             prs::run(&ctx, json, all).await
+        }
+        Command::Decisions { command } => {
+            let ctx = AppContext::load(&options).await?;
+            decisions::run(&ctx, command.unwrap_or_default()).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),

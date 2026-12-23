@@ -12,6 +12,7 @@ pub mod activity;
 pub mod agent;
 pub mod bead_map;
 pub mod config;
+pub mod decisions;
 pub mod diff;
 pub mod error;
 mod fsutil;

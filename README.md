@@ -137,6 +137,7 @@ bdm result <bead|session>    # print the result file of a helper session
 bdm send <bead|session> --file <file>  # send a prompt to an idle agent
 bdm pr <bead|session>        # push the branch of an agent and open a pull request
 bdm prs [--json]             # list the open pull requests with their beads and agents
+bdm decisions                # list the questions of agents that wait for your answer
 bdm doctor                   # check the setup
 ```
 
@@ -193,6 +194,7 @@ file. See [docs/configuration.md](docs/configuration.md).
 - [docs/guide.md](docs/guide.md): all features, by task.
 - [docs/keys.md](docs/keys.md): all keys, the mouse and the clipboard.
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
+- [docs/decisions.md](docs/decisions.md): the decision inbox, and when an agent must ask.
 - [docs/sandbox.md](docs/sandbox.md): the sandbox and the wrapper command.
 - [docs/configuration.md](docs/configuration.md): the settings and `bd serve`.
 - [docs/migrating-from-bdd.md](docs/migrating-from-bdd.md): the old name `bdd`.

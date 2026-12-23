@@ -18,7 +18,7 @@ mod model;
 mod tree;
 mod watch;
 
-pub use cli::{BdCli, BdCliConfig};
+pub use cli::{BdCli, BdCliConfig, Guard, Guarded, MetaBead, NewRecord, RecordUpdate};
 pub use client::BeadsClient;
 pub use error::BeadsError;
 pub use http::{HttpClient, HttpConfig, bd_actor};
