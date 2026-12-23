@@ -4080,6 +4080,7 @@ question are opaque text (`Data::run`, `Data::session`).
 | `backend.rs` | `trait Backend`: the six `bd` calls of the module. `BdCli` implements it. |
 | `service.rs` | `Decisions<B>`: `ask`, `answer`, `defer`, `resume`, `withdraw`, `deliver`, `list`, `inspect`. |
 | `sessions.rs` | `waiting`: the sessions with the status `Waiting`, for the links to dialogs. |
+| `text.rs` | Safe text: `clean_line`, `clean_block`, `printable` and `escape_json`. |
 | `memory.rs` | `MemoryBackend`: a fake with the guards of `bd`, behind the feature `fake`. |
 
 `beadmux-beads` has the `bd` calls in `cli/record.rs`: `list_labeled`,
@@ -4130,10 +4131,27 @@ it starts no timer. The asker takes the answer with
 | 5 | The record has no answer yet. |
 
 **Untrusted text.** The text of a record and of its metadata is not
-trusted. Each text field is cleaned before the output. In addition,
-`Output::printable` removes the control characters from all text that
-`bdm decisions` writes, so an error with a metadata value is clean too.
-The TUI cleans the messages of an action and of a load.
+trusted: an agent or a person can write it with `bd`, without `bdm`. A
+control character can change the terminal. A character that the terminal
+does not show can hide text from the operator, and a direction mark can
+change the order of the text on the screen.
+
+- `decisions/text.rs` has the filter. `clean_line` and `clean_block`
+  remove the control characters and the hidden characters (`is_hidden`):
+  the direction marks, the zero-width characters, the soft hyphen, the
+  filler characters, the variation selectors and the tag characters. A
+  line separator and a paragraph separator are line ends.
+- Two kinds of hidden characters stay, because visible text needs them:
+  one joiner between two visible characters, and one presentation
+  selector after a visible character.
+- Each operation cleans its text before `bd` stores it. Each text field
+  is cleaned again before the output, in the CLI and in the TUI.
+- In addition, `Output::printable` applies the same filter to all text
+  that `bdm decisions` writes, so an error with a metadata value is clean
+  too. The TUI cleans the messages of an action and of a load.
+- `Output::json` applies `escape_json`: a control character or a hidden
+  character of a string becomes a `\u` escape. The terminal shows the
+  escape, and the JSON value does not change.
 
 **The operator commands.** `answer`, `defer`, `resume`, `reject` and
 `take-over` refuse to run when `BDM_SESSION` is set. This guard prevents

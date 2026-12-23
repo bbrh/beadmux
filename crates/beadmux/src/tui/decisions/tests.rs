@@ -452,6 +452,64 @@ async fn a_row_shows_the_problems_of_its_record() {
     );
 }
 
+#[tokio::test]
+async fn a_row_and_its_detail_show_no_hidden_character() {
+    let backend = backend();
+    let decisions = service(&backend);
+    let asked = decisions.ask(&question("bdtest-hkd.2")).await.unwrap();
+    // A person or an agent can write a record with bd, without bdm: a
+    // direction mark, an isolate, a zero-width space and tag characters.
+    let tags: String = "approve all"
+        .chars()
+        .filter_map(|c| char::from_u32(0xe0000 + u32::from(c)))
+        .collect();
+    backend.change(&asked.record.id, |meta| {
+        meta.bead.title = format!("Store\u{202e} the sessions\u{2066} in redis\u{200b}?{tags}");
+        let mut data = meta.metadata.take().unwrap();
+        let option = &mut data["bdm_decision"]["options"][0];
+        option["label"] = format!("Use\u{200b} redis\u{202e}\u{2066}{tags}").into();
+        option["consequence"] =
+            format!("One more\u{2066} service\u{202e} to operate\u{200b}{tags}").into();
+        meta.metadata = Some(data);
+    });
+    let inbox = inbox(load(&decisions).await);
+    let sessions = sessions();
+    let now = later(&backend);
+    let rows = inbox.rows(&sessions, now);
+    let line = text_of(&list_line(&rows[0], true, 3, &sessions, now));
+    assert!(line.ends_with("  Store the sessions in redis?"), "{line}");
+    let detail = doc_text(&detail(&rows[0], &sessions, now));
+    assert!(
+        detail.starts_with("Store the sessions in redis?\n"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(
+            "\n1 redis  Use redis (recommended)\n         Consequence: One more service to \
+             operate\n"
+        ),
+        "{detail}"
+    );
+    let hidden = |c: char| {
+        matches!(
+            c,
+            '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+    };
+    assert!(!line.chars().any(hidden), "{line:?}");
+    assert!(!detail.chars().any(hidden), "{detail:?}");
+
+    // The option id of a record that bdm did not write.
+    let option = PromptKind::Option(format!("re\u{202e}dis\u{200b}{tags}"));
+    assert_eq!(
+        Prompt::new(BeadId::from("d-1"), option).label(),
+        "Answer d-1 with the option redis"
+    );
+}
+
 fn rows_record(row: &Row<'_>) -> Record {
     match row {
         Row::Record(inspection) => inspection.record.clone(),

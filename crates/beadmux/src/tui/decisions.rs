@@ -163,7 +163,10 @@ impl Prompt {
     /// The text before the input.
     pub fn label(&self) -> String {
         match &self.kind {
-            PromptKind::Option(option) => format!("Answer {} with the option {option}", self.id),
+            PromptKind::Option(option) => {
+                let option = clean_line(option);
+                format!("Answer {} with the option {option}", self.id)
+            }
             PromptKind::Text => format!("Answer {}", self.id),
             PromptKind::Defer => format!("Defer {}", self.id),
             PromptKind::Reject => format!("Reject {}", self.id),

@@ -221,6 +221,14 @@ value is `{"id", "error", "message"}`. The `error` names are
 `{"decisions": [...], "waiting_sessions": [...]}`. A missing value is
 `null`.
 
+The text of a record is not trusted. `bdm` removes the control characters
+and the characters that a terminal does not show from the text that it
+stores and from the text that it shows. Examples are a direction mark
+(U+202E), a zero-width space (U+200B) and the tag characters. In the JSON
+output, such a character of a stored value is a `\u` escape, for example
+`\u202e`. The JSON value does not change, so a program that reads the JSON
+gets the character.
+
 ## The delivery of an answer
 
 `bdm` sends nothing to a session, and `bdm` has no timer. The asker takes
