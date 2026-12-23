@@ -510,6 +510,140 @@ async fn real_bd_writes_of_an_unknown_bead_are_not_found() {
     assert_eq!(client.add_comment(&missing, "x").await, not_found);
 }
 
+/// The conditions of `bd update` make the claim of a free bead atomic. A
+/// bead that is not free gives `false`, and `bd` changes nothing.
+#[tokio::test]
+async fn real_bd_claim_unassigned_takes_only_a_free_bead() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let version = client.version().await.unwrap().semver();
+    if version.is_none_or(|v| v < (1, 3, 0)) {
+        eprintln!("skipped: the results are those of bd 1.3.4, not of bd {version:?}");
+        return;
+    }
+    let free = ws.create(&["Free"]);
+    let assigned = ws.create(&["Assigned", "--assignee", "bob"]);
+    let held = ws.create(&["Held"]);
+    let closed = ws.create(&["Closed"]);
+    let dash = ws.create(&["Dash"]);
+    ws.bd(&["--actor", "other", "update", "--claim", "--", held.as_str()]);
+    ws.bd(&["close", "--", closed.as_str()]);
+    let state = |id: &BeadId| {
+        let client = &client;
+        let id = id.clone();
+        async move {
+            let detail = client.show(&id).await.unwrap();
+            (detail.status, detail.assignee)
+        }
+    };
+    let some = |name: &str| Some(name.to_owned());
+
+    assert_eq!(client.claim_unassigned(&free, " alice ").await, Ok(true));
+    assert_eq!(state(&free).await, (BeadStatus::InProgress, some("alice")));
+    // A second call gives `false`, also for the same assignee.
+    assert_eq!(client.claim_unassigned(&free, "alice").await, Ok(false));
+    assert_eq!(client.claim_unassigned(&free, "carol").await, Ok(false));
+    assert_eq!(state(&free).await, (BeadStatus::InProgress, some("alice")));
+
+    // A bead that another actor holds.
+    assert_eq!(client.claim_unassigned(&held, "alice").await, Ok(false));
+    assert_eq!(state(&held).await, (BeadStatus::InProgress, some("other")));
+    // An open bead with an assignee, and a closed bead.
+    assert_eq!(client.claim_unassigned(&assigned, "alice").await, Ok(false));
+    assert_eq!(state(&assigned).await, (BeadStatus::Open, some("bob")));
+    assert_eq!(client.claim_unassigned(&closed, "alice").await, Ok(false));
+    assert_eq!(state(&closed).await, (BeadStatus::Closed, None));
+
+    // An assignee that starts with a dash stays a value.
+    assert_eq!(client.claim_unassigned(&dash, "-u alice").await, Ok(true));
+    assert_eq!(
+        state(&dash).await,
+        (BeadStatus::InProgress, some("-u alice"))
+    );
+
+    let missing = BeadId::from("zz-missing");
+    assert_eq!(
+        client.claim_unassigned(&missing, "alice").await,
+        Err(BeadsError::NotFound(missing))
+    );
+}
+
+/// `bd dep add` 1.3.4 accepts a blocker that it does not know, so `BdCli`
+/// reads the blocker first.
+#[tokio::test]
+async fn real_bd_add_dependency_adds_one_blocks_edge() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let version = client.version().await.unwrap().semver();
+    if version.is_none_or(|v| v < (1, 3, 0)) {
+        eprintln!("skipped: the results are those of bd 1.3.4, not of bd {version:?}");
+        return;
+    }
+    let bead = ws.create(&["Dependent", "-p", "1"]);
+    let blocker = ws.create(&["Blocker", "-p", "2"]);
+    let ready = || {
+        let client = &client;
+        async move {
+            let ready = client.ready().await.unwrap();
+            ready.into_iter().map(|b| b.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(ready().await, [bead.clone(), blocker.clone()]);
+
+    client.add_dependency(&bead, &blocker).await.unwrap();
+    client.add_dependency(&bead, &blocker).await.unwrap();
+    let beads = client.list_all().await.unwrap();
+    let listed = beads.iter().find(|b| b.id == bead).unwrap();
+    assert_eq!(listed.deps().len(), 1, "two calls add one edge");
+    let edge = &listed.deps()[0];
+    assert_eq!(
+        (&edge.issue_id, &edge.depends_on_id, edge.kind),
+        (&bead, &blocker, DepKind::Blocks)
+    );
+    let detail = client.show(&bead).await.unwrap();
+    assert_eq!(detail.dependencies.len(), 1);
+    assert_eq!(
+        (&detail.dependencies[0].id, detail.dependencies[0].kind),
+        (&blocker, DepKind::Blocks)
+    );
+    assert_eq!(
+        ready().await,
+        std::slice::from_ref(&blocker),
+        "the bead has a blocker"
+    );
+
+    let missing = BeadId::from("zz-missing");
+    let not_found = Err(BeadsError::NotFound(missing.clone()));
+    assert_eq!(client.add_dependency(&bead, &missing).await, not_found);
+    assert_eq!(client.add_dependency(&missing, &blocker).await, not_found);
+    let detail = client.show(&bead).await.unwrap();
+    assert_eq!(detail.dependencies.len(), 1, "no edge to an unknown bead");
+
+    // The check reads stderr: the short message can lose the end of the text.
+    let failed = |result: Result<(), BeadsError>, text: &str| {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, BeadsError::Failed { stderr, .. } if stderr.contains(text)),
+            "expected {text:?}: {err:?}"
+        );
+    };
+    failed(client.add_dependency(&bead, &bead).await, "self-dependency");
+    failed(client.add_dependency(&blocker, &bead).await, "cycle");
+
+    client.close(&blocker, "").await.unwrap();
+    assert_eq!(
+        ready().await,
+        std::slice::from_ref(&bead),
+        "the blocker is closed"
+    );
+}
+
 #[tokio::test]
 async fn real_bd_add_comment_keeps_a_text_that_starts_with_a_dash() {
     if !enabled() {

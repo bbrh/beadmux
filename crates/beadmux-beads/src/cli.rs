@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::client::{BeadsClient, Done, check_write};
+use crate::client::{BeadsClient, Done, check_write, checked_assignee};
 use crate::error::BeadsError;
 use crate::journal::{Journal, JournalRecord};
 use crate::model::{
@@ -26,6 +26,9 @@ pub use record::{Guard, Guarded, MetaBead, NewRecord, RecordUpdate};
 const LIST_ARGS: [&str; 5] = ["list", "--all", "--limit", "0", "--json"];
 const EXCERPT_CHARS: usize = 200;
 const MESSAGE_CHARS: usize = 500;
+/// The exit code of `bd update` when an `--if-assignee` or `--if-status`
+/// condition is false. `bd` then wrote nothing.
+const CONDITION_FAILED_CODE: i32 = 13;
 
 /// The settings of a [`BdCli`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,6 +372,45 @@ impl BeadsClient for BdCli {
                 Some(parent) => not_found(e, parent),
                 None => e,
             })
+    }
+
+    async fn claim_unassigned(&self, id: &BeadId, assignee: &str) -> Result<bool, BeadsError> {
+        let assignee = checked_assignee(assignee)?;
+        // The empty string is the value of `--if-assignee`: no assignee.
+        let args = argv(&[
+            "update",
+            "--if-assignee",
+            "",
+            "--if-status",
+            "open",
+            "--assignee",
+            assignee,
+            "--status",
+            "in_progress",
+        ]);
+        let done = Done::ClaimedBy(assignee.to_owned());
+        match self.write(std::slice::from_ref(id), args, done).await {
+            Ok(()) => Ok(true),
+            Err(BeadsError::Failed {
+                code: Some(CONDITION_FAILED_CODE),
+                ..
+            }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn add_dependency(&self, bead: &BeadId, blocker: &BeadId) -> Result<(), BeadsError> {
+        // `bd dep add` 1.3.4 stores a dependency on an id that it does not know.
+        self.show(blocker).await?;
+        // After `--`, an id that starts with `-` stays a value.
+        let args = argv(&["dep", "add", "--", bead.as_str(), blocker.as_str()]);
+        let result = self
+            .run(args)
+            .await
+            .map(|_| ())
+            .map_err(|e| not_found(e, bead));
+        let done = Done::DependsOn(blocker.clone());
+        check_write(self, std::slice::from_ref(bead), result, &done).await
     }
 }
 

@@ -12,7 +12,7 @@ use beadmux_beads::{
 };
 use beadmux_core::bead_map::{BeadMap, MapDoc};
 use beadmux_core::config::{
-    AgentSection, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
+    AgentSection, DelegateConfig, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
 use beadmux_core::decisions::Inspection;
 use beadmux_core::diff::{DiffSource, FileDiff};
@@ -214,6 +214,8 @@ pub enum Msg {
     /// `bd create` is complete: the id of the new bead, or the error text.
     BeadCreated(NewBead, Result<BeadId, String>),
     /// An agent action (stop, resume, attach) is complete.
+    /// The result of a command of the Delegate window.
+    Delegate(DelegateMsg),
     ActionDone(String),
     ActionFailed(String),
     /// The editor of `Cmd::OpenEditor` closed.
@@ -333,6 +335,8 @@ pub enum Cmd {
     /// Asks the CLI of the agent with this id for its models, for the start
     /// window.
     LoadModels(String),
+    /// A command of the Delegate window (ARCHITECTURE 8.21).
+    Delegate(DelegateCmd),
     StartAgent {
         bead: BeadId,
         title: String,
@@ -758,6 +762,8 @@ pub struct ProjectInfo {
     /// The `[agent]` settings of this process, with the flag `--no-sandbox`:
     /// the sandbox (ARCHITECTURE 8.13) and the wrapper (8.18).
     pub agent: AgentSection,
+    /// The `[delegate]` settings, for the Delegate window (8.21).
+    pub delegate: DelegateConfig,
 }
 
 /// The selected row of a section above the beads: the project section or
@@ -950,6 +956,9 @@ pub enum Overlay {
     /// The start window (`t`): starts an agent or a terminal on a bead, on
     /// the project root or on a pull request.
     StartForm(Box<StartForm>),
+    /// The Delegate window (`O`): starts a delegated run or shows the run
+    /// of the project (ARCHITECTURE 8.21).
+    Delegate(Box<DelegateWindow>),
     /// The status menu (`m`). `index` is the selected choice of
     /// [`STATUS_CHOICES`].
     StatusMenu {
@@ -3029,6 +3038,11 @@ impl App {
                 insert(&mut form.filter);
                 form.follow_filter();
             }
+            Some(Overlay::Delegate(window)) if window.types_goal() => {
+                if let Some(form) = &mut window.form {
+                    insert(&mut form.goal);
+                }
+            }
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
                 self.follow_help_match();
@@ -3070,6 +3084,7 @@ impl App {
             },
             Overlay::StartForm(form) => self.on_start_key(form, key, cmds),
             Overlay::History(browser) => self.on_history_key(browser, key, cmds),
+            Overlay::Delegate(window) => self.on_delegate_key(window, key, cmds),
             Overlay::StatusMenu { beads, index } => {
                 self.on_status_key(beads, index, key.code, cmds)
             }
@@ -3292,6 +3307,7 @@ impl App {
             KeyCode::Char('w') => self.start_in_root(cmds),
             KeyCode::Char('P') => self.start_project(cmds),
             KeyCode::Char('t') => self.open_start_form(cmds),
+            KeyCode::Char('O') => self.open_delegate(cmds),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('B') => self.open_history(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
@@ -4798,6 +4814,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
         Msg::BeadActionDone(action, result) => app.on_bead_action(&action, result, &mut cmds),
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
+        Msg::Delegate(msg) => app.on_delegate_msg(msg),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
         Msg::EditorClosed { target, result } => app.on_editor_closed(target, result),
@@ -4886,6 +4903,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 mod actions;
 mod activity;
 mod decisions;
+mod delegate;
 mod diff;
 mod form;
 mod history;
@@ -4896,6 +4914,10 @@ mod rename;
 mod start;
 mod terminals;
 
+pub use delegate::{
+    Ask, DelegateCmd, DelegateField, DelegateForm, DelegateMsg, DelegateView, DelegateWindow,
+    RunView,
+};
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};
 pub use map::MapState;

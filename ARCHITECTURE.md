@@ -181,6 +181,7 @@ beadmux/
 │   │       ├── map_time.rs     # the time mode of the map of the beads: the steps, the state of a bead at a step (9.13)
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
+│   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report (8.21)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
@@ -190,6 +191,7 @@ beadmux/
 │           ├── main.rs
 │           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, prs, decisions, history, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
+│           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
@@ -4041,6 +4043,335 @@ question that a helper session wrote as text, or to ask for more work.
 - Not in this version: a send to a terminal, key names (for example
   `Esc`), and a send to more than one session.
 
+### 8.21 Delegated runs
+
+A delegated run is an opt-in run in which a project agent plans work or
+supervises the implementation for the operator. The manual workflow is the
+default and does not change. [docs/delegation.md](docs/delegation.md) is
+the description for the operator.
+
+**Terms.**
+
+- Delegated run: one opt-in run. The short form is "run".
+- Coordinator: the project session (8.12) of a run.
+- Worker: a helper session (8.20) that an implement run starts on one
+  bead, in its own worktree (8.9). The coordinator is its owner.
+- Run record: the file `run.json` of a run (`RunRecord`). It holds the
+  approved scope, the run limits and the state of each bead that the run
+  touched. Beads keeps the task state.
+- Run limits: `max_workers` and `max_attempts` of one run (`RunLimits`).
+- Claimant: the one `bd` actor that claims the beads of a run
+  (`bd_actor`).
+
+**Rules that keep the manual workflow.**
+
+- A run starts only from `bdm delegate plan`, `bdm delegate implement` or
+  the start form of the Delegate window (`O`). No other key, command,
+  prompt or default value changes.
+- The manual starts do not read the run record: `bdm start` and
+  `bdm review` without `BDM_SESSION`, and the keys `t`, `Enter`, `w`, `P`
+  and `S`. `guard_start` returns at once for a caller that is not set.
+- There is no daemon (principle 3). Each `bdm delegate` command reads the
+  run record, `bd`, tmux and git, does one step and ends. Nothing stays in
+  memory between two steps.
+- A project has one run that is not ended (`RunStore::open_run`,
+  `DelegateError::RunOpen`).
+
+**The modules.** The core has no UI dependency:
+
+| File in `crates/beadmux-core/src/delegate/` | Content |
+| --- | --- |
+| `mod.rs` | `DelegateError`, with the text of each refusal. |
+| `run.rs` | `RunRecord`, `RunMode`, `RunState`, `BeadState`, `BeadEntry` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`). |
+| `select.rs` | The dispatch selection: `select`, `scope_beads`, `Selection`, `HoldReason`. No I/O. |
+| `outcome.rs` | The outcome of a worker from facts: `classify`, `WorkerFacts`, `WorkerOutcome`. No I/O. |
+| `start_point.rs` | The start commit of a dependent worker: `prepare_start_point`, `StartPoint`. |
+| `dispatch.rs` | The steps: `Steps::dispatch`, `verify`, `retry`, `escalate`, `takeover`, `status`, and `pause`, `resume`, `handoff`. The trait `WorkerHost` is the machine: git, tmux and the agent sessions. |
+| `proposal.rs` | The proposal of a plan run: `Proposal::parse`, `plan`, `propose`, `read_proposal`, `preview`, `apply`. |
+| `prompt.rs` | The text for the coordinator: `first_prompt`, `brief`, `write_brief`, `default_goal`, `check_goal`. |
+| `handoff.rs` | The report of a run: `report`. |
+
+The binary has these parts:
+
+- `crates/beadmux/src/delegate.rs`: the operations that the CLI and the
+  TUI share. `check_start` checks a start request. `Delegation` has
+  `plan_start`, `start`, `status`, `pause`, `resume`, `takeover`,
+  `handoff`, `proposal`, `proposal_to_accept` and `accept`, and the caller
+  checks `require_operator` and `require_coordinator`. `RuntimeHost`
+  implements `WorkerHost` with the runtime. `guard_start` and `guard_send`
+  are the guards of the manual commands.
+- `crates/beadmux/src/cli/delegate.rs`: the command group `bdm delegate`
+  (`DelegateCommand`, `run`).
+- `crates/beadmux/src/tui/app/delegate.rs`, `tui/view/delegate.rs` and
+  `tui/exec/delegate.rs`: the Delegate window (`DelegateWindow`,
+  `DelegateForm`, `RunView`), its drawing, and its commands
+  (`Executor::run_delegate`). The window uses `Delegation` through
+  `DelegateEnv`, so the TUI and the CLI have the same checks.
+
+`BeadsClient` has two methods for a run: `claim_unassigned` and
+`add_dependency`.
+
+**The run record.** Each run has the directory
+`<data>/projects/<hash>/runs/<run id>/` (`Paths::runs_dir`). The run id is
+`run-` and 8 hexadecimal digits (`is_valid_run_id`).
+
+| File | Content |
+| --- | --- |
+| `run.json` | The run record. |
+| `brief.md` | The instructions that the coordinator reads (`BRIEF_FILE`). |
+| `proposal.toml` | The proposal of a plan run (`PROPOSAL_FILE`). |
+| `run.lock`, `step.lock` | Lock files. |
+
+- The record is in the data directory of `bdm`, not in the project. Thus
+  a checkout cannot change the scope or the limits of a run.
+- Each write takes an exclusive lock on `run.lock` (`RunStore::update`).
+  The write reads the file, changes the record, writes a temporary file
+  and renames it. The session store does the same (10.1).
+- A step with more than one write also holds `step.lock` from its start
+  to its end (`RunStore::lock_steps`). Thus two processes never dispatch
+  the same run at the same time.
+
+The fields of `RunRecord`:
+
+| Field | Content |
+| --- | --- |
+| `version`, `id` | The version of the format (`RUN_VERSION`) and the run id. |
+| `mode` | `plan` or `implement`. |
+| `state` | `active`, `paused` or `handed_off`. |
+| `goal` | The goal of the operator. |
+| `scope` | The approved scope: `epic` and `beads`. |
+| `limits` | `max_workers` and `max_attempts`. |
+| `coordinator`, `worker` | The agent choice of each: an agent id, a model and an effort level. |
+| `coordinator_session` | The session name of the coordinator. |
+| `claimant` | The `bd` actor that claims the beads. |
+| `project_root` | The project root at the start. |
+| `created_at`, `updated_at`, `ended_at` | The times. |
+| `note` | A note about the end of the run. |
+| `beads` | A map from a bead id to its `BeadEntry`. |
+| `applied` | A map from a key of a proposal to the id of the bead that an accept made. |
+
+A `BeadEntry` has `state` (`running`, `verified`, `failed`, `escalated` or
+`manual`), `attempts`, `session`, `sessions`, `worktree`, `branch`,
+`commit`, `note` and `updated_at`.
+
+**The start of a run.** `Delegation::plan_start` reads the run that is not
+ended, the beads and the claimant, and calls `check_start`. `check_start`
+does no I/O and refuses a request in these conditions:
+
+- `delegate.enabled` is `false`.
+- The caller is an agent session (`Caller::Coordinator`, `Caller::Agent`).
+- The project has a run that is not ended.
+- The scope is empty, or names more than `MAX_SCOPE_BEADS` (50) beads.
+- `bd` does not have a bead of the scope, or a bead of the scope is
+  closed.
+- `--epic` names a bead that is not an epic, or an implement run names an
+  epic as a bead.
+- A run limit is 0 or is more than its setting. A request can only make a
+  limit lower.
+- An agent id has no agent definition.
+- The goal has more than `GOAL_LIMIT` (2000) bytes or a control character.
+- The run is an implement run, and the agent of the workers has the
+  setting `agents.<id>.actor`. `bd` 1.3 refuses a close from an actor that
+  is not the assignee, so each worker must use the claimant.
+
+`plan_start` then checks the agent programs. `Delegation::start` makes the
+run record (`RunStore::create`), writes `brief.md` and starts the
+coordinator with `Runtime::start_project_session_with` (`allow_more`, no
+caller). The first prompt (`first_prompt`) has the run, the goal, the bead
+ids of the scope and the path of `brief.md`. It has no text of a bead, and
+it stays below the prompt limit of a project session (8.12). `start` writes
+`coordinator_session` before it checks that the agent runs. When the
+coordinator does not start, `start` ends the run with a note.
+
+**The callers.** `caller_kind` gives the caller from `BDM_SESSION` and the
+run: `Caller::Operator`, `Caller::Coordinator` or `Caller::Agent`. A name
+that is not an agent session of the workspace is the operator, as in 8.20.
+
+| Commands | Check |
+| --- | --- |
+| `plan`, `implement`, `pause`, `resume`, `takeover`, `apply` | `require_operator`: only the operator. |
+| `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff` | `require_coordinator`: the coordinator of the run, or the operator. |
+| `status`, `proposal` | No check. The commands only read. |
+
+As in 8.20, these checks are a guard, not a security barrier: a program
+that removes `BDM_SESSION` is the operator.
+
+**The guards of the manual commands.** `bdm start` and `bdm review` call
+`guard_start` after `Runtime::check_caller`. `guard` refuses only the
+coordinator of a run that is not ended:
+
+| Coordinator of | `bdm start <bead>` | `bdm start --project` | `bdm review` |
+| --- | --- | --- | --- |
+| A plan run | Refused. | Refused. | Refused. |
+| An implement run | Refused: a worker starts only with `bdm delegate dispatch`. | Refused: a worker runs only in its own worktree. | Allowed. |
+
+While the record of a run has no `coordinator_session`, `guard` refuses
+each agent caller, because the caller can be the coordinator. `bdm send`
+calls `guard_send`: `send_guard` refuses a prompt of the coordinator for a
+worker of its run (`RunRecord::bead_of_session`). The prompt must go
+through `bdm delegate retry`, so each prompt counts one attempt.
+
+**The plan run.**
+
+- The coordinator gives a TOML proposal with `bdm delegate propose`
+  (`propose`). `Proposal::parse` and `plan` check it against the run and
+  the beads. `bdm` saves the text as `proposal.toml` and writes no bead.
+  The limits are `MAX_PROPOSAL_BYTES` (256 KiB), `MAX_PROPOSED_BEADS` (50)
+  and `MAX_QUESTIONS` (30).
+- `bdm delegate proposal` prints the text and what an accept writes
+  (`preview`, `ApplyPlan::summary`).
+- `bdm delegate apply` is the accept of the operator. The command reads
+  the file one time (`Delegation::proposal_to_accept`), shows the summary,
+  asks, and gives the same text to `apply`. Thus a later change of the
+  file has no effect on the accept.
+- `apply` reads `bd` again and makes the plan again. A proposed bead is a
+  duplicate when `applied` has its key, or when a bead with the same
+  parent has the same title after normalization. `apply` makes only the
+  other beads, saves each key with its id after each bead, and then adds
+  the dependencies with `BeadsClient::add_dependency`. A duplicate is not
+  a bead of the run, so it gets no dependency.
+- A new bead gets a parent in the scope of the run. An area of a bead
+  becomes the label `area:<name>` (`AREA_PREFIX`).
+- A plan run starts no worker: `dispatch`, `verify` and `retry` give
+  `DelegateError::PlanRun`, and `guard` refuses the starts of its
+  coordinator.
+
+**The dispatch of an implement run.** `Steps::dispatch` reads the record,
+all beads, `bd ready` and the live sessions, and calls `select`. The
+rules of `select`, in this order. The first rule that holds a bead gives
+its `HoldReason`:
+
+1. The run touched the bead before: `verified`, `running`, `escalated`,
+   `manual`, or `failed` with a worker session. A bead whose launch failed
+   can start again.
+2. The bead is an epic or is closed.
+3. The bead has an assignee or a status that is not `open`.
+4. An agent session runs on the bead.
+5. A blocker of the bead is not closed.
+6. The run worked on a blocker and did not verify it. A worker closes its
+   bead itself, so a closed blocker is not sufficient.
+7. `bd ready` does not list the bead. `bd` decides the readiness.
+8. The bead had `max_attempts` attempts.
+9. The run is a plan run, is paused or is ended.
+10. A bead that runs, or a bead that starts before it, has the same
+    `area:` label.
+11. `max_workers` beads have the state `running`.
+
+The beads start in the order of their priority, then of their id. A
+plan run, a paused run and an ended run give an error, and nothing starts.
+A bead that had all attempts gets the state `escalated`. For each bead
+that starts, `dispatch` does these steps:
+
+1. Claim the bead for the claimant with
+   `BeadsClient::claim_unassigned`: `bd update --if-assignee ""
+   --if-status open --assignee <claimant> --status in_progress`. A bead
+   that is not free starts nothing.
+2. Prepare the start point (`WorkerHost::start_point`).
+3. Write the entry of the bead in the state `running`, without a session.
+   Thus a process that stops during the launch leaves an entry that the
+   operator sees.
+4. Launch the worker (`WorkerHost::launch`). A failure releases the
+   claim, counts one attempt and gives the state `failed`.
+
+`RuntimeHost::launch` starts the worker with `Runtime::start_agent_with`.
+The options ask for a worktree (`worktree: Some(true)`), so a worker never
+runs in the project root and a start outside git fails. The caller of the
+start is the coordinator session, so the worker is its helper session
+(8.20) and gets a result file. The sandbox settings apply to a worker as
+to each bead session (8.13).
+
+**The start point of a dependent worker.** A run ends without a merge, so
+the commit of a verified blocker is usually not in `HEAD` of the project
+root. `prepare_start_point` gives one of these results:
+
+- All commits of the blockers are in `HEAD`: `StartPoint::Head`.
+- One commit has all other commits that are not in `HEAD`:
+  `StartPoint::Branch`. `bdm` makes the session branch `bead/<id>` at this
+  commit, and the worktree start takes the branch that exists (8.9).
+- Else `StartPointError::Hold`: the blockers are on separate branches.
+  `bdm` does not merge, so the bead needs the operator.
+
+`launch` stops a worker that did not get this branch.
+
+**The outcome of a worker.** The text that a worker writes is untrusted,
+so it is not an input. `Steps::outcome` reads the facts: the session
+status, the state of the result file (`ResultState`), the bead status in
+`bd` and the git state of the worktree. `classify` gives the first
+problem in this order, else `WorkerOutcome::ReadyForCheck`:
+
+| Fact | Outcome |
+| --- | --- |
+| No session | `no_session` |
+| `Starting` or `Running` | `working` |
+| `Waiting` | `needs_operator` |
+| `Unknown` | `status_unknown` |
+| Exited with a code that is not 0 | `exited_with_error` |
+| No result file, an empty file, or an entry that is not a regular file | `missing_result`, `empty_result`, `unsafe_result` |
+| The bead is not closed | `bead_not_closed` |
+| The git state is not known | `unknown_worktree` |
+| Changes that are not committed | `uncommitted` |
+| No commit that is not in the base branch | `no_commits` |
+
+**Verify, retry and escalate.**
+
+- `Steps::verify` with `Checks::Passed` needs `ReadyForCheck`. Then the
+  entry gets the state `verified` and the head commit of the branch. Else
+  the result is `DelegateError::NotReady`, and nothing changes. Thus the
+  coordinator cannot report a success that the facts do not show.
+- `Checks::Failed` gives the state `failed`. A bead that the worker closed
+  gets the status `in_progress` again.
+- `Steps::retry` sends a follow-up prompt to the idle worker
+  (`WorkerHost::send`) and counts one attempt. At `max_attempts`, the
+  worker gets no prompt and the bead becomes `escalated`
+  (`RetryReport::Escalated`). A paused run and an ended run give an error.
+- `Steps::escalate` gives a bead to the operator with a note. The
+  escalation uses the foreground: the coordinator tells the operator in
+  its terminal, and the status shows the bead and the note. A decision
+  inbox is not part of this section.
+
+**The operator control.**
+
+- `Steps::status` gives `RunStatus`: the run, the status of the
+  coordinator, each bead of the run with its entry and outcome, and the
+  selection. `report` makes the text, and `status_json` the JSON object.
+  The titles and the notes come from `bd` and from agents, so the text
+  shows them on one line and without control characters.
+- `pause` and `resume` change the state between `active` and `paused`. A
+  paused run starts no worker and sends no retry. The workers continue.
+- `Steps::takeover` gives a bead the state `manual`. The run does not
+  touch it again. The session, the worktree and the claim stay.
+- `handoff` gives the state `handed_off`. It stops no session, removes no
+  worktree and releases no claim. `bdm` makes no push, no pull request
+  and no merge in a run.
+
+**The settings.** The section `[delegate]` has `enabled`, `max_workers`
+(1 to 8) and `max_attempts` (1 to 5) (`DelegateConfig`, 11). A project
+file can only restrict a run (`restrict_delegate`).
+
+**The Delegate window.** `O` calls `App::open_delegate`. With
+`delegate.enabled = false`, the key shows a message and opens no window.
+Else the window opens and the executor reads the run (`DelegateCmd::Open`).
+
+- With a run that is not ended, the window shows the report of the run
+  (`RunView`). `r` reads the run again. `p` pauses or continues, `a`
+  shows what an accept writes, `m` takes the bead of the selected row
+  over, and `H` ends the run. `a`, `m` and `H` ask first.
+- Without such a run, the window shows the start form (`DelegateForm`)
+  for the picked beads, else for the selected bead. The form shows each
+  value of the run, and `Enter` gives `DelegateCmd::Start`. The default
+  mode is `Plan`. A default value gives no value in the request, so the
+  settings apply.
+- The form selects the agents only. The model and the effort level come
+  from the settings.
+
+**Tests.** The unit tests of the core use a fake `WorkerHost` and the fake
+beads client: independent, overlapping, dependent and claimed beads, the
+limit of workers, pause and handoff. `crates/beadmux/tests/delegate.rs`
+runs the binary with a fake `bd`, a fake agent and a private tmux server.
+The tests of the Delegate window give keys and messages to `update` and
+compare snapshots. One test compares the commands of `t`, `Enter`, `w`,
+`P` and `S` with and without a run.
+
 ### 8.22 Decision records and the decision inbox
 
 An agent or a coordinator asks the operator a question with
@@ -5834,6 +6165,7 @@ when a load adds rows above it.
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
 | `<data>/projects/<hash>/map.json` | The scale and the position of each bead on the map of the beads (9.13). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
+| `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, and the lock files `run.lock` and `step.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
 | `<data>/sessions/<name>/result/result.md` | The result file of a helper session (8.20). `bdm result` prints it. Each start removes the old `result` directory, and a start with an owner makes it again. The sandbox of a helper session can write this directory (8.13). | The agent of the session. |
@@ -5962,6 +6294,11 @@ diff_filter = ["delta"]        # the program that colors the diff view (8.19), "
 [history]
 enabled = false                # true: `B` and `bdm history` read the conversations of the project (8.23); only the global file sets true
 providers = ["claude", "codex", "opencode"] # the providers that bdm reads; an unknown id is an error; only the global file sets it
+
+[delegate]                     # the delegated runs (8.21); a project file can only restrict them
+enabled = true                 # false: no delegated run starts in this project
+max_workers = 2                # the limit of workers of a run at the same time (1 to 8); a run can only make it lower
+max_attempts = 2               # the limit of starts and retries of one bead in a run (1 to 5); a run can only make it lower
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
@@ -5999,6 +6336,14 @@ a program (8.18).
 `.bdm.toml`, with a warning: a repository must not make `bdm` read the
 conversations of the operator (8.23). A project file can set
 `history.enabled = false`, because this value only turns the read off.
+
+The `[delegate]` keys follow the same rule (8.21). `.bdm.toml` can set
+`delegate.enabled = false`, and it can make `delegate.max_workers` and
+`delegate.max_attempts` lower. `bdm` ignores `delegate.enabled = true` and
+a higher limit in `.bdm.toml`, with a warning, because they give a
+delegated run more authority. A value of `delegate.max_workers` that is
+not from 1 to 8, or of `delegate.max_attempts` that is not from 1 to 5,
+is an error.
 
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
@@ -6047,6 +6392,9 @@ escape applies to the system prompt of a project session.
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 | Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |
 | Integration | `bdm history` with the binary: off by default, the project file, an agent as the caller, the read of one project without a write, and a dry run of a share. | Temporary directories for `HOME`, the configuration, the data and each provider, and a fake `bd` script. No tmux. |
+| Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
+| Unit | The Delegate window (8.21): the keys of the start form and of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
+| Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff and `delegate.enabled = false`. | The binary with a fake `bd` script, the fake agent and a private tmux server. |
 
 The tests never start the real `claude`, and never show a real desktop
 notification. The tests of the conversation history never read a real

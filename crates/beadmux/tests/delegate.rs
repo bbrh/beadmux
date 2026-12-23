@@ -1,0 +1,999 @@
+//! Tests of `bdm delegate` with a fake `bd`, a fake agent and a private
+//! tmux server: an implement run, a plan run, and the manual start beside
+//! a run. The tests never start a real agent CLI.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use beadmux_core::Paths;
+use beadmux_core::delegate::{NewRun, RunAgent, RunLimits, RunMode, RunScope, RunStore};
+use chrono::Utc;
+use serde_json::{Value, json};
+
+const BDM: &str = env!("CARGO_BIN_EXE_bdm");
+const WAIT: Duration = Duration::from_secs(5);
+const SIZE: &str = "100x30";
+/// The `bd` actor of the operator in these tests.
+const ACTOR: &str = "Operator";
+/// The coordinator session: the first project session of the project.
+const COORDINATOR: &str = "bdm-root-project";
+
+static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
+
+/// Answers `where`, `version`, `list`, `ready`, `show`, `update`, `dep` and
+/// `create` like `bd`. `@WS@` is the workspace. The file `bead-<id>.json`
+/// has one bead. `list` prints the beads of `--id=<ids>`, else the beads of
+/// `ids.txt`. `ready` prints `ready.json`. Each write goes to
+/// `bd-writes.log`. `create` gives the ids `t-new1`, `t-new2` and so on,
+/// and `list` and `show` then know the new bead.
+const FAKE_BD: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+case "$1" in
+  where) echo '{"path": "@WS@", "prefix": "t"}' ;;
+  version) echo '{"version": "1.0.5"}' ;;
+  list)
+    ids=''
+    for arg in "$@"; do case "$arg" in --id=*) ids="${arg#--id=}" ;; esac; done
+    if [ -z "$ids" ]; then ids="$(cat "$dir/ids.txt")"; fi
+    sep=''
+    printf '['
+    IFS=','
+    for id in $ids; do
+      [ -f "$dir/bead-$id.json" ] || continue
+      printf '%s' "$sep"
+      cat "$dir/bead-$id.json"
+      sep=','
+    done
+    echo ']'
+    ;;
+  ready) cat "$dir/ready.json" ;;
+  show)
+    id="$4"
+    if [ -f "$dir/bead-$id.json" ]; then
+      printf '['
+      cat "$dir/bead-$id.json"
+      echo ']'
+      exit 0
+    fi
+    echo "Error: no issue found matching \"$id\"" >&2
+    exit 1
+    ;;
+  update|dep) echo "$*" >> "$dir/bd-writes.log" ;;
+  create)
+    echo "$*" >> "$dir/bd-writes.log"
+    n=$(grep -c '^create ' "$dir/bd-writes.log")
+    printf '{"id": "t-new%s", "title": "New bead %s", "status": "open", "priority": 2, "issue_type": "task", "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z"}' "$n" "$n" > "$dir/bead-t-new$n.json"
+    printf ',t-new%s' "$n" >> "$dir/ids.txt"
+    printf '{"id": "t-new%s"}\n' "$n"
+    ;;
+  *) echo "fake bd: unknown command $1" >&2; exit 1 ;;
+esac
+"#;
+
+/// Answers `--version`, and `session list` with an empty list. Else writes
+/// its arguments, and echoes input lines.
+const FAKE_AGENT: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
+if [ "$1" = "session" ]; then exit 0; fi
+dir="$BDM_DATA_DIR/argv"
+mkdir -p "$dir"
+for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDM_SESSION.tmp"
+mv "$dir/$BDM_SESSION.tmp" "$dir/$BDM_SESSION"
+echo "fake agent ready"
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+fn bead(id: &str, kind: &str, parent: Option<&str>, assignee: Option<&str>) -> Value {
+    json!({
+        "id": id,
+        "title": format!("Title of {id}"),
+        "description": format!("Description of {id}"),
+        "status": if assignee.is_some() { "in_progress" } else { "open" },
+        "priority": 2,
+        "issue_type": kind,
+        "assignee": assignee,
+        "parent": parent,
+        "created_at": "2026-12-04T11:03:30Z",
+        "updated_at": "2026-12-04T11:03:30Z",
+    })
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    project: PathBuf,
+    socket: String,
+}
+
+impl Fixture {
+    /// A project with a private tmux server.
+    fn new() -> Self {
+        let fx = Self::without_server();
+        // A server without the configuration of the user. The binary then
+        // connects to it and does not start its own server.
+        let status = tmux(&fx.socket)
+            .args(["-f", "/dev/null", "new-session", "-d", "-s", "keep"])
+            .args(["sleep", "600"])
+            .status()
+            .expect("start tmux");
+        assert!(status.success());
+        fx
+    }
+
+    /// A project in a git repository, for the commands that start no
+    /// session. `bd` has the epic `t-e` with two free children and one
+    /// child of `alice`, and the bead `t-9` without a parent.
+    fn without_server() -> Self {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical path");
+        let project = base.join("project");
+        let workspace = project.join(".beads");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let bd = FAKE_BD.replace("@WS@", &workspace.display().to_string());
+        beadmux_testutil::write_executable(base.join("bd"), &bd);
+        beadmux_testutil::write_executable(base.join("agent.sh"), FAKE_AGENT);
+        std::fs::create_dir_all(base.join("config")).expect("config dir");
+        let agent = base.join("agent.sh");
+        let config: String = ["claude", "codex", "opencode"]
+            .iter()
+            .map(|id| format!("[agents.{id}]\ncommand = \"{}\"\n", agent.display()))
+            .collect();
+        std::fs::write(base.join("config/config.toml"), config).expect("config file");
+
+        let beads = vec![
+            bead("t-e", "epic", None, None),
+            bead("t-e.1", "task", Some("t-e"), None),
+            bead("t-e.2", "task", Some("t-e"), None),
+            bead("t-e.3", "task", Some("t-e"), Some("alice")),
+            bead("t-9", "task", None, None),
+        ];
+        let mut ids = Vec::new();
+        for bead in &beads {
+            let id = bead["id"].as_str().expect("id");
+            let file = base.join(format!("bead-{id}.json"));
+            std::fs::write(file, bead.to_string()).expect("bead file");
+            ids.push(id);
+        }
+        std::fs::write(base.join("ids.txt"), ids.join(",")).expect("id file");
+        let ready: Vec<&Value> = beads
+            .iter()
+            .filter(|bead| bead["status"] == "open")
+            .collect();
+        std::fs::write(base.join("ready.json"), json!(ready).to_string()).expect("ready file");
+
+        std::fs::write(project.join("README.md"), "test\n").expect("readme");
+        git(&project, &["init", "-q", "-b", "main"]);
+        git(&project, &["add", "README.md"]);
+        git(&project, &["commit", "-q", "-m", "init"]);
+
+        let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
+        let socket = format!("bdm-test-{}-delegate-{n}", std::process::id());
+        Self {
+            _dir: dir,
+            base,
+            project,
+            socket,
+        }
+    }
+
+    /// `bdm` with `args` as the operator: without `BDM_SESSION`.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BDM);
+        command
+            .arg("--bd")
+            .arg(self.base.join("bd"))
+            .args(["--socket", &self.socket, "-C"])
+            .arg(&self.project)
+            .args(args)
+            .env("BDM_CONFIG_DIR", self.base.join("config"))
+            .env("BDM_DATA_DIR", self.base.join("data"))
+            .env("BEADS_ACTOR", ACTOR)
+            .env_remove("BEADS_DIR")
+            .env_remove("BDM_SESSION")
+            .env_remove("TMUX")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn bdm(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("run bdm")
+    }
+
+    /// `bdm` with `args` from the agent session `caller`.
+    fn bdm_from(&self, caller: &str, args: &[&str]) -> Output {
+        self.command(args)
+            .env("BDM_SESSION", caller)
+            .output()
+            .expect("run bdm")
+    }
+
+    /// `bdm` with `args` from the agent session `caller`, with `input` on
+    /// stdin.
+    fn bdm_from_with_input(&self, caller: &str, args: &[&str], input: &str) -> Output {
+        let mut child = self
+            .command(args)
+            .env("BDM_SESSION", caller)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run bdm");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(input.as_bytes()).expect("write stdin");
+        drop(stdin);
+        child.wait_with_output().expect("wait for bdm")
+    }
+
+    fn bdm_ok(&self, args: &[&str]) -> String {
+        stdout_of(&self.bdm(args), args)
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.bdm_ok(args)).expect("one JSON value")
+    }
+
+    fn sessions(&self) -> Vec<Value> {
+        let rows = self.json(&["ls", "--json"]);
+        rows.as_array().expect("rows").clone()
+    }
+
+    fn session(&self, name: &str) -> Value {
+        let rows = self.sessions();
+        let row = rows.iter().find(|row| row["session"] == name);
+        row.unwrap_or_else(|| panic!("no session {name}: {rows:?}"))
+            .clone()
+    }
+
+    /// The arguments of the agent of `session`.
+    fn argv(&self, session: &str) -> Vec<String> {
+        let path = self.base.join("data/argv").join(session);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Ok(bytes) = std::fs::read(&path) {
+                return String::from_utf8_lossy(&bytes)
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect();
+            }
+            assert!(Instant::now() < deadline, "no argv file of {session}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The writes that `bdm` asked `bd` for, one line for each.
+    fn writes(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.base.join("bd-writes.log")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = tmux(&self.socket)
+            .arg("kill-server")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Some(path) = socket_path(&self.socket) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// tmux keeps its socket file after `kill-server`.
+fn socket_path(socket: &str) -> Option<PathBuf> {
+    let output = Command::new("id").arg("-u").output().ok()?;
+    let uid = String::from_utf8(output.stdout).ok()?;
+    let dir = std::env::var_os("TMUX_TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    Some(dir.join(format!("tmux-{}", uid.trim())).join(socket))
+}
+
+fn tmux(socket: &str) -> Command {
+    let mut command = Command::new("tmux");
+    command
+        .args(["-L", socket])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE");
+    command
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=test"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8")
+}
+
+fn stdout_of(output: &Output, args: &[&str]) -> String {
+    assert!(
+        output.status.success(),
+        "bdm {args:?}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout.clone()).expect("utf-8 stdout")
+}
+
+/// Checks that `output` is a refusal: the exit status 1, nothing on stdout,
+/// and `expected` in the error.
+fn assert_refused(output: &Output, expected: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("bdm: "), "{stderr}");
+    assert!(stderr.contains(expected), "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+fn held<'a>(report: &'a Value, bead: &str) -> &'a Value {
+    let rows = report["held"].as_array().expect("held");
+    let row = rows.iter().find(|row| row["bead"] == bead);
+    row.unwrap_or_else(|| panic!("{bead} is not held: {report}"))
+}
+
+/// The proposal of the tests: two beads, two dependencies and one question.
+const PROPOSAL: &str = "\
+[[bead]]
+key = \"parser\"
+title = \"Parse the list\"
+areas = [\"cli\"]
+
+[[bead]]
+key = \"docs\"
+title = \"Document the list\"
+type = \"chore\"
+depends_on = [\"parser\", \"t-e.1\"]
+
+[[question]]
+text = \"Which format?\"
+";
+
+/// The writes of an accept of [`PROPOSAL`].
+const PROPOSAL_WRITES: [&str; 4] = [
+    "create --title=Parse the list --type=task --priority=2 --parent=t-e --labels=\"area:cli\" --json",
+    "create --title=Document the list --type=chore --priority=2 --parent=t-e --json",
+    "dep add -- t-new2 t-new1",
+    "dep add -- t-new2 t-e.1",
+];
+
+/// Writes the record of a run of `mode` on the epic `t-e`, as a start
+/// does, with the coordinator session [`COORDINATOR`]. The session does
+/// not exist. Returns the run id.
+fn run_record(fx: &Fixture, mode: RunMode) -> String {
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store = RunStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let new = NewRun {
+        mode,
+        goal: "Make the list command.".to_owned(),
+        scope: RunScope {
+            epic: Some("t-e".to_owned()),
+            beads: Vec::new(),
+        },
+        limits: RunLimits {
+            max_workers: 2,
+            max_attempts: 2,
+        },
+        coordinator: RunAgent::default(),
+        worker: RunAgent::default(),
+        claimant: ACTOR.to_owned(),
+        project_root: fx.project.clone(),
+    };
+    let run = store.create(new, Utc::now()).expect("run record");
+    store
+        .update(&run.id, Utc::now(), |record| {
+            record.coordinator_session = Some(COORDINATOR.to_owned());
+            Ok(())
+        })
+        .expect("coordinator session");
+    run.id
+}
+
+#[test]
+fn the_operator_reads_and_accepts_a_proposal_of_a_plan_run() {
+    let fx = Fixture::without_server();
+    assert_eq!(
+        fx.bdm_ok(&["delegate", "status"]),
+        "This project has no delegated run.\n"
+    );
+    assert_eq!(fx.bdm_ok(&["delegate", "status", "--json"]), "null\n");
+    let output = fx.bdm(&["delegate", "pause"]);
+    assert_refused(
+        &output,
+        "this project has no delegated run that is not ended",
+    );
+    let output = fx.bdm(&["delegate", "status", "nope"]);
+    assert_refused(&output, "\"nope\" is not a run id");
+
+    let id = run_record(&fx, RunMode::Plan);
+    let status = fx.bdm_ok(&["delegate", "status"]);
+    let first = format!("Delegated run {id} (plan): active\nGoal: Make the list command.\n");
+    assert!(status.starts_with(&first), "{status}");
+    assert!(status.contains("Scope: the epic t-e\n"), "{status}");
+    assert!(
+        status.contains(&format!("session {COORDINATOR} (not found)\n")),
+        "{status}"
+    );
+
+    // A plan run starts no worker, also for the operator.
+    let output = fx.bdm(&["delegate", "dispatch", "--size", SIZE]);
+    assert_refused(&output, &format!("the delegated run {id} is a plan run"));
+    let output = fx.bdm(&["delegate", "takeover", "t-e.1"]);
+    assert_refused(&output, &format!("the delegated run {id} is a plan run"));
+
+    // Before the proposal, the operator has nothing to accept.
+    let output = fx.bdm(&["delegate", "apply", "--yes"]);
+    assert_refused(&output, &format!("the delegated run {id} has no proposal"));
+
+    // A proposal with a problem is refused, and bdm keeps nothing.
+    let bad = "[[bead]]\nkey = \"a\"\ntitle = \"A\"\ndepends_on = [\"nope\"]\n";
+    let propose = ["delegate", "propose", "--file", "-"];
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, bad);
+    assert_refused(&output, "the bead a depends on nope");
+    let output = fx.bdm(&["delegate", "proposal"]);
+    assert_refused(&output, &format!("the delegated run {id} has no proposal"));
+
+    // A paused run takes no proposal.
+    let paused = fx.bdm_ok(&["delegate", "pause"]);
+    assert!(
+        paused.starts_with(&format!("The delegated run {id} is paused.")),
+        "{paused}"
+    );
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
+    assert_refused(&output, &format!("the delegated run {id} is paused"));
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "resume"]);
+    assert_refused(&output, "only the operator can continue a delegated run");
+    let resumed = fx.bdm_ok(&["delegate", "resume"]);
+    assert_eq!(
+        resumed,
+        format!("The delegated run {id} is active again.\n")
+    );
+
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
+    let text = stdout_of(&output, &propose);
+    assert!(
+        text.starts_with("bdm has the proposal. It wrote no bead.\nBeads: 2 (2 to make)\n"),
+        "{text}"
+    );
+    assert!(fx.writes().is_empty());
+
+    let shown = fx.bdm_ok(&["delegate", "proposal"]);
+    assert!(shown.starts_with(PROPOSAL), "{shown}");
+    assert!(
+        shown.contains("  parser [make] P2 task: Parse the list\n      parent: t-e\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  docs [make] P2 chore: Document the list\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("      after: parser, t-e.1\n"), "{shown}");
+    assert!(
+        shown.contains("Questions: 1\n  1. Which format?\n"),
+        "{shown}"
+    );
+    let path = fx.bdm_ok(&["delegate", "proposal", "--path"]);
+    assert!(
+        path.trim_end()
+            .ends_with(&format!("/runs/{id}/proposal.toml")),
+        "{path}"
+    );
+
+    // Only the operator accepts, and not without a confirmation.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "apply", "--yes"]);
+    assert_refused(&output, "only the operator can accept a proposal");
+    let output = fx.bdm(&["delegate", "apply"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Give --yes"), "{stderr}");
+    assert!(fx.writes().is_empty());
+
+    let applied = fx.bdm_ok(&["delegate", "apply", "--yes"]);
+    assert!(applied.contains("Made 2 beads.\n"), "{applied}");
+    assert!(applied.contains("  t-new1 (key parser)\n"), "{applied}");
+    assert!(applied.contains("  t-new2 (key docs)\n"), "{applied}");
+    assert!(
+        applied.contains("Dependencies: 2\n  t-new2 waits for t-new1\n  t-new2 waits for t-e.1\n"),
+        "{applied}"
+    );
+    assert!(
+        applied.contains("The proposal has 1 questions without an answer.\n"),
+        "{applied}"
+    );
+    assert!(
+        applied.contains("The accept started no session."),
+        "{applied}"
+    );
+    assert_eq!(fx.writes(), PROPOSAL_WRITES);
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["mode"], "plan");
+    assert_eq!(status["applied"]["parser"], "t-new1");
+    assert_eq!(status["applied"]["docs"], "t-new2");
+
+    // A second accept makes no bead two times.
+    let again = fx.bdm_ok(&["delegate", "apply", "--yes"]);
+    assert!(again.contains("Beads: 2 (0 to make)\n"), "{again}");
+    assert!(again.contains("Made 0 beads.\n"), "{again}");
+    assert!(
+        again.contains("  t-new1 (key parser): an earlier accept made it\n"),
+        "{again}"
+    );
+    let creates = fx.writes();
+    let creates = creates.iter().filter(|line| line.starts_with("create "));
+    assert_eq!(creates.count(), 2);
+
+    // The coordinator can end its run. The accepted beads stay.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "handoff"]);
+    let report = stdout_of(&output, &["delegate", "handoff"]);
+    let first = format!("Delegated run {id} (plan): ended with a handoff\n");
+    assert!(report.starts_with(&first), "{report}");
+    assert!(
+        report.contains("Beads from accepted proposals: 2\n"),
+        "{report}"
+    );
+    assert!(report.contains("  t-new1 (key parser)\n"), "{report}");
+    assert!(
+        report.contains("no push, no pull request and no merge"),
+        "{report}"
+    );
+    let output = fx.bdm(&["delegate", "apply", "--yes"]);
+    assert_refused(
+        &output,
+        "this project has no delegated run that is not ended",
+    );
+    assert_eq!(
+        fx.json(&["delegate", "status", "--json"])["state"],
+        "handed_off"
+    );
+}
+
+#[test]
+fn the_operator_takes_a_bead_over_and_ends_an_implement_run() {
+    let fx = Fixture::without_server();
+    let id = run_record(&fx, RunMode::Implement);
+
+    // An implement run has no proposal.
+    let output = fx.bdm_from_with_input(
+        COORDINATOR,
+        &["delegate", "propose", "--file", "-"],
+        PROPOSAL,
+    );
+    assert_refused(
+        &output,
+        &format!("the delegated run {id} is an implement run"),
+    );
+
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["id"], id.as_str());
+    assert_eq!(status["state"], "active");
+    assert_eq!(status["limits"]["max_workers"], 2);
+    assert_eq!(status["coordinator_session"], COORDINATOR);
+    assert_eq!(status["coordinator_status"], Value::Null);
+    assert_eq!(status["beads"].as_array().map(Vec::len), Some(0));
+    let can_start: Vec<&Value> = status["can_start"]
+        .as_array()
+        .expect("can_start")
+        .iter()
+        .map(|start| &start["bead"])
+        .collect();
+    assert_eq!(can_start, ["t-e.1", "t-e.2"]);
+    assert_eq!(held(&status, "t-e.3")["reason"], "owned");
+    assert_eq!(
+        held(&status, "t-e.3")["text"],
+        "the bead has the assignee alice"
+    );
+
+    // Only the operator takes a bead over, and only a bead of the scope.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "takeover", "t-e.2"]);
+    assert_refused(&output, "only the operator can take a bead over");
+    let output = fx.bdm(&["delegate", "takeover", "t-9"]);
+    assert_refused(
+        &output,
+        "the bead t-9 is not in the scope of the delegated run",
+    );
+    let taken = fx.bdm_ok(&["delegate", "takeover", "t-e.2"]);
+    let expected = "The bead t-e.2 is now yours. The run does not touch it again.\n\
+                    The run started no worker on it.\n";
+    assert_eq!(taken, expected);
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["beads"][0]["bead"], "t-e.2");
+    assert_eq!(status["beads"][0]["state"], "manual");
+    assert_eq!(held(&status, "t-e.2")["reason"], "manual");
+
+    // The coordinator escalates a bead with a reason from a file.
+    std::fs::write(fx.base.join("why.md"), "The bead has two meanings.\n").expect("reason file");
+    let why = fx.base.join("why.md").display().to_string();
+    let escalate = ["delegate", "escalate", "t-e.1", "--file", &why];
+    let output = fx.bdm_from(COORDINATOR, &escalate);
+    let text = stdout_of(&output, &escalate);
+    assert!(
+        text.starts_with("The bead t-e.1 now needs the operator."),
+        "{text}"
+    );
+    let report = fx.bdm_ok(&["delegate", "status"]);
+    assert!(
+        report.contains("  t-e.1  escalated  attempts 0  Title of t-e.1\n      note: The bead has two meanings.\n"),
+        "{report}"
+    );
+
+    // No command wrote to bd, and the handoff writes nothing.
+    let report = fx.bdm_ok(&["delegate", "handoff"]);
+    let first = format!("Delegated run {id} (implement): ended with a handoff\n");
+    assert!(report.starts_with(&first), "{report}");
+    assert!(report.contains(&format!("Claimant: {ACTOR}\n")), "{report}");
+    assert!(
+        report.contains("no push, no pull request and no merge"),
+        "{report}"
+    );
+    assert!(fx.writes().is_empty());
+    let output = fx.bdm(&["delegate", "takeover", "t-e.1"]);
+    assert_refused(
+        &output,
+        "this project has no delegated run that is not ended",
+    );
+}
+
+#[test]
+fn an_implement_run_starts_workers_only_with_the_dispatch_and_in_the_limit() {
+    let fx = Fixture::new();
+    assert_eq!(
+        fx.bdm_ok(&["delegate", "status"]),
+        "This project has no delegated run.\n"
+    );
+
+    // Without --yes and without a terminal, nothing starts.
+    let output = fx.bdm(&["delegate", "implement", "--epic", "t-e"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Give --yes"), "{stderr}");
+    let summary = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        summary.starts_with("Delegated run (implement)\n"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("  Scope:       the epic t-e\n"),
+        "{summary}"
+    );
+    assert!(fx.sessions().is_empty());
+
+    let run = fx.json(&[
+        "delegate",
+        "implement",
+        "--epic",
+        "t-e",
+        "--max-workers",
+        "1",
+        "--yes",
+        "--json",
+        "--size",
+        SIZE,
+    ]);
+    let id = run["id"].as_str().expect("run id").to_owned();
+    assert_eq!(run["mode"], "implement");
+    assert_eq!(run["state"], "active");
+    assert_eq!(run["limits"]["max_workers"], 1);
+    assert_eq!(run["coordinator_session"], COORDINATOR);
+    assert_eq!(run["claimant"], ACTOR);
+
+    // The coordinator is a project session without an owner. Its first
+    // prompt names the brief file of the run.
+    assert_eq!(fx.session(COORDINATOR)["owner"], Value::Null);
+    let argv = fx.argv(COORDINATOR);
+    let prompt = argv.last().expect("prompt");
+    let start = format!("You are the coordinator of the delegated run {id} of bdm.");
+    assert!(prompt.starts_with(&start), "{prompt}");
+    let brief = prompt
+        .lines()
+        .find(|line| line.ends_with("/brief.md"))
+        .expect("the path of the brief file");
+    let text = std::fs::read_to_string(brief).expect("brief file");
+    assert!(text.contains("`bdm delegate dispatch --json`"), "{text}");
+
+    // A second run cannot start.
+    let output = fx.bdm(&["delegate", "plan", "--epic", "t-e", "--yes"]);
+    assert_refused(&output, &format!("the delegated run {id} is not ended"));
+
+    // The coordinator cannot start a bead agent or a project session with
+    // the manual commands, and bdm claims nothing.
+    let output = fx.bdm_from(COORDINATOR, &["start", "t-e.1", "--size", SIZE]);
+    assert_refused(&output, "starts a worker only with `bdm delegate dispatch`");
+    let output = fx.bdm_from(COORDINATOR, &["start", "--project", "--size", SIZE]);
+    assert_refused(&output, "starts no project session");
+    assert!(fx.writes().is_empty());
+
+    // The manual start of the operator works as before.
+    let started = fx.bdm_ok(&["start", "t-9", "--no-worktree", "--size", SIZE]);
+    assert!(
+        started.contains("Started agent session bdm-t-9 on bead t-9"),
+        "{started}"
+    );
+    assert_eq!(fx.writes(), ["update --claim -- t-9"]);
+    assert_eq!(fx.session("bdm-t-9")["owner"], Value::Null);
+
+    // The dispatch claims one free bead for the claimant and starts one
+    // worker in a worktree: the limit is 1.
+    let output = fx.bdm_from(
+        COORDINATOR,
+        &["delegate", "dispatch", "--json", "--size", SIZE],
+    );
+    let args = ["delegate", "dispatch"];
+    let report: Value = serde_json::from_str(&stdout_of(&output, &args)).expect("dispatch json");
+    assert_eq!(
+        report["started"].as_array().map(Vec::len),
+        Some(1),
+        "{report}"
+    );
+    let started = &report["started"][0];
+    assert_eq!(started["bead"], "t-e.1");
+    assert_eq!(started["attempt"], 1);
+    assert_eq!(started["session"], "bdm-t-e_1");
+    assert_eq!(started["branch"], "bead/t-e.1");
+    let tree = fx.project.join(".bdm/worktrees/bdm-t-e_1");
+    assert_eq!(started["worktree"], tree.display().to_string());
+    assert!(tree.join("README.md").is_file());
+    assert_eq!(held(&report, "t-e.2")["reason"], "no_slot");
+    assert_eq!(held(&report, "t-e.3")["reason"], "owned");
+    let claim = format!(
+        "update --if-assignee  --if-status open --assignee {ACTOR} --status in_progress -- t-e.1"
+    );
+    assert_eq!(fx.writes()[1..], [claim]);
+    // The worker is a helper session of the coordinator, with the bead as
+    // its prompt and the result note.
+    assert_eq!(fx.session("bdm-t-e_1")["owner"], COORDINATOR);
+    let argv = fx.argv("bdm-t-e_1");
+    let prompt = argv.last().expect("prompt");
+    assert!(prompt.contains("Title of t-e.1"), "{prompt}");
+    assert!(prompt.contains("bdm claimed the bead for you."), "{prompt}");
+    assert!(
+        prompt.contains("write your full result to the file"),
+        "{prompt}"
+    );
+
+    // A second dispatch starts nothing: the slot is in use.
+    let output = fx.bdm_from(
+        COORDINATOR,
+        &["delegate", "dispatch", "--json", "--size", SIZE],
+    );
+    let report: Value = serde_json::from_str(&stdout_of(&output, &args)).expect("dispatch json");
+    assert_eq!(
+        report["started"].as_array().map(Vec::len),
+        Some(0),
+        "{report}"
+    );
+    assert_eq!(report["running"], 1);
+    assert_eq!(held(&report, "t-e.1")["reason"], "running");
+    assert_eq!(held(&report, "t-e.2")["reason"], "no_slot");
+    assert_eq!(fx.writes().len(), 2);
+
+    // A worker cannot do the steps of the coordinator, and the coordinator
+    // cannot do the commands of the operator.
+    let output = fx.bdm_from("bdm-t-e_1", &["delegate", "dispatch", "--size", SIZE]);
+    assert_refused(&output, "only the coordinator of the delegated run");
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "pause"]);
+    assert_refused(&output, "only the operator can pause a delegated run");
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "takeover", "t-e.2"]);
+    assert_refused(&output, "only the operator can take a bead over");
+
+    // A prompt of the coordinator for its worker goes through the retry.
+    std::fs::write(fx.base.join("more.md"), "Add a test.\n").expect("prompt file");
+    let more = fx.base.join("more.md").display().to_string();
+    let output = fx.bdm_from(COORDINATOR, &["send", "bdm-t-e_1", "--file", &more]);
+    assert_refused(&output, "`bdm delegate retry t-e.1 --file <FILE>`");
+
+    // The worker did not complete its work, so a check cannot pass.
+    let verify = ["delegate", "verify", "t-e.1", "--checks", "passed"];
+    let output = fx.bdm_from(COORDINATOR, &verify);
+    assert_refused(
+        &output,
+        "the bead t-e.1 is not ready for a check that passed",
+    );
+
+    // A paused run starts nothing.
+    let paused = fx.bdm_ok(&["delegate", "pause"]);
+    assert!(
+        paused.contains(&format!("The delegated run {id} is paused.")),
+        "{paused}"
+    );
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "dispatch", "--size", SIZE]);
+    assert_refused(&output, &format!("the delegated run {id} is paused"));
+    fx.bdm_ok(&["delegate", "resume"]);
+
+    // The operator takes a bead over: the run does not start it.
+    let taken = fx.bdm_ok(&["delegate", "takeover", "t-e.2"]);
+    assert!(taken.contains("The bead t-e.2 is now yours."), "{taken}");
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["state"], "active");
+    let beads = status["beads"].as_array().expect("beads");
+    let state_of = |bead: &str| {
+        let row = beads.iter().find(|row| row["bead"] == bead);
+        row.expect("bead")["state"].clone()
+    };
+    assert_eq!(state_of("t-e.1"), "running");
+    assert_eq!(state_of("t-e.2"), "manual");
+    assert_eq!(
+        status["can_start"].as_array().map(Vec::len),
+        Some(0),
+        "{status}"
+    );
+
+    // The handoff ends the run and stops nothing.
+    let report = fx.bdm_ok(&["delegate", "handoff"]);
+    let first = format!("Delegated run {id} (implement): ended with a handoff\n");
+    assert!(report.starts_with(&first), "{report}");
+    assert!(
+        report.contains("  t-e.1  running  attempts 1  Title of t-e.1\n"),
+        "{report}"
+    );
+    assert!(report.contains("      branch: bead/t-e.1\n"), "{report}");
+    assert!(
+        report.contains("no push, no pull request and no merge"),
+        "{report}"
+    );
+    assert_ne!(fx.session("bdm-t-e_1")["status"], "exited");
+    assert_ne!(fx.session(COORDINATOR)["status"], "exited");
+    assert!(tree.is_dir());
+    assert_eq!(fx.writes().len(), 2);
+    let status = fx.json(&["delegate", "status", &id, "--json"]);
+    assert_eq!(status["state"], "handed_off");
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "dispatch", "--size", SIZE]);
+    assert_refused(
+        &output,
+        "this project has no delegated run that is not ended",
+    );
+}
+
+#[test]
+fn a_plan_run_writes_beads_only_at_the_accept_and_starts_no_session() {
+    let fx = Fixture::new();
+    let run = fx.json(&[
+        "delegate",
+        "plan",
+        "--epic",
+        "t-e",
+        "--goal",
+        "Plan the parser.",
+        "--yes",
+        "--json",
+        "--size",
+        SIZE,
+    ]);
+    let id = run["id"].as_str().expect("run id").to_owned();
+    assert_eq!(run["mode"], "plan");
+    assert_eq!(run["goal"], "Plan the parser.");
+    let argv = fx.argv(COORDINATOR);
+    let prompt = argv.last().expect("prompt");
+    assert!(prompt.contains("The mode is plan.\n"), "{prompt}");
+    assert!(
+        prompt.contains("Goal of the operator:\nPlan the parser.\n"),
+        "{prompt}"
+    );
+
+    // The coordinator of a plan run starts no session and no worker.
+    for args in [
+        &["start", "t-e.1", "--size", SIZE][..],
+        &["start", "--project", "--size", SIZE],
+    ] {
+        let output = fx.bdm_from(COORDINATOR, args);
+        assert_refused(&output, &format!("the delegated run {id} is a plan run"));
+    }
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "dispatch", "--size", SIZE]);
+    assert_refused(&output, &format!("the delegated run {id} is a plan run"));
+
+    // Before the proposal, the operator has nothing to accept.
+    let output = fx.bdm(&["delegate", "apply", "--yes"]);
+    assert_refused(&output, &format!("the delegated run {id} has no proposal"));
+
+    // A proposal with a problem is refused, and bdm keeps nothing.
+    let bad = "[[bead]]\nkey = \"a\"\ntitle = \"A\"\ndepends_on = [\"nope\"]\n";
+    let propose = ["delegate", "propose", "--file", "-"];
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, bad);
+    assert_refused(&output, "the bead a depends on nope");
+
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
+    let text = stdout_of(&output, &propose);
+    assert!(
+        text.starts_with("bdm has the proposal. It wrote no bead.\n"),
+        "{text}"
+    );
+    assert!(text.contains("Beads: 2 (2 to make)\n"), "{text}");
+    assert!(fx.writes().is_empty());
+
+    let shown = fx.bdm_ok(&["delegate", "proposal"]);
+    assert!(shown.starts_with(PROPOSAL), "{shown}");
+    assert!(
+        shown.contains("  parser [make] P2 task: Parse the list\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Questions: 1\n  1. Which format?\n"),
+        "{shown}"
+    );
+    let path = fx.bdm_ok(&["delegate", "proposal", "--path"]);
+    assert!(
+        path.trim_end()
+            .ends_with(&format!("/runs/{id}/proposal.toml")),
+        "{path}"
+    );
+
+    // Only the operator accepts.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "apply", "--yes"]);
+    assert_refused(&output, "only the operator can accept a proposal");
+    assert!(fx.writes().is_empty());
+
+    let applied = fx.bdm_ok(&["delegate", "apply", "--yes"]);
+    assert!(applied.contains("Made 2 beads.\n"), "{applied}");
+    assert!(applied.contains("  t-new1 (key parser)\n"), "{applied}");
+    assert!(applied.contains("  t-new2 waits for t-new1\n"), "{applied}");
+    assert!(applied.contains("  t-new2 waits for t-e.1\n"), "{applied}");
+    assert!(
+        applied.contains("The accept started no session."),
+        "{applied}"
+    );
+    assert_eq!(fx.writes(), PROPOSAL_WRITES);
+
+    // The run started only its coordinator.
+    let names: Vec<Value> = fx
+        .sessions()
+        .iter()
+        .map(|row| row["session"].clone())
+        .collect();
+    assert_eq!(names, [COORDINATOR]);
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["applied"]["parser"], "t-new1");
+    assert_eq!(status["applied"]["docs"], "t-new2");
+
+    // The coordinator can end its run.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "handoff"]);
+    let report = stdout_of(&output, &["delegate", "handoff"]);
+    assert!(report.contains("(plan): ended with a handoff"), "{report}");
+    assert!(report.contains("  t-new1 (key parser)\n"), "{report}");
+    // After the end, the manual commands of this session work again.
+    let output = fx.bdm_from(
+        COORDINATOR,
+        &["start", "t-9", "--no-worktree", "--size", SIZE],
+    );
+    stdout_of(&output, &["start", "t-9"]);
+}
+
+#[test]
+fn a_project_can_turn_the_delegated_runs_off() {
+    let fx = Fixture::new();
+    std::fs::write(
+        fx.project.join(".bdm.toml"),
+        "[delegate]\nenabled = false\n",
+    )
+    .expect("project settings");
+    let output = fx.bdm(&["delegate", "implement", "--epic", "t-e", "--yes"]);
+    assert_refused(&output, "delegated runs are off for this project");
+    assert!(fx.sessions().is_empty());
+    // The manual workflow does not change.
+    let started = fx.bdm_ok(&["start", "t-9", "--no-worktree", "--size", SIZE]);
+    assert!(
+        started.contains("Started agent session bdm-t-9"),
+        "{started}"
+    );
+    let project = fx.bdm_ok(&["start", "--project", "--json", "--size", SIZE]);
+    let row: Value = serde_json::from_str(&project).expect("one JSON object");
+    assert_eq!(row["session"], COORDINATOR);
+    // A project session of the operator is not a coordinator: it starts a
+    // helper session as before.
+    let output = fx.bdm_from(
+        COORDINATOR,
+        &["start", "t-e.1", "--no-worktree", "--size", SIZE],
+    );
+    stdout_of(&output, &["start", "t-e.1"]);
+    assert_eq!(fx.session("bdm-t-e_1")["owner"], COORDINATOR);
+}

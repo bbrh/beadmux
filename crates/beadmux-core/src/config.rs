@@ -29,6 +29,11 @@
 //! `history.providers`. Thus a repository cannot make `bdm` read the
 //! conversations of the operator.
 //!
+//! The `[delegate]` keys also only restrict in a project file: it can set
+//! `delegate.enabled = false` and can lower `delegate.max_workers` and
+//! `delegate.max_attempts`. It cannot turn delegation on and cannot raise a
+//! limit (ARCHITECTURE 8.21).
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error. The key `beads.sort` is different: a value that is not a sort mode
@@ -208,6 +213,8 @@ pub struct Config {
     /// The `[history]` section: the conversation history
     /// ([`crate::history`]).
     pub history: HistoryConfig,
+    /// The `[delegate]` section.
+    pub delegate: DelegateConfig,
 }
 
 impl Default for Config {
@@ -219,6 +226,7 @@ impl Default for Config {
             agents: BTreeMap::from([("claude".to_string(), AgentConfig::default())]),
             ui: UiConfig::default(),
             history: HistoryConfig::default(),
+            delegate: DelegateConfig::default(),
         }
     }
 }
@@ -720,6 +728,58 @@ impl UiConfig {
     }
 }
 
+/// The values that `delegate.max_workers` accepts.
+pub const MAX_WORKERS_RANGE: RangeInclusive<u8> = 1..=8;
+/// The values that `delegate.max_attempts` accepts.
+pub const MAX_ATTEMPTS_RANGE: RangeInclusive<u8> = 1..=5;
+
+/// The `[delegate]` section: the settings of a delegated run (ARCHITECTURE
+/// 8.21). A run starts only on a command of the operator, so these settings
+/// change nothing in a project without a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DelegateConfig {
+    /// `false`: `bdm delegate` and the Delegate window start no run in this
+    /// project. A project file can set `false`, but not `true`.
+    pub enabled: bool,
+    /// The default number of beads that a run works on at one time. A
+    /// project file can lower it, but not raise it.
+    pub max_workers: u8,
+    /// The default number of starts and retries of one bead in a run. A
+    /// project file can lower it, but not raise it.
+    pub max_attempts: u8,
+}
+
+impl Default for DelegateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_workers: 2,
+            max_attempts: 2,
+        }
+    }
+}
+
+impl DelegateConfig {
+    /// Returns the key and the problem of the first value that is not valid.
+    fn check(&self) -> std::result::Result<(), (&'static str, String)> {
+        for (key, value, range) in [
+            ("delegate.max_workers", self.max_workers, MAX_WORKERS_RANGE),
+            (
+                "delegate.max_attempts",
+                self.max_attempts,
+                MAX_ATTEMPTS_RANGE,
+            ),
+        ] {
+            if !range.contains(&value) {
+                let (min, max) = (range.start(), range.end());
+                return Err((key, format!("{value} is not from {min} to {max}")));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Values from the command line. They override all files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigOverrides {
@@ -782,6 +842,9 @@ pub enum ConfigWarningKind {
     UnknownKey,
     /// The key is not permitted in a project file. The loader ignores it.
     IgnoredInProject,
+    /// The value of a project file gives the project more than the global
+    /// file permits, for example a higher run limit. The loader ignores it.
+    RestrictOnly,
 }
 
 impl fmt::Display for ConfigWarning {
@@ -796,6 +859,11 @@ impl fmt::Display for ConfigWarning {
                 "{path}: `{}` is ignored, because only the global configuration file can set it",
                 self.key
             ),
+            ConfigWarningKind::RestrictOnly => write!(
+                f,
+                "{path}: `{}` is ignored, because a project file can only restrict a delegated run",
+                self.key
+            ),
         }
     }
 }
@@ -806,7 +874,9 @@ enum Layer {
     Project,
 }
 
-const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui", "history"];
+const TOP_KEYS: &[&str] = &[
+    "beads", "tmux", "agent", "agents", "ui", "history", "delegate",
+];
 const BEADS_KEYS: &[&str] = &[
     "bd_path",
     "show_closed",
@@ -850,6 +920,9 @@ const UI_KEYS: &[&str] = &[
     "number_hints",
     "diff_filter",
 ];
+const DELEGATE_KEYS: &[&str] = &["enabled", "max_workers", "max_attempts"];
+/// The run limits of `[delegate]`. A project file can only lower them.
+const DELEGATE_LIMIT_KEYS: &[&str] = &["max_workers", "max_attempts"];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
@@ -948,6 +1021,7 @@ impl Config {
                 toml::from_str(source.text).map_err(|e| toml_err(e.to_string()))?;
             if layer == Layer::Project {
                 remove_forbidden(&mut table, source.path, &mut warnings);
+                restrict_delegate(&mut table, &merged, source.path, &mut warnings);
             }
             remove_unknown(&mut table, source.path, &mut warnings);
             deep_merge(&mut merged, table);
@@ -962,6 +1036,7 @@ impl Config {
                 .and_then(|()| config.agent.check())
                 .and_then(|()| config.ui.check())
                 .and_then(|()| config.history.check())
+                .and_then(|()| config.delegate.check())
                 .map_err(|(key, reason)| CoreError::InvalidConfig {
                     path: source.path.to_path_buf(),
                     key: key.to_owned(),
@@ -1038,6 +1113,50 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
     }
 }
 
+/// Removes the `[delegate]` keys of a project file that give the project
+/// more than the layers before it (`merged`): `enabled` with a value other
+/// than `false`, and a limit above the value of `merged`. A project file
+/// comes from the repository, so it can only restrict a delegated run
+/// (ARCHITECTURE 8.21). A value of the wrong type stays, so that the load
+/// gives its error.
+fn restrict_delegate(
+    table: &mut toml::Table,
+    merged: &toml::Table,
+    path: &Path,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    let Some(toml::Value::Table(project)) = table.get_mut("delegate") else {
+        return;
+    };
+    let mut ignored = Vec::new();
+    if project
+        .get("enabled")
+        .is_some_and(|value| value.as_bool() != Some(false))
+    {
+        ignored.push("enabled");
+    }
+    let before = merged.get("delegate").and_then(toml::Value::as_table);
+    for key in DELEGATE_LIMIT_KEYS {
+        let limit = before
+            .and_then(|table| table.get(*key))
+            .and_then(toml::Value::as_integer);
+        let value = project.get(*key).and_then(toml::Value::as_integer);
+        if let (Some(value), Some(limit)) = (value, limit)
+            && value > limit
+        {
+            ignored.push(key);
+        }
+    }
+    for key in ignored {
+        project.remove(key);
+        warnings.push(ConfigWarning {
+            path: path.to_path_buf(),
+            key: format!("delegate.{key}"),
+            kind: ConfigWarningKind::RestrictOnly,
+        });
+    }
+}
+
 fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
     let mut unknown = Vec::new();
     retain_known(table, TOP_KEYS, "", &mut unknown);
@@ -1060,6 +1179,7 @@ fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Confi
                     "tmux" => TMUX_KEYS,
                     "agent" => AGENT_KEYS,
                     "history" => HistoryConfig::KEYS,
+                    "delegate" => DELEGATE_KEYS,
                     _ => UI_KEYS,
                 };
                 retain_known(inner, known, &format!("{name}."), &mut unknown);
@@ -2019,6 +2139,7 @@ mod tests {
                 "tmux" => TMUX_KEYS,
                 "agent" => AGENT_KEYS,
                 "history" => HistoryConfig::KEYS,
+                "delegate" => DELEGATE_KEYS,
                 _ => UI_KEYS,
             };
             for key in value.as_table().unwrap().keys() {
@@ -2097,5 +2218,119 @@ mod tests {
         assert_eq!(config.tmux.socket, "g");
         assert_eq!(config.beads.bd_path, "bd");
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn delegate_defaults_change_nothing_and_the_global_file_sets_each_key() {
+        let config = Config::default();
+        assert!(config.delegate.enabled);
+        assert_eq!(config.delegate.max_workers, 2);
+        assert_eq!(config.delegate.max_attempts, 2);
+        let global = "[delegate]\nenabled = false\nmax_workers = 4\nmax_attempts = 3\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let expected = DelegateConfig {
+            enabled: false,
+            max_workers: 4,
+            max_attempts: 3,
+        };
+        assert_eq!(config.delegate, expected);
+    }
+
+    #[test]
+    fn a_project_file_can_only_restrict_a_delegated_run() {
+        // Off and lower limits pass.
+        let project = "[delegate]\nenabled = false\nmax_workers = 1\nmax_attempts = 1\n";
+        let (config, warnings) = load("[delegate]\nmax_workers = 4\n", project);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let expected = DelegateConfig {
+            enabled: false,
+            max_workers: 1,
+            max_attempts: 1,
+        };
+        assert_eq!(config.delegate, expected);
+
+        // On and higher limits do not pass, also against the defaults.
+        let project = "[delegate]\nenabled = true\nmax_workers = 3\nmax_attempts = 5\n";
+        for global in ["", "[delegate]\nenabled = false\n"] {
+            let (config, warnings) = load(global, project);
+            assert_eq!(config.delegate.enabled, global.is_empty());
+            assert_eq!(config.delegate.max_workers, 2);
+            assert_eq!(config.delegate.max_attempts, 2);
+            let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
+            let expected = [
+                "delegate.enabled",
+                "delegate.max_workers",
+                "delegate.max_attempts",
+            ];
+            assert_eq!(keys, expected);
+            for warning in &warnings {
+                assert_eq!(warning.kind, ConfigWarningKind::RestrictOnly);
+                assert_eq!(warning.path, Path::new("/p/.bdm.toml"));
+                assert!(warning.to_string().contains("can only restrict"));
+            }
+        }
+
+        // The same value as the global file passes.
+        let (config, warnings) = load(
+            "[delegate]\nmax_workers = 3\n",
+            "[delegate]\nmax_workers = 3\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.delegate.max_workers, 3);
+    }
+
+    #[test]
+    fn delegate_limits_have_a_range_and_unknown_keys_give_a_warning() {
+        for (text, key, value) in [
+            ("max_workers = 0", "delegate.max_workers", "0"),
+            ("max_workers = 9", "delegate.max_workers", "9"),
+            ("max_attempts = 0", "delegate.max_attempts", "0"),
+            ("max_attempts = 6", "delegate.max_attempts", "6"),
+        ] {
+            let text = format!("[delegate]\n{text}\n");
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                None,
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match err {
+                CoreError::InvalidConfig {
+                    key: found, reason, ..
+                } => {
+                    assert_eq!(found, key);
+                    assert!(reason.starts_with(value), "{reason}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // A project value below the range is an error of the project file.
+        let err = Config::from_sources(
+            None,
+            src("/p/.bdm.toml", "[delegate]\nmax_workers = 0\n"),
+            &ConfigOverrides::default(),
+        )
+        .unwrap_err();
+        match err {
+            CoreError::InvalidConfig { path, key, .. } => {
+                assert_eq!(path, Path::new("/p/.bdm.toml"));
+                assert_eq!(key, "delegate.max_workers");
+            }
+            other => panic!("{other:?}"),
+        }
+        // A value of the wrong type is an error, not a silent default.
+        let wrong = Config::from_sources(
+            None,
+            src("/p/.bdm.toml", "[delegate]\nmax_workers = \"many\"\n"),
+            &ConfigOverrides::default(),
+        );
+        assert!(matches!(wrong, Err(CoreError::Toml { .. })), "{wrong:?}");
+
+        let (config, warnings) = load("[delegate]\nautomatic = true\n", "");
+        assert_eq!(config.delegate, DelegateConfig::default());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "delegate.automatic");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::UnknownKey);
     }
 }

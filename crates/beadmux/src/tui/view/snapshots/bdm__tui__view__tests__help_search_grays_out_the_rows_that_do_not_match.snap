@@ -5,7 +5,7 @@ expression: terminal.backend().to_string()
 "╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd.2 · Session store ───────────────── Agent │ Details ╮"
 "│ ⌂ Project root                            │ ● Running · claude · 4m · bdm-bdtest-hkd_2                     │"
 "│   + Start in the ╭ Keys ────────────────────────────────────────────────────────────────╮                  │"
-"│ ◇ Map of the bead│ › agent                                                   18 matches │                  │"
+"│ ◇ Map of the bead│ › agent                                                   19 matches │                  │"
 "│ ◷ Activity       │ ──────────────────────────────────────────────────────────────────── │                  │"
 "│ ─────────────────│ Move                                                                 │                  │"
 "│ ▾ ○ P1 bdtest-hkd│ j k  ↓ ↑    Move the selection                                       │                  │"

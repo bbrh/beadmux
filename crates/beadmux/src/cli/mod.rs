@@ -9,6 +9,7 @@
 mod agent;
 mod agent_exec;
 mod decisions;
+mod delegate;
 mod doctor;
 mod history;
 mod history_share;
@@ -17,7 +18,7 @@ mod logging;
 mod ls;
 mod pr;
 mod prs;
-mod result;
+pub(crate) mod result;
 mod review;
 mod send;
 mod wait;
@@ -31,6 +32,7 @@ use beadmux_core::{EffortChoice, ModelChoice};
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
+pub(crate) use agent::caller as session_caller;
 use agent::{PaneSize, StartArgs, StartTarget};
 use review::{ReviewArgs, ReviewSubject};
 
@@ -338,6 +340,12 @@ enum Command {
     },
     /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
+    /// Delegate a plan or beads to a project agent: an opt-in run with a
+    /// coordinator session. The manual commands do not change.
+    Delegate {
+        #[command(subcommand)]
+        command: delegate::DelegateCommand,
+    },
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
     Hook {
@@ -540,6 +548,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             decisions::run(&ctx, command.unwrap_or_default()).await
         }
         Command::History { command } => history::run(&options, command).await,
+        Command::Delegate { command } => {
+            let ctx = AppContext::load(&options).await?;
+            delegate::run(&ctx, command).await
+        }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
     }

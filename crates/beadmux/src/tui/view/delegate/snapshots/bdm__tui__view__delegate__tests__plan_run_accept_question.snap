@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/view/delegate/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd · Epic: auth ────────────────────── Agent │ Details ╮"
+"│ ⌂ Project root                            │ bdtest-hkd · epic · ○ open · P1 · unassigned                   │"
+"│   + Start in the project root             │ created 1970-01-01 00:00  updated 2026-12-02 10:04             │"
+"│ ◇ Map of the beads                        │                                                                │"
+"│ ◷ Activity                                │ Loading the dependencies and comments…                         │"
+"│ ───────────────────────────────────────── │                                                                │"
+"│ ╭ Delegated run run-0123abcd ────────────────────────────────────────────────────────────────────────────╮ │"
+"│ │ Beads: 2 (2 to make)                                                                                   │ │"
+"│ │   parser [make] P2 task: Parse the list                                                                │ │"
+"│ │       parent: bdtest-hkd                                                                               │ │"
+"│ │   docs [make] P2 chore: Document the list                                                              │ │"
+"│ │       parent: bdtest-hkd                                                                               │ │"
+"│ │       after: parser                                                                                    │ │"
+"│ │ Questions: 1                                                                                           │ │"
+"│ │   1. Which format?                                                                                     │ │"
+"│ │                                                                                                        │ │"
+"│ │ Write these beads and dependencies? The accept starts no session. y/n                                  │ │"
+"│ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │"
+"│                                           │                                                                │"
+"│                                           │                                                                │"
+"│                                           │                                                                │"
+"├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
+"│ y write the beads  j k scroll  n cancel                                                       bd ✓  tmux ✓ │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

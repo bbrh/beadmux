@@ -48,6 +48,11 @@ pull request:
   bead, for example to plan the work or to write beads. This agent has no
   sandbox, and it asks you before each action that needs a permission.
 
+This manual workflow is the default. For one goal, you can opt in to a
+delegated run: a project agent proposes beads, or it starts the agents on
+the beads and checks their results. `bdm` makes no push, no pull request
+and no merge in a run. See [docs/delegation.md](docs/delegation.md).
+
 ## Install
 
 You need:
@@ -110,6 +115,7 @@ all keys, or read [docs/keys.md](docs/keys.md).
 | `j` `k` | Move the selection |
 | `t` | Open the start window of the selected bead. `Enter` starts an agent with the default values |
 | `P` | Start an agent in the project root |
+| `O` | Delegate the selected epic, or the picked beads, to a project agent for one run. This start is opt-in |
 | `Enter` | Type to the selected agent. `Ctrl-q` gives the keys back to `bdm` |
 | `f` | Attach full screen to the agent. `Ctrl-b d` comes back |
 | `Ctrl-z` | Show only the active panel on the full screen. `Ctrl-z` shows the two panels again |
@@ -138,6 +144,9 @@ bdm send <bead|session> --file <file>  # send a prompt to an idle agent
 bdm pr <bead|session>        # push the branch of an agent and open a pull request
 bdm prs [--json]             # list the open pull requests with their beads and agents
 bdm decisions                # list the questions of agents that wait for your answer
+bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
+bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
+bdm delegate status          # show the delegated run of the project
 bdm doctor                   # check the setup
 ```
 
@@ -193,6 +202,7 @@ file. See [docs/configuration.md](docs/configuration.md).
 
 - [docs/guide.md](docs/guide.md): all features, by task.
 - [docs/keys.md](docs/keys.md): all keys, the mouse and the clipboard.
+- [docs/delegation.md](docs/delegation.md): the manual workflow and the delegated run.
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
 - [docs/decisions.md](docs/decisions.md): the decision inbox, and when an agent must ask.
 - [docs/sandbox.md](docs/sandbox.md): the sandbox and the wrapper command.

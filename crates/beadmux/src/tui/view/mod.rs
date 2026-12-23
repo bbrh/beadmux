@@ -2,6 +2,7 @@
 
 mod agent;
 mod decisions;
+mod delegate;
 mod diff;
 mod form;
 mod map;

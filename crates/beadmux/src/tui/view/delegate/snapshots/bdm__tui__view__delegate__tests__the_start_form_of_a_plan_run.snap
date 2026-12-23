@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/view/delegate/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd · Epic: auth ────────────────────── Agent │ Details ╮"
+"│ ⌂ Project root                            │ bdtest-hkd · epic · ○ open · P1 · unassigned                   │"
+"│   + Start in the project root             │ created 1970-01-01 00:00  updated 2026-12-02 10:04             │"
+"│ ◇ Map of the beads                        │                                                                │"
+"│ ◷ Activity                                │ Loading the dependencies and comments…                         │"
+"│ ───────────────────────────────────────── │                                                                │"
+"│ ▾ ○ P1 bdtest-hkd    Epic: auth     ◆1 ●1 │                                                                │"
+"│     ◐ P2 bd╭ Delegate ────────────────────────────────────────────────────────────────────────╮            │"
+"│     ○ P2 bd│   Project      ~/demo                                                            │            │"
+"│     ⊘ P3 bd│   Scope        the epic bdtest-hkd                                               │            │"
+"│ ▾ ○ P2 bdte│ › Mode         ● Plan  ○ Implement                                               │            │"
+"│     ○ P2 bd│   Goal         Propose the beads that are necessary to complete the epic bdtest… │            │"
+"│   ◌ P3 bdte│   Coordinator  ● Claude Code  ○ Codex  ○ OpenCode                                │            │"
+"│            │                                                                                  │            │"
+"│            │ The coordinator is a project session. It proposes beads, and bdm writes a bead   │            │"
+"│            │ only after you accept the proposal. A plan run starts no worker.                 │            │"
+"│            ╰──────────────────────────────────────────────────────────────────────────────────╯            │"
+"│                                           │                                                                │"
+"│                                           │                                                                │"
+"│                                           │                                                                │"
+"│                                           │                                                                │"
+"├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
+"│ ←→ change  tab ↑↓ field  ⏎ start the run  esc cancel                                          bd ✓  tmux ✓ │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

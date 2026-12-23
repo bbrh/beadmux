@@ -233,6 +233,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::Tmux,
             ),
             (
+                "O",
+                "Delegate the beads to an agent, or show the run",
+                When::Tmux,
+            ),
+            (
                 "⏎",
                 "Focus the agent or the terminal: keys go to it",
                 When::Pane,

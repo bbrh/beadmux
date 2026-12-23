@@ -1,6 +1,7 @@
 mod brief;
 mod cli;
 mod context;
+mod delegate;
 mod pull_request;
 mod tui;
 
