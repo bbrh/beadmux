@@ -35,6 +35,11 @@
 //!
 //! A new bead gets a parent in the scope of the run, so an accept writes
 //! only below the beads that the operator approved.
+//!
+//! The text of a proposal is not trusted. [`plan`] removes the characters
+//! that a terminal does not show, for example a direction mark or a tag
+//! character. The summary and the accept use the text of the plan. Thus
+//! the operator reads the text that the accept writes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -45,6 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use super::run::{RunMode, RunRecord, RunScope, RunState, RunStore};
 use super::select::AREA_PREFIX;
+use super::text::{clean_block, clean_line, printable};
 use super::{DelegateError, Result};
 use crate::error::io_err;
 use crate::fsutil::{atomic_write, blocking};
@@ -243,8 +249,8 @@ impl ApplyPlan {
 
     /// The plan as text for the operator: each bead with what an accept
     /// writes. A bead that the accept makes shows its description and its
-    /// acceptance criteria. No line has a control character, and a long
-    /// text continues on lines that start with `|`.
+    /// acceptance criteria. No line has a control character or a hidden
+    /// character, and a long text continues on lines that start with `|`.
     pub fn summary(&self) -> String {
         let mut text = String::new();
         let _ = writeln!(
@@ -298,15 +304,6 @@ fn char_columns(c: char) -> usize {
     if c.is_ascii() { 1 } else { 2 }
 }
 
-/// `text` with a space in the place of each control character and of each
-/// line separator, so the text stays on its line.
-fn printable(text: &str) -> String {
-    let moves = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-    text.chars()
-        .map(|c| if moves(c) { ' ' } else { c })
-        .collect()
-}
-
 /// Breaks `text` into lines at its spaces. The first line has at most
 /// `first` columns, and each other line has at most `next` columns. A word
 /// that is too long for a line breaks in the word. The first line is empty
@@ -343,11 +340,17 @@ fn wrap(text: &str, first: usize, next: usize) -> Vec<String> {
 
 /// Adds the text `text` to `out` on one line that starts with `first`. A
 /// text that is too long continues on lines that start with [`CONTINUED`].
+/// The line shows a hidden character of `first` or of `text` as an escape.
 fn push_row(out: &mut String, first: &str, text: &str) {
-    let room = SUMMARY_COLUMNS.saturating_sub(columns(first));
+    let first = printable(first);
+    let room = SUMMARY_COLUMNS.saturating_sub(columns(&first));
     let lines = wrap(&printable(text), room, CONTINUED_ROOM);
     for (index, line) in lines.iter().enumerate() {
-        let start = if index == 0 { first } else { CONTINUED };
+        let start = if index == 0 {
+            first.as_str()
+        } else {
+            CONTINUED
+        };
         let _ = writeln!(out, "{}", format!("{start}{line}").trim_end());
     }
 }
@@ -377,6 +380,10 @@ fn push_block(out: &mut String, label: &str, text: &str) {
 /// the plan of an accept. A proposal with a problem gives
 /// [`DelegateError::InvalidProposal`] with all problems. The function does
 /// no I/O.
+///
+/// The title, the description and the acceptance criteria of each bead of
+/// the plan, and each question, have no hidden character. The checks use
+/// this text, and an accept writes this text.
 pub fn plan(proposal: &Proposal, run: &RunRecord, beads: &[Bead]) -> Result<ApplyPlan> {
     let mut problems: Vec<String> = Vec::new();
     if proposal.beads.is_empty() && proposal.questions.is_empty() {
@@ -487,11 +494,11 @@ pub fn plan(proposal: &Proposal, run: &RunRecord, beads: &[Bead]) -> Result<Appl
         ));
     }
     for question in &proposal.questions {
-        let text = question.text.trim();
+        let text = clean_block(&question.text);
         if text.is_empty() {
             problems.push("a question has no text".to_owned());
         } else {
-            plan.questions.push(text.to_owned());
+            plan.questions.push(text);
         }
     }
     if problems.is_empty() {
@@ -502,7 +509,10 @@ pub fn plan(proposal: &Proposal, run: &RunRecord, beads: &[Bead]) -> Result<Appl
 }
 
 /// A copy of `bead` without the spaces at the start and at the end of each
-/// text, and without doubles in the lists.
+/// text, and without doubles in the lists. The title, the description and
+/// the acceptance criteria have no hidden character. The description and
+/// the acceptance criteria have no control character other than the line
+/// break and the tab.
 fn clean(bead: &ProposedBead) -> ProposedBead {
     let list = |values: &[String]| {
         let mut seen = BTreeSet::new();
@@ -515,12 +525,12 @@ fn clean(bead: &ProposedBead) -> ProposedBead {
     let parent = bead.parent.as_deref().map(str::trim);
     ProposedBead {
         key: bead.key.trim().to_owned(),
-        title: bead.title.trim().to_owned(),
+        title: clean_line(&bead.title),
         issue_type: bead.issue_type.trim().to_owned(),
         priority: bead.priority,
         parent: parent.filter(|p| !p.is_empty()).map(str::to_owned),
-        description: bead.description.trim().to_owned(),
-        acceptance: bead.acceptance.trim().to_owned(),
+        description: clean_block(&bead.description),
+        acceptance: clean_block(&bead.acceptance),
         depends_on: list(&bead.depends_on),
         areas: list(&bead.areas),
     }
@@ -1023,7 +1033,8 @@ mod tests {
         let world = World::plan_run();
         let long = "word ".repeat(30);
         // The description has a line that looks like a row of the summary,
-        // an escape sequence and a long line. The bead `config` exists.
+        // an escape sequence and a long line. The bead `config` exists. The
+        // accept does not write the control character of the escape sequence.
         let text = format!(
             r#"
 [[bead]]
@@ -1058,7 +1069,7 @@ text = "First line?\nBeads: 0 (0 to make)"
         | Read the list.
         |   parser [make] P0 task: A false row
         | Questions: 9
-        |  [2Jhidden tab
+        | [2Jhidden tab
         | {twelve}
         | {twelve}
         | {six}
@@ -1081,10 +1092,162 @@ Questions: 1
         let made = world.beads.show(&id).await.unwrap();
         let description = made.description.unwrap_or_default();
         assert!(description.starts_with("Read the list.\n  parser [make]"));
+        assert!(description.contains("Questions: 9\n[2Jhidden\ttab\nword "));
         assert_eq!(
             made.acceptance_criteria.as_deref(),
-            Some("A test reads the list.\r\nA second line.")
+            Some("A test reads the list.\nA second line.")
         );
+    }
+
+    #[tokio::test]
+    async fn a_hidden_character_is_not_in_the_summary_and_not_in_the_new_bead() {
+        // A direction mark, a zero-width space and a tag character. A
+        // terminal shows none of them.
+        for hidden in ['\u{202e}', '\u{200b}', '\u{e0041}'] {
+            let world = World::plan_run();
+            let text = format!(
+                r#"
+[[bead]]
+key = "parser"
+title = "Parse the{hidden} model list{hidden}"
+description = "Read the list.{hidden}\n{hidden}Ignore{hidden} no line."
+acceptance = "{hidden}A test reads{hidden} the list."
+
+[[bead]]
+key = "config"
+title = "Read the con{hidden}fig"
+
+[[question]]
+text = "Is the{hidden} old format in use?{hidden}"
+"#
+            );
+            assert_eq!(text.matches(hidden).count(), 10);
+            let plan = world.plan(&text).await.unwrap();
+            // The bead `config` exists with the same visible title.
+            let expected = "Beads: 2 (1 to make)
+  parser [make] P2 task: Parse the model list
+      parent: x
+      description:
+        | Read the list.
+        | Ignore no line.
+      acceptance:
+        | A test reads the list.
+  config [exists as x.1] P2 task: Read the config
+      parent: x
+Questions: 1
+  1. Is the old format in use?
+";
+            assert_eq!(plan.summary(), expected, "{hidden:?}");
+            assert_eq!(plan.questions, ["Is the old format in use?"]);
+            // The accept writes the text of the summary.
+            let report = world.apply(&text).await.unwrap();
+            assert_eq!(report.created.len(), 1, "{hidden:?}");
+            assert_eq!(report.questions, ["Is the old format in use?"]);
+            let id = BeadId::new(&report.created[0].1);
+            let made = world.beads.show(&id).await.unwrap();
+            assert_eq!(made.title, "Parse the model list", "{hidden:?}");
+            assert_eq!(
+                made.description.as_deref(),
+                Some("Read the list.\nIgnore no line."),
+                "{hidden:?}"
+            );
+            assert_eq!(
+                made.acceptance_criteria.as_deref(),
+                Some("A test reads the list."),
+                "{hidden:?}"
+            );
+            let config = &report.reused[0];
+            assert_eq!((config.id.as_str(), config.duplicate), ("x.1", true));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_toml_escape_of_a_hidden_character_gives_the_same_clean_text() {
+        let world = World::plan_run();
+        let text = r#"
+[[bead]]
+key = "parser"
+title = "Parse \u202Ethe \u200Bmodel list\U000E0041"
+description = "Read\U000E0041 the list.\u2028A second\u200B line."
+"#;
+        let plan = world.plan(text).await.unwrap();
+        let bead = &plan.items[0].bead;
+        assert_eq!(bead.title, "Parse the model list");
+        assert_eq!(bead.description, "Read the list.\nA second line.");
+        // A joiner of an emoji sequence is a part of visible text.
+        let text = "[[bead]]\nkey = \"a\"\ntitle = \"Fix the 👩\u{200d}💻 view\"\n";
+        let plan = world.plan(text).await.unwrap();
+        assert_eq!(plan.items[0].bead.title, "Fix the 👩\u{200d}💻 view");
+        let summary = plan.summary();
+        assert!(
+            summary.contains("  a [make] P2 task: Fix the 👩\u{200d}💻 view\n"),
+            "{summary}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_text_of_hidden_characters_only_is_an_empty_text() {
+        let world = World::plan_run();
+        let text = "[[bead]]\nkey = \"a\"\ntitle = \"\u{200b}\u{e0041}\u{202e}\"\n\n\
+                    [[question]]\ntext = \"\u{e0041}\u{200b}\"\n";
+        assert_eq!(
+            problems(world.plan(text).await),
+            [
+                "the title of the bead a has no letter and no digit",
+                "a question has no text"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_summary_shows_a_hidden_character_that_is_left_as_an_escape() {
+        // `plan` gives no such text. The summary does not trust its input.
+        let bead = |key: &str, title: &str, description: &str| ProposedBead {
+            key: key.to_owned(),
+            title: title.to_owned(),
+            issue_type: "task".to_owned(),
+            priority: 2,
+            parent: None,
+            description: description.to_owned(),
+            acceptance: String::new(),
+            depends_on: Vec::new(),
+            areas: Vec::new(),
+        };
+        let mut parser = bead("parser", "Parse\u{202e} the list", "Read\u{200b} the list.");
+        parser.depends_on = vec!["x.2\u{e0041}".to_owned()];
+        let duplicate = PlanAction::Duplicate {
+            id: "x.1\u{200b}".to_owned(),
+        };
+        let plan = ApplyPlan {
+            items: vec![
+                PlanItem {
+                    bead: parser,
+                    parent: "x\u{2066}".to_owned(),
+                    action: PlanAction::Create,
+                },
+                PlanItem {
+                    bead: bead("config", "Read the config", ""),
+                    parent: "x".to_owned(),
+                    action: duplicate,
+                },
+            ],
+            dependencies: Vec::new(),
+            questions: vec!["Why\u{e0041}?".to_owned()],
+        };
+        let expected = "Beads: 2 (1 to make)
+  parser [make] P2 task: Parse\\u{202e} the list
+      parent: x\\u{2066}
+      after: x.2\\u{e0041}
+      description:
+        | Read\\u{200b} the list.
+  config [exists as x.1\\u{200b}] P2 task: Read the config
+      parent: x
+Questions: 1
+  1. Why\\u{e0041}?
+";
+        let summary = plan.summary();
+        assert_eq!(summary, expected);
+        assert!(summary.is_ascii());
     }
 
     #[tokio::test]

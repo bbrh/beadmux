@@ -27,6 +27,7 @@ pub mod proposal;
 pub mod run;
 pub mod select;
 pub mod start_point;
+mod text;
 
 use std::path::PathBuf;
 
