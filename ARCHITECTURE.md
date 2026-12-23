@@ -103,7 +103,8 @@ or `opencode`. `bdm` calls each one as a child process. The agent calls `bd`
 itself, to read and close its bead. Only Claude Code runs `bdm hook` (8.5).
 For Codex and OpenCode, pane parsing gives the status (8.6). `git` and the
 optional GitHub CLI `gh` push a session branch and open its pull request on
-the host (8.15).
+the host (8.15). The optional Vercel CLI `vercel` lists the deployments of a
+project on Vercel (8.21).
 
 ## 4. Process model
 
@@ -182,6 +183,8 @@ beadmux/
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report (8.21)
+│   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.21)
+│   │       ├── vercel.rs       # the Vercel source of the deployments: the link file and `vercel list` (8.21)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
@@ -205,6 +208,7 @@ beadmux/
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
 │               ├── decisions.rs # the decision inbox: rows and text (8.22); the keys are in app/decisions.rs, the drawing in view/decisions.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
+│               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
@@ -218,8 +222,8 @@ beadmux/
 
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
 JSON output and journal records in `beadmux-beads`, and in `beadmux-core` the
-pane captures of Claude Code, Codex and OpenCode and the Claude Code hook
-input.
+pane captures of Claude Code, Codex and OpenCode, the Claude Code hook
+input and the output of `vercel list --json` (8.21).
 
 ### Main dependencies
 
@@ -3346,8 +3350,9 @@ title row shows it. A missing `gh`, and a repository without a remote on a
 GitHub host (`pr_list::is_unavailable`), remove the section and stop the
 loads until `R` or the next pull request of `u`.
 
-**The section.** The section is below `◷ Activity` (9.15) and above
-the rule.
+**The section.** The section is below the last row of the project
+section and above the rule. The last row is `▲ Deployments` (9.16) when
+the project section shows it, else `◷ Activity` (9.15).
 
 ```
 ▾ Pull requests · mine · 3 open
@@ -3367,7 +3372,7 @@ the rule.
   panel. The pull request rows get the room that the project rows do not
   need, and at least half of the room. Each section shows a window of rows
   around its selected row.
-- `j` `k` go from `◷ Activity` (9.15) to the title row of
+- `j` `k` go from the last row of the project section to the title row of
   the section, through its rows, and to the first bead.
   `App::project_row` is `Some(ProjectRow::PrTitle)` on the title row and
   `Some(ProjectRow::Pr)` on a row of the section. `App::selected_id` is
@@ -4836,6 +4841,175 @@ The key handling of the browser is a pure function of the state, as
 global file and the setting, and sends no request. The view draws only
 text after `safe_text`, and removes each control character that is left.
 
+### 8.21 The deployments of a Vercel project
+
+Some projects are web applications on Vercel. For such a project, the TUI
+shows the deployments of the Vercel project: the builds in progress, the
+production deployments and the preview deployments (9.16). The Vercel CLI
+is the only source of this data.
+
+- `bdm` makes no call of `gh` for the deployments. Vercel writes a GitHub
+  deployment only when the build ends, so the GitHub deployments do not
+  show a build in progress.
+- `bdm` does not read the token of the Vercel CLI and does not call the
+  Vercel API. The Vercel CLI uses its own login.
+
+**The model and the source.** The module `deployments` in `beadmux-core`
+has the model: `Deployment`, `DeploymentState` and `Environment`. The
+model names no hosting service. The module `vercel` is the Vercel source:
+`vercel::detect` finds the link of the project root, and `vercel::list`
+gives the deployments. A second source can use the same model. `bdm` has
+no plugin system for the sources.
+
+**The link.** The Vercel CLI keeps the link of a directory to a Vercel
+project in the link file `.vercel/project.json`. The link file has the
+keys `projectId`, `orgId` and `projectName`. `vercel::detect` reads the
+link file of the project root and gives a `VercelLink`: `project_id`,
+`org_id` and the optional `project_name`.
+
+- `vercel::detect` does no network I/O and starts no program.
+- A repository can contain the link file, so the link file is untrusted
+  data. `vercel::detect` reads only a regular file, and at most 64 KiB of
+  it (`LINK_FILE_LIMIT`). The check of the file type follows a symbolic
+  link.
+- Without a regular file at this path, the result is `None`. A link file
+  that is not valid also gives `None`, and one warning in the log.
+- A valid link file is a JSON object. `projectId` and `orgId` are strings
+  that are not empty. `projectName` is a string or null, or it is
+  missing. A JSON object of more than 64 KiB is not valid, because
+  `vercel::detect` reads only the first 64 KiB.
+- `vercel::detect` replaces each control character of the three values
+  with a space.
+- `bdm` reads the link file only in the project root. A git worktree of
+  the project has no link file when git ignores the directory `.vercel`.
+
+The TUI uses the link as the condition of the row `▲ Deployments`, and
+`project_name` for the panel title (9.16). The Vercel CLI reads the link
+file itself.
+
+**The setting.** `ui.deployments` (11) has two values:
+
+| Value | Effect |
+| --- | --- |
+| `auto` (default) | At the start of the TUI, `bdm` reads the link file. With a link, the project section shows the row `▲ Deployments` (9.16), and `bdm` runs `vercel`. Without a link, `bdm` shows no row and makes no call of `vercel`. |
+| `off` | No row and no call of `vercel`. `bdm` does not read the link file. |
+
+Another value stops `bdm` with an error that names the file. The global
+file and `.bdm.toml` can set the key. The value of `.bdm.toml` overrides
+the value of the global file, as for `ui.pull_requests`.
+`tui::deployments::link` applies the setting and calls `vercel::detect`
+one time, at the start of the TUI. Thus a new link file gives the row
+only at the next start of the TUI.
+
+**The command.** `vercel::list` runs `vercel list --json --limit 50` with
+the project root as the working directory. The Vercel CLI reads the link
+file and gives only the deployments of the linked project. The first call
+comes at the start of the TUI, without a question to the user (the loads
+of 9.16).
+
+- The call uses the `Runner` of 8.15 with `Program::Vercel`: argv
+  elements, never a shell, stdin from `/dev/null` and a time limit of 60
+  seconds. `SystemRunner` starts the program `vercel` from the `PATH`.
+- The limit of 50 deployments is `vercel::LIST_LIMIT`. The Vercel CLI has
+  a default of 20 and a maximum of 100.
+- On success, the exit status is 0 and stdout is one JSON object. Its key
+  `deployments` has one element for each deployment.
+- The Vercel CLI must have the option `--json` of `vercel list`. Version
+  69.8.0 has this option. Version 48.12.1 does not have it.
+
+**The fields.** `bdm` reads these keys of each element of `deployments`.
+Only `createdAt` is necessary. `bdm` ignores the other keys of an element.
+
+| Key of the Vercel CLI | Field of `Deployment` | Rule |
+| --- | --- | --- |
+| `id` | `id` | The highlight of the panel follows this id (9.16). |
+| `url` | `url` | The Vercel CLI gives the host name. `bdm` adds `https://` when the text has no scheme. |
+| `name` | `project` | The name of the Vercel project. |
+| `state` | `state` | See the states below. |
+| `target`, `customEnvironment.slug` | `environment` | See the environments below. |
+| `current` | `current` | `true` on the current production deployment. |
+| `createdAt` | `created_at` | Milliseconds since the Unix epoch. |
+| `buildingAt` | `building_at` | The start of the build, in milliseconds since the Unix epoch. A build that did not start has no value. |
+| `ready` | `ready_at` | The time when the deployment became ready, in milliseconds since the Unix epoch. |
+| `meta.githubCommitRef` | `branch` | The git branch of the commit. |
+| `meta.githubCommitSha` | `commit` | The full id of the git commit. |
+| `meta.githubCommitMessage` | `commit_subject` | The first line of the commit message. |
+| `meta.githubPrId` | `pull_request` | The number of the pull request. The Vercel CLI gives the number as text. |
+| `creator.username` | `creator` | The panel does not show this field. |
+
+`vercel::list` reads only these four keys of `meta`. A deployment without
+them has no branch, no commit, no commit message and no pull request.
+Empty text gives no value. A row without `createdAt`, or with a
+`createdAt` that is not a number, makes the full list fail with
+`VercelError::Output`.
+
+`vercel::list` sorts the deployments by `created_at`, the newest first.
+The text of a deployment comes from Vercel, so it is untrusted text.
+`vercel::list` replaces each control character of the text with a space.
+
+**The states.** The key `state` gives the `DeploymentState`:
+
+| `state` | `DeploymentState` | In progress |
+| --- | --- | --- |
+| `QUEUED` | `Queued` | Yes |
+| `INITIALIZING` | `Initializing` | Yes |
+| `BUILDING` | `Building` | Yes |
+| `READY` | `Ready` | No |
+| `ERROR` | `Error` | No |
+| `CANCELED` | `Cancelled` | No |
+| Other text, for example `BLOCKED` | `Other(<text>)` | No |
+
+`DeploymentState::in_progress` gives the last column. `bdm` keeps a state
+that it does not know as text, and the panel shows the text. The recorded
+output of Vercel CLI 69.8.0 has only the states `READY` and `BLOCKED`. The
+other names come from the help text of the Vercel CLI and from the Vercel
+documentation.
+
+**The environments.** The keys `target` and `customEnvironment` give the
+`Environment`. The first rule that applies gives the value:
+
+1. `target` is `production`: `Production`, also when the element has a
+   `customEnvironment`.
+2. `customEnvironment.slug` is not empty: `Custom(<slug>)`.
+3. Else: `Preview`.
+
+**The errors.** `vercel::list` returns a `VercelError`:
+
+| Error | Cause |
+| --- | --- |
+| `NotInstalled` | The program `vercel` is not on the `PATH`. |
+| `NoJson` | The call failed, and its stderr has the text `unknown or unexpected option: --json`. The Vercel CLI is too old. |
+| `Failed` | The exit status is not 0. When stdout is a JSON object with the keys `status` and `message`, the message of the error is the value of `message`. Else the message is the stderr, or `the exit status is not 0` for an empty stderr. |
+| `Output` | The exit status is 0, but stdout is not a JSON object with the key `deployments`, or an element is not valid. |
+| `Timeout` | The call did not end in 60 seconds. |
+| `Run` | The program did not start, for a cause other than a missing program. |
+
+`vercel::is_unavailable` is true for `NotInstalled` and `NoJson`: `bdm`
+cannot list the deployments until the user changes the Vercel CLI. Then
+the row shows `not available`, the panel shows the reason, and the loads
+stop until `R` (9.16). After each other error, the TUI keeps the last
+list and the loads continue.
+
+Vercel CLI 48.12.1 gives the exit status 1, an empty stdout and the stderr
+`Error: unknown or unexpected option: --json`. In a directory without a
+link, Vercel CLI 69.8.0 gives the exit status 1. Its stdout is then a JSON
+object with the keys `status`, `reason` and `message`. `bdm` does not run
+`vercel` without the link file, but a link can be out of date. The output
+of a Vercel CLI without a login is not recorded.
+
+Limits:
+
+- `bdm` shows only the Vercel project that the link file of the project
+  root names. `bdm` does not read a repository link (`.vercel/repo.json`),
+  and it does not find a Vercel project in a subdirectory.
+- The list has at most 50 deployments, the newest first. `bdm` loads no
+  second page.
+- `bdm` shows no build logs.
+- `bdm` has no action on a deployment: no redeploy, no promote and no
+  cancel. `bdm` does not open a deployment in a browser.
+- `bdm` has no command that gives the deployments to an agent.
+- `bdm doctor` does not check the Vercel CLI.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -4870,6 +5044,7 @@ enum Msg {                               // extract
     TerminalStarted(TerminalView),
     MapReady(Arc<BeadMap>),              // the map of the beads (9.13)
     MergedPrs { scope: PrScope, result: Result<Vec<MergedPullRequest>, String> }, // Activity (9.15)
+    Deployments(Result<Vec<Deployment>, DeploymentsError>), // the deployments of the project (9.16)
 }
 
 enum Cmd {                               // extract
@@ -4898,6 +5073,7 @@ enum Cmd {                               // extract
     StopTerminal(String),
     LayoutMap { docs: Vec<MapDoc>, fresh: bool }, // the layout of the map of the beads (9.13)
     LoadMergedPrs { scope: PrScope, since: NaiveDate }, // Activity (9.15)
+    LoadDeployments,                     // runs `vercel list` in the project root (8.21, 9.16)
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -4945,11 +5121,12 @@ Tests call `update` directly with messages. They do not need a terminal,
   emoji do not have a stable width.
 - The panel that gets the keys has its border in the accent color. The
   right panel gets the keys in the live focus (9.4), in the diff view
-  (8.19) and during the focus on the map (9.13) or the Activity panel
-  (9.15). `App::right_has_keys` gives this state. Else the tree panel
-  gets the keys. In the wide layout, the separator belongs to both
-  panels, so it always has the accent color. In a one-panel layout, the
-  shown panel has the accent border only when it gets the keys.
+  (8.19) and during the focus on the map (9.13), the Activity panel
+  (9.15) or the Deployments panel (9.16). `App::right_has_keys` gives
+  this state. Else the tree panel gets the keys. In the wide layout, the
+  separator belongs to both panels, so it always has the accent color. In
+  a one-panel layout, the shown panel has the accent border only when it
+  gets the keys.
 
 ### 9.3 Right panel modes
 
@@ -5019,10 +5196,10 @@ terminal too.
   in the tree panel ends the focus first, and then selects the row (9.9).
   `Alt-0` to `Alt-9` also end the focus first, and then select the row
   (9.11). `Alt-Tab` moves the focus to the last pane, to the map of the
-  beads or to the Activity panel (9.12). When the exit key is an `Alt`
-  digit, the exit key wins. An `Alt` digit without a row and `Alt-Tab`
-  without another entry in its history go to the agent, as `M-1` or
-  `M-Tab`.
+  beads, to the Activity panel or to the Deployments panel (9.12). When
+  the exit key is an `Alt` digit, the exit key wins. An `Alt` digit
+  without a row and `Alt-Tab` without another entry in its history go to
+  the agent, as `M-1` or `M-Tab`.
 - When the agent exits, when its session goes away, or when its bead
   leaves the tree, the focus ends with a message. The focus on a terminal
   ends with a message when the terminal ends or its row is not selected.
@@ -5438,9 +5615,11 @@ terminal too.
   their owner, one row for each branch review session (8.17) without an
   owner row, the oldest first, the terminal rows of the section (8.14), the
   row
-  `◇ Map of the beads` (9.13) and the row `◷ Activity` (9.15). The pull
-  request section (8.16) and a rule come next. The sections do not scroll
-  with the beads.
+  `◇ Map of the beads` (9.13) and the row `◷ Activity` (9.15). When the
+  project root has a link to a Vercel project and `ui.deployments` is
+  `auto` (8.21), the row `▲ Deployments` (9.16) is below `◷ Activity`.
+  The pull request section (8.16) and a rule come next. The sections do
+  not scroll with the beads.
 - The title row shows the git state of the project root (8.9):
   `⌂ Project root · main · 3 changed`. A clean project root shows no count.
   A detached `HEAD` shows `detached HEAD`. A long branch name loses its end.
@@ -5501,19 +5680,22 @@ terminal too.
   tree panel. With more project sessions and terminals than lines, the
   section shows a window of rows that contains the selected terminal row,
   else the row of the current project session, also when it is a helper
-  row.
+  row. The row `▲ Deployments` is not in this window. As the map row and
+  `◷ Activity`, it is on the screen at all times.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `j` on
   the last session row or terminal row selects the map. The next `j`
-  selects `◷ Activity`. From there, `j` selects the title row of the pull
-  request section, or the first bead if there is no section. `k` goes
-  through the rows in the opposite direction.
+  selects `◷ Activity`. When the section shows `▲ Deployments`, the next
+  `j` selects that row. From the last of these rows, `j` selects the title
+  row of the pull request section, or the first bead if there is no
+  section. `k` goes through the rows in the opposite direction.
 - `App::project_row` is `None` in the tree,
   `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
   on a session row or the start row, `Some(ProjectRow::Terminal)` on a
-  terminal row, `Some(ProjectRow::Map)` on the map row and
-  `Some(ProjectRow::Activity)` on `◷ Activity`.
+  terminal row, `Some(ProjectRow::Map)` on the map row,
+  `Some(ProjectRow::Activity)` on `◷ Activity` and
+  `Some(ProjectRow::Deployments)` on `▲ Deployments`.
   `App::terminal_row` names the selected terminal, in the
   section and below a bead. The tree keeps its own selection while the
   section is selected.
@@ -5625,7 +5807,8 @@ terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
-  - on `◇ Map of the beads` (9.13) or `◷ Activity` (9.15) selects that row.
+  - on `◇ Map of the beads` (9.13), `◷ Activity` (9.15) or
+    `▲ Deployments` (9.16) selects that row.
   - on a terminal row (8.14) or a session row (9.5) selects that row. A
     click in the tree gives no live focus.
   - on the title row of the pull request section, or on a pull request row
@@ -5882,17 +6065,18 @@ screen, so it causes no redraw.
 
 ### 9.12 The last pane
 
-`Alt-Tab` selects the pane, the map of the beads (9.13) or the Activity
-panel (9.15) that the user used before the current one. `Alt-Tab` on a
-desktop selects the last window in the same way. A pane is a live agent
-session or a terminal (8.14). A second `Alt-Tab` goes back, so the key
-changes between two entries of a history.
+`Alt-Tab` selects the pane, the map of the beads (9.13), the Activity
+panel (9.15) or the Deployments panel (9.16) that the user used before the
+current one. `Alt-Tab` on a desktop selects the last window in the same
+way. A pane is a live agent session or a terminal (8.14). A second
+`Alt-Tab` goes back, so the key changes between two entries of a history.
 
 - An entry of the history (`RecentEntry`) is a pane by its name, the map,
-  or the Activity panel. On the row `◇ Map of the beads`, the entry of the
-  selected row is the map. On the row `◷ Activity`, it is the Activity
-  panel. On other rows, it is the live pane of the row. A row without a
-  live pane has no entry.
+  the Activity panel or the Deployments panel. On the row
+  `◇ Map of the beads`, the entry of the selected row is the map. On the
+  row `◷ Activity`, it is the Activity panel. On the row `▲ Deployments`,
+  it is the Deployments panel. On other rows, it is the live pane of the
+  row. A row without a live pane has no entry.
 - The TUI keeps the used entries, the most recent first, with at most 8
   entries. After each message, the TUI compares the entry of the selected
   row with the entry after the last message. When the entry changes, the
@@ -5904,9 +6088,9 @@ changes between two entries of a history.
   something. A mouse event that the TUI ignores is not an input: for
   example the horizontal wheel, a right click, a click on empty space,
   the wheel under a dialog, or the wheel over the map. The wheel over the
-  Activity panel is an input only during the focus on the panel. A key
-  release, a modifier key alone, a mouse move and a message of a background
-  task are not inputs.
+  Activity panel or the Deployments panel is an input only during the
+  focus on the panel. A key release, a modifier key alone, a mouse move
+  and a message of a background task are not inputs.
 - A move by rows is `j` `k`, `J` `K`, the arrows, `↑` `↓` in the filter, and
   the wheel over the tree. Thus the rows that a move only passes do not
   go into the history.
@@ -5919,20 +6103,23 @@ changes between two entries of a history.
   have a row on the screen: in the project section, in the pull request
   section, or below a bead that the filter shows. The map and the Activity
   panel have no such check, because their rows are always on the screen.
+  The Deployments panel has no such check: a project that has the row
+  `▲ Deployments` has it until the end of the TUI.
 - For a pane, `Alt-Tab` selects the row, expands the ancestors of the
   bead, and shows the Agent view. An agent session of a group (9.5) gets
-  its session row. For the map or the Activity panel, `Alt-Tab` selects
-  its row and shows it in the right panel, also in a one-panel layout.
+  its session row. For another entry, `Alt-Tab` selects its row and shows
+  it in the right panel, also in a one-panel layout.
 - The focus goes with the selection. During the live focus (9.4), or the
-  focus on the map or the Activity panel, `Alt-Tab` ends this focus and
-  selects the row. Then the pane, the map or the Activity panel of the row
-  gets the focus. The agent does not get the key. Without a focus, the tree
-  keeps the keys.
+  focus on the map, the Activity panel or the Deployments panel, `Alt-Tab`
+  ends this focus and selects the row. Then the pane, the map or the panel
+  of the row gets the focus. The agent does not get the key. Without a
+  focus, the tree keeps the keys.
 - When the history has no such entry, the selection and the focus stay.
   During the live focus, the agent gets the key as `M-Tab`. In all other
   conditions, `bdm` shows a message. Thus a program in a terminal can use
   `Alt-Tab` while the history has no other entry. With another entry, the
-  program cannot get `Alt-Tab`.
+  program cannot get `Alt-Tab`. The message names Deployments only when
+  the project section shows the row `▲ Deployments`.
 - A dialog takes `Alt-Tab` for itself.
 - The terminal sends `Alt-Tab` as `ESC` and `Tab`, or in the kitty
   keyboard protocol as `CSI 9;3u`. A desktop that uses `Alt-Tab` to change
@@ -6096,12 +6283,13 @@ the exit key (9.4).
   true in the narrow layout and in the mode, and the keys of the narrow
   layout apply: `Tab` changes the panel, and `Esc` in the right panel goes
   back to the tree panel. Thus a change of the active panel shows the other
-  panel on the full screen. When `Tab` hides the map or the Activity panel,
-  its focus ends. Only the full-screen key ends the mode.
+  panel on the full screen. When `Tab` hides the map, the Activity panel or
+  the Deployments panel, its focus ends. Only the full-screen key ends the
+  mode.
 - At the key, the right panel is the active panel while it has the keys:
   during the live focus (9.4), in the diff view (8.19) and during the focus
-  on the map (9.13) or the Activity panel (9.15). Else the tree panel is
-  the active panel.
+  on the map (9.13), the Activity panel (9.15) or the Deployments panel
+  (9.16). Else the tree panel is the active panel.
 - The key stays in `bdm` during the live focus, so the agent does not get
   it. Claude Code and a shell use `Ctrl-z` to suspend a program. An
   operator who needs `Ctrl-z` in a pane sets another key. When the key is
@@ -6199,6 +6387,224 @@ when a load adds rows above it.
   next focus starts at the same item.
 - `Esc` or the exit key (9.4) ends the focus. The row stays selected.
   In a one-panel layout, the tree shows again.
+
+### 9.16 The Deployments panel
+
+The project section can show the row `▲ Deployments` below `◷ Activity`
+(9.7). The row shows when the project root has a link to a Vercel project
+and `ui.deployments` is `auto` (8.21). `App::deployments_shown` gives this
+condition. The condition does not change until the end of the TUI.
+
+On the row, `App::selected_id` is `None`, so the bead keys and the agent
+keys do nothing. The right panel shows the deployments of the linked
+project. It has no view tabs.
+
+`tui/deployments.rs` has the state (`DeploymentsState`), the row, the
+panel and the loads. `tui/app/deployments.rs` has the keys of the focus.
+
+**The summary on the row.** The row shows one summary of the list at its
+right side, when the row has room for it. The first condition that applies
+gives the summary:
+
+| Condition | Summary |
+| --- | --- |
+| The list is not available (see the loads). | `not available`, dim. |
+| `bdm` has no list, and the last load failed. | `error`, red. |
+| `bdm` has no list, and no load failed. | `loading…`, faint. |
+| One deployment or more is in progress. | `◌ <n> building`, amber. `<n>` is the number of deployments in progress, of all environments. |
+| The newest production deployment has the state `Error`. | `✕ failed`, red. |
+| A production deployment is the current one. | `✓ <age>`: the age of the current production deployment, in the units of 9.8. |
+| No condition applies, for example for an empty list. | No summary. |
+
+**The groups.** The function `groups` puts each deployment of the list in
+one group at most. Each group has the newest deployment first, and a group
+without deployments does not show. A heading shows the name of the group
+and the number of its items, for example `Production · 3`.
+
+| Group | Deployments |
+| --- | --- |
+| `In progress` | All deployments in progress (`DeploymentState::in_progress`, 8.21), of each environment. |
+| `Production` | The production deployments that are not in progress: the current production deployment first, then the newest ones. The group has at most 5 items (`PRODUCTION_ROWS`). |
+| `Preview` | The other deployments that are not in progress: the newest deployment of each branch in each environment. A deployment of a custom environment is in this group. The deployments without a branch count as one branch. |
+
+Thus a production deployment in progress shows only in `In progress`, and
+an older deployment of a branch does not show.
+
+**The title.** The panel title shows `Deployments`, the project name, the
+state of the last load and the number of items of each group that shows:
+` Deployments · webapp · stale · 2 in progress · 3 production · 4 preview `.
+
+- The project name is `projectName` of the link file, else the project
+  name of the newest deployment. The title shows the name only when it has
+  room for the name.
+- After an error, the state of the last load is `stale` when `bdm` has a
+  list, else `error`. When the list is not available, the state is
+  `not available`. After a load without an error, the title shows no
+  state.
+
+**The items.** An item has two lines. The first line shows the state
+glyph, the branch, the number of the pull request, the commit and the
+commit message. It shows the first 7 characters of the commit and the
+first line of the commit message. The right columns come next: the mark,
+the state word, the time and the build time. The second line shows the URL
+in a faint style. An item without a URL has one line.
+
+```text
+In progress · 2
+  ◌ main 4c1d9e2 Add the price page                production queued   10s
+    https://webapp-k3x9a1b2c-example-team.vercel.app
+  ◌ feat/login #61 8a02f7b Check the token                    building 59s
+    https://webapp-p7q2m4n8d-example-team.vercel.app
+Production · 2
+  ✓ main 3f2c1ab Fix the footer link                     current 08:04 52s
+    https://webapp-h5t8w2r6f-example-team.vercel.app
+  ✕ main b71e440 Update the build script                            1d  8s
+    https://webapp-c9v1z3x7g-example-team.vercel.app
+Preview · 4
+  ✓ bead/bdtest-a91 #57 9d81e0c Fix typo in footer               09:34 52s
+    https://webapp-m2n4b6v8h-example-team.vercel.app
+  ✓ dev e5a9d13 Merge the release                  dev              1d 52s
+    https://webapp-q1w3e5r7j-example-team.vercel.app
+  ⊘ feat/old 27c6b08 Try a second store                cancelled    3d
+    https://webapp-a2s4d6f8k-example-team.vercel.app
+  ? feat/example #48 d40f9a5 Change the theme          BLOCKED    107d
+    https://webapp-z9x7c5v3l-example-team.vercel.app
+```
+
+The state gives the state glyph and the state word:
+
+| State | State glyph | State word |
+| --- | --- | --- |
+| In progress | `◌`, amber | `queued`, `initializing` or `building` |
+| `Ready` | `✓`, green | None. |
+| `Error` | `✕`, red. The full first line is red. | None. |
+| `Cancelled` | `⊘`, dim | `cancelled` |
+| A state that `bdm` does not know | `?`, dim | The text of the state, for example `BLOCKED`. An empty text gives `unknown`. |
+
+- The mark is `current` on the current production deployment,
+  `production` on a production deployment in progress, or the name of a
+  custom environment.
+- For a deployment in progress, the time is the time since the start of
+  the build: `52s`, `1m04s` or `1h02m`. When the build did not start, it
+  is the time since the creation.
+- For another deployment, the time is the local time of its creation, for
+  example `08:04`. When the creation is not of the current local day, the
+  time is the age in the units of 9.8.
+- The build time is the time from `building_at` to `ready_at`, in the
+  format of the time of a deployment in progress. A deployment without one
+  of the two times has no build time.
+- A branch name has at most 24 columns (`MAX_BRANCH`). A long branch name
+  and a long commit message lose their end.
+- The right columns have the same widths for all items of one group. The
+  left part of an item gets 24 columns or more (`MIN_LEFT`). Without this
+  room, the group hides the build time, then the mark, then the state
+  word. The time stays.
+
+Before the first result, the panel shows `Loading the deployments…`. An
+empty list shows `The project has no deployments.`. When the panel has
+more lines than its height, the bottom border shows `↓ <n> more`.
+
+**The loads.** `App::sync_deployments` sends `Cmd::LoadDeployments` at the
+start of the TUI. The time from a result to the next load has two values:
+
+- 10 seconds (`ACTIVE_INTERVAL`) while a deployment of the list is in
+  progress, or while the panel is on the screen.
+- 60 seconds (`IDLE_INTERVAL`) at other times.
+
+A build can take less than 60 seconds, so the 60-second cycle alone can
+miss a full build. The panel is on the screen when the row is selected and
+the screen shows the right panel (`App::deployments_visible`). In a
+one-panel layout, the panel is not on the screen while the screen shows
+the tree panel. One load runs at a time. A project without the row starts
+no load.
+
+The executor runs `vercel::list` (8.21) with `SystemRunner` in a
+background task, and sends the result as `Msg::Deployments`.
+`DeploymentsState::on_result` uses the result:
+
+- A list replaces the last list and clears the error.
+- An error keeps the last list, and the loads continue. The title shows
+  `stale`, and the panel shows `Cannot list the deployments: <error>` in
+  red above the groups. Without a list, the title shows `error`, and the
+  panel shows only this text. The status bar shows the same text one time.
+  A load that fails with the error text of the load before gives no second
+  message.
+- An error of `vercel::is_unavailable` (8.21) removes the list and stops
+  the loads. The panel shows `The deployments are not available:
+  <reason>.` and `Press R to load the deployments again.`. The status bar
+  shows no message.
+- The text of an error can be the stderr of the Vercel CLI. Thus `bdm`
+  makes one line of it, without control characters and with at most 240
+  columns (`MAX_ERROR`).
+
+`R` loads the list again, also when the list is not available. An `R`
+while a load runs loads the list again after the result. A tick draws the
+screen again only when a time on the row or in the panel changed.
+
+**The focus.** `Enter` on the row or a click in the panel gives the focus
+to the panel (`DeploymentsState::focus`). In a one-panel layout, `Enter`
+also shows the right panel. When `Alt-Tab` goes to the panel during
+another focus, the panel gets the focus (9.12). The view, the keys and the
+mouse use the same lines. A band in the selection color shows the lines of
+the highlighted item, and the URL of this item is brighter.
+
+| Key | Action |
+| --- | --- |
+| `j` `k`, `↓` `↑` | Go to the next or previous item. |
+| `PgUp` `PgDn`, the wheel | Move the highlight 3 items. |
+| `Ctrl-u` `Ctrl-d` | Move the highlight one item for each line of a half page. |
+| `Enter` | Select the bead or the pull request of the highlighted deployment in the tree (see below). |
+| `y` | Copy the URL of the highlighted deployment to the clipboard (`Cmd::Copy`, 9.9). For a deployment without a URL, the message `The deployment has no URL.` shows. |
+| `Esc`, the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. The row stays selected. In a one-panel layout, the tree panel shows again. |
+| `Tab` in a one-panel layout | End the focus and show the tree panel. The row stays selected. |
+
+Other keys work as in the tree view, for example `R` and the full-screen
+key (9.14). With two panels, `Tab` does nothing, because the panel has no
+second view. Without the focus, the wheel over the panel does nothing.
+
+- The first focus highlights the first item. A click on a line of an item
+  highlights the item. A click on another line keeps the highlight.
+- `DeploymentsState` keeps the id of the highlighted deployment. Thus the
+  highlight stays on its deployment when a load changes the lines above
+  it. When the new list does not have the deployment, the first item gets
+  the highlight.
+- The panel scrolls by lines, and only to keep the lines of the
+  highlighted item on the screen. On the first item, the panel starts at
+  its first line, so the heading above the item shows.
+- In a panel without items, the panel keeps the focus and the keys of the
+  highlight do nothing.
+- `App::sync_deployments` ends the focus when the row is not selected, or
+  when the right panel is not on the screen.
+
+`Enter` on an item uses the branch and the pull request number of the
+deployment. The first step that applies gives the result:
+
+1. `pr_list::linked_bead` finds the bead of the branch, with the branch
+   rules of 8.16: the session record with that branch, else the branch
+   name. When the snapshot has the bead, the tree selects the bead and
+   expands its ancestors, and the focus ends. For a closed bead, the tree
+   shows the closed beads. When the filter of the tree hides the bead, the
+   message `The filter of the tree hides <id>.` shows, and the panel keeps
+   the focus.
+2. When the pull request of the deployment has a row (8.16), the tree
+   selects this row in the pull request section, and the focus ends. A
+   section with hidden rows shows its rows first.
+3. Else a message shows, and the panel keeps the focus: `The deployment
+   has no bead, and pull request #<n> has no row.` or `The deployment has
+   no bead and no pull request.`
+
+After `Enter` on an item, `Alt-Tab` goes back to the row (9.12). The next
+focus starts at the same item.
+
+**The hints and the help.** On the row, the status bar shows
+`⏎ focus Deployments`, `R reload`, `/ filter` and `q quit`. In a one-panel
+layout, it also shows `tab view`. In the focus, the status bar shows
+`j k move`, `⏎ select in the tree`, `y copy URL` and `esc back`. The help
+has the group `Deployments` after the group `Activity`.
+
+**Not in this version.** The limits of 8.21 apply. The panel shows no
+build logs and has no action on a deployment. The filter of the tree does
+not change the panel.
 
 ## 10. Persistence and start-up
 
@@ -6338,6 +6744,7 @@ mouse = true                   # read the mouse: clicks select rows, tabs and pa
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off; bdm prs lists all authors only with all or --all
+deployments = "auto"           # the row ▲ Deployments of a project root with a link to a Vercel project (8.21, 9.16): auto or off; off: no row and no call of vercel
 number_hints = "auto"          # the numbers of Alt-0 to Alt-9 in the tree (9.11): auto (while Alt is held), always or never
 diff_filter = ["delta"]        # the program that colors the diff view (8.19), "{width}" is the panel width; []: plain colors; only the global file sets it
 
@@ -6438,6 +6845,8 @@ escape applies to the system prompt of a project session.
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
+| Unit | The Vercel source of the deployments (8.21): the link file, the call, the fields, the states, the environments, the control characters, the order and the errors. The setting `ui.deployments`: the two files, and a value that is not valid. | A fake runner, a fake `vercel` script, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
+| Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the groups, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, `Enter` on an item, `y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 | Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |
@@ -6446,9 +6855,9 @@ escape applies to the system prompt of a project session.
 | Unit | The Delegate window (8.21): the keys of the start form and of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
 | Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff and `delegate.enabled = false`. | The binary with a fake `bd` script, the fake agent and a private tmux server. |
 
-The tests never start the real `claude`, and never show a real desktop
-notification. The tests of the conversation history never read a real
-conversation file.
+The tests never start the real `claude` or the real `vercel`, and never
+show a real desktop notification. The tests of the conversation history
+never read a real conversation file.
 
 ## 14. Phases
 

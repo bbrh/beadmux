@@ -33,6 +33,7 @@ mouse = true            # false: bdm does not read the mouse, and the terminal k
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
 pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh, also not for the merged pull requests of the worktree state; the section shows only for review agents of a pull request that is not in the list)
+deployments = "auto"    # the row ▲ Deployments of a project on Vercel: auto (the row shows when the project root has .vercel/project.json) or off (no row, no call of vercel)
 number_hints = "auto"   # the numbers of Alt-0 to Alt-9 in the tree: auto (while Alt is held, needs the kitty keyboard protocol), always or never
 diff_filter = ["delta"] # the program that colors the diff view (`d`), with its arguments; it reads the patch of one file and writes text with ANSI colors; "{width}" is the width of the right panel, and delta gets --paging=never and --width; []: plain colors; only the global file sets it
 
@@ -65,6 +66,20 @@ start of the workspace. The kept sort mode wins until the value of
 `beads.sort` changes. A value that is not a sort mode gives `default`,
 without a warning. A `.bdm.toml` can also set `beads.sort`. See
 [The sort modes](keys.md#the-sort-modes).
+
+The setting `ui.deployments` applies to the row `▲ Deployments` of the
+section `⌂ Project root`. See
+[The Deployments panel](guide.md#the-deployments-panel).
+
+| Value | Effect |
+| --- | --- |
+| `auto` (default) | The row shows when the project root has the file `.vercel/project.json`. Then `bdm` runs `vercel list --json --limit 50` in the project root. Without the file, `bdm` shows no row and does not run `vercel`. |
+| `off` | `bdm` shows no row and does not run `vercel`. |
+
+Another value stops `bdm` with an error that names the file. A `.bdm.toml`
+can also set `ui.deployments`, and its value overrides the value of the
+global file. `bdm` reads the setting and the file `.vercel/project.json`
+one time, at the start of the TUI.
 
 The setting `agents.<id>.model` applies to each start: a bead, a pull
 request and a project session. The start window (`t`) and
@@ -173,6 +188,10 @@ The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 - Optional: the GitHub CLI `gh`, for `bdm pr` and the `u` key. Log in with
   `gh auth login`, and give the repository a remote `origin`. `bdm doctor`
   shows `gh` and its login, and a missing `gh` gives only a warning.
+- Optional: the Vercel CLI `vercel`, for the Deployments panel of a project
+  on Vercel. The Vercel CLI must have `vercel list --json`: version 69.8.0
+  has it, and version 48.12.1 does not have it. Log in with `vercel login`.
+  `bdm doctor` does not check the Vercel CLI.
 - Rust 1.90 or later to build `bdm`.
 
 To install `bdm` from a clone, not from the repository URL:

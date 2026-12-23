@@ -12,7 +12,8 @@ shows the tree of beads. A bead with an agent has a status marker. The right
 panel shows the description of the selected bead, or the live terminal
 output of its agent. The panel that gets the keys has a border in the
 accent color: the tree panel, or the right panel during the focus on an
-agent, a terminal, the map or the Activity panel, and in the diff view.
+agent, a terminal, the map, the Activity panel or the Deployments panel,
+and in the diff view.
 
 ```
 ┌ beads · 9 open · 2 agents ──────────────────┬ bdtest-hkd.2 · Session store ──── Agent │ Details ┐
@@ -118,11 +119,12 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
   keeps the name of an agent session in its record in the session store,
   and the name of a terminal in an option of its tmux session. The name of
   a terminal ends with the terminal. See ARCHITECTURE 9.5.
-- Go back to the last agent, terminal, map of the beads or Activity panel
-  with `Alt-Tab`. A second `Alt-Tab` goes back again, so the key changes
-  between two of them, for example two agents, or an agent and the map.
-  During the focus, the focus goes with the selection. The rows that `j`
-  `k` only pass do not count. See [keys.md](keys.md#the-last-pane).
+- Go back to the last agent, terminal, map of the beads, Activity panel or
+  Deployments panel with `Alt-Tab`. A second `Alt-Tab` goes back again, so
+  the key changes between two of them, for example two agents, or an agent
+  and the map. During the focus, the focus goes with the selection. The
+  rows that `j` `k` only pass do not count. See
+  [keys.md](keys.md#the-last-pane).
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting
@@ -562,6 +564,164 @@ Beads. The beads that wait for the answer are not ready in `bd ready`.
 Without a question, you have no additional step.
 [decisions.md](decisions.md) gives the record format, all commands, the
 exit codes, and the rules for when an agent must ask.
+
+## The Deployments panel
+
+The Deployments panel shows the deployments of a project on Vercel: the
+builds in progress, the production deployments and the preview
+deployments. `bdm` shows only the Vercel project that the project root
+links.
+
+### When the row shows
+
+`bdm` shows the row `▲ Deployments` below `◷ Activity` in `⌂ Project root`
+only when the project root has the file `.vercel/project.json`. The Vercel
+CLI writes this file when it links a directory to a Vercel project, for
+example with `vercel link`. Without the file, `bdm` shows no row and does
+not run `vercel`.
+
+`bdm` reads the file one time, at its start. After a new link, start `bdm`
+again. A file that is not valid gives no row, and `bdm` writes a warning
+to its log. The setting `ui.deployments = "off"` removes the row and the
+calls of `vercel` (see [configuration.md](configuration.md)).
+
+### The Vercel CLI
+
+`bdm` gets the deployments from the Vercel CLI. It runs
+`vercel list --json --limit 50` in the project root, with your Vercel
+login. `bdm` does not read the token of the Vercel CLI, does not call the
+Vercel API, and does not call `gh` for this panel.
+
+- Install the Vercel CLI (`vercel`) on the `PATH`, and log in with
+  `vercel login`.
+- The Vercel CLI must have `vercel list --json`. Version 69.8.0 has it.
+  Version 48.12.1 does not have it.
+- When the Vercel CLI is missing or too old, the row shows
+  `not available`, and the panel shows the reason. Install or update the
+  Vercel CLI, then press `R`.
+
+### The row and the groups
+
+The row shows one summary of the deployments at its right side:
+
+```text
+◷ Activity
+▲ Deployments                      ◌ 2 building
+```
+
+| Summary | Meaning |
+| --- | --- |
+| `◌ 2 building` | 2 deployments are in progress. |
+| `✕ failed` | The newest production deployment failed. |
+| `✓ 2h` | The current production deployment is 2 hours old. |
+| `loading…` | `bdm` has no list, and the load did not end. |
+| `error` | `bdm` has no list, and the last load failed. |
+| `not available` | The Vercel CLI is missing or too old. |
+
+A row without a summary tells that the list has no current production
+deployment. A narrow tree panel can also hide the summary.
+
+Select the row to see the deployments in the right panel:
+
+```text
+In progress · 2
+  ◌ main 4c1d9e2 Add the price page                production queued   10s
+    https://webapp-k3x9a1b2c-example-team.vercel.app
+  ◌ feat/login #61 8a02f7b Check the token                    building 59s
+    https://webapp-p7q2m4n8d-example-team.vercel.app
+Production · 2
+  ✓ main 3f2c1ab Fix the footer link                     current 08:04 52s
+    https://webapp-h5t8w2r6f-example-team.vercel.app
+  ✕ main b71e440 Update the build script                            1d  8s
+    https://webapp-c9v1z3x7g-example-team.vercel.app
+Preview · 2
+  ✓ bead/bdtest-a91 #57 9d81e0c Fix typo in footer               09:34 52s
+    https://webapp-m2n4b6v8h-example-team.vercel.app
+  ✓ dev e5a9d13 Merge the release                            dev    1d 52s
+    https://webapp-q1w3e5r7j-example-team.vercel.app
+```
+
+A deployment is in one group only. A group without deployments does not
+show.
+
+| Group | Deployments |
+| --- | --- |
+| `In progress` | All deployments in progress, also those of the production environment. |
+| `Production` | The current production deployment first, then the newest production deployments. The group shows at most 5 deployments. |
+| `Preview` | The other deployments that are not in progress: for each branch, the newest deployment of each environment. A deployment of a custom environment shows the name of its environment, for example `dev`. |
+
+Each deployment has two lines. The first line shows the state, the branch,
+the number of the pull request, the commit and the first line of the
+commit message. The second line shows the URL. The title of the panel
+shows the project name and the number of deployments in each group.
+
+- `✓` marks a ready deployment, and `✕` a failed deployment. The line of a
+  failed deployment is red. `⊘` marks a cancelled deployment.
+- `?` marks a state that `bdm` does not know, and the line shows the name
+  of the state, for example `BLOCKED`.
+- `current` marks the current production deployment.
+- A deployment that is not in progress shows the local time of its
+  creation, or its age when the creation was not today. The build time
+  comes next, for example `52s`.
+- A narrow panel hides the build time first, then the mark, then the
+  state word.
+
+### A build in progress
+
+A deployment is in progress while its state is queued, initializing or
+building. Such a deployment shows `◌` in the group `In progress`, with the
+word `queued`, `initializing` or `building`. The time is the time since
+the start of the build. Before the start of the build, it is the time
+since the creation of the deployment. A production deployment in progress
+has the mark `production`.
+
+The row `▲ Deployments` shows the number of deployments in progress, for
+example `◌ 2 building`. Thus you see a build also when another row is
+selected.
+
+`bdm` loads the list at its start. While a deployment is in progress, or
+while the panel is on the screen, `bdm` loads the list again 10 seconds
+after each result. At other times, it loads the list again 60 seconds
+after each result. `R` loads the list at once.
+
+When a load fails, the panel keeps the last list and shows the error above
+the groups. The title of the panel shows `stale`, and the status bar shows
+the error one time.
+
+### The focus
+
+Press `Enter` on `▲ Deployments` or click in the panel to give it the
+focus. Use `j` and `k` or the down and up arrows to move the highlight
+between the deployments. You can also click a deployment. The highlight
+stays on its deployment when the list loads again.
+
+- Press `Enter` to select the bead of the deployment in the tree. `bdm`
+  finds the bead from the branch of the deployment, as for a pull request.
+  An agent session with that branch gives the bead, else the branch name
+  (`bead/<id>` or `bead/<id>-<n>`) gives it. For a closed bead, `bdm`
+  shows the closed beads. If a filter hides the bead, `bdm` shows a
+  message and the focus stays in the panel.
+- If the deployment has no bead, `Enter` selects the row of its pull
+  request in the section `Pull requests`. If it also has no pull request
+  row, `bdm` shows a message and the focus stays in the panel.
+- Press `y` to copy the URL of the deployment to the clipboard.
+- Press `Alt-Tab` to go back from the tree to the panel. The next focus
+  starts at the same deployment. See [keys.md](keys.md#the-last-pane).
+- Press `Esc` or the exit key (`Ctrl-q`) to go back to `▲ Deployments`.
+
+[keys.md](keys.md#the-deployments-panel) lists all keys of the panel.
+
+### Limits
+
+- The panel shows only the Vercel project that the project root links.
+  `bdm` does not read a repository link (`.vercel/repo.json`), and it does
+  not find a Vercel project in a subdirectory.
+- The panel uses the 50 newest deployments of the project.
+- The panel shows no build logs.
+- The panel has no action on a deployment, for example a redeploy or a
+  cancel.
+
+See ARCHITECTURE 8.21 and 9.16.
 
 ## Worktrees
 
