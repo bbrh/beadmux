@@ -188,7 +188,12 @@ fn bead_hints(app: &App) -> Hints {
         };
     }
     if app.deployments_selected() {
-        let mut set = keymap::DEPLOYMENTS_ROW_HINTS.to_vec();
+        let mut set = if app.deployments.focus {
+            keymap::DEPLOYMENTS_HINTS
+        } else {
+            keymap::DEPLOYMENTS_ROW_HINTS
+        }
+        .to_vec();
         if !app.one_panel() {
             set.retain(|(key, _)| *key != "tab");
         }
