@@ -53,8 +53,8 @@ pub struct DeploymentsLink {
 
 /// The link of the project root to its deployments, at the start of the
 /// TUI. `None` gives no Deployments row and no call of `vercel`: the
-/// setting `ui.deployments` is `off`, or the project root has no link file.
-/// The function reads only the link file.
+/// setting `ui.deployments` is `off`, or the project root has no valid link
+/// file. The function reads only the link file.
 pub fn link(ui: &UiConfig, project_root: &Path) -> Option<DeploymentsLink> {
     match ui.deployments {
         DeploymentsMode::Auto => vercel::detect(project_root).map(|link| DeploymentsLink {
@@ -1069,6 +1069,12 @@ mod tests {
         };
         assert_eq!(link(&auto, dir.path()), None, "no link file");
         std::fs::create_dir(dir.path().join(".vercel")).unwrap();
+        std::fs::write(
+            dir.path().join(".vercel/project.json"),
+            r#"{"projectId":"prj_example/..","orgId":"team_example"}"#,
+        )
+        .unwrap();
+        assert_eq!(link(&auto, dir.path()), None, "an id that is not valid");
         std::fs::write(
             dir.path().join(".vercel/project.json"),
             r#"{"projectId":"prj_example","orgId":"team_example","projectName":"webapp"}"#,

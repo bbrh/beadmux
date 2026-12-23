@@ -184,7 +184,7 @@ beadmux/
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report (8.21)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.21)
-│   │       ├── vercel.rs       # the Vercel source of the deployments: the link file and `vercel list` (8.21)
+│   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.21)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
@@ -4874,18 +4874,28 @@ link file of the project root and gives a `VercelLink`: `project_id`,
   link.
 - Without a regular file at this path, the result is `None`. A link file
   that is not valid also gives `None`, and one warning in the log.
-- A valid link file is a JSON object. `projectId` and `orgId` are strings
-  that are not empty. `projectName` is a string or null, or it is
-  missing. A JSON object of more than 64 KiB is not valid, because
+- A valid link file is a JSON object with the strings `projectId` and
+  `orgId`. A JSON object of more than 64 KiB is not valid, because
   `vercel::detect` reads only the first 64 KiB.
-- `vercel::detect` replaces each control character of the three values
-  with a space.
+- A valid `projectId` or `orgId` has 1 to 128 characters (`ID_LIMIT`).
+  Each character is an ASCII letter, an ASCII digit, `_` or `-`. The
+  Vercel CLI puts the two ids into its API requests, so an id that is not
+  valid gives `None`. `bdm` does not require the prefixes `prj_` and
+  `team_`, because the id of a personal account has another form.
+- A valid `projectName` is a string of 1 to 100 characters
+  (`NAME_LIMIT`). Each character is an ASCII letter, an ASCII digit, `.`,
+  `_` or `-`. A `projectName` that is not valid gives a link without the
+  name, not `None`. The name selects no project, and the panel title can
+  use the name of the newest deployment (9.16).
+- `vercel::detect` changes no value. Thus a `VercelLink` has only values
+  that agree with these rules.
 - `bdm` reads the link file only in the project root. A git worktree of
   the project has no link file when git ignores the directory `.vercel`.
 
 The TUI uses the link as the condition of the row `▲ Deployments`, and
-`project_name` for the panel title (9.16). The Vercel CLI reads the link
-file itself.
+`project_name` for the panel title (9.16). `vercel::list` calls
+`vercel::detect` again for each call of the Vercel CLI (see the private
+directory below).
 
 **The setting.** `ui.deployments` (11) has two values:
 
@@ -4894,18 +4904,19 @@ file itself.
 | `auto` (default) | At the start of the TUI, `bdm` reads the link file. With a link, the project section shows the row `▲ Deployments` (9.16), and `bdm` runs `vercel`. Without a link, `bdm` shows no row and makes no call of `vercel`. |
 | `off` | No row and no call of `vercel`. `bdm` does not read the link file. |
 
-Another value stops `bdm` with an error that names the file. The global
-file and `.bdm.toml` can set the key. The value of `.bdm.toml` overrides
-the value of the global file, as for `ui.pull_requests`.
-`tui::deployments::link` applies the setting and calls `vercel::detect`
-one time, at the start of the TUI. Thus a new link file gives the row
-only at the next start of the TUI.
+Another value in the global file stops `bdm` with an error that names the
+file. `.bdm.toml` can set only `off`. `bdm` ignores each other value of
+`ui.deployments` in `.bdm.toml`, with a warning (11). Thus `off` in the
+global file always wins, and a repository cannot start the calls of
+`vercel`. `tui::deployments::link` applies the setting and calls
+`vercel::detect` one time, at the start of the TUI. Thus a new link file
+gives the row only at the next start of the TUI.
 
-**The command.** `vercel::list` runs `vercel list --json --limit 50` with
-the project root as the working directory. The Vercel CLI reads the link
-file and gives only the deployments of the linked project. The first call
-comes at the start of the TUI, without a question to the user (the loads
-of 9.16).
+**The command.** `vercel::list` runs `vercel list --json --limit 50` in a
+private directory, not in the project root (see below). The Vercel CLI
+reads the link file of the private directory and gives only the
+deployments of the linked project. The first call comes at the start of
+the TUI, without a question to the user (the loads of 9.16).
 
 - The call uses the `Runner` of 8.15 with `Program::Vercel`: argv
   elements, never a shell, stdin from `/dev/null` and a time limit of 60
@@ -4916,6 +4927,70 @@ of 9.16).
   `deployments` has one element for each deployment.
 - The Vercel CLI must have the option `--json` of `vercel list`. Version
   69.8.0 has this option. Version 48.12.1 does not have it.
+
+**The private directory.** A repository controls the files of the project
+root, and the Vercel CLI runs with the Vercel login of the user. Thus the
+project root is not a safe working directory for the Vercel CLI. These
+facts are recorded with Vercel CLI 69.8.0:
+
+- A `vercel.json` that is not valid JSON makes `vercel list` fail. The
+  exit status is 1, and the stderr is
+  `Error: Couldn't parse JSON file <path>/vercel.json.`. Thus the Vercel
+  CLI reads the `vercel.json` of its working directory.
+- A `vercel.ts` in the working directory did not run for `vercel list`.
+- In a directory that has only `.vercel/project.json`,
+  `vercel list --json --limit 1` gives the exit status 0 and the usual
+  JSON object.
+
+Thus each call of `vercel::list` does these steps:
+
+1. It reads the link file of the project root with `vercel::detect`.
+   Without a valid link, it starts no program and returns
+   `VercelError::NoLink`.
+2. It makes the private directory: a new directory `bdm-vercel-<random>`
+   in the temporary directory of the system. The mode is 0700.
+3. It writes the link file `.vercel/project.json` into the private
+   directory. The directory `.vercel` has the mode 0700, and the link
+   file has the mode 0600.
+4. It runs the Vercel CLI with the private directory as the working
+   directory.
+5. It removes the private directory.
+
+Rules of the private directory:
+
+- The content of the new link file comes from a JSON serializer and the
+  fields of the `VercelLink`: `projectId`, `orgId`, and `projectName` when
+  the link has a name. `bdm` copies no bytes and no other key from the
+  link file of the repository.
+- The private directory has no other file. A `vercel.json`, a
+  `vercel.ts` and each other file of the project root are not in it.
+- Only the user can read and write the private directory and the link
+  file.
+- `SystemRunner` sets the variable `PWD` of the Vercel CLI to the private
+  directory. The `PWD` of `bdm` can name the project root.
+- The place is the temporary directory of the system
+  (`std::env::temp_dir`): the variable `TMPDIR`, else the default of the
+  system.
+- The life is one call. Thus no state stays between two calls, and a
+  file that the Vercel CLI writes into the private directory goes away
+  with it. A changed link file applies at the next call.
+- `bdm` keeps no directory for the Vercel CLI in its data directory. A
+  kept directory needs a removal of old files before each call, and two
+  TUIs of one project would share it.
+- The private directory stays until the Vercel CLI ends, or until the
+  runner stops the Vercel CLI at the time limit. Then `vercel::list`
+  removes it, also after an error. A removal that fails gives a warning
+  in the log.
+- When a signal stops `bdm` during a call, the private directory can
+  stay in the temporary directory of the system. It has only the two ids
+  and the project name.
+- The private directory is never in the project root. `vercel::list`
+  compares the real paths, without symbolic links. When the temporary
+  directory of the system is in the project root, `vercel::list` makes
+  no directory and returns `VercelError::PrivateDir`.
+- `bdm` does not check the parent directories of the temporary directory
+  of the system. On a system where `/tmp` is the temporary directory,
+  other users can write to this parent directory.
 
 **The fields.** `bdm` reads these keys of each element of `deployments`.
 Only `createdAt` is necessary. `bdm` ignores the other keys of an element.
@@ -4979,6 +5054,8 @@ documentation.
 | --- | --- |
 | `NotInstalled` | The program `vercel` is not on the `PATH`. |
 | `NoJson` | The call failed, and its stderr has the text `unknown or unexpected option: --json`. The Vercel CLI is too old. |
+| `NoLink` | The project root has no valid link file at the time of the call. No program starts. |
+| `PrivateDir` | `bdm` cannot make the private directory, or cannot write the link file into it, or the temporary directory of the system is in the project root. No program starts. The text names the temporary directory of the system and has no random name. |
 | `Failed` | The exit status is not 0. When stdout is a JSON object with the keys `status` and `message`, the message of the error is the value of `message`. Else the message is the stderr, or `the exit status is not 0` for an empty stderr. |
 | `Output` | The exit status is 0, but stdout is not a JSON object with the key `deployments`, or an element is not valid. |
 | `Timeout` | The call did not end in 60 seconds. |
@@ -4988,7 +5065,12 @@ documentation.
 cannot list the deployments until the user changes the Vercel CLI. Then
 the row shows `not available`, the panel shows the reason, and the loads
 stop until `R` (9.16). After each other error, the TUI keeps the last
-list and the loads continue.
+list and the loads continue. `vercel::is_unavailable` is false for
+`NoLink` and `PrivateDir`: the cause is not the Vercel CLI, and a later
+load can be a success without `R`. Examples are a new link file, and a
+temporary directory that has room again. The text of a `PrivateDir` error
+has no random name, so the status bar shows the same failure one time
+(9.16).
 
 Vercel CLI 48.12.1 gives the exit status 1, an empty stdout and the stderr
 `Error: unknown or unexpected option: --json`. In a directory without a
@@ -5073,7 +5155,7 @@ enum Cmd {                               // extract
     StopTerminal(String),
     LayoutMap { docs: Vec<MapDoc>, fresh: bool }, // the layout of the map of the beads (9.13)
     LoadMergedPrs { scope: PrScope, since: NaiveDate }, // Activity (9.15)
-    LoadDeployments,                     // runs `vercel list` in the project root (8.21, 9.16)
+    LoadDeployments,                     // runs `vercel list` in a private directory (8.21, 9.16)
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -6434,9 +6516,9 @@ an older deployment of a branch does not show.
 state of the last load and the number of items of each group that shows:
 ` Deployments · webapp · stale · 2 in progress · 3 production · 4 preview `.
 
-- The project name is `projectName` of the link file, else the project
-  name of the newest deployment. The title shows the name only when it has
-  room for the name.
+- The project name is the `project_name` of the link (8.21), else the
+  project name of the newest deployment. The title shows the name only
+  when it has room for the name.
 - After an error, the state of the last load is `stale` when `bdm` has a
   list, else `error`. When the list is not available, the state is
   `not available`. After a load without an error, the title shows no
@@ -6744,7 +6826,7 @@ mouse = true                   # read the mouse: clicks select rows, tabs and pa
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off; bdm prs lists all authors only with all or --all
-deployments = "auto"           # the row ▲ Deployments of a project root with a link to a Vercel project (8.21, 9.16): auto or off; off: no row and no call of vercel
+deployments = "auto"           # the row ▲ Deployments of a project root with a link to a Vercel project (8.21, 9.16): auto or off; off: no row and no call of vercel; .bdm.toml can set only off
 number_hints = "auto"          # the numbers of Alt-0 to Alt-9 in the tree (9.11): auto (while Alt is held), always or never
 diff_filter = ["delta"]        # the program that colors the diff view (8.19), "{width}" is the panel width; []: plain colors; only the global file sets it
 
@@ -6802,6 +6884,15 @@ delegated run more authority. A value of `delegate.max_workers` that is
 not from 1 to 8, or of `delegate.max_attempts` that is not from 1 to 5,
 is an error.
 
+The key `ui.deployments` also follows this rule. `.bdm.toml` can set
+`ui.deployments = "off"`. `bdm` ignores each other value of
+`ui.deployments` in `.bdm.toml`, with a warning. This applies to `auto`
+and to a value that is not valid, for example a number. With `auto`, `bdm`
+runs the Vercel CLI with the Vercel login of the user (8.21). Thus a
+repository cannot turn these calls on again, and `off` in the global file
+always wins. A value that is not valid stops `bdm` with an error only in
+the global file.
+
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
 the program of each agent comes only from its definition and the global
@@ -6845,7 +6936,7 @@ escape applies to the system prompt of a project session.
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
-| Unit | The Vercel source of the deployments (8.21): the link file, the call, the fields, the states, the environments, the control characters, the order and the errors. The setting `ui.deployments`: the two files, and a value that is not valid. | A fake runner, a fake `vercel` script, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
+| Unit | The Vercel source of the deployments (8.21): the link file, the rules of its values, the call, the fields, the states, the environments, the control characters, the order and the errors. The private directory: its place, its content, its modes, its removal, the variable `PWD`, and a temporary directory in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
 | Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the groups, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, `Enter` on an item, `y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |

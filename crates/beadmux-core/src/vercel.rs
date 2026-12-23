@@ -2,9 +2,18 @@
 //!
 //! [`detect`] reads the link file `.vercel/project.json` of the project
 //! root. It uses no network. [`list`] runs `vercel list --json --limit 50`
-//! in the project root, with the Vercel login of the user. The Vercel CLI
-//! gives only the deployments of the linked project. `bdm` does not read
-//! the token of the Vercel CLI and does not call the Vercel API.
+//! with the Vercel login of the user. The Vercel CLI gives only the
+//! deployments of the linked project. `bdm` does not read the token of the
+//! Vercel CLI and does not call the Vercel API.
+//!
+//! A repository controls the files of the project root, and the Vercel CLI
+//! reads files of its working directory, for example `vercel.json`. So
+//! [`list`] does not run the Vercel CLI in the project root. Each call gets
+//! a new private directory in the temporary directory of the system. The
+//! private directory has only a new link file with the checked values of
+//! the link. Only the user can read and write the private directory, and
+//! [`list`] removes it after the call. Thus no state stays between two
+//! calls.
 //!
 //! A [`Runner`] runs the Vercel CLI, as it runs `gh` for
 //! [`crate::pr_list`]: with argv elements, with stdin from `/dev/null` and
@@ -14,12 +23,15 @@
 //! has no `.vercel/project.json`. The text of a deployment comes from
 //! Vercel, so it is untrusted text: [`list`] removes the control characters.
 
-use std::io::Read;
-use std::path::Path;
+use std::fs::{DirBuilder, OpenOptions, Permissions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use chrono::serde::{ts_milliseconds, ts_milliseconds_option};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
 
 use crate::deployments::{Deployment, DeploymentState, Environment};
 use crate::pull_request::{Call, Finished, Program, PullRequestError, Runner};
@@ -27,22 +39,40 @@ use crate::pull_request::{Call, Finished, Program, PullRequestError, Runner};
 /// The most deployments in the list.
 pub const LIST_LIMIT: u32 = 50;
 
+/// The directory of the link file, from the project root.
+const LINK_DIR: &str = ".vercel";
+
 /// The link file, from the project root.
 const LINK_FILE: &str = ".vercel/project.json";
 
 /// The most bytes that [`detect`] reads from the link file.
 const LINK_FILE_LIMIT: u64 = 64 * 1024;
 
+/// The most characters of `projectId` and of `orgId`.
+const ID_LIMIT: usize = 128;
+
+/// The most characters of `projectName`.
+const NAME_LIMIT: usize = 100;
+
+/// The start of the name of a private directory.
+const PRIVATE_DIR_PREFIX: &str = "bdm-vercel-";
+
 /// The text of a Vercel CLI that has no `vercel list --json`, for example
 /// version 48.12.1.
 const NO_JSON: &str = "unknown or unexpected option: --json";
 
-/// The link of a project root to a Vercel project.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The link of a project root to a Vercel project: the checked values of
+/// the link file. Its JSON form is the link file of a private directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VercelLink {
+    /// ASCII letters, ASCII digits, `_` and `-`.
     pub project_id: String,
-    /// The id of the team or of the user that owns the project.
+    /// The id of the team or of the user that owns the project. It has the
+    /// characters of `project_id`.
     pub org_id: String,
+    /// ASCII letters, ASCII digits, `.`, `_` and `-`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
 }
 
@@ -55,6 +85,19 @@ pub enum VercelError {
     /// The Vercel CLI is too old.
     #[error("the Vercel CLI is too old: it has no `vercel list --json`. Update the Vercel CLI")]
     NoJson,
+    /// The project root has no valid link file at the time of the call.
+    #[error("the project root has no valid link file `.vercel/project.json`")]
+    NoLink,
+    /// `bdm` cannot make the private directory of the call, or cannot write
+    /// the link file into it. The text has no random name, so the text of
+    /// two equal failures is equal.
+    #[error("cannot make a private directory for the Vercel CLI in {}: {reason}", dir.display())]
+    PrivateDir {
+        /// The temporary directory of the system.
+        dir: PathBuf,
+        /// What is wrong.
+        reason: String,
+    },
     /// The Vercel CLI failed. The message is the key `message` of its JSON
     /// answer, else its stderr.
     #[error("`{command}` failed: {message}")]
@@ -96,7 +139,7 @@ impl From<PullRequestError> for VercelError {
     }
 }
 
-/// The link of `project_root` to a Vercel project: the content of
+/// The link of `project_root` to a Vercel project: the checked values of
 /// `<project_root>/.vercel/project.json`. A missing file gives `None`, and
 /// so does a file that is not valid. The function does no network I/O.
 pub fn detect(project_root: &Path) -> Option<VercelLink> {
@@ -119,6 +162,8 @@ pub fn detect(project_root: &Path) -> Option<VercelLink> {
     link
 }
 
+/// The link of the text of a link file. An id that is not valid gives no
+/// link. A project name that is not valid gives a link without the name.
 fn parse_link(text: &str) -> Option<VercelLink> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -126,30 +171,55 @@ fn parse_link(text: &str) -> Option<VercelLink> {
         project_id: String,
         org_id: String,
         #[serde(default)]
-        project_name: Option<String>,
+        project_name: serde_json::Value,
     }
     let raw: RawLink = serde_json::from_str(text).ok()?;
+    // The Vercel CLI puts the ids into its API requests.
+    let is_id = |id: &str| is_word(id, ID_LIMIT, "_-");
+    if !is_id(&raw.project_id) || !is_id(&raw.org_id) {
+        return None;
+    }
+    let project_name = raw
+        .project_name
+        .as_str()
+        .filter(|name| is_word(name, NAME_LIMIT, "._-"))
+        .map(str::to_owned);
     Some(VercelLink {
-        project_id: text_of(Some(&raw.project_id))?,
-        org_id: text_of(Some(&raw.org_id))?,
-        project_name: text_of(raw.project_name.as_deref()),
+        project_id: raw.project_id,
+        org_id: raw.org_id,
+        project_name,
     })
 }
 
+/// True when `text` has 1 to `limit` characters, and each character is an
+/// ASCII letter, an ASCII digit or a character of `marks`.
+fn is_word(text: &str, limit: usize, marks: &str) -> bool {
+    (1..=limit).contains(&text.len())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || marks.contains(c))
+}
+
 /// The deployments of the Vercel project that `project_root` links, the
-/// newest first, at most [`LIST_LIMIT`]. The caller makes sure with
-/// [`detect`] that the project root has a link.
+/// newest first, at most [`LIST_LIMIT`]. Each call reads the link file
+/// again with [`detect`], and runs the Vercel CLI in a new private
+/// directory, not in the project root.
 pub async fn list<R: Runner>(
     runner: &R,
     project_root: &Path,
 ) -> Result<Vec<Deployment>, VercelError> {
+    let dir = new_private_dir(project_root).await?;
     let limit = LIST_LIMIT.to_string();
     let call = Call::new(
         Program::Vercel,
-        project_root,
+        dir.path(),
         &["list", "--json", "--limit", &limit],
     );
-    let finished = runner.run(&call).await?;
+    // The private directory stays until the Vercel CLI ends, or until the
+    // runner stops the Vercel CLI at the time limit.
+    let finished = runner.run(&call).await;
+    remove(dir).await;
+    let finished = finished?;
     if !finished.success {
         return Err(failure(&call, &finished));
     }
@@ -167,10 +237,96 @@ pub async fn list<R: Runner>(
     Ok(list)
 }
 
+/// Makes the private directory of one call, off the async threads.
+async fn new_private_dir(project_root: &Path) -> Result<TempDir, VercelError> {
+    let root = project_root.to_path_buf();
+    let base = std::env::temp_dir();
+    let task = {
+        let base = base.clone();
+        tokio::task::spawn_blocking(move || private_dir(&root, &base))
+    };
+    task.await.unwrap_or_else(|err| {
+        Err(VercelError::PrivateDir {
+            dir: base,
+            reason: err.to_string(),
+        })
+    })
+}
+
+/// Makes the private directory of one call in the directory `base`. The
+/// private directory has only the link file. The drop of the result
+/// removes the private directory.
+fn private_dir(project_root: &Path, base: &Path) -> Result<TempDir, VercelError> {
+    let link = detect(project_root).ok_or(VercelError::NoLink)?;
+    write_private_dir(project_root, base, &link).map_err(|reason| VercelError::PrivateDir {
+        dir: base.to_path_buf(),
+        reason,
+    })
+}
+
+/// Makes the private directory of `link` in `base`, or gives the reason
+/// of the failure. Only the user can read and write the directory and the
+/// link file. The link file has the checked values of `link` from a JSON
+/// serializer, not the bytes of the file of the repository.
+fn write_private_dir(
+    project_root: &Path,
+    base: &Path,
+    link: &VercelLink,
+) -> Result<TempDir, String> {
+    // The real paths show a `base` that a symbolic link puts into the
+    // project root.
+    let root = project_root
+        .canonicalize()
+        .map_err(|err| format!("cannot find the project root: {err}"))?;
+    let base = base.canonicalize().map_err(|err| err.to_string())?;
+    if base.starts_with(&root) {
+        return Err(
+            "the directory is in the project root. Set TMPDIR to a directory outside the project"
+                .to_owned(),
+        );
+    }
+    let dir = tempfile::Builder::new()
+        .prefix(PRIVATE_DIR_PREFIX)
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(&base)
+        // The text of this error has the random name of the directory.
+        .map_err(|err| err.kind().to_string())?;
+    let failed = |err: std::io::Error| format!("cannot write the link file: {err}");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(dir.path().join(LINK_DIR))
+        .map_err(failed)?;
+    let text = serde_json::to_vec(link).map_err(|err| failed(err.into()))?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.path().join(LINK_FILE))
+        .and_then(|mut file| file.write_all(&text))
+        .map_err(failed)?;
+    Ok(dir)
+}
+
+/// Removes the private directory of a call that ended, off the async
+/// threads.
+async fn remove(dir: TempDir) {
+    let path = dir.path().to_path_buf();
+    let removed = tokio::task::spawn_blocking(move || dir.close()).await;
+    if !matches!(removed, Ok(Ok(()))) {
+        tracing::warn!(
+            path = %path.display(),
+            ?removed,
+            "bdm cannot remove the private directory of the Vercel CLI"
+        );
+    }
+}
+
 /// True when the error tells that `bdm` cannot list the deployments until
 /// the user changes the Vercel CLI: the Vercel CLI is not installed, or it
-/// has no `vercel list --json`. Other errors, for example a missing login,
-/// are problems to show.
+/// has no `vercel list --json`. Other errors are problems to show, for
+/// example a missing login, a link file that is not valid now, or a
+/// private directory that `bdm` cannot make. The next load can be a
+/// success after such an error.
 pub fn is_unavailable(err: &VercelError) -> bool {
     matches!(err, VercelError::NotInstalled | VercelError::NoJson)
 }
@@ -359,10 +515,78 @@ mod tests {
         std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap()
     }
 
-    /// Gives one answer to each call and keeps the calls.
+    /// A link file of the project `webapp`. Its bytes are not the bytes of
+    /// [`PRIVATE_LINK_TEXT`].
+    const LINK_TEXT: &str = r#"{
+  "projectId": "prj_Example",
+  "orgId": "team_Example",
+  "projectName": "webapp"
+}
+"#;
+
+    /// The link file that `bdm` writes from [`LINK_TEXT`].
+    const PRIVATE_LINK_TEXT: &str =
+        r#"{"projectId":"prj_Example","orgId":"team_Example","projectName":"webapp"}"#;
+
+    fn link_file(root: &Path, text: &str) {
+        std::fs::create_dir_all(root.join(LINK_DIR)).unwrap();
+        std::fs::write(root.join(LINK_FILE), text).unwrap();
+    }
+
+    /// A project root with the link file [`LINK_TEXT`].
+    fn project() -> TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        link_file(dir.path(), LINK_TEXT);
+        dir
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The working directory of a call, as the program sees it during the
+    /// call.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Seen {
+        dir: PathBuf,
+        /// The mode of `dir`.
+        mode: u32,
+        /// Each path below `dir` with its mode, in the order of the paths.
+        files: Vec<(String, u32)>,
+        /// The text of the link file.
+        link: String,
+    }
+
+    impl Seen {
+        fn of(dir: &Path) -> Self {
+            fn walk(dir: &Path, prefix: &str, files: &mut Vec<(String, u32)>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                    files.push((name.clone(), mode(&entry.path())));
+                    if entry.file_type().unwrap().is_dir() {
+                        walk(&entry.path(), &format!("{name}/"), files);
+                    }
+                }
+            }
+            let mut files = Vec::new();
+            walk(dir, "", &mut files);
+            files.sort();
+            Self {
+                dir: dir.to_path_buf(),
+                mode: mode(dir),
+                files,
+                link: std::fs::read_to_string(dir.join(LINK_FILE)).unwrap(),
+            }
+        }
+    }
+
+    /// Gives one answer to each call. Keeps the calls and the working
+    /// directory of each call.
     struct Fake {
         answer: Finished,
         calls: Mutex<Vec<Call>>,
+        seen: Mutex<Vec<Seen>>,
     }
 
     impl Fake {
@@ -374,24 +598,49 @@ mod tests {
                     stderr: stderr.to_owned(),
                 },
                 calls: Mutex::new(Vec::new()),
+                seen: Mutex::new(Vec::new()),
             }
+        }
+
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
         }
     }
 
     impl Runner for Fake {
         async fn run(&self, call: &Call) -> Result<Finished, PullRequestError> {
             self.calls.lock().unwrap().push(call.clone());
+            self.seen.lock().unwrap().push(Seen::of(&call.dir));
             Ok(self.answer.clone())
         }
     }
 
-    /// A runner whose program is not installed, or does not finish.
-    struct Broken(fn() -> PullRequestError);
+    /// A runner whose program is not installed, or does not finish. Keeps
+    /// the working directory of each call.
+    struct Broken {
+        error: fn() -> PullRequestError,
+        seen: Mutex<Vec<Seen>>,
+    }
+
+    impl Broken {
+        fn new(error: fn() -> PullRequestError) -> Self {
+            Self {
+                error,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
 
     impl Runner for Broken {
-        async fn run(&self, _call: &Call) -> Result<Finished, PullRequestError> {
-            Err(self.0())
+        async fn run(&self, call: &Call) -> Result<Finished, PullRequestError> {
+            self.seen.lock().unwrap().push(Seen::of(&call.dir));
+            Err((self.error)())
         }
+    }
+
+    /// Lists the deployments of a new project root with a link file.
+    async fn listed<R: Runner>(runner: &R) -> Result<Vec<Deployment>, VercelError> {
+        list(runner, project().path()).await
     }
 
     fn time(millis: i64) -> DateTime<Utc> {
@@ -421,9 +670,7 @@ mod tests {
     }
 
     async fn parsed(stdout: &str) -> Vec<Deployment> {
-        list(&Fake::new(true, stdout, ""), Path::new("/repo"))
-            .await
-            .unwrap()
+        listed(&Fake::new(true, stdout, "")).await.unwrap()
     }
 
     /// The fixture is the cleaned output of Vercel CLI 69.8.0 on a linked
@@ -433,12 +680,11 @@ mod tests {
     #[tokio::test]
     async fn the_recorded_list_gives_the_deployments_with_the_newest_first() {
         let fake = Fake::new(true, &fixture("list.json"), "");
-        let deployments = list(&fake, Path::new("/repo")).await.unwrap();
+        let deployments = listed(&fake).await.unwrap();
         let calls = fake.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].shown(), "vercel list --json --limit 50");
         assert_eq!(calls[0].program, Program::Vercel);
-        assert_eq!(calls[0].dir, Path::new("/repo"));
         assert_eq!(
             deployments
                 .iter()
@@ -589,7 +835,7 @@ mod tests {
     async fn an_old_vercel_cli_gives_an_error_that_stops_the_loads() {
         // Vercel CLI 48.12.1: the exit status 1 and an empty stdout.
         let fake = Fake::new(false, "", "Error: unknown or unexpected option: --json\n");
-        let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+        let err = listed(&fake).await.unwrap_err();
         assert!(matches!(err, VercelError::NoJson), "{err:?}");
         assert!(is_unavailable(&err));
         assert_eq!(
@@ -611,7 +857,7 @@ mod tests {
             "next": []
         }"#;
         let fake = Fake::new(false, stdout, "Error: other text\n");
-        let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+        let err = listed(&fake).await.unwrap_err();
         assert!(
             matches!(&err, VercelError::Failed { message, .. }
                 if message == "Example message: [1m select a scope."),
@@ -626,7 +872,7 @@ mod tests {
         // Without such an object, the message is the stderr.
         for stdout in ["", "not JSON", r#"{"message": "no status"}"#, "[]"] {
             let fake = Fake::new(false, stdout, "Error: No existing credentials found.\n");
-            let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+            let err = listed(&fake).await.unwrap_err();
             assert!(
                 matches!(&err, VercelError::Failed { message, .. }
                     if message == "Error: No existing credentials found."),
@@ -636,7 +882,7 @@ mod tests {
         }
 
         let fake = Fake::new(false, "", "");
-        let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+        let err = listed(&fake).await.unwrap_err();
         assert!(
             err.to_string()
                 .ends_with("failed: the exit status is not 0"),
@@ -655,7 +901,7 @@ mod tests {
             r#"{"deployments": [{"createdAt": "today"}]}"#,
         ] {
             let fake = Fake::new(true, stdout, "");
-            let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+            let err = listed(&fake).await.unwrap_err();
             assert!(
                 matches!(&err, VercelError::Output { command, reason }
                     if command == "vercel list --json --limit 50"
@@ -668,8 +914,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_program_and_a_time_limit_give_typed_errors() {
-        let missing = Broken(|| PullRequestError::NotInstalled("vercel"));
-        let err = list(&missing, Path::new("/repo")).await.unwrap_err();
+        let missing = Broken::new(|| PullRequestError::NotInstalled("vercel"));
+        let err = listed(&missing).await.unwrap_err();
         assert!(matches!(err, VercelError::NotInstalled), "{err:?}");
         assert!(is_unavailable(&err));
         assert_eq!(
@@ -677,11 +923,11 @@ mod tests {
             "the Vercel CLI (`vercel`) is not installed"
         );
 
-        let slow = Broken(|| PullRequestError::Timeout {
+        let slow = Broken::new(|| PullRequestError::Timeout {
             command: "vercel list --json --limit 50".to_owned(),
             secs: 60,
         });
-        let err = list(&slow, Path::new("/repo")).await.unwrap_err();
+        let err = listed(&slow).await.unwrap_err();
         assert!(
             matches!(err, VercelError::Timeout { secs: 60, .. }),
             "{err:?}"
@@ -692,11 +938,11 @@ mod tests {
             "`vercel list --json --limit 50` did not finish in 60s"
         );
 
-        let denied = Broken(|| PullRequestError::Spawn {
+        let denied = Broken::new(|| PullRequestError::Spawn {
             command: "vercel list --json --limit 50".to_owned(),
             source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
         });
-        let err = list(&denied, Path::new("/repo")).await.unwrap_err();
+        let err = listed(&denied).await.unwrap_err();
         assert!(matches!(err, VercelError::Run(_)), "{err:?}");
         assert!(!is_unavailable(&err));
         assert!(
@@ -704,15 +950,26 @@ mod tests {
                 .starts_with("cannot run `vercel list --json --limit 50`: "),
             "{err}"
         );
+
+        // The private directory is there during each call, also for a
+        // call that ends at the time limit. It goes away after the call.
+        for runner in [missing, slow, denied] {
+            let seen = runner.seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].link, PRIVATE_LINK_TEXT);
+            assert!(!seen[0].dir.exists(), "{}", seen[0].dir.display());
+        }
     }
 
-    /// A program that writes its arguments, its directory and its stdin to
-    /// `vercel.log`. With the file `answer` in its directory, it prints the
-    /// file and gives the exit status 0. Else it gives the answer of a
-    /// directory without a link.
+    /// A program that writes one line to `vercel.log`: its arguments, its
+    /// directory, its stdin, the paths below its directory and the link
+    /// file of its directory. With the file `answer` in the directory of
+    /// the program, it prints the file and gives the exit status 0. Else
+    /// it gives the answer of a directory without a link.
     const FAKE_VERCEL: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
-printf '%s|%s|%s\n' "$*" "$(pwd -P)" "$(cat)" >> "$dir/vercel.log"
+printf '%s|%s|%s|%s|%s\n' "$*" "$(pwd -P)" "$(cat)" \
+  "$(find . | sort | tr '\n' ' ')" "$(cat .vercel/project.json)" >> "$dir/vercel.log"
 if [ -f "$dir/answer" ]; then
   cat "$dir/answer"
 else
@@ -722,11 +979,12 @@ fi
 "#;
 
     #[tokio::test]
-    async fn the_system_runner_starts_the_program_in_the_project_root() {
+    async fn the_system_runner_starts_the_program_in_a_private_directory() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let root = base.join("project");
-        std::fs::create_dir(&root).unwrap();
+        link_file(&root, LINK_TEXT);
+        std::fs::write(root.join("vercel.json"), "not JSON").unwrap();
         let program = base.join("fake-vercel");
         beadmux_testutil::write_executable(&program, FAKE_VERCEL);
         let runner = SystemRunner::with_vercel(&program);
@@ -743,12 +1001,25 @@ fi
         assert_eq!(deployments.len(), 4);
         assert_eq!(deployments[0].id, "dpl_Example3");
 
-        // The argv elements, the project root, and an empty stdin.
-        let line = format!("list --json --limit 50|{}|\n", root.display());
-        assert_eq!(
-            std::fs::read_to_string(base.join("vercel.log")).unwrap(),
-            line.repeat(2)
-        );
+        let log = std::fs::read_to_string(base.join("vercel.log")).unwrap();
+        let lines: Vec<Vec<&str>> = log.lines().map(|l| l.splitn(5, '|').collect()).collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        for line in &lines {
+            // The argv elements, and an empty stdin.
+            assert_eq!(line[0], "list --json --limit 50");
+            assert_eq!(line[2], "");
+            // A private directory, not the project root.
+            let cwd = Path::new(line[1]);
+            assert_eq!(cwd.parent(), Some(temp.as_path()), "{log}");
+            assert!(!cwd.starts_with(&root), "{log}");
+            assert!(!cwd.exists(), "{log}");
+            // Only the new link file: no `vercel.json` of the project root.
+            assert_eq!(line[3], ". ./.vercel ./.vercel/project.json ");
+            assert_eq!(line[4], PRIVATE_LINK_TEXT);
+        }
+        // Each call has its own directory.
+        assert_ne!(lines[0][1], lines[1][1]);
 
         let missing = SystemRunner::with_vercel(base.join("no-vercel"));
         let err = list(&missing, &root).await.unwrap_err();
@@ -756,18 +1027,196 @@ fi
         assert!(is_unavailable(&err));
     }
 
-    fn link_file(root: &Path, text: &str) {
-        std::fs::create_dir_all(root.join(".vercel")).unwrap();
-        std::fs::write(root.join(LINK_FILE), text).unwrap();
+    /// `env` prints its environment. The variable `PWD` of the Vercel CLI
+    /// names its working directory, not the directory of the caller.
+    #[tokio::test]
+    async fn the_system_runner_gives_the_working_directory_as_pwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let runner = SystemRunner::with_vercel("/usr/bin/env");
+        let call = Call::new(Program::Vercel, &dir, &[]);
+        let finished = runner.run(&call).await.unwrap();
+        assert!(finished.success, "{finished:?}");
+        let pwd = format!("PWD={}", dir.display());
+        let found: Vec<&str> = finished
+            .stdout
+            .lines()
+            .filter(|line| line.starts_with("PWD="))
+            .collect();
+        assert_eq!(found, [pwd.as_str()]);
+    }
+
+    /// The private directories for the project id `id` in the temporary
+    /// directory of the system. Other tests make private directories at
+    /// the same time.
+    fn private_dirs_of(id: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let link = std::fs::read_to_string(path.join(LINK_FILE)).unwrap_or_default();
+                name.starts_with(PRIVATE_DIR_PREFIX) && link.contains(id)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_call_runs_in_a_private_directory_with_only_a_new_link_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // The link file of the repository has more keys and other bytes.
+        let text = r#"{
+            "settings": {"buildCommand": "example"},
+            "orgId": "team_Example",
+            "projectName": "webapp",
+            "projectId": "prj_Example",
+            "extra": "\u001b[31m"
+        }"#;
+        link_file(&root, text);
+        std::fs::write(root.join(LINK_DIR).join("repo.json"), "{}").unwrap();
+        std::fs::write(root.join("vercel.json"), "not JSON").unwrap();
+        std::fs::write(root.join("vercel.ts"), "throw new Error()").unwrap();
+        std::fs::write(root.join(".env"), "KEY=value").unwrap();
+
+        let fake = Fake::new(true, r#"{"deployments": []}"#, "");
+        assert!(list(&fake, &root).await.unwrap().is_empty());
+        assert!(list(&fake, &root).await.unwrap().is_empty());
+        let calls = fake.calls.lock().unwrap().clone();
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 2);
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        for (call, seen) in calls.iter().zip(&seen) {
+            // Not the project root, and not below the project root.
+            assert_eq!(call.dir, seen.dir);
+            assert_ne!(seen.dir, root);
+            assert!(!seen.dir.starts_with(&root), "{}", seen.dir.display());
+            assert_eq!(seen.dir.parent(), Some(temp.as_path()));
+            let name = seen.dir.file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with(PRIVATE_DIR_PREFIX), "{name}");
+            // Only the user can read and write the directory and the file.
+            assert_eq!(seen.mode, 0o700);
+            assert_eq!(
+                seen.files,
+                [
+                    (".vercel".to_owned(), 0o700),
+                    (".vercel/project.json".to_owned(), 0o600)
+                ]
+            );
+            // Only the checked values, from the serializer.
+            assert_eq!(seen.link, PRIVATE_LINK_TEXT);
+            // The directory does not stay after the call.
+            assert!(!seen.dir.exists(), "{}", seen.dir.display());
+        }
+        // Each call has its own directory.
+        assert_ne!(seen[0].dir, seen[1].dir);
+        // The project root did not change.
+        assert_eq!(std::fs::read_to_string(root.join(LINK_FILE)).unwrap(), text);
+
+        // Each call reads the link file again. A link without a valid
+        // project name gives a link file without the name.
+        link_file(
+            &root,
+            r#"{"projectId": "prj_Other", "orgId": "user-1", "projectName": "web app"}"#,
+        );
+        list(&fake, &root).await.unwrap();
+        assert_eq!(
+            fake.seen()[2].link,
+            r#"{"projectId":"prj_Other","orgId":"user-1"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn the_private_directory_goes_away_after_a_command_that_failed() {
+        for (success, stdout) in [(false, ""), (true, "not JSON"), (true, "{}")] {
+            let fake = Fake::new(success, stdout, "Error: example\n");
+            listed(&fake).await.unwrap_err();
+            let seen = fake.seen();
+            assert_eq!(seen.len(), 1);
+            assert!(!seen[0].dir.exists(), "{stdout}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_root_without_a_valid_link_file_gives_an_error_and_no_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new(true, r#"{"deployments": []}"#, "");
+        for text in [
+            None,
+            Some("not JSON"),
+            Some(r#"{"projectId": "prj_NoCall/..", "orgId": "x"}"#),
+        ] {
+            if let Some(text) = text {
+                link_file(dir.path(), text);
+            }
+            let err = list(&fake, dir.path()).await.unwrap_err();
+            assert!(matches!(err, VercelError::NoLink), "{text:?}: {err:?}");
+            assert!(!is_unavailable(&err));
+            assert_eq!(
+                err.to_string(),
+                "the project root has no valid link file `.vercel/project.json`"
+            );
+        }
+        assert!(fake.calls.lock().unwrap().is_empty());
+        assert_eq!(private_dirs_of("prj_NoCall"), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_temporary_directory_that_bdm_cannot_use_gives_an_error() {
+        let root = project();
+        let outside = tempfile::tempdir().unwrap();
+        let reason = |base: &Path| {
+            let err = private_dir(root.path(), base).unwrap_err();
+            assert!(!is_unavailable(&err));
+            let text = err.to_string();
+            match err {
+                VercelError::PrivateDir { dir, reason } => {
+                    assert_eq!(dir, base);
+                    let start = format!(
+                        "cannot make a private directory for the Vercel CLI in {}: ",
+                        base.display()
+                    );
+                    assert_eq!(text, format!("{start}{reason}"));
+                    reason
+                }
+                other => panic!("unexpected error {other:?}"),
+            }
+        };
+
+        // A temporary directory in the project root is not private.
+        let inside = root.path().join("tmp");
+        std::fs::create_dir(&inside).unwrap();
+        let in_project =
+            "the directory is in the project root. Set TMPDIR to a directory outside the project";
+        assert_eq!(reason(root.path()), in_project);
+        assert_eq!(reason(&inside), in_project);
+        // Also through a symbolic link.
+        let link = outside.path().join("link");
+        std::os::unix::fs::symlink(&inside, &link).unwrap();
+        assert_eq!(reason(&link), in_project);
+        assert_eq!(std::fs::read_dir(&inside).unwrap().count(), 0);
+
+        // A directory that is missing, and a file.
+        let missing = outside.path().join("missing");
+        assert!(reason(&missing).starts_with("No such file or directory"));
+        let file = outside.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        // The text has no random name.
+        assert_eq!(reason(&file), "not a directory");
+
+        // A directory outside the project root works.
+        let dir = private_dir(root.path(), outside.path()).unwrap();
+        assert_eq!(Seen::of(dir.path()).link, PRIVATE_LINK_TEXT);
+        // No link file: no private directory.
+        let unlinked = tempfile::tempdir().unwrap();
+        let err = private_dir(unlinked.path(), outside.path()).unwrap_err();
+        assert!(matches!(err, VercelError::NoLink), "{err:?}");
     }
 
     #[test]
     fn detect_reads_a_valid_link_file() {
         let dir = tempfile::tempdir().unwrap();
-        link_file(
-            dir.path(),
-            r#"{"projectId": "prj_Example", "orgId": "team_Example", "projectName": "webapp"}"#,
-        );
+        link_file(dir.path(), LINK_TEXT);
         assert_eq!(
             detect(dir.path()),
             Some(VercelLink {
@@ -778,19 +1227,56 @@ fi
         );
 
         // The project name is optional. Keys that `bdm` does not know stay
-        // out, and the text has no control characters.
+        // out. The id of a personal account has no prefix.
+        let long = "a".repeat(ID_LIMIT);
         link_file(
             dir.path(),
-            r#"{"projectId": "prj_\u001bExample", "orgId": "team_Example", "settings": {}}"#,
+            &format!(r#"{{"projectId": "{long}", "orgId": "Ab3_x-9", "settings": {{}}}}"#),
         );
         assert_eq!(
             detect(dir.path()),
             Some(VercelLink {
-                project_id: "prj_ Example".to_owned(),
-                org_id: "team_Example".to_owned(),
+                project_id: long,
+                org_id: "Ab3_x-9".to_owned(),
                 project_name: None,
             })
         );
+    }
+
+    #[test]
+    fn a_project_name_that_is_not_valid_gives_a_link_without_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let name_of = |name: &str| {
+            let text = format!(
+                r#"{{"projectId": "prj_Example", "orgId": "team_Example", "projectName": {name}}}"#
+            );
+            link_file(dir.path(), &text);
+            let link = detect(dir.path()).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(link.project_id, "prj_Example");
+            assert_eq!(link.org_id, "team_Example");
+            link.project_name
+        };
+        let longest = "a".repeat(NAME_LIMIT);
+        assert_eq!(
+            name_of(r#""my.web_app-2""#).as_deref(),
+            Some("my.web_app-2")
+        );
+        assert_eq!(name_of(&format!("\"{longest}\"")), Some(longest.clone()));
+        for name in [
+            "null",
+            "7",
+            "[\"webapp\"]",
+            "\"\"",
+            "\" webapp\"",
+            "\"web app\"",
+            "\"web/app\"",
+            "\"web\\u001bapp\"",
+            "\"web\\\"app\"",
+            "\"wéb\"",
+            &format!("\"{longest}a\""),
+        ] {
+            assert_eq!(name_of(name), None, "{name}");
+        }
     }
 
     #[test]
@@ -831,5 +1317,37 @@ fi
         let other = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(other.path().join(LINK_FILE)).unwrap();
         assert_eq!(detect(other.path()), None);
+    }
+
+    #[test]
+    fn detect_gives_nothing_for_an_id_that_is_not_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let too_long = "a".repeat(ID_LIMIT + 1);
+        for id in [
+            " prj_Example",
+            "prj_Example ",
+            "prj Example",
+            "prj_Example\\n",
+            "prj_\\u001bExample",
+            "prj_\\u0000",
+            "../prj_Example",
+            "prj_Example/..",
+            "prj_Example?teamId=team_Other",
+            "prj_Example&x=1",
+            "prj_Example#x",
+            "prj%5FExample",
+            "prj.Example",
+            "prj_Exämple",
+            "prj_Example\\\"",
+            too_long.as_str(),
+        ] {
+            for text in [
+                format!(r#"{{"projectId": "{id}", "orgId": "team_Example"}}"#),
+                format!(r#"{{"projectId": "prj_Example", "orgId": "{id}"}}"#),
+            ] {
+                link_file(dir.path(), &text);
+                assert_eq!(detect(dir.path()), None, "{text}");
+            }
+        }
     }
 }

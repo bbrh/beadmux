@@ -138,7 +138,8 @@ impl Program {
 pub struct Call {
     pub program: Program,
     pub args: Vec<OsString>,
-    /// The current directory: the project root.
+    /// The current directory: the project root. For the Vercel CLI, it is
+    /// the private directory of the call ([`crate::vercel`]).
     pub dir: PathBuf,
     pub timeout: Duration,
 }
@@ -257,6 +258,11 @@ impl Runner for SystemRunner {
             command
                 .env("GH_PROMPT_DISABLED", "1")
                 .env("GH_NO_UPDATE_NOTIFIER", "1");
+        }
+        if call.program == Program::Vercel {
+            // `PWD` of `bdm` can name the project root. The Vercel CLI
+            // runs in a private directory ([`crate::vercel`]).
+            command.env("PWD", &call.dir);
         }
         for key in GIT_REPO_ENV {
             command.env_remove(key);

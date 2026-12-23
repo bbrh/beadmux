@@ -580,17 +580,38 @@ CLI writes this file when it links a directory to a Vercel project, for
 example with `vercel link`. Without the file, `bdm` shows no row and does
 not run `vercel`.
 
-`bdm` reads the file one time, at its start. After a new link, start `bdm`
+`bdm` decides at its start if the row shows. After a new link, start `bdm`
 again. A file that is not valid gives no row, and `bdm` writes a warning
 to its log. The setting `ui.deployments = "off"` removes the row and the
-calls of `vercel` (see [configuration.md](configuration.md)).
+calls of `vercel` (see [configuration.md](configuration.md)). A `.bdm.toml`
+of a repository cannot change `off` to `auto`.
+
+The file is valid when it has the ids `projectId` and `orgId`. Each id can
+have only ASCII letters, digits, `_` and `-`, and 128 characters at most.
+`bdm` uses the `projectName` of the file only when it has only ASCII
+letters, digits, `.`, `_` and `-`, and 100 characters at most.
 
 ### The Vercel CLI
 
 `bdm` gets the deployments from the Vercel CLI. It runs
-`vercel list --json --limit 50` in the project root, with your Vercel
-login. `bdm` does not read the token of the Vercel CLI, does not call the
-Vercel API, and does not call `gh` for this panel.
+`vercel list --json --limit 50` with your Vercel login. `bdm` does not
+read the token of the Vercel CLI, does not call the Vercel API, and does
+not call `gh` for this panel.
+
+`bdm` does not run the Vercel CLI in the project root, because a
+repository controls the files of the project root. For each call, `bdm`
+makes a private directory in the temporary directory of the system. The
+private directory has only a new file `.vercel/project.json` with the two
+ids and the project name. Only you can read and write the private
+directory. `bdm` removes it after the call. Thus a `vercel.json` or
+another file of the repository is not in the working directory of the
+Vercel CLI.
+
+`bdm` reads the file `.vercel/project.json` of the project root again
+before each call. If the file is missing or not valid then, the panel
+shows an error, and `bdm` does not run `vercel`. If the temporary
+directory of the system is in the project root, the panel also shows an
+error. Then set `TMPDIR` to a directory outside the project.
 
 - Install the Vercel CLI (`vercel`) on the `PATH`, and log in with
   `vercel login`.

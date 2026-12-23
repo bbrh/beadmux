@@ -34,6 +34,10 @@
 //! `delegate.max_attempts`. It cannot turn delegation on and cannot raise a
 //! limit (ARCHITECTURE 8.21).
 //!
+//! The key `ui.deployments` also follows this rule: a project file can set
+//! `off`, but not `auto`. Thus a repository cannot start the calls of the
+//! Vercel CLI that the global file turns off.
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error. The key `beads.sort` is different: a value that is not a sort mode
@@ -690,7 +694,7 @@ pub struct UiConfig {
     /// `all`, else the pull requests of the `gh` user.
     pub pull_requests: PrScope,
     /// The Deployments row of the project section, and the calls of
-    /// `vercel` for it.
+    /// `vercel` for it. A project file can set only `off`.
     pub deployments: DeploymentsMode,
     /// When the tree shows the numbers of `Alt-0` to `Alt-9`.
     pub number_hints: NumberHints,
@@ -1101,6 +1105,16 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         if history.remove("providers").is_some() {
             warn("history.providers".to_owned());
         }
+    }
+    // A project file can turn the Deployments row off, but not on. Thus
+    // `off` in the global file always wins.
+    if let Some(toml::Value::Table(ui)) = table.get_mut("ui")
+        && ui
+            .get("deployments")
+            .is_some_and(|value| value.as_str() != Some("off"))
+    {
+        ui.remove("deployments");
+        warn("ui.deployments".to_owned());
     }
     for (section, keys) in [
         ("beads", PROJECT_FORBIDDEN_BEADS),
@@ -1852,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn both_files_can_set_the_deployments_setting() {
+    fn the_project_file_can_only_turn_the_deployments_setting_off() {
         assert_eq!(Config::default().ui.deployments, DeploymentsMode::Auto);
         let (config, warnings) = load("", "");
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1860,36 +1874,74 @@ mod tests {
 
         let off = "[ui]\ndeployments = \"off\"\n";
         let auto = "[ui]\ndeployments = \"auto\"\n";
-        for (global, project, mode) in [
-            (off, "", DeploymentsMode::Off),
-            ("", off, DeploymentsMode::Off),
-            (off, auto, DeploymentsMode::Auto),
-            (auto, off, DeploymentsMode::Off),
+        // The global value, the project value, the result, and a warning
+        // for the project value.
+        for (global, project, mode, ignored) in [
+            (auto, auto, DeploymentsMode::Auto, true),
+            (auto, off, DeploymentsMode::Off, false),
+            (off, auto, DeploymentsMode::Off, true),
+            (off, off, DeploymentsMode::Off, false),
+            (off, "", DeploymentsMode::Off, false),
+            (auto, "", DeploymentsMode::Auto, false),
+            ("", off, DeploymentsMode::Off, false),
+            ("", auto, DeploymentsMode::Auto, true),
         ] {
             let (config, warnings) = load(global, project);
-            assert!(warnings.is_empty(), "{warnings:?}");
             assert_eq!(config.ui.deployments, mode, "{global:?} {project:?}");
+            let warnings: Vec<_> = warnings
+                .iter()
+                .map(|w| (w.path.as_path(), w.key.as_str(), w.kind))
+                .collect();
+            let expected = [(
+                Path::new("/p/.bdm.toml"),
+                "ui.deployments",
+                ConfigWarningKind::IgnoredInProject,
+            )];
+            let expected = if ignored { &expected[..] } else { &[] };
+            assert_eq!(warnings, expected, "{global:?} {project:?}");
         }
+
+        // The other keys of the project file still apply.
+        let (config, warnings) = load(off, "[ui]\ndeployments = \"auto\"\ntree_width = 55\n");
+        assert_eq!(config.ui.deployments, DeploymentsMode::Off);
+        assert_eq!(config.ui.tree_width, 55);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].to_string(),
+            "/p/.bdm.toml: `ui.deployments` is ignored, because only the global configuration \
+             file can set it"
+        );
     }
 
     #[test]
-    fn a_deployments_setting_that_is_not_valid_is_an_error_that_names_the_file() {
+    fn a_deployments_setting_that_is_not_valid_is_an_error_only_in_the_global_file() {
         for value in ["\"on\"", "\"Off\"", "\"\"", "true", "1"] {
             let text = format!("[ui]\ndeployments = {value}\n");
-            for (global, project, file) in [
-                (text.as_str(), "", "/c/config.toml"),
-                ("", text.as_str(), "/p/.bdm.toml"),
-            ] {
-                let err = Config::from_sources(
-                    src("/c/config.toml", global),
-                    src("/p/.bdm.toml", project),
-                    &ConfigOverrides::default(),
-                )
-                .unwrap_err();
-                match err {
-                    CoreError::Toml { path, .. } => assert_eq!(path, Path::new(file), "{value}"),
-                    other => panic!("{value}: unexpected error {other:?}"),
+            let err = Config::from_sources(
+                src("/c/config.toml", &text),
+                src("/p/.bdm.toml", ""),
+                &ConfigOverrides::default(),
+            )
+            .unwrap_err();
+            match err {
+                CoreError::Toml { path, .. } => {
+                    assert_eq!(path, Path::new("/c/config.toml"), "{value}");
                 }
+                other => panic!("{value}: unexpected error {other:?}"),
+            }
+
+            // The project file: the loader ignores the value, as each
+            // value that is not `off`. The global value stays.
+            for (global, mode) in [
+                ("", DeploymentsMode::Auto),
+                ("[ui]\ndeployments = \"off\"\n", DeploymentsMode::Off),
+            ] {
+                let (config, warnings) = load(global, &text);
+                assert_eq!(config.ui.deployments, mode, "{value}");
+                assert_eq!(warnings.len(), 1, "{value}: {warnings:?}");
+                assert_eq!(warnings[0].key, "ui.deployments", "{value}");
+                assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInProject);
+                assert_eq!(warnings[0].path, Path::new("/p/.bdm.toml"));
             }
         }
     }
