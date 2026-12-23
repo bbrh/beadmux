@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, Overlay, PROJECT_ID, PrItem, ProjectRow};
+use crate::tui::deployments;
 use crate::tui::hit::{self, TreeLine};
 use crate::tui::last_update::LastUpdate;
 use crate::tui::mark::AgentMark;
@@ -326,6 +327,10 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                     Span::raw("Activity"),
                 ]),
                 app.activity_selected(),
+            ),
+            TreeLine::Deployments => (
+                deployments::row_line(app, width),
+                app.deployments_selected(),
             ),
             TreeLine::PrTitle => (prs::title_line(app, width), app.pr_title_selected()),
             TreeLine::PrRow(_) => {

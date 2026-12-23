@@ -226,6 +226,8 @@ pub fn init(width: u16, height: u16) -> AppInit {
         ),
         default_agent: "claude".to_owned(),
         window: None,
+        // The Deployments tests give a link.
+        deployments: None,
     }
 }
 

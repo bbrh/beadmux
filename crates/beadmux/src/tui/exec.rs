@@ -21,6 +21,7 @@ use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
+use beadmux_core::vercel;
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, Paths, ProjectGit, RootState, UiStateFile, project_git,
 };
@@ -34,6 +35,7 @@ use super::app::{
     RenderedFiles, StreamTarget,
 };
 use super::decisions::run_action;
+use super::deployments::DeploymentsError;
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
@@ -648,6 +650,15 @@ impl Executor {
                         tracing::warn!(%error, "cannot list merged pull requests");
                     }
                     let _ = tx.send(Msg::MergedPrs { scope, result });
+                });
+            }
+            Cmd::LoadDeployments => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = vercel::list(&SystemRunner::default(), &root)
+                        .await
+                        .map_err(DeploymentsError::from);
+                    let _ = tx.send(Msg::Deployments(result));
                 });
             }
             Cmd::LayoutMap { docs, fresh } => {
