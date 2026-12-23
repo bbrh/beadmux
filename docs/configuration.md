@@ -33,7 +33,7 @@ mouse = true            # false: bdm does not read the mouse, and the terminal k
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
 # editor = "code --wait"  # the editor of Ctrl-g when VISUAL and EDITOR are not set; only the global file sets it
 pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh, also not for the merged pull requests of the worktree state; the section shows only for review agents of a pull request that is not in the list)
-deployments = "auto"    # the row ▲ Deployments of a project on Vercel: auto (the row shows when the project root has .vercel/project.json) or off (no row, no call of vercel)
+deployments = "auto"    # the row ▲ Deployments of a project on Vercel: auto (the row shows when the project root has .vercel/project.json) or off (no row, no call of vercel); a .bdm.toml can set only off
 number_hints = "auto"   # the numbers of Alt-0 to Alt-9 in the tree: auto (while Alt is held, needs the kitty keyboard protocol), always or never
 diff_filter = ["delta"] # the program that colors the diff view (`d`), with its arguments; it reads the patch of one file and writes text with ANSI colors; "{width}" is the width of the right panel, and delta gets --paging=never and --width; []: plain colors; only the global file sets it
 
@@ -73,13 +73,18 @@ section `⌂ Project root`. See
 
 | Value | Effect |
 | --- | --- |
-| `auto` (default) | The row shows when the project root has the file `.vercel/project.json`. Then `bdm` runs `vercel list --json --limit 50` in the project root. Without the file, `bdm` shows no row and does not run `vercel`. |
+| `auto` (default) | The row shows when the project root has a valid file `.vercel/project.json`. Then `bdm` runs `vercel list --json --limit 50` in a private temporary directory, not in the project root. Without the file, `bdm` shows no row and does not run `vercel`. |
 | `off` | `bdm` shows no row and does not run `vercel`. |
 
-Another value stops `bdm` with an error that names the file. A `.bdm.toml`
-can also set `ui.deployments`, and its value overrides the value of the
-global file. `bdm` reads the setting and the file `.vercel/project.json`
-one time, at the start of the TUI.
+Another value in the global file stops `bdm` with an error that names the
+file. A `.bdm.toml` can set only `ui.deployments = "off"`. `bdm` ignores
+each other value of this key in a `.bdm.toml`, with a warning. A
+repository must not start calls of the Vercel CLI with your Vercel login.
+Thus `off` in the global file always wins.
+
+`bdm` reads the setting one time, at the start of the TUI. It reads the
+file `.vercel/project.json` at the start, and again before each call of
+`vercel`.
 
 The setting `agents.<id>.model` applies to each start: a bead, a pull
 request and a project session. The start window (`t`) and
