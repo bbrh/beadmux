@@ -4304,14 +4304,22 @@ The authors:
 - `Agent`: a visible reply.
 
 `safe_text` removes ANSI escape sequences, the other control characters
-except a line break and a tab, and the Unicode direction marks. The other
+except a line break and a tab, and the characters that a terminal does not
+show: the Unicode direction marks, the zero-width characters, the
+variation selectors and the tag characters (the code points with the
+property `Default_Ignorable_Code_Point`). Such a character can hide text
+from the operator that an agent can read. One joiner between two visible
+characters and one presentation selector after a visible character stay,
+for emoji and for the scripts that need them. A line separator (U+2028) or
+a paragraph separator (U+2029) becomes a line break, so each line of an
+excerpt gets its quote mark. The other
 values of a provider file are untrusted too: the session id, the branch,
 and the name of a directory or a file. `Reader` makes the id, the branch,
 the worktree name and each value of a `Link` one safe line (`safe_label`),
 so a value cannot start a new line in the output or in the source line of
 an excerpt. The CLI prints a path through `safe_path`. In the JSON output,
-`escape_json` escapes the control characters and the direction marks that
-`serde_json` leaves in a string. An entry
+`escape_json` escapes the control characters and the hidden characters
+that `serde_json` leaves in a string. An entry
 has at most `ENTRY_LIMIT` (64 KiB) of text, with a mark for the cut. A line
 of more than 16 MiB is skipped without a read into memory. `SkippedLines`
 counts the lines that are too long, the lines that are not JSON, and a
