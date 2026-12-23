@@ -4088,6 +4088,7 @@ the description for the operator.
 | `start_point.rs` | The start commit of a worker: `prepare_start_point`, `check_worker_start`, `StartPoint`. |
 | `dispatch.rs` | The steps: `Steps::dispatch`, `verify`, `retry`, `escalate`, `takeover`, `status`, and `pause`, `resume`, `handoff`. The trait `WorkerHost` is the machine: git, tmux and the agent sessions. |
 | `proposal.rs` | The proposal of a plan run: `Proposal::parse`, `plan`, `propose`, `read_proposal`, `preview`, `apply`. |
+| `text.rs` | The text of a proposal without hidden characters: `clean_line`, `clean_block`, `printable`. |
 | `prompt.rs` | The text for the coordinator: `first_prompt`, `brief`, `write_brief`, `default_goal`, `check_goal`. |
 | `handoff.rs` | The report of a run: `report`. |
 
@@ -4220,13 +4221,29 @@ through `bdm delegate retry`, so each prompt counts one attempt.
   and `MAX_QUESTIONS` (30).
 - `bdm delegate proposal` prints the text and what an accept writes
   (`preview`, `ApplyPlan::summary`).
+- `plan` removes the hidden characters from the title, the description,
+  the acceptance criteria and each question (`clean_line`,
+  `clean_block`). A hidden character is a character that a terminal does
+  not show, or that changes the direction of the text. Examples are a
+  direction mark, a zero-width character and a tag character. The
+  description and the acceptance criteria also lose each control character
+  other than the line break and the tab. The checks, the summary and the
+  accept use this text of the plan. Thus the operator reads the text that
+  the accept writes. One joiner between two visible characters and one
+  presentation selector after a visible character stay, because an emoji
+  sequence needs them.
+- The filters of the decision records (8.22) and of the conversation
+  history (8.23) have the same set of hidden characters. One filter for
+  all outputs is later work.
 - `ApplyPlan::summary` shows each bead with its title, parent, areas and
   blockers. A bead that the accept makes also shows its description and
   its acceptance criteria, because a worker gets this text as its prompt.
   Each line of this text starts with `|`, and no line has a control
   character. Thus the text of a bead cannot look like another line of the
   summary. A line has at most 70 columns, so the Delegate window shows
-  all of it on a terminal with 80 columns.
+  all of it on a terminal with 80 columns. `printable` shows a hidden
+  character that is left, for example in a bead id, as an escape such as
+  `\u{202e}`.
 - `bdm delegate apply` is the accept of the operator. The command reads
   the file one time (`Delegation::proposal_to_accept`), shows the summary,
   asks, and gives the same text to `apply`. Thus a later change of the

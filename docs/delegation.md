@@ -144,6 +144,10 @@ coordinator does not start, `bdm` ends the run at once.
    For each bead that the accept makes, the text shows the description and
    the acceptance criteria. Each line of them starts with `|`. Read this
    text: a worker gets it as its prompt.
+
+   The text is the text that `bdm` writes. `bdm` first removes the
+   characters that a terminal does not show. See the rules in "The
+   boundary of a plan run" below.
 5. You end the run with `bdm delegate handoff`.
 
 The proposal is a TOML file:
@@ -194,6 +198,15 @@ proposal has at most 50 beads and 30 questions.
   the description and the acceptance criteria of each new bead. The text
   of a bead cannot look like another line of the question, and it has no
   control character.
+- `bdm` removes the characters that a terminal does not show from the
+  title, the description, the acceptance criteria and each question of
+  a proposal. Examples are a direction mark such as U+202E, a zero-width
+  space and a tag character. `bdm` removes them before the accept
+  question and before the write. Thus the new bead has the text that you
+  read.
+- The description and the acceptance criteria of a new bead keep their
+  line breaks and their tabs. The accept writes no other control
+  character.
 - The accept writes the text that you read. A later change of the proposal
   file has no effect on this accept.
 - The accept reads `bd` again and makes no duplicate. A bead with the same
