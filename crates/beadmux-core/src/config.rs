@@ -24,6 +24,11 @@
 //! sandbox paths, domains, environment names, Unix sockets and local ports
 //! (`agent.sandbox_*`).
 //!
+//! The conversation history follows the same rule: a project file can set
+//! `history.enabled = false`, but not `true`, and it cannot set
+//! `history.providers`. Thus a repository cannot make `bdm` read the
+//! conversations of the operator.
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error. The key `beads.sort` is different: a value that is not a sort mode
@@ -40,6 +45,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::fsutil::read_optional_string;
+use crate::history::HistoryConfig;
 use crate::paths::{Paths, project_config_file};
 use crate::worktree::DEFAULT_WORKTREE_DIR;
 
@@ -199,6 +205,9 @@ pub struct Config {
     pub agents: BTreeMap<String, AgentConfig>,
     /// The `[ui]` section.
     pub ui: UiConfig,
+    /// The `[history]` section: the conversation history
+    /// ([`crate::history`]).
+    pub history: HistoryConfig,
 }
 
 impl Default for Config {
@@ -209,6 +218,7 @@ impl Default for Config {
             agent: AgentSection::default(),
             agents: BTreeMap::from([("claude".to_string(), AgentConfig::default())]),
             ui: UiConfig::default(),
+            history: HistoryConfig::default(),
         }
     }
 }
@@ -796,7 +806,7 @@ enum Layer {
     Project,
 }
 
-const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui"];
+const TOP_KEYS: &[&str] = &["beads", "tmux", "agent", "agents", "ui", "history"];
 const BEADS_KEYS: &[&str] = &[
     "bd_path",
     "show_closed",
@@ -951,6 +961,7 @@ impl Config {
                 .check()
                 .and_then(|()| config.agent.check())
                 .and_then(|()| config.ui.check())
+                .and_then(|()| config.history.check())
                 .map_err(|(key, reason)| CoreError::InvalidConfig {
                     path: source.path.to_path_buf(),
                     key: key.to_owned(),
@@ -984,6 +995,20 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
     {
         agent.remove("sandbox");
         warn("agent.sandbox".to_owned());
+    }
+    // A project file can turn the conversation history off, but not on, and
+    // it cannot select the providers.
+    if let Some(toml::Value::Table(history)) = table.get_mut("history") {
+        if history
+            .get("enabled")
+            .is_some_and(|value| value.as_bool() != Some(false))
+        {
+            history.remove("enabled");
+            warn("history.enabled".to_owned());
+        }
+        if history.remove("providers").is_some() {
+            warn("history.providers".to_owned());
+        }
     }
     for (section, keys) in [
         ("beads", PROJECT_FORBIDDEN_BEADS),
@@ -1034,6 +1059,7 @@ fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Confi
                     "beads" => BEADS_KEYS,
                     "tmux" => TMUX_KEYS,
                     "agent" => AGENT_KEYS,
+                    "history" => HistoryConfig::KEYS,
                     _ => UI_KEYS,
                 };
                 retain_known(inner, known, &format!("{name}."), &mut unknown);
@@ -1992,12 +2018,66 @@ mod tests {
                 "beads" => BEADS_KEYS,
                 "tmux" => TMUX_KEYS,
                 "agent" => AGENT_KEYS,
+                "history" => HistoryConfig::KEYS,
                 _ => UI_KEYS,
             };
             for key in value.as_table().unwrap().keys() {
                 assert!(known.contains(&key.as_str()), "{section}.{key}");
             }
         }
+    }
+
+    #[test]
+    fn the_history_is_off_by_default_and_only_the_global_file_turns_it_on() {
+        let (config, warnings) = load("", "");
+        assert!(!config.history.enabled);
+        assert!(warnings.is_empty());
+
+        let (config, warnings) = load("", "[history]\nenabled = true\nproviders = [\"codex\"]\n");
+        assert!(!config.history.enabled);
+        assert_eq!(config.history, HistoryConfig::default());
+        let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["history.enabled", "history.providers"]);
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.kind == ConfigWarningKind::IgnoredInProject)
+        );
+
+        let global = "[history]\nenabled = true\nproviders = [\"codex\"]\nindex = true\n";
+        let (config, warnings) = load(global, "");
+        assert!(config.history.enabled);
+        assert_eq!(config.history.providers, ["codex"]);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "history.index");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::UnknownKey);
+
+        // A project file can turn the history off.
+        let (config, warnings) = load(global, "[history]\nenabled = false\n");
+        assert!(!config.history.enabled);
+        assert_eq!(config.history.providers, ["codex"]);
+        assert_eq!(warnings.len(), 1);
+
+        // A value that is not `false` does not turn it on.
+        let (config, warnings) = load("", "[history]\nenabled = \"yes\"\n");
+        assert!(!config.history.enabled);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn an_unknown_history_provider_is_an_error() {
+        let global = ConfigSource {
+            path: Path::new("/c/config.toml"),
+            text: "[history]\nproviders = [\"cursor\"]\n",
+        };
+        let err = Config::from_sources(Some(global), None, &ConfigOverrides::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("invalid `history.providers` in /c/config.toml")
+                && err.contains("\"cursor\" is not a provider"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -128,6 +128,7 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
         Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
         Some(Overlay::Error { .. }) => keymap::DISMISS_HINTS,
+        Some(Overlay::History(ref browser)) => browser.hints(),
         None => {
             let mut hints = bead_hints(app);
             // Before `q quit`, or at the end.

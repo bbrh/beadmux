@@ -1,6 +1,8 @@
 //! Helpers for the tests of the other crates. No crate uses this crate
 //! outside its tests.
 
+pub mod history;
+
 use std::path::Path;
 use std::process::Command;
 

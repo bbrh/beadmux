@@ -336,6 +336,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Open the text field of the bead form in the editor",
                 When::Always,
             ),
+            (
+                "B",
+                "Browse the conversation history of the project",
+                When::Always,
+            ),
             ("?", "Show this help", When::Always),
             (
                 "q",

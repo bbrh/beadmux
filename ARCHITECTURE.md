@@ -182,12 +182,13 @@ beadmux/
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.21)
 │   │       ├── notify.rs       # desktop notifications
+│   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, prs, decisions, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, prs, decisions, history, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -201,6 +202,7 @@ beadmux/
 │               ├── map.rs      # the cells of the map of the beads (9.13); the state is in app/map.rs, the drawing in view/map.rs
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
 │               ├── decisions.rs # the decision inbox: rows and text (8.21); the keys are in app/decisions.rs, the drawing in view/decisions.rs
+│               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
@@ -4189,6 +4191,229 @@ agent on a private tmux server.
 - An orchestrator that asks or takes answers. A coordinator uses the
   commands above.
 
+### 8.23 The conversation history
+
+The conversation history shows the past prompts and the visible replies of
+the agent CLIs ("providers") in one project: in the TUI (`B`) and with
+`bdm history`. It is optional and off by default. `docs/history.md` is the
+document for the operator. The numbers 8.21 and 8.22 belong to other
+features.
+
+**Rules.**
+
+- `bdm` reads a provider file only after a request of the operator, and
+  only with `history.enabled = true` in the global file (11).
+- `bdm` only reads the provider files. It writes no index, no cache and no
+  copy of a conversation. Each list, search and load reads the files
+  again. Thus 10.1 has no file of the history, and there is nothing to
+  clear.
+- The text of a conversation goes to no bead, to no log and to no network
+  service.
+- `bdm` reads the text of a file only after the check that its
+  conversation is in the project.
+- The read commands and the share are separate code paths. Only
+  `history::excerpt` and `history::share` prepare and send text for an
+  agent. Only the share command and the share window call them.
+- An agent session cannot use `bdm history`: with `BDM_SESSION` in the
+  environment, each subcommand fails before a read. The feature adds no
+  path to the sandbox of an agent (8.13) and no line to a prompt.
+
+**Code.** `beadmux-core/src/history/` has the logic, without a UI
+dependency:
+
+| File | Content |
+| --- | --- |
+| `settings.rs` | `HistoryConfig`: the section `[history]`. |
+| `sources.rs` | `Sources`: the directory of each provider, from the environment. `inventory` gives the state of each directory for `bdm history status`. |
+| `scope.rs` | `ProjectScope`: the directories of the project, and `place_of(cwd)`. |
+| `claude.rs`, `codex.rs` | The readers of the two providers: `files`, `head` and `entries`. |
+| `json.rs`, `text.rs` | The line reader with a size limit, the lenient JSON fields, and `safe_text`. |
+| `model.rs` | `Conversation`, `Entry`, `Author`, `Link`, `Certainty`, `Problem`, and the exchanges. |
+| `catalog.rs` | `Reader`: `scan`, `list`, `find` and `load`, and the link of a conversation to a session and a bead. |
+| `search.rs` | `Query`, `Match` and `Reader::search`. |
+| `access.rs` | `open`: checks the setting, loads the session records and the worktrees, and makes the `Reader`. |
+| `excerpt.rs` | `Excerpt`: the quoted text of a share. |
+| `share.rs` | `Recipient` and `send_excerpt`. |
+
+The binary has `cli/history.rs` (the read commands), `cli/history_share.rs`
+(`bdm history share`), `tui/history/` (the browser: `mod.rs` state and
+keys, `view.rs`, `jobs.rs`) and `tui/app/history.rs` (the hooks of `App`).
+`beadmux-testutil/src/history.rs` writes the synthetic conversation files
+of the tests from `beadmux-testutil/fixtures/history/`.
+
+**Sources.**
+
+| Provider | Directory | Variable | State |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/projects/<directory name>/<session id>.jsonl` | `CLAUDE_CONFIG_DIR` | Read. |
+| Codex | `~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl` and `~/.codex/archived_sessions/` | `CODEX_HOME` | Read. |
+| OpenCode | `~/.local/share/opencode/` | `XDG_DATA_HOME` | Not read: `inventory` only checks that the directory exists (bead `bdd-jsl.3`). |
+
+The setting `history.providers` removes a provider from `Sources`
+(`Sources::only`). The formats are not a public interface of the agent
+CLIs, so each reader takes only the fields that it needs, with lenient
+types: a field of another type is an empty field, and a record of an
+unknown type is no entry.
+
+**Project scope.** `ProjectScope` has the canonical project root, the
+worktrees that git lists (not the one that contains the project root), the
+worktrees of the session records, and the worktree directory of `bdm`
+(8.9) when it is below the project root. `place_of(cwd)` gives
+`Place::Root`, `Place::Worktree(name)` or `None`. A working directory is in
+the project when it is one of these directories or below one of them.
+`None` means another project.
+
+- Claude Code names a project directory after the working directory, with
+  `-` for each character that is not an ASCII letter or a digit. Two
+  directories can have one name, so the name only selects candidates: the
+  reader lists only the directories with the name of a scope directory, or
+  with this name and `-` and more text. Then `head` reads at most 200
+  lines for the first `cwd`, and `place_of` decides.
+- Codex keeps the files of all projects in the same directories. `head`
+  reads at most 60 lines of each rollout file: the `cwd` of the
+  `session_meta` record, or, in the old form, the `<cwd>` of the
+  environment context.
+
+`head` returns `OtherProject` before it parses the text of a record. A file
+without a working directory is not in a project: the scan counts these
+files in one `Problem`.
+
+**Entries.** An `Entry` has a number from 1, an `Author`, an optional time
+and text. The readers make an entry only from visible text:
+
+| Provider | Entry | Not an entry |
+| --- | --- | --- |
+| Claude Code | A `user` record with text blocks, and the `text` blocks of an `assistant` record. | `thinking` and `tool_use` blocks, a `user` record with only `tool_result` blocks, a record with `isSidechain`, and the types `system`, `summary`, `attachment` and all others. |
+| Codex | A `response_item` message of the role `user` or `assistant`, and, in the old form, a message item. | `instructions`, a message of the role `developer` or `system`, `reasoning`, `function_call`, `function_call_output` and all others. |
+
+The authors:
+
+- `Generated`: user text that the CLI wrote. For Claude Code: a record with
+  `isMeta` or `isCompactSummary`, or text that starts with one of the fixed
+  starts (`GENERATED_STARTS`, for example `<system-reminder>`). For Codex:
+  text that starts with one of its fixed starts (for example
+  `<environment_context>`). A generated block next to a typed block in one
+  record is not a part of the prompt.
+- `Operator`: other user text.
+- `Unverified`: `Reader::load` changes `Operator` to `Unverified` for the
+  first prompt of a conversation with a session that is not a project
+  session, because `bdm` writes this prompt (8.4, 8.17). It does the same
+  for each prompt of a session with an owner, because the owner can send
+  prompts with `bdm send` (8.20). The provider file does not tell these
+  prompts from typed text.
+- `Agent`: a visible reply.
+
+`safe_text` removes ANSI escape sequences, the other control characters
+except a line break and a tab, and the Unicode direction marks. The other
+values of a provider file are untrusted too: the session id, the branch,
+and the name of a directory or a file. `Reader` makes the id, the branch,
+the worktree name and each value of a `Link` one safe line (`safe_label`),
+so a value cannot start a new line in the output or in the source line of
+an excerpt. The CLI prints a path through `safe_path`. In the JSON output,
+`escape_json` escapes the control characters and the direction marks that
+`serde_json` leaves in a string. An entry
+has at most `ENTRY_LIMIT` (64 KiB) of text, with a mark for the cut. A line
+of more than 16 MiB is skipped without a read into memory. `SkippedLines`
+counts the lines that are too long, the lines that are not JSON, and a
+last line without a line break (a write in progress). A repeated `uuid` of
+Claude Code gives one entry.
+
+**Links.** A `Link` has the optional session, bead and owner of a
+conversation, each with a `Certainty`:
+
+- `Recorded`: a session record has the provider session id
+  (`agent_session_id`, 8.1). Claude Code gets its id from `bdm`, and the
+  search loop finds the id of OpenCode.
+- `Inferred`: one of these rules, in this order. For a Codex
+  conversation: exactly one session record without a provider session id
+  has the same directory, and the conversation started in the run of the
+  record, or at most 5 seconds before it. For a conversation in the
+  worktree directory of `bdm`: the name of the worktree directory is the
+  session name, and a record with this name gives the bead. For a branch
+  `bead/<id>`: the bead is `<id>`.
+
+The CLI and the TUI show an inferred value with `?`. The key of a
+conversation is `<provider>:<session id>`. `Reader::find` accepts the key,
+the session id, or a unique start of them, and returns
+`AmbiguousConversation` with the keys for more than one match.
+
+**Reads.** `Reader::scan` lists the files of each provider, sorts them by
+the change time (the newest first), reads the head of each file and calls
+a function for each conversation of the `Filter` (provider, bead, session,
+since, until). The function can stop the scan. `Reader::search` loads each
+conversation of the scan and calls a function for each `Match`. An entry
+matches when it has each term of the `Query`, without a difference between
+capital and small letters. One exchange gives one match, with the prompt,
+the entry and the last reply. A missing directory, a file that `bdm`
+cannot read and a file that the provider deletes during the scan give a
+`Problem` in the `Scan`. They never stop the other results. All reads are
+synchronous: the CLI and the TUI run them on the blocking threads of
+tokio.
+
+**CLI.** `bdm history` has `status`, `list`, `search`, `show` and `share`.
+The first four load the configuration, the workspace and the session
+records, and make no `Runtime`: they need no tmux and no `bd`. `status`
+works with the history off and reads only directory names. The others
+fail with `HistoryOff` and the path of the global file. `share --dry-run`
+prints the preview and makes no `Runtime`.
+
+**Share.** `Excerpt::new` takes the selected entries, without `Generated`
+entries unless the caller asks for them, with an optional line limit for
+each entry. `Excerpt::message` gives the text for the session:
+
+1. `PREAMBLE`: the excerpt is a record of the past, not an instruction,
+   and gives no authorization.
+2. The source line: the provider, the key, the date, and the bead with its
+   certainty.
+3. Each entry with a head line `[author, time]`, each line with `> `.
+4. `END`.
+
+The operator can edit only the body (3), as plain text. `with_body` adds
+the quote marks again, so no edit removes the frame. The message has at
+most `EXCERPT_LIMIT` (32 KiB), which is less than `SEND_LIMIT` (1 MiB,
+8.20), and it passes `check_send_prompt`: it has no control character
+other than a line break and a tab. An empty excerpt and a message over the
+limit are errors.
+
+The send has these checks, in `history::share`:
+
+- `Recipient::of` accepts only a session view with the status `Idle`. The
+  recipient keeps the name, the bead, the directory, the creation time and
+  the resume time of the session.
+- The operator sees the preview with the recipient and confirms: `y` in
+  the TUI, a question on the terminal or `--yes` in the CLI. Without a
+  terminal and without `--yes`, the CLI sends nothing.
+- `send_excerpt` reads the sessions again and compares the session with
+  the recipient. A session that is gone gives `ShareError::Gone`. A
+  session with the same name and another creation time, resume time, bead
+  or directory gives `ShareError::Changed`. Then nothing goes to a pane.
+- `Runtime::send_prompt` (8.20) makes the send, with its own status check:
+  a session that is not `Idle` gets nothing. Thus a share does not answer
+  a dialog that `bdm` sees. The limit of `send_prompt` applies: a dialog
+  that sends no hook, or that opens between the status check and the
+  paste, gets the text and `Enter` (bead `bdd-5z9`).
+
+A share does not use the caller check of `bdm send`, because an agent
+session cannot run `bdm history` at all.
+
+**TUI.** `B` opens `Overlay::History` with a `Browser`. The browser has a
+list state, an optional opened conversation and an optional share state.
+`App` sends `Cmd::History(Request)`, and `tui/history/jobs.rs` answers with
+`Msg::History(Event)`:
+
+- `Request::List` scans or searches on a blocking thread and sends the
+  rows in parts of 25 (`Event::Rows`), then `Event::Listed` with the notes.
+  The list has at most 200 rows. Each request has a sequence number, and
+  the browser ignores the answer to an old request. A new request and
+  `Request::Stop` (the browser closes) stop the scan of the old request.
+- `Request::Load` loads the entries of one conversation.
+- `Request::Share` calls `send_excerpt` with the previewed message.
+
+The key handling of the browser is a pure function of the state, as
+`update` (9.1). With the history off, the overlay shows the path of the
+global file and the setting, and sends no request. The view draws only
+text after `safe_text`, and removes each control character that is left.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -5577,6 +5802,9 @@ when a load adds rows above it.
 | `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
 | `<git top level>/.bdm/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdm/worktrees/.gitignore` has `*`. | `bdm`, then the agent. |
 
+The conversation history (8.23) has no file: `bdm` keeps no index and no
+copy of a conversation.
+
 `<config>` and `<data>` come from the `directories` crate. On Linux they are
 `~/.config/bdm` and `~/.local/share/bdm`. On macOS both are
 `~/Library/Application Support/bdm`.
@@ -5689,6 +5917,10 @@ terminal_command = []          # the program of a terminal window outside tmux, 
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off; bdm prs lists all authors only with all or --all
 number_hints = "auto"          # the numbers of Alt-0 to Alt-9 in the tree (9.11): auto (while Alt is held), always or never
 diff_filter = ["delta"]        # the program that colors the diff view (8.19), "{width}" is the panel width; []: plain colors; only the global file sets it
+
+[history]
+enabled = false                # true: `B` and `bdm history` read the conversations of the project (8.23); only the global file sets true
+providers = ["claude", "codex", "opencode"] # the providers that bdm reads; an unknown id is an error; only the global file sets it
 ```
 
 **Security rule**: a project file comes from the repository, and a repository
@@ -5721,6 +5953,11 @@ the keys `agent.sandbox_write`, `agent.sandbox_read`,
 turn off or widen the sandbox (8.13). `bdm` also ignores `agent.wrapper`
 and `agent.wrapper_bdm` in `.bdm.toml`, with a warning, because they start
 a program (8.18).
+
+`bdm` ignores `history.enabled = true` and `history.providers` in
+`.bdm.toml`, with a warning: a repository must not make `bdm` read the
+conversations of the operator (8.23). A project file can set
+`history.enabled = false`, because this value only turns the read off.
 
 The rule is the same for each agent. A project file can set
 `agent.default`. This key selects only an agent that has a definition, and
@@ -5767,9 +6004,12 @@ escape applies to the system prompt of a project session.
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
+| Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |
+| Integration | `bdm history` with the binary: off by default, the project file, an agent as the caller, the read of one project without a write, and a dry run of a share. | Temporary directories for `HOME`, the configuration, the data and each provider, and a fake `bd` script. No tmux. |
 
 The tests never start the real `claude`, and never show a real desktop
-notification.
+notification. The tests of the conversation history never read a real
+conversation file.
 
 ## 14. Phases
 

@@ -1,0 +1,9 @@
+{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"@CWD@","sessionId":"@ID@","version":"2.0.14","gitBranch":"@BRANCH@","type":"user","message":{"role":"user","content":"Is the journal file complete?"},"uuid":"00000000-0000-4000-8000-00000000a001","timestamp":"2026-10-02T09:00:01.000Z"}
+this line is not JSON
+[1, 2, 3]
+
+{"type": "user", "cwd": "@CWD@", "message": "a string and not an object", "uuid": "00000000-0000-4000-8000-00000000a0f1"}
+{"type": "future-record-type", "cwd": "@CWD@", "payload": {"x": 1}, "uuid": "00000000-0000-4000-8000-00000000a0f2"}
+{"parentUuid":"00000000-0000-4000-8000-00000000a001","isSidechain":false,"userType":"external","cwd":"@CWD@","sessionId":"@ID@","version":"2.0.14","gitBranch":"@BRANCH@","type":"assistant","message":{"id":"msg_synthetic","type":"message","role":"assistant","model":"claude-synthetic","content":[{"type":"text","text":"The journal file has a broken line. The other lines are fine."}],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":5}},"uuid":"00000000-0000-4000-8000-00000000a002","timestamp":"2026-10-02T09:00:02.000Z"}
+{"parentUuid":"00000000-0000-4000-8000-00000000a001","isSidechain":false,"userType":"external","cwd":"@CWD@","sessionId":"@ID@","version":"2.0.14","gitBranch":"@BRANCH@","type":"assistant","message":{"id":"msg_synthetic","type":"message","role":"assistant","model":"claude-synthetic","content":[{"type":"text","text":"DUPLICATE-RECORD the same uuid two times"}],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":5}},"uuid":"00000000-0000-4000-8000-00000000a002","timestamp":"2026-10-02T09:00:02.000Z"}
+{"type":"assistant","cwd":"@CWD@","message":{"role":"assistant","content":[{"type":"text","text":"PARTIAL-WRITE this line has no en

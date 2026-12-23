@@ -1,0 +1,58 @@
+//! The hooks of the browser of the conversation history
+//! ([`crate::tui::history`]) in the application: the key `B`, the keys and
+//! the pasted text of the open browser, and the answers of the executor.
+
+use crossterm::event::KeyEvent;
+
+use super::{App, Cmd, Level, Overlay};
+use crate::tui::history::{Browser, Ctx, Event, Setting};
+
+impl App {
+    /// Sets the setting `history.enabled` and the file that turns the
+    /// history on. Without this call, the history is off.
+    pub fn set_history(&mut self, setting: Setting) {
+        self.history = setting;
+    }
+
+    /// `B`: opens the browser. With the history off, the browser shows how
+    /// to turn it on, and no command goes to the executor.
+    pub(super) fn open_history(&mut self, cmds: &mut Vec<Cmd>) {
+        let row_bead = self.selected_bead().map(|bead| bead.id.to_string());
+        let (browser, outcome) = Browser::open(&self.history, row_bead, self.clock);
+        cmds.extend(outcome.requests.into_iter().map(Cmd::History));
+        self.overlay = Some(Overlay::History(Box::new(browser)));
+    }
+
+    pub(super) fn on_history_key(
+        &mut self,
+        mut browser: Box<Browser>,
+        key: KeyEvent,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let ctx = Ctx {
+            now: self.clock,
+            screen: self.screen,
+            sessions: &self.sessions,
+        };
+        let outcome = browser.on_key(key, &ctx);
+        cmds.extend(outcome.requests.into_iter().map(Cmd::History));
+        (!outcome.close).then_some(Overlay::History(browser))
+    }
+
+    /// An answer of the executor. The result of a share shows also when
+    /// the browser is closed.
+    pub(super) fn on_history(&mut self, event: Event) {
+        if let Event::Shared { name, result } = &event {
+            match result {
+                Ok(()) => {
+                    let text = format!("Sent the excerpt to the agent session {name}.");
+                    self.flash(Level::Info, text);
+                }
+                Err(error) => self.flash(Level::Error, format!("No excerpt sent: {error}")),
+            }
+        }
+        if let Some(Overlay::History(browser)) = &mut self.overlay {
+            browser.on_event(event);
+        }
+    }
+}

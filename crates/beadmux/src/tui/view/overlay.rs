@@ -42,6 +42,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             None
         }
         Overlay::StartForm(form) => super::start::render(form, area, buf),
+        Overlay::History(browser) => crate::tui::history::view::render(app, browser, area, buf),
         Overlay::TerminalMenu { dirs, index } => {
             terminal_menu(dirs, *index, area, buf);
             None

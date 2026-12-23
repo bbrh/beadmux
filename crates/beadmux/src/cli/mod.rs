@@ -10,6 +10,8 @@ mod agent;
 mod agent_exec;
 mod decisions;
 mod doctor;
+mod history;
+mod history_share;
 mod hook;
 mod logging;
 mod ls;
@@ -327,6 +329,13 @@ enum Command {
         #[command(subcommand)]
         command: Option<decisions::DecisionsCommand>,
     },
+    /// Read the conversation history of the project: the past prompts and
+    /// the visible replies of Claude Code and Codex. Off by default
+    /// (history.enabled). An agent session cannot run these commands.
+    History {
+        #[command(subcommand)]
+        command: history::HistoryCommand,
+    },
     /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
     /// Write a hook record. The agent runs this command.
@@ -530,6 +539,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let ctx = AppContext::load(&options).await?;
             decisions::run(&ctx, command.unwrap_or_default()).await
         }
+        Command::History { command } => history::run(&options, command).await,
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
     }

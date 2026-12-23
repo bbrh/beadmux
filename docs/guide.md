@@ -725,6 +725,19 @@ exit codes, and the rules for when an agent must ask.
   field `Start`. The field `Directory` then shows the project root and the
   worktrees of the agents of the selected row.
 
+## The conversation history
+
+`bdm` can show the past prompts and the visible replies of Claude Code and
+Codex in this project: `B` in the TUI, and `bdm history` in a shell. You
+can search them, open the exchange of a match, and send an excerpt to an
+idle agent as quoted context, after a preview and a confirmation.
+
+The conversation history is off by default. To turn it on, set
+`enabled = true` in the section `[history]` of the global configuration
+file. `bdm` reads only the conversations of the current project, changes no
+file of an agent CLI, and keeps no index. See [history.md](history.md) for
+the commands, the keys, the limits of each provider and the privacy rules.
+
 ## The beads backend
 
 - When the `bd` events journal is on, `bdm` loads only the changed beads
@@ -774,6 +787,11 @@ bdm decisions ask --kind trade_off --title <text> --option a=<text> --option b=<
 bdm decisions answer <id> --option <option-id>  # Answer a decision record (also --text, --reason; only the operator)
 bdm decisions defer <id>        # Answer later (resume ends the deferral; reject and take-over are answers)
 bdm decisions deliver <id>      # Take the answer one time (the asker runs it; exit 5: no answer yet)
+bdm history status              # Show the setting of the conversation history and the provider directories
+bdm history list                # List the past conversations of the project (also --provider, --bead, --session, --since, --until, --json)
+bdm history search <words>      # Search the past prompts and replies of the project
+bdm history show <conversation> --at 7  # Show one conversation, or the exchange with one entry
+bdm history share <conversation> --entries 7-8 --to <session>  # Send an excerpt to an idle agent, after a preview and a question
 bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
 ```
 
