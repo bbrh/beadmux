@@ -104,7 +104,7 @@ itself, to read and close its bead. Only Claude Code runs `bdm hook` (8.5).
 For Codex and OpenCode, pane parsing gives the status (8.6). `git` and the
 optional GitHub CLI `gh` push a session branch and open its pull request on
 the host (8.15). The optional Vercel CLI `vercel` lists the deployments of a
-project on Vercel (8.21).
+project on Vercel (8.24).
 
 ## 4. Process model
 
@@ -183,8 +183,8 @@ beadmux/
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report (8.21)
-│   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.21)
-│   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.21)
+│   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
+│   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
@@ -223,7 +223,7 @@ beadmux/
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
 JSON output and journal records in `beadmux-beads`, and in `beadmux-core` the
 pane captures of Claude Code, Codex and OpenCode, the Claude Code hook
-input and the output of `vercel list --json` (8.21).
+input and the output of `vercel list --json` (8.24).
 
 ### Main dependencies
 
@@ -3069,7 +3069,7 @@ sandbox allows ("The read paths"). A note does not change the exit code.
   `BDM_DATA_DIR` to a directory in `$TMPDIR` or in `/tmp`. An agent that
   can write the data directory can change the settings file and the plan
   file of a session. It can also change the private directory of the
-  Vercel CLI (8.21), and the Vercel CLI runs outside the sandbox.
+  Vercel CLI (8.24), and the Vercel CLI runs outside the sandbox.
 - `--no-daemon` in `agents.codex.args` stops a sandboxed start: Codex
   refuses a flag that occurs two times.
 - The worktree, and in the project root the main checkout, contain what
@@ -4849,7 +4849,7 @@ The key handling of the browser is a pure function of the state, as
 global file and the setting, and sends no request. The view draws only
 text after `safe_text`, and removes each control character that is left.
 
-### 8.21 The deployments of a Vercel project
+### 8.24 The deployments of a Vercel project
 
 Some projects are web applications on Vercel. For such a project, the TUI
 shows the deployments of the Vercel project: the builds in progress, the
@@ -5198,7 +5198,7 @@ enum Cmd {                               // extract
     StopTerminal(String),
     LayoutMap { docs: Vec<MapDoc>, fresh: bool }, // the layout of the map of the beads (9.13)
     LoadMergedPrs { scope: PrScope, since: NaiveDate }, // Activity (9.15)
-    LoadDeployments,                     // runs `vercel list` in a private directory (8.21, 9.16)
+    LoadDeployments,                     // runs `vercel list` in a private directory (8.24, 9.16)
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -5742,7 +5742,7 @@ terminal too.
   row
   `◇ Map of the beads` (9.13) and the row `◷ Activity` (9.15). When the
   project root has a link to a Vercel project and `ui.deployments` is
-  `auto` (8.21), the row `▲ Deployments` (9.16) is below `◷ Activity`.
+  `auto` (8.24), the row `▲ Deployments` (9.16) is below `◷ Activity`.
   The pull request section (8.16) and a rule come next. The sections do
   not scroll with the beads.
 - The title row shows the git state of the project root (8.9):
@@ -6517,7 +6517,7 @@ when a load adds rows above it.
 
 The project section can show the row `▲ Deployments` below `◷ Activity`
 (9.7). The row shows when the project root has a link to a Vercel project
-and `ui.deployments` is `auto` (8.21). `App::deployments_shown` gives this
+and `ui.deployments` is `auto` (8.24). `App::deployments_shown` gives this
 condition. The condition does not change until the end of the TUI.
 
 On the row, `App::selected_id` is `None`, so the bead keys and the agent
@@ -6548,7 +6548,7 @@ and the number of its items, for example `Production · 3`.
 
 | Group | Deployments |
 | --- | --- |
-| `In progress` | All deployments in progress (`DeploymentState::in_progress`, 8.21), of each environment. |
+| `In progress` | All deployments in progress (`DeploymentState::in_progress`, 8.24), of each environment. |
 | `Production` | The production deployments that are not in progress: the current production deployment first, then the newest ones. The group has at most 5 items (`PRODUCTION_ROWS`). |
 | `Preview` | The other deployments that are not in progress: the newest deployment of each branch in each environment. A deployment of a custom environment is in this group. The deployments without a branch count as one branch. |
 
@@ -6559,7 +6559,7 @@ an older deployment of a branch does not show.
 state of the last load and the number of items of each group that shows:
 ` Deployments · webapp · stale · 2 in progress · 3 production · 4 preview `.
 
-- The project name is the `project_name` of the link (8.21), else the
+- The project name is the `project_name` of the link (8.24), else the
   project name of the newest deployment. The title shows the name only
   when it has room for the name.
 - After an error, the state of the last load is `stale` when `bdm` has a
@@ -6643,7 +6643,7 @@ one-panel layout, the panel is not on the screen while the screen shows
 the tree panel. One load runs at a time. A project without the row starts
 no load.
 
-The executor runs `vercel::list` (8.21) with `SystemRunner` in a
+The executor runs `vercel::list` (8.24) with `SystemRunner` in a
 background task, and sends the result as `Msg::Deployments`. The executor
 gives `vercel::list` the directory `<data>/vercel` (`Paths::vercel_dir`).
 `DeploymentsState::on_result` uses the result:
@@ -6655,7 +6655,7 @@ gives `vercel::list` the directory `<data>/vercel` (`Paths::vercel_dir`).
   panel shows only this text. The status bar shows the same text one time.
   A load that fails with the error text of the load before gives no second
   message.
-- An error of `vercel::is_unavailable` (8.21) removes the list and stops
+- An error of `vercel::is_unavailable` (8.24) removes the list and stops
   the loads. The panel shows `The deployments are not available:
   <reason>.` and `Press R to load the deployments again.`. The status bar
   shows no message.
@@ -6728,7 +6728,7 @@ layout, it also shows `tab view`. In the focus, the status bar shows
 `j k move`, `⏎ select in the tree`, `y copy URL` and `esc back`. The help
 has the group `Deployments` after the group `Activity`.
 
-**Not in this version.** The limits of 8.21 apply. The panel shows no
+**Not in this version.** The limits of 8.24 apply. The panel shows no
 build logs and has no action on a deployment. The filter of the tree does
 not change the panel.
 
@@ -6755,7 +6755,7 @@ not change the panel.
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
 | `<data>/edit/<label>-<pid>-<n>.md` | The text of a form field while the editor runs (`Ctrl-g`, 9.6). The mode is 600. `bdm` removes the file after the edit. | `bdm`, then the editor. |
-| `<data>/vercel/call-<random>/` | The private directory of one call of the Vercel CLI, with only the link file `.vercel/project.json` (8.21). The mode of `<data>/vercel` and of the private directory is 700. `bdm` removes the private directory after the call, and an old private directory at a later call. With the default settings, no write path of the sandbox contains `<data>/vercel` (8.13). | `bdm`, then the Vercel CLI. |
+| `<data>/vercel/call-<random>/` | The private directory of one call of the Vercel CLI, with only the link file `.vercel/project.json` (8.24). The mode of `<data>/vercel` and of the private directory is 700. `bdm` removes the private directory after the call, and an old private directory at a later call. With the default settings, no write path of the sandbox contains `<data>/vercel` (8.13). | `bdm`, then the Vercel CLI. |
 | `<git top level>/.bdm/worktrees/<name>` | The worktree of one agent session (8.9). The setting `agent.worktree_dir` selects the directory. `.bdm/worktrees/.gitignore` has `*`. | `bdm`, then the agent. |
 
 The conversation history (8.23) has no file: `bdm` keeps no index and no
@@ -6872,7 +6872,7 @@ mouse = true                   # read the mouse: clicks select rows, tabs and pa
 terminal_command = []          # the program of a terminal window outside tmux, with "{dir}" for the directory (8.14); only the global file sets it
 # editor = "code --wait"       # the editor of Ctrl-g when VISUAL and EDITOR are not set (9.6); only the global file sets it
 pull_requests = "mine"         # the section of open pull requests (8.16): mine, all or off; bdm prs lists all authors only with all or --all
-deployments = "auto"           # the row ▲ Deployments of a project root with a link to a Vercel project (8.21, 9.16): auto or off; off: no row and no call of vercel; .bdm.toml can set only off
+deployments = "auto"           # the row ▲ Deployments of a project root with a link to a Vercel project (8.24, 9.16): auto or off; off: no row and no call of vercel; .bdm.toml can set only off
 number_hints = "auto"          # the numbers of Alt-0 to Alt-9 in the tree (9.11): auto (while Alt is held), always or never
 diff_filter = ["delta"]        # the program that colors the diff view (8.19), "{width}" is the panel width; []: plain colors; only the global file sets it
 
@@ -6934,7 +6934,7 @@ The key `ui.deployments` also follows this rule. `.bdm.toml` can set
 `ui.deployments = "off"`. `bdm` ignores each other value of
 `ui.deployments` in `.bdm.toml`, with a warning. This applies to `auto`
 and to a value that is not valid, for example a number. With `auto`, `bdm`
-runs the Vercel CLI with the Vercel login of the user (8.21). Thus a
+runs the Vercel CLI with the Vercel login of the user (8.24). Thus a
 repository cannot turn these calls on again, and `off` in the global file
 always wins. A value that is not valid stops `bdm` with an error only in
 the global file.
@@ -6982,7 +6982,7 @@ escape applies to the system prompt of a project session.
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
-| Unit | The Vercel source of the deployments (8.21): the link file, the rules of its values, the call, the fields, the states, the environments, the control characters, the order and the errors. The private directory: its place in the given directory of `bdm`, its content, its modes, its removal and the variable `PWD`. The old private directories: the removal, a newer private directory that stays, and a symbolic link that the removal does not follow. A directory of `bdm` that is in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
+| Unit | The Vercel source of the deployments (8.24): the link file, the rules of its values, the call, the fields, the states, the environments, the control characters, the order and the errors. The private directory: its place in the given directory of `bdm`, its content, its modes, its removal and the variable `PWD`. The old private directories: the removal, a newer private directory that stays, and a symbolic link that the removal does not follow. A directory of `bdm` that is in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
 | Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the groups, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, `Enter` on an item, `y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
