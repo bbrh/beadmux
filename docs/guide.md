@@ -600,18 +600,27 @@ not call `gh` for this panel.
 
 `bdm` does not run the Vercel CLI in the project root, because a
 repository controls the files of the project root. For each call, `bdm`
-makes a private directory in the temporary directory of the system. The
-private directory has only a new file `.vercel/project.json` with the two
-ids and the project name. Only you can read and write the private
-directory. `bdm` removes it after the call. Thus a `vercel.json` or
-another file of the repository is not in the working directory of the
-Vercel CLI.
+makes a private directory in the directory `vercel` of its data
+directory. The private directory has only a new file
+`.vercel/project.json` with the two ids and the project name. Only you
+can read and write the private directory. `bdm` removes it after the
+call. Thus a `vercel.json` or another file of the repository is not in
+the working directory of the Vercel CLI.
+
+The private directory is not in the temporary directory of the system,
+because a sandboxed agent can write there. With the default settings,
+the sandbox does not let an agent write the directory `vercel` of the
+data directory. Keep the data directory of `bdm` out of the write paths
+of the sandbox (see
+[the limits of the sandbox](sandbox.md#limits)). If `bdm` stops during a
+call, the private directory of the call stays. A later call removes each
+private directory that is older than one hour.
 
 `bdm` reads the file `.vercel/project.json` of the project root again
 before each call. If the file is missing or not valid then, the panel
-shows an error, and `bdm` does not run `vercel`. If the temporary
-directory of the system is in the project root, the panel also shows an
-error. Then set `TMPDIR` to a directory outside the project.
+shows an error, and `bdm` does not run `vercel`. If the data directory of
+`bdm` is in the project root, the panel also shows an error. Then set the
+variable `BDM_DATA_DIR` to a directory outside the project.
 
 - Install the Vercel CLI (`vercel`) on the `PATH`, and log in with
   `vercel login`.

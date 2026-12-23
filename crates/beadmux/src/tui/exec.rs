@@ -74,13 +74,16 @@ mod delegate;
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
-/// The files of one workspace that the executor reads and writes.
+/// The files of one workspace that the executor reads and writes, and the
+/// directory of `bdm` for the private directories of the Vercel CLI.
 pub struct StateFiles {
     pub ui_state: UiStateFile,
     pub journal_mark: JournalMarkFile,
     pub bead_map: BeadMapFile,
     /// The directories of `bdm`, for the delegated runs of the workspace.
     pub paths: Paths,
+    /// `<data>/vercel` ([`Paths::vercel_dir`]).
+    pub vercel_dir: PathBuf,
 }
 
 impl StateFiles {
@@ -90,6 +93,7 @@ impl StateFiles {
             journal_mark: JournalMarkFile::for_workspace(paths, workspace),
             bead_map: BeadMapFile::for_workspace(paths, workspace),
             paths: paths.clone(),
+            vercel_dir: paths.vercel_dir(),
         }
     }
 }
@@ -100,6 +104,9 @@ pub struct Executor {
     runtime: Option<Runtime>,
     ui_state: UiStateFile,
     bead_map: BeadMapFile,
+    /// The directory of `bdm` for the private directories of the Vercel
+    /// CLI.
+    vercel_dir: PathBuf,
     tx: MsgSender,
     reload: mpsc::Sender<()>,
     detail: mpsc::UnboundedSender<BeadId>,
@@ -152,6 +159,7 @@ impl Executor {
             journal_mark,
             bead_map,
             paths,
+            vercel_dir,
         } = files;
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
@@ -232,6 +240,7 @@ impl Executor {
             runtime,
             ui_state,
             bead_map,
+            vercel_dir,
             tx,
             reload,
             detail,
@@ -654,8 +663,9 @@ impl Executor {
             }
             Cmd::LoadDeployments => {
                 let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                let base = self.vercel_dir.clone();
                 tokio::spawn(async move {
-                    let result = vercel::list(&SystemRunner::default(), &root)
+                    let result = vercel::list(&SystemRunner::default(), &root, &base)
                         .await
                         .map_err(DeploymentsError::from);
                     let _ = tx.send(Msg::Deployments(result));

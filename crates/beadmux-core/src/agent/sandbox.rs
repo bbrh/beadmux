@@ -1032,6 +1032,47 @@ mod tests {
         }
     }
 
+    /// The Vercel CLI runs outside the sandbox, in a directory below
+    /// `<data>/vercel` ([`crate::vercel::list`]). An agent that can write
+    /// there controls the files that the Vercel CLI reads.
+    #[test]
+    fn no_session_writes_the_directory_of_the_vercel_cli_with_the_default_settings() {
+        let paths = crate::Paths::new("/c", "/data");
+        let name = "bdm-x_1";
+        let section = AgentSection::default();
+        let dolt = paths.session_dolt_dir(name);
+        let result_dir = paths.session_result_dir(name);
+        let vercel = paths.vercel_dir();
+        for (tree, git) in [
+            (
+                Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
+                git(Some("/home/u/repo/.git/worktrees/bdm-x_1")),
+            ),
+            (None, git(None)),
+        ] {
+            let rules = SandboxRules::for_session(&SandboxInput {
+                home: Some(Path::new("/home/u")),
+                project_root: Path::new("/home/u/repo"),
+                workdir: tree.unwrap_or(Path::new("/home/u/repo")),
+                workspace: Path::new("/home/u/repo/.beads"),
+                dolt_root: &dolt,
+                result_dir: Some(&result_dir),
+                worktree: tree,
+                branch: None,
+                git: Some(&git),
+                section: &section,
+                agent_domains: &[],
+                bd_server: None,
+            })
+            .unwrap();
+            for path in rules.write.iter().chain([&rules.workdir]) {
+                let path = Path::new(path);
+                assert!(!vercel.starts_with(path), "{}", path.display());
+                assert!(!path.starts_with(&vercel), "{}", path.display());
+            }
+        }
+    }
+
     #[test]
     fn a_chosen_branch_adds_only_the_directory_of_its_ref() {
         let git = git(Some("/r/.git/worktrees/bdm-bug-a"));

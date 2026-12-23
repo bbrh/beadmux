@@ -73,7 +73,7 @@ section `⌂ Project root`. See
 
 | Value | Effect |
 | --- | --- |
-| `auto` (default) | The row shows when the project root has a valid file `.vercel/project.json`. Then `bdm` runs `vercel list --json --limit 50` in a private temporary directory, not in the project root. Without the file, `bdm` shows no row and does not run `vercel`. |
+| `auto` (default) | The row shows when the project root has a valid file `.vercel/project.json`. Then `bdm` runs `vercel list --json --limit 50` in a private directory of its data directory, not in the project root. Without the file, `bdm` shows no row and does not run `vercel`. |
 | `off` | `bdm` shows no row and does not run `vercel`. |
 
 Another value in the global file stops `bdm` with an error that names the
