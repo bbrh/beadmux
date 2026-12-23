@@ -28,6 +28,7 @@ Press `?` in `bdm` to see and search these keys.
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
+| `O` | Open the Delegate window: start a delegated run on the selected epic or bead, or on the picked beads, or show the run of the project. This is an opt-in start: the other start keys do not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent or terminal: the keys go to it in the right panel. Only `Ctrl-q`, `Ctrl-z`, `Alt-Tab` and `Alt-0` to `Alt-9` stay in `bdm`. An `Alt` digit without a root bead also goes to the agent or the terminal |
@@ -168,6 +169,59 @@ sort mode that is not `default`, for example `· by priority`.
 `bdm` keeps the sort mode for the next start of the workspace. Without a
 kept sort mode, the setting `beads.sort` gives the sort mode at the start.
 A change of the setting replaces the kept sort mode.
+
+## The Delegate window
+
+`O` opens the Delegate window. A project has one delegated run that is not
+ended. When the project has such a run, the window shows the run. If not,
+the window shows the start form. See [Delegated runs](delegation.md) for
+the two modes and their limits.
+
+`O` needs tmux. With `delegate.enabled = false`, `O` opens no window and
+the status bar tells you why.
+
+### The start form
+
+The form shows each value of the run before the start: the project, the
+scope, the mode, the goal, the agents and the run limits. For an implement
+run, the form also shows the number of beads in the scope and the claimant.
+The scope is the picked beads. Without picked beads, the scope is the
+selected bead. An epic in the scope is the epic of the run.
+
+| Key | Action |
+| --- | --- |
+| `Tab` `↓` or `Shift-Tab` `↑` | Go to the next or previous field |
+| `←` `→` | Change the value of the field. In a field that is not `Goal`, `h` `l` `j` `k` and `Space` also change the value |
+| Text keys in `Goal` | Write the goal. An empty goal gives the default goal that the form shows. A paste also goes into the goal |
+| `Enter` | Start the run with the values that the form shows |
+| `Esc` | Close the window. No run starts. In a field that is not `Goal`, `q` also closes the window |
+
+The fields `Workers`, `Max workers` and `Max attempts` are only in the
+form of an implement run. A run limit cannot be more than its setting
+(`delegate.max_workers`, `delegate.max_attempts`). The form selects the
+agents only. The model and the effort come from the settings. To set them
+for one run, use `bdm delegate plan` or `bdm delegate implement`.
+
+### The run view
+
+The run view shows the report of `bdm delegate status`. The report has
+the run, its coordinator and the beads of the run with their sessions. It
+also has the beads that a dispatch can start, and the beads that do not
+start now with the reason. The view does not change with time. Press `r`
+to read the run again.
+
+| Key | Action |
+| --- | --- |
+| `j` `k` or `↓` `↑` | Scroll one line |
+| `PgUp` `PgDn` | Scroll 10 lines |
+| `g` `G` or `Home` `End` | Go to the first or last line |
+| `r` | Read the run again |
+| `p` | Pause the run, or continue a paused run. A paused run starts no worker. The workers that run continue |
+| `a` | Plan run: show what the accept of the proposal writes. `y` then writes the beads and dependencies, `n` writes nothing |
+| `m` | Implement run: take over the bead of the selected tree row. `y` confirms. The run does not touch the bead again |
+| `H` | End the run. `y` confirms. `bdm` stops no session and removes no worktree |
+| `n` | Ended run: show the start form for a new run |
+| `Esc` or `q` | Close the window. The run continues |
 
 ## The number keys
 

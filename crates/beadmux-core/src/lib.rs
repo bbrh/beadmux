@@ -3,8 +3,8 @@
 //! map of the beads, the activity digest, the
 //! last events journal record, the git data of the project summary, the
 //! terminals in the project root and the worktrees, the pull requests of
-//! the session branches, the list of the open pull requests and the heads of
-//! the merged pull requests.
+//! the session branches, the list of the open pull requests, the heads of
+//! the merged pull requests and the delegated runs.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -13,6 +13,7 @@ pub mod agent;
 pub mod bead_map;
 pub mod config;
 pub mod decisions;
+pub mod delegate;
 pub mod diff;
 pub mod error;
 mod fsutil;
@@ -44,6 +45,7 @@ pub use agent::status::{
 };
 pub use config::{
     AgentConfig, BeadsBackend, Config, ConfigOverrides, ConfigWarning, ConfigWarningKind,
+    DelegateConfig,
 };
 pub use error::{CoreError, Result};
 pub use journal_mark::JournalMarkFile;

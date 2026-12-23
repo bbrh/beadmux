@@ -17,6 +17,7 @@ use beadmux_core::{CoreError, EffortChoice, ModelChoice};
 
 use super::agent::{self, PaneSize};
 use crate::context::{AgentCli, AppContext, check_agent_start};
+use crate::delegate::{StartKind, guard_start};
 
 /// The characters of the head commit in the text output, as in the Agent
 /// view of the TUI.
@@ -116,6 +117,8 @@ async fn checked_options(
 ) -> anyhow::Result<StartOptions> {
     let caller = agent::caller();
     runtime.check_caller(caller.as_deref())?;
+    // The coordinator of a plan run starts no session (8.21).
+    guard_start(ctx, caller.as_deref(), StartKind::Review).await?;
     // `start_review` ignores `allow_more`, `worktree` and `branch`: each
     // review gets its own session and worktree.
     let options = StartOptions {

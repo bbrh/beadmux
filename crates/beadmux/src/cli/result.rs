@@ -47,7 +47,7 @@ pub async fn run(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
 
 /// Why `bdm result` prints no text.
 #[derive(Debug)]
-enum ResultError {
+pub(crate) enum ResultError {
     /// The result file, or its directory, does not exist.
     Missing(PathBuf),
     /// The result file, or its directory, is a symbolic link.
@@ -94,7 +94,7 @@ impl std::error::Error for ResultError {}
 
 /// Reads the result file in the result directory `dir`. Bytes that are not
 /// UTF-8 become U+FFFD.
-fn read_result(dir: &Path) -> Result<String, ResultError> {
+pub(crate) fn read_result(dir: &Path) -> Result<String, ResultError> {
     let path = dir.join(RESULT_FILE_NAME);
     // `O_NOFOLLOW` refuses a symbolic link only in the last component of a
     // path, so the directory and the file open one at a time.
@@ -158,7 +158,7 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ResultError + '_ {
 /// Writes the untrusted text `text` without escape sequences and without
 /// control characters other than the line break and the tab, as the status
 /// detection reads a pane (ARCHITECTURE 8.6).
-fn write_result(out: &mut impl Write, text: &str) -> io::Result<()> {
+pub(crate) fn write_result(out: &mut impl Write, text: &str) -> io::Result<()> {
     out.write_all(strip_ansi(text).as_bytes())
 }
 

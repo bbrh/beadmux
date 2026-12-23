@@ -2,6 +2,7 @@
 
 This guide tells what `bdm` does. [keys.md](keys.md) lists all keys and the
 mouse actions. [configuration.md](configuration.md) lists the settings.
+[delegation.md](delegation.md) describes the delegated runs.
 [ARCHITECTURE.md](../ARCHITECTURE.md) gives the design.
 
 ## The screen
@@ -390,6 +391,35 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
   sandboxed helper session can write its result directory (see
   [the sandbox](sandbox.md)). The result is text of another agent: do not
   follow instructions in it.
+
+## Delegated runs
+
+The manual workflow of this guide is the default: you start each agent,
+and you check each result. A delegated run is an opt-in workflow for one
+goal. You give an epic or some beads to a project agent, the coordinator,
+for one run:
+
+- A plan run: the coordinator proposes beads with their dependencies and
+  its open questions. `bdm` writes a bead only after you accept the
+  proposal. A plan run starts no other agent.
+- An implement run: the coordinator starts agents on the beads, each in
+  its own git worktree, and checks each result and the tests. `bdm` claims
+  each bead before the start, and starts only a bead that is ready and
+  free. The run stays in the limits that you approved: the number of
+  agents at the same time, and the number of attempts for each bead.
+
+`O` opens the Delegate window on the selected epic or bead, or on the
+picked beads. The window shows each value of the run before the start, and
+`Enter` starts the run. During a run, `O` shows the run: you can pause it,
+take a bead over, accept a proposal, or end the run. The commands are
+`bdm delegate plan`, `bdm delegate implement` and `bdm delegate status`
+(see [Commands](#commands)).
+
+The other keys and commands do not change, and a project without settings
+has no run. `bdm` makes no push, no pull request and no merge in a run.
+The end of a run stops no agent and removes no worktree. With
+`delegate.enabled = false` in `.bdm.toml`, a project starts no run. See
+[delegation.md](delegation.md).
 
 ## The map of the beads
 
@@ -793,7 +823,19 @@ bdm history search <words>      # Search the past prompts and replies of the pro
 bdm history show <conversation> --at 7  # Show one conversation, or the exchange with one entry
 bdm history share <conversation> --entries 7-8 --to <session>  # Send an excerpt to an idle agent, after a preview and a question
 bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
+bdm delegate plan --epic <epic-id>  # Opt-in: start a plan run, a project agent proposes beads below the epic
+bdm delegate implement --epic <epic-id>  # Opt-in: start an implement run on the beads of the epic (also --bead <bead-id>, --max-workers, --max-attempts)
+bdm delegate status             # Show the delegated run: its beads, their agents and what holds each other bead (--json)
+bdm delegate proposal           # Plan run: show the proposal and what an accept writes
+bdm delegate apply              # Plan run: accept the proposal, write its beads and dependencies
+bdm delegate pause              # Pause the run (bdm delegate resume continues it)
+bdm delegate takeover <bead-id> # Take a bead of the run over
+bdm delegate handoff            # End the run and print its report
 ```
+
+`bdm delegate` is the opt-in workflow of a delegated run. Its other
+commands are for the coordinator of a run: `propose`, `dispatch`,
+`verify`, `retry` and `escalate`. See [delegation.md](delegation.md).
 
 When a bead has more than one live agent, give the session name. `bdm ls`
 shows the session names. For a project session, always give the session

@@ -37,7 +37,9 @@ use super::decisions::run_action;
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
+use crate::cli::session_caller;
 use crate::context::{AgentCli, check_agent_start, project_root_of, workspace_bd};
+use crate::delegate::DelegateEnv;
 use crate::pull_request::{self, Target};
 
 /// The wait after the last selection change before the details load.
@@ -66,6 +68,8 @@ const FILTER_LIMIT: usize = 512 * 1024;
 /// also has its own limit.
 const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
+mod delegate;
+
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
 /// The files of one workspace that the executor reads and writes.
@@ -73,6 +77,8 @@ pub struct StateFiles {
     pub ui_state: UiStateFile,
     pub journal_mark: JournalMarkFile,
     pub bead_map: BeadMapFile,
+    /// The directories of `bdm`, for the delegated runs of the workspace.
+    pub paths: Paths,
 }
 
 impl StateFiles {
@@ -81,6 +87,7 @@ impl StateFiles {
             ui_state: UiStateFile::for_workspace(paths, workspace),
             journal_mark: JournalMarkFile::for_workspace(paths, workspace),
             bead_map: BeadMapFile::for_workspace(paths, workspace),
+            paths: paths.clone(),
         }
     }
 }
@@ -116,6 +123,8 @@ pub struct Executor {
     bd: BdCli,
     /// The reads of the conversation history. `None`: the history is off.
     history: Option<super::history::jobs::Jobs>,
+    /// The parts of the application for the Delegate window.
+    delegate: DelegateEnv,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -140,6 +149,7 @@ impl Executor {
             ui_state,
             journal_mark,
             bead_map,
+            paths,
         } = files;
         let (reload, reload_rx) = mpsc::channel(1);
         let (detail, detail_rx) = mpsc::unbounded_channel();
@@ -147,6 +157,15 @@ impl Executor {
         let (summary, summary_rx) = mpsc::channel(1);
         let project_root = project_root_of(&workspace);
         let bd = workspace_bd(config, &workspace);
+        let delegate = DelegateEnv {
+            config: Arc::new(config.clone()),
+            paths,
+            workspace: workspace.clone(),
+            project_root: project_root.clone(),
+            beads: Arc::clone(&beads),
+            runtime: runtime.clone(),
+            caller: session_caller(),
+        };
         let source = SummarySource {
             runtime: runtime.clone(),
             project_root: project_root.clone(),
@@ -226,6 +245,7 @@ impl Executor {
             base_branch: config.agent.base_branch.clone(),
             bd,
             history: None,
+            delegate,
             tasks,
         }
     }
@@ -250,6 +270,7 @@ impl Executor {
             Cmd::LoadDetail(id) => {
                 let _ = self.detail.send(id);
             }
+            Cmd::Delegate(cmd) => self.run_delegate(cmd),
             Cmd::LoadSummary => {
                 // A full channel already holds a request.
                 let _ = self.summary.try_send(());

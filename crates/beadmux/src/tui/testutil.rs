@@ -6,7 +6,7 @@ use std::sync::Arc;
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind, TreeSort};
 use beadmux_core::bead_map::{BeadMap, MapPoint};
-use beadmux_core::config::{AgentSection, PanelView, PrScope, UiConfig};
+use beadmux_core::config::{AgentSection, DelegateConfig, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
@@ -197,6 +197,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
             backend: "bd CLI (bd)".to_owned(),
             home: Some(PathBuf::from("/home/test")),
             agent: AgentSection::default(),
+            delegate: DelegateConfig::default(),
         },
         tools: ToolReport {
             bd: ToolState::Ok("1.0.5".to_owned()),

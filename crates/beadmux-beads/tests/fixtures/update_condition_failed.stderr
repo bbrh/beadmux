@@ -1,0 +1,3 @@
+Error updating t-1: assignee mismatch: t-1 is held by "bob", expected ""
+Error: 1 of 1 issues failed to update
+  t-1: updating issue: assignee mismatch: t-1 is held by "bob", expected ""

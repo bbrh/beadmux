@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use crate::error::BeadsError;
 use crate::journal::{Journal, JournalRecord, JournalStop};
 use crate::model::{
-    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, NewBead, VersionInfo, WhereInfo,
+    Bead, BeadDetail, BeadEdit, BeadId, BeadStatus, Comment, DepKind, NewBead, VersionInfo,
+    WhereInfo,
 };
 
 /// Reads and changes beads data. [`crate::BdCli`] runs the `bd` CLI, and
@@ -196,6 +197,88 @@ pub trait BeadsClient: Send + Sync {
     /// The write check (see [`BeadsClient::claim`]): the bead has all the
     /// values of the edit.
     async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> Result<(), BeadsError>;
+
+    /// Claims the bead for `assignee` only when the bead is free. A free
+    /// bead has the status `open` and no assignee. `Ok(true)`: the status is
+    /// now `in_progress`, and the assignee is `assignee`. `Ok(false)`: the
+    /// bead was not free, and nothing changed.
+    ///
+    /// Use this function when a claim must not take a bead that has an
+    /// owner. [`BeadsClient::claim`] succeeds again for the same actor, so
+    /// it cannot tell a free bead from a bead that the actor already has.
+    ///
+    /// The client removes the spaces at the start and at the end of
+    /// `assignee`. A blank `assignee` gives [`BeadsError::InvalidEdit`], and
+    /// no `bd` process runs.
+    ///
+    /// `BdCli` is atomic. It runs one process: `bd update --if-assignee ""
+    /// --if-status open --assignee <assignee> --status in_progress -- <id>`.
+    /// `bd` 1.3.4 checks the two conditions and writes in one step. When a
+    /// condition is false, `bd` writes nothing and exits with the code 13,
+    /// and the result is `Ok(false)`.
+    ///
+    /// The default implementation is not atomic. It reads the bead with
+    /// [`BeadsClient::show`] and then writes with [`BeadsClient::edit`], so
+    /// a different writer can take the bead between the read and the write.
+    /// `HttpClient` uses the default implementation.
+    ///
+    /// The write check of `BdCli` (see [`BeadsClient::claim`]): the status
+    /// is `in_progress`, and the assignee is `assignee`. The result is then
+    /// `Ok(true)`. The check cannot tell this claim from an earlier claim
+    /// for the same assignee.
+    async fn claim_unassigned(&self, id: &BeadId, assignee: &str) -> Result<bool, BeadsError> {
+        let assignee = checked_assignee(assignee)?;
+        let detail = self.show(id).await?;
+        if !is_free(detail.status, detail.assignee.as_deref()) {
+            return Ok(false);
+        }
+        let edit = BeadEdit {
+            status: Some(BeadStatus::InProgress),
+            assignee: Some(assignee.to_owned()),
+            ..BeadEdit::default()
+        };
+        self.edit(id, &edit).await?;
+        Ok(true)
+    }
+
+    /// Adds a `blocks` dependency: `bead` depends on `blocker`. `bd ready`
+    /// does not give `bead` until `blocker` is closed. A second call with
+    /// the same beads succeeds and adds no second dependency.
+    ///
+    /// `BdCli` first reads `blocker` with [`BeadsClient::show`], because
+    /// `bd dep add` 1.3.4 accepts a blocker that it does not know and stores
+    /// the dependency. Thus `blocker` must be a bead of the workspace. Then
+    /// `BdCli` runs `bd dep add -- <bead> <blocker>`. An id that `bd` does
+    /// not know gives [`BeadsError::NotFound`] with that id. `bd` refuses a
+    /// bead that depends on itself and a dependency that makes a cycle.
+    ///
+    /// The default implementation gives [`BeadsError::Unsupported`].
+    /// `HttpClient` uses the default implementation.
+    ///
+    /// The write check of `BdCli` (see [`BeadsClient::claim`]): `bead` has a
+    /// `blocks` dependency on `blocker`.
+    async fn add_dependency(&self, bead: &BeadId, blocker: &BeadId) -> Result<(), BeadsError> {
+        let _ = (bead, blocker);
+        Err(BeadsError::Unsupported("add a dependency".to_owned()))
+    }
+}
+
+/// Returns `assignee` for [`BeadsClient::claim_unassigned`], without the
+/// spaces at the start and at the end. A blank `assignee` gives
+/// [`BeadsError::InvalidEdit`].
+pub(crate) fn checked_assignee(assignee: &str) -> Result<&str, BeadsError> {
+    match assignee.trim() {
+        "" => Err(BeadsError::InvalidEdit(
+            "the assignee of the claim is empty".to_owned(),
+        )),
+        assignee => Ok(assignee),
+    }
+}
+
+/// Returns true for a free bead: the status is `open`, and the bead has no
+/// assignee.
+pub(crate) fn is_free(status: BeadStatus, assignee: Option<&str>) -> bool {
+    status == BeadStatus::Open && assignee.is_none_or(str::is_empty)
 }
 
 /// The state of a bead after a write, for the write check after a timeout
@@ -203,10 +286,14 @@ pub trait BeadsClient: Send + Sync {
 #[derive(Debug, Clone)]
 pub(crate) enum Done {
     Claimed,
+    /// A claim for this assignee.
+    ClaimedBy(String),
     Status(BeadStatus),
     Closed,
     Reopened,
     Edited(Box<BeadEdit>),
+    /// A `blocks` dependency on this bead.
+    DependsOn(BeadId),
 }
 
 impl Done {
@@ -216,10 +303,18 @@ impl Done {
                 detail.status == BeadStatus::InProgress
                     && detail.assignee.as_deref().is_some_and(|a| !a.is_empty())
             }
+            Self::ClaimedBy(assignee) => {
+                detail.status == BeadStatus::InProgress
+                    && detail.assignee.as_deref() == Some(assignee.as_str())
+            }
             Self::Status(status) => detail.status == *status,
             Self::Closed => detail.status == BeadStatus::Closed,
             Self::Reopened => detail.status != BeadStatus::Closed,
             Self::Edited(edit) => edit.is_in(detail),
+            Self::DependsOn(blocker) => detail
+                .dependencies
+                .iter()
+                .any(|d| d.id == *blocker && d.kind == DepKind::Blocks),
         }
     }
 }
@@ -248,4 +343,159 @@ pub(crate) async fn check_write<C: BeadsClient + ?Sized>(
     }
     tracing::warn!(?ids, %timeout, "write timed out, but the change is in place");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeBeadsClient, FakeOp, bead};
+
+    /// A client with only the required functions of [`BeadsClient`], so the
+    /// default implementations of the other functions run.
+    struct Plain(FakeBeadsClient);
+
+    #[async_trait]
+    impl BeadsClient for Plain {
+        async fn where_info(&self) -> Result<WhereInfo, BeadsError> {
+            self.0.where_info().await
+        }
+
+        async fn version(&self) -> Result<VersionInfo, BeadsError> {
+            self.0.version().await
+        }
+
+        async fn list_all(&self) -> Result<Vec<Bead>, BeadsError> {
+            self.0.list_all().await
+        }
+
+        async fn list_some(&self, ids: &[BeadId]) -> Result<Vec<Bead>, BeadsError> {
+            self.0.list_some(ids).await
+        }
+
+        async fn show(&self, id: &BeadId) -> Result<BeadDetail, BeadsError> {
+            self.0.show(id).await
+        }
+
+        async fn comments(&self, id: &BeadId) -> Result<Vec<Comment>, BeadsError> {
+            self.0.comments(id).await
+        }
+
+        async fn ready(&self) -> Result<Vec<Bead>, BeadsError> {
+            self.0.ready().await
+        }
+
+        async fn claim_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
+            self.0.claim_all(ids).await
+        }
+
+        async fn set_status_all(
+            &self,
+            ids: &[BeadId],
+            status: BeadStatus,
+        ) -> Result<(), BeadsError> {
+            self.0.set_status_all(ids, status).await
+        }
+
+        async fn close_all(&self, ids: &[BeadId], reason: &str) -> Result<(), BeadsError> {
+            self.0.close_all(ids, reason).await
+        }
+
+        async fn reopen_all(&self, ids: &[BeadId]) -> Result<(), BeadsError> {
+            self.0.reopen_all(ids).await
+        }
+
+        async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError> {
+            self.0.create(bead).await
+        }
+
+        async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> Result<(), BeadsError> {
+            self.0.edit(id, edit).await
+        }
+    }
+
+    #[tokio::test]
+    async fn default_claim_unassigned_reads_the_bead_and_edits_only_a_free_bead() {
+        let mut taken = bead("x-2", "Taken");
+        taken.assignee = Some("bob".to_owned());
+        let mut busy = bead("x-3", "Busy");
+        busy.status = BeadStatus::InProgress;
+        let client = Plain(FakeBeadsClient::with_beads(vec![
+            bead("x-1", "Free"),
+            taken.clone(),
+            busy.clone(),
+        ]));
+        let id = BeadId::from("x-1");
+
+        assert_eq!(client.claim_unassigned(&id, " alice ").await, Ok(true));
+        let claimed = client.show(&id).await.unwrap();
+        assert_eq!(claimed.status, BeadStatus::InProgress);
+        assert_eq!(claimed.assignee.as_deref(), Some("alice"));
+        assert_eq!(client.0.calls(FakeOp::Edit), 1);
+
+        assert_eq!(client.claim_unassigned(&id, "alice").await, Ok(false));
+        for other in ["x-2", "x-3"] {
+            let result = client.claim_unassigned(&BeadId::from(other), "alice").await;
+            assert_eq!(result, Ok(false), "{other}");
+        }
+        let listed = client.list_all().await.unwrap();
+        assert_eq!(listed[1..], [taken, busy]);
+        assert_eq!(client.0.calls(FakeOp::Edit), 1, "no write of a taken bead");
+
+        let missing = BeadId::from("nope");
+        assert_eq!(
+            client.claim_unassigned(&missing, "alice").await,
+            Err(BeadsError::NotFound(missing))
+        );
+        let shows = client.0.calls(FakeOp::Show);
+        let blank = client.claim_unassigned(&id, " ").await;
+        assert!(
+            matches!(blank, Err(BeadsError::InvalidEdit(_))),
+            "{blank:?}"
+        );
+        assert_eq!(client.0.calls(FakeOp::Show), shows, "no read");
+        assert_eq!(client.0.calls(FakeOp::ClaimUnassigned), 0);
+    }
+
+    #[tokio::test]
+    async fn default_add_dependency_is_unsupported() {
+        let client = Plain(FakeBeadsClient::with_beads(vec![
+            bead("x-1", "A"),
+            bead("x-2", "B"),
+        ]));
+        let err = client
+            .add_dependency(&BeadId::from("x-1"), &BeadId::from("x-2"))
+            .await
+            .unwrap_err();
+        assert_eq!(err, BeadsError::Unsupported("add a dependency".to_owned()));
+        assert_eq!(
+            err.to_string(),
+            "this beads backend cannot add a dependency"
+        );
+        assert_eq!(client.0.calls(FakeOp::AddDependency), 0);
+        assert_eq!(client.list_all().await.unwrap()[0].deps(), []);
+    }
+
+    #[test]
+    fn write_check_states_of_a_claim_and_a_dependency() {
+        let mut blocked = bead("x-1", "A");
+        blocked.status = BeadStatus::InProgress;
+        blocked.assignee = Some("alice".to_owned());
+        blocked.dependencies = Some(vec![
+            crate::fake::dependency("x-1", "x-2", DepKind::Blocks),
+            crate::fake::dependency("x-1", "x-3", DepKind::ParentChild),
+        ]);
+        let all = [blocked.clone(), bead("x-2", "B"), bead("x-3", "C")];
+        let detail = crate::fake::detail_from_bead(&blocked, &all);
+
+        assert!(Done::ClaimedBy("alice".to_owned()).matches(&detail));
+        assert!(!Done::ClaimedBy("bob".to_owned()).matches(&detail));
+        assert!(Done::DependsOn(BeadId::from("x-2")).matches(&detail));
+        assert!(
+            !Done::DependsOn(BeadId::from("x-3")).matches(&detail),
+            "the parent is not a blocker"
+        );
+        let mut open = detail.clone();
+        open.status = BeadStatus::Open;
+        assert!(!Done::ClaimedBy("alice".to_owned()).matches(&open));
+    }
 }

@@ -16,6 +16,7 @@ use beadmux_core::agent::prompt::{SEND_LIMIT, check_send_prompt};
 use super::agent::{PromptRule, Want, caller, read_prompt, resolve};
 use super::wait::wait_and_print;
 use crate::context::AppContext;
+use crate::delegate::guard_send;
 
 /// A follow-up prompt of `bdm send`.
 const FOLLOW_UP: PromptRule = PromptRule {
@@ -45,9 +46,13 @@ pub async fn run(
     json: bool,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    runtime.check_caller(caller().as_deref())?;
+    let caller = caller();
+    runtime.check_caller(caller.as_deref())?;
     let view = resolve(runtime, target, Want::Live)?;
     let name = &view.session.name;
+    // A prompt of the coordinator for a worker of its delegated run counts
+    // one attempt (8.21).
+    guard_send(ctx, caller.as_deref(), name).await?;
     runtime.send_prompt(name, text).await?;
     match wait {
         Some(timeout) => wait_and_print(runtime, name, timeout, json).await,

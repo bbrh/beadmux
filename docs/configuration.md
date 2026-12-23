@@ -3,8 +3,8 @@
 Settings are in `config.toml` in the `bdm` config directory
 (`~/.config/bdm` on Linux, `~/Library/Application Support/bdm` on macOS).
 [ARCHITECTURE.md](../ARCHITECTURE.md) section 11 lists all settings. The
-settings of the TUI, the tmux server, the worktrees, the model and the
-effort:
+settings of the TUI, the tmux server, the worktrees, the model, the effort
+and the delegated runs:
 
 ```toml
 [beads]
@@ -39,6 +39,11 @@ diff_filter = ["delta"] # the program that colors the diff view (`d`), with its 
 [history]
 enabled = false         # true: `B` and `bdm history` read the past conversations of the agents in this project; only the global file sets true
 providers = ["claude", "codex", "opencode"]  # the providers that bdm reads; only the global file sets it
+
+[delegate]
+enabled = true          # false: no delegated run starts in this project (bdm delegate, the key O); a .bdm.toml can set false, but not true
+max_workers = 2         # the limit of workers of a delegated run at the same time (1 to 8); a .bdm.toml can only make it lower
+max_attempts = 2        # the limit of starts and retries of one bead in a delegated run (1 to 5); a .bdm.toml can only make it lower
 ```
 
 Examples of `ui.terminal_command`:
@@ -128,6 +133,17 @@ your conversations. A `.bdm.toml` can set `enabled = false`. A provider id
 that `bdm` does not know stops `bdm` with an error. `bdm` keeps no index of
 the conversations, so there is nothing to clear after you turn the history
 off. See [history.md](history.md).
+
+The `[delegate]` settings apply only to a delegated run, the opt-in
+workflow of [delegation.md](delegation.md). Without a run, they change
+nothing. `delegate.max_workers` and `delegate.max_attempts` are the
+highest run limits. For one run, you can make a limit lower, but not
+higher: use the options `--max-workers` and `--max-attempts` of
+`bdm delegate implement`, or the start form of the Delegate window. A
+`.bdm.toml` can only restrict: it can set `delegate.enabled = false` and can make a limit
+lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
+`.bdm.toml`, with a warning. To keep a project manual at all times, set
+`delegate.enabled = false`.
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 

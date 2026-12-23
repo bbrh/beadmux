@@ -842,6 +842,166 @@ async fn refused_claim_is_a_failure() {
 }
 
 #[tokio::test]
+async fn claim_unassigned_passes_the_conditions_and_the_id_after_a_double_dash() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    let claimed = client
+        .claim_unassigned(&BeadId::from("t-1"), " alice ")
+        .await;
+    assert_eq!(claimed, Ok(true));
+    let claimed = client
+        .claim_unassigned(&BeadId::from("-t 2"), "-u bob")
+        .await;
+    assert_eq!(claimed, Ok(true));
+    assert_eq!(
+        argv_log(&bd),
+        [
+            "[update][--if-assignee][][--if-status][open][--assignee][alice]\
+             [--status][in_progress][--][t-1]",
+            "[update][--if-assignee][][--if-status][open][--assignee][-u bob]\
+             [--status][in_progress][--][-t 2]",
+        ]
+    );
+    assert_eq!(bd.calls().len(), 2, "one bd process for each claim");
+}
+
+#[tokio::test]
+async fn claim_unassigned_refuses_a_blank_assignee_without_bd() {
+    let bd = FakeBd::new(&write_script());
+    let client = bd.client();
+    for assignee in ["", " \t"] {
+        let result = client
+            .claim_unassigned(&BeadId::from("t-1"), assignee)
+            .await;
+        assert!(
+            matches!(result, Err(BeadsError::InvalidEdit(_))),
+            "{assignee:?}: {result:?}"
+        );
+    }
+    assert!(bd.calls().is_empty(), "no bd process");
+}
+
+#[tokio::test]
+async fn claim_unassigned_is_false_only_for_the_exit_code_13() {
+    let id = BeadId::from("t-1");
+    // The stderr of bd 1.3.4 for a bead that has an assignee.
+    let bd = FakeBd::new("cat \"$F/update_condition_failed.stderr\" >&2\nexit 13");
+    assert_eq!(bd.client().claim_unassigned(&id, "alice").await, Ok(false));
+    assert_eq!(bd.calls().len(), 1, "no retry and no check");
+
+    // The same text with the exit code 1 is an error.
+    let bd = FakeBd::new("cat \"$F/update_condition_failed.stderr\" >&2\nexit 1");
+    let err = bd
+        .client()
+        .claim_unassigned(&id, "alice")
+        .await
+        .unwrap_err();
+    let BeadsError::Failed { code, message, .. } = &err else {
+        panic!("unexpected {err:?}");
+    };
+    assert_eq!(*code, Some(1));
+    assert!(message.contains("assignee mismatch"), "{message}");
+    assert_eq!(bd.calls().len(), 1, "no retry and no check");
+
+    let bd = FakeBd::new("cat \"$F/update_missing.stderr\" >&2\nexit 1");
+    let missing = BeadId::from("t-nope");
+    assert_eq!(
+        bd.client().claim_unassigned(&missing, "alice").await,
+        Err(BeadsError::NotFound(missing))
+    );
+}
+
+/// Answers `show` with `show-<id>.json` and accepts `bd dep add`. Each run
+/// also writes its argv elements, as [`write_script`] does.
+const DEPENDENCY_SCRIPT: &str = r#"for a in "$@"; do printf '[%s]' "$a"; done >> "$D/argv.log"
+echo >> "$D/argv.log"
+case "$1" in
+  show) cat "$D/show-$4.json" ;;
+  dep) echo "Added dependency" ;;
+  *) echo "unknown command" >&2; exit 2 ;;
+esac"#;
+
+/// Writes the `show` output of the open bead `id`, for a script that
+/// prints `show-<id>.json`.
+fn write_show(bd: &FakeBd, id: &str) {
+    let show = show_json("open", None).replace(r#""t-1""#, &format!("{id:?}"));
+    std::fs::write(bd.path(&format!("show-{id}.json")), show).unwrap();
+}
+
+#[tokio::test]
+async fn add_dependency_reads_the_blocker_and_passes_the_ids_after_a_double_dash() {
+    let bd = FakeBd::new(DEPENDENCY_SCRIPT);
+    write_show(&bd, "-t 2");
+    let (bead, blocker) = (BeadId::from("-t 1"), BeadId::from("-t 2"));
+    bd.client().add_dependency(&bead, &blocker).await.unwrap();
+    assert_eq!(
+        argv_log(&bd),
+        ["[show][--json][--][-t 2]", "[dep][add][--][-t 1][-t 2]"]
+    );
+    let beads_dir = bd.path(".beads").display().to_string();
+    assert!(bd.calls().iter().all(|c| c.starts_with(&beads_dir)));
+}
+
+#[tokio::test]
+async fn add_dependency_of_an_unknown_bead_is_not_found() {
+    // An unknown blocker: `bd dep add` does not run.
+    let bd = FakeBd::new(
+        "cat \"$F/show_missing_v1_3.json\"\ncat \"$F/show_missing_v1_3.stderr\" >&2\nexit 1",
+    );
+    let blocker = BeadId::from("ws1-nope");
+    assert_eq!(
+        bd.client()
+            .add_dependency(&BeadId::from("t-1"), &blocker)
+            .await,
+        Err(BeadsError::NotFound(blocker))
+    );
+    let calls = bd.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].ends_with("|show --json -- ws1-nope"), "{calls:?}");
+
+    // An unknown bead: the stderr of bd 1.3.4.
+    let bd = FakeBd::new(
+        r#"case "$1" in
+  show) cat "$D/show-$4.json" ;;
+  *) cat "$F/dep_add_missing.stderr" >&2; exit 1 ;;
+esac"#,
+    );
+    write_show(&bd, "t-2");
+    let bead = BeadId::from("t-nope");
+    assert_eq!(
+        bd.client()
+            .add_dependency(&bead, &BeadId::from("t-2"))
+            .await,
+        Err(BeadsError::NotFound(bead))
+    );
+    assert_eq!(bd.calls().len(), 2, "no retry and no check");
+}
+
+#[tokio::test]
+async fn refused_dependency_is_a_failure() {
+    let bd = FakeBd::new(
+        r#"case "$1" in
+  show) cat "$D/show-$4.json" ;;
+  *) echo 'Error: adding dependency would create a cycle' >&2; exit 1 ;;
+esac"#,
+    );
+    write_show(&bd, "t-2");
+    let err = bd
+        .client()
+        .add_dependency(&BeadId::from("t-1"), &BeadId::from("t-2"))
+        .await
+        .unwrap_err();
+    let BeadsError::Failed {
+        command, message, ..
+    } = &err
+    else {
+        panic!("unexpected {err:?}");
+    };
+    assert_eq!(command, "dep add -- t-1 t-2");
+    assert_eq!(message, "Error: adding dependency would create a cycle");
+}
+
+#[tokio::test]
 async fn write_lock_error_is_retried() {
     let bd = FakeBd::new(
         r#"n=$(cat "$D/count" 2>/dev/null || echo 0)
@@ -880,6 +1040,8 @@ fn show_json(status: &str, assignee: Option<&str>) -> String {
 #[derive(Debug, Clone, Copy)]
 enum Write {
     Claim,
+    /// A claim of a free bead for `Test User`.
+    ClaimUnassigned,
     SetStatus(BeadStatus),
     Close,
     Reopen,
@@ -892,6 +1054,10 @@ async fn run_write(client: &BdCli, write: Write) -> Result<(), BeadsError> {
     let id = BeadId::from("t-1");
     match write {
         Write::Claim => client.claim(&id).await,
+        Write::ClaimUnassigned => {
+            let claimed = client.claim_unassigned(&id, "Test User").await;
+            claimed.map(|claimed| assert!(claimed, "a timeout is not a refusal"))
+        }
         Write::SetStatus(status) => client.set_status(&id, status).await,
         Write::Close => client.close(&id, "x").await,
         Write::Reopen => client.reopen(&id).await,
@@ -921,6 +1087,18 @@ async fn timed_out_write_is_checked_with_show() {
         ),
         (Write::Claim, in_progress.clone(), false),
         (Write::Claim, Some(show_json("open", None)), false),
+        (
+            Write::ClaimUnassigned,
+            Some(show_json("in_progress", Some("Test User"))),
+            true,
+        ),
+        (
+            Write::ClaimUnassigned,
+            Some(show_json("in_progress", Some("Other User"))),
+            false,
+        ),
+        (Write::ClaimUnassigned, in_progress.clone(), false),
+        (Write::ClaimUnassigned, Some(show_json("open", None)), false),
         (deferred, Some(show_json("deferred", None)), true),
         (deferred, Some(show_json("open", None)), false),
         (Write::Close, Some(show_json("closed", None)), true),
@@ -1009,6 +1187,69 @@ async fn timed_out_write_of_more_than_one_bead_checks_each_bead() {
         assert!(calls[0].ends_with("|close --reason=x -- t-1 t-2"), "{case}");
         assert!(calls[1].ends_with("|show --json -- t-1"), "{case}");
         assert!(calls[2].ends_with("|show --json -- t-2"), "{case}");
+    }
+}
+
+/// The `show` output of `t-1`, with one dependency of `kind` on `t-2` or
+/// with no dependency.
+fn show_json_with_dependency(kind: Option<&str>) -> String {
+    let dependencies = kind
+        .map(|kind| {
+            format!(
+                r#""dependencies": [{{"id": "t-2", "title": "B", "status": "open",
+                "dependency_type": "{kind}"}}], "#
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        r#"[{{"id": "t-1", "title": "T", "status": "open", {dependencies}"priority": 2,
+            "issue_type": "task", "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"}}]"#
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timed_out_add_dependency_is_checked_with_show() {
+    FakeBd::new(HANGING_WRITE_OF_MORE)
+        .client()
+        .version()
+        .await
+        .unwrap();
+    // (dependency of t-1 on t-2, true when the write check succeeds)
+    let cases = [
+        (Some("blocks"), true),
+        (Some("parent-child"), false),
+        (None, false),
+    ];
+    let mut runs = Vec::new();
+    for (kind, ok) in cases {
+        let bd = FakeBd::new(HANGING_WRITE_OF_MORE);
+        std::fs::write(bd.path("show-t-1.json"), show_json_with_dependency(kind)).unwrap();
+        write_show(&bd, "t-2");
+        let client = BdCli::new(BdCliConfig {
+            timeout: CHECK_TIMEOUT,
+            ..bd.config()
+        });
+        let handle = tokio::spawn(async move {
+            client
+                .add_dependency(&BeadId::from("t-1"), &BeadId::from("t-2"))
+                .await
+        });
+        runs.push((bd, kind, ok, handle));
+    }
+    for (bd, kind, ok, handle) in runs {
+        let result = handle.await.unwrap();
+        let case = format!("t-1 has the dependency {kind:?}: {result:?}");
+        if ok {
+            assert_eq!(result, Ok(()), "{case}");
+        } else {
+            assert!(matches!(result, Err(BeadsError::Timeout { .. })), "{case}");
+        }
+        let calls = bd.calls();
+        assert_eq!(calls.len(), 3, "{case}: {calls:?}");
+        assert!(calls[0].ends_with("|show --json -- t-2"), "{case}");
+        assert!(calls[1].ends_with("|dep add -- t-1 t-2"), "{case}");
+        assert!(calls[2].ends_with("|show --json -- t-1"), "{case}");
     }
 }
 

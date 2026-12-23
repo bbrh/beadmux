@@ -1,0 +1,24 @@
+---
+source: crates/beadmux/src/tui/view/delegate/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd.2 · Session store ───────────────── Agent │ Details ╮"
+"│ ⌂ Project root                            │ ● Running · claude · 4m · bdm-bdtest-hkd_2                     │"
+"│ ╭ Delegated run run-0123abcd ────────────────────────────────────────────────────────────────────────────╮ │"
+"│ │ Scope: the epic bdtest-hkd                                                                             │ │"
+"│ │ Limits: 2 workers at the same time, 2 attempts for each bead                                           │ │"
+"│ │ Coordinator: the default agent, session bdm-root-demo (Running)                                        │ │"
+"│ │ Workers: the default agent                                                                             │ │"
+"│ │ Claimant: Operator                                                                                     │ │"
+"│ │                                                                                                        │ │"
+"│ │ Beads of the run: 2                                                                                    │ │"
+"│ │   bdtest-hkd.1  verified  attempts 1  Login form                                                       │ │"
+"│ │       session: bdm-bdtest-hkd_1 (Idle)                                                                 │ │"
+"│ │       worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_1                                                  │ │"
+"│ │       branch: bead/bdtest-hkd.1, verified commit 0123abc                                               │ │"
+"│ │   bdtest-hkd.2  running  attempts 1  Session store                                                     │ │"
+"│ │       session: bdm-bdtest-hkd_2 (Running)                                                              │ │"
+"│ │ … 10 more lines                                                                                        │ │"
+"├─╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯─┤"
+"│ j k scroll  r reload  p pause  m take the bead over  H end the run  esc close                 bd ✓  tmux ✓ │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

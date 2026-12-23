@@ -20,6 +20,7 @@ use chrono::Utc;
 use super::ls;
 use crate::brief;
 use crate::context::{AgentCli, AppContext};
+use crate::delegate::{StartKind, guard_start};
 
 /// The pane size when the terminal size is not known.
 const FALLBACK_SIZE: PaneSize = PaneSize {
@@ -137,6 +138,13 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     let runtime = ctx.require_runtime()?;
     let caller = caller();
     runtime.check_caller(caller.as_deref())?;
+    // The coordinator of a delegated run starts a worker only with
+    // `bdm delegate dispatch` (8.21). A manual start reads nothing here.
+    let kind = match args.target {
+        StartTarget::Project => StartKind::Project,
+        StartTarget::Bead(_) | StartTarget::Next => StartKind::Bead,
+    };
+    guard_start(ctx, caller.as_deref(), kind).await?;
     // `--agent` sets `agent.default`, so `tools.claude` is the state of
     // this agent.
     let id = &ctx.config.agent.default;
@@ -265,7 +273,7 @@ async fn start_project(
 /// `BDM_SESSION`. `None` without the variable, or with an empty value or a
 /// value that is not UTF-8. The runtime decides what the caller is
 /// ([`Runtime::check_caller`]).
-pub(super) fn caller() -> Option<String> {
+pub(crate) fn caller() -> Option<String> {
     std::env::var(SESSION_ENV)
         .ok()
         .filter(|name| !name.is_empty())

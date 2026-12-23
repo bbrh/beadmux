@@ -110,6 +110,12 @@ fn hint_set(app: &App) -> Hints {
             keymap::START_MODEL_HINTS
         }
         Some(Overlay::StartForm(_)) => keymap::START_CHOICE_HINTS,
+        Some(Overlay::Delegate(ref window)) => {
+            return Hints {
+                set: window.hints(),
+                last: None,
+            };
+        }
         Some(Overlay::TerminalMenu { .. }) => {
             let mut set = keymap::TERMINAL_MENU_HINTS.to_vec();
             if app.window.is_some() {

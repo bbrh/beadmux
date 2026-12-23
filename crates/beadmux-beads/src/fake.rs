@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 
-use crate::client::BeadsClient;
+use crate::client::{BeadsClient, checked_assignee, is_free};
 use crate::error::BeadsError;
 use crate::journal::{Journal, JournalEvent, JournalRecord};
 use crate::model::{
@@ -45,6 +45,10 @@ pub enum FakeOp {
     Create,
     /// [`BeadsClient::edit`].
     Edit,
+    /// [`BeadsClient::claim_unassigned`].
+    ClaimUnassigned,
+    /// [`BeadsClient::add_dependency`].
+    AddDependency,
 }
 
 #[derive(Debug)]
@@ -97,6 +101,19 @@ struct State {
 /// detail, and sets the `parent-child` dependency of the list bead. A new
 /// parent must be in the list. Unlike `bd`, the fake does not refuse a
 /// parent that makes a cycle.
+///
+/// `claim_unassigned` claims only a free bead: the status is `open`, and
+/// the bead has no assignee. The status becomes `in_progress`, the assignee
+/// becomes the given assignee, and the result is `true`. For a bead that is
+/// not free, the result is `false`, and nothing changes.
+///
+/// `add_dependency` adds one `blocks` dependency to the list bead, and to
+/// the stored details of the two beads. A second call with the same beads
+/// adds nothing. A bead that is not in the list and has no stored detail
+/// gives [`BeadsError::NotFound`]. The fake checks the blocker first, as
+/// `BdCli` does. Like `bd`, the fake refuses a bead that depends on itself,
+/// with the [`BeadsError::Failed`] that `BdCli` gives. Unlike `bd`, the fake
+/// does not refuse a dependency that makes a cycle.
 #[derive(Debug)]
 pub struct FakeBeadsClient {
     state: Mutex<State>,
@@ -309,15 +326,7 @@ impl BeadsClient for FakeBeadsClient {
 
     async fn show(&self, id: &BeadId) -> Result<BeadDetail, BeadsError> {
         let state = self.begin(FakeOp::Show)?;
-        if let Some(detail) = state.details.get(id) {
-            return Ok(detail.clone());
-        }
-        let bead = state
-            .beads
-            .iter()
-            .find(|b| &b.id == id)
-            .ok_or_else(|| BeadsError::NotFound(id.clone()))?;
-        Ok(detail_from_bead(bead, &state.beads))
+        shown(&state, id)
     }
 
     async fn comments(&self, id: &BeadId) -> Result<Vec<Comment>, BeadsError> {
@@ -473,6 +482,97 @@ impl BeadsClient for FakeBeadsClient {
             edit_fields(&edit, Fields::of_detail(detail));
         }
         Ok(())
+    }
+
+    async fn claim_unassigned(&self, id: &BeadId, assignee: &str) -> Result<bool, BeadsError> {
+        let mut guard = self.begin(FakeOp::ClaimUnassigned)?;
+        let state = &mut *guard;
+        let assignee = checked_assignee(assignee)?;
+        let bead = state
+            .beads
+            .iter_mut()
+            .find(|b| &b.id == id)
+            .map(Fields::of_bead);
+        let detail = state.details.get_mut(id).map(Fields::of_detail);
+        let Some(fields) = bead.as_ref().or(detail.as_ref()) else {
+            return Err(BeadsError::NotFound(id.clone()));
+        };
+        if !is_free(*fields.status, fields.assignee.as_deref()) {
+            return Ok(false);
+        }
+        for fields in bead.into_iter().chain(detail) {
+            *fields.status = BeadStatus::InProgress;
+            *fields.assignee = Some(assignee.to_owned());
+        }
+        Ok(true)
+    }
+
+    async fn add_dependency(&self, bead: &BeadId, blocker: &BeadId) -> Result<(), BeadsError> {
+        let mut guard = self.begin(FakeOp::AddDependency)?;
+        let state = &mut *guard;
+        // `BdCli` reads the blocker first.
+        let blocker_link = link(&shown(state, blocker)?);
+        let bead_link = link(&shown(state, bead)?);
+        if bead == blocker {
+            let message =
+                format!("Error: cannot add self-dependency: {bead} cannot depend on itself");
+            return Err(BeadsError::Failed {
+                command: format!("dep add -- {bead} {blocker}"),
+                code: Some(1),
+                stderr: format!("{message}\n"),
+                message,
+            });
+        }
+        if let Some(listed) = state.beads.iter_mut().find(|b| &b.id == bead) {
+            let deps = listed.dependencies.get_or_insert_default();
+            if !deps
+                .iter()
+                .any(|d| d.kind == DepKind::Blocks && &d.depends_on_id == blocker)
+            {
+                deps.push(dependency(bead.as_str(), blocker.as_str(), DepKind::Blocks));
+            }
+        }
+        if let Some(stored) = state.details.get_mut(bead) {
+            add_link(&mut stored.dependencies, blocker_link);
+        }
+        if let Some(stored) = state.details.get_mut(blocker) {
+            add_link(&mut stored.dependents, bead_link);
+        }
+        Ok(())
+    }
+}
+
+/// The detail that `show` gives: the stored detail, or else a detail made
+/// from the bead in the list.
+fn shown(state: &State, id: &BeadId) -> Result<BeadDetail, BeadsError> {
+    if let Some(detail) = state.details.get(id) {
+        return Ok(detail.clone());
+    }
+    let bead = state
+        .beads
+        .iter()
+        .find(|b| &b.id == id)
+        .ok_or_else(|| BeadsError::NotFound(id.clone()))?;
+    Ok(detail_from_bead(bead, &state.beads))
+}
+
+/// The entry of a bead in the `blocks` dependencies of a stored detail.
+fn link(detail: &BeadDetail) -> LinkedBead {
+    LinkedBead {
+        id: detail.id.clone(),
+        title: detail.title.clone(),
+        status: detail.status,
+        priority: detail.priority,
+        issue_type: detail.issue_type.clone(),
+        assignee: detail.assignee.clone(),
+        kind: DepKind::Blocks,
+    }
+}
+
+/// Adds `link` to `links`, if `links` does not have it.
+fn add_link(links: &mut Vec<LinkedBead>, link: LinkedBead) {
+    if !links.iter().any(|l| l.id == link.id && l.kind == link.kind) {
+        links.push(link);
     }
 }
 
@@ -1198,6 +1298,221 @@ mod tests {
         client.fail_next(FakeOp::Edit, BeadsError::Closed);
         assert_eq!(client.edit(&id, &title("T")).await, Err(BeadsError::Closed));
         assert_eq!(client.list_all().await.unwrap(), vec![bead("x-1", "A")]);
+    }
+
+    #[tokio::test]
+    async fn claim_unassigned_takes_only_a_free_bead() {
+        let mut taken = bead("x-2", "Taken");
+        taken.assignee = Some("bob".to_owned());
+        let mut busy = bead("x-3", "Busy");
+        busy.status = BeadStatus::InProgress;
+        let mut done = bead("x-4", "Done");
+        done.status = BeadStatus::Closed;
+        let client = FakeBeadsClient::with_beads(vec![
+            bead("x-1", "Free"),
+            taken.clone(),
+            busy.clone(),
+            done.clone(),
+        ]);
+        let id = BeadId::from("x-1");
+        let mut stored = detail_from_bead(&bead("x-1", "Free"), &[]);
+        stored.description = Some("Stored".to_owned());
+        client.set_detail(stored);
+
+        assert_eq!(client.claim_unassigned(&id, " alice ").await, Ok(true));
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.status, BeadStatus::InProgress);
+        assert_eq!(shown.assignee.as_deref(), Some("alice"));
+        assert_eq!(shown.description.as_deref(), Some("Stored"));
+        let claimed = client.list_all().await.unwrap()[0].clone();
+        assert_eq!(claimed.status, BeadStatus::InProgress);
+        assert_eq!(claimed.assignee.as_deref(), Some("alice"));
+
+        // A second call changes nothing, also for the same assignee.
+        assert_eq!(client.claim_unassigned(&id, "alice").await, Ok(false));
+        assert_eq!(client.claim_unassigned(&id, "carol").await, Ok(false));
+        assert_eq!(client.show(&id).await.unwrap(), shown);
+
+        // A bead with an assignee, and a bead that is not open.
+        for other in ["x-2", "x-3", "x-4"] {
+            let result = client.claim_unassigned(&BeadId::from(other), "alice").await;
+            assert_eq!(result, Ok(false), "{other}");
+        }
+        assert_eq!(
+            client.list_all().await.unwrap(),
+            [claimed, taken, busy, done]
+        );
+        assert_eq!(client.calls(FakeOp::ClaimUnassigned), 6);
+        assert_eq!(client.calls(FakeOp::Claim), 0);
+    }
+
+    #[tokio::test]
+    async fn claim_unassigned_checks_a_stored_detail_without_a_list_bead() {
+        let client = FakeBeadsClient::new();
+        client.set_detail(detail_from_bead(&bead("d-1", "D"), &[]));
+        let mut taken = detail_from_bead(&bead("d-2", "E"), &[]);
+        taken.assignee = Some("bob".to_owned());
+        client.set_detail(taken.clone());
+
+        let id = BeadId::from("d-1");
+        assert_eq!(client.claim_unassigned(&id, "alice").await, Ok(true));
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.status, BeadStatus::InProgress);
+        assert_eq!(shown.assignee.as_deref(), Some("alice"));
+
+        let other = BeadId::from("d-2");
+        assert_eq!(client.claim_unassigned(&other, "alice").await, Ok(false));
+        assert_eq!(client.show(&other).await.unwrap(), taken);
+    }
+
+    #[tokio::test]
+    async fn claim_unassigned_reports_errors_and_then_changes_nothing() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "A")]);
+        let id = BeadId::from("x-1");
+        let missing = BeadId::from("nope");
+        assert_eq!(
+            client.claim_unassigned(&missing, "alice").await,
+            Err(BeadsError::NotFound(missing))
+        );
+        let blank = client.claim_unassigned(&id, " \t").await;
+        assert!(
+            matches!(blank, Err(BeadsError::InvalidEdit(_))),
+            "{blank:?}"
+        );
+        client.fail_next(FakeOp::ClaimUnassigned, BeadsError::Closed);
+        assert_eq!(
+            client.claim_unassigned(&id, "alice").await,
+            Err(BeadsError::Closed)
+        );
+        assert_eq!(client.list_all().await.unwrap(), vec![bead("x-1", "A")]);
+        assert_eq!(client.calls(FakeOp::ClaimUnassigned), 3);
+    }
+
+    #[tokio::test]
+    async fn add_dependency_adds_one_blocks_edge_and_holds_the_bead() {
+        let mut child = bead("x-1", "Dependent");
+        child.dependencies = Some(vec![dependency("x-1", "x-0", DepKind::ParentChild)]);
+        let client = FakeBeadsClient::with_beads(vec![
+            bead("x-0", "Epic"),
+            child,
+            bead("x-2", "Blocker"),
+            bead("x-3", "Other"),
+        ]);
+        let (id, blocker) = (BeadId::from("x-1"), BeadId::from("x-2"));
+        let ids = |beads: Vec<Bead>| beads.into_iter().map(|b| b.id).collect::<Vec<_>>();
+        let all: Vec<BeadId> = ["x-0", "x-1", "x-2", "x-3"].map(BeadId::from).into();
+        assert_eq!(ids(client.ready().await.unwrap()), all);
+
+        client.add_dependency(&id, &blocker).await.unwrap();
+        client.add_dependency(&id, &blocker).await.unwrap();
+        let listed = client.list_all().await.unwrap();
+        assert_eq!(
+            listed[1].deps(),
+            [
+                dependency("x-1", "x-0", DepKind::ParentChild),
+                dependency("x-1", "x-2", DepKind::Blocks),
+            ],
+            "two calls add one edge"
+        );
+        assert_eq!(listed[2].deps(), [], "the blocker gets no edge");
+        let shown = client.show(&id).await.unwrap();
+        let blocks: Vec<&LinkedBead> = shown
+            .dependencies
+            .iter()
+            .filter(|d| d.kind == DepKind::Blocks)
+            .collect();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].id, blocker);
+        let dependents = client.show(&blocker).await.unwrap().dependents;
+        assert_eq!(dependents.len(), 1);
+        assert_eq!(
+            (&dependents[0].id, dependents[0].kind),
+            (&id, DepKind::Blocks)
+        );
+
+        // `ready` holds the bead while the blocker is not closed.
+        let held: Vec<BeadId> = ["x-0", "x-2", "x-3"].map(BeadId::from).into();
+        assert_eq!(ids(client.ready().await.unwrap()), held);
+        client.close(&blocker, "").await.unwrap();
+        let free: Vec<BeadId> = ["x-0", "x-1", "x-3"].map(BeadId::from).into();
+        assert_eq!(ids(client.ready().await.unwrap()), free);
+
+        // A second blocker is a second edge.
+        client
+            .add_dependency(&id, &BeadId::from("x-3"))
+            .await
+            .unwrap();
+        assert_eq!(client.list_all().await.unwrap()[1].deps().len(), 3);
+        assert_eq!(client.calls(FakeOp::AddDependency), 3);
+    }
+
+    #[tokio::test]
+    async fn add_dependency_keeps_the_stored_details_consistent() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "A"), bead("x-2", "B")]);
+        let (id, blocker) = (BeadId::from("x-1"), BeadId::from("x-2"));
+        client.set_detail(detail_from_bead(&bead("x-1", "A"), &[]));
+        client.set_detail(detail_from_bead(&bead("x-2", "B"), &[]));
+        // A stored detail without a list bead.
+        client.set_detail(detail_from_bead(&bead("d-1", "D"), &[]));
+        let stored = BeadId::from("d-1");
+
+        for _ in 0..2 {
+            client.add_dependency(&id, &blocker).await.unwrap();
+            client.add_dependency(&stored, &blocker).await.unwrap();
+        }
+        let shown = client.show(&id).await.unwrap();
+        assert_eq!(shown.dependencies.len(), 1);
+        let link = &shown.dependencies[0];
+        assert_eq!(
+            (link.id.as_str(), link.title.as_str(), link.kind),
+            ("x-2", "B", DepKind::Blocks)
+        );
+        let shown = client.show(&stored).await.unwrap();
+        assert_eq!(shown.dependencies.len(), 1);
+        assert_eq!(shown.dependencies[0].id, blocker);
+        let dependents = client.show(&blocker).await.unwrap().dependents;
+        let dependent_ids: Vec<&str> = dependents.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(dependent_ids, ["x-1", "d-1"]);
+        assert_eq!(
+            client.list_all().await.unwrap()[0].deps(),
+            [dependency("x-1", "x-2", DepKind::Blocks)]
+        );
+    }
+
+    #[tokio::test]
+    async fn add_dependency_refuses_unknown_beads_and_a_bead_on_itself() {
+        let client = FakeBeadsClient::with_beads(vec![bead("x-1", "A"), bead("x-2", "B")]);
+        let (id, blocker) = (BeadId::from("x-1"), BeadId::from("x-2"));
+        let missing = BeadId::from("nope");
+        let other = BeadId::from("gone");
+        assert_eq!(
+            client.add_dependency(&missing, &blocker).await,
+            Err(BeadsError::NotFound(missing.clone()))
+        );
+        assert_eq!(
+            client.add_dependency(&id, &missing).await,
+            Err(BeadsError::NotFound(missing.clone()))
+        );
+        assert_eq!(
+            client.add_dependency(&other, &missing).await,
+            Err(BeadsError::NotFound(missing)),
+            "the blocker is read first"
+        );
+        let err = client.add_dependency(&id, &id).await.unwrap_err();
+        assert!(
+            matches!(&err, BeadsError::Failed { message, .. } if message.contains("self-dependency")),
+            "{err:?}"
+        );
+        client.fail_next(FakeOp::AddDependency, BeadsError::Closed);
+        assert_eq!(
+            client.add_dependency(&id, &blocker).await,
+            Err(BeadsError::Closed)
+        );
+        assert_eq!(
+            client.list_all().await.unwrap(),
+            vec![bead("x-1", "A"), bead("x-2", "B")]
+        );
+        assert_eq!(client.calls(FakeOp::AddDependency), 5);
     }
 
     #[tokio::test]

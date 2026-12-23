@@ -188,6 +188,12 @@ impl Paths {
     pub fn starts_dir(&self, workspace: &Path) -> PathBuf {
         self.project_dir(workspace).join("starts")
     }
+
+    /// `<data>/projects/<hash>/runs/`: one directory for each delegated run
+    /// of one workspace (ARCHITECTURE 8.21).
+    pub fn runs_dir(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("runs")
+    }
 }
 
 /// `<project root>/.bdm.toml`.

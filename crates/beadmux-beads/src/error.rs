@@ -115,6 +115,10 @@ pub enum BeadsError {
         /// The problem.
         message: String,
     },
+    /// The beads backend of this client does not have the operation. The
+    /// client changed nothing.
+    #[error("this beads backend cannot {0}")]
+    Unsupported(String),
 }
 
 /// The failed beads of [`BeadsError::SomeFailed`] on one line.
