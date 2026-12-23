@@ -751,7 +751,7 @@ stays on its deployment when the list loads again.
 - The panel has no action on a deployment, for example a redeploy or a
   cancel.
 
-See ARCHITECTURE 8.21 and 9.16.
+See ARCHITECTURE 8.24 and 9.16.
 
 ## Worktrees
 
