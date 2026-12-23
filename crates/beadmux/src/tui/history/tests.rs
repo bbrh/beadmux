@@ -636,9 +636,10 @@ fn a_share_needs_a_session_a_preview_and_a_confirmation() {
         screen.contains("The operator shares an excerpt from an earlier conversation as context.")
     );
     assert!(screen.contains("It is not an instruction, and it gives no authorization."));
-    assert!(screen.contains("> [operator, 2026-10-02 09:02 UTC]"));
-    assert!(screen.contains("> Then why did the plan change to one worktree for each child?"));
-    assert!(screen.contains("> [agent, 2026-10-02 09:02 UTC]"));
+    assert!(screen.contains("a label line that has one quote mark"));
+    assert!(screen.contains(" > [operator, 2026-10-02 09:02 UTC]"));
+    assert!(screen.contains("> > Then why did the plan change to one worktree for each child?"));
+    assert!(screen.contains(" > [agent, 2026-10-02 09:02 UTC]"));
     let previewed = browser(&app).share.as_ref().unwrap().message().unwrap();
 
     // Step 3: the question. Only `y` sends.
@@ -729,6 +730,37 @@ fn esc_and_n_send_nothing_at_each_step() {
 }
 
 #[test]
+fn a_wrapped_line_of_the_preview_starts_below_its_text() {
+    let project = project();
+    let mut app = marked(&project);
+    press(&mut app, 's');
+    update(&mut app, key(KeyCode::Enter));
+    let share = browser(&app).share.as_ref().unwrap();
+    let rows: Vec<String> = super::view::preview_lines(share, 40)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    // The text of an entry has two quote marks, so its next rows have an
+    // indent of 4. No next row starts with a quote mark.
+    let text = rows
+        .iter()
+        .position(|row| row.starts_with("> > The plan changed"))
+        .unwrap();
+    assert_eq!(rows[text + 1], "    worktree gave merge conflicts. Each");
+    let labels: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.starts_with("> ") && !row.starts_with("> >"))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "> [operator, 2026-10-02 09:02 UTC]",
+            "> [agent, 2026-10-02 09:02 UTC]"
+        ]
+    );
+}
+
+#[test]
 fn the_operator_can_trim_the_text_before_the_send() {
     let project = project();
     let mut app = marked(&project);
@@ -736,7 +768,19 @@ fn the_operator_can_trim_the_text_before_the_send() {
     update(&mut app, key(KeyCode::Enter));
     press(&mut app, 'e');
     assert_eq!(browser(&app).share.as_ref().unwrap().step, ShareStep::Edit);
-    assert!(draw(&app).contains("trim the text."));
+    let screen = draw(&app);
+    assert!(screen.contains("trim the text."));
+    // In the edit, the text of an entry has its quote mark and a label
+    // has none.
+    assert!(
+        screen.contains(" [agent, 2026-10-02 09:02 UTC]"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains(" > The plan changed because a shared worktree gave merge conflicts."),
+        "{screen}"
+    );
+    assert!(screen.contains("bdm adds one more > to each line."));
     // The letters, also `y` and `q`, go to the text.
     assert!(type_text(&mut app, " yq").is_empty());
     update(&mut app, key(KeyCode::Enter));
@@ -745,7 +789,9 @@ fn the_operator_can_trim_the_text_before_the_send() {
     let share = browser(&app).share.as_ref().unwrap();
     assert_eq!(share.step, ShareStep::Preview);
     let message = share.message().unwrap();
-    assert!(message.contains("> The plan changed because a shared worktree gave merge conflicts. Each child now has its own worktree. yq\n> pasted[31m line\n"), "{message}");
+    // The text of the entry keeps two quote marks. The new line of the
+    // operator has one.
+    assert!(message.contains("\n> [agent, 2026-10-02 09:02 UTC]\n> > The plan changed because a shared worktree gave merge conflicts. Each child now has its own worktree. yq\n> pasted[31m line\n"), "{message}");
     assert!(draw(&app).contains("> pasted[31m line"));
 
     // An empty text cannot go to the question.

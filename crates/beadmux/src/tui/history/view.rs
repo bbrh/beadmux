@@ -205,8 +205,11 @@ pub fn preview_lines(share: &Share, width: usize) -> Vec<Line<'static>> {
             .lines()
             .map(|line| {
                 let line = plain(&line.replace('\t', TAB));
-                // A quoted line keeps its quote mark when it wraps.
-                let indent = if line.starts_with("> ") { 2 } else { 0 };
+                // The next rows of a wrapped line start below its text:
+                // after one quote mark for a label, and after two for
+                // the text of an entry.
+                let marks = line.len() - line.trim_start_matches("> ").len();
+                let indent = marks.min(4);
                 DocLine::new(vec![Span::raw(line)]).indented(indent)
             })
             .collect(),
@@ -598,7 +601,8 @@ impl Page<'_> {
             }
             ShareStep::Edit => {
                 self.text(0, &format!("{what}: trim the text."), theme::accent());
-                let second = "bdm adds the first paragraph, the source line and the quote marks.";
+                let second =
+                    "A line with > is the text of an entry. bdm adds one more > to each line.";
                 self.text(1, second, theme::dim());
                 let wrapped = share.body.wrap(self.width().saturating_sub(1).max(1));
                 let rows = usize::from(self.foot().saturating_sub(HEAD_ROWS));
