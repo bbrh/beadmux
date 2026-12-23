@@ -113,11 +113,13 @@ pub enum PullRequestError {
     Core(#[from] CoreError),
 }
 
-/// A program of the pull request steps.
+/// A program that a [`Runner`] starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     Git,
     Gh,
+    /// The Vercel CLI, for the deployment list ([`crate::vercel`]).
+    Vercel,
 }
 
 impl Program {
@@ -126,11 +128,12 @@ impl Program {
         match self {
             Self::Git => "git",
             Self::Gh => "gh",
+            Self::Vercel => "vercel",
         }
     }
 }
 
-/// One command of the pull request steps.
+/// One command that a [`Runner`] runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub program: Program,
@@ -189,31 +192,49 @@ pub struct Finished {
     pub stderr: String,
 }
 
-/// Runs the commands of the pull request steps.
+/// Runs the commands of the pull request steps, and the commands of the
+/// other modules that read from git, `gh` or the Vercel CLI.
 pub trait Runner: Sync {
     /// Runs `call` and returns its output, also when its exit status is not
     /// 0. An error means that the command did not run to its end.
     fn run(&self, call: &Call) -> impl Future<Output = Result<Finished, PullRequestError>> + Send;
 }
 
-/// The [`Runner`] that starts git and `gh`. git and `gh` never ask on the
-/// terminal: a missing credential gives an error.
+/// The [`Runner`] that starts git, `gh` and the Vercel CLI. The stdin of
+/// each program is `/dev/null`. git and `gh` never ask on the terminal: a
+/// missing credential gives an error.
 #[derive(Debug, Clone)]
 pub struct SystemRunner {
     /// The `gh` program: a name on the `PATH` or a path.
     gh: PathBuf,
+    /// The Vercel CLI: a name on the `PATH` or a path.
+    vercel: PathBuf,
 }
 
 impl Default for SystemRunner {
     fn default() -> Self {
-        Self::with_gh("gh")
+        Self {
+            gh: PathBuf::from("gh"),
+            vercel: PathBuf::from("vercel"),
+        }
     }
 }
 
 impl SystemRunner {
     /// A runner with the `gh` program `gh`.
     pub fn with_gh(gh: impl Into<PathBuf>) -> Self {
-        Self { gh: gh.into() }
+        Self {
+            gh: gh.into(),
+            ..Self::default()
+        }
+    }
+
+    /// A runner with the Vercel CLI `vercel`.
+    pub fn with_vercel(vercel: impl Into<PathBuf>) -> Self {
+        Self {
+            vercel: vercel.into(),
+            ..Self::default()
+        }
     }
 }
 
@@ -222,6 +243,7 @@ impl Runner for SystemRunner {
         let mut command = match call.program {
             Program::Git => Command::new("git"),
             Program::Gh => Command::new(&self.gh),
+            Program::Vercel => Command::new(&self.vercel),
         };
         command
             .args(&call.args)

@@ -1,0 +1,82 @@
+{
+ "contextName": "example-team",
+ "deployments": [
+  {
+   "id": "dpl_Example1",
+   "url": "webapp-ex1-example-team.vercel.app",
+   "name": "webapp",
+   "state": "READY",
+   "target": "production",
+   "current": true,
+   "createdAt": 1797700442805,
+   "buildingAt": 1797700443963,
+   "ready": 1797700495246,
+   "creator": { "uid": "user1", "username": "alice", "type": "user" },
+   "meta": {
+    "githubCommitMessage": "Example commit 1\n\nBody text",
+    "githubCommitRef": "main",
+    "githubCommitSha": "1111111111111111111111111111111111111111",
+    "githubDeployment": "1",
+    "githubOrg": "example-org",
+    "githubRepo": "webapp",
+    "githubCommitAuthorLogin": "alice",
+    "branchAlias": "webapp-git-example-example-team.vercel.app"
+   }
+  },
+  {
+   "id": "dpl_Example2",
+   "url": "webapp-ex2-example-team.vercel.app",
+   "name": "webapp",
+   "state": "READY",
+   "target": null,
+   "current": false,
+   "createdAt": 1798020126163,
+   "buildingAt": 1798020127507,
+   "ready": 1798020179952,
+   "creator": { "uid": "user1", "username": "alice", "type": "user" },
+   "meta": {
+    "githubCommitMessage": "Example commit 2",
+    "githubCommitRef": "bead/bdtest-a91",
+    "githubCommitSha": "2222222222222222222222222222222222222222",
+    "githubPrId": "57",
+    "branchAlias": "webapp-git-example-example-team.vercel.app"
+   }
+  },
+  {
+   "id": "dpl_Example3",
+   "url": "webapp-ex3-example-team.vercel.app",
+   "name": "webapp",
+   "state": "READY",
+   "target": null,
+   "current": false,
+   "customEnvironment": { "id": "env_Example", "slug": "dev" },
+   "createdAt": 1798020968150,
+   "buildingAt": 1798020969137,
+   "ready": 1798021023399,
+   "creator": { "uid": "user1", "username": "alice", "type": "user" },
+   "meta": {
+    "githubCommitMessage": "Example commit 3\n\nBody text",
+    "githubCommitRef": "dev",
+    "githubCommitSha": "3333333333333333333333333333333333333333"
+   }
+  },
+  {
+   "id": "dpl_Example4",
+   "url": "webapp-ex4-example-team.vercel.app",
+   "name": "webapp",
+   "state": "BLOCKED",
+   "target": null,
+   "current": false,
+   "createdAt": 1788785543120,
+   "ready": 1788785543120,
+   "creator": { "uid": "user1", "username": "alice", "type": "user" },
+   "meta": {
+    "githubCommitMessage": "Example commit 4",
+    "githubCommitRef": "feat/example",
+    "githubCommitSha": "4444444444444444444444444444444444444444",
+    "githubPrId": "57"
+   }
+  }
+ ],
+ "pagination": { "count": 100, "next": 1791117939116, "prev": 1798028750712 }
+}

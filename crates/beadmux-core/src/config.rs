@@ -618,6 +618,18 @@ pub enum PrScope {
     Off,
 }
 
+/// The Deployments row of the project section (`ui.deployments`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeploymentsMode {
+    /// The row shows when the project root has a link to a Vercel project
+    /// ([`crate::vercel::detect`]).
+    #[default]
+    Auto,
+    /// No row, and no call of `vercel`.
+    Off,
+}
+
 /// When the tree shows the numbers of `Alt-0` to `Alt-9` (`ui.number_hints`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -677,6 +689,9 @@ pub struct UiConfig {
     /// changes between `mine` and `all`. `bdm prs` lists all authors with
     /// `all`, else the pull requests of the `gh` user.
     pub pull_requests: PrScope,
+    /// The Deployments row of the project section, and the calls of
+    /// `vercel` for it.
+    pub deployments: DeploymentsMode,
     /// When the tree shows the numbers of `Alt-0` to `Alt-9`.
     pub number_hints: NumberHints,
     /// The program that colors the diff view (`d`), with its arguments. It
@@ -703,6 +718,7 @@ impl Default for UiConfig {
             terminal_command: Vec::new(),
             editor: None,
             pull_requests: PrScope::Mine,
+            deployments: DeploymentsMode::Auto,
             number_hints: NumberHints::Auto,
             diff_filter: vec!["delta".to_owned()],
         }
@@ -917,6 +933,7 @@ const UI_KEYS: &[&str] = &[
     "terminal_command",
     "editor",
     "pull_requests",
+    "deployments",
     "number_hints",
     "diff_filter",
 ];
@@ -1831,6 +1848,49 @@ mod tests {
             assert_eq!(config.beads.sort, TreeSort::Default, "{value}");
             let (config, _) = load(&text, "[beads]\nsort = \"priority\"\n");
             assert_eq!(config.beads.sort, TreeSort::Priority, "{value}");
+        }
+    }
+
+    #[test]
+    fn both_files_can_set_the_deployments_setting() {
+        assert_eq!(Config::default().ui.deployments, DeploymentsMode::Auto);
+        let (config, warnings) = load("", "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.ui.deployments, DeploymentsMode::Auto);
+
+        let off = "[ui]\ndeployments = \"off\"\n";
+        let auto = "[ui]\ndeployments = \"auto\"\n";
+        for (global, project, mode) in [
+            (off, "", DeploymentsMode::Off),
+            ("", off, DeploymentsMode::Off),
+            (off, auto, DeploymentsMode::Auto),
+            (auto, off, DeploymentsMode::Off),
+        ] {
+            let (config, warnings) = load(global, project);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(config.ui.deployments, mode, "{global:?} {project:?}");
+        }
+    }
+
+    #[test]
+    fn a_deployments_setting_that_is_not_valid_is_an_error_that_names_the_file() {
+        for value in ["\"on\"", "\"Off\"", "\"\"", "true", "1"] {
+            let text = format!("[ui]\ndeployments = {value}\n");
+            for (global, project, file) in [
+                (text.as_str(), "", "/c/config.toml"),
+                ("", text.as_str(), "/p/.bdm.toml"),
+            ] {
+                let err = Config::from_sources(
+                    src("/c/config.toml", global),
+                    src("/p/.bdm.toml", project),
+                    &ConfigOverrides::default(),
+                )
+                .unwrap_err();
+                match err {
+                    CoreError::Toml { path, .. } => assert_eq!(path, Path::new(file), "{value}"),
+                    other => panic!("{value}: unexpected error {other:?}"),
+                }
+            }
         }
     }
 
