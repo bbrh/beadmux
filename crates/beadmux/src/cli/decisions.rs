@@ -12,7 +12,7 @@ use beadmux_beads::{BeadId, BeadStatus, bd_actor};
 use beadmux_core::decisions::{
     Answer, Backend, Choice, Closure, DecisionError, DecisionOption, Decisions, Deferral,
     DeliveryState, ErrorClass, Inspection, Kind, Question, Receiver, Record, Reply, Resolution,
-    State, clean_block, clean_line, one_line, sessions,
+    State, clean_block, clean_line, escape_json, one_line, printable, sessions,
 };
 use beadmux_core::runtime::SessionView;
 use chrono::{DateTime, Utc};
@@ -287,9 +287,12 @@ impl Output {
         }
     }
 
+    /// The JSON text of `value`. A control character or a hidden character
+    /// of a string is an escape, so the terminal shows it and the value
+    /// does not change.
     fn json(value: &impl Serialize) -> Self {
         match serde_json::to_string_pretty(value) {
-            Ok(text) => Self::text(format!("{text}\n")),
+            Ok(text) => Self::text(format!("{}\n", escape_json(&text))),
             Err(error) => Self::failed(format!("bdm cannot write the JSON output: {error}")),
         }
     }
@@ -302,23 +305,14 @@ impl Output {
         }
     }
 
-    /// The output without control characters. A line end stays, and a tab
-    /// becomes a space. The text of a bead and of its metadata is not
-    /// trusted, and an error can contain it.
+    /// The output without control characters and without the characters
+    /// that a terminal does not show, for example a direction mark. A line
+    /// end stays, and a tab becomes a space. The text of a bead and of its
+    /// metadata is not trusted, and an error can contain it.
     fn printable(self) -> Self {
-        let clean = |text: String| -> String {
-            text.chars()
-                .filter_map(|c| match c {
-                    '\n' => Some('\n'),
-                    '\t' => Some(' '),
-                    c if c.is_control() => None,
-                    c => Some(c),
-                })
-                .collect()
-        };
         Self {
-            stdout: clean(self.stdout),
-            stderr: clean(self.stderr),
+            stdout: printable(&self.stdout),
+            stderr: printable(&self.stderr),
             code: self.code,
         }
     }
@@ -354,7 +348,7 @@ pub async fn run(ctx: &AppContext, command: DecisionsCommand) -> anyhow::Result<
     let command = match read_context_file(command).await {
         Ok(command) => command,
         Err(message) => {
-            eprintln!("bdm: {message}");
+            eprintln!("bdm: {}", printable(&message));
             return Ok(ExitCode::FAILURE);
         }
     };
@@ -387,7 +381,8 @@ async fn read_context_file(mut command: DecisionsCommand) -> Result<DecisionsCom
     Ok(command)
 }
 
-/// Runs one command. No control character of a bead goes to the terminal.
+/// Runs one command. No control character and no hidden character of a
+/// bead goes to the terminal.
 async fn execute<B: Backend>(
     decisions: &Decisions<B>,
     env: &Env,

@@ -21,8 +21,9 @@ use super::error::DecisionError;
 use super::record::{
     Answer, Closure, ClosureKind, Data, DecisionOption, Deferral, Delivery, DeliveryOutcome,
     DeliveryState, HUMAN_LABEL, ISSUE_TYPE, Kind, LABEL, METADATA_KEY, Record, Resolution,
-    StaleReason, State, VERSION, describe, first_line, fnv1a, is_record, scope_of,
+    StaleReason, State, VERSION, describe, fnv1a, is_record, scope_of,
 };
+use super::text::{clean_block, clean_line};
 
 /// The limit of the title of a question, in characters.
 pub const TITLE_CHARS: usize = 200;
@@ -1082,33 +1083,4 @@ fn optional_block(name: &str, text: Option<&str>) -> Result<Option<String>, Deci
     };
     check_chars(name, &text, BLOCK_CHARS)?;
     Ok(Some(text))
-}
-
-/// Makes one line: each control character becomes a space.
-pub fn clean_line(text: &str) -> String {
-    let line: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    line.trim().to_owned()
-}
-
-/// Removes the control characters of a text. The line ends stay, and a tab
-/// becomes a space.
-pub fn clean_block(text: &str) -> String {
-    let block: String = text
-        .chars()
-        .filter_map(|c| match c {
-            '\n' => Some('\n'),
-            '\t' => Some(' '),
-            c if c.is_control() => None,
-            c => Some(c),
-        })
-        .collect();
-    block.trim().to_owned()
-}
-
-/// The first line of a text, for a list.
-pub fn one_line(text: &str) -> String {
-    clean_line(first_line(text))
 }

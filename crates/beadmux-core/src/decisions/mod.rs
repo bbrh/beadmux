@@ -20,6 +20,7 @@ mod service;
 pub mod sessions;
 #[cfg(test)]
 mod tests;
+mod text;
 
 pub use backend::Backend;
 pub use error::{DecisionError, ErrorClass};
@@ -31,6 +32,6 @@ pub use record::{
 };
 pub use service::{
     Answered, Asked, BLOCK_CHARS, BlockedBead, Choice, Decisions, Flag, Inspection, LINE_CHARS,
-    MAX_BLOCKED, MAX_EVIDENCE, MAX_OPTIONS, Question, Receiver, Reply, TITLE_CHARS, clean_block,
-    clean_line, flags, one_line,
+    MAX_BLOCKED, MAX_EVIDENCE, MAX_OPTIONS, Question, Receiver, Reply, TITLE_CHARS, flags,
 };
+pub use text::{clean_block, clean_line, escape_json, one_line, printable};
