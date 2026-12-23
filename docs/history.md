@@ -393,8 +393,12 @@ All providers:
 - **No hidden data.** The reasoning, the tool calls, the tool results and
   the instructions of a conversation never show.
 - **Untrusted text.** A conversation can contain terminal escape
-  sequences. `bdm` removes escape sequences, control characters and
-  direction marks before it prints text or sends an excerpt. A session id,
+  sequences, and characters that a terminal does not show. An agent can
+  read such hidden characters as text. `bdm` removes escape sequences,
+  control characters, direction marks and hidden characters (for example
+  zero-width characters and Unicode tag characters) before it prints text
+  or sends an excerpt. Thus the preview of a share shows all the text that
+  the agent gets. An emoji keeps the joiner that it needs. A session id,
   a branch and a directory name of a conversation file show as one line
   without these characters. In the JSON output, they are escaped.
 
