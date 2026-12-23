@@ -180,7 +180,7 @@ beadmux/
 │   │       ├── bead_map.rs     # the map of the beads: TF-IDF vectors, force layout, map.json (9.13)
 │   │       ├── map_time.rs     # the time mode of the map of the beads: the steps, the state of a bead at a step (9.13)
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
-│   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.21)
+│   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
@@ -201,7 +201,7 @@ beadmux/
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
 │               ├── map.rs      # the cells of the map of the beads (9.13); the state is in app/map.rs, the drawing in view/map.rs
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
-│               ├── decisions.rs # the decision inbox: rows and text (8.21); the keys are in app/decisions.rs, the drawing in view/decisions.rs
+│               ├── decisions.rs # the decision inbox: rows and text (8.22); the keys are in app/decisions.rs, the drawing in view/decisions.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
@@ -377,9 +377,9 @@ Rules for the model:
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
 | `bd list --all --limit 0 --id=<id>,<id> --json` | Load only the beads of new journal records (7.3). Find the beads of the head branches of the open pull requests in `bdm prs` (8.16). | 3 |
-| `bd list --all --limit 0 --label=<label> --json` | Load the decision records with their metadata (8.21). | - |
-| `bd create --title=<t> --type=decision --priority=<p> [--description=<d>] --labels="<l>"... [--deps=blocks:<id>]... --metadata=<json> --json` | Create a decision record (8.21). | - |
-| `bd update --if-status=<s> [--status=<s>] [--assignee=] [--set-metadata=<key>=<json>] [--append-notes=<n>] -- <id>`, `bd update --if-assignee= --assignee=<a> --set-metadata=<key>=<json> -- <id>` | Change a decision record with a guard: answer, defer, close, and the claim of a delivery (8.21). The decision commands are not in a phase of section 14. | - |
+| `bd list --all --limit 0 --label=<label> --json` | Load the decision records with their metadata (8.22). | - |
+| `bd create --title=<t> --type=decision --priority=<p> [--description=<d>] --labels="<l>"... [--deps=blocks:<id>]... --metadata=<json> --json` | Create a decision record (8.22). | - |
+| `bd update --if-status=<s> [--status=<s>] [--assignee=] [--set-metadata=<key>=<json>] [--append-notes=<n>] -- <id>`, `bd update --if-assignee= --assignee=<a> --set-metadata=<key>=<json> -- <id>` | Change a decision record with a guard: answer, defer, close, and the claim of a delivery (8.22). The decision commands are not in a phase of section 14. | - |
 
 With `beads.backend = "http"`, `HttpClient` sends HTTP requests to
 `bd serve` instead of these commands (7.6). `bdm` still runs
@@ -4041,7 +4041,7 @@ question that a helper session wrote as text, or to ask for more work.
 - Not in this version: a send to a terminal, key names (for example
   `Esc`), and a send to more than one session.
 
-### 8.21 Decision records and the decision inbox
+### 8.22 Decision records and the decision inbox
 
 An agent or a coordinator asks the operator a question with
 `bdm decisions ask`. `bdm` keeps the question as a decision record in

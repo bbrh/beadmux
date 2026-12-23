@@ -1,4 +1,4 @@
-//! Tests of `bdm decisions` with the binary (ARCHITECTURE 8.21). Each
+//! Tests of `bdm decisions` with the binary (ARCHITECTURE 8.22). Each
 //! command is a new process, so a later command is a restart of `bdm`.
 //!
 //! The tests with the real `bd` run only when `BDM_CONTRACT_TESTS=1`. Each

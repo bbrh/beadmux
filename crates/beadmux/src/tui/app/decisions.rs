@@ -1,4 +1,4 @@
-//! The keys of the decision inbox (`i`, ARCHITECTURE 8.21), and the links
+//! The keys of the decision inbox (`i`, ARCHITECTURE 8.22), and the links
 //! from a row to its bead and to its agent session.
 
 use std::sync::Arc;

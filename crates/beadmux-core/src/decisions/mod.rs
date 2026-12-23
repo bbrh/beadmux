@@ -1,5 +1,5 @@
 //! The decision inbox: questions that need the judgment of the operator
-//! (ARCHITECTURE 8.21).
+//! (ARCHITECTURE 8.22).
 //!
 //! One question is one decision record: a bead of the type `decision` with
 //! the label `bdm-decision`. It is never the bead of the work, so an answer

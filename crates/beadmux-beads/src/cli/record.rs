@@ -1,6 +1,6 @@
 //! The `bd` commands for a bead that is a record: a bead with labels,
 //! blocked beads and custom metadata, and with guarded updates. The decision
-//! records of `bdm` use them (ARCHITECTURE 8.21).
+//! records of `bdm` use them (ARCHITECTURE 8.22).
 //!
 //! `bdm` runs these commands with the CLI also when the TUI uses `bd serve`.
 

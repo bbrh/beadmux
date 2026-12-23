@@ -1,4 +1,4 @@
-//! The decision inbox (`i`, ARCHITECTURE 8.21): the state of the dialog, its
+//! The decision inbox (`i`, ARCHITECTURE 8.22): the state of the dialog, its
 //! rows and its text. The inbox shows the decision records, and the agent
 //! sessions that wait at a dialog. A session row is a link to the session:
 //! the inbox has no answer for a dialog.
