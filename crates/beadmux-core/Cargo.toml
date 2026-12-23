@@ -32,3 +32,7 @@ vt100 = { workspace = true }
 [dev-dependencies]
 beadmux-testutil = { workspace = true }
 insta = { workspace = true }
+
+[features]
+# Exposes `beadmux_core::decisions::memory`, an in-memory backend of the decision records for tests of other crates.
+fake = []

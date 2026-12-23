@@ -48,6 +48,7 @@ Press `?` in `bdm` to see and search these keys.
 | `y` | Copy the id of the selected bead to the clipboard. With picked beads, copy the ids of all picked beads on one line |
 | `Esc` | Close a dialog. In the tree, one press does the first of these steps that applies: go back to the live end of the agent output, remove all beads from the picked beads, clear the filter |
 | `Y` | Copy the path of the directory of the selected agent or terminal to the clipboard. On a row without an agent or a terminal, copy the path of the project root |
+| `i` | Open the decision inbox: the questions of agents for the operator, and the agent sessions that show a dialog. See [The decision inbox](#the-decision-inbox) |
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
@@ -69,6 +70,30 @@ also work before you give the panel the focus. See
 | `Enter` on an item | Select the bead, pull request or agent session in the tree. For a pull request without a row, select its bead if it has one |
 | `Alt-Tab` after `Enter` on an item | Go back from the tree to the panel. See [The last pane](#the-last-pane) |
 | `Esc` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. Keep `◷ Activity` selected |
+
+## The decision inbox
+
+Press `i` to open the inbox. [decisions.md](decisions.md) gives the
+rules. The keys of the tree do not work while the inbox is open.
+
+| Key | Action |
+| --- | --- |
+| `j` `k` or `↓` `↑`, `g` `G` | Select a row |
+| `1`-`9` | Choose the option with this number. Type an optional reason, then `Enter` |
+| `a` | Answer in free text |
+| `d` | Defer the record, with an optional reason |
+| `u` | End the deferral |
+| `x` | Reject the proposal. The reason is necessary |
+| `t` | Take over the work, with an optional reason |
+| `Enter` | Go to the source: the target bead of a record, or the session of a dialog |
+| `s` | Go to the session that asked |
+| `PgUp` `PgDn` or `Ctrl-u` `Ctrl-d` | Scroll the lower part |
+| `Tab` | Show all records, or only the current records |
+| `R` | Load the records again |
+| `Esc`, `q` or `i` | Close the inbox. In the input line, `Esc` goes back to the list |
+
+A row of a session that shows a dialog accepts no answer key. Only the
+operator answers a dialog, in the session. `Enter` selects the session.
 
 ## The picked beads
 

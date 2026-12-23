@@ -90,6 +90,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             None
         }
         Overlay::BeadForm(form) => super::form::render(app, form, area, buf),
+        Overlay::Decisions(inbox) => super::decisions::render(app, inbox, area, buf),
         Overlay::ConfirmStart { bead, choice, .. } => {
             let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
             let question = if live == 1 {

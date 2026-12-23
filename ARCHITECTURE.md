@@ -180,13 +180,14 @@ beadmux/
 │   │       ├── bead_map.rs     # the map of the beads: TF-IDF vectors, force layout, map.json (9.13)
 │   │       ├── map_time.rs     # the time mode of the map of the beads: the steps, the state of a bead at a step (9.13)
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
+│   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.21)
 │   │       ├── notify.rs       # desktop notifications
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, prs, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, prs, decisions, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -199,6 +200,7 @@ beadmux/
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
 │               ├── map.rs      # the cells of the map of the beads (9.13); the state is in app/map.rs, the drawing in view/map.rs
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
+│               ├── decisions.rs # the decision inbox: rows and text (8.21); the keys are in app/decisions.rs, the drawing in view/decisions.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
@@ -373,6 +375,9 @@ Rules for the model:
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
 | `bd list --all --limit 0 --id=<id>,<id> --json` | Load only the beads of new journal records (7.3). Find the beads of the head branches of the open pull requests in `bdm prs` (8.16). | 3 |
+| `bd list --all --limit 0 --label=<label> --json` | Load the decision records with their metadata (8.21). | - |
+| `bd create --title=<t> --type=decision --priority=<p> [--description=<d>] --labels="<l>"... [--deps=blocks:<id>]... --metadata=<json> --json` | Create a decision record (8.21). | - |
+| `bd update --if-status=<s> [--status=<s>] [--assignee=] [--set-metadata=<key>=<json>] [--append-notes=<n>] -- <id>`, `bd update --if-assignee= --assignee=<a> --set-metadata=<key>=<json> -- <id>` | Change a decision record with a guard: answer, defer, close, and the claim of a delivery (8.21). The decision commands are not in a phase of section 14. | - |
 
 With `beads.backend = "http"`, `HttpClient` sends HTTP requests to
 `bd serve` instead of these commands (7.6). `bdm` still runs
@@ -4033,6 +4038,156 @@ question that a helper session wrote as text, or to ask for more work.
   above.
 - Not in this version: a send to a terminal, key names (for example
   `Esc`), and a send to more than one session.
+
+### 8.21 Decision records and the decision inbox
+
+An agent or a coordinator asks the operator a question with
+`bdm decisions ask`. `bdm` keeps the question as a decision record in
+Beads. The operator answers in the inbox of the TUI (`i`) or with
+`bdm decisions`. [docs/decisions.md](docs/decisions.md) gives the record
+format, the commands, the exit codes and the rules for when to ask.
+
+**The record.** A decision record is one bead for one question. The bead
+has the type `decision`, the labels `bdm-decision` and `human`, and no
+parent. The metadata key `bdm_decision` holds the data
+(`decisions::Data`, version 1).
+Each blocked bead gets a `blocks` dependency on the record, so `bd ready`
+hides the blocked bead until the record is closed. `bdm` does not put
+the `human` label on a work bead: `bd human respond` closes the bead that
+has the label. `decisions::is_record` is the only test for a record, and
+each write refuses a bead that fails it.
+
+**The states.** The state comes from the status of the bead.
+
+- `open`: the record waits for the operator.
+- `deferred`: the operator answers later. The record still blocks.
+- `answered`: the bead is closed, and the record has an answer.
+- `closed`: the bead is closed with `Data::closure`. The closure is
+  withdrawn, superseded or duplicate.
+
+A record that a person closed with `bd` shows as answered, and its last
+comment is the response.
+
+**The module.** `beadmux_core::decisions` has no dependency on the
+runtime, the sessions store or tmux. The run and the session of a
+question are opaque text (`Data::run`, `Data::session`).
+
+| File | Content |
+| --- | --- |
+| `record.rs` | The stored format, the states, `is_record`, `scope_of`, `counts`, the order of the lists. |
+| `backend.rs` | `trait Backend`: the six `bd` calls of the module. `BdCli` implements it. |
+| `service.rs` | `Decisions<B>`: `ask`, `answer`, `defer`, `resume`, `withdraw`, `deliver`, `list`, `inspect`. |
+| `sessions.rs` | `waiting`: the sessions with the status `Waiting`, for the links to dialogs. |
+| `memory.rs` | `MemoryBackend`: a fake with the guards of `bd`, behind the feature `fake`. |
+
+`beadmux-beads` has the `bd` calls in `cli/record.rs`: `list_labeled`,
+`list_meta`, `create_record` and `update_guarded`. The decision commands
+run the `bd` CLI, also with `beads.backend = "http"` (7.6).
+
+**One writer wins.** Each change of a record is one `bd update` with a
+guard (7.1). `bd` checks the guard and writes in one step. When the guard
+fails, `bd` exits with 13 and writes nothing (`Guarded::Lost`).
+
+| Change | Guard | Result when the guard fails |
+| --- | --- | --- |
+| Answer | `--if-status=<the status that bdm read>` | `bdm` reads the record again. A record with an answer gives `AlreadyAnswered`. After 2 failed guards, the result is `Conflict` (exit code 1): nothing changed, and the caller can try again. |
+| Defer, resume | `--if-status=` | The same. |
+| Withdraw, supersede | `--if-status=` | The same. |
+| Delivery | `--if-assignee=` (empty) | `AlreadyDelivered`. The assignee of the record is the receiver. |
+
+- `ask` is safe to repeat. When a live record has the same target, key
+  and asker (session and run), the result is that record. A different
+  asker gets a new record, because it cannot take the answer of the
+  first one. When one asker makes two records at the same time, the
+  older record stays and the newer one closes as a duplicate.
+- No write changes a record with data that `bdm` cannot read, or with a
+  status that `bdm` does not know (`changeable`). Such a write replaces
+  the data, or its guard cannot hold.
+- `answer` changes only the record, then adds one comment to the target
+  bead. The target keeps its status. A failed comment is a warning: the
+  answer stays.
+- `deliver` checks the receiver first, then the answer, then the scope
+  token, then the target. A wrong receiver thus gets the code 4 also
+  before the answer, and does not wait.
+  The target is valid when `bd` knows it and it is not closed. Its
+  fingerprint (`scope_of`) must be the same as at the answer. A stale
+  answer is recorded in `Data::delivery` with its reason, so each later
+  call gives the same result. A wrong receiver changes nothing.
+- All state is in the bead. `bdm` keeps no file for the decisions, so a
+  restart loses nothing.
+
+**No push and no timer.** The module never sends keys to a session, and
+it starts no timer. The asker takes the answer with
+`bdm decisions deliver`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The command did its work. |
+| 3 | An answer or a delivery exists, or the record is closed. |
+| 4 | The answer is stale, or the caller is not the receiver. |
+| 5 | The record has no answer yet. |
+
+**Untrusted text.** The text of a record and of its metadata is not
+trusted. Each text field is cleaned before the output. In addition,
+`Output::printable` removes the control characters from all text that
+`bdm decisions` writes, so an error with a metadata value is clean too.
+The TUI cleans the messages of an action and of a load.
+
+**The operator commands.** `answer`, `defer`, `resume`, `reject` and
+`take-over` refuse to run when `BDM_SESSION` is set. This guard prevents
+a mistake of an agent. It is not a security limit.
+
+**Dialogs of a provider.** A session with the status `Waiting` (8.6) is
+not a record. `bdm decisions list` and the inbox show it as a link. The
+list shows the sessions only together with the open records: with the
+default selection, `--state open` or `--state all`, and without
+`--target`, `--run` and `--session` (`Filter::shows_sessions`). The
+CLI gives the command `bdm attach <session>`. In the TUI, `Enter` selects
+the session, and no pane gets the keys. An answer key on a session row
+does nothing. No answer of a record and no time limit confirms a dialog
+or gives an agent a permission. `bdm send` refuses a `Waiting` session
+(8.20).
+
+**The next ready bead.** An open decision record is ready work for
+`bd ready`. `bdm start --next` and the key `S` skip the records
+(`decisions::is_record`).
+
+**The TUI.** The inbox is one overlay (`Overlay::Decisions`). `App` has
+no other state for it.
+
+- `i` opens the inbox and sends `Cmd::LoadDecisions`. The executor loads
+  the records with `Decisions::list` and `inspect_all`, and answers with
+  `Msg::DecisionsLoaded`.
+- `App::sync_decisions` runs after each message. The mark of the inbox
+  is a hash of the decision records in the snapshot: id, status and
+  `updated_at`. When the mark is not the mark of the last load, `bdm`
+  loads the records again. One load runs at a time.
+- An answer key opens an input line. `Enter` sends
+  `Cmd::Decision(DecisionAction)`. The result comes back as
+  `Msg::DecisionDone` and shows as a message. `bdm` then loads the beads
+  and the records again.
+- The rows and the text come from `tui/decisions.rs`, for the view and
+  the keys together. The lists have the order and the filter of
+  `bdm decisions list` (`Record::list_order`, `Record::is_current`).
+- The Activity panel (9.15) gets one text row at its top when a record
+  waits: the counts of `decisions::counts` on the snapshot, and the
+  number of dialogs. Without a record that waits, the panel has no such
+  row.
+
+**Tests.** `MemoryBackend` gives the service tests, the CLI tests and
+the TUI tests a `bd` with guards and without a process. The contract
+tests with the real `bd` (13) are `record_contract.rs` in
+`beadmux-beads`, `decisions_contract.rs` in `beadmux-core`, and
+`tests/decisions.rs` in the binary crate. The last file runs each command
+as a new process. One of its tests makes a `Waiting` session with a fake
+agent on a private tmux server.
+
+**Not in this version.**
+
+- A view of the history of the decisions.
+- A notification for a new question.
+- An orchestrator that asks or takes answers. A coordinator uses the
+  commands above.
 
 ## 9. TUI
 

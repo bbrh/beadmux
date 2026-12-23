@@ -19,6 +19,10 @@ use crate::model::{
     WhereInfo,
 };
 
+mod record;
+
+pub use record::{Guard, Guarded, MetaBead, NewRecord, RecordUpdate};
+
 const LIST_ARGS: [&str; 5] = ["list", "--all", "--limit", "0", "--json"];
 const EXCERPT_CHARS: usize = 200;
 const MESSAGE_CHARS: usize = 500;

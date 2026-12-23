@@ -359,12 +359,14 @@ pub(super) fn place(view: &SessionView) -> String {
 }
 
 /// The first ready bead, in the order of `bd ready`, that is not an epic,
-/// has no assignee and has no live session. `bd ready` also gives epics and
-/// beads with an assignee, but the agent cannot claim a bead that has a
-/// different assignee.
+/// is not a decision record, has no assignee and has no live session.
+/// `bd ready` also gives epics, open decision records and beads with an
+/// assignee, but the agent cannot claim a bead that has a different
+/// assignee, and only the operator answers a decision record.
 fn next_ready(ready: &[Bead], has_live: impl Fn(&str) -> bool) -> Option<&Bead> {
     ready.iter().find(|bead| {
         bead.issue_type != "epic"
+            && !beadmux_core::decisions::is_record(bead)
             && bead.assignee.as_deref().is_none_or(str::is_empty)
             && !has_live(bead.id.as_str())
     })
@@ -768,7 +770,10 @@ mod tests {
             }))
             .unwrap()
         };
+        let mut question = bead("a.0", "decision", None);
+        question.labels = vec!["bdm-decision".to_owned(), "human".to_owned()];
         let ready = vec![
+            question,
             bead("a.1", "task", None),
             bead("a", "epic", None),
             bead("a.2", "bug", Some("alice")),

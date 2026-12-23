@@ -511,6 +511,28 @@ You can also click an item.
   [keys.md](keys.md#the-last-pane).
 - Press `Esc` or the exit key (`Ctrl-q`) to go back to `◷ Activity`.
 
+## The decision inbox
+
+An agent or a coordinator can ask the operator a question with
+`bdm decisions ask`. `bdm` keeps the question as a decision record in
+Beads. The beads that wait for the answer are not ready in `bd ready`.
+
+- Press `i` to open the inbox. Choose an option with `1`-`9`, answer in
+  free text with `a`, defer with `d`, reject with `x`, or take over the
+  work with `t`.
+- The answer closes only the decision record. The work bead keeps its
+  status and gets one comment with the answer.
+- The asker takes the answer with `bdm decisions deliver <id>`. `bdm`
+  sends nothing to a session.
+- The inbox also shows the agent sessions that show a dialog. Only you
+  answer a dialog, in the session. `Enter` selects the session.
+- When a record waits, the Activity panel shows the counts in its first
+  row.
+
+Without a question, you have no additional step.
+[decisions.md](decisions.md) gives the record format, all commands, the
+exit codes, and the rules for when an agent must ask.
+
 ## Worktrees
 
 - A git worktree for each new bead agent session, with its own branch
@@ -746,6 +768,12 @@ bdm pr <bead-id|session>        # Push the branch of an agent and open a pull re
 bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
 bdm prs                         # List your open pull requests with their checks, review, bead and agents (at most 50)
 bdm prs --all --json            # List the open pull requests of all authors as JSON, for an agent
+bdm decisions                   # List the decision records that wait for the operator, and the sessions that show a dialog
+bdm decisions show <id>         # Show one decision record with its options and its answer
+bdm decisions ask --kind trade_off --title <text> --option a=<text> --option b=<text> --recommend a --rationale <text>  # Ask the operator a question (an agent runs it)
+bdm decisions answer <id> --option <option-id>  # Answer a decision record (also --text, --reason; only the operator)
+bdm decisions defer <id>        # Answer later (resume ends the deferral; reject and take-over are answers)
+bdm decisions deliver <id>      # Take the answer one time (the asker runs it; exit 5: no answer yet)
 bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
 ```
 

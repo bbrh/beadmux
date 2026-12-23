@@ -5,6 +5,7 @@
 mod activity;
 mod app;
 mod clipboard;
+mod decisions;
 mod details;
 mod diff;
 mod editor;

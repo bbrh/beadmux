@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use ansi_to_tui::IntoText;
 use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
-    NewBead, ReloadReason, WatchConfig, WorkspaceWatcher,
+    NewBead, ReloadReason, WatchConfig, WorkspaceWatcher, bd_actor,
 };
 use beadmux_core::bead_map::{self, BeadMapFile};
+use beadmux_core::decisions::Decisions;
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
@@ -32,6 +33,7 @@ use super::app::{
     BeadAction, Cmd, DiffTarget, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget,
     RenderedFiles, StreamTarget,
 };
+use super::decisions::run_action;
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
@@ -520,6 +522,27 @@ impl Executor {
                         )),
                     };
                     let _ = tx.send(msg);
+                });
+            }
+            Cmd::LoadDecisions => {
+                let (bd, tx) = (self.bd.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    // A read needs no actor.
+                    let decisions = Decisions::new(bd, String::new());
+                    let result = match decisions.list().await {
+                        Ok(records) => decisions.inspect_all(records).await,
+                        Err(e) => Err(e),
+                    };
+                    let _ = tx.send(Msg::DecisionsLoaded(result.map_err(|e| e.to_string())));
+                });
+            }
+            Cmd::Decision(action) => {
+                let (bd, tx) = (self.bd.clone(), self.tx.clone());
+                let root = self.project_root.clone();
+                tokio::spawn(async move {
+                    let decisions = Decisions::new(bd, bd_actor(&root).await);
+                    let result = run_action(&decisions, &action).await;
+                    let _ = tx.send(Msg::DecisionDone(result));
                 });
             }
             Cmd::LoadPrBases { bead, name, branch } => {

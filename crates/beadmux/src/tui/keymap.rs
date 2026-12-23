@@ -145,6 +145,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Show the diff of the pull request or of the agent branch",
                 When::Diff,
             ),
+            (
+                "i",
+                "Open the decision inbox: the questions for the operator",
+                When::Always,
+            ),
         ],
     ),
     (
@@ -509,6 +514,26 @@ pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "
 
 /// The hints for the close reason input of the picked beads.
 pub const REASON_PICKED_HINTS: &[(&str, &str)] = &[("⏎", "close the beads"), ("esc", "cancel")];
+
+/// The hints of the decision inbox (`i`).
+pub const DECISIONS_HINTS: &[(&str, &str)] = &[
+    ("1-9", "option"),
+    ("a", "answer"),
+    ("d", "defer"),
+    ("u", "resume"),
+    ("x", "reject"),
+    ("t", "take over"),
+    ("⏎", "source"),
+    ("esc", "close"),
+    ("s", "session"),
+    ("tab", "all"),
+    ("j k", "move"),
+    ("PgUp PgDn", "scroll"),
+    ("R", "reload"),
+];
+
+/// The hints of the input line of the decision inbox.
+pub const DECISION_PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "back")];
 
 /// The hints of the rename dialog (`E`).
 pub const RENAME_HINTS: &[(&str, &str)] = &[
