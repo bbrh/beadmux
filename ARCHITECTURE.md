@@ -4085,7 +4085,7 @@ the description for the operator.
 | `run.rs` | `RunRecord`, `RunMode`, `RunState`, `BeadState`, `BeadEntry` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`). |
 | `select.rs` | The dispatch selection: `select`, `scope_beads`, `Selection`, `HoldReason`. No I/O. |
 | `outcome.rs` | The outcome of a worker from facts: `classify`, `WorkerFacts`, `WorkerOutcome`. No I/O. |
-| `start_point.rs` | The start commit of a dependent worker: `prepare_start_point`, `StartPoint`. |
+| `start_point.rs` | The start commit of a worker: `prepare_start_point`, `check_worker_start`, `StartPoint`. |
 | `dispatch.rs` | The steps: `Steps::dispatch`, `verify`, `retry`, `escalate`, `takeover`, `status`, and `pause`, `resume`, `handoff`. The trait `WorkerHost` is the machine: git, tmux and the agent sessions. |
 | `proposal.rs` | The proposal of a plan run: `Proposal::parse`, `plan`, `propose`, `read_proposal`, `preview`, `apply`. |
 | `prompt.rs` | The text for the coordinator: `first_prompt`, `brief`, `write_brief`, `default_goal`, `check_goal`. |
@@ -4220,6 +4220,13 @@ through `bdm delegate retry`, so each prompt counts one attempt.
   and `MAX_QUESTIONS` (30).
 - `bdm delegate proposal` prints the text and what an accept writes
   (`preview`, `ApplyPlan::summary`).
+- `ApplyPlan::summary` shows each bead with its title, parent, areas and
+  blockers. A bead that the accept makes also shows its description and
+  its acceptance criteria, because a worker gets this text as its prompt.
+  Each line of this text starts with `|`, and no line has a control
+  character. Thus the text of a bead cannot look like another line of the
+  summary. A line has at most 70 columns, so the Delegate window shows
+  all of it on a terminal with 80 columns.
 - `bdm delegate apply` is the accept of the operator. The command reads
   the file one time (`Delegation::proposal_to_accept`), shows the summary,
   asks, and gives the same text to `apply`. Thus a later change of the
@@ -4280,7 +4287,7 @@ start is the coordinator session, so the worker is its helper session
 (8.20) and gets a result file. The sandbox settings apply to a worker as
 to each bead session (8.13).
 
-**The start point of a dependent worker.** A run ends without a merge, so
+**The start point of a worker.** A run ends without a merge, so
 the commit of a verified blocker is usually not in `HEAD` of the project
 root. `prepare_start_point` gives one of these results:
 
@@ -4291,7 +4298,22 @@ root. `prepare_start_point` gives one of these results:
 - Else `StartPointError::Hold`: the blockers are on separate branches.
   `bdm` does not merge, so the bead needs the operator.
 
-`launch` stops a worker that did not get this branch.
+A worker starts only at a commit that the run knows: `HEAD` of the
+project root, or the verified commit of a blocker. An agent in a sandbox
+can write the branches below `refs/heads/bead` (8.13). Thus a session
+branch that exists is a start point only in these conditions:
+
+- `StartPoint::Head`: the branch has no commit that is not in `HEAD`.
+- `StartPoint::Branch`: the branch is at the commit of the blocker.
+
+Else the result is `StartPointError::Hold`, and the bead gets the state
+`escalated`. `bdm` does not change such a branch.
+
+A branch can change between this check and the start of the worktree.
+Thus `launch` calls `check_worker_start` after the start. The function
+reads `HEAD` of the worktree and applies the same two conditions. `launch`
+stops a worker that fails this check, and a worker that did not get the
+session branch. Each of the two counts one attempt.
 
 **The outcome of a worker.** The text that a worker writes is untrusted,
 so it is not an input. `Steps::outcome` reads the facts: the session
@@ -4314,10 +4336,17 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 
 **Verify, retry and escalate.**
 
-- `Steps::verify` with `Checks::Passed` needs `ReadyForCheck`. Then the
-  entry gets the state `verified` and the head commit of the branch. Else
-  the result is `DelegateError::NotReady`, and nothing changes. Thus the
+- `Steps::verify` with `Checks::Passed` needs `ReadyForCheck`. Else the
+  result is `DelegateError::NotReady`, and nothing changes. Thus the
   coordinator cannot report a success that the facts do not show.
+- `Checks::Passed` has the commit that the coordinator examined
+  (`bdm delegate verify --commit`). The head commit of the session branch
+  must be this commit. Else the result is `DelegateError::CommitChanged`,
+  and nothing changes. Thus a commit that the branch gets after the check
+  is not verified. `status_json` gives the commit to examine in the field
+  `head`.
+- Then the entry gets the state `verified` and the head commit of the
+  branch.
 - `Checks::Failed` gives the state `failed`. A bead that the worker closed
   gets the status `in_progress` again.
 - `Steps::retry` sends a follow-up prompt to the idle worker
@@ -4334,8 +4363,12 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 - `Steps::status` gives `RunStatus`: the run, the status of the
   coordinator, each bead of the run with its entry and outcome, and the
   selection. `report` makes the text, and `status_json` the JSON object.
-  The titles and the notes come from `bd` and from agents, so the text
-  shows them on one line and without control characters.
+  The titles, the notes and the hold reasons have parts from `bd` and
+  from agents. Thus the text shows each of them on one line and without
+  control characters (`one_line`). `bdm delegate dispatch` shows each
+  reason in the same way. The commands `status`, `proposal`, `propose`,
+  `apply` and `dispatch` print text from `bd` or from an agent. They
+  remove each escape sequence from it (`print_untrusted`).
 - `pause` and `resume` change the state between `active` and `paused`. A
   paused run starts no worker and sends no retry. The workers continue.
 - `Steps::takeover` gives a bead the state `manual`. The run does not

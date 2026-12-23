@@ -140,6 +140,10 @@ coordinator does not start, `bdm` ends the run at once.
    `bdm` shows the beads and dependencies, and asks
    `Write these beads and dependencies?`. Only then, `bdm` writes them.
    In the Delegate window, `a` shows the same text and `y` writes.
+
+   For each bead that the accept makes, the text shows the description and
+   the acceptance criteria. Each line of them starts with `|`. Read this
+   text: a worker gets it as its prompt.
 5. You end the run with `bdm delegate handoff`.
 
 The proposal is a TOML file:
@@ -186,6 +190,10 @@ proposal has at most 50 beads and 30 questions.
   from an agent session.
 - A new bead gets a parent in the scope of the run. Thus an accept writes
   only below the beads that you approved.
+- The accept question shows all text that the accept writes: the title,
+  the description and the acceptance criteria of each new bead. The text
+  of a bead cannot look like another line of the question, and it has no
+  control character.
 - The accept writes the text that you read. A later change of the proposal
   file has no effect on this accept.
 - The accept reads `bd` again and makes no duplicate. A bead with the same
@@ -211,7 +219,9 @@ and no worker runs:
 3. `bdm wait <session>` waits for a worker.
 4. The coordinator reads the result with `bdm result <session>`, examines
    the commits in the worktree, and runs the tests there.
-5. `bdm delegate verify <bead> --checks passed` records a good check.
+5. `bdm delegate verify <bead> --checks passed --commit <id>` records a
+   good check. `<id>` is the full id of the commit that the coordinator
+   examined.
    `bdm delegate verify <bead> --checks failed --note-file <file>` records
    a problem. Then `bdm delegate retry <bead> --file <file>` sends the
    worker what to correct.
@@ -221,7 +231,7 @@ Examples of the coordinator commands:
 ```sh
 bdm delegate dispatch --json
 bdm delegate dispatch app-31
-bdm delegate verify app-31 --checks passed
+bdm delegate verify app-31 --checks passed --commit 9fceb02d0ae598e95dc970b74767f19372d61af8
 bdm delegate verify app-32 --checks failed --note-file note.md
 bdm delegate retry app-32 --file fix.md
 bdm delegate escalate app-33 --file reason.md
@@ -235,9 +245,12 @@ session cannot.
 - A worker starts only with `bdm delegate dispatch`, only on a bead of the
   scope, and only when the bead can start.
 - A worker runs only in a git worktree of its own.
+- A worker starts only at a commit that the run knows: `HEAD` of the
+  project root, or the verified commit of a blocker.
 - The run never has more than `max_workers` beads in the state `running`.
   A bead never has more than `max_attempts` attempts.
-- A bead gets the state `verified` only when the facts of `bdm` agree.
+- A bead gets the state `verified` only when the facts of `bdm` agree, and
+  only at the commit that the coordinator examined.
 - `bdm` makes no push, no pull request and no merge.
 
 The instructions of the coordinator give these rules. `bdm` does not
@@ -304,10 +317,20 @@ state `failed`.
 
 ### Worktrees, dependencies and overlap
 
-- A worker always starts in a new git worktree. A worker never runs in the
-  project root. A project outside git starts no worker.
+- A worker always runs in a git worktree of its own. A worker never runs
+  in the project root. A project outside git starts no worker.
 - A bead that depends on a bead of the run starts after the verify of its
   blocker. Its worktree starts at the verified commit of the blocker.
+- A worker starts only at a commit that the run knows: `HEAD` of the
+  project root, or the verified commit of a blocker. An agent in a sandbox
+  can write the branches `bead/<id>`. Thus `bdm` examines the branch
+  `bead/<id>` of the bead before the start.
+- When the branch has commits that the run does not know, `bdm` holds the
+  bead and gives it the state `escalated`. `bdm` does not change the
+  branch. Take the bead over, or integrate or remove the branch.
+- `bdm` examines the worktree again after the start. When the worktree has
+  commits that the run does not know, `bdm` stops the worker. This counts
+  one attempt.
 - When two blockers of a bead are on separate branches, `bdm` holds the
   bead. `bdm` does not merge. Integrate the branches first, or take the
   bead over.
@@ -332,10 +355,16 @@ facts are true:
 - The worktree has no change that is not committed.
 - The session branch has one or more commits that are not in the base
   branch.
+- The head commit of the session branch is the commit of `--commit`.
 
 Then the bead gets the state `verified`, with the head commit of its
 branch. If a fact is not true, the command exits with the status 1 and
 names the fact, and nothing changes.
+
+A branch can get a commit after the check of the coordinator. Thus
+`--checks passed` needs `--commit` with the full id of the examined commit.
+`bdm delegate status --json` gives the head commit of a complete result in
+the field `head` of its bead.
 
 `--checks failed` gives the state `failed`. When the worker closed the
 bead, `bdm` sets the status `in_progress` again, so `bd` does not show a

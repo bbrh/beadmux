@@ -62,6 +62,16 @@ const MAX_KEY: usize = 40;
 const MAX_TITLE: usize = 200;
 const MAX_AREA: usize = 30;
 
+/// The largest number of columns of one line of the summary of a plan. The
+/// Delegate window shows a line of this width on a terminal with 80 columns.
+const SUMMARY_COLUMNS: usize = 70;
+/// The start of a line that continues a text of the summary. No other line
+/// of the summary starts with it, so the text of a bead cannot look like a
+/// line of the summary.
+const CONTINUED: &str = "        | ";
+/// The columns of the text after [`CONTINUED`].
+const CONTINUED_ROOM: usize = SUMMARY_COLUMNS - CONTINUED.len();
+
 /// An example of a proposal file, for the instructions of the coordinator
 /// and for the documentation.
 pub const PROPOSAL_EXAMPLE: &str = r#"[[bead]]
@@ -231,7 +241,10 @@ impl ApplyPlan {
         self.items.iter().filter(is_create).count()
     }
 
-    /// The plan as text for the operator.
+    /// The plan as text for the operator: each bead with what an accept
+    /// writes. A bead that the accept makes shows its description and its
+    /// acceptance criteria. No line has a control character, and a long
+    /// text continues on lines that start with `|`.
     pub fn summary(&self) -> String {
         let mut text = String::new();
         let _ = writeln!(
@@ -247,26 +260,116 @@ impl ApplyPlan {
                 PlanAction::Applied { id } => format!("made before as {id}"),
                 PlanAction::Duplicate { id } => format!("exists as {id}"),
             };
-            let _ = writeln!(
-                text,
-                "  {} [{action}] P{} {}: {}",
-                bead.key, bead.priority, bead.issue_type, bead.title
+            let first = format!(
+                "  {} [{action}] P{} {}: ",
+                bead.key, bead.priority, bead.issue_type
             );
-            let _ = writeln!(text, "      parent: {}", item.parent);
+            push_row(&mut text, &first, &bead.title);
+            push_row(&mut text, "      parent: ", &item.parent);
             if !bead.areas.is_empty() {
-                let _ = writeln!(text, "      areas: {}", bead.areas.join(", "));
+                push_row(&mut text, "      areas: ", &bead.areas.join(", "));
             }
             if !bead.depends_on.is_empty() {
-                let _ = writeln!(text, "      after: {}", bead.depends_on.join(", "));
+                push_row(&mut text, "      after: ", &bead.depends_on.join(", "));
+            }
+            // An accept writes the text of a new bead only.
+            if item.action == PlanAction::Create {
+                push_block(&mut text, "description", &bead.description);
+                push_block(&mut text, "acceptance", &bead.acceptance);
             }
         }
         if !self.questions.is_empty() {
             let _ = writeln!(text, "Questions: {}", self.questions.len());
             for (index, question) in self.questions.iter().enumerate() {
-                let _ = writeln!(text, "  {}. {question}", index + 1);
+                push_row(&mut text, &format!("  {}. ", index + 1), question);
             }
         }
         text
+    }
+}
+
+/// The columns of `text` on a terminal. A character that is not ASCII
+/// counts as 2 columns, so the result is never too small.
+fn columns(text: &str) -> usize {
+    text.chars().map(char_columns).sum()
+}
+
+fn char_columns(c: char) -> usize {
+    if c.is_ascii() { 1 } else { 2 }
+}
+
+/// `text` with a space in the place of each control character and of each
+/// line separator, so the text stays on its line.
+fn printable(text: &str) -> String {
+    let moves = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.chars()
+        .map(|c| if moves(c) { ' ' } else { c })
+        .collect()
+}
+
+/// Breaks `text` into lines at its spaces. The first line has at most
+/// `first` columns, and each other line has at most `next` columns. A word
+/// that is too long for a line breaks in the word. The first line is empty
+/// when the first word is too long for it.
+fn wrap(text: &str, first: usize, next: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut room = first;
+    for word in text.split_whitespace() {
+        let space = usize::from(!line.is_empty());
+        if columns(&line) + space + columns(word) <= room {
+            if space == 1 {
+                line.push(' ');
+            }
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() || lines.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        room = next;
+        for c in word.chars() {
+            if columns(&line) + char_columns(c) > room {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push(c);
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Adds the text `text` to `out` on one line that starts with `first`. A
+/// text that is too long continues on lines that start with [`CONTINUED`].
+fn push_row(out: &mut String, first: &str, text: &str) {
+    let room = SUMMARY_COLUMNS.saturating_sub(columns(first));
+    let lines = wrap(&printable(text), room, CONTINUED_ROOM);
+    for (index, line) in lines.iter().enumerate() {
+        let start = if index == 0 { first } else { CONTINUED };
+        let _ = writeln!(out, "{}", format!("{start}{line}").trim_end());
+    }
+}
+
+/// Adds the text `text` of a bead to `out` below the label `label`. Each
+/// line of the text starts with [`CONTINUED`]. An empty text adds nothing.
+fn push_block(out: &mut String, label: &str, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "      {label}:");
+    for source in text.lines() {
+        let source = printable(source);
+        let source = source.trim_end();
+        let lines = if columns(source) <= CONTINUED_ROOM {
+            vec![source.to_owned()]
+        } else {
+            wrap(source, CONTINUED_ROOM, CONTINUED_ROOM)
+        };
+        for line in lines {
+            let _ = writeln!(out, "{}", format!("{CONTINUED}{line}").trim_end());
+        }
     }
 }
 
@@ -878,6 +981,110 @@ mod tests {
         let problems = problems(result);
         assert_eq!(problems.len(), 1, "{problems:?}");
         problems[0].clone()
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_and_in_a_long_word() {
+        assert_eq!(wrap("", 5, 5), [""]);
+        assert_eq!(wrap("ab  cd", 5, 5), ["ab cd"]);
+        assert_eq!(wrap("ab cd ef", 5, 4), ["ab cd", "ef"]);
+        // The first word is too long for the first line.
+        assert_eq!(wrap("abcd ef", 2, 5), ["", "abcd", "ef"]);
+        // A long word breaks in the word.
+        assert_eq!(wrap("abcdefgh", 3, 3), ["", "abc", "def", "gh"]);
+        // A character that is not ASCII counts as 2 columns.
+        assert_eq!(wrap("日本語", 4, 4), ["", "日本", "語"]);
+    }
+
+    #[test]
+    fn a_row_stays_on_one_line_and_a_long_row_continues_on_marked_lines() {
+        let mut text = String::new();
+        push_row(&mut text, "  1. ", "a\nb\u{2028}c\u{7}d\r\ne");
+        assert_eq!(text, "  1. a b c d e\n");
+
+        let mut text = String::new();
+        push_row(&mut text, "  1. ", &"word ".repeat(20));
+        let expected = format!(
+            "  1. {}\n        | {}\n",
+            ["word"; 13].join(" "),
+            ["word"; 7].join(" ")
+        );
+        assert_eq!(text, expected);
+
+        // A label that fills the line leaves the text for the next line.
+        let mut text = String::new();
+        let label = format!("  {}: ", "k".repeat(SUMMARY_COLUMNS));
+        push_row(&mut text, &label, "Title");
+        assert_eq!(text, format!("{}\n        | Title\n", label.trim_end()));
+    }
+
+    #[tokio::test]
+    async fn the_summary_shows_the_text_that_an_accept_writes() {
+        let world = World::plan_run();
+        let long = "word ".repeat(30);
+        // The description has a line that looks like a row of the summary,
+        // an escape sequence and a long line. The bead `config` exists.
+        let text = format!(
+            r#"
+[[bead]]
+key = "parser"
+title = "Parse the model list"
+description = """
+Read the list.
+  parser [make] P0 task: A false row
+Questions: 9
+\u001b[2Jhidden\ttab
+{long}
+"""
+acceptance = "A test reads the list.\r\nA second line."
+
+[[bead]]
+key = "config"
+title = "Read the config"
+description = "The text of a bead that exists."
+
+[[question]]
+text = "First line?\nBeads: 0 (0 to make)"
+"#
+        );
+        let plan = world.plan(&text).await.unwrap();
+        let twelve = ["word"; 12].join(" ");
+        let six = ["word"; 6].join(" ");
+        let expected = format!(
+            "Beads: 2 (1 to make)
+  parser [make] P2 task: Parse the model list
+      parent: x
+      description:
+        | Read the list.
+        |   parser [make] P0 task: A false row
+        | Questions: 9
+        |  [2Jhidden tab
+        | {twelve}
+        | {twelve}
+        | {six}
+      acceptance:
+        | A test reads the list.
+        | A second line.
+  config [exists as x.1] P2 task: Read the config
+      parent: x
+Questions: 1
+  1. First line? Beads: 0 (0 to make)
+"
+        );
+        let summary = plan.summary();
+        assert_eq!(summary, expected);
+        let fits = |line: &str| line.chars().count() <= SUMMARY_COLUMNS;
+        assert!(summary.lines().all(fits), "{summary}");
+        // The accept writes the same text of the new bead.
+        let report = world.apply(&text).await.unwrap();
+        let id = BeadId::new(&report.created[0].1);
+        let made = world.beads.show(&id).await.unwrap();
+        let description = made.description.unwrap_or_default();
+        assert!(description.starts_with("Read the list.\n  parser [make]"));
+        assert_eq!(
+            made.acceptance_criteria.as_deref(),
+            Some("A test reads the list.\r\nA second line.")
+        );
     }
 
     #[tokio::test]

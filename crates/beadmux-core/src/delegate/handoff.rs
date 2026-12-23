@@ -138,8 +138,10 @@ fn implement_part(text: &mut String, status: &RunStatus) {
         .collect();
     if !waiting.is_empty() {
         let _ = writeln!(text, "\nBeads that do not start now: {}", waiting.len());
+        // An assignee and an area come from `bd`.
         for held in waiting {
-            let _ = writeln!(text, "  {}: {}", held.bead, held.reason);
+            let reason = one_line(&held.reason.to_string(), NOTE_CHARS);
+            let _ = writeln!(text, "  {}: {reason}", held.bead);
         }
     }
     let operator: Vec<&str> = status
@@ -213,7 +215,7 @@ fn worker_part(text: &mut String, worker: &WorkerStatus) {
 
 /// `text` on one line: each control character becomes a space, and a text
 /// with more than `limit` characters ends with `...`.
-fn one_line(text: &str, limit: usize) -> String {
+pub fn one_line(text: &str, limit: usize) -> String {
     let clean: String = text
         .trim()
         .chars()
@@ -328,6 +330,12 @@ mod tests {
                 held: vec![
                     held("x.1", HoldReason::Verified),
                     held("x.7", HoldReason::NoSlot { max_workers: 2 }),
+                    held(
+                        "x.8",
+                        HoldReason::Owned {
+                            assignee: "alice\n  x.9: free".to_owned(),
+                        },
+                    ),
                 ],
             },
         }
@@ -368,8 +376,9 @@ Beads of the run: 5
 
 A dispatch can start now: x.6
 
-Beads that do not start now: 1
+Beads that do not start now: 2
   x.7: all 2 worker slots are in use
+  x.8: the bead has the assignee alice   x.9: free
 
 Beads that need the operator: x.2, x.4
 ";

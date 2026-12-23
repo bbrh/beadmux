@@ -17,9 +17,9 @@ use beadmux_beads::{Bead, BeadStatus, BeadsClient, bd_actor};
 use beadmux_core::delegate::{
     ApplyPlan, ApplyReport, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
     ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore,
-    SessionFacts, StartPoint, StartPointError, Steps, WorkerHost, WorkerRequest, apply, check_goal,
-    default_goal, first_prompt, handoff, pause, prepare_start_point, preview, read_proposal,
-    resume, scope_beads, scope_text, write_brief,
+    SessionFacts, StartPoint, StartPointError, Steps, WorkerHost, WorkerOutcome, WorkerRequest,
+    apply, check_goal, check_worker_start, default_goal, first_prompt, handoff, pause,
+    prepare_start_point, preview, read_proposal, resume, scope_beads, scope_text, write_brief,
 };
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::{
@@ -946,6 +946,13 @@ impl WorkerHost for RuntimeHost<'_> {
                 tree.branch
             ));
         }
+        // The session branch can get commits between the check of the
+        // start point and the start of the worktree.
+        let checked = check_worker_start(self.project_root, &tree.path, request.start_point);
+        if let Err(error) = checked.await {
+            stop(runtime, &name).await;
+            return Err(format!("the session {name} cannot do its work: {error}"));
+        }
         if let Some(status) = exited_at_once(runtime, &name).await {
             return Err(format!("the agent in {name} exited at once: {status}"));
         }
@@ -1001,6 +1008,11 @@ pub fn status_json(status: &RunStatus) -> Value {
         .workers
         .iter()
         .map(|worker| {
+            // The commit that a check of the coordinator examines.
+            let head = match &worker.outcome {
+                Some(WorkerOutcome::ReadyForCheck { commit }) => Some(commit.as_str()),
+                _ => None,
+            };
             json!({
                 "bead": worker.bead,
                 "title": worker.title,
@@ -1010,6 +1022,7 @@ pub fn status_json(status: &RunStatus) -> Value {
                 "status": worker.status.map(|status| status.label().to_lowercase()),
                 "outcome": worker.outcome.as_ref().map(|outcome| outcome.name()),
                 "facts": worker.outcome.as_ref().map(ToString::to_string),
+                "head": head,
                 "worktree": worker.entry.worktree,
                 "branch": worker.entry.branch,
                 "commit": worker.entry.commit,
@@ -1555,13 +1568,24 @@ A plan run starts no worker.
         let status = RunStatus {
             run: record,
             coordinator: Some(AgentStatus::Idle),
-            workers: vec![WorkerStatus {
-                bead: "x.1".to_owned(),
-                title: "Title x.1".to_owned(),
-                entry,
-                status: Some(AgentStatus::Waiting),
-                outcome: Some(WorkerOutcome::NeedsOperator),
-            }],
+            workers: vec![
+                WorkerStatus {
+                    bead: "x.1".to_owned(),
+                    title: "Title x.1".to_owned(),
+                    entry: entry.clone(),
+                    status: Some(AgentStatus::Waiting),
+                    outcome: Some(WorkerOutcome::NeedsOperator),
+                },
+                WorkerStatus {
+                    bead: "x.3".to_owned(),
+                    title: "Title x.3".to_owned(),
+                    entry,
+                    status: Some(AgentStatus::Idle),
+                    outcome: Some(WorkerOutcome::ReadyForCheck {
+                        commit: "0123abc".to_owned(),
+                    }),
+                },
+            ],
             selection: Selection {
                 starts: vec![Start {
                     bead: "x.2".to_owned(),
@@ -1593,6 +1617,12 @@ A plan run starts no worker.
         assert_eq!(worker["outcome"], "needs_operator");
         assert_eq!(worker["branch"], "bead/x.1");
         assert_eq!(worker["commit"], Value::Null);
+        assert_eq!(worker["head"], Value::Null);
+        // A result that is ready for the check gives the commit to examine.
+        let ready = &value["beads"][1];
+        assert_eq!(ready["outcome"], "ready_for_check");
+        assert_eq!(ready["head"], "0123abc");
+        assert_eq!(ready["commit"], Value::Null);
         assert_eq!(value["can_start"][0]["bead"], "x.2");
         let held = &value["held"][0];
         assert_eq!(held["reason"], "attempts_spent");

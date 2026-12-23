@@ -794,7 +794,10 @@ fn an_implement_run_starts_workers_only_with_the_dispatch_and_in_the_limit() {
     assert_refused(&output, "`bdm delegate retry t-e.1 --file <FILE>`");
 
     // The worker did not complete its work, so a check cannot pass.
-    let verify = ["delegate", "verify", "t-e.1", "--checks", "passed"];
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let verify = [
+        "delegate", "verify", "t-e.1", "--checks", "passed", "--commit", commit,
+    ];
     let output = fx.bdm_from(COORDINATOR, &verify);
     assert_refused(
         &output,

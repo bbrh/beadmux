@@ -226,11 +226,14 @@ Limits: {workers} workers at the same time, {attempts} attempts for each bead.
 3. Wait for each worker: `bdm wait <session> --json`.
    When your shell tool has a time limit, run it in the background.
 4. When a worker is idle, read its result with `bdm result <session>`.
-   Examine the commits in its worktree, and run the tests of the project there.
+   `bdm delegate status --json` gives the head commit of its branch in the field `head`.
+   Examine the commits in its worktree up to this commit, and run the tests of the project there.
 5. Record your check:
-   - `bdm delegate verify <bead> --checks passed`: the change does the work of the bead, and the tests pass.
+   - `bdm delegate verify <bead> --checks passed --commit <id>`: the change does the work of the bead,
+     and the tests pass. `<id>` is the full id of the commit that you examined.
      bdm refuses this when its facts do not agree: the result file is missing, the bead is not closed,
      the worktree has changes that are not committed, or the branch has no new commit.
+     bdm also refuses this when the branch is not at the commit `<id>`. Then examine the new commits.
    - `bdm delegate verify <bead> --checks failed --note-file <file>`: the change or the tests have a problem.
      Then send the worker what to correct: `bdm delegate retry <bead> --file <file>`.
      Each retry counts one attempt. After the last attempt, the bead goes to the operator.
@@ -244,6 +247,8 @@ Limits: {workers} workers at the same time, {attempts} attempts for each bead.
   Its worktree starts at the verified commit of the blocker.
 - When two blockers of a bead are on separate branches, bdm holds the bead.
   The operator must integrate the branches first.
+- A worker starts only at a commit that the run knows. When the branch of a bead has
+  other commits before the start, bdm gives the bead to the operator.
 - Beads with the same label `area:<name>` do not run at the same time.
 - A bead that somebody claimed, or a bead with a live agent session, never starts.
 
@@ -400,7 +405,8 @@ Read the full file now, before other work. Follow it for the full run.";
             "Scope: the epic x and the beads y.1, y.2.\n",
             "Limits: 2 workers at the same time, 3 attempts for each bead.\n",
             "`bdm delegate dispatch --json`",
-            "`bdm delegate verify <bead> --checks passed`",
+            "`bdm delegate verify <bead> --checks passed --commit <id>`",
+            "gives the head commit of its branch in the field `head`",
             "`bdm delegate verify <bead> --checks failed --note-file <file>`",
             "`bdm delegate retry <bead> --file <file>`",
             "`bdm delegate escalate <bead> --file <file>`",

@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use beadmux_beads::{BeadDetail, BeadEdit, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, Utc};
 
+use super::handoff::one_line;
 use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use super::run::{BeadEntry, BeadState, RunMode, RunRecord, RunState, RunStore};
 use super::select::{
@@ -41,6 +42,8 @@ use crate::session::model::AgentStatus;
 
 /// The note of a bead that had all attempts of the run.
 const ATTEMPTS_SPENT: &str = "The attempts of the run are spent.";
+/// The longest commit id of a check that an error shows, in characters.
+const COMMIT_CHARS: usize = 80;
 
 /// The inputs of the launch of one worker.
 #[derive(Debug, Clone, Copy)]
@@ -138,10 +141,13 @@ pub struct DispatchReport {
 }
 
 /// What the coordinator found in its check of a result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Checks {
     /// The change does the work of the bead, and the tests pass.
-    Passed,
+    Passed {
+        /// The full id of the commit that the coordinator examined.
+        commit: String,
+    },
     /// The change or the tests have a problem.
     Failed,
 }
@@ -270,9 +276,12 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// `id`.
     ///
     /// [`Checks::Passed`] needs the outcome
-    /// [`WorkerOutcome::ReadyForCheck`] from the facts of `bdm`. Then the
-    /// bead is verified with the commit of its branch. Else the result is
-    /// [`DelegateError::NotReady`], and nothing changes.
+    /// [`WorkerOutcome::ReadyForCheck`] from the facts of `bdm`. Else the
+    /// result is [`DelegateError::NotReady`], and nothing changes. The head
+    /// commit of the session branch must be the commit of the check: a
+    /// branch can get a commit after the coordinator examined it. Else the
+    /// result is [`DelegateError::CommitChanged`], and nothing changes.
+    /// Then the bead is verified with this commit.
     ///
     /// [`Checks::Failed`] gives the state `failed`. A bead that the worker
     /// closed gets the status `in_progress` again, so `bd` does not show
@@ -294,13 +303,20 @@ impl<H: WorkerHost> Steps<'_, H> {
         let detail = self.beads.show(&bead_id).await?;
         let outcome = self.outcome(entry, detail.status).await;
         match checks {
-            Checks::Passed => {
+            Checks::Passed { commit: reviewed } => {
                 let WorkerOutcome::ReadyForCheck { commit } = &outcome else {
                     return Err(DelegateError::NotReady {
                         bead: bead.to_owned(),
                         outcome: outcome.to_string(),
                     });
                 };
+                if !commit.eq_ignore_ascii_case(reviewed.trim()) {
+                    return Err(DelegateError::CommitChanged {
+                        bead: bead.to_owned(),
+                        reviewed: one_line(&reviewed, COMMIT_CHARS),
+                        head: commit.clone(),
+                    });
+                }
                 let commit = commit.clone();
                 let stored = commit.clone();
                 self.change_entry(id, bead, now, move |entry| {
@@ -1076,6 +1092,13 @@ mod tests {
         report.started.iter().map(|s| s.bead.as_str()).collect()
     }
 
+    /// A check that passed for the commit `commit`.
+    fn passed(commit: &str) -> Checks {
+        Checks::Passed {
+            commit: commit.to_owned(),
+        }
+    }
+
     fn held<'a>(report: &'a DispatchReport, bead: &str) -> &'a HoldReason {
         let held = report.held.iter().find(|held| held.bead == bead);
         &held.unwrap_or_else(|| panic!("{bead} is not held")).reason
@@ -1130,7 +1153,7 @@ mod tests {
             HoldReason::Unverified { .. }
         ));
 
-        let verified = world.verify("x.1", Checks::Passed).await.unwrap();
+        let verified = world.verify("x.1", passed("0123abc")).await.unwrap();
         assert_eq!(verified.state, BeadState::Verified);
         assert_eq!(verified.commit.as_deref(), Some("0123abc"));
         assert!(verified.outcome.is_ready());
@@ -1143,7 +1166,7 @@ mod tests {
         let report = world.dispatch().await;
         assert_eq!(started(&report), ["x.3"]);
         world.worker_completes("x.2", "0456def").await;
-        world.verify("x.2", Checks::Passed).await.unwrap();
+        world.verify("x.2", passed("0456def")).await.unwrap();
         let report = world.dispatch().await;
         assert_eq!(started(&report), ["x.5"]);
         assert!(matches!(held(&report, "x.4"), HoldReason::Overlap { .. }));
@@ -1179,7 +1202,7 @@ mod tests {
         assert_eq!(detail.assignee.filter(|name| !name.is_empty()), None);
         // A verify of a failed launch is not possible.
         assert!(matches!(
-            world.verify("x.1", Checks::Passed).await,
+            world.verify("x.1", passed("0123abc")).await,
             Err(DelegateError::WrongState { .. })
         ));
 
@@ -1249,7 +1272,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         // The worker works.
-        let text = not_ready(world.verify("x.1", Checks::Passed).await);
+        let text = not_ready(world.verify("x.1", passed("0123abc")).await);
         assert_eq!(text, "the worker works");
 
         // A dialog, a missing result and changes that are not committed.
@@ -1276,7 +1299,7 @@ mod tests {
             (dirty, "not committed"),
         ] {
             world.host.finish("x.1", facts);
-            let text = not_ready(world.verify("x.1", Checks::Passed).await);
+            let text = not_ready(world.verify("x.1", passed("0123abc")).await);
             assert!(text.contains(part), "{text}");
             let entry = world.entry("x.1");
             assert_eq!(entry.state, BeadState::Running);
@@ -1290,14 +1313,52 @@ mod tests {
             .await
             .unwrap();
         world.host.finish("x.1", done("0123abc"));
-        let text = not_ready(world.verify("x.1", Checks::Passed).await);
+        let text = not_ready(world.verify("x.1", passed("0123abc")).await);
         assert!(text.contains("did not close the bead"), "{text}");
 
         // A bead without an entry.
         assert!(matches!(
-            world.verify("x.3", Checks::Passed).await,
+            world.verify("x.3", passed("0123abc")).await,
             Err(DelegateError::NotInRun { bead }) if bead == "x.3"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_passed_check_needs_the_commit_of_the_check() {
+        let world = World::new(2, 2);
+        world.dispatch().await;
+        world.worker_completes("x.1", "0123abc").await;
+        // The branch got a commit after the check of the coordinator.
+        world.host.finish("x.1", done("0456def"));
+        for reviewed in ["0123abc", "0456", ""] {
+            match world.verify("x.1", passed(reviewed)).await {
+                Err(DelegateError::CommitChanged {
+                    bead,
+                    reviewed: given,
+                    head,
+                }) => {
+                    assert_eq!((bead.as_str(), head.as_str()), ("x.1", "0456def"));
+                    assert_eq!(given, reviewed);
+                }
+                other => panic!("{reviewed:?}: {other:?}"),
+            }
+            let entry = world.entry("x.1");
+            assert_eq!(entry.state, BeadState::Running);
+            assert_eq!(entry.commit, None);
+        }
+        // An id with a line break is on one line in the error.
+        let error = world.verify("x.1", passed("0\n1")).await.unwrap_err();
+        assert!(
+            error.to_string().contains("not at the commit 0 1 of"),
+            "{error}"
+        );
+
+        // The check of the head commit passes. The case of the letters has
+        // no effect.
+        let verified = world.verify("x.1", passed(" 0456DEF\n")).await.unwrap();
+        assert_eq!(verified.state, BeadState::Verified);
+        assert_eq!(verified.commit.as_deref(), Some("0456def"));
+        assert_eq!(world.entry("x.1").commit.as_deref(), Some("0456def"));
     }
 
     #[tokio::test]
@@ -1423,7 +1484,7 @@ mod tests {
         assert_eq!(world.host.launched(), ["x.1"]);
         // The worker continues, and a verify during the pause works.
         world.worker_completes("x.1", "0123abc").await;
-        world.verify("x.1", Checks::Passed).await.unwrap();
+        world.verify("x.1", passed("0123abc")).await.unwrap();
         // The status shows why nothing starts.
         let status = steps.status(&world.run).await.unwrap();
         assert!(status.selection.starts.is_empty());
@@ -1468,7 +1529,7 @@ mod tests {
         assert_eq!(entry.session.as_deref(), Some("bdm-x.1"));
         assert_eq!(world.bead("x.1").await.assignee.as_deref(), Some(CLAIMANT));
         assert!(matches!(
-            world.verify("x.1", Checks::Passed).await,
+            world.verify("x.1", passed("0123abc")).await,
             Err(DelegateError::WrongState {
                 state: BeadState::Manual,
                 ..
@@ -1483,7 +1544,7 @@ mod tests {
             ));
         }
         world.worker_completes("x.4", "0456def").await;
-        world.verify("x.4", Checks::Passed).await.unwrap();
+        world.verify("x.4", passed("0456def")).await.unwrap();
         assert!(matches!(
             steps.takeover(&world.run, "x.4", at(3)).await,
             Err(DelegateError::WrongState {
@@ -1553,7 +1614,7 @@ mod tests {
                 .await
                 .map(|_| ()),
         );
-        is_plan(world.verify("x.1", Checks::Passed).await.map(|_| ()));
+        is_plan(world.verify("x.1", passed("0123abc")).await.map(|_| ()));
         is_plan(steps.takeover(&world.run, "x.1", at(1)).await.map(|_| ()));
         let note = "A question.".to_owned();
         is_plan(
