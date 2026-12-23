@@ -4,7 +4,8 @@
 //! last events journal record, the git data of the project summary, the
 //! terminals in the project root and the worktrees, the pull requests of
 //! the session branches, the list of the open pull requests, the heads of
-//! the merged pull requests and the delegated runs.
+//! the merged pull requests, the delegated runs, the deployment model and
+//! the Vercel source of the deployments.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -14,6 +15,7 @@ pub mod bead_map;
 pub mod config;
 pub mod decisions;
 pub mod delegate;
+pub mod deployments;
 pub mod diff;
 pub mod error;
 mod fsutil;
@@ -31,6 +33,7 @@ pub mod session;
 pub mod terminal;
 pub mod tmux_conf;
 pub mod ui_state;
+pub mod vercel;
 pub mod worktree;
 
 pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};

@@ -1,0 +1,835 @@
+//! The Vercel source of the deployments ([`crate::deployments`]).
+//!
+//! [`detect`] reads the link file `.vercel/project.json` of the project
+//! root. It uses no network. [`list`] runs `vercel list --json --limit 50`
+//! in the project root, with the Vercel login of the user. The Vercel CLI
+//! gives only the deployments of the linked project. `bdm` does not read
+//! the token of the Vercel CLI and does not call the Vercel API.
+//!
+//! A [`Runner`] runs the Vercel CLI, as it runs `gh` for
+//! [`crate::pr_list`]: with argv elements, with stdin from `/dev/null` and
+//! with a time limit of 60 seconds. So tests can replace the Vercel CLI.
+//!
+//! The link file is in the project root only: a git worktree of the project
+//! has no `.vercel/project.json`. The text of a deployment comes from
+//! Vercel, so it is untrusted text: [`list`] removes the control characters.
+
+use std::io::Read;
+use std::path::Path;
+
+use chrono::serde::{ts_milliseconds, ts_milliseconds_option};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+
+use crate::deployments::{Deployment, DeploymentState, Environment};
+use crate::pull_request::{Call, Finished, Program, PullRequestError, Runner};
+
+/// The most deployments in the list.
+pub const LIST_LIMIT: u32 = 50;
+
+/// The link file, from the project root.
+const LINK_FILE: &str = ".vercel/project.json";
+
+/// The most bytes that [`detect`] reads from the link file.
+const LINK_FILE_LIMIT: u64 = 64 * 1024;
+
+/// The text of a Vercel CLI that has no `vercel list --json`, for example
+/// version 48.12.1.
+const NO_JSON: &str = "unknown or unexpected option: --json";
+
+/// The link of a project root to a Vercel project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VercelLink {
+    pub project_id: String,
+    /// The id of the team or of the user that owns the project.
+    pub org_id: String,
+    pub project_name: Option<String>,
+}
+
+/// An error of [`list`].
+#[derive(Debug, thiserror::Error)]
+pub enum VercelError {
+    /// The Vercel CLI is not on the `PATH`.
+    #[error("the Vercel CLI (`vercel`) is not installed")]
+    NotInstalled,
+    /// The Vercel CLI is too old.
+    #[error("the Vercel CLI is too old: it has no `vercel list --json`. Update the Vercel CLI")]
+    NoJson,
+    /// The Vercel CLI failed. The message is the key `message` of its JSON
+    /// answer, else its stderr.
+    #[error("`{command}` failed: {message}")]
+    Failed {
+        /// The command line, for the message.
+        command: String,
+        /// The message of the Vercel CLI, or its exit status.
+        message: String,
+    },
+    /// The output of the Vercel CLI does not have the expected form.
+    #[error("`{command}` gave an unexpected result: {reason}")]
+    Output {
+        /// The command line, for the message.
+        command: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// The Vercel CLI did not finish in its time limit.
+    #[error("`{command}` did not finish in {secs}s")]
+    Timeout {
+        /// The command line, for the message.
+        command: String,
+        /// The time limit.
+        secs: u64,
+    },
+    /// The Vercel CLI did not start, for a cause other than a missing
+    /// program.
+    #[error(transparent)]
+    Run(PullRequestError),
+}
+
+impl From<PullRequestError> for VercelError {
+    fn from(err: PullRequestError) -> Self {
+        match err {
+            PullRequestError::NotInstalled(_) => Self::NotInstalled,
+            PullRequestError::Timeout { command, secs } => Self::Timeout { command, secs },
+            other => Self::Run(other),
+        }
+    }
+}
+
+/// The link of `project_root` to a Vercel project: the content of
+/// `<project_root>/.vercel/project.json`. A missing file gives `None`, and
+/// so does a file that is not valid. The function does no network I/O.
+pub fn detect(project_root: &Path) -> Option<VercelLink> {
+    let path = project_root.join(LINK_FILE);
+    // A repository can contain the file, so it is untrusted: read only a
+    // regular file, and only its start.
+    if !std::fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    let link = std::fs::File::open(&path)
+        .ok()?
+        .take(LINK_FILE_LIMIT)
+        .read_to_string(&mut text)
+        .ok()
+        .and_then(|_| parse_link(&text));
+    if link.is_none() {
+        tracing::warn!(path = %path.display(), "bdm ignores the Vercel link file: it is not valid");
+    }
+    link
+}
+
+fn parse_link(text: &str) -> Option<VercelLink> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawLink {
+        project_id: String,
+        org_id: String,
+        #[serde(default)]
+        project_name: Option<String>,
+    }
+    let raw: RawLink = serde_json::from_str(text).ok()?;
+    Some(VercelLink {
+        project_id: text_of(Some(&raw.project_id))?,
+        org_id: text_of(Some(&raw.org_id))?,
+        project_name: text_of(raw.project_name.as_deref()),
+    })
+}
+
+/// The deployments of the Vercel project that `project_root` links, the
+/// newest first, at most [`LIST_LIMIT`]. The caller makes sure with
+/// [`detect`] that the project root has a link.
+pub async fn list<R: Runner>(
+    runner: &R,
+    project_root: &Path,
+) -> Result<Vec<Deployment>, VercelError> {
+    let limit = LIST_LIMIT.to_string();
+    let call = Call::new(
+        Program::Vercel,
+        project_root,
+        &["list", "--json", "--limit", &limit],
+    );
+    let finished = runner.run(&call).await?;
+    if !finished.success {
+        return Err(failure(&call, &finished));
+    }
+    let raw: RawList =
+        serde_json::from_str(finished.stdout.trim()).map_err(|err| VercelError::Output {
+            command: call.shown(),
+            reason: format!("invalid JSON: {err}"),
+        })?;
+    let mut list: Vec<_> = raw
+        .deployments
+        .into_iter()
+        .map(RawDeployment::into_deployment)
+        .collect();
+    list.sort_by_key(|deployment| std::cmp::Reverse(deployment.created_at));
+    Ok(list)
+}
+
+/// True when the error tells that `bdm` cannot list the deployments until
+/// the user changes the Vercel CLI: the Vercel CLI is not installed, or it
+/// has no `vercel list --json`. Other errors, for example a missing login,
+/// are problems to show.
+pub fn is_unavailable(err: &VercelError) -> bool {
+    matches!(err, VercelError::NotInstalled | VercelError::NoJson)
+}
+
+/// The error of a Vercel CLI that ran and failed.
+fn failure(call: &Call, finished: &Finished) -> VercelError {
+    if finished.stderr.contains(NO_JSON) {
+        return VercelError::NoJson;
+    }
+    let stderr = finished.stderr.trim();
+    let message = match problem_message(&finished.stdout) {
+        Some(message) => message,
+        None if stderr.is_empty() => "the exit status is not 0".to_owned(),
+        None => stderr.to_owned(),
+    };
+    VercelError::Failed {
+        command: call.shown(),
+        message,
+    }
+}
+
+/// The key `message` of a stdout that is a JSON object with `status` and
+/// `message`. The Vercel CLI writes such an object when it cannot do the
+/// command, for example in a directory without a link.
+fn problem_message(stdout: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let object = value.as_object()?;
+    object.get("status")?;
+    text_of(object.get("message")?.as_str())
+}
+
+/// The output of `vercel list --json`.
+#[derive(Deserialize)]
+struct RawList {
+    deployments: Vec<RawDeployment>,
+}
+
+/// One element of `deployments`. The times are milliseconds since the Unix
+/// epoch.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDeployment {
+    #[serde(default)]
+    id: String,
+    /// The host name, without a scheme.
+    #[serde(default)]
+    url: String,
+    /// The project name.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    state: String,
+    /// `production` or null.
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    current: bool,
+    #[serde(default)]
+    custom_environment: Option<RawEnvironment>,
+    #[serde(with = "ts_milliseconds")]
+    created_at: DateTime<Utc>,
+    #[serde(default, with = "ts_milliseconds_option")]
+    building_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "ts_milliseconds_option")]
+    ready: Option<DateTime<Utc>>,
+    #[serde(default)]
+    creator: Option<RawCreator>,
+    #[serde(default)]
+    meta: Option<RawMeta>,
+}
+
+#[derive(Deserialize)]
+struct RawEnvironment {
+    /// The name of the custom environment.
+    #[serde(default)]
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct RawCreator {
+    #[serde(default)]
+    username: Option<String>,
+}
+
+/// The git data of a deployment. Each key is optional.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawMeta {
+    #[serde(default)]
+    github_commit_ref: Option<String>,
+    #[serde(default)]
+    github_commit_sha: Option<String>,
+    #[serde(default)]
+    github_commit_message: Option<String>,
+    /// The number of the pull request, as text.
+    #[serde(default)]
+    github_pr_id: Option<String>,
+}
+
+impl RawDeployment {
+    fn into_deployment(self) -> Deployment {
+        let meta = self.meta.unwrap_or_default();
+        let custom = self
+            .custom_environment
+            .and_then(|custom| text_of(Some(&custom.slug)));
+        let environment = match (self.target.as_deref(), custom) {
+            (Some("production"), _) => Environment::Production,
+            (_, Some(name)) => Environment::Custom(name),
+            (_, None) => Environment::Preview,
+        };
+        let subject = meta
+            .github_commit_message
+            .as_deref()
+            .and_then(|message| message.lines().next());
+        Deployment {
+            id: clean(&self.id),
+            url: url(&self.url),
+            project: clean(&self.name),
+            state: state(&self.state),
+            environment,
+            current: self.current,
+            created_at: self.created_at,
+            building_at: self.building_at,
+            ready_at: self.ready,
+            branch: text_of(meta.github_commit_ref.as_deref()),
+            commit: text_of(meta.github_commit_sha.as_deref()),
+            commit_subject: text_of(subject),
+            pull_request: meta
+                .github_pr_id
+                .and_then(|number| number.trim().parse().ok()),
+            creator: self
+                .creator
+                .and_then(|creator| text_of(creator.username.as_deref())),
+        }
+    }
+}
+
+fn state(text: &str) -> DeploymentState {
+    match text {
+        "QUEUED" => DeploymentState::Queued,
+        "INITIALIZING" => DeploymentState::Initializing,
+        "BUILDING" => DeploymentState::Building,
+        "READY" => DeploymentState::Ready,
+        "ERROR" => DeploymentState::Error,
+        "CANCELED" => DeploymentState::Cancelled,
+        other => DeploymentState::Other(clean(other)),
+    }
+}
+
+/// The URL of a deployment. The Vercel CLI gives the host name without a
+/// scheme.
+fn url(host: &str) -> String {
+    let host = clean(host);
+    let host = host.trim();
+    if host.is_empty() || host.starts_with("https://") || host.starts_with("http://") {
+        host.to_owned()
+    } else {
+        format!("https://{host}")
+    }
+}
+
+/// Optional untrusted text without control characters. Empty text gives
+/// `None`.
+fn text_of(text: Option<&str>) -> Option<String> {
+    let text = clean(text?);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Untrusted text without control characters.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pull_request::SystemRunner;
+    use std::sync::Mutex;
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vercel");
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap()
+    }
+
+    /// Gives one answer to each call and keeps the calls.
+    struct Fake {
+        answer: Finished,
+        calls: Mutex<Vec<Call>>,
+    }
+
+    impl Fake {
+        fn new(success: bool, stdout: &str, stderr: &str) -> Self {
+            Self {
+                answer: Finished {
+                    success,
+                    stdout: stdout.to_owned(),
+                    stderr: stderr.to_owned(),
+                },
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Runner for Fake {
+        async fn run(&self, call: &Call) -> Result<Finished, PullRequestError> {
+            self.calls.lock().unwrap().push(call.clone());
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// A runner whose program is not installed, or does not finish.
+    struct Broken(fn() -> PullRequestError);
+
+    impl Runner for Broken {
+        async fn run(&self, _call: &Call) -> Result<Finished, PullRequestError> {
+            Err(self.0())
+        }
+    }
+
+    fn time(millis: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp_millis(millis).unwrap()
+    }
+
+    /// The stdout of `vercel list --json` with one row for each state. The
+    /// row `n` has the id `dpl_<n>` and is newer than the row `n - 1`.
+    fn rows(states: &[&str]) -> String {
+        let rows: Vec<serde_json::Value> = states
+            .iter()
+            .zip(0_i64..)
+            .map(|(state, n)| {
+                serde_json::json!({
+                    "id": format!("dpl_{n}"),
+                    "url": format!("webapp-{n}-example-team.vercel.app"),
+                    "name": "webapp",
+                    "state": state,
+                    "target": null,
+                    "current": false,
+                    "createdAt": 1_798_000_000_000_i64 + n,
+                    "meta": { "githubCommitRef": "main" }
+                })
+            })
+            .collect();
+        serde_json::json!({ "deployments": rows }).to_string()
+    }
+
+    async fn parsed(stdout: &str) -> Vec<Deployment> {
+        list(&Fake::new(true, stdout, ""), Path::new("/repo"))
+            .await
+            .unwrap()
+    }
+
+    /// The fixture is the cleaned output of Vercel CLI 69.8.0 on a linked
+    /// project, recorded on 2026-12-23. The names and the ids are examples.
+    /// The structure and the types are real. The fixture has four rows of
+    /// the recorded list, so its rows do not have the newest first.
+    #[tokio::test]
+    async fn the_recorded_list_gives_the_deployments_with_the_newest_first() {
+        let fake = Fake::new(true, &fixture("list.json"), "");
+        let deployments = list(&fake, Path::new("/repo")).await.unwrap();
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].shown(), "vercel list --json --limit 50");
+        assert_eq!(calls[0].program, Program::Vercel);
+        assert_eq!(calls[0].dir, Path::new("/repo"));
+        assert_eq!(
+            deployments
+                .iter()
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "dpl_Example3",
+                "dpl_Example2",
+                "dpl_Example1",
+                "dpl_Example4"
+            ]
+        );
+
+        // The production row with `current`.
+        assert_eq!(
+            deployments[2],
+            Deployment {
+                id: "dpl_Example1".to_owned(),
+                url: "https://webapp-ex1-example-team.vercel.app".to_owned(),
+                project: "webapp".to_owned(),
+                state: DeploymentState::Ready,
+                environment: Environment::Production,
+                current: true,
+                created_at: time(1_797_700_442_805),
+                building_at: Some(time(1_797_700_443_963)),
+                ready_at: Some(time(1_797_700_495_246)),
+                branch: Some("main".to_owned()),
+                commit: Some("1111111111111111111111111111111111111111".to_owned()),
+                commit_subject: Some("Example commit 1".to_owned()),
+                pull_request: None,
+                creator: Some("alice".to_owned()),
+            }
+        );
+
+        // The preview row with a pull request number.
+        let preview = &deployments[1];
+        assert_eq!(preview.environment, Environment::Preview);
+        assert!(!preview.current);
+        assert_eq!(preview.branch.as_deref(), Some("bead/bdtest-a91"));
+        assert_eq!(preview.pull_request, Some(57));
+        assert_eq!(preview.commit_subject.as_deref(), Some("Example commit 2"));
+
+        // The row of a custom environment.
+        let custom = &deployments[0];
+        assert_eq!(custom.environment, Environment::Custom("dev".to_owned()));
+        assert_eq!(custom.branch.as_deref(), Some("dev"));
+        assert_eq!(custom.pull_request, None);
+        assert_eq!(custom.commit_subject.as_deref(), Some("Example commit 3"));
+
+        // The BLOCKED row has no `buildingAt`, and `bdm` does not know the
+        // state.
+        let blocked = &deployments[3];
+        assert_eq!(blocked.state, DeploymentState::Other("BLOCKED".to_owned()));
+        assert!(!blocked.state.in_progress());
+        assert_eq!(blocked.environment, Environment::Preview);
+        assert_eq!(blocked.building_at, None);
+        assert_eq!(blocked.ready_at, Some(time(1_788_785_543_120)));
+        assert_eq!(blocked.created_at, time(1_788_785_543_120));
+    }
+
+    /// These rows are made by hand. No build ran during the recording of
+    /// the fixture, so the states come from the help text of the Vercel CLI
+    /// and from the Vercel documentation.
+    #[tokio::test]
+    async fn rows_made_by_hand_give_the_states_that_are_not_recorded() {
+        let stdout = rows(&["QUEUED", "INITIALIZING", "BUILDING", "ERROR", "CANCELED"]);
+        let list = parsed(&stdout).await;
+        // The newest row is first.
+        assert_eq!(
+            list.iter().map(|d| d.state.clone()).collect::<Vec<_>>(),
+            [
+                DeploymentState::Cancelled,
+                DeploymentState::Error,
+                DeploymentState::Building,
+                DeploymentState::Initializing,
+                DeploymentState::Queued,
+            ]
+        );
+        assert_eq!(
+            list.iter()
+                .map(|d| d.state.in_progress())
+                .collect::<Vec<_>>(),
+            [false, false, true, true, true]
+        );
+        // A build in progress has no build start and no ready time.
+        let queued = &list[4];
+        assert_eq!(queued.id, "dpl_0");
+        assert_eq!((queued.building_at, queued.ready_at), (None, None));
+        assert_eq!(queued.created_at, time(1_798_000_000_000));
+        assert_eq!(queued.creator, None);
+        assert_eq!(queued.commit, None);
+    }
+
+    /// These rows are made by hand.
+    #[tokio::test]
+    async fn the_text_of_a_deployment_has_no_control_characters() {
+        let stdout = r#"{"deployments": [
+            {"id": "dpl\u001b_1", "url": "a\tb.vercel.app", "name": "web\napp",
+             "state": "NEW\u0007STATE", "target": "production",
+             "customEnvironment": {"id": "env_1", "slug": "dev"},
+             "createdAt": 2, "buildingAt": null, "ready": null,
+             "creator": {"uid": "u", "username": "al\rice"},
+             "meta": {"githubCommitMessage": "Fix\u001b[31m it\r\nBody",
+                      "githubCommitRef": "feat/\u0000x", "githubCommitSha": "abc\u007f",
+                      "githubPrId": " 12 ", "otherKey": {"a": 1}}},
+            {"id": "dpl_2", "url": "https://c.vercel.app", "createdAt": 1,
+             "customEnvironment": {"id": "env_2", "slug": "\u0000"},
+             "creator": {"uid": "u"},
+             "meta": {"githubCommitMessage": "\nBody", "githubCommitRef": "",
+                      "githubPrId": "x"}},
+            {"createdAt": 0, "meta": null}
+        ]}"#;
+        let list = parsed(stdout).await;
+        let first = &list[0];
+        assert_eq!(first.id, "dpl _1");
+        assert_eq!(first.url, "https://a b.vercel.app");
+        assert_eq!(first.project, "web app");
+        assert_eq!(first.state, DeploymentState::Other("NEW STATE".to_owned()));
+        // `production` wins over a custom environment.
+        assert_eq!(first.environment, Environment::Production);
+        assert_eq!((first.building_at, first.ready_at), (None, None));
+        assert_eq!(first.creator.as_deref(), Some("al ice"));
+        assert_eq!(first.commit_subject.as_deref(), Some("Fix [31m it"));
+        assert_eq!(first.branch.as_deref(), Some("feat/ x"));
+        assert_eq!(first.commit.as_deref(), Some("abc"));
+        assert_eq!(first.pull_request, Some(12));
+
+        // Empty text gives no value, and a URL with a scheme stays.
+        let second = &list[1];
+        assert_eq!(second.url, "https://c.vercel.app");
+        assert_eq!(second.environment, Environment::Preview);
+        assert_eq!(second.creator, None);
+        assert_eq!(second.commit_subject, None);
+        assert_eq!(second.branch, None);
+        assert_eq!(second.pull_request, None);
+
+        // A row with only the creation time.
+        let third = &list[2];
+        assert_eq!(third.url, "");
+        assert_eq!(third.state, DeploymentState::Other(String::new()));
+        assert_eq!(third.environment, Environment::Preview);
+        assert!(!third.current);
+
+        assert!(parsed(r#"{"deployments": []}"#).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_old_vercel_cli_gives_an_error_that_stops_the_loads() {
+        // Vercel CLI 48.12.1: the exit status 1 and an empty stdout.
+        let fake = Fake::new(false, "", "Error: unknown or unexpected option: --json\n");
+        let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+        assert!(matches!(err, VercelError::NoJson), "{err:?}");
+        assert!(is_unavailable(&err));
+        assert_eq!(
+            err.to_string(),
+            "the Vercel CLI is too old: it has no `vercel list --json`. Update the Vercel CLI"
+        );
+    }
+
+    /// The Vercel CLI gives the exit status 1 and this JSON object in a
+    /// directory without a link. The keys `status`, `reason` and `message`
+    /// and the values of `status` and `reason` are recorded. The text of
+    /// `message` and the key `next` are made by hand.
+    #[tokio::test]
+    async fn a_failed_command_gives_the_message_of_its_json_object() {
+        let stdout = r#"{
+            "status": "action_required",
+            "reason": "missing_scope",
+            "message": "Example message:\u001b[1m select a scope.",
+            "next": []
+        }"#;
+        let fake = Fake::new(false, stdout, "Error: other text\n");
+        let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+        assert!(
+            matches!(&err, VercelError::Failed { message, .. }
+                if message == "Example message: [1m select a scope."),
+            "{err:?}"
+        );
+        assert!(!is_unavailable(&err));
+        assert_eq!(
+            err.to_string(),
+            "`vercel list --json --limit 50` failed: Example message: [1m select a scope."
+        );
+
+        // Without such an object, the message is the stderr.
+        for stdout in ["", "not JSON", r#"{"message": "no status"}"#, "[]"] {
+            let fake = Fake::new(false, stdout, "Error: No existing credentials found.\n");
+            let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+            assert!(
+                matches!(&err, VercelError::Failed { message, .. }
+                    if message == "Error: No existing credentials found."),
+                "{stdout}: {err:?}"
+            );
+            assert!(!is_unavailable(&err));
+        }
+
+        let fake = Fake::new(false, "", "");
+        let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .ends_with("failed: the exit status is not 0"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn output_that_is_not_valid_gives_an_error() {
+        for stdout in [
+            "",
+            "<html>",
+            "[]",
+            "{}",
+            r#"{"deployments": [{"id": "dpl_1"}]}"#,
+            r#"{"deployments": [{"createdAt": "today"}]}"#,
+        ] {
+            let fake = Fake::new(true, stdout, "");
+            let err = list(&fake, Path::new("/repo")).await.unwrap_err();
+            assert!(
+                matches!(&err, VercelError::Output { command, reason }
+                    if command == "vercel list --json --limit 50"
+                        && reason.starts_with("invalid JSON: ")),
+                "{stdout}: {err:?}"
+            );
+            assert!(!is_unavailable(&err), "{stdout}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_program_and_a_time_limit_give_typed_errors() {
+        let missing = Broken(|| PullRequestError::NotInstalled("vercel"));
+        let err = list(&missing, Path::new("/repo")).await.unwrap_err();
+        assert!(matches!(err, VercelError::NotInstalled), "{err:?}");
+        assert!(is_unavailable(&err));
+        assert_eq!(
+            err.to_string(),
+            "the Vercel CLI (`vercel`) is not installed"
+        );
+
+        let slow = Broken(|| PullRequestError::Timeout {
+            command: "vercel list --json --limit 50".to_owned(),
+            secs: 60,
+        });
+        let err = list(&slow, Path::new("/repo")).await.unwrap_err();
+        assert!(
+            matches!(err, VercelError::Timeout { secs: 60, .. }),
+            "{err:?}"
+        );
+        assert!(!is_unavailable(&err));
+        assert_eq!(
+            err.to_string(),
+            "`vercel list --json --limit 50` did not finish in 60s"
+        );
+
+        let denied = Broken(|| PullRequestError::Spawn {
+            command: "vercel list --json --limit 50".to_owned(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        });
+        let err = list(&denied, Path::new("/repo")).await.unwrap_err();
+        assert!(matches!(err, VercelError::Run(_)), "{err:?}");
+        assert!(!is_unavailable(&err));
+        assert!(
+            err.to_string()
+                .starts_with("cannot run `vercel list --json --limit 50`: "),
+            "{err}"
+        );
+    }
+
+    /// A program that writes its arguments, its directory and its stdin to
+    /// `vercel.log`. With the file `answer` in its directory, it prints the
+    /// file and gives the exit status 0. Else it gives the answer of a
+    /// directory without a link.
+    const FAKE_VERCEL: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+printf '%s|%s|%s\n' "$*" "$(pwd -P)" "$(cat)" >> "$dir/vercel.log"
+if [ -f "$dir/answer" ]; then
+  cat "$dir/answer"
+else
+  echo '{"status":"action_required","reason":"missing_scope","message":"Example message."}'
+  exit 1
+fi
+"#;
+
+    #[tokio::test]
+    async fn the_system_runner_starts_the_program_in_the_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let program = base.join("fake-vercel");
+        beadmux_testutil::write_executable(&program, FAKE_VERCEL);
+        let runner = SystemRunner::with_vercel(&program);
+
+        // The exit status 1 with a JSON object on stdout.
+        let err = list(&runner, &root).await.unwrap_err();
+        assert!(
+            matches!(&err, VercelError::Failed { message, .. } if message == "Example message."),
+            "{err:?}"
+        );
+
+        std::fs::write(base.join("answer"), fixture("list.json")).unwrap();
+        let deployments = list(&runner, &root).await.unwrap();
+        assert_eq!(deployments.len(), 4);
+        assert_eq!(deployments[0].id, "dpl_Example3");
+
+        // The argv elements, the project root, and an empty stdin.
+        let line = format!("list --json --limit 50|{}|\n", root.display());
+        assert_eq!(
+            std::fs::read_to_string(base.join("vercel.log")).unwrap(),
+            line.repeat(2)
+        );
+
+        let missing = SystemRunner::with_vercel(base.join("no-vercel"));
+        let err = list(&missing, &root).await.unwrap_err();
+        assert!(matches!(err, VercelError::NotInstalled), "{err:?}");
+        assert!(is_unavailable(&err));
+    }
+
+    fn link_file(root: &Path, text: &str) {
+        std::fs::create_dir_all(root.join(".vercel")).unwrap();
+        std::fs::write(root.join(LINK_FILE), text).unwrap();
+    }
+
+    #[test]
+    fn detect_reads_a_valid_link_file() {
+        let dir = tempfile::tempdir().unwrap();
+        link_file(
+            dir.path(),
+            r#"{"projectId": "prj_Example", "orgId": "team_Example", "projectName": "webapp"}"#,
+        );
+        assert_eq!(
+            detect(dir.path()),
+            Some(VercelLink {
+                project_id: "prj_Example".to_owned(),
+                org_id: "team_Example".to_owned(),
+                project_name: Some("webapp".to_owned()),
+            })
+        );
+
+        // The project name is optional. Keys that `bdm` does not know stay
+        // out, and the text has no control characters.
+        link_file(
+            dir.path(),
+            r#"{"projectId": "prj_\u001bExample", "orgId": "team_Example", "settings": {}}"#,
+        );
+        assert_eq!(
+            detect(dir.path()),
+            Some(VercelLink {
+                project_id: "prj_ Example".to_owned(),
+                org_id: "team_Example".to_owned(),
+                project_name: None,
+            })
+        );
+    }
+
+    #[test]
+    fn detect_gives_nothing_without_a_link_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(detect(dir.path()), None);
+        // The directory `.vercel` without the file.
+        std::fs::create_dir(dir.path().join(".vercel")).unwrap();
+        assert_eq!(detect(dir.path()), None);
+        assert_eq!(detect(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    fn detect_gives_nothing_for_a_link_file_that_is_not_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        for text in [
+            "",
+            "not JSON",
+            "[]",
+            r#"{"projectId": "prj_Example"}"#,
+            r#"{"orgId": "team_Example"}"#,
+            r#"{"projectId": "", "orgId": "team_Example"}"#,
+            r#"{"projectId": "prj_Example", "orgId": " "}"#,
+            r#"{"projectId": 1, "orgId": "team_Example"}"#,
+        ] {
+            link_file(dir.path(), text);
+            assert_eq!(detect(dir.path()), None, "{text}");
+        }
+        // A file that is too long is cut, so it is not valid JSON.
+        let long = format!(
+            r#"{{"projectId": "prj_Example", "orgId": "team_Example", "projectName": "{}"}}"#,
+            "a".repeat(LINK_FILE_LIMIT as usize)
+        );
+        link_file(dir.path(), &long);
+        assert_eq!(detect(dir.path()), None);
+
+        // A directory with the name of the link file.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(other.path().join(LINK_FILE)).unwrap();
+        assert_eq!(detect(other.path()), None);
+    }
+}
