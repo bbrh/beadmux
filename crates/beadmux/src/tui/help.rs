@@ -238,6 +238,8 @@ fn usable(app: &App, when: When) -> bool {
         When::Activity => app.activity_selected(),
         When::ActivityRow => app.activity_selected() && !app.activity.focus,
         When::ActivityFocus => app.activity.focus,
+        When::DeploymentsRow => app.deployments_selected() && !app.deployments.focus,
+        When::DeploymentsFocus => app.deployments.focus,
         When::MapFocus => app.map.focus,
         When::MapLayout => app.map.focus && app.map_time().is_none(),
         When::MapTime => app.map_time().is_some(),

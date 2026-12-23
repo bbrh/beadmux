@@ -1226,8 +1226,9 @@ pub struct App {
     alt_held: bool,
     /// The user holds AltGr, in the full kitty keyboard protocol.
     alt_gr_held: bool,
-    /// The panes, the map and the Activity panel that the user used, the
-    /// most recent first. `Alt-Tab` goes back to them (9.12).
+    /// The panes, the map, the Activity panel and the Deployments panel
+    /// that the user used, the most recent first. `Alt-Tab` goes back to
+    /// them (9.12).
     recent: Vec<RecentEntry>,
     /// The history entry of the selected row at the last sync.
     selected_entry: Option<RecentEntry>,
@@ -1270,7 +1271,8 @@ pub struct App {
     /// The map of the beads.
     pub map: MapState,
     pub activity: ActivityState,
-    /// The deployments of the project, for the Deployments row.
+    /// The deployments of the project, for the Deployments row, and the
+    /// focus on the Deployments panel.
     pub deployments: DeploymentsState,
     stream: Option<StreamTarget>,
     dirty: bool,
@@ -1434,13 +1436,18 @@ impl App {
 
     /// The right panel gets the keys and the accent border.
     pub fn right_has_keys(&self) -> bool {
-        self.focus.is_some() || self.diff_view.is_some() || self.map.focus || self.activity.focus
+        self.focus.is_some()
+            || self.diff_view.is_some()
+            || self.map.focus
+            || self.activity.focus
+            || self.deployments.focus
     }
 
     /// The full-screen key: gives the screen to the active panel, or shows
     /// the two panels again. The right panel is the active panel while it
     /// has the keys: in the live focus, in the diff view and in the focus
-    /// on the map or Activity. A narrow screen has no full-screen mode.
+    /// on the map, Activity or Deployments. A narrow screen has no
+    /// full-screen mode.
     fn toggle_full_screen(&mut self) {
         if self.is_narrow() && !self.full_screen {
             let text = format!(
@@ -2265,7 +2272,7 @@ impl App {
         }
     }
 
-    /// The map and Activity show beads that the tree can hide.
+    /// The map, Activity and Deployments show beads that the tree can hide.
     fn show_bead(&mut self, id: &BeadId) -> bool {
         let Some(bead) = self.tree.as_ref().and_then(|tree| tree.bead(id)) else {
             self.flash(Level::Info, format!("The tree has no bead {id}."));
@@ -2314,6 +2321,10 @@ impl App {
     fn scroll(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
         if self.activity.focus {
             self.move_activity(delta);
+            return;
+        }
+        if self.deployments.focus {
+            self.move_deployment(delta);
             return;
         }
         if self.diff_view.is_some() {
@@ -2508,7 +2519,8 @@ impl App {
             return hints;
         };
         // The exit key wins, also when it is an `Alt` digit.
-        let exits = (self.focus.is_some() || self.map.focus || self.activity.focus)
+        let panel_focus = self.map.focus || self.activity.focus || self.deployments.focus;
+        let exits = (self.focus.is_some() || panel_focus)
             && self.overlay.is_none()
             && self.exit_key.matches(&key);
         if let Some(n) = number_key(&key).filter(|_| self.overlay.is_none() && !exits)
@@ -2575,6 +2587,10 @@ impl App {
                 self.end_activity_focus();
                 return;
             }
+            if self.deployments.focus {
+                self.end_deployments_focus();
+                return;
+            }
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
@@ -2627,12 +2643,12 @@ impl App {
         // A selection that did not get its release goes away.
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
-            // The wheel does nothing on the map, on Activity without its
-            // focus, and on the Deployments panel.
+            // The wheel does nothing on the map, and on Activity and
+            // Deployments without their focus.
             (Some(_), Some(Panel::Right))
                 if self.map_selected()
                     || (self.activity_selected() && !self.activity.focus)
-                    || self.deployments_selected() =>
+                    || (self.deployments_selected() && !self.deployments.focus) =>
             {
                 false
             }
@@ -2647,6 +2663,10 @@ impl App {
             }
             (None, Some(Panel::Right)) if self.activity_selected() => {
                 self.highlight_activity(Some(mouse.row));
+                true
+            }
+            (None, Some(Panel::Right)) if self.deployments_selected() => {
+                self.highlight_deployment(Some(mouse.row));
                 true
             }
             (None, Some(Panel::Right))
@@ -3281,6 +3301,9 @@ impl App {
             return;
         }
         if self.activity_selected() && self.on_activity_key(key.code) {
+            return;
+        }
+        if self.deployments_selected() && self.on_deployments_key(key.code, cmds) {
             return;
         }
         if self.map.focus && self.on_map_key(key) {
@@ -4968,6 +4991,7 @@ mod actions;
 mod activity;
 mod decisions;
 mod delegate;
+mod deployments;
 mod diff;
 mod form;
 mod history;
@@ -4995,6 +5019,8 @@ pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_mo
 mod activity_tests;
 #[cfg(test)]
 mod decision_tests;
+#[cfg(test)]
+mod deployments_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]

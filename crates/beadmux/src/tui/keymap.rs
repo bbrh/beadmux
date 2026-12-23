@@ -61,8 +61,8 @@ pub enum When {
     PrSection,
     /// A pull request row is selected, and tmux is available.
     Review,
-    /// `Alt-Tab` can go back to a live agent, a terminal, the map or
-    /// Activity.
+    /// `Alt-Tab` can go back to a live agent, a terminal, the map,
+    /// Activity or Deployments.
     LastPane,
     /// tmux runs, and the selected row is a terminal or has an agent.
     Rename,
@@ -82,6 +82,10 @@ pub enum When {
     Activity,
     ActivityRow,
     ActivityFocus,
+    /// The Deployments row is selected, without the focus on the panel.
+    DeploymentsRow,
+    /// The Deployments panel has the focus.
+    DeploymentsFocus,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -111,7 +115,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
             (
                 "⌥tab",
-                "Go back to the last agent, terminal, map or Activity",
+                "Go back to the last agent, terminal, map, Activity or Deployments",
                 When::LastPane,
             ),
         ],
@@ -211,6 +215,29 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             ("esc", "Go back to the tree", When::ActivityFocus),
             (EXIT_KEY, "Go back to the tree", When::ActivityFocus),
+        ],
+    ),
+    (
+        "Deployments",
+        &[
+            ("⏎", "Give the focus to Deployments", When::DeploymentsRow),
+            (
+                "j k  ↓ ↑",
+                "Go to the next or previous deployment",
+                When::DeploymentsFocus,
+            ),
+            (
+                "⏎",
+                "Select the bead or the pull request of the deployment",
+                When::DeploymentsFocus,
+            ),
+            (
+                "y",
+                "Copy the URL of the deployment",
+                When::DeploymentsFocus,
+            ),
+            ("esc", "Go back to the tree", When::DeploymentsFocus),
+            (EXIT_KEY, "Go back to the tree", When::DeploymentsFocus),
         ],
     ),
     (
@@ -458,10 +485,19 @@ pub const ACTIVITY_HINTS: &[(&str, &str)] = &[
 /// The hints for the Deployments row. `tab` shows only when the screen
 /// shows one panel.
 pub const DEPLOYMENTS_ROW_HINTS: &[(&str, &str)] = &[
+    ("⏎", "focus Deployments"),
     ("R", "reload"),
     ("tab", "view"),
     ("/", "filter"),
     ("q", "quit"),
+];
+
+/// The hints while the Deployments panel has the focus.
+pub const DEPLOYMENTS_HINTS: &[(&str, &str)] = &[
+    ("j k", "move"),
+    ("⏎", "select in the tree"),
+    ("y", "copy URL"),
+    ("esc", "back"),
 ];
 
 /// The hints for the row of the map of the beads.

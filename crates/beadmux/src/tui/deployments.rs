@@ -1,6 +1,7 @@
 //! Deployments in the project section: the row `▲ Deployments`, its
-//! summary, the panel and the loads. [`beadmux_core::deployments`] is the
-//! model, and [`beadmux_core::vercel`] is the source.
+//! summary, the panel, the loads and the highlight of the focus.
+//! [`beadmux_core::deployments`] is the model, and [`beadmux_core::vercel`]
+//! is the source.
 
 use std::path::Path;
 
@@ -101,6 +102,13 @@ pub struct DeploymentsState {
     /// The reason when the list is not available: no list, and no load
     /// until `R`.
     unavailable: Option<String>,
+    /// The panel has the focus: the keys move the highlight.
+    pub focus: bool,
+    /// The id of the highlighted deployment. The highlight stays on this
+    /// deployment when a load changes the lines above it.
+    cursor: Option<String>,
+    /// The first line of the panel on the screen.
+    top: usize,
 }
 
 impl DeploymentsState {
@@ -200,8 +208,12 @@ impl App {
     /// last result while a deployment is in progress or while the panel is
     /// on the screen, else [`IDLE_INTERVAL`] after the last result. One
     /// load at a time. Without a link, and while the list is not available,
-    /// no load starts.
+    /// no load starts. Ends the focus when the panel is not on the screen.
     pub(super) fn sync_deployments(&mut self, cmds: &mut Vec<Cmd>) {
+        if !self.deployments_selected() || !self.right_visible() {
+            self.deployments.focus = false;
+            self.deployments.top = 0;
+        }
         let visible = self.deployments_visible();
         let state = &mut self.deployments;
         if !state.linked || state.loading || state.unavailable.is_some() {
@@ -435,13 +447,29 @@ impl Columns {
     }
 }
 
-/// One line of the panel. An item has two lines.
+/// One line of the panel. An item has two lines, or one line without a
+/// URL.
 enum Row<'a> {
     Text(Line<'static>),
     /// The first line of an item, with the columns of its group.
     Item(&'a Deployment, Cells, Columns),
     /// The second line of an item: its URL.
     Url(&'a Deployment),
+}
+
+impl<'a> Row<'a> {
+    /// The deployment of the first line of an item.
+    fn item(&self) -> Option<&'a Deployment> {
+        match self {
+            Self::Item(d, ..) => Some(*d),
+            Self::Text(_) | Self::Url(_) => None,
+        }
+    }
+}
+
+/// The last line of the item with the first line `first`.
+fn last_line(rows: &[Row<'_>], first: usize) -> usize {
+    first + usize::from(matches!(rows.get(first + 1), Some(Row::Url(_))))
 }
 
 /// The first line of an item: the state glyph, the branch, the pull request
@@ -508,12 +536,18 @@ fn item_line(d: &Deployment, cells: &Cells, columns: Columns, width: usize) -> L
     Line::from(spans)
 }
 
-/// The second line of an item: the URL in a faint style, below the branch.
-fn url_line(d: &Deployment, width: usize) -> Line<'static> {
+/// The second line of an item: the URL below the branch, in a faint style.
+/// The highlight makes the URL brighter, because `y` copies it.
+fn url_line(d: &Deployment, width: usize, highlighted: bool) -> Line<'static> {
     let room = width.saturating_sub(ITEM_INDENT);
+    let style = if highlighted {
+        theme::dim()
+    } else {
+        theme::faint()
+    };
     Line::from(vec![
         Span::raw(" ".repeat(ITEM_INDENT)),
-        Span::styled(text::truncate(&d.url, room), theme::faint()),
+        Span::styled(text::truncate(&d.url, room), style),
     ])
 }
 
@@ -523,7 +557,8 @@ fn text_lines(text: String, style: Style, width: usize) -> Vec<Line<'static>> {
 }
 
 /// The lines of the panel for a width of `width` columns. A group that is
-/// empty does not show.
+/// empty does not show. The view, the keys and the mouse use the same
+/// lines.
 fn rows(app: &App, width: usize) -> Vec<Row<'_>> {
     let state = &app.deployments;
     let mut rows = Vec::new();
@@ -674,7 +709,106 @@ pub fn row_line(app: &App, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Draws the panel and its title. The panel has no view tabs.
+impl DeploymentsState {
+    /// The first line of the highlighted item: the item of the cursor,
+    /// else the first item.
+    fn selected(&self, rows: &[Row<'_>]) -> Option<usize> {
+        let item_of = |id: &str| {
+            rows.iter()
+                .position(|row| row.item().is_some_and(|d| d.id == id))
+        };
+        self.cursor
+            .as_deref()
+            .and_then(item_of)
+            .or_else(|| rows.iter().position(|row| row.item().is_some()))
+    }
+
+    /// The first line on the screen of a panel of `height` lines. The
+    /// lines of the item with the first line `selected` stay on the
+    /// screen. When the panel has no room for the two lines, the first
+    /// line stays.
+    fn offset(&self, rows: &[Row<'_>], height: usize, selected: Option<usize>) -> usize {
+        let top = self.top.min(rows.len().saturating_sub(height));
+        match selected {
+            Some(first) => {
+                let below = (last_line(rows, first) + 1).saturating_sub(height);
+                top.max(below).min(first)
+            }
+            None => top,
+        }
+    }
+}
+
+impl App {
+    /// The highlighted deployment of the panel.
+    pub(super) fn highlighted_deployment(&self) -> Option<&Deployment> {
+        let (width, _) = self.areas().right_size();
+        let rows = rows(self, usize::from(width));
+        rows.get(self.deployments.selected(&rows)?)?.item()
+    }
+
+    /// Gives the focus to the panel. A click on a line of an item
+    /// highlights the item. A click uses the lines that were on the screen
+    /// before the click.
+    pub(super) fn highlight_deployment(&mut self, click: Option<u16>) {
+        let Some(area) = self.areas().right else {
+            return;
+        };
+        let rows = rows(self, usize::from(area.width));
+        let state = &self.deployments;
+        let selected = state.selected(&rows);
+        let height = usize::from(area.height);
+        let top = state.offset(&rows, height, selected.filter(|_| state.focus));
+        let hit = click
+            .and_then(|y| y.checked_sub(area.y))
+            .map(|y| top + usize::from(y))
+            .and_then(|i| match rows.get(i)? {
+                Row::Item(..) => Some(i),
+                // The first line of the item is above its URL.
+                Row::Url(_) => i.checked_sub(1),
+                Row::Text(_) => None,
+            });
+        let next = hit.or(selected);
+        let cursor = next.and_then(|i| rows[i].item()).map(|d| d.id.clone());
+        let top = state.offset(&rows, height, next);
+        self.deployments.top = top;
+        self.deployments.cursor = cursor;
+        self.deployments.focus = true;
+    }
+
+    /// Moves the highlight by `delta` items. A negative value moves it up.
+    /// The panel scrolls to keep the highlight on the screen.
+    pub(super) fn move_deployment(&mut self, delta: isize) {
+        let (width, height) = self.areas().right_size();
+        let rows = rows(self, usize::from(width));
+        let Some(mut at) = self.deployments.selected(&rows) else {
+            return;
+        };
+        let item = |row: &Row| row.item().is_some();
+        for _ in 0..delta.unsigned_abs() {
+            let next = if delta < 0 {
+                rows[..at].iter().rposition(item)
+            } else {
+                rows[at + 1..].iter().position(item).map(|i| at + 1 + i)
+            };
+            let Some(i) = next else { break };
+            at = i;
+        }
+        let cursor = rows[at].item().map(|d| d.id.clone());
+        // The first item shows with the lines above it.
+        let top = if rows[..at].iter().any(item) {
+            self.deployments
+                .offset(&rows, usize::from(height), Some(at))
+        } else {
+            0
+        };
+        self.deployments.top = top;
+        self.deployments.cursor = cursor;
+    }
+}
+
+/// Draws the panel and its title. The panel has no view tabs. During the
+/// focus, a band shows the lines of the highlighted item.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     let width = usize::from(area.width);
     buf.set_line(
@@ -684,13 +818,23 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
         area.width + 1,
     );
     let rows = rows(app, width);
-    let hidden = rows.len().saturating_sub(usize::from(area.height));
-    for (y, row) in (area.y..area.bottom()).zip(rows) {
+    let state = &app.deployments;
+    let selected = state.selected(&rows).filter(|_| state.focus);
+    let height = usize::from(area.height);
+    let top = state.offset(&rows, height, selected);
+    let hidden = rows.len().saturating_sub(top + height);
+    let highlight = selected.map(|first| first..=last_line(&rows, first));
+    for (y, (i, row)) in (area.y..area.bottom()).zip(rows.into_iter().enumerate().skip(top)) {
+        let highlighted = highlight.as_ref().is_some_and(|lines| lines.contains(&i));
         let line = match row {
             Row::Text(line) => line,
             Row::Item(d, cells, columns) => item_line(d, &cells, columns, width),
-            Row::Url(d) => url_line(d, width),
+            Row::Url(d) => url_line(d, width, highlighted),
         };
+        if highlighted {
+            let band = Rect::new(area.x - 1, y, area.width + 2, 1);
+            buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
+        }
         buf.set_line(area.x, y, &line, area.width);
     }
     view::more(hidden, area, buf);
@@ -1034,7 +1178,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_selects_the_row_and_the_wheel_does_nothing_on_the_panel() {
+    fn a_click_selects_the_row_and_the_wheel_does_nothing_without_the_focus() {
         let mut app = linked(120, 30);
         let mouse = |kind, column, row| {
             Msg::Mouse(MouseEvent {
@@ -1055,8 +1199,10 @@ mod tests {
             mouse(MouseEventKind::ScrollDown, right.x, right.y),
         );
         assert!(app.deployments_selected() && !app.take_dirty());
+        assert!(!app.right_has_keys());
+        // A click in the panel gives the focus to the panel.
         update(&mut app, mouse(click, right.x, right.y));
-        assert!(app.deployments_selected() && !app.right_has_keys());
+        assert!(app.deployments_selected() && app.right_has_keys());
     }
 
     #[test]
