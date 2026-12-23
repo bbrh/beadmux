@@ -196,6 +196,8 @@ file. See [docs/configuration.md](docs/configuration.md).
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
 - [docs/decisions.md](docs/decisions.md): the decision inbox, and when an agent must ask.
 - [docs/sandbox.md](docs/sandbox.md): the sandbox and the wrapper command.
+- [docs/history.md](docs/history.md): the conversation history: past prompts
+  and replies of the project, off by default.
 - [docs/configuration.md](docs/configuration.md): the settings and `bd serve`.
 - [docs/migrating-from-bdd.md](docs/migrating-from-bdd.md): the old name `bdd`.
 - [ARCHITECTURE.md](ARCHITECTURE.md): the design.

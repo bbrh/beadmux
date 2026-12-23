@@ -16,6 +16,7 @@ pub mod decisions;
 pub mod diff;
 pub mod error;
 mod fsutil;
+pub mod history;
 pub mod journal_mark;
 pub mod map_time;
 pub mod merged;

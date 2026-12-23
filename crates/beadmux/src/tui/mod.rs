@@ -11,6 +11,7 @@ mod diff;
 mod editor;
 mod exec;
 mod help;
+mod history;
 mod hit;
 mod input;
 mod keymap;
@@ -112,10 +113,14 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         default_agent: config.agent.default.clone(),
         window: WindowMode::detect(&config.ui),
     });
+    // The conversation history: off unless the global file turns it on.
+    let history = history::jobs::Jobs::new(&paths, &config, &app.project.root, &workspace.path);
+    app.set_history(history.setting());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
     let editor = Editor::new(paths.edit_dir(), config.ui.editor.clone());
-    let mut exec = Executor::start(beads, workspace.path, runtime.clone(), &config, files, tx);
+    let mut exec = Executor::start(beads, workspace.path, runtime.clone(), &config, files, tx)
+        .with_history(history);
     let result = match Term::enter(config.ui.mouse, &name).context("cannot set up the terminal") {
         Ok(mut term) => {
             let runtime = runtime.as_ref();

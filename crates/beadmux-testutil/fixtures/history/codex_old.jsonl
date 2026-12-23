@@ -1,0 +1,8 @@
+{"id":"@ID@","timestamp":"2025-05-07T17:24:21.123Z","instructions":"PRIVATE-INSTRUCTIONS old","git":{"commit_hash":"0123abc","branch":"main"}}
+{"record_type":"state"}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\nCurrent working directory: @CWD@\nApproval policy: on-request\nSandbox mode: workspace-write\n</environment_context>"}]}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"Why does the status bar show two agents?"}]}
+{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"HIDDEN-REASONING old"}],"encrypted_content":"gAAAAold"}
+{"type":"function_call","name":"shell","arguments":"{\"command\":[\"ls\",\"TOOL-PAYLOAD-INPUT\"]}","call_id":"c1"}
+{"type":"function_call_output","call_id":"c1","output":"TOOL-PAYLOAD-OUTPUT"}
+{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The status bar counts the review agent too."}]}

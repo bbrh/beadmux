@@ -35,6 +35,10 @@ terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}"
 pull_requests = "mine"  # the section of open pull requests: mine, all (all authors) or off (no list, no call of gh, also not for the merged pull requests of the worktree state; the section shows only for review agents of a pull request that is not in the list)
 number_hints = "auto"   # the numbers of Alt-0 to Alt-9 in the tree: auto (while Alt is held, needs the kitty keyboard protocol), always or never
 diff_filter = ["delta"] # the program that colors the diff view (`d`), with its arguments; it reads the patch of one file and writes text with ANSI colors; "{width}" is the width of the right panel, and delta gets --paging=never and --width; []: plain colors; only the global file sets it
+
+[history]
+enabled = false         # true: `B` and `bdm history` read the past conversations of the agents in this project; only the global file sets true
+providers = ["claude", "codex", "opencode"]  # the providers that bdm reads; only the global file sets it
 ```
 
 Examples of `ui.terminal_command`:
@@ -114,6 +118,16 @@ warning, because the text goes to an agent without a sandbox. Each turn of
 the agent includes the text, so keep a custom text short. A long text can
 make the start command too long for tmux. See
 [ARCHITECTURE.md](../ARCHITECTURE.md) 8.12.
+
+The section `[history]` controls the conversation history: the past
+prompts and the visible replies of the agents in the project (`B`,
+`bdm history`). It is off by default. Only the global file turns it on and
+sets `providers`: `bdm` ignores `enabled = true` and `providers` in
+`.bdm.toml`, with a warning, because a repository must not make `bdm` read
+your conversations. A `.bdm.toml` can set `enabled = false`. A provider id
+that `bdm` does not know stops `bdm` with an error. `bdm` keeps no index of
+the conversations, so there is nothing to clear after you turn the history
+off. See [history.md](history.md).
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 

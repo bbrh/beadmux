@@ -114,6 +114,8 @@ pub struct Executor {
     base_branch: Option<String>,
     /// The `bd` CLI for the bead comment of a pull request.
     bd: BdCli,
+    /// The reads of the conversation history. `None`: the history is off.
+    history: Option<super::history::jobs::Jobs>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -223,8 +225,16 @@ impl Executor {
             project_root,
             base_branch: config.agent.base_branch.clone(),
             bd,
+            history: None,
             tasks,
         }
+    }
+
+    /// Gives the executor the reads of the conversation history (8.23).
+    #[must_use]
+    pub fn with_history(mut self, history: super::history::jobs::Jobs) -> Self {
+        self.history = Some(history);
+        self
     }
 
     /// Runs one command in the background. The main loop handles `Quit`,
@@ -390,6 +400,13 @@ impl Executor {
                     let _ = tx.send(create_bead(beads.as_ref(), bead).await);
                 });
             }
+            Cmd::History(request) => match &self.history {
+                Some(history) => history.run(request, self.runtime.as_ref(), &self.tx),
+                None => {
+                    let text = "The conversation history is not available.".to_owned();
+                    let _ = self.tx.send(Msg::ActionFailed(text));
+                }
+            },
             Cmd::LoadModels(agent) => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let result = rt.list_models(&agent).await.map_err(|e| e.to_string());

@@ -307,6 +307,9 @@ pub enum Msg {
     /// The result of an action of the inbox: the message, or the error
     /// text.
     DecisionDone(Result<String, String>),
+    /// An answer to a request of the browser of the conversation history
+    /// (8.23).
+    History(Box<crate::tui::history::Event>),
 }
 
 /// A command for the executor.
@@ -314,6 +317,8 @@ pub enum Msg {
 pub enum Cmd {
     Quit,
     Bell,
+    /// A request of the browser of the conversation history (8.23).
+    History(crate::tui::history::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
     /// names the text in the message, for example `2 lines`. The main loop
     /// runs it, because it can need the terminal.
@@ -989,6 +994,8 @@ pub enum Overlay {
     },
     /// The decision inbox (`i`, ARCHITECTURE 8.21).
     Decisions(Box<Inbox>),
+    /// The browser of the conversation history (`B`, 8.23).
+    History(Box<crate::tui::history::Browser>),
 }
 
 /// The session of the base branch menu (`u`), and the base branches when
@@ -1166,6 +1173,8 @@ pub struct App {
     /// The right panel view that the user selected last.
     pub view: PanelView,
     pub overlay: Option<Overlay>,
+    /// The setting of the conversation history ([`App::set_history`]).
+    history: crate::tui::history::Setting,
     pub flash: Option<Flash>,
     notices: VecDeque<(Level, String)>,
     pub detail_scroll: usize,
@@ -1292,6 +1301,7 @@ impl App {
             chosen: HashMap::new(),
             details: HashMap::new(),
             overlay: None,
+            history: crate::tui::history::Setting::default(),
             flash: None,
             notices: VecDeque::new(),
             detail_scroll: 0,
@@ -3023,6 +3033,7 @@ impl App {
                 insert(query);
                 self.follow_help_match();
             }
+            Some(Overlay::History(browser)) => return browser.paste(pasted),
             _ => return false,
         }
         true
@@ -3058,6 +3069,7 @@ impl App {
                 }),
             },
             Overlay::StartForm(form) => self.on_start_key(form, key, cmds),
+            Overlay::History(browser) => self.on_history_key(browser, key, cmds),
             Overlay::StatusMenu { beads, index } => {
                 self.on_status_key(beads, index, key.code, cmds)
             }
@@ -3281,6 +3293,7 @@ impl App {
             KeyCode::Char('P') => self.start_project(cmds),
             KeyCode::Char('t') => self.open_start_form(cmds),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
+            KeyCode::Char('B') => self.open_history(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
             KeyCode::Char('[') => self.cycle_session(false),
             KeyCode::Char(']') => self.cycle_session(true),
@@ -4770,6 +4783,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::SummaryLoaded(result) => app.on_summary(result),
         Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
         Msg::ModelsLoaded { agent, result } => app.on_models(&agent, result),
+        Msg::History(event) => app.on_history(*event),
         Msg::AgentFailed { bead, error } => {
             app.starting.remove(&bead);
             app.apply_marks();
@@ -4874,6 +4888,7 @@ mod activity;
 mod decisions;
 mod diff;
 mod form;
+mod history;
 mod map;
 mod prs;
 mod recent;
