@@ -1,4 +1,4 @@
-//! The decision inbox (`i`, ARCHITECTURE 8.21): a box with the rows, the
+//! The decision inbox (`i`, ARCHITECTURE 8.22): a box with the rows, the
 //! detail of the selected row, and the input line of an answer.
 
 use ratatui::buffer::Buffer;

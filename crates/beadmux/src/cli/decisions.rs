@@ -1,5 +1,5 @@
 //! `bdm decisions`: the decision inbox on the command line (ARCHITECTURE
-//! 8.21). An agent or a coordinator asks and takes the answer. The operator
+//! 8.22). An agent or a coordinator asks and takes the answer. The operator
 //! lists, answers, defers, rejects and takes over.
 //!
 //! No command sends keys to a session. The list shows a session that waits

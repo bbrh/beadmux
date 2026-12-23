@@ -370,7 +370,7 @@ fn rows<'a>(app: &App, d: &Digest<'a>) -> Vec<Row<'a>> {
     if rows.is_empty() {
         rows.push(Row::Text(Line::styled("No activity.", theme::dim())));
     }
-    // The decision records that wait for the operator (ARCHITECTURE 8.21).
+    // The decision records that wait for the operator (ARCHITECTURE 8.22).
     if let Some(line) = decisions::activity_line(app) {
         rows.insert(0, Row::Text(line));
     }

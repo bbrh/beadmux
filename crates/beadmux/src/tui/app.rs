@@ -992,7 +992,7 @@ pub enum Overlay {
         title: String,
         body: String,
     },
-    /// The decision inbox (`i`, ARCHITECTURE 8.21).
+    /// The decision inbox (`i`, ARCHITECTURE 8.22).
     Decisions(Box<Inbox>),
     /// The browser of the conversation history (`B`, 8.23).
     History(Box<crate::tui::history::Browser>),
