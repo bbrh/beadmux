@@ -3,7 +3,7 @@
 //! renders the prompt.
 //!
 //! [`LaunchPlan::build`] is pure. [`LaunchPlan::write_files`] writes the
-//! settings file and the plan file of `bdm agent-exec`.
+//! settings file, the plugin files and the plan file of `bdm agent-exec`.
 //!
 //! The agent gets a new agent session id only when its definition has
 //! `session_id_args`. A resume fails when the definition has no
@@ -24,6 +24,12 @@
 //! prompt. It does not use the configured `args` and `permission_mode`. It
 //! gets the `project_permission_mode` of the agent definition, so its
 //! permission checks stay on. It never has a sandbox.
+//!
+//! A project session without an owner also gets the plugin `bdm`
+//! ([`crate::agent::plugin`]), when the agent definition has
+//! `plugin_dir_args`: the plan gives the plugin directory of the session
+//! ([`Paths::session_plugin_dir`]), at a start and at a resume. No other
+//! session gets a plugin.
 //!
 //! A helper session has an owner ([`LaunchRequest::owner`], ARCHITECTURE
 //! 8.20). The first prompt of its start ends with the result note
@@ -83,6 +89,7 @@ use crate::agent::def::{AgentDef, HookDef, SANDBOX_LIST_PLACEHOLDERS, SandboxDef
 use crate::agent::exec::ExecPlan;
 use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::models::is_valid_model;
+use crate::agent::plugin;
 use crate::agent::prompt::{
     BeadBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
     render_prompt, render_review_prompt,
@@ -231,6 +238,9 @@ pub struct LaunchPlan {
     pub settings: Value,
     /// The path of the settings file.
     pub settings_path: PathBuf,
+    /// The plugin directory. `Some` only for a project session without an
+    /// owner, when the agent definition has `plugin_dir_args`.
+    pub plugin_dir: Option<PathBuf>,
     /// The rendered prompt. `None` for a resume.
     pub prompt: Option<String>,
     /// The rendered system prompt.
@@ -354,6 +364,11 @@ impl LaunchPlan {
                 &[("text", &system_prompt), ("text_toml", &text_toml)],
             );
         }
+        let plugin_dir = (project && req.owner.is_none() && !launch.plugin_dir_args.is_empty())
+            .then(|| req.paths.session_plugin_dir(req.session_name));
+        if let Some(dir) = &plugin_dir {
+            push_expanded(&mut argv, &launch.plugin_dir_args, &[("path", utf8(dir)?)]);
+        }
         let permission_mode = if project {
             &launch.project_permission_mode
         } else {
@@ -475,15 +490,15 @@ impl LaunchPlan {
             workdir: req.project_root.to_path_buf(),
             settings,
             settings_path,
+            plugin_dir,
             prompt,
             system_prompt,
             agent_session_id: agent_session_id.map(str::to_owned),
         })
     }
 
-    /// Writes the settings file, and the plan file of a sandboxed or a
-    /// wrapped session,
-    /// atomically. It creates the parent directories. Without a sandbox, it
+    /// Writes the settings file, the plugin files of a project session, and
+    /// the plan file of a sandboxed or a wrapped session, atomically. It creates the parent directories. Without a sandbox, it
     /// deletes an old plan file.
     pub fn write_files(&self) -> Result<()> {
         let mut bytes =
@@ -493,6 +508,9 @@ impl LaunchPlan {
             })?;
         bytes.push(b'\n');
         atomic_write(&self.settings_path, &bytes)?;
+        if let Some(dir) = &self.plugin_dir {
+            plugin::write(dir)?;
+        }
         match &self.exec {
             Some(exec) => exec.write(&self.exec_path),
             None => remove_optional(&self.exec_path),
@@ -1248,6 +1266,8 @@ mod tests {
                 settings.clone(),
                 "--append-system-prompt".to_string(),
                 project_system_prompt(),
+                "--plugin-dir".to_string(),
+                "/data/sessions/bdm-root-repo/plugin".to_string(),
                 "--permission-mode".to_string(),
                 "default".to_string(),
             ]
@@ -1269,6 +1289,8 @@ mod tests {
                 settings,
                 "--append-system-prompt".to_string(),
                 project_system_prompt(),
+                "--plugin-dir".to_string(),
+                "/data/sessions/bdm-root-repo/plugin".to_string(),
                 "--permission-mode".to_string(),
                 "default".to_string(),
             ]
@@ -1577,6 +1599,95 @@ mod tests {
 
     /// The text of the project system prompt. Each project session gets it,
     /// so a change of the text shows in the review.
+    #[test]
+    fn only_a_project_session_of_claude_gets_the_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("c"), dir.path().join("d"));
+        let config = AgentConfig::default();
+        let brief = BeadBrief::title_only("Session store");
+        let claude = claude();
+        let plugin_dir = paths.session_plugin_dir("bdm-root-repo");
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            let req = project_request(&claude, &config, &paths, &brief, mode);
+            let plan = LaunchPlan::build(&req).unwrap();
+            let expected = ["--plugin-dir", plugin_dir.to_str().unwrap()];
+            assert!(args_at(&plan.argv, &expected).is_some(), "{mode:?}");
+            assert_eq!(plan.plugin_dir.as_deref(), Some(&*plugin_dir), "{mode:?}");
+            assert!(!plugin_dir.exists(), "the build writes no file");
+            plan.write_files().unwrap();
+            for file in [
+                plugin::MANIFEST_FILE,
+                plugin::HARVEST_SKILL_FILE,
+                plugin::HARVEST_SCRIPT_FILE,
+            ] {
+                assert!(plugin_dir.join(file).is_file(), "{mode:?} {file}");
+            }
+            let script = plugin_dir.join(plugin::HARVEST_SCRIPT_FILE);
+            let skill =
+                std::fs::read_to_string(plugin_dir.join(plugin::HARVEST_SKILL_FILE)).unwrap();
+            assert!(skill.contains("\nname: harvest\n"));
+            assert!(skill.contains(&format!("bash \"{}\"\n", script.display())));
+            assert!(!skill.contains("~/.claude/skills"));
+            std::fs::remove_dir_all(&plugin_dir).unwrap();
+        }
+
+        let pull_request = ReviewBrief {
+            number: 7,
+            head_oid: "a".repeat(40),
+            ..ReviewBrief::default()
+        };
+        let branch = BranchReview {
+            branch: "feature".to_owned(),
+            base: "main".to_owned(),
+            head_oid: "a".repeat(40),
+        };
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let bead = request(&claude, &config, &paths, &brief, LaunchMode::Start);
+        let project = project_request(&claude, &config, &paths, &brief, LaunchMode::Start);
+        let others = [
+            ("bead", bead),
+            (
+                "review",
+                LaunchRequest {
+                    review: Some(ReviewTarget::PullRequest(&pull_request)),
+                    ..project
+                },
+            ),
+            (
+                "branch review",
+                LaunchRequest {
+                    review: Some(ReviewTarget::Branch(&branch)),
+                    ..project
+                },
+            ),
+            (
+                "helper",
+                LaunchRequest {
+                    owner: Some("bdm-root-repo"),
+                    ..project
+                },
+            ),
+            (
+                "codex project",
+                project_request(&codex, &config, &paths, &brief, LaunchMode::Start),
+            ),
+        ];
+        for (name, req) in others {
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert_eq!(plan.plugin_dir, None, "{name}");
+            assert!(
+                !plan.argv.iter().any(|arg| arg.starts_with("--plugin")),
+                "{name}: {:?}",
+                plan.argv
+            );
+            plan.write_files().unwrap();
+            assert!(
+                !paths.session_plugin_dir(req.session_name).exists(),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn the_project_system_prompt_renders_the_commands() {
         let def = claude();

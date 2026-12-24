@@ -44,6 +44,7 @@ session_id_args = ["--session-id", "{uuid}"]
 resume_args = ["--resume", "{session_id}"]
 settings_args = ["--settings", "{path}"]
 system_prompt_args = ["--append-system-prompt", "{text}"]
+plugin_dir_args = ["--plugin-dir", "{path}"]
 permission_mode_args = ["--permission-mode", "{mode}"]
 # A project session (no bead, the operator at the keyboard) always asks for
 # permissions, also when the settings of the user give a different mode.

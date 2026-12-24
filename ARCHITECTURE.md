@@ -950,6 +950,7 @@ session_id_args = ["--session-id", "{uuid}"]
 resume_args = ["--resume", "{session_id}"]
 settings_args = ["--settings", "{path}"]
 system_prompt_args = ["--append-system-prompt", "{text}"]
+plugin_dir_args = ["--plugin-dir", "{path}"]  # the plugin of a project session (8.12), optional
 permission_mode_args = ["--permission-mode", "{mode}"]
 project_permission_mode = "default"   # the permission mode of a project session (8.12)
 model_args = ["--model", "{model}"]   # the model of a session, optional
@@ -2285,12 +2286,15 @@ The launch plan of a project session differs from the plan of a bead:
   only in the project root. Without this key, the plan gives no permission
   flag. OpenCode has no key, so a project session of OpenCode uses the
   permission settings of OpenCode.
+- The plan gives the plugin directory of the session through
+  `launch.plugin_dir_args` (see "The plugin" below).
 - The plan gives the model and the effort as for a bead (8.1).
 - The plan has no sandbox arguments. Claude Code thus loads all its
   setting sources, also `.claude/settings.json`, `.mcp.json` and
   `CLAUDE.md` of the project (8.13).
 - A resume follows the same rules. A resume gives no prompt, as each
-  resume (8.8), but it gives the system prompt again.
+  resume (8.8), but it gives the system prompt and the plugin directory
+  again.
 
 **The system prompt.** The agent of a project session can start and
 control helper sessions with `bdm` commands (8.20). The system prompt
@@ -2337,8 +2341,46 @@ The rules of the system prompt:
 - Each turn of the agent includes the text, so the text is short (about
   1.5 KiB). The snapshot test `the_project_system_prompt_renders_the_commands`
   in `crates/beadmux-core/src/agent/launch.rs` holds the default text.
-- Not in this version: an MCP server, a skill file, and a change of the
-  `CLAUDE.md` or `AGENTS.md` of the project.
+- Not in this version: an MCP server, and a change of the `CLAUDE.md` or
+  `AGENTS.md` of the project.
+
+**The plugin.** `bdm` ships the Claude Code plugin `bdm` with the skill
+`harvest`. The command of the skill is `/bdm:harvest`. The skill checks the
+finished work of the agent sessions and brings it to the end: it commits
+confirmed work, proposes a merge train, merges an open pull request and
+purges the merged sessions. The source is in
+`crates/beadmux-core/plugins/bdm/`: `.claude-plugin/plugin.json`,
+`skills/harvest/SKILL.md` and `skills/harvest/scripts/classify.sh`. The
+files are in the binary (`crates/beadmux-core/src/agent/plugin.rs`). The
+rules:
+
+- The plan gives the directory `<data>/sessions/<name>/plugin` through
+  `launch.plugin_dir_args` of the agent definition (8.1), with the
+  placeholder `{path}`, at a start and at a resume: `--plugin-dir <path>`
+  for Claude Code. Codex and OpenCode have no `plugin_dir_args`, so their
+  sessions get no plugin.
+- `LaunchPlan::write_files` writes the three files into the directory
+  before each start and each resume. The directory is in the session
+  directory, so two versions of `bdm` never write the same files, and the
+  removal of the session removes the plugin. `bdm` writes nothing below
+  `~/.claude`, and there is no install command.
+- Only a project session without an owner gets the plugin, as for the
+  system prompt. A helper session, a bead session, an epic coordinator and
+  a review session get no plugin: the skill is for the operator, and
+  these sessions have a sandbox or cannot start sessions (8.13, 8.20).
+- No setting turns the plugin off. A change of
+  `agents.<id>.project_system_prompt` does not change it.
+- `bdm` writes two values into the files. `{version}` in `plugin.json` is
+  the version of `bdm`. `{classify_sh}` in `SKILL.md` is the absolute path
+  of the written `classify.sh`, with the escapes for a string in double
+  quotes of `sh`, because the skill calls the script by this path and a
+  data directory can have a space.
+- The record line of a merge train keeps the marker
+  `<!-- bdm-harvest: ... -->`, because open pull requests have it and
+  `classify.sh` reads it.
+- No test starts Claude Code, so no test shows that Claude Code loads the
+  skill. The check is manual: start a project session and type
+  `/bdm:harvest --report`.
 
 **The prompt file.** `bdm start --project --prompt-file <file>` gives the
 text of the file to the agent as its first prompt. `-` reads stdin. The
@@ -6978,6 +7020,7 @@ not change the panel.
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, and the lock files `run.lock` and `step.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
+| `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
 | `<data>/sessions/<name>/result/result.md` | The result file of a helper session (8.20). `bdm result` prints it. Each start removes the old `result` directory, and a start with an owner makes it again. The sandbox of a helper session can write this directory (8.13). | The agent of the session. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |

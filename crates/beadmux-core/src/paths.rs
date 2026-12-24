@@ -130,6 +130,12 @@ impl Paths {
         self.session_dir(session).join("settings.json")
     }
 
+    /// `<data>/sessions/<session>/plugin`, the plugin directory of a project
+    /// session ([`crate::agent::plugin`]).
+    pub fn session_plugin_dir(&self, session: &str) -> PathBuf {
+        self.session_dir(session).join("plugin")
+    }
+
     /// `<data>/sessions/<session>/plan.json`, the plan file of `bdm
     /// agent-exec` for a sandboxed session.
     pub fn session_plan_file(&self, session: &str) -> PathBuf {
@@ -296,6 +302,10 @@ mod tests {
         assert_eq!(
             paths.session_settings_file("bdm-x_1"),
             Path::new("/d/sessions/bdm-x_1/settings.json")
+        );
+        assert_eq!(
+            paths.session_plugin_dir("bdm-x_1"),
+            Path::new("/d/sessions/bdm-x_1/plugin")
         );
         assert_eq!(
             paths.session_result_dir("bdm-x_1"),

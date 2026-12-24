@@ -47,6 +47,8 @@ pull request:
 - **The project root has its own agents.** `P` starts an agent without a
   bead, for example to plan the work or to write beads. This agent has no
   sandbox, and it asks you before each action that needs a permission.
+  In Claude Code, the skill `/bdm:harvest` of `bdm` commits, merges and
+  purges the finished work of the other agents.
 
 This manual workflow is the default. For one goal, you can opt in to a
 delegated run: a project agent proposes beads, or it starts the agents on

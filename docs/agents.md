@@ -21,6 +21,17 @@
   project root gets no system prompt. The setting
   `agents.<id>.project_system_prompt` replaces the text, and `""` gives no
   text. See [configuration.md](configuration.md).
+- A project session of Claude Code gets the plugin `bdm` with the skill
+  `/bdm:harvest`, which brings the finished work of the agent sessions to
+  the end (see [guide.md](guide.md#the-project-root)). The launch key
+  `plugin_dir_args` of the agent definition gives the plugin directory to
+  the agent, with the placeholder `{path}`. The built-in definition of
+  Claude Code has `plugin_dir_args = ["--plugin-dir", "{path}"]`. At each
+  start and each resume of a project session, `bdm` writes the plugin
+  files into `<data>/sessions/<session>/plugin` and gives this directory.
+  `bdm` writes nothing below `~/.claude`. The definitions of Codex and
+  OpenCode do not have the key, so their sessions get no plugin. A bead
+  session, a review session and a helper session get no plugin.
 - The setting `agents.<id>.model` gives the model of each start. The start
   window and `bdm start --model <model>` select the model of one start.
   Without a model, the agent uses its own setting. A resume gives the model

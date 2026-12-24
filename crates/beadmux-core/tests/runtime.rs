@@ -1777,6 +1777,8 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     let argv = env.wait_argv(name).await;
     let uuid = view.session.agent_session_id.expect("uuid").to_string();
     let settings = env.paths.session_settings_file(name).display().to_string();
+    let plugin_dir = env.paths.session_plugin_dir(name);
+    let plugin = plugin_dir.display().to_string();
     let system_prompt = project_system_prompt();
     let expected = [
         "--session-id",
@@ -1785,10 +1787,19 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
         &settings,
         "--append-system-prompt",
         &system_prompt,
+        "--plugin-dir",
+        &plugin,
         "--permission-mode",
         "default",
     ];
     assert_eq!(argv, expected);
+    for file in [
+        ".claude-plugin/plugin.json",
+        "skills/harvest/SKILL.md",
+        "skills/harvest/scripts/classify.sh",
+    ] {
+        assert!(plugin_dir.join(file).is_file(), "{file}");
+    }
     let data = env.paths.data_dir().join("argv");
     let cwd = std::fs::read_to_string(data.join(format!("{name}.cwd"))).expect("cwd file");
     assert_eq!(Path::new(cwd.trim()), env.root);
@@ -1902,6 +1913,7 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     let argv = env.wait_argv(&name).await;
     let uuid = view.session.agent_session_id.expect("uuid").to_string();
     let settings = env.paths.session_settings_file(&name).display().to_string();
+    let plugin = env.paths.session_plugin_dir(&name).display().to_string();
     let system_prompt = project_system_prompt();
     let expected = [
         "--session-id",
@@ -1910,6 +1922,8 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
         &settings,
         "--append-system-prompt",
         &system_prompt,
+        "--plugin-dir",
+        &plugin,
         "--permission-mode",
         "default",
         &text,
