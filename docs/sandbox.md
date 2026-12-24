@@ -437,6 +437,38 @@ Claude Code. These are the differences:
   directory on the path and the read and write paths. The commands can
   see the names in these parent directories (`ls ~` works), but cannot
   read or write their contents.
+- On Linux, the sandbox of Codex (bubblewrap) hides a denied directory,
+  and a read path below a denied directory does not open. On macOS
+  (Seatbelt), it opens. Thus on Linux `bdm` denies no directory above a
+  read path. In each directory above a read path below the home directory,
+  `bdm` denies each entry except the next directory on the path and the
+  read and write paths. Examples: `~/.config` above `~/.config/git`, and
+  `~/.local` and `~/.local/bin` above `~/.local/bin/bd`. The commands can
+  see the names in these directories, but cannot read the other entries.
+  `bdm doctor` shows a note with these directories. On macOS, `bdm` denies
+  the directories `~/.config` and `~/.local` themselves.
+- On Linux, a read path that is a symbolic link gets the same rule for its
+  real path. Example: `~/.gitconfig` is a link to `~/dotfiles/gitconfig`.
+  Then `bdm` denies each entry of `~/dotfiles` except `gitconfig`.
+- A write path below a denied directory stays writable, on macOS and on
+  Linux. Thus `bdm` denies a directory that contains only write paths, for
+  example `~/.local/share` above the Dolt root of the session. For Linux,
+  see the limits below.
+- `bdm` denies a symbolic link at the path of the link. It does not deny a
+  link that goes to the working directory, to a read path or to a write
+  path, or to a directory above or below one of them. On Linux, Codex also
+  hides the target of a denied link, and such a deny would hide a path
+  that the agent needs. The rules of the real path apply to the target.
+- On Linux, Codex starts its own program again inside the sandbox. When
+  the `codex` program is below the home directory, for example
+  `~/.local/bin/codex`, `bdm` lets the commands read the program file and
+  the targets of its symbolic links, as for `bd`. `bdm doctor` shows a
+  note with these paths. A `codex` of an npm package is a script that
+  starts a second program of the package. `bdm` does not know this second
+  program, and `bdm doctor` shows a warning for a script. Add the
+  directory of the package to `agent.sandbox_read`, for example `~/.nvm`.
+  Without a read rule for the program, each command of Codex fails with
+  `bwrap: execvp <path>: Permission denied`.
 - Codex runs without its shared background server (`--no-daemon`). That
   server has the full environment of the shell that started it.
 - The agent gets `CODEX_HOME` next to the reduced environment, so Codex
@@ -477,11 +509,28 @@ Claude Code. These are the differences:
   for example the login in `auth.json`. Keep `CODEX_HOME` below the home
   directory.
 - The commands can see the names of the files and directories in each
-  parent directory of the working directory below the home directory.
-- `bdm` lists these parent directories at each start and resume. A file
-  or directory that you make there after the start is not denied until
-  the next resume. A parent directory with many entries makes a long
-  profile.
+  parent directory of the working directory below the home directory. On
+  Linux, they can also see the names in each directory above a read path
+  below the home directory, for example in `~/.config` and `~/.local/bin`.
+- `bdm` lists these directories at each start and resume. A file or
+  directory that you make there after the start is not denied until the
+  next resume. On Linux, this also applies to a new entry of `~/.config`,
+  for example the configuration of a tool that you install during the
+  session. A directory with many entries makes a long profile. On Linux,
+  the profile can have 128 KiB at most, which is sufficient for
+  approximately 2000 entries. With a longer profile, Codex does not start
+  ("Argument list too long").
+- The rules for Linux come from a trial with Codex 0.180.0 and bubblewrap
+  0.12.0, and from the source of Codex 0.180.0 (`linux-sandbox/src/bwrap.rs`).
+  The trial showed that a read path below a denied directory does not
+  open. Nobody checked these two rules of the source in a real session: a
+  write path below a denied directory stays writable, and Codex also hides
+  the target of a denied symbolic link.
+- If Codex hides the target of a denied link on Linux, a denied symbolic
+  link in one of the listed directories also hides a file outside the
+  home directory. Example: a link `~/.local/bin/python` to
+  `/usr/bin/python3`. Then the commands of Codex cannot run that file. To
+  prevent this, add the link to `agent.sandbox_read`.
 - `bdm` always denies these credential paths, also when they do not exist
   at the start: `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`,
   `~/.gnupg`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`,

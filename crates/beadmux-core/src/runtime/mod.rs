@@ -87,16 +87,14 @@ use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 pub use wait::{IDLE_SETTLE, WaitEnd, WaitState};
 
-use crate::agent::def::{DENY_READ_ENTRIES_PLACEHOLDER, WRITE_FILE_ENTRIES_PLACEHOLDER};
+use crate::agent::def::WRITE_FILE_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{
     EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
     check_sandbox, start_effort, start_model,
 };
 use crate::agent::prompt::{BeadBrief, ReviewBrief, ReviewTarget, check_prompt, check_send_prompt};
-use crate::agent::sandbox::{
-    BdServer, SandboxInput, SandboxRules, bd_read_paths, home_dir, socket_paths,
-};
+use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::agent::title::custom_name;
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
@@ -2034,32 +2032,31 @@ impl Runtime {
             agent_domains,
             bd_server: BdServer::of_workspace(&inner.options.workspace).as_ref(),
         })?;
-        if let Some(home) = inner.home.clone() {
-            let bd_path = inner.config.beads.bd_path.clone();
-            let paths = blocking(move || {
-                let search = std::env::var_os("PATH");
-                Ok(bd_read_paths(&bd_path, search.as_deref(), &home))
-            })
-            .await?;
-            rules.allow_bd(&paths)?;
-        }
-        if def
-            .sandbox
-            .as_ref()
-            .is_some_and(|sandbox| sandbox.uses(DENY_READ_ENTRIES_PLACEHOLDER))
-        {
-            rules.add_deny_read_entries(inner.home.as_deref())?;
-        }
-        // Only the Linux sandbox of Codex needs these entries.
-        if cfg!(target_os = "linux")
-            && def
-                .sandbox
-                .as_ref()
-                .is_some_and(|sandbox| sandbox.uses(WRITE_FILE_ENTRIES_PLACEHOLDER))
-        {
-            rules.add_write_file_entries();
-        }
-        Ok(rules)
+        let command = inner.config.agent_config(&def.id).command;
+        let command = command.unwrap_or_else(|| def.command.clone());
+        let bd_path = inner.config.beads.bd_path.clone();
+        let (sandbox, home) = (def.sandbox.clone(), inner.home.clone());
+        blocking(move || {
+            let search = std::env::var_os("PATH");
+            rules.add_host_rules(
+                sandbox.as_ref(),
+                &bd_path,
+                &command,
+                search.as_deref(),
+                home.as_deref(),
+                std::env::consts::OS,
+            )?;
+            // Only the Linux sandbox of Codex needs these entries.
+            if cfg!(target_os = "linux")
+                && sandbox
+                    .as_ref()
+                    .is_some_and(|sandbox| sandbox.uses(WRITE_FILE_ENTRIES_PLACEHOLDER))
+            {
+                rules.add_write_file_entries();
+            }
+            Ok(rules)
+        })
+        .await
     }
 
     /// The directory of the name lock files of the workspace.
