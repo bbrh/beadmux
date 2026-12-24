@@ -97,6 +97,10 @@ Codex.
   the claim, with a message. Start it with `--no-sandbox`, or set
   `agent.sandbox = false`.
 - A project session never has a sandbox. It always asks for permissions.
+  An agent in the project root runs as you, and can use each login of
+  your computer. To keep these logins out of reach, run all of `bdm` for
+  the project in an isolated OrbStack machine. See
+  [scripts/machine/README.md](../scripts/machine/README.md).
 - `--no-sandbox` (for example `bdm --no-sandbox` for the TUI, or `bdm start
   <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
   sandbox. A project file `.bdm.toml` can turn on the sandbox, but cannot

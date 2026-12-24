@@ -1,0 +1,362 @@
+#!/bin/bash
+# bdm-machine: one isolated OrbStack machine for each bdm project.
+# Run on the Mac. The machine cannot read the Mac, so each copy starts here.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+conf_dir="${BDM_MACHINE_CONFIG:-$HOME/.config/bdm-machine}"
+backup_dir="${BDM_MACHINE_BACKUPS:-$HOME/.local/share/bdm-machine/backups}"
+skills_src="$HOME/.claude/skills"
+claude_md_src="$HOME/.claude/CLAUDE.md"
+work=""
+
+usage() {
+  cat <<EOF
+bdm-machine: one isolated OrbStack machine for each bdm project. Run on the Mac.
+
+Move a project into a machine:
+  1. bdm-machine new <machine> [--skills "<names>"] [--continue]
+       Create the machine, install the tools and bdm, copy the skills,
+       check the isolation. Time: approximately 5 minutes.
+       --continue completes a setup that stopped.
+  2. orb -m <machine>
+       Log in by hand in the machine: claude, codex login, gh auth login,
+       gh auth setup-git. Use a GitHub token for this one repository.
+  3. bdm-machine project <machine> <git url> [<project directory on the Mac>]
+       Clone the project. With a directory: move the beads data to the machine.
+  4. orb -m <machine>, then: cd ~/src/<repository> && bdm
+  5. Stop the sessions of the project in bdm on the Mac.
+     Do not start bdm for this project on the Mac again.
+
+Regular work:
+  bdm-machine sync <machine>|--all     Copy the skills and the global CLAUDE.md again.
+  bdm-machine backup <machine>|--all   Save the beads data of the machine on the Mac.
+  bdm-machine check <machine>          Check the isolation of the machine.
+  bdm-machine list                     Show the machines and their settings.
+
+Settings: $conf_dir/<machine>.conf and defaults.conf
+Backups:  $backup_dir/<machine>/
+Details:  $here/README.md
+EOF
+}
+
+die() { echo "bdm-machine: $*" >&2; exit 1; }
+say() { echo; echo "== $*"; }
+cleanup() { if [ -n "$work" ]; then rm -rf "$work"; fi; }
+trap cleanup EXIT
+tmpdir() { if [ -z "$work" ]; then work="$(mktemp -d)"; fi; }
+
+valid_name() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,39}$ ]] && [ "$1" != defaults ]; }
+valid_skill() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; }
+# grep reads all the input: with -q it stops early, and pipefail then reports a failure.
+machine_exists() { orb list -q 2>/dev/null | grep -x -- "$1" >/dev/null; }
+need_machine() {
+  valid_name "$1" || die "bad machine name: $1"
+  machine_exists "$1" || die "no machine with the name $1. See: orb list"
+}
+
+# Run a command in a login shell of the machine. The command gets no input.
+in_machine() { orb run -m "$1" bash -lc "$2" </dev/null; }
+# Send a file to ~/.bdm-machine/<name> in the machine.
+send_file() { orb run -m "$1" bash -lc "mkdir -p ~/.bdm-machine && cat > ~/.bdm-machine/$3" < "$2"; }
+
+conf_get() {
+  local f="$conf_dir/$1.conf"
+  [ -f "$f" ] || return 0
+  sed -n "s/^$2=//p" "$f" | tail -1
+}
+conf_set() {
+  local f="$conf_dir/$1.conf"
+  mkdir -p "$conf_dir"
+  [ -f "$f" ] || : > "$f"
+  { grep -v "^$2=" "$f" || true; echo "$2=$3"; } > "$f.new"
+  mv "$f.new" "$f"
+}
+# The value for a machine, then the default of the user, then the built-in default.
+setting() {
+  local v
+  v="$(conf_get "$1" "$2")"
+  [ -n "$v" ] || v="$(conf_get defaults "$2")"
+  [ -n "$v" ] || v="$3"
+  echo "$v"
+}
+
+check_skills() {
+  local s
+  [ "$1" = none ] && return 0
+  for s in $1; do
+    valid_skill "$s" || die "bad skill name: $s"
+    [ -f "$skills_src/$s/SKILL.md" ] || die "no skill $s in $skills_src"
+  done
+}
+
+# Version variables of the caller for provision.sh.
+version_env() {
+  local v out=""
+  for v in RUST_VERSION BD_VERSION CODEX_VERSION CLAUDE_VERSION BDM_GIT; do
+    if [ -n "${!v:-}" ]; then
+      [[ "${!v}" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "bad value of $v"
+      out="$out $v='${!v}'"
+    fi
+  done
+  echo "$out"
+}
+
+cmd_new() {
+  local name="${1:-}" skills="" continue_setup=no gn ge
+  [ -n "$name" ] || die "usage: bdm-machine new <machine> [--skills \"<names>\"] [--continue]"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --skills) skills="${2:-}"; shift 2 ;;
+      --continue) continue_setup=yes; shift ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  valid_name "$name" || die "bad machine name: $name (small letters, digits and -)"
+  command -v orb >/dev/null || die "the orb command of OrbStack is not available"
+  if machine_exists "$name" && [ "$continue_setup" = no ]; then
+    die "the machine $name exists. To complete a setup that stopped: bdm-machine new $name --continue"
+  fi
+  [ -n "$skills" ] || skills="$(setting "$name" skills bdm-harvest)"
+  check_skills "$skills"
+
+  if machine_exists "$name"; then
+    say "The machine $name exists. Continue the setup."
+  else
+    say "Create the machine $name"
+    # --isolated: no Mac files and no macOS integration.
+    # --isolate-network: no connection to other machines and to host addresses.
+    orb create --isolated --isolate-network \
+      --memory "${BDM_MACHINE_MEMORY:-8G}" --disk "${BDM_MACHINE_DISK:-64G}" \
+      --user-data "$here/cloud-init.yaml" debian:trixie "$name"
+  fi
+  conf_set "$name" skills "$skills"
+
+  say "Wait for the system packages"
+  in_machine "$name" 'cloud-init status --wait >/dev/null 2>&1 || true
+for c in bwrap cc curl gh git jq rg socat tmux; do
+  command -v "$c" >/dev/null || { echo "missing: $c"; exit 1; }
+done'
+
+  say "Install the user tools and bdm (some minutes)"
+  send_file "$name" "$here/provision.sh" provision.sh
+  in_machine "$name" "$(version_env) bash ~/.bdm-machine/provision.sh"
+
+  gn="$(git config --global user.name || true)"
+  ge="$(git config --global user.email || true)"
+  if [ -n "$gn" ] && [ -n "$ge" ]; then
+    say "Set the git identity of the Mac in the machine"
+    tmpdir
+    printf 'git config --global user.name %q\ngit config --global user.email %q\n' "$gn" "$ge" > "$work/identity.sh"
+    send_file "$name" "$work/identity.sh" identity.sh
+    in_machine "$name" 'bash ~/.bdm-machine/identity.sh && rm ~/.bdm-machine/identity.sh'
+  fi
+
+  sync_one "$name"
+  cmd_check "$name"
+
+  cat <<EOF
+
+The machine $name is ready. Next steps:
+  1. orb -m $name
+     In the machine, log in by hand: claude, codex login, gh auth login,
+     gh auth setup-git. A login command prints a URL. Open the URL on the Mac.
+  2. bdm-machine project $name <git url> [<project directory on the Mac>]
+EOF
+}
+
+sync_one() {
+  local name="$1" skills cm s a b ref
+  need_machine "$name"
+  skills="$(setting "$name" skills bdm-harvest)"
+  cm="$(setting "$name" claude_md yes)"
+  check_skills "$skills"
+  say "Copy the skills and the global CLAUDE.md to $name"
+  if [ "$skills" != none ]; then
+    for s in $skills; do
+      COPYFILE_DISABLE=1 tar -C "$skills_src" --no-xattrs --no-mac-metadata -cf - "$s" |
+        orb run -m "$name" bash -lc "mkdir -p ~/.claude/skills && rm -rf ~/.claude/skills/$s && tar -C ~/.claude/skills -xf -"
+      a="$(cd "$skills_src/$s" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256)"
+      b="$(in_machine "$name" "cd ~/.claude/skills/$s && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum")"
+      [ "$a" = "$b" ] || die "the copy of the skill $s is not equal to the source"
+      echo "ok    skill $s ($(echo "$a" | wc -l | tr -d ' ') files)"
+      for ref in $(grep -oh '~/\.claude/skills/[A-Za-z0-9_-]*' "$skills_src/$s/SKILL.md" 2>/dev/null | sed 's#.*/##' | sort -u); do
+        case " $skills " in
+          *" $ref "*) ;;
+          *) echo "WARN  the skill $s refers to the skill $ref, and $ref is not in the list" ;;
+        esac
+      done
+    done
+  fi
+  if [ "$cm" = yes ]; then
+    if [ -f "$claude_md_src" ]; then
+      orb run -m "$name" bash -lc 'mkdir -p ~/.claude && cat > ~/.claude/CLAUDE.md' < "$claude_md_src"
+      echo "ok    global CLAUDE.md"
+    else
+      echo "WARN  no file $claude_md_src"
+    fi
+  fi
+}
+
+# Run a command for one machine, or for each machine that has a settings file.
+for_machines() {
+  local fn="$1" target="${2:-}" f name
+  [ -n "$target" ] || die "give a machine name or --all"
+  if [ "$target" != --all ]; then
+    "$fn" "$target"
+    return
+  fi
+  for f in "$conf_dir"/*.conf; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f" .conf)"
+    [ "$name" = defaults ] && continue
+    if machine_exists "$name"; then
+      "$fn" "$name"
+    else
+      echo "skip  $name: no machine with this name"
+    fi
+  done
+}
+
+cmd_check() {
+  need_machine "$1"
+  say "Check the isolation of $1"
+  sh "$here/check-isolation.sh" "$1"
+}
+
+backup_one() {
+  local name="$1" project out n
+  need_machine "$name"
+  project="$(conf_get "$name" project)"
+  [ -n "$project" ] || die "no project is recorded for $name. Run: bdm-machine project $name <git url>"
+  tmpdir
+  mkdir -p "$backup_dir/$name"
+  chmod 700 "$backup_dir"
+  out="$backup_dir/$name/beads-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
+  if ! orb run -m "$name" bash -lc "cd ~/$project && bd export --all" </dev/null > "$out.part" 2> "$work/export.err"; then
+    cat "$work/export.err" >&2
+    rm -f "$out.part"
+    die "the export from $name failed"
+  fi
+  # The file comes from the machine. Keep it only if each line is a JSON object.
+  if ! jq -e -s 'length > 0 and all(.[]; type == "object")' "$out.part" >/dev/null 2>&1; then
+    rm -f "$out.part"
+    die "the export from $name is empty or is not a list of JSON objects"
+  fi
+  n="$(wc -l < "$out.part" | tr -d ' ')"
+  mv "$out.part" "$out"
+  echo "ok    $name: $n records in $out"
+}
+
+cmd_list() {
+  local f name last
+  for f in "$conf_dir"/*.conf; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f" .conf)"
+    [ "$name" = defaults ] && continue
+    last="$(ls -1 "$backup_dir/$name" 2>/dev/null | tail -1 || true)"
+    echo "$name"
+    echo "  machine:   $(machine_exists "$name" && echo exists || echo "no machine with this name")"
+    echo "  project:   $(conf_get "$name" project)"
+    echo "  skills:    $(setting "$name" skills bdm-harvest)"
+    echo "  CLAUDE.md: $(setting "$name" claude_md yes)"
+    echo "  backup:    ${last:-none}"
+  done
+}
+
+move_beads() {
+  local name="$1" repo="$2" macdir="$3" where path prefix remotes n_issues n_mem m_issues m_mem now text
+  macdir="$(cd "$macdir" 2>/dev/null && pwd -P)" || die "no directory $3"
+  [ -d "$macdir/.beads" ] || die "no beads workspace in $macdir"
+  # A bdm session sets BEADS_DIR. bd must use the workspace of the directory.
+  macbd() { (cd "$macdir" && env -u BEADS_DIR -u BEADS_DB -u BDM_SESSION bd "$@"); }
+
+  where="$(macbd where --json)"
+  path="$(echo "$where" | jq -r .path)"
+  [ "$path" = "$macdir/.beads" ] || die "bd uses the workspace $path, not $macdir/.beads"
+  prefix="$(echo "$where" | jq -r .prefix)"
+  [[ "$prefix" =~ ^[A-Za-z0-9_-]+$ ]] || die "bad prefix of the beads workspace: $prefix"
+  remotes="$(macbd dolt remote list 2>&1 || true)"
+  case "$remotes" in
+    *"No remotes configured"*) ;;
+    *) die "the beads workspace in $macdir has a Dolt remote, or bd cannot list the remotes. bdm-machine does not move such a workspace. See README.md, \"Beads data with a Dolt remote\". Output of bd: $remotes" ;;
+  esac
+  if ! in_machine "$name" "cd ~/src/$repo && ! [ -e .beads/embeddeddolt ] && ! [ -e .beads/dolt ]"; then
+    die "the clone in $name has a beads database. Nothing changed."
+  fi
+
+  say "Move the beads data from $macdir to $name"
+  tmpdir
+  macbd export --include-memories > "$work/beads.jsonl"
+  jq -e -s 'length > 0 and all(.[]; type == "object")' "$work/beads.jsonl" >/dev/null ||
+    die "the export of the Mac is empty or is not a list of JSON objects"
+  n_mem="$(grep -c '"_type":"memory"' "$work/beads.jsonl" || true)"
+  n_issues="$(( $(wc -l < "$work/beads.jsonl") - n_mem ))"
+  now="$(date -u +%Y-%m-%dT%H:%MZ)"
+
+  send_file "$name" "$work/beads.jsonl" beads-import.jsonl
+  send_file "$name" "$here/beads-import.sh" beads-import.sh
+  in_machine "$name" "sh ~/.bdm-machine/beads-import.sh '$repo' '$prefix'"
+
+  m_issues="$(in_machine "$name" "cd ~/src/$repo && bd export 2>/dev/null | wc -l" | tr -d ' ')"
+  m_mem="$(in_machine "$name" "cd ~/src/$repo && bd export --include-memories 2>/dev/null | grep -c '\"_type\":\"memory\"' || true" | tr -d ' ')"
+  echo "Mac:     $n_issues beads, $n_mem memories"
+  echo "machine: $m_issues beads, $m_mem memories"
+  if [ "$n_issues" != "$m_issues" ] || [ "$n_mem" != "$m_mem" ]; then
+    die "the counts are not equal. The Mac data is not changed. Look at the clone in $name."
+  fi
+
+  text="Since $now the home of the beads data of this repository is the OrbStack machine $name (clone ~/src/$repo). The database on the Mac ($macdir) is a backup from that time: do not create, change or close beads on the Mac, and do not trust its status values. From the Mac, read and write beads with: orb run -m $name bash -lc 'cd ~/src/$repo && bd <command>'."
+  printf '%s' "$text" > "$work/memory.txt"
+  send_file "$name" "$work/memory.txt" memory.txt
+  in_machine "$name" "cd ~/src/$repo && bd remember --key beads-home-is-the-machine \"\$(cat ~/.bdm-machine/memory.txt)\" >/dev/null && rm ~/.bdm-machine/memory.txt"
+  macbd remember --key beads-home-is-the-machine "$text" >/dev/null
+  echo "ok    the beads data is in $name. Both databases have the memory beads-home-is-the-machine."
+  echo "State of the clone (git status --short):"
+  in_machine "$name" "cd ~/src/$repo && git status --short"
+}
+
+cmd_project() {
+  local name="${1:-}" url="${2:-}" macdir="${3:-}" repo
+  [ -n "$name" ] && [ -n "$url" ] || die "usage: bdm-machine project <machine> <git url> [<project directory on the Mac>]"
+  need_machine "$name"
+  [[ "$url" =~ ^(https://|ssh://|git@)[A-Za-z0-9@:/._-]+$ ]] || die "bad git url: $url"
+  repo="$(basename "$url" .git)"
+  [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad repository name: $repo"
+  command -v jq >/dev/null || die "the jq command is necessary on the Mac"
+
+  say "Clone $url to ~/src/$repo in $name"
+  if in_machine "$name" "[ -d ~/src/$repo/.git ]"; then
+    echo "The clone exists."
+  elif ! in_machine "$name" "mkdir -p ~/src && git clone '$url' ~/src/$repo"; then
+    die "the clone failed. For a private repository, log in first: orb -m $name, then gh auth login and gh auth setup-git"
+  fi
+  conf_set "$name" project "src/$repo"
+
+  if [ -n "$macdir" ]; then
+    move_beads "$name" "$repo" "$macdir"
+  fi
+
+  cat <<EOF
+
+Start bdm in the machine:
+  orb -m $name
+  cd ~/src/$repo && bdm
+Save the beads data on the Mac from time to time: bdm-machine backup $name
+EOF
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  new) cmd_new "$@" ;;
+  project) cmd_project "$@" ;;
+  sync) for_machines sync_one "${1:-}" ;;
+  backup) command -v jq >/dev/null || die "the jq command is necessary on the Mac"
+          for_machines backup_one "${1:-}" ;;
+  check) cmd_check "${1:-}" ;;
+  list) cmd_list ;;
+  ''|help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
