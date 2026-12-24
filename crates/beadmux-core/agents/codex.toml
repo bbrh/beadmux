@@ -95,6 +95,14 @@ env = ["CODEX_HOME"]
 # the sandbox. No shared Codex server, which has the full environment.
 args = ["--no-daemon", "--ask-for-approval", "never"]
 config_args = ["-c", "{key}={value}"]
+# In Seatbelt, a `read` entry below a `deny` entry opens the path. In
+# bubblewrap (Linux), Codex hides a denied directory, and only a `write`
+# entry below it opens again (codex-cli 0.180.0). Thus on Linux
+# {deny_read_entries} has no directory above a read path.
+nested_read_systems = ["macos"]
+# On Linux, Codex starts its own program again inside bubblewrap. A `codex`
+# below the home directory needs a read rule for its program file.
+program_read_systems = ["linux"]
 
 [sandbox.config]
 default_permissions = "beadmux"
@@ -110,7 +118,8 @@ network.enabled = false
 # metadata of each ancestor of the working directory. Thus
 # {deny_read_entries} replaces the home directory with the entries of each
 # ancestor of the working directory, without the ancestors themselves. The
-# names in these ancestors stay visible (ARCHITECTURE 8.13).
+# names in these ancestors stay visible (ARCHITECTURE 8.13). On Linux, the
+# same applies to each directory above a read path.
 # On Linux, Codex cannot use a file as a write path when it protects `.git`,
 # `.agents`, `.codex` and `.aws` below it. {write_file_entries} has these
 # names below each write path that is a file, for example the gate lock of

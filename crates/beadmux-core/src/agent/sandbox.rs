@@ -1,8 +1,9 @@
 //! The sandbox rules of a bead agent session (ARCHITECTURE 8.13): the paths
 //! that the agent can write and read, the network domains and the
 //! environment variables. [`SandboxRules::for_session`] reads the file
-//! system only for the real paths of the Unix sockets. [`bd_read_paths`]
-//! reads it to find the `bd` program. The agent definition
+//! system only for the real paths of the Unix sockets. [`program_read_paths`]
+//! reads it to find a program, and [`SandboxRules::add_deny_read_entries`]
+//! lists directories. The agent definition
 //! maps the lists into its own settings or configuration ([`SandboxDef`]).
 //!
 //! The agent can always write its working directory. The write list adds
@@ -48,7 +49,14 @@
 //! `~/.config/git`) and the Rust toolchain (`~/.cargo`, `~/.rustup`). The
 //! narrower path wins. A `bd` program below the home directory, for example
 //! `~/.local/bin/bd`, gets a read rule for its file and for the targets of
-//! its symbolic links ([`bd_read_paths`]), not for its directory.
+//! its symbolic links ([`program_read_paths`]), not for its directory. The
+//! program of an agent gets the same rule on a system where its sandbox
+//! starts the program again inside the sandbox (Codex on Linux).
+//!
+//! The Codex profile cannot deny the home directory itself, so it gets a
+//! list of entries ([`SandboxRules::add_deny_read_entries`]). On Linux, a
+//! read path below a denied directory does not open, so the list there has
+//! no directory above a read path.
 //!
 //! In the `bd` server mode ([`BdServer`]), `bd` connects to its Dolt
 //! server. The repository supplies `metadata.json`, so the server of this
@@ -66,7 +74,9 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-use crate::agent::def::{DENY_READ_ENTRIES_PLACEHOLDER, WRITE_FILE_ENTRIES_PLACEHOLDER};
+use crate::agent::def::{
+    DENY_READ_ENTRIES_PLACEHOLDER, SandboxDef, WRITE_FILE_ENTRIES_PLACEHOLDER,
+};
 use crate::config::AgentSection;
 use crate::error::{CoreError, Result};
 use crate::worktree::{BRANCH_PREFIX, GitDirs, branch_dir, resolve_path, worktrees_root};
@@ -266,17 +276,19 @@ impl std::fmt::Display for BdServer {
 }
 
 /// The paths below the home directory `home` that a sandboxed agent must
-/// read to run the `bd` program: the program file and, for a symbolic link,
-/// each link target up to the real file. `bd_path` is the setting
-/// `beads.bd_path`. A name without a directory comes from the first
-/// directory of `search` (the `PATH`) that has an executable file of this
-/// name, as in the shell. The result is empty when the program is not below
-/// the home directory, or when the function does not find the program. The
-/// rules do not open the directory of the program, for example
-/// `~/.local/bin`: the directory can hold the other tools of the user. It
-/// blocks the thread.
-pub fn bd_read_paths(bd_path: &str, search: Option<&OsStr>, home: &Path) -> Vec<PathBuf> {
-    let Some(program) = find_program(bd_path, search) else {
+/// read to run a program: the program file and, for a symbolic link, each
+/// link target up to the real file. `program` is the setting
+/// `beads.bd_path` for `bd`, or the command of an agent whose sandbox
+/// starts the agent program again
+/// ([`crate::agent::def::SandboxDef::program_read_systems`]). A name
+/// without a directory comes from the first directory of `search` (the
+/// `PATH`) that has an executable file of this name, as in the shell. The
+/// result is empty when the program is not below the home directory, or
+/// when the function does not find the program. The rules do not open the
+/// directory of the program, for example `~/.local/bin`: the directory can
+/// hold the other tools of the user. It blocks the thread.
+pub fn program_read_paths(program: &str, search: Option<&OsStr>, home: &Path) -> Vec<PathBuf> {
+    let Some(program) = find_program(program, search) else {
         return Vec::new();
     };
     let homes = [home.to_path_buf(), resolve_path(home)];
@@ -341,6 +353,34 @@ fn link_chain(program: &Path) -> Vec<PathBuf> {
         }
     }
     list
+}
+
+/// The directories below `home` that are above a path of `read`, in the
+/// text form and in the real form of the path. A sandbox that cannot open a
+/// read path below a denied directory
+/// ([`crate::agent::def::SandboxDef::nested_read_systems`]) does not deny
+/// these directories, so its commands can see the names in them
+/// ([`SandboxRules::add_deny_read_entries`]). A directory at or below a
+/// path of `read` is not in the list: the agent can read it. It blocks the
+/// thread.
+pub fn open_dirs(read: &[PathBuf], home: &Path) -> Vec<PathBuf> {
+    let homes = [home.to_path_buf(), resolve_path(home)];
+    let mut forms = Vec::new();
+    for path in read {
+        push_forms(&mut forms, path);
+    }
+    let mut dirs = Vec::new();
+    for dir in forms.iter().flat_map(|path| path.ancestors().skip(1)) {
+        let below_home = homes
+            .iter()
+            .any(|home| dir != home && dir.starts_with(home));
+        let readable = read.iter().any(|path| dir.starts_with(path));
+        if below_home && !readable && !dirs.iter().any(|item| item == dir) {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    dirs.sort();
+    dirs
 }
 
 /// The real path of `path`. The socket can be absent before its server
@@ -598,16 +638,29 @@ impl SandboxRules {
     /// working directory, without the next directory on the path. The walk
     /// stops at a directory that the agent can read or write. An entry that
     /// is a read or write path is not denied, because it has its own rule.
-    /// An entry that contains a read or write path is denied: the narrower
-    /// path wins. Hidden entries are included, and a symbolic link is denied
-    /// at its own path. `bdm` lists the directories at each start and
-    /// resume. An error of a listing fails the start.
+    /// Hidden entries are included. `bdm` lists the directories at each
+    /// start and resume. An error of a listing fails the start.
+    ///
+    /// `nested_read` tells if a read path below a denied directory opens
+    /// ([`crate::agent::def::SandboxDef::nested_read_systems`]). With it, an
+    /// entry that contains a read path is denied: the narrower path wins.
+    /// Without it, the deny wins (bubblewrap hides the denied directory), so
+    /// no read path can be below a denied entry. Thus the walk also goes
+    /// down to each read path that is not a write path, in its text form
+    /// and in its real form ([`resolve_path`]), and denies the entries next
+    /// to the way. An entry that contains only write paths is denied in the
+    /// two cases: a write path below a denied directory stays writable.
+    ///
+    /// A symbolic link is denied at its own path. A link whose real path
+    /// is, contains or is below the working directory, a read path or a
+    /// write path is not denied: bubblewrap also hides the target of a
+    /// denied link. The rules of the real path still apply to the target.
     ///
     /// The list is a snapshot, so an entry made after the start is not
     /// denied. Thus each path of [`CREDENTIAL_PATHS`] in `home` is also
     /// denied, also when it does not exist. A credential path that is a read
-    /// or write path, or that contains the working directory, is not denied.
-    pub fn add_deny_read_entries(&mut self, home: Option<&Path>) -> Result<()> {
+    /// or write path, or that contains a path of the walk, is not denied.
+    pub fn add_deny_read_entries(&mut self, home: Option<&Path>, nested_read: bool) -> Result<()> {
         let workdir = PathBuf::from(&self.workdir);
         let allowed = |path: &Path| {
             self.read
@@ -615,44 +668,65 @@ impl SandboxRules {
                 .chain(&self.write)
                 .any(|item| Path::new(item) == path)
         };
+        // The paths that cannot be below a denied entry.
+        let mut open = vec![workdir.clone()];
+        if !nested_read {
+            for path in self.read.iter().filter(|path| !self.write.contains(path)) {
+                push_forms(&mut open, Path::new(path));
+            }
+        }
+        let above_open = |path: &Path| open.iter().any(|item| item.starts_with(path));
+        // The paths with a rule, for the check of a symbolic link.
+        let mut ruled = Vec::new();
+        for path in std::iter::once(&self.workdir)
+            .chain(&self.read)
+            .chain(&self.write)
+        {
+            push_forms(&mut ruled, Path::new(path));
+        }
+        let leads_to_rule = |link: &Path| {
+            let real = resolve_path(link);
+            ruled
+                .iter()
+                .any(|path| path.starts_with(&real) || real.starts_with(path))
+        };
         let mut entries = Vec::new();
         for denied in &self.deny_read {
-            let mut dir = PathBuf::from(denied);
-            let Ok(below) = workdir.strip_prefix(&dir) else {
+            let root = PathBuf::from(denied);
+            if !above_open(&root) {
                 push_unique(&mut entries, denied.clone());
                 continue;
-            };
-            for part in below.components() {
-                if allowed(&dir) {
-                    break;
+            }
+            let mut dirs = std::collections::VecDeque::from([root]);
+            while let Some(dir) = dirs.pop_front() {
+                if allowed(&dir) || open.contains(&dir) {
+                    continue;
                 }
-                let next = dir.join(part);
-                let list = std::fs::read_dir(&dir).map_err(|source| CoreError::SandboxList {
+                let list_error = |source| CoreError::SandboxList {
                     path: dir.clone(),
                     source,
-                })?;
-                let mut names = Vec::new();
-                for entry in list {
-                    let entry = entry.map_err(|source| CoreError::SandboxList {
-                        path: dir.clone(),
-                        source,
-                    })?;
-                    let path = entry.path();
-                    if path != next && !allowed(&path) {
-                        names.push(text(&path)?);
+                };
+                let mut paths = Vec::new();
+                for entry in std::fs::read_dir(&dir).map_err(list_error)? {
+                    paths.push(entry.map_err(list_error)?.path());
+                }
+                paths.sort();
+                for path in paths {
+                    if allowed(&path) || open.contains(&path) {
+                        continue;
+                    }
+                    if above_open(&path) && path.is_dir() {
+                        dirs.push_back(path);
+                    } else if !(path.is_symlink() && leads_to_rule(&path)) {
+                        push_unique(&mut entries, text(&path)?);
                     }
                 }
-                names.sort();
-                for name in names {
-                    push_unique(&mut entries, name);
-                }
-                dir = next;
             }
         }
         if let Some(home) = home {
             for name in CREDENTIAL_PATHS {
                 let path = home.join(name);
-                if !allowed(&path) && !workdir.starts_with(&path) {
+                if !allowed(&path) && !above_open(&path) {
                     push_unique(&mut entries, text(&path)?);
                 }
             }
@@ -687,11 +761,40 @@ impl SandboxRules {
         self.write_file_entries = entries;
     }
 
-    /// Lets the agent read the `bd` program below the home directory:
-    /// `paths` is the result of [`bd_read_paths`]. Without read rules (no
-    /// home directory) the list stays the same. Call it before
+    /// Adds the rules that need the file system of the host, for the
+    /// sandbox `sandbox` of the agent on the system `os` (a value of
+    /// `std::env::consts::OS`): the read rules of the `bd` program
+    /// `bd_path`, the read rules of the agent program `command` on a system
+    /// of `program_read_systems`, and the list of the denied entries when
+    /// the sandbox uses `{deny_read_entries}`. `search` is the `PATH`. It
+    /// blocks the thread.
+    pub fn add_host_rules(
+        &mut self,
+        sandbox: Option<&SandboxDef>,
+        bd_path: &str,
+        command: &str,
+        search: Option<&OsStr>,
+        home: Option<&Path>,
+        os: &str,
+    ) -> Result<()> {
+        if let Some(home) = home {
+            self.allow_program(&program_read_paths(bd_path, search, home))?;
+            if sandbox.is_some_and(|sandbox| sandbox.reads_program(os)) {
+                self.allow_program(&program_read_paths(command, search, home))?;
+            }
+        }
+        if let Some(sandbox) = sandbox.filter(|sandbox| sandbox.uses(DENY_READ_ENTRIES_PLACEHOLDER))
+        {
+            self.add_deny_read_entries(home, sandbox.nested_read(os))?;
+        }
+        Ok(())
+    }
+
+    /// Lets the agent read a program below the home directory: `paths` is
+    /// the result of [`program_read_paths`]. Without read rules (no home
+    /// directory) the list stays the same. Call it before
     /// [`Self::add_deny_read_entries`].
-    pub fn allow_bd(&mut self, paths: &[PathBuf]) -> Result<()> {
+    pub fn allow_program(&mut self, paths: &[PathBuf]) -> Result<()> {
         if self.deny_read.is_empty() {
             return Ok(());
         }
@@ -749,6 +852,16 @@ fn add(list: &mut Vec<String>, path: &Path) -> Result<()> {
 fn push_unique(list: &mut Vec<String>, value: String) {
     if !list.contains(&value) {
         list.push(value);
+    }
+}
+
+/// Adds `path` and its real path ([`resolve_path`]) to `list`. It blocks
+/// the thread.
+fn push_forms(list: &mut Vec<PathBuf>, path: &Path) {
+    for form in [path.to_path_buf(), resolve_path(path)] {
+        if !list.contains(&form) {
+            list.push(form);
+        }
     }
 }
 
@@ -820,25 +933,25 @@ mod tests {
         bd_file(&root.join("first/bd"), 0o644);
         let path = bd_search(&[&root.join("first"), &root.join("absent"), &bin]);
 
-        let paths = bd_read_paths("bd", Some(&path), &home);
+        let paths = program_read_paths("bd", Some(&path), &home);
         assert_eq!(paths, vec![bin.join("bd")]);
         // `beads.bd_path` with a directory does not use the `PATH`.
         let direct = bin.join("bd");
         assert_eq!(
-            bd_read_paths(direct.to_str().unwrap(), None, &home),
+            program_read_paths(direct.to_str().unwrap(), None, &home),
             vec![bin.join("bd")]
         );
 
         let mut rules = bd_rules(Some(&home));
         let before = rules.read.clone();
-        rules.allow_bd(&paths).unwrap();
+        rules.allow_program(&paths).unwrap();
         let added: Vec<&String> = rules.read.iter().skip(before.len()).collect();
         assert_eq!(added, vec![bin.join("bd").to_str().unwrap()]);
         assert_eq!(rules.deny_read, vec![home.to_str().unwrap().to_owned()]);
 
         // Without read rules, the home directory is not denied.
         let mut rules = bd_rules(None);
-        rules.allow_bd(&paths).unwrap();
+        rules.allow_program(&paths).unwrap();
         assert!(rules.read.is_empty());
     }
 
@@ -852,18 +965,18 @@ mod tests {
         let path = bd_search(&[&bin, &home.join(".local/bin")]);
 
         assert_eq!(
-            bd_read_paths("bd", Some(&path), &home),
+            program_read_paths("bd", Some(&path), &home),
             Vec::<PathBuf>::new()
         );
         let direct = bin.join("bd");
-        assert!(bd_read_paths(direct.to_str().unwrap(), Some(&path), &home).is_empty());
+        assert!(program_read_paths(direct.to_str().unwrap(), Some(&path), &home).is_empty());
         // A program that does not exist, and no `PATH`.
-        assert!(bd_read_paths("bd-absent", Some(&path), &home).is_empty());
-        assert!(bd_read_paths("bd", None, &home).is_empty());
+        assert!(program_read_paths("bd-absent", Some(&path), &home).is_empty());
+        assert!(program_read_paths("bd", None, &home).is_empty());
 
         let mut rules = bd_rules(Some(&home));
         let before = rules.clone();
-        rules.allow_bd(&[]).unwrap();
+        rules.allow_program(&[]).unwrap();
         assert_eq!(rules, before);
     }
 
@@ -881,7 +994,7 @@ mod tests {
         symlink(share.join("bd-1.3.4"), share.join("current")).unwrap();
         let path = bd_search(&[&bin]);
 
-        let paths = bd_read_paths("bd", Some(&path), &home);
+        let paths = program_read_paths("bd", Some(&path), &home);
         assert_eq!(
             paths,
             vec![
@@ -891,7 +1004,7 @@ mod tests {
             ]
         );
         let mut rules = bd_rules(Some(&home));
-        rules.allow_bd(&paths).unwrap();
+        rules.allow_program(&paths).unwrap();
         for closed in [&bin, &share, &share.join("keyring"), &home.join(".local")] {
             assert!(!rules.read.contains(&closed.to_str().unwrap().to_owned()));
         }
@@ -901,7 +1014,7 @@ mod tests {
         std::fs::remove_file(bin.join("bd")).unwrap();
         symlink(root.join("opt/bd"), bin.join("bd")).unwrap();
         assert_eq!(
-            bd_read_paths("bd", Some(&path), &home),
+            program_read_paths("bd", Some(&path), &home),
             vec![bin.join("bd")]
         );
 
@@ -911,7 +1024,7 @@ mod tests {
         let linked = root.join("home-link");
         let path = bd_search(&[&linked.join(".local/bin")]);
         assert_eq!(
-            bd_read_paths("bd", Some(&path), &linked),
+            program_read_paths("bd", Some(&path), &linked),
             vec![linked.join(".local/bin/bd"), bin.join("bd")]
         );
 
@@ -919,7 +1032,7 @@ mod tests {
         symlink("loop-b", bin.join("loop-a")).unwrap();
         symlink("loop-a", bin.join("loop-b")).unwrap();
         let path = bd_search(&[&bin]);
-        assert!(bd_read_paths("loop-a", Some(&path), &home).is_empty());
+        assert!(program_read_paths("loop-a", Some(&path), &home).is_empty());
     }
 
     #[test]
@@ -1737,7 +1850,7 @@ mod tests {
     #[test]
     fn the_deny_entries_leave_out_the_ancestors_of_the_working_directory() {
         let (_dir, home, mut rules) = scratch_home();
-        rules.add_deny_read_entries(None).unwrap();
+        rules.add_deny_read_entries(None, true).unwrap();
         let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
         let mut expected = vec![
             path(".config"),
@@ -1795,7 +1908,7 @@ mod tests {
     fn a_working_directory_outside_the_denied_path_keeps_the_denied_path() {
         let (_dir, home, mut rules) = scratch_home();
         rules.workdir = "/srv/repo".to_owned();
-        rules.add_deny_read_entries(None).unwrap();
+        rules.add_deny_read_entries(None, true).unwrap();
         assert_eq!(rules.deny_read_entries, rules.deny_read);
         assert_eq!(rules.deny_read_entries[0], home.to_str().unwrap());
     }
@@ -1807,7 +1920,7 @@ mod tests {
         let missing = home.join("missing");
         rules.deny_read = vec![missing.to_str().unwrap().to_owned()];
         rules.workdir = missing.join("x").to_str().unwrap().to_owned();
-        let err = rules.add_deny_read_entries(Some(&home)).unwrap_err();
+        let err = rules.add_deny_read_entries(Some(&home), true).unwrap_err();
         assert!(
             matches!(&err, CoreError::SandboxList { path, .. } if *path == missing),
             "{err:?}"
@@ -1822,7 +1935,7 @@ mod tests {
         rules
             .read
             .push(home.join(".aws").to_str().unwrap().to_owned());
-        rules.add_deny_read_entries(Some(&home)).unwrap();
+        rules.add_deny_read_entries(Some(&home), true).unwrap();
         let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
         for name in CREDENTIAL_PATHS {
             let count = rules
@@ -1841,8 +1954,274 @@ mod tests {
             deny_read: vec![path(".config/gh/repo/denied")],
             ..SandboxRules::default()
         };
-        rules.add_deny_read_entries(Some(&home)).unwrap();
+        rules.add_deny_read_entries(Some(&home), true).unwrap();
         assert!(!rules.deny_read_entries.contains(&path(".config/gh")));
         assert!(rules.deny_read_entries.contains(&path(".kube")));
+    }
+
+    /// [`scratch_home`] with a `bd` program, a second tool, the data of
+    /// another application and the Dolt root of the session below `.local`.
+    fn scratch_home_with_bd() -> (tempfile::TempDir, PathBuf, SandboxRules) {
+        let (dir, home, mut rules) = scratch_home();
+        let dolt = home.join(".local/share/bdm/sessions/x/dolt");
+        std::fs::create_dir_all(&dolt).unwrap();
+        std::fs::create_dir_all(home.join(".config/gh")).unwrap();
+        for file in [".local/bin/bd", ".local/bin/other", ".local/share/keyring"] {
+            bd_file(&home.join(file), 0o755);
+        }
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        rules.write.push(text(&dolt));
+        rules.read.push(text(&dolt));
+        rules.read.push(text(&home.join(".local/bin/bd")));
+        (dir, home, rules)
+    }
+
+    #[test]
+    fn with_nested_read_a_directory_above_a_read_path_is_denied() {
+        let (_dir, home, mut rules) = scratch_home_with_bd();
+        rules.add_deny_read_entries(None, true).unwrap();
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        for denied in [".config", ".local"] {
+            assert!(rules.deny_read_entries.contains(&path(denied)), "{denied}");
+        }
+        let below = |dir: &str| {
+            let dir = home.join(dir);
+            rules
+                .deny_read_entries
+                .iter()
+                .any(|entry| Path::new(entry).starts_with(&dir) && Path::new(entry) != dir)
+        };
+        assert!(!below(".config") && !below(".local"));
+    }
+
+    #[test]
+    fn without_nested_read_no_read_path_is_below_a_denied_entry() {
+        let (_dir, home, mut rules) = scratch_home_with_bd();
+        rules.add_deny_read_entries(None, false).unwrap();
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        // The entries of the home directory, then the entries of each
+        // directory above a read path or above the working directory.
+        let mut expected = vec![
+            path(".netrc"),
+            path(".ssh"),
+            path(".zshrc"),
+            path("Documents"),
+        ];
+        if cfg!(unix) {
+            expected.push(path("link"));
+        }
+        expected.extend([
+            path(".config/gh"),
+            // Only a write path is below `share`, and a write path below a
+            // denied directory stays writable.
+            path(".local/share"),
+            path("Developer/notes.txt"),
+            path("Developer/other"),
+            path(".local/bin/other"),
+            path("Developer/2026/old"),
+            "/elsewhere".to_owned(),
+        ]);
+        assert_eq!(rules.deny_read_entries, expected);
+        for read in rules.read.iter().filter(|read| !rules.write.contains(read)) {
+            let above = rules
+                .deny_read_entries
+                .iter()
+                .find(|entry| Path::new(read).starts_with(entry));
+            assert_eq!(above, None, "{read}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_nested_read_the_real_path_of_a_read_path_is_not_below_a_denied_entry() {
+        use std::os::unix::fs::symlink;
+        let (_dir, home, mut rules) = scratch_home();
+        // The git configuration is a link into a directory of dot files.
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir_all(dotfiles.join("git")).unwrap();
+        std::fs::write(dotfiles.join("gitconfig"), "x").unwrap();
+        std::fs::write(dotfiles.join("zshrc"), "x").unwrap();
+        std::fs::remove_file(home.join(".gitconfig")).unwrap();
+        symlink("dotfiles/gitconfig", home.join(".gitconfig")).unwrap();
+        std::fs::remove_dir(home.join(".config/git")).unwrap();
+        symlink(dotfiles.join("git"), home.join(".config/git")).unwrap();
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+
+        let mut nested = rules.clone();
+        nested.add_deny_read_entries(None, true).unwrap();
+        assert!(nested.deny_read_entries.contains(&path("dotfiles")));
+
+        rules.add_deny_read_entries(None, false).unwrap();
+        let denied = |rel: &str| rules.deny_read_entries.contains(&path(rel));
+        assert!(denied("dotfiles/zshrc"));
+        for open in [
+            "dotfiles",
+            "dotfiles/gitconfig",
+            "dotfiles/git",
+            ".gitconfig",
+            ".config",
+            ".config/git",
+        ] {
+            assert!(!denied(open), "{open}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_to_a_path_with_a_rule_is_not_denied() {
+        use std::os::unix::fs::symlink;
+        for nested_read in [true, false] {
+            let (_dir, home, mut rules) = scratch_home();
+            // To the project root, to a directory above it, into it, and to
+            // a read path.
+            symlink(home.join("Developer/2026/bdd"), home.join("project")).unwrap();
+            symlink("Developer", home.join("dev")).unwrap();
+            symlink("Developer/2026/bdd/.bdm", home.join("trees")).unwrap();
+            symlink(".cargo", home.join("rust")).unwrap();
+            // To paths without a rule, and to nothing.
+            symlink("Documents", home.join("docs")).unwrap();
+            symlink("absent", home.join("broken")).unwrap();
+            rules.add_deny_read_entries(None, nested_read).unwrap();
+            let denied = |rel: &str| {
+                let path = home.join(rel).to_str().unwrap().to_owned();
+                rules.deny_read_entries.contains(&path)
+            };
+            for open in ["project", "dev", "trees", "rust"] {
+                assert!(!denied(open), "{open} with {nested_read}");
+            }
+            for closed in ["link", "docs", "broken", "Documents", ".ssh"] {
+                assert!(denied(closed), "{closed} with {nested_read}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_nested_read_a_credential_path_above_a_read_path_is_not_denied() {
+        let (_dir, home, mut rules) = scratch_home();
+        std::fs::create_dir_all(home.join(".aws")).unwrap();
+        for file in [".aws/config", ".aws/credentials"] {
+            std::fs::write(home.join(file), "x").unwrap();
+        }
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        rules.read.push(path(".aws/config"));
+
+        let mut nested = rules.clone();
+        nested.add_deny_read_entries(Some(&home), true).unwrap();
+        assert!(nested.deny_read_entries.contains(&path(".aws")));
+        assert!(!nested.deny_read_entries.contains(&path(".aws/credentials")));
+
+        rules.add_deny_read_entries(Some(&home), false).unwrap();
+        assert!(!rules.deny_read_entries.contains(&path(".aws")));
+        assert!(rules.deny_read_entries.contains(&path(".aws/credentials")));
+        assert!(!rules.deny_read_entries.contains(&path(".aws/config")));
+        // The other credential paths stay, also below a listed directory.
+        assert!(rules.deny_read_entries.contains(&path(".config/gh")));
+        assert!(rules.deny_read_entries.contains(&path(".kube")));
+    }
+
+    /// The host rules of a session in `~/Developer/2026/bdd` for the
+    /// built-in definition of `agent` on the system `os`, with `bd` and
+    /// `codex` in `~/.local/bin`.
+    fn host_rules(agent: &str, os: &str) -> (tempfile::TempDir, PathBuf, SandboxRules) {
+        let (dir, home, mut rules) = scratch_home_with_bd();
+        let bin = home.join(".local/bin");
+        bd_file(&bin.join("codex"), 0o755);
+        let def = crate::AgentDef::builtin(agent).unwrap().unwrap();
+        rules.deny_read = vec![home.to_str().unwrap().to_owned()];
+        rules.read.retain(|path| !path.ends_with("/bd"));
+        let search = bd_search(&[&bin]);
+        rules
+            .add_host_rules(
+                def.sandbox.as_ref(),
+                "bd",
+                &def.command,
+                Some(&search),
+                Some(&home),
+                os,
+            )
+            .unwrap();
+        (dir, home, rules)
+    }
+
+    #[test]
+    fn the_codex_rules_on_linux_have_no_read_path_below_a_denied_entry() {
+        let (_dir, home, rules) = host_rules("codex", "linux");
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        // Codex starts its program again in bubblewrap.
+        for program in [".local/bin/bd", ".local/bin/codex"] {
+            assert!(rules.read.contains(&path(program)), "{program}");
+        }
+        for read in rules.read.iter().filter(|read| !rules.write.contains(read)) {
+            let above = rules
+                .deny_read_entries
+                .iter()
+                .find(|entry| Path::new(read).starts_with(entry));
+            assert_eq!(above, None, "{read}");
+        }
+        for denied in [
+            ".ssh",
+            ".zshrc",
+            ".config/gh",
+            ".local/bin/other",
+            ".local/share",
+            ".kube",
+        ] {
+            assert!(rules.deny_read_entries.contains(&path(denied)), "{denied}");
+        }
+        // The ancestors of the working directory, as on each system.
+        for open in [".config", ".local", ".local/bin", "Developer"] {
+            assert!(!rules.deny_read_entries.contains(&path(open)), "{open}");
+        }
+    }
+
+    #[test]
+    fn the_codex_rules_on_macos_deny_the_directory_above_a_read_path() {
+        let (_dir, home, rules) = host_rules("codex", "macos");
+        let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        assert!(rules.read.contains(&path(".local/bin/bd")));
+        // Seatbelt does not start the Codex program again.
+        assert!(!rules.read.contains(&path(".local/bin/codex")));
+        for denied in [".config", ".local", ".ssh"] {
+            assert!(rules.deny_read_entries.contains(&path(denied)), "{denied}");
+        }
+        for below in [".config/git", ".local/bin/other", ".local/share"] {
+            assert!(!rules.deny_read_entries.contains(&path(below)), "{below}");
+        }
+        // A credential path is always in the list.
+        assert!(rules.deny_read_entries.contains(&path(".config/gh")));
+    }
+
+    #[test]
+    fn the_claude_rules_get_the_bd_program_and_no_list_of_entries() {
+        for os in ["linux", "macos"] {
+            let (_dir, home, rules) = host_rules("claude", os);
+            let path = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+            assert!(rules.read.contains(&path(".local/bin/bd")), "{os}");
+            assert!(!rules.read.contains(&path(".local/bin/codex")), "{os}");
+            assert!(rules.deny_read_entries.is_empty(), "{os}");
+            assert_eq!(rules.deny_read, vec![home.to_str().unwrap().to_owned()]);
+        }
+    }
+
+    #[test]
+    fn the_open_directories_are_above_the_read_paths_below_home() {
+        let (_dir, root, home) = bd_home();
+        let bin = home.join(".local/bin");
+        bd_file(&bin.join("bd"), 0o755);
+        std::fs::create_dir_all(home.join(".nvm/versions/bin")).unwrap();
+        let read = [
+            home.join(".gitconfig"),
+            home.join(".config/git"),
+            bin.join("bd"),
+            // A directory below a read path is readable, not only listed.
+            home.join(".nvm"),
+            home.join(".nvm/versions/bin/codex"),
+            root.join("opt/tool"),
+        ];
+        assert_eq!(
+            open_dirs(&read, &home),
+            vec![home.join(".config"), home.join(".local"), bin]
+        );
+        assert!(open_dirs(&[home.join(".cargo")], &home).is_empty());
     }
 }

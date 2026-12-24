@@ -2427,6 +2427,8 @@ have this table, `opencode.toml` does not. The table has these keys:
 | `config_flags` | Flags that set a configuration key, with the equivalent `<key>=<value>` argument, for example `"--enable" = "features.{value}=true"`. `refused_config` applies to them. |
 | `unix_socket_systems` | The systems (`std::env::consts::OS`) where `{unix_sockets}` lets a command connect to the Unix sockets of `agent.sandbox_sockets`. Needed with `{unix_sockets}`. |
 | `local_port_settings`, `local_port_systems` | The settings that merge into `settings` with `agent.sandbox_local_ports`, and the systems where they reach a local port. They need each other. |
+| `nested_read_systems` | The systems where a read path below a denied path of `{deny_read_entries}` opens. On the other systems, the list has no entry above a read path. It needs `{deny_read_entries}`. |
+| `program_read_systems` | The systems where the sandbox starts the program of the agent again inside the sandbox. There, a program below the home directory gets a read rule ("The read paths"). |
 
 The table needs `settings`, `config` or `args`. `bdm` puts `args` and the
 `config` arguments after the permission mode, the model and the effort, and
@@ -2646,8 +2648,8 @@ Without a home directory there are no read rules.
 
 A manual install on Linux puts `bd` in `~/.local/bin`, which the agent
 cannot read. Thus at each start and resume `bdm` finds the `bd` program
-(`bd_read_paths`): `beads.bd_path` when it has a directory, else the first
-executable file of that name in the directories of the `PATH` of `bdm`.
+(`program_read_paths`): `beads.bd_path` when it has a directory, else the
+first executable file of that name in the directories of the `PATH` of `bdm`.
 When the program is below the home directory, `allowRead` gets the program
 file. For a symbolic link, `allowRead` also gets each target below the home
 directory, up to the real file, each in its real directory. The rule does
@@ -2655,7 +2657,10 @@ not open the directory of the program: `~/.local/bin` holds the other tools
 of the user, and many of its entries are symbolic links into
 `~/.local/share`, which can hold keyrings and the data of other
 applications. For other tools below the home directory, the operator sets
-`agent.sandbox_read`.
+`agent.sandbox_read`. On a system of `program_read_systems`, the program of
+the agent (`agents.<id>.command`, else the `command` of the definition) gets
+the same read rule, because the sandbox starts this program again
+("The sandbox of Codex").
 
 **The file tools.** The sandbox fences only the Bash tool and its child
 processes. `blockFileToolReadsOutsideWorkingDirectories` and
@@ -2874,6 +2879,8 @@ config_flags = { "--enable" = "features.{value}=true" }
 env = ["CODEX_HOME"]
 args = ["--no-daemon", "--ask-for-approval", "never"]
 config_args = ["-c", "{key}={value}"]
+nested_read_systems = ["macos"]    # Seatbelt opens a read path below a denied directory
+program_read_systems = ["linux"]   # Codex starts its program again in bubblewrap
 
 [sandbox.config]
 default_permissions = "beadmux"
@@ -2945,8 +2952,9 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   and symbolic links, at the link path) except the next directory on the
   path. The walk stops at a directory that is a read or write path, for
   example the project root. An entry that is a read or write path is not
-  denied. An entry that contains a read or write path (`~/.config`,
-  `~/Library`) is denied, and the narrower path wins. `bdm` lists the
+  denied. In Seatbelt, an entry that contains a read or write path
+  (`~/.config`, `~/Library`) is denied, and the narrower path wins. The
+  rule for bubblewrap is below. `bdm` lists the
   directories at each start and resume. A listing error stops the start.
   The cost: the names in these ancestors stay visible (`ls ~` works). The
   limits: an entry that is made after the start is not denied, and the
@@ -2954,18 +2962,69 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   entries, but Codex applies glob entries after all other entries, so a
   glob also blocks the read paths in the same directory (`~/.cargo`). Thus
   the list has only literal paths. Nobody checked a size limit of Codex
-  for the list. All `-c` values are in the argument list of the start.
+  for the list. All `-c` values are in the argument list of the start,
+  and the profile is one argument. On Linux, one argument can have 32
+  pages at most (`MAX_ARG_STRLEN`, 128 KiB with pages of 4 KiB), so a
+  longer profile stops the start of Codex with `E2BIG`.
   To decrease the risk of the snapshot, the list always has the paths of
   `CREDENTIAL_PATHS` in the home directory, also when they do not exist:
   `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`, `~/.gnupg`,
   `~/.config/gh`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`,
   `~/.config/gcloud` and `~/.azure`. A credential path that is a read or
-  write path, or that contains the working directory, is not denied. The
+  write path, or that contains a path of the walk (the working directory,
+  and in bubblewrap a read path), is not denied. The
   list has each path one time. Codex accepts a `deny` of a missing path:
   a profile entry has no `missing_path_behavior` (no skip), Codex keeps the
   logical path when `canonicalize` fails, and the Seatbelt `literal` and
   `subpath` rules do not need the path (openai/codex 57a86aa,
   `core/src/config/permissions.rs`, `sandboxing/src/seatbelt.rs`).
+- In Seatbelt, the more specific path wins also below a `deny` entry. In
+  bubblewrap it does not: Codex 0.180 mounts an empty tmpfs on a denied
+  directory and a mask on a denied file (`linux-sandbox/src/bwrap.rs`,
+  `create_filesystem_plan`). Then it binds each write path below the
+  denied directory again, but no read path: with `:root = "read"`, the
+  only read mount is `--ro-bind / /`. A trial with Codex 0.180.0 and
+  bubblewrap 0.12.0 on Debian 13 showed the effect: with `"~/.local" =
+  "deny"` and `"~/.local/bin/bd" = "read"`, `bd` gives "Permission
+  denied", and `git` cannot read `~/.config/git`. Thus `codex.toml` has
+  `nested_read_systems = ["macos"]`, and `add_deny_read_entries` gets
+  `nested_read = false` on the other systems. There the walk goes down not
+  only to the working directory, but also to each read path that is not a
+  write path. In each directory on the way, it denies each entry except
+  the next directory on the way and the read and write paths, so no read
+  path is below a denied entry: `~/.config` and `~/.local` are not denied,
+  but `~/.config/gh` and `~/.local/share` are. The walk uses the text form
+  and the real form of each read path (`worktree::resolve_path`), because
+  a mount hides the real path: for `~/.gitconfig`, a link to
+  `~/dotfiles/gitconfig`, the list has the other entries of `~/dotfiles`
+  and not `~/dotfiles`. An entry that contains only write paths is denied
+  on each system, for example `~/.local/share` above the Dolt root. This
+  keeps the data directory of `bdm` below one deny, so the files of a
+  session that starts later stay denied. The cost on Linux: the names in
+  each directory above a read path are visible, and an entry that is made
+  there after the start is not denied. A user definition without
+  `nested_read_systems` gets the walk on each system.
+- For bubblewrap, Codex also masks the real path of each denied path
+  (`physical_denials` in `bwrap.rs`, `resolve_denied_path` in
+  `protocol/src/permissions/protected_targets.rs`), so a denied symbolic
+  link also hides its target. A link in a listed directory can go
+  to a path that the agent needs, for example `~/project` to the project
+  root. Thus `add_deny_read_entries` does not deny a symbolic link whose
+  real path is, contains or is below the working directory, a read path
+  or a write path. The rule applies on each system. The rules of the real
+  path apply to the target of the link. Nobody checked the two rules of
+  the source in a real session: the write path below a denied directory,
+  and the hidden target of a denied link.
+- On Linux, the sandbox helper of Codex runs bubblewrap, and the command
+  in bubblewrap is the Codex program again (`std::env::current_exe()` in
+  `linux-sandbox/src/linux_run_main.rs`). This inner program sets the
+  seccomp filter and then starts the command of the agent. A Codex program
+  in a denied directory gives `bwrap: execvp <path>: Permission denied`
+  for each command. Thus `codex.toml` has `program_read_systems =
+  ["linux"]`, and the program gets the read rule of "The read paths". An
+  npm package starts Codex through a script, and the real program is a
+  second file of the package. `bdm` does not find this file, so the
+  operator sets `agent.sandbox_read`, and `bdm doctor` shows a warning.
 - `git commit` in a worktree writes the administrative directory, which is
   a write path. Without an explicit entry, Codex adds the directory of a
   `.git` file as read-only.
@@ -3079,7 +3138,17 @@ a warning ("Local services"). Each sandboxed agent gives a note
 that names the files of `sandbox.ignored_files` that exist in the project
 root, for example `.claude/settings.json`, `.mcp.json` and `CLAUDE.md`. A
 `bd` program below the home directory gives a note with the paths that the
-sandbox allows ("The read paths"). A note does not change the exit code.
+sandbox allows ("The read paths"). On a system of `program_read_systems`,
+the program of the agent below the home directory gives the same note.
+When that program is a script (the file starts with `#!`) and is not below
+a path of `agent.sandbox_read`, a warning tells the operator to open the
+directory of the program that the script starts. For an agent with
+`{deny_read_entries}` on a system that is not in `nested_read_systems`, a
+note names the directories above the read paths below the home directory
+(`sandbox::open_dirs`), because the commands can see the names in them.
+`doctor::home_notes` makes these notes from `~/.gitconfig`, `~/.config/git`,
+`~/.cargo`, `~/.rustup`, `agent.sandbox_read` and the two programs. A note
+does not change the exit code.
 
 **Limits.**
 

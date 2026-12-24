@@ -73,6 +73,8 @@ const BUILTIN: &[(&str, &str)] = &[
 /// config_args = ["-c", "{key}={value}"]  # needed with [sandbox.config]
 /// unix_socket_systems = ["macos"]   # needed with {unix_sockets}
 /// local_port_systems = ["macos"]    # needed with [sandbox.local_port_settings]
+/// nested_read_systems = ["macos"]   # optional, needs {deny_read_entries}
+/// program_read_systems = ["linux"]  # optional
 /// [sandbox.settings.sandbox]        # merged into the settings file
 /// enabled = true
 /// filesystem.allowWrite = ["{write_paths}"]
@@ -283,9 +285,33 @@ pub struct SandboxDef {
     /// local port.
     #[serde(default)]
     pub local_port_systems: Vec<String>,
+    /// The systems where a read path below a denied path of
+    /// `{deny_read_entries}` opens: the narrower path wins. On the other
+    /// systems the deny wins, so the list has no entry above a read path
+    /// ([`crate::agent::sandbox::SandboxRules::add_deny_read_entries`]).
+    #[serde(default)]
+    pub nested_read_systems: Vec<String>,
+    /// The systems where the sandbox starts the program of the agent again
+    /// inside the sandbox. There, a program below the home directory gets a
+    /// read rule for its file and for the targets of its symbolic links
+    /// ([`crate::agent::sandbox::program_read_paths`]).
+    #[serde(default)]
+    pub program_read_systems: Vec<String>,
 }
 
 impl SandboxDef {
+    /// True when a read path below a denied path opens on the system `os`
+    /// (a value of `std::env::consts::OS`).
+    pub fn nested_read(&self, os: &str) -> bool {
+        self.nested_read_systems.iter().any(|system| system == os)
+    }
+
+    /// True when the sandbox must read the program of the agent on the
+    /// system `os`.
+    pub fn reads_program(&self, os: &str) -> bool {
+        self.program_read_systems.iter().any(|system| system == os)
+    }
+
     /// True when `settings` or `config` has the list placeholder
     /// `placeholder`, as an array element or as a table key.
     pub fn uses(&self, placeholder: &str) -> bool {
@@ -379,6 +405,11 @@ impl SandboxDef {
                     .to_string(),
             );
         }
+        if !self.nested_read_systems.is_empty() && !self.uses(DENY_READ_ENTRIES_PLACEHOLDER) {
+            return Err(
+                "sandbox.nested_read_systems needs the placeholder {deny_read_entries}".to_string(),
+            );
+        }
         let template_ok = ["{key}", "{value}"]
             .iter()
             .all(|p| self.config_args.iter().any(|arg| arg.contains(p)));
@@ -403,6 +434,8 @@ impl SandboxDef {
             ("refused_config", &self.refused_config),
             ("unix_socket_systems", &self.unix_socket_systems),
             ("local_port_systems", &self.local_port_systems),
+            ("nested_read_systems", &self.nested_read_systems),
+            ("program_read_systems", &self.program_read_systems),
         ];
         for (name, list) in lists {
             if list.iter().any(|value| value.trim().is_empty()) {
@@ -1459,6 +1492,19 @@ mod tests {
         assert!(codex.mount_points.is_empty());
         assert!(codex.unix_socket_systems.is_empty());
         assert!(codex.local_port_settings.is_empty());
+        // Seatbelt opens a read path below a denied directory, bubblewrap
+        // does not. Codex starts its program again only in bubblewrap.
+        assert!(codex.uses(DENY_READ_ENTRIES_PLACEHOLDER));
+        assert!(codex.nested_read("macos") && !codex.nested_read("linux"));
+        assert!(codex.reads_program("linux") && !codex.reads_program("macos"));
+        let claude = AgentDef::builtin("claude")
+            .unwrap()
+            .unwrap()
+            .sandbox
+            .unwrap();
+        assert!(!claude.uses(DENY_READ_ENTRIES_PLACEHOLDER));
+        assert!(claude.nested_read_systems.is_empty());
+        assert!(!claude.reads_program("linux"));
         let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
         assert!(opencode.sandbox.is_none());
 
@@ -1573,6 +1619,17 @@ mod tests {
                     "[sandbox]\nlocal_port_systems = [\"macos\"]\n",
                 ),
                 "sandbox.local_port_settings and sandbox.local_port_systems need each other",
+            ),
+            (
+                SANDBOXED.replace(
+                    "[sandbox]\n",
+                    "[sandbox]\nnested_read_systems = [\"macos\"]\n",
+                ),
+                "sandbox.nested_read_systems needs the placeholder {deny_read_entries}",
+            ),
+            (
+                SANDBOXED.replace("[sandbox]\n", "[sandbox]\nprogram_read_systems = [\"\"]\n"),
+                "sandbox.program_read_systems has an empty element",
             ),
             (
                 format!("{SANDBOXED}[sandbox.local_port_settings.box]\non = 1\n"),

@@ -15,7 +15,11 @@
 //! gives a note that names the files of its `sandbox.ignored_files` that
 //! exist in the project root, for example `.claude/settings.json`. A `bd`
 //! program below the home directory gives a note with the paths that the
-//! sandbox allows.
+//! sandbox allows. The program of an agent gives the same note on a system
+//! where its sandbox starts the program again (Codex on Linux), and a
+//! warning when the program is a script. On a system where the sandbox of
+//! an agent cannot open a read path below a denied directory, a note names
+//! the directories whose names the commands can see.
 //!
 //! The command also shows `gh` and `gh auth status`. Only `bdm pr`, `bdm
 //! prs`, `bdm review <number>` and the `u` key of the TUI need `gh`, so a
@@ -29,12 +33,18 @@ use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use beadmux_beads::{BdCli, BdCliConfig};
-use beadmux_core::agent::def::SandboxDef;
+use beadmux_core::agent::def::{DENY_READ_ENTRIES_PLACEHOLDER, SandboxDef};
 use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
-use beadmux_core::agent::sandbox::{BdServer, bd_read_paths, expand_home, home_dir, socket_paths};
+use beadmux_core::agent::sandbox::{
+    BdServer, HOME_READ_PATHS, expand_home, home_dir, open_dirs, program_read_paths, socket_paths,
+};
 use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
+
+/// The system of this build, as in `sandbox.*_systems` of an agent
+/// definition.
+const OS: &str = std::env::consts::OS;
 
 /// Runs the command.
 pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
@@ -93,8 +103,27 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         let home = home_dir();
         if let Some(home) = &home {
             let search = std::env::var_os("PATH");
-            let allowed = bd_read_paths(&config.beads.bd_path, search.as_deref(), home);
+            let allowed = program_read_paths(&config.beads.bd_path, search.as_deref(), home);
             notes.extend(bd_note(&allowed));
+            // The read paths below the home directory of each session.
+            let mut read: Vec<PathBuf> =
+                HOME_READ_PATHS.iter().map(|name| home.join(name)).collect();
+            let extra: Vec<PathBuf> = config
+                .agent
+                .sandbox_read
+                .iter()
+                .filter_map(|path| expand_home(path, Some(home)).ok())
+                .collect();
+            read.extend(extra.iter().cloned());
+            read.extend(allowed);
+            for def in &sandboxed {
+                let command = config.agent_config(&def.id).command;
+                let command = command.as_deref().unwrap_or(&def.command);
+                let program = program_read_paths(command, search.as_deref(), home);
+                let home_notes = home_notes(def, &program, &read, &extra, home, OS);
+                warnings.extend(home_notes.warning);
+                notes.extend(home_notes.notes);
+            }
         }
         sockets = config
             .agent
@@ -106,7 +135,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             &sandboxed,
             !sockets.is_empty(),
             config.agent.sandbox_local_ports,
-            std::env::consts::OS,
+            OS,
         ));
         if let Ok((workspace, _)) = &workspace
             && let Some(server) = BdServer::of_workspace(workspace)
@@ -215,7 +244,7 @@ fn socket_text(socket: &Path, home: Option<&Path>) -> String {
 }
 
 /// The note for a `bd` program below the home directory. `allowed` is the
-/// result of [`bd_read_paths`]: the only paths of the program that a
+/// result of [`program_read_paths`]: the only paths of the program that a
 /// sandboxed session can read.
 fn bd_note(allowed: &[PathBuf]) -> Option<String> {
     if allowed.is_empty() {
@@ -230,6 +259,90 @@ fn bd_note(allowed: &[PathBuf]) -> Option<String> {
          only. For other tools below the home directory, use agent.sandbox_read",
         list.join(", ")
     ))
+}
+
+/// The notes and the warning of [`home_notes`].
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HomeNotes {
+    notes: Vec<String>,
+    warning: Option<String>,
+}
+
+/// What the sandbox of `def` does with the home directory on the system
+/// `os`, next to the rules of each agent:
+///
+/// - On a system where the sandbox starts the program of the agent again
+///   (`sandbox.program_read_systems`), a note names the read paths of a
+///   program below the home directory. `program` is the result of
+///   [`program_read_paths`] for the command of the agent. A program that is
+///   a script, for example of a Node.js package, starts another program.
+///   `bdm` does not know that program, so a warning tells the operator to
+///   open its directory. A script below a path of `extra` (the setting
+///   `agent.sandbox_read`) gives no warning.
+/// - On a system where the sandbox cannot open a read path below a denied
+///   directory (`{deny_read_entries}` without `sandbox.nested_read_systems`),
+///   a note names the directories that `bdm` does not deny for the read
+///   paths `read` and `program` ([`open_dirs`]).
+fn home_notes(
+    def: &AgentDef,
+    program: &[PathBuf],
+    read: &[PathBuf],
+    extra: &[PathBuf],
+    home: &Path,
+    os: &str,
+) -> HomeNotes {
+    let Some(sandbox) = &def.sandbox else {
+        return HomeNotes::default();
+    };
+    let name = &def.name;
+    let list = |paths: &[PathBuf]| -> String {
+        let texts: Vec<String> = paths.iter().map(|item| path(item)).collect();
+        texts.join(", ")
+    };
+    let mut out = HomeNotes::default();
+    let program = if sandbox.reads_program(os) {
+        program
+    } else {
+        &[]
+    };
+    if let Some(file) = program.last() {
+        out.notes.push(format!(
+            "the program of {name} is below the home directory. On {os}, the sandbox of {name} \
+             starts this program again, so the sandbox of a bead session allows the read of {}",
+            list(program)
+        ));
+        if is_script(file) && !extra.iter().any(|dir| file.starts_with(dir)) {
+            out.warning = Some(format!(
+                "the program of {name}, {}, is a script. On {os}, the sandbox of {name} must \
+                 read the program that this script starts. When that program is below the home \
+                 directory, add its directory to agent.sandbox_read, for example ~/.nvm",
+                path(file)
+            ));
+        }
+    }
+    if sandbox.uses(DENY_READ_ENTRIES_PLACEHOLDER) && !sandbox.nested_read(os) {
+        let mut all = read.to_vec();
+        all.extend(program.iter().cloned());
+        let dirs = open_dirs(&all, home);
+        if !dirs.is_empty() {
+            out.notes.push(format!(
+                "on {os}, the sandbox of {name} cannot open a read path below a denied \
+                 directory. Thus the commands of {name} can see the names in these directories, \
+                 but cannot read the other entries: {}",
+                list(&dirs)
+            ));
+        }
+    }
+    out
+}
+
+/// True when the file `path` starts with `#!`.
+fn is_script(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut start = [0u8; 2];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| start == *b"#!")
 }
 
 /// The note that names the files of `sandbox.ignored_files` of `def` that
@@ -642,6 +755,103 @@ note: a note
                  tools below the home directory, use agent.sandbox_read"
             )
         );
+    }
+
+    #[test]
+    fn the_home_notes_name_the_program_of_codex_and_the_open_directories_on_linux() {
+        let claude = AgentDef::builtin("claude").unwrap().unwrap();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("codex"), b"\x7fELF").unwrap();
+        let read = [home.join(".config/git"), home.join(".cargo")];
+        let program = [bin.join("codex")];
+        let text = |rel: &str| home.join(rel).display().to_string();
+
+        let linux = home_notes(&codex, &program, &read, &[], &home, "linux");
+        assert_eq!(linux.warning, None);
+        assert_eq!(
+            linux.notes,
+            [
+                format!(
+                    "the program of Codex is below the home directory. On linux, the sandbox of \
+                     Codex starts this program again, so the sandbox of a bead session allows \
+                     the read of {}",
+                    text(".local/bin/codex")
+                ),
+                format!(
+                    "on linux, the sandbox of Codex cannot open a read path below a denied \
+                     directory. Thus the commands of Codex can see the names in these \
+                     directories, but cannot read the other entries: {}, {}, {}",
+                    text(".config"),
+                    text(".local"),
+                    text(".local/bin")
+                ),
+            ]
+        );
+        // A program outside the home directory gives only the second note.
+        let outside = home_notes(&codex, &[], &read, &[], &home, "linux");
+        assert_eq!(outside.notes.len(), 1, "{outside:?}");
+        assert!(outside.notes[0].ends_with(&text(".config")), "{outside:?}");
+        // No directory is above a read path: no note.
+        let top = [home.join(".cargo")];
+        assert_eq!(
+            home_notes(&codex, &[], &top, &[], &home, "linux"),
+            HomeNotes::default()
+        );
+        // Seatbelt opens a read path below a denied directory, and Codex
+        // does not start its program again there. The sandbox of Claude
+        // Code denies the home directory itself.
+        assert_eq!(
+            home_notes(&codex, &program, &read, &[], &home, "macos"),
+            HomeNotes::default()
+        );
+        for os in ["linux", "macos"] {
+            assert_eq!(
+                home_notes(&claude, &program, &read, &[], &home, os),
+                HomeNotes::default()
+            );
+        }
+    }
+
+    #[test]
+    fn a_script_as_the_program_of_codex_gives_a_warning_on_linux() {
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let node = home.join(".nvm/versions/node/v22");
+        let script = node.join("lib/node_modules/@openai/codex/bin/codex.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "#!/usr/bin/env node\n").unwrap();
+        // The link `bin/codex` and its target, as `program_read_paths` gives
+        // them.
+        let program = [node.join("bin/codex"), script.clone()];
+
+        let notes = home_notes(&codex, &program, &[], &[], &home, "linux");
+        assert_eq!(
+            notes.warning,
+            Some(format!(
+                "the program of Codex, {}, is a script. On linux, the sandbox of Codex must \
+                 read the program that this script starts. When that program is below the home \
+                 directory, add its directory to agent.sandbox_read, for example ~/.nvm",
+                script.display()
+            ))
+        );
+        assert_eq!(notes.notes.len(), 2, "{notes:?}");
+        // The operator opened the directory of the script.
+        let extra = [home.join(".nvm")];
+        let notes = home_notes(&codex, &program, &extra, &extra, &home, "linux");
+        assert_eq!(notes.warning, None);
+        // The directories below `~/.nvm` are readable, so no note names them.
+        assert_eq!(notes.notes.len(), 1, "{notes:?}");
+        assert_eq!(
+            home_notes(&codex, &program, &[], &[], &home, "macos"),
+            HomeNotes::default()
+        );
+        assert!(!is_script(&home.join("absent")));
+        assert!(!is_script(&home));
     }
 
     #[test]
