@@ -793,8 +793,8 @@ note: a note
         );
         // A program outside the home directory gives only the second note.
         let outside = home_notes(&codex, &[], &read, &[], &home, "linux");
-        assert_eq!(outside.notes.len(), 1, "{outside:?}");
-        assert!(outside.notes[0].ends_with(&text(".config")), "{outside:?}");
+        assert_eq!(outside.notes.len(), 1);
+        assert!(outside.notes[0].ends_with(&text(".config")));
         // No directory is above a read path: no note.
         let top = [home.join(".cargo")];
         assert_eq!(
@@ -839,13 +839,13 @@ note: a note
                 script.display()
             ))
         );
-        assert_eq!(notes.notes.len(), 2, "{notes:?}");
+        assert_eq!(notes.notes.len(), 2);
         // The operator opened the directory of the script.
         let extra = [home.join(".nvm")];
         let notes = home_notes(&codex, &program, &extra, &extra, &home, "linux");
         assert_eq!(notes.warning, None);
         // The directories below `~/.nvm` are readable, so no note names them.
-        assert_eq!(notes.notes.len(), 1, "{notes:?}");
+        assert_eq!(notes.notes.len(), 1);
         assert_eq!(
             home_notes(&codex, &program, &[], &[], &home, "macos"),
             HomeNotes::default()
