@@ -1,0 +1,16 @@
+#cloud-config
+# System packages for one bdm machine. The user tools come from provision.sh.
+package_update: true
+packages:
+  - bubblewrap
+  - build-essential
+  - ca-certificates
+  - curl
+  - gh
+  - git
+  - jq
+  - libssl-dev
+  - pkg-config
+  - ripgrep
+  - socat
+  - tmux
