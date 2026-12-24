@@ -2515,6 +2515,7 @@ mod tests {
         rules.deny_read_entries = ["/home/u/.ssh", "/home/u/.zshrc", "/repo/.git/objects"]
             .map(str::to_owned)
             .to_vec();
+        rules.write_file_entries = vec!["/repo/.beads.gate.lock/.git".to_owned()];
         rules.env.push("CODEX_HOME".to_owned());
         let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
         req.sandbox = Some(&rules);
@@ -2538,6 +2539,7 @@ mod tests {
             "/repo/.beads/config.yaml" = "read"
             "/repo/.beads" = "write"
             "/repo/.git/objects" = "write"
+            "/repo/.beads.gate.lock/.git" = "write"
             "/home/u/repo" = "read"
             "/home/u/.cargo" = "read"
             "/home/u/.ssh" = "deny"

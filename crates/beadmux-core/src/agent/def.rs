@@ -175,16 +175,22 @@ pub struct AgentDef {
 /// placeholder in this order. The order follows the rules of
 /// [`crate::agent::sandbox::SandboxRules`]: a denied write wins over a
 /// write, a write includes a read, and a read wins over a denied read.
-pub const SANDBOX_LIST_PLACEHOLDERS: [&str; 8] = [
+pub const SANDBOX_LIST_PLACEHOLDERS: [&str; 9] = [
     "{workdir}",
     "{deny_write_paths}",
     "{write_paths}",
+    WRITE_FILE_ENTRIES_PLACEHOLDER,
     "{read_paths}",
     "{deny_read_paths}",
     DENY_READ_ENTRIES_PLACEHOLDER,
     "{domains}",
     "{unix_sockets}",
 ];
+
+/// The placeholder of the protected names of Codex below the write paths that
+/// are files ([`crate::agent::sandbox::SandboxRules::write_file_entries`]).
+/// `bdm` fills this list only on Linux.
+pub const WRITE_FILE_ENTRIES_PLACEHOLDER: &str = "{write_file_entries}";
 
 /// The placeholder of the deny list without the ancestors of the working
 /// directory ([`crate::agent::sandbox::SandboxRules::deny_read_entries`]).
