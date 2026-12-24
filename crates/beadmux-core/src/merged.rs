@@ -430,7 +430,7 @@ esac
         tree: &Worktree,
     ) -> u32 {
         let check = cache.state_check(runner, root, None, scope).await.unwrap();
-        check.run(tree).await.unwrap().unmerged_commits
+        check.run(tree, &[]).await.unwrap().unmerged_commits
     }
 
     /// Makes a worktree for the bead `id` with one commit for each text.

@@ -1198,8 +1198,13 @@ impl StateCheck {
     /// commits that are not merged. `--cherry-pick` leaves out a commit whose
     /// change the base branch has, and each `^<head>` the commits of a
     /// merged pull request ([`StateCheck::use_merged`]). Both calls use
-    /// `--no-optional-locks` and a short time limit.
-    pub(crate) async fn run(&self, tree: &Worktree) -> Result<WorktreeCounts> {
+    /// `--no-optional-locks` and a short time limit. The mount point files
+    /// at `mount_points` do not count ([`mount_point_files`]).
+    pub(crate) async fn run(
+        &self,
+        tree: &Worktree,
+        mount_points: &[PathBuf],
+    ) -> Result<WorktreeCounts> {
         let unusable = |reason: &str| CoreError::WorktreeState {
             path: tree.path.clone(),
             reason: reason.to_owned(),
@@ -1228,7 +1233,10 @@ impl StateCheck {
             "--untracked-files=all".into(),
             "--ignore-submodules=dirty".into(),
         ]);
-        let status = GitStatus::parse(&run_git(&tree.path, &status, STATE_TIMEOUT).await?);
+        let text = run_git(&tree.path, &status, STATE_TIMEOUT).await?;
+        // `--work-tree` makes the paths of git relative to `tree.path`.
+        let skip = mount_point_files(&tree.path, mount_points).await?;
+        let status = GitStatus::parse(&text, &skip);
         let mut count = pinned.to_vec();
         count.extend([
             "rev-list".into(),
@@ -1260,15 +1268,34 @@ impl StateCheck {
 }
 
 /// Reads the git state of the project root with one `git status` call,
-/// with `--no-optional-locks` and the time limit of a state check.
-pub(crate) async fn root_state(project_root: &Path) -> Result<RootState> {
-    let text = project_git::status_text(project_root).await?;
-    Ok(parse_root_status(&text))
+/// with `--no-optional-locks` and the time limit of a state check. The
+/// mount point files at `mount_points` do not count
+/// ([`mount_point_files`]).
+pub(crate) async fn root_state(project_root: &Path, mount_points: &[PathBuf]) -> Result<RootState> {
+    let status = project_git::root_status(project_root, mount_points).await?;
+    Ok(status.root_state())
 }
 
-/// Parses `git status --porcelain=v2 -z --branch`.
-fn parse_root_status(text: &str) -> RootState {
-    GitStatus::parse(text).root_state()
+/// The mount point files at `points` now, as `git status` writes them in
+/// the worktree with the top directory `top`: relative to `top`. A mount
+/// point file is an empty regular file that the sandbox of an agent makes
+/// while a command runs (`sandbox.mount_points` of the agent definition,
+/// ARCHITECTURE 8.13). A state check does not count it as an untracked
+/// file. A path outside `top` gives no entry.
+pub(crate) async fn mount_point_files(top: &Path, points: &[PathBuf]) -> Result<Vec<String>> {
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (top, points) = (top.to_path_buf(), points.to_vec());
+    blocking(move || {
+        let files = points.iter().filter_map(|point| {
+            let meta = std::fs::symlink_metadata(point).ok()?;
+            let path = point.strip_prefix(&top).ok()?.to_str()?;
+            (meta.is_file() && meta.len() == 0).then(|| path.to_owned())
+        });
+        Ok(files.collect())
+    })
+    .await
 }
 
 /// Reads the git directories of a session for its sandbox. Outside git, a
@@ -1777,7 +1804,7 @@ prunable gitdir file points to non-existent location
         let text = "# branch.oid 4f2a\0# branch.head bead/x-2\0\
                     # branch.upstream origin/x\0# branch.ab +1 -0\0\
                     1 .M N... 100644 100644 100644 a a src/lib.rs\0? notes.txt\0";
-        let state = parse_root_status(text);
+        let state = GitStatus::parse(text, &[]).root_state();
         assert_eq!(
             state,
             RootState {
@@ -1785,7 +1812,8 @@ prunable gitdir file points to non-existent location
                 uncommitted: 2,
             }
         );
-        let detached = parse_root_status("# branch.oid 4f2a\0# branch.head (detached)\0");
+        let detached =
+            GitStatus::parse("# branch.oid 4f2a\0# branch.head (detached)\0", &[]).root_state();
         assert_eq!(
             detached,
             RootState {
@@ -1823,7 +1851,7 @@ prunable gitdir file points to non-existent location
     }
 
     async fn check(root: &Path, tree: &Worktree, base: Option<&str>) -> Result<WorktreeCounts> {
-        StateCheck::load(root, base).await?.run(tree).await
+        StateCheck::load(root, base).await?.run(tree, &[]).await
     }
 
     async fn counts(root: &Path, tree: &Worktree) -> (u32, u32, u32) {
@@ -2177,7 +2205,7 @@ prunable gitdir file points to non-existent location
     async fn count_with(root: &Path, tree: &Worktree, merged: &Merged) -> Result<u32> {
         let mut check = StateCheck::load(root, None).await?;
         check.use_merged(root, merged).await?;
-        Ok(check.run(tree).await?.unmerged_commits)
+        Ok(check.run(tree, &[]).await?.unmerged_commits)
     }
 
     /// The commit count with the heads `heads` of pull requests that were
@@ -2764,7 +2792,7 @@ prunable gitdir file points to non-existent location
     async fn the_root_state_counts_the_files_of_the_project_root_only() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
-        let clean = root_state(&root).await.unwrap();
+        let clean = root_state(&root, &[]).await.unwrap();
         assert_eq!(
             (clean.branch.as_deref(), clean.uncommitted),
             (Some("main"), 0)
@@ -2777,13 +2805,74 @@ prunable gitdir file points to non-existent location
         std::fs::write(root.join("README.md"), "changed\n").unwrap();
         std::fs::write(root.join("notes.txt"), "x\n").unwrap();
         run(&root, &["switch", "-q", "-c", "topic"]);
-        let state = root_state(&root).await.unwrap();
+        let state = root_state(&root, &[]).await.unwrap();
         assert_eq!(
             (state.branch.as_deref(), state.uncommitted),
             (Some("topic"), 2)
         );
 
-        assert!(root_state(dir.path()).await.is_err());
+        assert!(root_state(dir.path(), &[]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_check_does_not_count_the_mount_point_files_of_a_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None)
+            .await
+            .unwrap();
+        let top = &tree.worktree.path;
+        let names = [
+            ".mcp.json",
+            ".claude/skills",
+            ".bashrc",
+            ".vscode",
+            ".idea",
+            ".gitconfig",
+            ".zshrc",
+        ];
+        let points: Vec<PathBuf> = names.iter().map(|name| tree.workdir.join(name)).collect();
+        for sub in [".claude", ".vscode", "sub"] {
+            std::fs::create_dir(top.join(sub)).unwrap();
+        }
+        // The mount point files: empty files that git does not track.
+        std::fs::write(top.join(".mcp.json"), "").unwrap();
+        std::fs::write(top.join(".claude/skills"), "").unwrap();
+        // These files are not mount point files: a file with content, a
+        // file in a directory, a symbolic link, an empty file with another
+        // name or in another directory, and a file that git tracks.
+        std::fs::write(top.join(".bashrc"), "x\n").unwrap();
+        std::fs::write(top.join(".vscode/settings.json"), "").unwrap();
+        std::os::unix::fs::symlink(".mcp.json", top.join(".idea")).unwrap();
+        std::fs::write(top.join("empty.txt"), "").unwrap();
+        std::fs::write(top.join("sub/.mcp.json"), "").unwrap();
+        std::fs::write(top.join(".gitconfig"), "").unwrap();
+        run(top, &["add", ".gitconfig"]);
+
+        let check = StateCheck::load(&root, None).await.unwrap();
+        let state = check.run(&tree.worktree, &points).await.unwrap();
+        assert_eq!((state.changed_files, state.untracked_files), (1, 5));
+        // Without the mount points, each file counts.
+        assert_eq!(counts(&root, &tree.worktree).await, (1, 7, 0));
+
+        // The project root has the same rule.
+        std::fs::write(root.join(".mcp.json"), "").unwrap();
+        std::fs::write(root.join("notes.txt"), "").unwrap();
+        let points = [root.join(".mcp.json"), root.join(".bashrc")];
+        assert_eq!(root_state(&root, &points).await.unwrap().uncommitted, 1);
+        assert_eq!(root_state(&root, &[]).await.unwrap().uncommitted, 2);
+
+        // git writes the paths relative to the top directory. A path that
+        // does not exist and a path outside the worktree give no entry.
+        let points = [
+            top.join("sub/.mcp.json"),
+            top.join(".zshrc"),
+            root.join(".mcp.json"),
+        ];
+        assert_eq!(
+            mount_point_files(top, &points).await.unwrap(),
+            ["sub/.mcp.json"]
+        );
     }
 
     #[tokio::test]

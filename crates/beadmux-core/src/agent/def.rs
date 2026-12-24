@@ -69,6 +69,7 @@ const BUILTIN: &[(&str, &str)] = &[
 /// env = []                          # more variables that pass `bdm agent-exec`
 /// args = []                         # more arguments of a sandboxed start
 /// ignored_files = [".mcp.json"]     # project files that a sandboxed session does not load
+/// mount_points = [".mcp.json"]      # empty files of the sandbox that a state check does not count
 /// config_args = ["-c", "{key}={value}"]  # needed with [sandbox.config]
 /// unix_socket_systems = ["macos"]   # needed with {unix_sockets}
 /// local_port_systems = ["macos"]    # needed with [sandbox.local_port_settings]
@@ -228,6 +229,13 @@ pub struct SandboxDef {
     /// that exist.
     #[serde(default)]
     pub ignored_files: Vec<String>,
+    /// The names of the mount point files of the sandbox, relative to the
+    /// working directory of the session. While a command runs, the sandbox
+    /// can make an empty file at each name that does not exist, for a path
+    /// that the command cannot write. A state check does not count such a
+    /// file ([`crate::worktree::mount_point_files`]).
+    #[serde(default)]
+    pub mount_points: Vec<String>,
     /// Network domains that each sandboxed session of the agent can reach.
     #[serde(default)]
     pub domains: Vec<String>,
@@ -387,6 +395,7 @@ impl SandboxDef {
         let lists = [
             ("args", &self.args),
             ("ignored_files", &self.ignored_files),
+            ("mount_points", &self.mount_points),
             ("domains", &self.domains),
             ("env", &self.env),
             ("refused_permission_modes", &self.refused_permission_modes),
@@ -422,10 +431,15 @@ impl SandboxDef {
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)))
         };
-        if let Some(path) = self.ignored_files.iter().find(|p| !plain_relative(p)) {
-            return Err(format!(
-                "sandbox.ignored_files has {path:?}, which is not a relative path without . and .."
-            ));
+        for (name, list) in [
+            ("ignored_files", &self.ignored_files),
+            ("mount_points", &self.mount_points),
+        ] {
+            if let Some(path) = list.iter().find(|p| !plain_relative(p)) {
+                return Err(format!(
+                    "sandbox.{name} has {path:?}, which is not a relative path without . and .."
+                ));
+            }
         }
         let tables = [
             ("settings", &self.settings),
@@ -1395,6 +1409,7 @@ mod tests {
             serde_json::json!({ "box": { "on": true, "paths": ["/fixed", "{write_paths}"] } })
         );
         assert!(sandbox.ignored_files.is_empty());
+        assert!(sandbox.mount_points.is_empty());
         let claude = claude().sandbox.unwrap();
         assert_eq!(claude.refused_permission_modes, vec!["bypassPermissions"]);
         // A sandboxed session loads no settings file and no MCP server of
@@ -1410,6 +1425,12 @@ mod tests {
         );
         for file in [".claude/settings.json", ".mcp.json", "CLAUDE.md"] {
             assert!(claude.ignored_files.contains(&file.to_owned()), "{file}");
+        }
+        // The 22 files that Claude Code 2.1.358 made on Linux, and the
+        // settings file, which that worktree had.
+        assert_eq!(claude.mount_points.len(), 23);
+        for file in [".bashrc", ".idea", ".mcp.json", ".claude/skills"] {
+            assert!(claude.mount_points.contains(&file.to_owned()), "{file}");
         }
         assert_eq!(claude.settings["sandbox"]["enabled"], true);
         assert_eq!(
@@ -1435,6 +1456,7 @@ mod tests {
         );
         assert_eq!(codex.env, vec!["CODEX_HOME"]);
         assert!(codex.ignored_files.is_empty());
+        assert!(codex.mount_points.is_empty());
         assert!(codex.unix_socket_systems.is_empty());
         assert!(codex.local_port_settings.is_empty());
         let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
@@ -1490,6 +1512,17 @@ mod tests {
                     "[sandbox]\nignored_files = [\"a/../../x\"]\n",
                 ),
                 "sandbox.ignored_files has \"a/../../x\", which is not a relative path",
+            ),
+            (
+                SANDBOXED.replace("[sandbox]\n", "[sandbox]\nmount_points = [\"\"]\n"),
+                "sandbox.mount_points has an empty element",
+            ),
+            (
+                SANDBOXED.replace(
+                    "[sandbox]\n",
+                    "[sandbox]\nmount_points = [\"../.bashrc\"]\n",
+                ),
+                "sandbox.mount_points has \"../.bashrc\", which is not a relative path",
             ),
             (
                 SANDBOXED.replace("[sandbox.settings.box]", "[sandbox.settings.\"{workdir}\"]"),

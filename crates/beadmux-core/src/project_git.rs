@@ -71,8 +71,10 @@ pub struct GitStatus {
 }
 
 impl GitStatus {
-    /// Parses `git status --porcelain=v2 -z --branch`.
-    pub(crate) fn parse(text: &str) -> Self {
+    /// Parses `git status --porcelain=v2 -z --branch`. An untracked file
+    /// whose path is in `skip` does not count
+    /// ([`worktree::mount_point_files`]).
+    pub(crate) fn parse(text: &str, skip: &[String]) -> Self {
         let mut status = Self::default();
         let mut fields = text.split('\0');
         while let Some(entry) = fields.next() {
@@ -103,6 +105,7 @@ impl GitStatus {
                         fields.next();
                     }
                 }
+                "?" if skip.iter().any(|path| path == rest) => {}
                 "?" => status.untracked = status.untracked.saturating_add(1),
                 _ => {}
             }
@@ -183,20 +186,23 @@ pub struct ListedWorktree {
 /// setting `agent.base_branch`. `known` gives the worktree states of the
 /// sessions by session name, so that git does not check these worktrees
 /// again. The commit count of the other worktrees uses the heads of
-/// `merged`. Returns an error only when git cannot find the top level, for
-/// example outside a git repository.
+/// `merged`. The file counts of the project root do not have the mount
+/// point files at `mount_points` ([`worktree::mount_point_files`]). Returns
+/// an error only when git cannot find the top level, for example outside a
+/// git repository.
 pub async fn read(
     project_root: &Path,
     worktree_setting: &Path,
     base: Option<&str>,
     known: &HashMap<String, WorktreeState>,
     merged: &Merged,
+    mount_points: &[PathBuf],
 ) -> Result<ProjectGit> {
     let toplevel = worktree::toplevel(project_root).await?;
     let worktree_dir = worktree::worktrees_root(&toplevel, worktree_setting);
     let (remotes, status, last_commit, diff, worktrees) = tokio::join!(
         remotes(project_root),
-        status_text(project_root),
+        root_status(project_root, mount_points),
         last_commit(project_root),
         diff_stat(project_root),
         worktrees(project_root, &worktree_dir, base, known, merged),
@@ -205,7 +211,7 @@ pub async fn read(
     Ok(ProjectGit {
         toplevel,
         remotes: remotes.map_err(text),
-        status: status.map(|status| GitStatus::parse(&status)).map_err(text),
+        status: status.map_err(text),
         last_commit: last_commit.map_err(text),
         diff: diff.map_err(text),
         worktree_dir,
@@ -220,8 +226,13 @@ fn args(list: &[&str]) -> Vec<OsString> {
         .collect()
 }
 
-/// `git status --porcelain=v2 -z --branch` of the project root.
-pub(crate) async fn status_text(project_root: &Path) -> Result<String> {
+/// `git status --porcelain=v2 -z --branch` of the project root. The mount
+/// point files at `mount_points` do not count
+/// ([`worktree::mount_point_files`]).
+pub(crate) async fn root_status(
+    project_root: &Path,
+    mount_points: &[PathBuf],
+) -> Result<GitStatus> {
     let args = args(&[
         "status",
         "--porcelain=v2",
@@ -230,7 +241,15 @@ pub(crate) async fn status_text(project_root: &Path) -> Result<String> {
         "--untracked-files=all",
         "--ignore-submodules=dirty",
     ]);
-    run_git(project_root, &args, STATE_TIMEOUT).await
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    let skip = if mount_points.is_empty() {
+        Vec::new()
+    } else {
+        // git writes the paths relative to the top level.
+        let toplevel = worktree::toplevel(project_root).await?;
+        worktree::mount_point_files(&toplevel, mount_points).await?
+    };
+    Ok(GitStatus::parse(&text, &skip))
 }
 
 /// `git remote -v`: the fetch URL of each remote.
@@ -375,7 +394,8 @@ async fn check_one(
         path,
         chosen: false,
     };
-    match check.run(&tree).await {
+    // A worktree without a session record has no mount points.
+    match check.run(&tree, &[]).await {
         Ok(counts) => WorktreeState::Known(counts),
         Err(err) => {
             tracing::debug!(path = %tree.path.display(), %err, "worktree state unknown");
@@ -462,7 +482,7 @@ mod tests {
                     u UU N... 100644 100644 100644 100644 a b c both.rs\0\
                     ? notes.txt\0? 1 x.txt\0";
         assert_eq!(
-            GitStatus::parse(text),
+            GitStatus::parse(text, &[]),
             GitStatus {
                 branch: Some("main".to_owned()),
                 oid: Some("4f2a".to_owned()),
@@ -473,15 +493,23 @@ mod tests {
                 untracked: 2,
             }
         );
+        // An untracked file of the skip list does not count. A tracked
+        // file with the same path counts.
+        let text = "1 A. N... 000000 100644 100644 a a .gitmodules\0\
+                    ? .mcp.json\0? sub/.mcp.json\0? .claude/skills\0";
+        let skip = [".mcp.json", ".claude/skills", ".gitmodules"].map(str::to_owned);
+        let status = GitStatus::parse(text, &skip);
+        assert_eq!((status.changed, status.untracked), (1, 1));
+        assert_eq!(GitStatus::parse(text, &[]).untracked, 3);
         // No upstream, and an upstream that is gone.
-        let none = GitStatus::parse("# branch.oid 4f2a\0# branch.head x\0");
+        let none = GitStatus::parse("# branch.oid 4f2a\0# branch.head x\0", &[]);
         assert_eq!((none.upstream, none.ahead_behind), (None, None));
-        let gone = GitStatus::parse("# branch.head x\0# branch.upstream origin/x\0");
+        let gone = GitStatus::parse("# branch.head x\0# branch.upstream origin/x\0", &[]);
         assert_eq!(gone.upstream.as_deref(), Some("origin/x"));
         assert_eq!(gone.ahead_behind, None);
-        let detached = GitStatus::parse("# branch.oid 4f2a\0# branch.head (detached)\0");
+        let detached = GitStatus::parse("# branch.oid 4f2a\0# branch.head (detached)\0", &[]);
         assert_eq!(detached.branch, None);
-        let initial = GitStatus::parse("# branch.oid (initial)\0# branch.head main\0");
+        let initial = GitStatus::parse("# branch.oid (initial)\0# branch.head main\0", &[]);
         assert_eq!(initial.oid, None);
     }
 
@@ -571,7 +599,7 @@ mod tests {
 
         // The session of bdm-x has a known state: git does not check it.
         let known = HashMap::from([("bdm-x".to_owned(), WorktreeState::Unknown)]);
-        let git = read(&root, setting(), None, &known, &Merged::default())
+        let git = read(&root, setting(), None, &known, &Merged::default(), &[])
             .await
             .unwrap();
         assert_eq!(git.toplevel, root);
@@ -610,9 +638,16 @@ mod tests {
         let root = dir.path().canonicalize().unwrap().join("empty");
         std::fs::create_dir(&root).unwrap();
         run(&root, &["init", "-q", "-b", "main"]);
-        let git = read(&root, setting(), None, &HashMap::new(), &Merged::default())
-            .await
-            .unwrap();
+        let git = read(
+            &root,
+            setting(),
+            None,
+            &HashMap::new(),
+            &Merged::default(),
+            &[],
+        )
+        .await
+        .unwrap();
         // A repository without a commit has no last commit and no `HEAD` to
         // compare.
         assert!(git.last_commit.unwrap_err().contains("log"));
@@ -631,7 +666,8 @@ mod tests {
                 setting(),
                 None,
                 &HashMap::new(),
-                &Merged::default()
+                &Merged::default(),
+                &[],
             )
             .await,
             Err(crate::CoreError::NotGitRepository { .. })

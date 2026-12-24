@@ -3574,6 +3574,75 @@ async fn a_sandboxed_session_in_the_project_root_cannot_write_the_git_config() {
     assert!(settings.get("sandbox").is_none(), "{settings}");
 }
 
+#[tokio::test]
+async fn a_sandboxed_session_does_not_count_the_mount_point_files_of_its_sandbox() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let base = git(&env.root, &["branch", "--show-current"])
+        .trim()
+        .to_owned();
+    let mut config = env.config();
+    config.agent.sandbox = true;
+    let runtime = open_sandboxed(&env, config.clone()).await;
+    let tree = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view
+        .session
+        .worktree
+        .expect("worktree");
+    let start = head_of(&tree.path);
+    runtime
+        .start_agent_with("t.2", &brief("Two"), options(Some(false), false))
+        .await
+        .expect("start in the project root");
+
+    // The sandbox of Claude Code on Linux makes empty files such as these
+    // while a command runs. `notes.txt` is not a name of the sandbox.
+    for dir in [&tree.path, &env.root] {
+        std::fs::create_dir(dir.join(".claude")).expect("directory");
+        for name in [".mcp.json", ".bashrc", ".claude/skills", "notes.txt"] {
+            std::fs::write(dir.join(name), "").expect("write");
+        }
+    }
+    runtime.refresh_worktrees().await;
+    assert_eq!(
+        worktree_state_of(&runtime, "bdm-t_1"),
+        known(&base, &start, 0, 1, 0)
+    );
+    let root = runtime.root_state().borrow().clone().expect("root state");
+    assert_eq!(root.uncommitted, 1);
+    let summary = runtime.project_git().await.expect("summary");
+    assert_eq!(summary.status.expect("status").untracked, 1);
+
+    // A file with content is not a mount point file.
+    std::fs::write(tree.path.join(".bashrc"), "export A=1\n").expect("write");
+    runtime.refresh_worktrees().await;
+    assert_eq!(
+        worktree_state_of(&runtime, "bdm-t_1"),
+        known(&base, &start, 0, 2, 0)
+    );
+
+    // After a resume without the sandbox, each file counts.
+    runtime.stop_agent("bdm-t_1").await.expect("stop");
+    config.agent.sandbox = false;
+    let open = open_sandboxed(&env, config).await;
+    let resumed = open
+        .resume_agent("bdm-t_1", (80, 24))
+        .await
+        .expect("resume without the sandbox");
+    assert_eq!(resumed.session.sandbox, Some(false));
+    open.refresh_worktrees().await;
+    assert_eq!(
+        worktree_state_of(&open, "bdm-t_1"),
+        known(&base, &start, 0, 4, 0)
+    );
+    // The session in the project root still has its sandbox.
+    let root = open.root_state().borrow().clone().expect("root state");
+    assert_eq!(root.uncommitted, 1);
+}
+
 /// The `-c <key>=<value>` pairs of a Codex argv, with each value parsed as
 /// TOML.
 fn codex_config(argv: &[String]) -> toml::Table {
