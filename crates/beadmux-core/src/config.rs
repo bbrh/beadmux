@@ -174,6 +174,7 @@ When bdm is not on the PATH, use {bdm}.
 
 Commands. <id> is an agent id, for example claude, codex or opencode. \
 <session> is the field \"session\" of the JSON output. <file> can be - for stdin.
+- bdm prs --json: list the open pull requests with their beads, sessions and review sessions.
 - bdm review <number> --agent <id> --json: start a review agent on the pull request <number>.
 - bdm review --branch <branch> --agent <id> --json: start a review agent on a branch without a pull request.
 - bdm start --project --agent <id> --prompt-file <file> --json: start an agent in the project root with the prompt in <file>.
