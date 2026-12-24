@@ -36,6 +36,10 @@ pub enum When {
     Picked,
     /// tmux runs, and a bead or a row of the project section is selected.
     Start,
+    /// As `Start`, and no bead is picked.
+    StartWindow,
+    /// tmux runs, and one of the picked beads has no live agent.
+    StartPicked,
     /// tmux runs.
     Tmux,
     /// tmux runs, and the selected row is a terminal or has a live agent.
@@ -59,7 +63,8 @@ pub enum When {
     PrList,
     /// A row of the pull request section is selected.
     PrSection,
-    /// A pull request row is selected, and tmux is available.
+    /// A pull request row is selected, tmux is available, and no bead is
+    /// picked.
     Review,
     /// `Alt-Tab` can go back to a live agent, a terminal, the map,
     /// Activity or Deployments.
@@ -246,8 +251,9 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             (
                 "t",
                 "Start an agent, by default in a worktree, or a terminal",
-                When::Start,
+                When::StartWindow,
             ),
+            ("t", "Start an agent on each picked bead", When::StartPicked),
             (
                 "w",
                 "Start an agent on the bead in the project root",
@@ -411,6 +417,7 @@ pub const BEAD_HINTS: &[(&str, &str)] = &[
 pub const PICKED_HINTS: &[(&str, &str)] = &[
     ("space", "pick"),
     ("esc", "clear"),
+    ("t", "start"),
     ("c", "claim"),
     ("m", "status"),
     ("C", "close"),

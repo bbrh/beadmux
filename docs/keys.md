@@ -25,7 +25,7 @@ Press `?` in `bdm` to see and search these keys.
 | `Enter` on `▲ Deployments` | Give the focus to the [Deployments panel](#the-deployments-panel). The row shows only in a project with a link to a Vercel project |
 | `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
-| `t` | Open the start window of the selected bead, of the project section or of the selected pull request. The fields are `Start` (the agent, or `Terminal`), `Model` (a model from the list of the agent CLI, or `Default`: the agent uses its own setting; type to filter the list), `Effort` (the effort level of the agent, or `Default`: the agent uses its own setting; only for an agent and a model with effort levels), `Directory` (a new worktree or the project root for an agent, the project root or a worktree of the row for a terminal), `Branch` (the branch of the new worktree, for example `bug/abc-123`; the session and the worktree directory get the name `bdm-bug-abc-123`) and `Prompt` (the bead prompt, or `Empty`: you type the first prompt). `Tab` and `↑` `↓` select a field, `←` `→` change the value (also `h` `l` `j` `k` and space outside the fields `Model` and `Branch`), `Enter` starts, `Esc` closes the window (also `q` outside the fields `Model` and `Branch`). The window opens with the default values: the agent of the setting `agent.default`, the model of the setting `agents.<id>.model` and the effort of the setting `agents.<id>.effort` (else `Default`), a new git worktree (setting `agent.worktree`) and the prompt. Thus `t`, then `Enter`, starts an agent on the bead. On a pull request row, the window starts a review agent in a new detached worktree (ARCHITECTURE 8.17). On a row with a live agent, `bdm` asks before it starts a second agent. `Enter` on the row `+ Start in the project root` also opens the window. An empty field `Branch` gives the default branch `bead/<id>`. A branch has the form `<prefix>/<name>`, with one `/`. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, when the model of the setting is not valid, when the agent does not have the effort level of the setting, or when the sandbox refuses the start |
+| `t` | Open the start window of the selected bead, of the project section or of the selected pull request. The fields are `Start` (the agent, or `Terminal`), `Model` (a model from the list of the agent CLI, or `Default`: the agent uses its own setting; type to filter the list), `Effort` (the effort level of the agent, or `Default`: the agent uses its own setting; only for an agent and a model with effort levels), `Directory` (a new worktree or the project root for an agent, the project root or a worktree of the row for a terminal), `Branch` (the branch of the new worktree, for example `bug/abc-123`; the session and the worktree directory get the name `bdm-bug-abc-123`) and `Prompt` (the bead prompt, or `Empty`: you type the first prompt). `Tab` and `↑` `↓` select a field, `←` `→` change the value (also `h` `l` `j` `k` and space outside the fields `Model` and `Branch`), `Enter` starts, `Esc` closes the window (also `q` outside the fields `Model` and `Branch`). The window opens with the default values: the agent of the setting `agent.default`, the model of the setting `agents.<id>.model` and the effort of the setting `agents.<id>.effort` (else `Default`), a new git worktree (setting `agent.worktree`) and the prompt. Thus `t`, then `Enter`, starts an agent on the bead. On a pull request row, the window starts a review agent in a new detached worktree (ARCHITECTURE 8.17). On a row with a live agent, `bdm` asks before it starts a second agent. `Enter` on the row `+ Start in the project root` also opens the window. An empty field `Branch` gives the default branch `bead/<id>`. A branch has the form `<prefix>/<name>`, with one `/`. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, when the model of the setting is not valid, when the agent does not have the effort level of the setting, or when the sandbox refuses the start. While some beads are picked, the window starts one agent on each picked bead. See [The picked beads](#the-picked-beads) |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
@@ -40,7 +40,7 @@ Press `?` in `bdm` to see and search these keys.
 | `E` | Rename the selected agent or terminal. The dialog shows the custom name in a text field, and the default label below it. `Enter` saves the name, `Ctrl-r` or an empty name resets it to the default label, `Esc` closes the dialog. The custom name replaces the pane title or the program name in the tree, in the Agent view and in the project summary. It stays when `bdm` restarts |
 | `D` | Remove the worktree and the record of the selected agent after it exited. The terminals in the worktree stop. In the dialog, `y` keeps the branch and `b` also deletes it with `git branch -d`, or as the branch of a merged pull request. git keeps a worktree with changes or untracked files, and `bdm` keeps a branch that is not merged. For an agent without a worktree, for example a project session, `y` in the dialog removes only the record |
 | `u` | Push the branch of the selected agent and open a pull request. `j` `k` select the base branch, `Enter` pushes and opens the pull request, `Esc` closes the menu. The status bar shows `u pull request` for a branch with commits that are not in the base branch |
-| Space | Pick the bead of the selected row, or remove it from the picked beads. Then the selection goes to the next bead. While some beads are picked, `c` `m` `C` `o` and `y` apply to all picked beads. See [The picked beads](#the-picked-beads) |
+| Space | Pick the bead of the selected row, or remove it from the picked beads. Then the selection goes to the next bead. While some beads are picked, `c` `m` `C` `o` `y` and `t` apply to all picked beads. See [The picked beads](#the-picked-beads) |
 | `c` | Claim the bead (`bd update --claim`), or the picked beads that are not closed |
 | `m` | Change the status of the bead, or of the picked beads that are not closed: open, in progress, blocked or deferred |
 | `C` | Close the bead, or the picked beads that are not closed. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
@@ -122,8 +122,8 @@ The keys of the rows `in the panel` and `on a deployment` need the focus.
 
 ## The picked beads
 
-To apply one bead action to some beads, pick the beads, then press the key
-of the action.
+To apply one bead action to some beads, or to start an agent on each of
+them, pick the beads, then press the key of the action.
 
 Space on a bead row picks the bead. A second space on the row removes the
 bead from the picked beads. After each space, the selection goes to the
@@ -148,10 +148,11 @@ to the selected bead:
 | `m` | Open the status menu. The status applies to all picked beads that are not closed |
 | `C` | Open the input of the close reason. The one reason applies to all picked beads that are not closed |
 | `o` | Reopen all picked beads that are closed |
+| `t` | Open the start window. `Enter` starts one agent on each picked bead that has no live agent |
 | `Esc` | Remove all beads from the picked beads. The next `Esc` clears the filter |
 
-The other keys, for example `e` and the agent keys, apply to the selected
-row.
+The other keys, for example `e`, `w` and the other agent keys, apply to the
+selected row.
 
 `bdm` skips a picked bead to which the action does not apply. The titles of
 the status menu and of the close reason input give the number of beads that
@@ -167,6 +168,22 @@ beads. When `bd` fails for some of the beads, the other beads have the
 change. Then `bdm` loads the beads again, shows the error of `bd` with the
 ids of the beads that failed, and keeps the picked beads. One exception:
 `bd close` 1.3 changes no bead when it does not know one of the ids.
+
+`t` opens the start window for the picked beads, also when the selected
+row is not a bead. The title gives the number of beads, for example
+`Start on 2 of 3 picked beads`. `Enter` starts one agent on each bead. All
+agents get the values of the window: the agent, the model, the effort, the
+directory and the prompt. The window has no choice `Terminal` and no field
+`Branch`: each new worktree gets the default branch `bead/<id>` of its
+bead. `bdm` skips a picked bead that has a live agent or an agent that is
+starting. For a second agent on a bead, remove the picked beads with `Esc`,
+then press `t` on the row of the bead. `Enter` also removes all beads from
+the picked beads. The message in the status bar gives the number of beads,
+and the number of skipped beads when the start skipped some:
+`Starting Claude Code on 2 beads… Skipped 1 bead with a live agent.` When
+each picked bead has a live agent, no window opens, and the beads stay
+picked. When the start fails for some beads, one dialog shows the ids of
+these beads and the errors.
 
 A pick with the mouse and a pick of a range of rows are not available.
 

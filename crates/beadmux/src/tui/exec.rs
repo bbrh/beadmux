@@ -321,24 +321,38 @@ impl Executor {
                         let _ = tx.send(Msg::AgentFailed { bead, error });
                         return;
                     }
-                    let prepared = brief::prepare(beads.as_ref(), &bead, &title).await;
-                    let started = rt.start_agent_with(bead.as_str(), &prepared.brief, options);
+                    let started = start_on_bead(&rt, beads.as_ref(), &bead, &title, options);
                     let msg = match started.await {
-                        Ok(started) => {
-                            let mut warnings: Vec<String> =
-                                started.warning.iter().map(ToString::to_string).collect();
-                            warnings.extend(prepared.warnings);
-                            Msg::AgentStarted {
-                                view: Box::new(started.view),
-                                warnings,
-                            }
-                        }
-                        Err(e) => Msg::AgentFailed {
-                            bead,
-                            error: e.to_string(),
-                        },
+                        Ok(msg) => msg,
+                        Err(error) => Msg::AgentFailed { bead, error },
                     };
                     let _ = tx.send(msg);
+                });
+            }
+            Cmd::StartAgents {
+                beads: starts,
+                options,
+            } => {
+                if self.runtime.is_none() {
+                    let _ = self.tx.send(all_failed(starts, "tmux is not available."));
+                    return;
+                }
+                let beads = Arc::clone(&self.beads);
+                let cli = self.agent_cli(options.agent.as_deref());
+                self.spawn_agent_job(move |rt, tx| async move {
+                    // One check for all beads, before the first claim.
+                    if let Err(error) = check_agent_start(&rt, cli, &options).await {
+                        let _ = tx.send(all_failed(starts, &error));
+                        return;
+                    }
+                    let start = |bead: BeadId, title: String| {
+                        let (rt, beads, options) = (&rt, beads.as_ref(), options.clone());
+                        async move {
+                            let started = start_on_bead(rt, beads, &bead, &title, options).await;
+                            (bead, started)
+                        }
+                    };
+                    start_each(starts, &tx, start).await;
                 });
             }
             Cmd::StartReview {
@@ -776,6 +790,70 @@ impl Executor {
             }
         }
     }
+}
+
+/// Reads and claims the bead, then starts its agent. `Ok` is the message of
+/// the new session. `Err` is the error of the start.
+async fn start_on_bead(
+    runtime: &Runtime,
+    beads: &dyn BeadsClient,
+    bead: &BeadId,
+    title: &str,
+    options: StartOptions,
+) -> Result<Msg, String> {
+    let prepared = brief::prepare(beads, bead, title).await;
+    let started = runtime
+        .start_agent_with(bead.as_str(), &prepared.brief, options)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut warnings: Vec<String> = started.warning.iter().map(ToString::to_string).collect();
+    warnings.extend(prepared.warnings);
+    Ok(Msg::AgentStarted {
+        view: Box::new(started.view),
+        warnings,
+    })
+}
+
+/// Runs the start of each bead of [`Cmd::StartAgents`] with `start`, all at
+/// the same time. The runtime orders the starts of one process, and the
+/// `bd` client runs one command at a time. Sends the message of each new
+/// session when it comes, then one message with the failed starts.
+async fn start_each<F, Fut>(starts: Vec<(BeadId, String)>, tx: &MsgSender, start: F)
+where
+    F: Fn(BeadId, String) -> Fut,
+    Fut: Future<Output = (BeadId, Result<Msg, String>)>,
+{
+    let jobs = starts.into_iter().map(|(bead, title)| {
+        let job = start(bead, title);
+        async move {
+            let (bead, started) = job.await;
+            match started {
+                Ok(msg) => {
+                    let _ = tx.send(msg);
+                    None
+                }
+                Err(error) => Some((bead, error)),
+            }
+        }
+    });
+    let failures: Vec<(BeadId, String)> = futures::future::join_all(jobs)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    if !failures.is_empty() {
+        let _ = tx.send(Msg::AgentsFailed { failures });
+    }
+}
+
+/// The message for the starts of [`Cmd::StartAgents`] that all fail with
+/// one error.
+fn all_failed(starts: Vec<(BeadId, String)>, error: &str) -> Msg {
+    let failures = starts
+        .into_iter()
+        .map(|(bead, _)| (bead, error.to_owned()))
+        .collect();
+    Msg::AgentsFailed { failures }
 }
 
 /// Runs the version check of the agent CLI before the start of a project
@@ -1639,6 +1717,21 @@ mod tests {
         }
     }
 
+    /// The beads and the errors of the next failed start of some beads.
+    /// Other messages do not count.
+    async fn next_failures(rx: &mut mpsc::UnboundedReceiver<Msg>) -> Vec<(String, String)> {
+        loop {
+            match next(rx).await {
+                Msg::AgentsFailed { failures } => {
+                    let text = |(bead, error): (BeadId, String)| (bead.as_str().to_owned(), error);
+                    return failures.into_iter().map(text).collect();
+                }
+                Msg::AgentStarted { view, .. } => panic!("started {}", view.session.name),
+                _ => {}
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_start_with_a_missing_agent_cli_fails_before_the_claim() {
         let dir = tempfile::tempdir().unwrap();
@@ -1672,22 +1765,23 @@ mod tests {
         let files = StateFiles::for_workspace(&paths, &workspace);
         let beads: Arc<dyn BeadsClient> = client.clone();
         let mut exec = Executor::start(beads, workspace, Some(runtime), &config, files, tx);
+        let options = |agent: Option<&str>| StartOptions {
+            size: (80, 24),
+            worktree: Some(false),
+            allow_more: false,
+            agent: agent.map(str::to_owned),
+            no_wrapper: false,
+            branch: None,
+            no_prompt: false,
+            project_prompt: None,
+            model: None,
+            effort: None,
+            caller: None,
+        };
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
             title: "One".to_owned(),
-            options: StartOptions {
-                size: (80, 24),
-                worktree: Some(false),
-                allow_more: false,
-                agent: agent.map(str::to_owned),
-                no_wrapper: false,
-                branch: None,
-                no_prompt: false,
-                project_prompt: None,
-                model: None,
-                effort: None,
-                caller: None,
-            },
+            options: options(agent),
         };
         let codex_missing = "the Codex CLI is not installed: \
                              npm install -g @openai/codex, or brew install --cask codex";
@@ -1723,6 +1817,23 @@ mod tests {
             next_failure(&mut rx).await,
             (PROJECT_ID.as_str().to_owned(), codex_missing.to_owned())
         );
+        // The start of some beads has one check, and one message for all
+        // beads.
+        let starts = |ids: &[&str]| -> Vec<(BeadId, String)> {
+            let start = |id: &&str| (BeadId::from(*id), "One".to_owned());
+            ids.iter().map(start).collect()
+        };
+        exec.run(Cmd::StartAgents {
+            beads: starts(&["x-1", "x-2"]),
+            options: options(Some("codex")),
+        });
+        assert_eq!(
+            next_failures(&mut rx).await,
+            [
+                ("x-1".to_owned(), codex_missing.to_owned()),
+                ("x-2".to_owned(), codex_missing.to_owned())
+            ]
+        );
         assert_eq!(client.calls(FakeOp::Show), 0);
         assert_eq!(client.calls(FakeOp::Claim), 0);
 
@@ -1730,6 +1841,73 @@ mod tests {
         // The checks fail before a start, so the server normally does not
         // exist.
         let _ = tmux.kill_server().await;
+    }
+
+    #[tokio::test]
+    async fn the_start_of_some_beads_sends_each_session_and_the_failures_in_one_message() {
+        let starts = |ids: &[&str]| -> Vec<(BeadId, String)> {
+            ids.iter()
+                .map(|id| (BeadId::from(*id), format!("Title of {id}")))
+                .collect()
+        };
+        // The start of `x-2` is complete. The other starts fail.
+        let start = |bead: BeadId, title: String| async move {
+            let started = match bead.as_str() {
+                "x-2" => Ok(Msg::ActionDone(format!("started {bead}: {title}"))),
+                id => Err(format!("no worktree for {id}")),
+            };
+            (bead, started)
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        start_each(starts(&["x-1", "x-2", "x-3"]), &tx, start).await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Msg::ActionDone(text)) if text == "started x-2: Title of x-2"
+        ));
+        assert_eq!(
+            next_failures(&mut rx).await,
+            [
+                ("x-1".to_owned(), "no worktree for x-1".to_owned()),
+                ("x-3".to_owned(), "no worktree for x-3".to_owned())
+            ]
+        );
+        assert!(rx.try_recv().is_err(), "no other message");
+
+        // Without a failed start, there is no message for the failures.
+        start_each(starts(&["x-2"]), &tx, start).await;
+        assert!(matches!(rx.try_recv(), Ok(Msg::ActionDone(_))));
+        assert!(rx.try_recv().is_err(), "no other message");
+    }
+
+    #[tokio::test]
+    async fn the_start_of_some_beads_without_tmux_fails_for_each_bead() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let workspace = base.join("project").join(".beads");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let config = Config::default();
+        let paths = beadmux_core::Paths::new(base.join("config"), base.join("data"));
+        let client = Arc::new(FakeBeadsClient::with_beads(vec![
+            bead("x-1", "One"),
+            bead("x-2", "Two"),
+        ]));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let files = StateFiles::for_workspace(&paths, &workspace);
+        let beads: Arc<dyn BeadsClient> = client.clone();
+        let mut exec = Executor::start(beads, workspace, None, &config, files, tx);
+        exec.run(Cmd::StartAgents {
+            beads: vec![
+                (BeadId::from("x-1"), "One".to_owned()),
+                (BeadId::from("x-2"), "Two".to_owned()),
+            ],
+            options: StartOptions::default(),
+        });
+        let error = "tmux is not available.".to_owned();
+        assert_eq!(
+            next_failures(&mut rx).await,
+            [("x-1".to_owned(), error.clone()), ("x-2".to_owned(), error)]
+        );
+        assert_eq!(client.calls(FakeOp::Claim), 0);
     }
 
     #[tokio::test]

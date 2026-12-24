@@ -164,7 +164,9 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
   prompt: the bead prompt or `Empty`. With `Empty`, the agent starts without
   a prompt and you type the first prompt. `bdm start <id> --no-prompt` does
   the same. `Enter` without a change starts the default agent in a new
-  worktree with the bead prompt. See [keys.md](keys.md).
+  worktree with the bead prompt. While some beads are picked, the window
+  starts one agent on each picked bead (see
+  [The picked beads](keys.md#the-picked-beads)). See [keys.md](keys.md).
 - The model of an agent. Select a model in the field `Model` of the start
   window, or use `bdm start <id> --model <model>`. The list comes from the
   installed CLI of the agent, so `bdm` needs no update for a new model. Type
@@ -215,9 +217,11 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
   beads for `c`, `m` and `C`, and the beads that are not closed for `o`.
   The message in the status bar gives the number of changed beads and of
   skipped beads. `y` copies the ids of all picked beads on one line, in the
-  order of the tree, as input for `bd close` or `bd show`. `Esc` removes
-  all beads from the picked beads, and the next `Esc` clears the filter. A
-  successful action also removes them. See
+  order of the tree, as input for `bd close` or `bd show`. `t` opens the
+  start window for the picked beads, and `Enter` starts one agent on each
+  picked bead that has no live agent. `Esc` removes all beads from the
+  picked beads, and the next `Esc` clears the filter. A successful action
+  and a start also remove them. See
   [The picked beads](keys.md#the-picked-beads).
 - Create a bead in the UI (`+`). The form fills the screen above the status
   bar. The title is at the top. The left column has the description, the

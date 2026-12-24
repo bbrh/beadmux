@@ -3,7 +3,9 @@
 //! dim line gives the session name and the worktree directory that come
 //! from the branch. The active model field has a text filter and a window of
 //! rows around the selected model. Below the effort field, a line tells when
-//! the setting has a level that the agent does not have.
+//! the setting has a level that the agent does not have. For the picked
+//! beads, the title gives their number, and the window has no terminal and
+//! no branch field.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -64,11 +66,8 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
         }
         let values = match kind {
             StartField::Start => {
-                let names = form
-                    .agents
-                    .iter()
-                    .map(|a| a.name.clone())
-                    .chain(std::iter::once("Terminal".to_owned()));
+                let terminal = form.has_terminal().then(|| "Terminal".to_owned());
+                let names = form.agents.iter().map(|a| a.name.clone()).chain(terminal);
                 radio(names, |i| i == form.start, field)
             }
             StartField::Model => models(form, active, field),
@@ -93,7 +92,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
             StartField::Prompt => {
                 let first = match form.row() {
                     StartRow::Review => "Review prompt",
-                    StartRow::Bead | StartRow::Project => "Bead prompt",
+                    StartRow::Bead | StartRow::Project | StartRow::Picked => "Bead prompt",
                 };
                 let names = [first, "Empty"].map(str::to_owned).into_iter();
                 radio(names, |i| (i == 0) == form.prompt, field)
@@ -117,9 +116,10 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
             lines.push(Line::from(spans));
         }
     }
-    let title = match form.row() {
-        StartRow::Project => " Start in the project root ".to_owned(),
-        StartRow::Bead | StartRow::Review => format!(" Start on {} ", label(&form.bead)),
+    let title = match (&form.picked, form.row()) {
+        (Some(beads), _) => format!(" Start on {} ", beads.title()),
+        (None, StartRow::Project) => " Start in the project root ".to_owned(),
+        (None, _) => format!(" Start on {} ", label(&form.bead)),
     };
     let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, WIDTH, &lines);
     let (row, column) = cursor?;
@@ -269,8 +269,8 @@ fn directories(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
         return radio(names, |i| i == form.dir, field);
     }
     let (names, selected): (&[&str], usize) = match form.row() {
-        StartRow::Bead if form.worktree => (&[NEW, ROOT], 0),
-        StartRow::Bead => (&[NEW, ROOT], 1),
+        StartRow::Bead | StartRow::Picked if form.worktree => (&[NEW, ROOT], 0),
+        StartRow::Bead | StartRow::Picked => (&[NEW, ROOT], 1),
         StartRow::Project => (&[ROOT], 0),
         StartRow::Review => (&[NEW], 0),
     };

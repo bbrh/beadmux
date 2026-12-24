@@ -1277,6 +1277,16 @@ check of each start finds a CLI that the user installs while the TUI runs.
 After the CLI check, and also before the claim, `Runtime::check_bead_start`
 checks the model and the effort (8.1) and the sandbox of the agent (8.13).
 
+The start window of the picked beads (9.5) sends one `Cmd::StartAgents`
+for all beads. The executor does the two checks one time, before the first
+claim. A failed check gives one `Msg::AgentsFailed` with all beads, and no
+bead gets a claim. Then the executor does the steps 0 to 7 for each bead.
+The starts run at the same time in one task. The `bd` client runs one
+command at a time (7.2), and the locks of 8.9 and 8.10 order the worktrees
+and the session names. Each new session gives its own
+`Msg::AgentStarted`. When all starts are complete, the beads without a new
+session give one `Msg::AgentsFailed`, each bead with its error.
+
 The argv of the agent, for Claude Code:
 
 ```
@@ -5320,6 +5330,7 @@ enum Msg {                               // extract
     SummaryLoaded(Result<Arc<ProjectGit>, String>),
     AgentStarted { view: SessionView, warning: Option<StartWarning> },
     AgentFailed { bead: BeadId, error: String },
+    AgentsFailed { failures: Vec<(BeadId, String)> }, // the failed starts of StartAgents (9.5)
     ModelsLoaded { agent: String, result: Result<Vec<ModelEntry>, String> }, // the model list (8.1)
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
     BeadActionDone(BeadAction, Result<(), String>),
@@ -5341,6 +5352,7 @@ enum Cmd {                               // extract
     LoadSummary,
     LoadModels(String),                  // the agent id: runs the list command (8.1)
     StartAgent { bead: BeadId, title: String, options: StartOptions },
+    StartAgents { beads: Vec<(BeadId, String)>, options: StartOptions }, // one agent on each picked bead (9.5)
     StartProject { size: (u16, u16), allow_more: bool, agent: Option<String>, model: Option<ModelChoice>, effort: Option<EffortChoice> },
     ResumeAgent { name: String, size: (u16, u16) },
     StopAgent(String),
@@ -5697,6 +5709,35 @@ terminal too.
   default branch, typed, gives `None`. The executor checks the CLI of the
   selected agent before the start (8.3). A missing CLI gives an error dialog
   with the install hint.
+- While some beads are picked (9.6), `t` opens the start window for the
+  picked beads and not for the selected row (`App::open_start`,
+  `StartRow::Picked`). `StartForm::picked` holds the target
+  `BeadTarget::Picked { ids, skipped }`: the picked beads without a live
+  agent and without an agent that is starting (`App::start_skips`), in the
+  order of the tree, and the number of the other picked beads. The title
+  gives the numbers, for example `Start on 2 of 3 picked beads`. The window
+  has the fields `Start`, `Model`, `Effort`, `Directory` and `Prompt`. The
+  field `Start` has no `Terminal`. There is no field `Branch`, because one
+  branch cannot go to two worktrees: each worktree gets the default branch
+  of its bead (8.9). When the start skips all picked beads, no window
+  opens, the message is `Started 0 agents. Skipped <n> beads with a live
+  agent.`, and the set stays.
+- `Enter` in that window reads the target again, because an agent can start
+  while the window is open. Then each bead of the target gets the marker
+  `◌`, the set of picked beads becomes empty, and one `Cmd::StartAgents`
+  goes out with the beads, their titles and one `StartOptions` without
+  `allow_more`. The message is `Starting <agent> on <n> beads…`, with the
+  number of skipped beads when it is not zero. The start does not change
+  the selection and the view of the right panel. The start skips a bead
+  with a live agent, as `S` does: a second agent on a bead needs the
+  confirmation of the start on its row. `Enter` on the row `+ Start in the
+  project root` and the key `w` keep the selected row.
+- `Msg::AgentFailed` and `Msg::AgentsFailed` remove the marker `◌` of each
+  failed bead (`App::on_start_failed`). One failed start gives the error
+  dialog `Cannot start an agent on <id>`. More failed starts give one
+  dialog `Cannot start an agent on <n> beads`. Its text has each error one
+  time, after the ids of the beads with that error. With the live focus,
+  the status bar shows the same text.
 - `u` on a session with a worktree sends `Cmd::LoadPrBases`, and the
   result opens the base branch menu of 8.15. Each row shows the branch
   name and where git has it: `local`, `origin` or both, and `base` on the
@@ -5740,7 +5781,7 @@ terminal too.
   `▌ <n> picked` before the tool health while the set is not empty, also
   during a message, a dialog and the live focus: an action applies to all
   picked beads, also to those that are not on the screen. The key hints
-  then start with `space pick` and `esc clear`.
+  then start with `space pick`, `esc clear` and `t start`.
 - While the set is not empty, `c`, `m`, `C`, `o` and `y` apply to the
   picked beads and not to the selected bead. `BeadTarget` is the target of
   an action and of the two dialogs: `One(id)` for the selected bead, or
@@ -5766,9 +5807,9 @@ terminal too.
   scroll of the agent view to zero, it sends a scrolled pane to its live
   end, it shows the tree panel in the narrow layout, it empties the set of
   picked beads, it clears the filter.
-- The agent keys (`t`, `w`, `x`, `D`, `u`, `r`) and the edit form (`e`)
-  always apply to the selected row. The mouse does not pick, and no key
-  picks a range of rows.
+- `t` starts one agent on each picked bead (9.5). The other agent keys
+  (`w`, `x`, `D`, `u`, `r`) and the edit form (`e`) always apply to the
+  selected row. The mouse does not pick, and no key picks a range of rows.
 - `+` opens the form for a new bead. The fields are the title (required),
   the description, the design, the acceptance criteria, the notes, the type
   (`task`, `bug`, `feature`, `epic` or `chore`), the priority (`P0` to `P4`,
