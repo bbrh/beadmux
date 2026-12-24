@@ -270,8 +270,9 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
   can start a review by Codex when you ask for it. OpenCode gets no system
   prompt. The setting `agents.<id>.project_system_prompt` of the global
   configuration file replaces the text, and `""` gives no text (see
-  [configuration.md](configuration.md)). The section `⌂ Project root`
-  above the beads shows one row for each project session.
+  [configuration.md](configuration.md)). A project session of Claude Code
+  also gets the skill `/bdm:harvest` (see below). The section
+  `⌂ Project root` above the beads shows one row for each project session.
   Without a project session, the section shows the row
   `+ Start in the project root`: `Enter` or `t` on this row opens the start
   window, and `Enter` in the window starts one. The rows of the section:
@@ -292,6 +293,20 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
   label. In a narrow tree, the rows hide the time first. The Agent view
   shows the custom name, else the pane title, after the status, also for a
   bead session. The tmux session name stays in the Agent view.
+- The skill `/bdm:harvest`: `bdm` ships this skill and loads it into each
+  project session of Claude Code. You do not install it. Type
+  `/bdm:harvest` in a project session, or ask the agent to "harvest". The
+  skill checks the finished work of the agent sessions and brings it to the
+  end. It puts the sessions into groups: work that is not committed,
+  committed work that is not merged, work in an open pull request, and
+  merged work. Then it does the next step for each group: it confirms and
+  commits the work, it proposes a merge train (one branch and one pull
+  request for the commits of some sessions), it merges an open pull
+  request when the checks pass, and it purges the merged sessions. The
+  agent asks you before each commit, push, merge and purge.
+  `/bdm:harvest --report` only prints the groups. The skill uses `bd`,
+  `git`, `jq` and `gh`. A bead session, a review session, a helper session
+  and a session of Codex or OpenCode do not get the skill.
 - A project summary. The title row `⌂ Project root` is a row of its own:
   `g`, `Home`, and `k` on the first row below the title row select it. `j`
   on the title row selects the first session row, or the start row. When the title

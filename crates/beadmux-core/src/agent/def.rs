@@ -41,6 +41,7 @@ const BUILTIN: &[(&str, &str)] = &[
 /// resume_args = ["--resume", "{session_id}"]                 # optional
 /// settings_args = ["--settings", "{path}"]                   # optional
 /// system_prompt_args = ["--append-system-prompt", "{text}"]  # optional
+/// plugin_dir_args = ["--plugin-dir", "{path}"]               # optional
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
 /// project_permission_mode = "default"                        # optional
 /// model_args = ["--model", "{model}"]                        # optional
@@ -624,6 +625,10 @@ pub struct LaunchDef {
     /// `{text_toml}`. Empty means no system prompt.
     #[serde(default)]
     pub system_prompt_args: Vec<String>,
+    /// Arguments that give the plugin directory of a project session, with
+    /// `{path}`. Empty means that the agent gets no plugin.
+    #[serde(default)]
+    pub plugin_dir_args: Vec<String>,
     /// Arguments that give the permission mode, with `{mode}`. Empty means
     /// that the configured permission mode is ignored.
     #[serde(default)]
@@ -868,7 +873,7 @@ impl AgentDef {
             return fail("the epic_prompt is empty".to_string());
         }
         let launch = &self.launch;
-        let checks: [(&str, &[String], &[&str]); 7] = [
+        let checks: [(&str, &[String], &[&str]); 8] = [
             ("session_id_args", &launch.session_id_args, &["{uuid}"]),
             ("settings_args", &launch.settings_args, &["{path}"]),
             (
@@ -876,6 +881,7 @@ impl AgentDef {
                 &launch.system_prompt_args,
                 &["{text}", "{text_toml}"],
             ),
+            ("plugin_dir_args", &launch.plugin_dir_args, &["{path}"]),
             (
                 "permission_mode_args",
                 &launch.permission_mode_args,
@@ -1116,6 +1122,7 @@ mod tests {
             def.launch.project_permission_mode.as_deref(),
             Some("default")
         );
+        assert_eq!(def.launch.plugin_dir_args, vec!["--plugin-dir", "{path}"]);
         assert_eq!(def.launch.model_args, vec!["--model", "{model}"]);
         assert_eq!(def.launch.model_flags, vec!["--model"]);
         let models = def.models.as_ref().unwrap();
@@ -1221,6 +1228,9 @@ mod tests {
             vec!["--session", "{session_id}"]
         );
         assert!(opencode.launch.system_prompt_args.is_empty());
+        // Only Claude Code gets the plugin.
+        assert!(codex.launch.plugin_dir_args.is_empty());
+        assert!(opencode.launch.plugin_dir_args.is_empty());
         assert!(opencode.launch.permission_mode_args.is_empty());
         assert_eq!(opencode.launch.project_permission_mode, None);
         assert_eq!(opencode.launch.model_args, vec!["--model", "{model}"]);
@@ -1290,6 +1300,10 @@ mod tests {
             base.replace(
                 "[\"--append-system-prompt\", \"{text}\"]",
                 "[\"--append-system-prompt\", \"{txt}\"]",
+            ),
+            base.replace(
+                "plugin_dir_args = [\"--plugin-dir\", \"{path}\"]",
+                "plugin_dir_args = [\"--plugin-dir\"]",
             ),
             base.replace("prompt_args = [\"{prompt}\"]", "prompt_args = [\"x\"]"),
             base.replace("event = \"Stop\"", "event = \"St op\""),

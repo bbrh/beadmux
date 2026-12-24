@@ -1,0 +1,5 @@
+{
+  "name": "bdm",
+  "version": "{version}",
+  "description": "Skills for a project session of bdm. /bdm:harvest checks the finished work of the bdm agent sessions and brings it to the end."
+}

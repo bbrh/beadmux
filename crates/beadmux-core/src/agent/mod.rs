@@ -1,11 +1,12 @@
 //! Agents: definitions, launch plans, sandbox rules, prompts, hook records,
-//! session lists, model lists, status detection and pane titles.
+//! session lists, model lists, the plugin, status detection and pane titles.
 
 pub mod def;
 pub mod exec;
 pub mod hook;
 pub mod launch;
 pub mod models;
+pub mod plugin;
 pub mod prompt;
 pub mod sandbox;
 pub mod session_list;
