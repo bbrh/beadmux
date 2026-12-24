@@ -4,6 +4,9 @@
 //! script as `argv` items, never into the script text. Linux and other
 //! systems: `notify-send` when it is on the `PATH`. The notification program
 //! runs in the background, so [`desktop`] does not wait for it.
+//!
+//! Without a notification program, for example in a machine without a
+//! desktop, the TUI writes the sequence of [`osc9`] to its terminal.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -62,6 +65,25 @@ pub fn desktop(title: &str, body: &str) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// The OSC 9 sequence that shows a notification through the terminal. OSC 9
+/// has one text and no title, so the text is `<title>: <body>`.
+///
+/// The text has no `;`: WezTerm drops a text with a `;`, foot splits the text
+/// there, and `9;4;` is the progress bar of some terminals.
+///
+/// With `in_tmux`, the sequence is in the passthrough sequence of tmux. An
+/// outer tmux ignores OSC 9, and sends the content of a passthrough sequence
+/// to its terminal only with the option `allow-passthrough`.
+pub fn osc9(title: &str, body: &str, in_tmux: bool) -> String {
+    let text = format!("{}: {}", clean(title), clean(body)).replace(';', ",");
+    if in_tmux {
+        // tmux needs each ESC of the content two times.
+        format!("\x1bPtmux;\x1b\x1b]9;{text}\x07\x1b\\")
+    } else {
+        format!("\x1b]9;{text}\x07")
+    }
 }
 
 /// The argv of the notification program. `None` when the system has no
@@ -171,6 +193,45 @@ mod tests {
         assert_eq!(cleaned.chars().count(), MAX_CHARS);
         assert!(cleaned.ends_with('…'));
         assert_eq!(clean(&"y".repeat(MAX_CHARS)), "y".repeat(MAX_CHARS));
+    }
+
+    #[test]
+    fn osc9_has_the_title_and_the_body_in_one_text() {
+        assert_eq!(
+            osc9("bdm · demo", "bd-1 waits for input: Login", false),
+            "\x1b]9;bdm · demo: bd-1 waits for input: Login\x07"
+        );
+        assert_eq!(
+            osc9("bdm", "bd-1 waits", true),
+            "\x1bPtmux;\x1b\x1b]9;bdm: bd-1 waits\x07\x1b\\"
+        );
+    }
+
+    #[test]
+    fn text_cannot_leave_the_osc9_sequence() {
+        // BEL, ST and the 8-bit forms of ST, OSC and CSI.
+        let evil = "a\x07b\x1b\\c\u{9c}d\u{9d}e\u{9b}f\x1b]52;c;eA==\x07\r\n";
+        for in_tmux in [false, true] {
+            let sequence = osc9(evil, evil, in_tmux);
+            let (start, end) = if in_tmux {
+                ("\x1bPtmux;\x1b\x1b]9;", "\x07\x1b\\")
+            } else {
+                ("\x1b]9;", "\x07")
+            };
+            let text = sequence
+                .strip_prefix(start)
+                .and_then(|rest| rest.strip_suffix(end))
+                .unwrap();
+            assert!(!text.contains(char::is_control), "{text:?}");
+            assert!(!text.contains(';'), "{text:?}");
+        }
+        let long = osc9(&"x".repeat(900), &"y".repeat(900), false);
+        assert!(long.chars().count() < 2 * MAX_CHARS + 10);
+    }
+
+    #[test]
+    fn osc9_text_is_not_a_progress_bar() {
+        assert_eq!(osc9("4;1;50", "x", false), "\x1b]9;4,1,50: x\x07");
     }
 
     #[test]

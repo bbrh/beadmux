@@ -27,7 +27,7 @@ worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to t
 # project_system_prompt = """...""" # the system prompt of a project session, "" for none (default: PROJECT_SYSTEM_PROMPT); only the global file sets it
 
 [ui]
-desktop_notify = false  # true: a desktop notification when an agent waits for input
+desktop_notify = false  # true: a desktop notification when an agent waits for input, see Notifications below
 tree_width = 40         # the start width of the tree panel, in percent of the screen width (10 to 90); a width from < and > or a drag of the separator wins until this value changes
 mouse = true            # false: bdm does not read the mouse, and the terminal keeps its own text selection (a plain drag selects text)
 terminal_command = []   # the program of `w` in the T menu outside tmux, "{dir}" is the directory; only the global file sets it
@@ -167,6 +167,22 @@ lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
 `delegate.enabled = false`.
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
+
+## Notifications
+
+With `ui.desktop_notify = true`, `bdm` shows a notification when an agent
+waits for input. The TUI must run. `bdm` uses `osascript` on macOS and
+`notify-send` on Linux.
+
+When `notify-send` is not on the `PATH`, for example in a virtual machine or
+on a server, the TUI sends the notification to your terminal with the OSC 9
+sequence. Then the notification shows on the computer of the terminal.
+
+| Terminal | Notification |
+| --- | --- |
+| iTerm2, Ghostty, WezTerm, kitty, Warp, foot | Yes. The terminal can need a setting, or a permission of the system for notifications. |
+| Terminal.app, Alacritty and other terminals without OSC 9 | No. The bell (`ui.bell_on_waiting`, on by default) is the only signal. |
+| An outer tmux in one of the terminals of the first row | Only with `set -g allow-passthrough on` in `~/.tmux.conf`. With `all` in place of `on`, also when the pane of `bdm` is not visible. |
 
 ## Requirements in detail
 

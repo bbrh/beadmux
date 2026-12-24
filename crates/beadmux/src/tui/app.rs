@@ -406,7 +406,8 @@ pub enum Cmd {
     CreateBead(NewBead),
     /// Gets the ready beads (`bd ready`), for `S`.
     LoadReady,
-    /// Shows a desktop notification.
+    /// Shows a desktop notification, or a notification through the terminal
+    /// when the system has no notification program.
     Notify {
         title: String,
         body: String,

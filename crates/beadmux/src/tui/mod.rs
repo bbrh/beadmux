@@ -38,9 +38,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use beadmux_core::project_dir_name;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::terminal::WindowMode;
+use beadmux_core::{notify, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
@@ -169,6 +169,7 @@ async fn main_loop(
             match cmd {
                 Cmd::Quit => return Ok(()),
                 Cmd::Bell => term.bell()?,
+                Cmd::Notify { title, body } => show_notification(term, &title, &body),
                 Cmd::Copy { text, label } => {
                     let msg = copy(term, &text, &label).await;
                     queue.extend(update(app, msg));
@@ -297,6 +298,19 @@ async fn copy(term: &mut Term, text: &str, label: &str) -> Msg {
                 Err(e) => Msg::ActionFailed(format!("Cannot copy the text: {e}")),
             }
         }
+    }
+}
+
+/// Shows a notification: with the notification program of the system, else
+/// through the terminal (ARCHITECTURE 8.11). The program runs in the
+/// background, so the main loop does not wait for it.
+fn show_notification(term: &mut Term, title: &str, body: &str) {
+    let Err(reason) = notify::desktop(title, body) else {
+        return;
+    };
+    tracing::debug!(%reason, "the notification goes to the terminal");
+    if let Err(error) = term.notify(title, body) {
+        tracing::warn!(%error, "cannot show a notification through the terminal");
     }
 }
 

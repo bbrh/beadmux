@@ -185,7 +185,7 @@ beadmux/
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report (8.21)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
-│   │       ├── notify.rs       # desktop notifications
+│   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
 │   │       └── paths.rs        # config, data and log directories
@@ -2164,9 +2164,35 @@ a desktop notification. The title is `bdm · <workspace>`. The body is
   -- <title> <body>`. The title and the body are argv items, never script
   text.
 - Linux: `notify-send -- <title> <body>`, when `notify-send` is on the `PATH`.
-- Else `CoreError::Notify`. The TUI writes the error to the log.
+- Else `CoreError::Notify`, and the TUI sends the notification through its
+  terminal, as below.
 
-`bdm` does not wait for the process. Tests check only the argv.
+`bdm` does not wait for the process. An exit with an error status goes only
+to the log. Tests check only the argv.
+
+A machine without a desktop has no notification program, for example a
+virtual machine or a server behind SSH. But the terminal of the operator is
+on the computer in front of the operator. Thus the main loop writes the OSC 9
+sequence to the terminal (`ESC ] 9 ; <title>: <body> BEL`, `notify::osc9`):
+
+- The terminals are iTerm2, Ghostty, WezTerm, kitty, Warp and foot. All of
+  them accept OSC 9. iTerm2 documents neither OSC 777 nor OSC 99. `bdm`
+  sends one sequence, because a terminal that accepts two sequences shows
+  two notifications.
+- Other terminals, for example Terminal.app and Alacritty, ignore the
+  sequence. There, the bell (`ui.bell_on_waiting`, on by default) is the
+  only signal. The terminal does not tell if it accepts the sequence.
+- The title and the body lose their control characters, as for the
+  notification programs, so a bead title cannot end the sequence. Each `;`
+  becomes `,`: WezTerm drops a text with a `;`, foot splits the text there,
+  and `OSC 9 ; 4 ;` is the progress bar of some terminals.
+- In an outer tmux (`TMUX` is set, or `TERM` starts with `tmux`), the
+  sequence is in the passthrough sequence of tmux. tmux sends it to its
+  terminal only with `allow-passthrough on`, or `all` for a pane that is not
+  visible. The default is `off`.
+
+Only the TUI has a terminal. A hook of an agent has none, so without a TUI
+there is no notification (section 16).
 
 ### 8.12 Project sessions
 
@@ -5226,8 +5252,9 @@ The main loop uses `tokio::select!` over the crossterm event stream, the `Msg`
 channel and a frame timer. While the tree shows the push marker (9.5), a
 second timer sends `Animate` every 500 ms. The main loop calls `update`,
 gives the `Cmd` values to the executor, and draws when the state changed.
-The main task handles `Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell` and
-`Cmd::Copy` itself, because they need the terminal. All other commands run in background tasks.
+The main task handles `Cmd::Attach`, `Cmd::OpenEditor`, `Cmd::Bell`,
+`Cmd::Notify` and `Cmd::Copy` itself, because they need the terminal. All
+other commands run in background tasks.
 
 Tests call `update` directly with messages. They do not need a terminal,
 `bd` or tmux.
@@ -7196,8 +7223,8 @@ the project root: the renames of `.bdm` and `.git`, and the writes to the
    watcher (inotify) gives one signal for a write and no signal for a read.
    In the real TUI, a change made with `bd` showed after 0.55 to 0.70
    seconds. `notify-send` (with dunst) got the app name `bdm`, the title as
-   one literal argument and the cleaned body. Without `notify-send`, `bdm`
-   reports `notify-send is not on the PATH`. The test found one defect, now
+   one literal argument and the cleaned body. Without `notify-send`, the
+   notification goes to the terminal (8.11). The test found one defect, now
    fixed: tmux 3.2 and 3.3 print a tab in a format as `_`, so `bdm` found no
    session (8.2). Two tests accept a missing exit status on Linux (8.2).
    `capture_with_state_returns_the_text_the_cursor_and_the_screen` failed
