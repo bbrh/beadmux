@@ -1,6 +1,9 @@
 //! The start window (`t`, ARCHITECTURE 9.5): one window that starts an
 //! agent or a terminal on the selected row. The window opens with the
 //! default values, so `t` then `Enter` starts the default agent.
+//!
+//! While some beads are picked (`space`), the window starts one agent on
+//! each picked bead that has no live agent, all with the same values.
 
 use beadmux_beads::BeadId;
 use beadmux_core::runtime::session_name_for_branch;
@@ -12,7 +15,10 @@ use tui_input::{Input, InputRequest};
 
 use super::prs::not_listed_text;
 use super::terminals::terminal_label;
-use super::{AgentChoice, App, Cmd, Level, ModelList, Overlay, PROJECT_ID, PrItem, review_number};
+use super::{
+    AgentChoice, App, BeadTarget, Cmd, Level, ModelList, Overlay, PROJECT_ID, PrItem,
+    review_number, skipped_start_text,
+};
 use crate::tui::textarea;
 
 /// The choices of an agent start. The default value starts with the settings
@@ -77,6 +83,10 @@ pub enum StartRow {
     /// A pull request: an agent is a review agent (ARCHITECTURE 8.17). It
     /// always runs in a new worktree.
     Review,
+    /// The picked beads: one agent on each bead. The window has no
+    /// terminal, and no branch field, because each worktree gets the
+    /// default branch of its bead.
+    Picked,
 }
 
 /// A choice of the model field.
@@ -118,10 +128,14 @@ impl<'a> ModelOption<'a> {
 /// The state of the start window.
 #[derive(Debug, Clone)]
 pub struct StartForm {
-    /// The row key: a bead id, [`PROJECT_ID`] or a review key.
+    /// The row key: a bead id, [`PROJECT_ID`] or a review key. With
+    /// `picked`: the first bead of the start.
     pub bead: BeadId,
     /// The title of the bead or of the pull request.
     pub title: String,
+    /// The picked beads of the start: the target at the time when the
+    /// window opened. `None`: the window starts on the row `bead`.
+    pub picked: Option<BeadTarget>,
     pub field: StartField,
     /// The agents of [`App::agents`].
     pub agents: Vec<AgentChoice>,
@@ -157,7 +171,9 @@ pub struct StartForm {
 
 impl StartForm {
     pub fn row(&self) -> StartRow {
-        if self.bead == PROJECT_ID {
+        if self.picked.is_some() {
+            StartRow::Picked
+        } else if self.bead == PROJECT_ID {
             StartRow::Project
         } else if review_number(&self.bead).is_some() {
             StartRow::Review
@@ -169,6 +185,18 @@ impl StartForm {
     /// The agent that the window starts. `None`: a terminal.
     pub fn agent(&self) -> Option<&AgentChoice> {
         self.agents.get(self.start)
+    }
+
+    /// True when the field `Start` has the choice `Terminal`. The picked
+    /// beads get only agents.
+    pub fn has_terminal(&self) -> bool {
+        self.row() != StartRow::Picked
+    }
+
+    /// True when the field `Directory` has the choices of an agent on a
+    /// bead: a new worktree or the project root.
+    fn chooses_worktree(&self) -> bool {
+        matches!(self.row(), StartRow::Bead | StartRow::Picked)
     }
 
     /// True when the window starts a terminal.
@@ -310,7 +338,10 @@ impl StartForm {
             }
         };
         match self.field {
-            StartField::Start => self.select_start(cycle(self.start, self.agents.len() + 1)),
+            StartField::Start => {
+                let count = self.agents.len() + usize::from(self.has_terminal());
+                self.select_start(cycle(self.start, count));
+            }
             StartField::Model => {
                 let models = self.models();
                 let selected = |option: &ModelOption| option.value == self.model.as_deref();
@@ -333,7 +364,7 @@ impl StartForm {
             StartField::Directory if self.terminal() => {
                 self.dir = cycle(self.dir, self.dirs.len());
             }
-            StartField::Directory if self.row() == StartRow::Bead => {
+            StartField::Directory if self.chooses_worktree() => {
                 self.worktree = !self.worktree;
             }
             StartField::Prompt => self.prompt = !self.prompt,
@@ -438,7 +469,7 @@ impl StartForm {
     /// The choices of an agent start. A model, an effort, a directory or a
     /// branch that is the default value gives `None`.
     fn choice(&self) -> StartChoice {
-        let worktree = (self.row() == StartRow::Bead && self.worktree != self.worktree_default)
+        let worktree = (self.chooses_worktree() && self.worktree != self.worktree_default)
             .then_some(self.worktree);
         let branch = self.typed_branch();
         let branch = (self.has_branch() && !branch.is_empty() && branch != self.default_branch)
@@ -460,9 +491,46 @@ fn is_branch_char(c: char) -> bool {
 }
 
 impl App {
-    /// `t`: opens the start window for the selected row: a bead, the project
-    /// section or a pull request. The default agent is selected first. A
-    /// model list that failed gets a new try.
+    /// `t`: opens the start window for the picked beads, else for the
+    /// selected row.
+    pub(super) fn open_start(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.picked_count() == 0 {
+            self.open_start_form(cmds);
+            return;
+        }
+        if !self.require_tmux() {
+            return;
+        }
+        let Some(target) = self.picked_start_target() else {
+            return;
+        };
+        if let Some(first) = target.ids().first().cloned() {
+            self.show_start_form(first, String::new(), Some(target), cmds);
+        }
+    }
+
+    /// The picked beads for a start: the beads without a live agent and
+    /// without an agent that is starting. The start skips the other picked
+    /// beads. When it skips all picked beads, this function shows a message
+    /// and returns `None`.
+    fn picked_start_target(&mut self) -> Option<BeadTarget> {
+        let picked = self.picked_beads();
+        let ids: Vec<BeadId> = picked
+            .iter()
+            .filter(|bead| !self.start_skips(&bead.id))
+            .map(|bead| bead.id.clone())
+            .collect();
+        let skipped = picked.len() - ids.len();
+        if ids.is_empty() {
+            let text = format!("Started 0 agents. {}", skipped_start_text(skipped));
+            self.flash(Level::Info, text);
+            return None;
+        }
+        Some(BeadTarget::Picked { ids, skipped })
+    }
+
+    /// Opens the start window for the selected row: a bead, the project
+    /// section or a pull request.
     pub(super) fn open_start_form(&mut self, cmds: &mut Vec<Cmd>) {
         if !self.require_tmux() {
             return;
@@ -481,6 +549,19 @@ impl App {
                 .map(|b| b.title.clone())
                 .unwrap_or_default(),
         };
+        self.show_start_form(id, title, None, cmds);
+    }
+
+    /// Opens the start window with the default values, for the row `id` or
+    /// for the picked beads `picked`. The default agent is selected first.
+    /// A model list that failed gets a new try.
+    fn show_start_form(
+        &mut self,
+        id: BeadId,
+        title: String,
+        picked: Option<BeadTarget>,
+        cmds: &mut Vec<Cmd>,
+    ) {
         for agent in &mut self.agents {
             if matches!(agent.models, ModelList::Failed(_)) {
                 agent.models = ModelList::NotLoaded;
@@ -491,7 +572,12 @@ impl App {
             .iter()
             .position(|a| a.id == self.default_agent)
             .unwrap_or(0);
-        let dirs = self.start_dirs(&id);
+        // The picked beads get no terminal, so the window needs no
+        // directory of the selected row.
+        let dirs = match picked {
+            Some(_) => Vec::new(),
+            None => self.start_dirs(&id),
+        };
         let current = self
             .selected_session()
             .and_then(|s| s.session.worktree.as_ref())
@@ -504,6 +590,7 @@ impl App {
         let mut form = Box::new(StartForm {
             bead: id,
             title,
+            picked,
             field: StartField::Start,
             agents,
             start,
@@ -626,6 +713,10 @@ impl App {
             self.flash(Level::Error, text);
             return Some(Overlay::StartForm(Box::new(form)));
         }
+        if form.picked.is_some() {
+            self.start_picked(form.choice(), cmds);
+            return None;
+        }
         if form.terminal() {
             let dir = form.dirs.into_iter().nth(form.dir)?;
             let label = terminal_label(&dir);
@@ -640,6 +731,42 @@ impl App {
         let choice = form.choice();
         self.start_or_ask(form.bead, form.title, choice, cmds);
         self.overlay.take()
+    }
+
+    /// Starts one agent on each picked bead that has no live agent, all
+    /// with the choices `choice`, then empties the picked beads. The beads
+    /// are read again, because an agent can start while the window is open.
+    fn start_picked(&mut self, choice: StartChoice, cmds: &mut Vec<Cmd>) {
+        let Some(target) = self.picked_start_target() else {
+            return;
+        };
+        let tree = self.tree.as_ref();
+        let title_of = |id: &BeadId| tree.and_then(|t| t.bead(id)).map(|b| b.title.clone());
+        let beads: Vec<(BeadId, String)> = target
+            .ids()
+            .iter()
+            .map(|id| (id.clone(), title_of(id).unwrap_or_default()))
+            .collect();
+        let options = self.start_options(choice, false);
+        let who = options
+            .agent
+            .as_deref()
+            .map_or("an agent", |agent| self.agent_name(agent));
+        let place = if options.worktree == Some(false) {
+            " in the project root"
+        } else {
+            ""
+        };
+        let mut text = format!("Starting {who} on {}{place}…", target.name());
+        if let Some(skipped) = target.skipped().filter(|skipped| *skipped > 0) {
+            text.push(' ');
+            text.push_str(&skipped_start_text(skipped));
+        }
+        self.starting.extend(target.ids().iter().cloned());
+        self.apply_marks();
+        self.tree_state.clear_picked();
+        self.flash(Level::Info, text);
+        cmds.push(Cmd::StartAgents { beads, options });
     }
 }
 

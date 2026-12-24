@@ -398,14 +398,16 @@ fn the_picked_marker_shows_together_with_the_selection_highlight() {
         .collect::<String>();
     assert!(status.contains("▌ 1 picked  bd ✓"), "{status}");
     assert!(
-        status.contains("space pick  esc clear  c claim"),
+        status.contains("space pick  esc clear  t start  c claim"),
         "{status}"
     );
 }
 
 #[test]
 fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
-    let mut app = loaded(110, 32);
+    // The search scrolls to `t` in the group `Agents`. The screen has the
+    // rows for the group `Beads` below it.
+    let mut app = loaded(110, 40);
     press(&mut app, 'g');
     press(&mut app, '?');
     type_text(&mut app, "picked");
@@ -418,6 +420,7 @@ fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
     // No bead is picked, and the title row of the project is selected.
     assert_eq!(fg("Remove all beads from the"), theme::DIM);
     assert_eq!(fg("Copy the bead id, or"), theme::DIM);
+    assert_eq!(fg("Start an agent on each"), theme::DIM);
     update(&mut app, key(KeyCode::Esc));
 
     // A closed picked bead: `o` applies, and `c` does not.
@@ -435,6 +438,7 @@ fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
     let usable = ratatui::style::Color::Reset;
     assert_eq!(fg("Remove all beads from the"), usable);
     assert_eq!(fg("Copy the bead id, or"), usable);
+    assert_eq!(fg("Start an agent on each"), usable, "no agent on the bead");
     assert_eq!(fg("Reopen a closed bead, or"), usable);
     assert_eq!(fg("Claim the bead, or"), theme::DIM);
     assert_eq!(fg("Pick the bead, or"), theme::DIM, "not on a bead row");
@@ -578,6 +582,24 @@ fn new_bead_form_with_a_long_description() {
     update(&mut app, key(KeyCode::Tab));
     let design = draw(&app);
     assert_snapshot!(format!("{end}\n{start}\n{design}"));
+}
+
+#[test]
+fn start_window_of_the_picked_beads() {
+    let mut app = loaded(110, 14);
+    // `bdtest-hkd.2` has a live agent: the title gives the two numbers.
+    pick(&mut app, &["bdtest-hkd.2", "bdtest-k2m.1", "bdtest-q7d"]);
+    press(&mut app, 't');
+    let window = draw(&app);
+    assert!(
+        window.contains(" Start on 2 of 3 picked beads "),
+        "{window}"
+    );
+    assert!(!window.contains("Terminal"), "{window}");
+    assert!(!window.contains("Branch"), "{window}");
+    update(&mut app, key(KeyCode::Enter));
+    let starting = draw(&app);
+    assert_snapshot!(format!("{window}\n{starting}"));
 }
 
 #[test]

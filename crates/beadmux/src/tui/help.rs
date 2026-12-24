@@ -185,6 +185,11 @@ fn usable(app: &App, when: When) -> bool {
     let tmux = app.tmux.is_ok();
     let bead = app.selected_bead();
     let session = app.selected_session();
+    let picked = app.picked_count() > 0;
+    let row_start = || {
+        app.agent_row_key()
+            .is_some_and(|id| !app.starting.contains(&id))
+    };
     // The bead keys apply to the picked beads, else to the selected bead.
     let any_target = |closed: bool| {
         let is = |b: &Bead| (b.status == BeadStatus::Closed) == closed;
@@ -202,16 +207,19 @@ fn usable(app: &App, when: When) -> bool {
         When::BeadOrPicked => bead.is_some() || app.picked_count() > 0,
         When::BeadRow => app.bead_row_selected(),
         When::Picked => app.picked_count() > 0,
-        When::Start => {
-            tmux && app
-                .agent_row_key()
-                .is_some_and(|id| !app.starting.contains(&id))
+        When::Start => tmux && row_start(),
+        // With picked beads, `t` applies to them and not to the row.
+        When::StartWindow => tmux && !picked && row_start(),
+        When::StartPicked => {
+            let beads = app.picked_beads();
+            tmux && beads.iter().any(|bead| !app.start_skips(&bead.id))
         }
         When::Review => {
-            tmux && app
-                .selected_pr()
-                .and_then(PrItem::open)
-                .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
+            tmux && !picked
+                && app
+                    .selected_pr()
+                    .and_then(PrItem::open)
+                    .is_some_and(|pr| !app.starting.contains(&review_key(pr.number)))
         }
         When::Tmux => tmux,
         When::Pane => {
@@ -475,6 +483,36 @@ mod tests {
         assert_eq!(color(&app, "in a worktree"), Some(theme::DIM));
         assert_eq!(color(&app, "without a bead"), Some(theme::DIM));
         assert_eq!(color(&app, "Create a new bead"), Some(theme::ACCENT));
+    }
+
+    #[test]
+    fn the_start_key_follows_the_picked_beads() {
+        let mut app = loaded(110, 30);
+        let color = |app: &App, action: &str| key_color(app, "", action);
+        select(&mut app, "bdtest-k2m.1");
+        assert_eq!(color(&app, "in a worktree"), Some(theme::ACCENT));
+        assert_eq!(color(&app, "on each picked bead"), Some(theme::DIM));
+
+        // The picked bead has a live agent: `t` starts nothing.
+        select(&mut app, "bdtest-hkd.2");
+        press(&mut app, ' ');
+        assert_eq!(
+            color(&app, "in a worktree"),
+            Some(theme::DIM),
+            "t applies to the picked beads"
+        );
+        assert_eq!(color(&app, "on each picked bead"), Some(theme::DIM));
+        assert_eq!(
+            color(&app, "on the bead in the project root"),
+            Some(theme::ACCENT),
+            "w applies to the selected row"
+        );
+
+        select(&mut app, "bdtest-k2m.1");
+        press(&mut app, ' ');
+        assert_eq!(color(&app, "on each picked bead"), Some(theme::ACCENT));
+        app.tmux = Err("tmux is not installed.".to_owned());
+        assert_eq!(color(&app, "on each picked bead"), Some(theme::DIM));
     }
 
     #[test]

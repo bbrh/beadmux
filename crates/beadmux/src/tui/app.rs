@@ -210,6 +210,11 @@ pub enum Msg {
         bead: BeadId,
         error: String,
     },
+    /// The failed starts of [`Cmd::StartAgents`]: each bead without a new
+    /// agent, with its error.
+    AgentsFailed {
+        failures: Vec<(BeadId, String)>,
+    },
     /// The result of `bd ready`, for `S`.
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
     /// A bead action is complete. `Err` holds the error text.
@@ -346,6 +351,12 @@ pub enum Cmd {
     StartAgent {
         bead: BeadId,
         title: String,
+        options: StartOptions,
+    },
+    /// Starts one agent on each bead, all with the same options (`t` with
+    /// picked beads). Each bead comes with its title.
+    StartAgents {
+        beads: Vec<(BeadId, String)>,
         options: StartOptions,
     },
     /// Starts a review agent on an open pull request (ARCHITECTURE 8.17).
@@ -583,6 +594,30 @@ fn skipped_text(skipped: usize, reopen: bool) -> String {
         (true, 1) => "Skipped 1 bead that is not closed.".to_owned(),
         (true, _) => format!("Skipped {skipped} beads that are not closed."),
     }
+}
+
+/// The sentence about the picked beads that a start skips: the beads with a
+/// live agent or with an agent that is starting.
+fn skipped_start_text(skipped: usize) -> String {
+    let noun = if skipped == 1 { "bead" } else { "beads" };
+    format!("Skipped {skipped} {noun} with a live agent.")
+}
+
+/// The errors of some failed starts: each error one time, after the ids of
+/// the beads that have it.
+fn failures_text(failures: &[(BeadId, String)]) -> String {
+    let mut groups: Vec<(Vec<&str>, &str)> = Vec::new();
+    for (bead, error) in failures {
+        match groups.iter_mut().find(|(_, known)| *known == error) {
+            Some((ids, _)) => ids.push(bead.as_str()),
+            None => groups.push((vec![bead.as_str()], error)),
+        }
+    }
+    let groups: Vec<String> = groups
+        .iter()
+        .map(|(ids, error)| format!("{}: {error}", ids.join(", ")))
+        .collect();
+    groups.join("\n\n")
 }
 
 /// A change of a bead through `bd`. The changes of `c`, `m`, `C` and `o`
@@ -1608,7 +1643,8 @@ impl App {
     }
 
     /// The number of picked beads. While it is not zero, the bead keys
-    /// `c`, `m`, `C`, `o` and `y` apply to the picked beads.
+    /// `c`, `m`, `C`, `o` and `y` and the start key `t` apply to the picked
+    /// beads.
     pub fn picked_count(&self) -> usize {
         self.tree_state.picked_count()
     }
@@ -1818,6 +1854,12 @@ impl App {
         self.sessions
             .iter()
             .any(|s| has_row_key(&s.session, id) && !s.session.is_branch_review() && s.is_live())
+    }
+
+    /// True when a start on the picked beads (`t`) skips the bead: it has a
+    /// live agent, or its agent is starting.
+    pub fn start_skips(&self, id: &BeadId) -> bool {
+        self.starting.contains(id) || self.has_live_session(id)
     }
 
     /// The view of the right panel: the selected view when the row has an
@@ -3379,7 +3421,7 @@ impl App {
             }
             KeyCode::Char('w') => self.start_in_root(cmds),
             KeyCode::Char('P') => self.start_project(cmds),
-            KeyCode::Char('t') => self.open_start_form(cmds),
+            KeyCode::Char('t') => self.open_start(cmds),
             KeyCode::Char('O') => self.open_delegate(cmds),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('B') => self.open_history(cmds),
@@ -4585,6 +4627,27 @@ impl App {
         }
     }
 
+    /// Removes the start markers of the failed starts and shows their
+    /// errors. Some failed starts give one dialog.
+    fn on_start_failed(&mut self, failures: Vec<(BeadId, String)>) {
+        for (bead, _) in &failures {
+            self.starting.remove(bead);
+        }
+        self.apply_marks();
+        let (name, body) = match failures.as_slice() {
+            [] => return,
+            [(bead, error)] => (label(bead), error.clone()),
+            _ => (bead_count(failures.len()), failures_text(&failures)),
+        };
+        let title = format!("Cannot start an agent on {name}");
+        if self.focus.is_some() {
+            // A dialog would take keys from the agent.
+            self.flash(Level::Error, format!("{title}: {body}"));
+        } else {
+            self.overlay = Some(Overlay::Error { title, body });
+        }
+    }
+
     /// Makes the derived state agree with the state: the selection, the
     /// detail load and the pane stream.
     fn sync(&mut self, cmds: &mut Vec<Cmd>) {
@@ -4882,17 +4945,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
         Msg::ModelsLoaded { agent, result } => app.on_models(&agent, result),
         Msg::History(event) => app.on_history(*event),
-        Msg::AgentFailed { bead, error } => {
-            app.starting.remove(&bead);
-            app.apply_marks();
-            let title = format!("Cannot start an agent on {}", label(&bead));
-            if app.focus.is_some() {
-                // A dialog would take keys from the agent.
-                app.flash(Level::Error, format!("{title}: {error}"));
-            } else {
-                app.overlay = Some(Overlay::Error { title, body: error });
-            }
-        }
+        Msg::AgentFailed { bead, error } => app.on_start_failed(vec![(bead, error)]),
+        Msg::AgentsFailed { failures } => app.on_start_failed(failures),
         Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
         Msg::BeadActionDone(action, result) => app.on_bead_action(&action, result, &mut cmds),
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),

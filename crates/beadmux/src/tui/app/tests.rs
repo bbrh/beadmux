@@ -4968,6 +4968,270 @@ fn the_start_window_asks_before_a_second_agent_and_keeps_the_choices() {
     assert!(options.allow_more);
 }
 
+/// The beads and the options of the start of some beads.
+fn starts_of(cmds: &[Cmd]) -> Option<(Vec<(String, String)>, StartOptions)> {
+    cmds.iter().find_map(|c| match c {
+        Cmd::StartAgents { beads, options } => {
+            let beads = beads
+                .iter()
+                .map(|(id, title)| (id.to_string(), title.clone()));
+            Some((beads.collect(), options.clone()))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
+    let mut app = loaded(120, 30);
+    // `bdtest-hkd.2` has a live agent: the start skips it.
+    pick(&mut app, &["bdtest-q7d", "bdtest-hkd.2", "bdtest-k2m.1"]);
+    // The selected row is not one of the picked beads.
+    select(&mut app, "bdtest-hkd.3");
+    app.flash = None;
+    let load = Cmd::LoadModels("claude".to_owned());
+    assert_eq!(press(&mut app, 't'), [load]);
+    let form = start_form(&app);
+    assert_eq!(form.row(), StartRow::Picked);
+    assert_eq!(
+        form.picked,
+        Some(picked_target(&["bdtest-k2m.1", "bdtest-q7d"], 1)),
+        "the order of the tree"
+    );
+    assert_eq!(
+        form.fields(),
+        [
+            StartField::Start,
+            StartField::Model,
+            StartField::Effort,
+            StartField::Directory,
+            StartField::Prompt
+        ],
+        "each worktree gets the default branch of its bead"
+    );
+    // The field `Start` has the three agents and no terminal.
+    press(&mut app, 'k');
+    assert_eq!(start_form(&app).start, 2);
+    assert!(!start_form(&app).terminal());
+    press(&mut app, 'j');
+    assert_eq!(start_form(&app).start, 0);
+
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+    let expected = StartOptions {
+        size: app.pane_size(),
+        worktree: None,
+        allow_more: false,
+        agent: Some("claude".to_owned()),
+        no_wrapper: false,
+        branch: None,
+        no_prompt: false,
+        project_prompt: None,
+        model: None,
+        effort: None,
+        caller: None,
+    };
+    let beads = vec![
+        (
+            "bdtest-k2m.1".to_owned(),
+            "Invoice export with a long title that does not fit".to_owned(),
+        ),
+        ("bdtest-q7d".to_owned(), "Dark mode".to_owned()),
+    ];
+    assert_eq!(starts_of(&cmds), Some((beads, expected)));
+    assert_eq!(start_options(&cmds), None, "one command for all beads");
+    assert_eq!(
+        flash_text(&app),
+        "Starting Claude Code on 2 beads… Skipped 1 bead with a live agent."
+    );
+    let starting: HashSet<BeadId> = [id("bdtest-k2m.1"), id("bdtest-q7d")].into();
+    assert_eq!(app.starting, starting);
+    assert_eq!(app.picked_count(), 0, "the start empties the picked beads");
+    assert_eq!(selected(&app), "bdtest-hkd.3", "the selection stays");
+
+    // With no picked beads, the key applies to the selected row again.
+    press(&mut app, 't');
+    assert_eq!(start_form(&app).row(), StartRow::Bead);
+    assert_eq!(start_form(&app).bead, id("bdtest-hkd.3"));
+}
+
+#[test]
+fn the_start_window_of_the_picked_beads_keeps_the_choices() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
+    press(&mut app, 't');
+    assert_eq!(
+        start_form(&app).picked,
+        Some(picked_target(&["bdtest-hkd.3", "bdtest-q7d"], 0))
+    );
+    press(&mut app, 'l');
+    tab_to(&mut app, StartField::Directory);
+    press(&mut app, 'l');
+    tab_to(&mut app, StartField::Prompt);
+    press(&mut app, ' ');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (beads, options) = starts_of(&cmds).expect("start");
+    let ids: Vec<&str> = beads.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["bdtest-hkd.3", "bdtest-q7d"]);
+    assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert_eq!(options.worktree, Some(false));
+    assert_eq!(options.branch, None);
+    assert!(options.no_prompt);
+    assert!(!options.allow_more);
+    assert_eq!(
+        flash_text(&app),
+        "Starting Codex on 2 beads in the project root…"
+    );
+
+    // Esc starts nothing and keeps the picked beads.
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
+    press(&mut app, 't');
+    assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
+    assert!(app.overlay.is_none());
+    assert!(app.starting.is_empty());
+    assert_eq!(app.picked_count(), 2);
+}
+
+#[test]
+fn t_starts_nothing_when_each_picked_bead_has_an_agent() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.2", "bdtest-hkd.1"]);
+    assert!(press(&mut app, 't').is_empty());
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "Started 0 agents. Skipped 2 beads with a live agent."
+    );
+    assert_eq!(app.picked_count(), 2, "the beads stay picked");
+
+    // An agent that is starting counts as a live agent.
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-q7d");
+    press_start(&mut app);
+    pick(&mut app, &["bdtest-q7d"]);
+    assert!(press(&mut app, 't').is_empty());
+    assert_eq!(
+        flash_text(&app),
+        "Started 0 agents. Skipped 1 bead with a live agent."
+    );
+}
+
+#[test]
+fn an_agent_that_starts_while_the_start_window_is_open_is_skipped() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
+    press(&mut app, 't');
+    let mut list = sessions().as_ref().clone();
+    list.push(session("bdtest-q7d", AgentStatus::Running));
+    update(&mut app, Msg::Sessions(Arc::new(list.clone())));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (beads, _) = starts_of(&cmds).expect("start");
+    assert_eq!(beads.len(), 1);
+    assert_eq!(beads[0].0, "bdtest-hkd.3");
+    assert_eq!(
+        flash_text(&app),
+        "Starting Claude Code on 1 bead… Skipped 1 bead with a live agent."
+    );
+
+    // Each bead has an agent at `Enter`: no start, and the beads stay picked.
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-q7d"]);
+    press(&mut app, 't');
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "Started 0 agents. Skipped 1 bead with a live agent."
+    );
+    assert_eq!(app.picked_count(), 1);
+}
+
+#[test]
+fn the_other_start_keys_keep_the_selected_row_with_picked_beads() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
+    // `w` starts on the selected bead.
+    select(&mut app, "bdtest-k2m.1");
+    let cmds = press(&mut app, 'w');
+    let (bead, options) = start_options(&cmds).expect("start");
+    assert_eq!(bead, "bdtest-k2m.1");
+    assert_eq!(options.worktree, Some(false));
+    assert_eq!(app.picked_count(), 2);
+
+    // `Enter` on the start row of the project section opens its window.
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    update(&mut app, key(KeyCode::Enter));
+    let form = start_form(&app);
+    assert_eq!(form.row(), StartRow::Project);
+    assert_eq!(form.bead, PROJECT_ID);
+    assert_eq!(form.picked, None);
+    update(&mut app, key(KeyCode::Esc));
+
+    // `t` on that row applies to the picked beads.
+    press(&mut app, 't');
+    assert_eq!(start_form(&app).row(), StartRow::Picked);
+}
+
+#[test]
+fn the_failed_starts_of_some_beads_give_one_dialog() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1", "bdtest-q7d"]);
+    press_start(&mut app);
+    assert_eq!(app.starting.len(), 3);
+    let failed = |ids: &[(&str, &str)]| Msg::AgentsFailed {
+        failures: ids
+            .iter()
+            .map(|(bead, error)| (id(bead), (*error).to_owned()))
+            .collect(),
+    };
+    update(
+        &mut app,
+        failed(&[
+            ("bdtest-hkd.3", "no claude"),
+            ("bdtest-k2m.1", "the branch is checked out"),
+            ("bdtest-q7d", "no claude"),
+        ]),
+    );
+    assert!(app.starting.is_empty());
+    match &app.overlay {
+        Some(Overlay::Error { title, body }) => {
+            assert_eq!(title, "Cannot start an agent on 3 beads");
+            assert_eq!(
+                body,
+                "bdtest-hkd.3, bdtest-q7d: no claude\n\n\
+                 bdtest-k2m.1: the branch is checked out"
+            );
+        }
+        other => panic!("no error dialog: {other:?}"),
+    }
+    update(&mut app, key(KeyCode::Esc));
+
+    // One failed start names its bead, as the start of one bead does.
+    update(&mut app, failed(&[("bdtest-q7d", "no tmux")]));
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Error { title, body })
+            if title == "Cannot start an agent on bdtest-q7d" && body == "no tmux"
+    ));
+    update(&mut app, key(KeyCode::Esc));
+
+    // With the focus, the status bar shows the errors.
+    select(&mut app, "bdtest-hkd.1");
+    update(&mut app, key(KeyCode::Enter));
+    update(
+        &mut app,
+        failed(&[("bdtest-hkd.3", "no claude"), ("bdtest-q7d", "no claude")]),
+    );
+    assert!(app.overlay.is_none());
+    assert_eq!(
+        flash_text(&app),
+        "Cannot start an agent on 2 beads: bdtest-hkd.3, bdtest-q7d: no claude"
+    );
+}
+
 #[test]
 fn the_start_window_on_the_project_section_starts_a_project_session() {
     let mut app = loaded(120, 30);

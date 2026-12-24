@@ -20,7 +20,7 @@ expression: "format!(\"{tree}\\n{menu}\\n{reason}\")"
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ space pick  esc clear  c claim  m status  C close  o reopen  y copy ids  ? help   ▌ 3 picked  bd ✓  tmux ✓ │"
+"│ space pick  esc clear  t start  c claim  m status  C close  o reopen  ? help      ▌ 3 picked  bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 2 agents · all ───┬ bdtest-hkd.3 · Logout button ───────────────── Agent │ Details ╮"
