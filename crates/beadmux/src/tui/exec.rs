@@ -269,11 +269,16 @@ impl Executor {
     }
 
     /// Runs one command in the background. The main loop handles `Quit`,
-    /// `Bell`, `Copy`, `Attach` and `OpenEditor`, because they need the
-    /// terminal.
+    /// `Bell`, `Notify`, `Copy`, `Attach` and `OpenEditor`, because they need
+    /// the terminal.
     pub fn run(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Quit | Cmd::Bell | Cmd::Copy { .. } | Cmd::Attach(_) | Cmd::OpenEditor { .. } => {}
+            Cmd::Quit
+            | Cmd::Bell
+            | Cmd::Notify { .. }
+            | Cmd::Copy { .. }
+            | Cmd::Attach(_)
+            | Cmd::OpenEditor { .. } => {}
             Cmd::ReloadBeads => {
                 // A full channel already holds a reload request.
                 let _ = self.reload.try_send(());
@@ -449,13 +454,6 @@ impl Executor {
                 let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
                 tokio::spawn(async move {
                     let _ = tx.send(Msg::ReadyLoaded(beads.ready().await));
-                });
-            }
-            Cmd::Notify { title, body } => {
-                tokio::task::spawn_blocking(move || {
-                    if let Err(e) = beadmux_core::notify::desktop(&title, &body) {
-                        tracing::warn!(error = %e, "cannot show a desktop notification");
-                    }
                 });
             }
             Cmd::SaveUiState(state) => {

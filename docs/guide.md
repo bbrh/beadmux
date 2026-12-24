@@ -128,7 +128,10 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
   skips epics, beads with an assignee and beads with a live agent.
 - A desktop notification when an agent waits for input (setting
-  `ui.desktop_notify`, macOS and Linux).
+  `ui.desktop_notify`, macOS and Linux). On a system without a notification
+  program, for example a virtual machine or a server, the notification goes
+  through your terminal. See
+  [configuration.md](configuration.md#notifications).
 - A separate configuration for the tmux server of `bdm`, so your
   `~/.tmux.conf` cannot change the agent panes (setting `tmux.user_config`).
 - The Agent view follows the agent through tmux control mode and a copy of

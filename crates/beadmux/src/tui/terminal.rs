@@ -2,10 +2,12 @@
 //! the mouse capture, the terminal title, the panic hook, and the suspend
 //! and resume around an attach or the editor.
 
+use std::ffi::OsString;
 use std::io::{self, Stdout, Write, stdout};
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use beadmux_core::notify;
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -172,6 +174,14 @@ impl KeyMode {
     }
 }
 
+/// Tells if the terminal of `bdm` is a pane of an outer tmux. `var` reads an
+/// environment variable. `TMUX` does not go through SSH or into a machine,
+/// but `TERM` does.
+fn in_tmux(var: impl Fn(&str) -> Option<OsString>) -> bool {
+    var("TMUX").is_some_and(|value| !value.is_empty())
+        || var("TERM").is_some_and(|term| term.to_string_lossy().starts_with("tmux"))
+}
+
 /// The terminal in TUI mode. Dropping it restores the terminal.
 pub struct Term {
     terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -255,6 +265,15 @@ impl Term {
     pub fn set_clipboard(&mut self, text: &str) -> io::Result<()> {
         let mut out = stdout();
         out.write_all(clipboard::osc52(text).as_bytes())?;
+        out.flush()
+    }
+
+    /// Shows a notification through the terminal with the OSC 9 sequence.
+    /// The terminal can ignore the sequence.
+    pub fn notify(&mut self, title: &str, body: &str) -> io::Result<()> {
+        let in_tmux = in_tmux(|name| std::env::var_os(name));
+        let mut out = stdout();
+        out.write_all(notify::osc9(title, body, in_tmux).as_bytes())?;
         out.flush()
     }
 
@@ -389,6 +408,22 @@ mod tests {
         assert_eq!(text.matches('\x07').count(), 1, "{text:?}");
         assert!(!text.contains("\x1b]2;"), "{text:?}");
         assert!(!text.contains("\x1b[2J"), "{text:?}");
+    }
+
+    #[test]
+    fn an_outer_tmux_shows_in_tmux_or_in_term() {
+        let check = |tmux: Option<&str>, term: Option<&str>| {
+            in_tmux(|name| match name {
+                "TMUX" => tmux.map(OsString::from),
+                "TERM" => term.map(OsString::from),
+                _ => None,
+            })
+        };
+        assert!(check(Some("/tmp/tmux-501/default,1,0"), None));
+        assert!(check(None, Some("tmux-256color")));
+        assert!(!check(Some(""), Some("xterm-256color")));
+        assert!(!check(None, Some("xterm-ghostty")));
+        assert!(!check(None, None));
     }
 
     #[test]
