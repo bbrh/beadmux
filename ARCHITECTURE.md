@@ -3007,13 +3007,19 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   and the real form of each read path (`worktree::resolve_path`), because
   a mount hides the real path: for `~/.gitconfig`, a link to
   `~/dotfiles/gitconfig`, the list has the other entries of `~/dotfiles`
-  and not `~/dotfiles`. An entry that contains only write paths is denied
-  on each system, for example `~/.local/share` above the Dolt root. This
-  keeps the data directory of `bdm` below one deny, so the files of a
-  session that starts later stay denied. The cost on Linux: the names in
-  each directory above a read path are visible, and an entry that is made
-  there after the start is not denied. A user definition without
-  `nested_read_systems` gets the walk on each system.
+  and not `~/dotfiles`. A directory above the home directory can be a
+  symbolic link, for example `/home` on some Linux systems, or `/var`
+  above the temporary directory of macOS. Then a real form does not start
+  with the denied path. Thus the walk compares each entry in two forms
+  (`entry_forms`): its path, and its name below the real path of its
+  directory. The credential paths get the same comparison. An entry that
+  contains only write paths is denied on each system, for example
+  `~/.local/share` above the Dolt root. This keeps the data directory of
+  `bdm` below one deny, so the files of a session that starts later stay
+  denied. The cost on Linux: the names in each directory above a read path
+  are visible, and an entry that is made there after the start is not
+  denied. A user definition without `nested_read_systems` gets the walk on
+  each system.
 - For bubblewrap, Codex also masks the real path of each denied path
   (`physical_denials` in `bwrap.rs`, `resolve_denied_path` in
   `protocol/src/permissions/protected_targets.rs`), so a denied symbolic
