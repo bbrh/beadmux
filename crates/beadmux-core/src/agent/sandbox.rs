@@ -651,6 +651,11 @@ impl SandboxRules {
     /// to the way. An entry that contains only write paths is denied in the
     /// two cases: a write path below a denied directory stays writable.
     ///
+    /// A directory above a denied path can be a symbolic link, for example
+    /// `/var` on macOS. Then the real form of a read path does not start
+    /// with the denied path. Thus the walk and the credential paths compare
+    /// each entry in two forms ([`entry_forms`]).
+    ///
     /// A symbolic link is denied at its own path. A link whose real path
     /// is, contains or is below the working directory, a read path or a
     /// write path is not denied: bubblewrap also hides the target of a
@@ -712,10 +717,14 @@ impl SandboxRules {
                 }
                 paths.sort();
                 for path in paths {
-                    if allowed(&path) || open.contains(&path) {
+                    let forms = entry_forms(&path);
+                    if forms
+                        .iter()
+                        .any(|form| allowed(form) || open.contains(form))
+                    {
                         continue;
                     }
-                    if above_open(&path) && path.is_dir() {
+                    if forms.iter().any(|form| above_open(form)) && path.is_dir() {
                         dirs.push_back(path);
                     } else if !(path.is_symlink() && leads_to_rule(&path)) {
                         push_unique(&mut entries, text(&path)?);
@@ -726,7 +735,8 @@ impl SandboxRules {
         if let Some(home) = home {
             for name in CREDENTIAL_PATHS {
                 let path = home.join(name);
-                if !allowed(&path) && !above_open(&path) {
+                let forms = entry_forms(&path);
+                if !forms.iter().any(|form| allowed(form) || above_open(form)) {
                     push_unique(&mut entries, text(&path)?);
                 }
             }
@@ -853,6 +863,18 @@ fn push_unique(list: &mut Vec<String>, value: String) {
     if !list.contains(&value) {
         list.push(value);
     }
+}
+
+/// `path`, and its name below the real path ([`resolve_path`]) of its
+/// directory. The second form is different when a directory above `path`
+/// is a symbolic link. A link at `path` itself does not resolve. It blocks
+/// the thread.
+fn entry_forms(path: &Path) -> [PathBuf; 2] {
+    let real = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => resolve_path(dir).join(name),
+        _ => path.to_path_buf(),
+    };
+    [path.to_path_buf(), real]
 }
 
 /// Adds `path` and its real path ([`resolve_path`]) to `list`. It blocks
@@ -2064,6 +2086,73 @@ mod tests {
         ] {
             assert!(!denied(open), "{open}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_above_the_home_directory_does_not_change_the_denied_entries() {
+        use std::os::unix::fs::symlink;
+        let (_dir, home, mut rules) = scratch_home();
+        let name = |path: &Path| path.to_str().unwrap().to_owned();
+        // The real paths of two read paths are in other directories.
+        for sub in ["dotfiles", ".aws"] {
+            std::fs::create_dir_all(home.join(sub)).unwrap();
+        }
+        for file in [
+            "dotfiles/gitconfig",
+            "dotfiles/zshrc",
+            ".aws/config",
+            ".aws/credentials",
+        ] {
+            std::fs::write(home.join(file), "x").unwrap();
+        }
+        std::fs::remove_file(home.join(".gitconfig")).unwrap();
+        symlink("dotfiles/gitconfig", home.join(".gitconfig")).unwrap();
+        symlink(".aws/config", home.join("awsconfig")).unwrap();
+        rules.read.push(name(&home.join("awsconfig")));
+
+        // The home directory with no link above it, and below a link, as
+        // the temporary directory of macOS below `/var`.
+        let real = std::fs::canonicalize(&home).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        symlink(real.parent().unwrap(), other.path().join("via")).unwrap();
+        let linked = other.path().join("via/u");
+        // The entries when the paths of the project are below `project` and
+        // the other paths are below `to`, written below `real`.
+        let entries = |to: &Path, project: &Path, nested_read: bool| {
+            let form = |path: &String| {
+                let base = if path.contains("/Developer/") {
+                    project
+                } else {
+                    to
+                };
+                path.replacen(&name(&home), &name(base), 1)
+            };
+            let mut rules = SandboxRules {
+                workdir: form(&rules.workdir),
+                write: rules.write.iter().map(form).collect(),
+                read: rules.read.iter().map(form).collect(),
+                deny_read: rules.deny_read.iter().map(form).collect(),
+                ..SandboxRules::default()
+            };
+            rules.add_deny_read_entries(Some(to), nested_read).unwrap();
+            let back = |entry: &String| entry.replacen(&name(to), &name(&real), 1);
+            rules.deny_read_entries.iter().map(back).collect::<Vec<_>>()
+        };
+
+        let expected = entries(&real, &real, false);
+        let path = |rel: &str| name(&real.join(rel));
+        for denied in ["dotfiles/zshrc", ".aws/credentials", ".ssh"] {
+            assert!(expected.contains(&path(denied)), "{denied}");
+        }
+        for open in ["dotfiles", "dotfiles/gitconfig", ".aws", ".aws/config"] {
+            assert!(!expected.contains(&path(open)), "{open}");
+        }
+        assert_eq!(entries(&linked, &linked, false), expected);
+        // `bdm` gives the real path of the project, and the home directory
+        // as the environment has it.
+        assert_eq!(entries(&linked, &real, false), expected);
+        assert_eq!(entries(&linked, &linked, true), entries(&real, &real, true));
     }
 
     #[cfg(unix)]
