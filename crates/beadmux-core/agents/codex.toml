@@ -111,11 +111,16 @@ network.enabled = false
 # {deny_read_entries} replaces the home directory with the entries of each
 # ancestor of the working directory, without the ancestors themselves. The
 # names in these ancestors stay visible (ARCHITECTURE 8.13).
+# On Linux, Codex cannot use a file as a write path when it protects `.git`,
+# `.agents`, `.codex` and `.aws` below it. {write_file_entries} has these
+# names below each write path that is a file, for example the gate lock of
+# `bd`. The list is empty on other systems.
 [sandbox.config.permissions.beadmux.filesystem]
 ":root" = "read"
 "{workdir}" = "write"
 "{deny_write_paths}" = "read"
 "{write_paths}" = "write"
+"{write_file_entries}" = "write"
 "{read_paths}" = "read"
 "{deny_read_entries}" = "deny"
 

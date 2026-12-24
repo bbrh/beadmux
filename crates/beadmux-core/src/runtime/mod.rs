@@ -87,7 +87,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 pub use wait::{IDLE_SETTLE, WaitEnd, WaitState};
 
-use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
+use crate::agent::def::{DENY_READ_ENTRIES_PLACEHOLDER, WRITE_FILE_ENTRIES_PLACEHOLDER};
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{
     EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
@@ -2048,6 +2048,15 @@ impl Runtime {
             .is_some_and(|sandbox| sandbox.uses(DENY_READ_ENTRIES_PLACEHOLDER))
         {
             rules.add_deny_read_entries(inner.home.as_deref())?;
+        }
+        // Only the Linux sandbox of Codex needs these entries.
+        if cfg!(target_os = "linux")
+            && def
+                .sandbox
+                .as_ref()
+                .is_some_and(|sandbox| sandbox.uses(WRITE_FILE_ENTRIES_PLACEHOLDER))
+        {
+            rules.add_write_file_entries();
         }
         Ok(rules)
     }

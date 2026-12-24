@@ -3647,6 +3647,16 @@ async fn a_sandboxed_codex_worktree_session_gets_the_permission_profile() {
             path.display()
         );
     }
+    // The Linux sandbox of Codex accepts a file as a write path only with
+    // these entries. The profile of the other systems does not have them.
+    let gate = PathBuf::from(format!("{}.gate.lock", env.workspace.display()));
+    for lock in [gate, common.join("packed-refs.lock")] {
+        assert_eq!(access(&lock), Some("write"), "{}", lock.display());
+        for name in [".git", ".agents", ".codex", ".aws"] {
+            let expected = cfg!(target_os = "linux").then_some("write");
+            assert_eq!(access(&lock.join(name)), expected, "{}", lock.display());
+        }
+    }
     // `git commit` writes the admin directory, but the files that tell git
     // where its configuration is stay read-only.
     for path in [

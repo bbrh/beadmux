@@ -2404,7 +2404,7 @@ blockWritesOutsideWorkingDirectories = true
 ```
 
 The list placeholders are `{workdir}`, `{deny_write_paths}`,
-`{write_paths}`, `{read_paths}`, `{deny_read_paths}`,
+`{write_paths}`, `{write_file_entries}`, `{read_paths}`, `{deny_read_paths}`,
 `{deny_read_entries}`, `{domains}` and `{unix_sockets}`, the lists of `SandboxRules` (`agent/sandbox.rs`).
 `{workdir}` is a list with one element, the working directory.
 `{unix_sockets}` has the paths of `agent.sandbox_sockets`, each with its
@@ -2816,6 +2816,7 @@ network.enabled = false
 "{workdir}" = "write"
 "{deny_write_paths}" = "read"
 "{write_paths}" = "write"
+"{write_file_entries}" = "write"
 "{read_paths}" = "read"
 "{deny_read_entries}" = "deny"
 
@@ -2839,6 +2840,21 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   Codex keeps `.git`, `.agents`, `.codex` and `.aws` below each write path
   read-only, except when an entry makes that path writable, as `<common>`
   in the project root.
+- On Linux, Codex makes an empty directory as a read-only mount point for
+  each of these names below a write path. Below a file, for example the gate
+  lock `<workspace>.gate.lock`, this fails: "error building bubblewrap
+  command: Not a directory (os error 20)", and then no command runs. `bd`
+  opens the gate lock for writing, so the lock must stay a write path. Codex
+  does not protect a name that has its own write entry, and it ignores a
+  write entry for a path that does not exist. Thus `{write_file_entries}`
+  gives a write entry for `.git`, `.agents`, `.codex` and `.aws` below each
+  write path that is a file (`SandboxRules::add_write_file_entries`). These
+  are the gate lock, `<common>/packed-refs.lock`, also when they do not
+  exist at the start, and each path of `agent.sandbox_write` that is a file
+  at the start. The list is empty on macOS, because Seatbelt accepts a file.
+  The source is `register_mounts` in `linux-sandbox/src/linux_run_main.rs`
+  and `protected_metadata_names_for_writable_root` in
+  `protocol/src/permissions.rs` of codex-cli 0.180.0.
 - The commands and the file edits of Codex run in Seatbelt (macOS) or
   bubblewrap (Linux). `network.enabled = false` gives the commands no
   network. Codex itself reaches its API. Codex has a network proxy for

@@ -66,7 +66,7 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-use crate::agent::def::DENY_READ_ENTRIES_PLACEHOLDER;
+use crate::agent::def::{DENY_READ_ENTRIES_PLACEHOLDER, WRITE_FILE_ENTRIES_PLACEHOLDER};
 use crate::config::AgentSection;
 use crate::error::{CoreError, Result};
 use crate::worktree::{BRANCH_PREFIX, GitDirs, branch_dir, resolve_path, worktrees_root};
@@ -86,6 +86,12 @@ pub struct SandboxRules {
     pub workdir: String,
     /// The paths that the agent can write, next to its working directory.
     pub write: Vec<String>,
+    /// The paths in `write` that are lock files. They can be absent at the
+    /// start and exist later.
+    pub write_locks: Vec<String>,
+    /// The names of [`CODEX_PROTECTED_NAMES`] below each path in `write` that
+    /// is a file. Empty until [`Self::add_write_file_entries`].
+    pub write_file_entries: Vec<String>,
     /// The paths that the agent cannot write, also inside `write`.
     pub deny_write: Vec<String>,
     /// The paths that the agent can read inside `deny_read`.
@@ -219,6 +225,10 @@ pub const CREDENTIAL_PATHS: [&str; 12] = [
     ".config/gcloud",
     ".azure",
 ];
+
+/// The names that Codex 0.180 keeps read-only below each write path
+/// ([`SandboxRules::add_write_file_entries`]).
+pub const CODEX_PROTECTED_NAMES: [&str; 4] = [".git", ".agents", ".codex", ".aws"];
 
 /// The home directory of the user, for the `~/` paths of the settings.
 pub fn home_dir() -> Option<PathBuf> {
@@ -393,7 +403,7 @@ impl SandboxRules {
         };
         let workspace = input.workspace;
         add(&mut rules.write, workspace)?;
-        add(&mut rules.write, &suffixed(workspace, ".gate.lock"))?;
+        rules.add_write_lock(&suffixed(workspace, ".gate.lock"))?;
         // The port file gives the port of the Dolt server before
         // `metadata.json` (`BdServer::of_workspace`). `bd hooks install`
         // puts the git hooks of `bd` in `hooks`, and git runs them on the
@@ -435,7 +445,7 @@ impl SandboxRules {
                     add(&mut rules.write, &common.join("refs/heads").join(dir))?;
                     add(&mut rules.write, &common.join("logs/refs/heads").join(dir))?;
                 }
-                add(&mut rules.write, &common.join("packed-refs.lock"))?;
+                rules.add_write_lock(&common.join("packed-refs.lock"))?;
                 add(&mut rules.write, admin)?;
                 for name in ["commondir", "gitdir", "config.worktree", "modules"] {
                     add(&mut rules.deny_write, &admin.join(name))?;
@@ -651,6 +661,32 @@ impl SandboxRules {
         Ok(())
     }
 
+    /// Adds the lock file `path` to `write` and to `write_locks`.
+    fn add_write_lock(&mut self, path: &Path) -> Result<()> {
+        add(&mut self.write, path)?;
+        add(&mut self.write_locks, path)
+    }
+
+    /// Makes [`Self::write_file_entries`]. On Linux, Codex makes an empty
+    /// directory as a read-only mount point for each name of
+    /// [`CODEX_PROTECTED_NAMES`] below a write path. Below a file this fails
+    /// ("Not a directory"), and then no command runs. Codex does not protect
+    /// a name that has its own write rule, and it ignores a write rule for a
+    /// path that does not exist. Thus a write rule for each name below the
+    /// file keeps the file writable and opens no other path. A lock file is a
+    /// file also when it does not exist at the start.
+    pub fn add_write_file_entries(&mut self) {
+        let mut entries = Vec::new();
+        for path in &self.write {
+            if self.write_locks.contains(path) || Path::new(path).is_file() {
+                for name in CODEX_PROTECTED_NAMES {
+                    push_unique(&mut entries, format!("{path}/{name}"));
+                }
+            }
+        }
+        self.write_file_entries = entries;
+    }
+
     /// Lets the agent read the `bd` program below the home directory:
     /// `paths` is the result of [`bd_read_paths`]. Without read rules (no
     /// home directory) the list stays the same. Call it before
@@ -671,6 +707,7 @@ impl SandboxRules {
         let list: &[String] = match placeholder {
             "{workdir}" => std::slice::from_ref(&self.workdir),
             "{write_paths}" => &self.write,
+            WRITE_FILE_ENTRIES_PLACEHOLDER => &self.write_file_entries,
             "{deny_write_paths}" => &self.deny_write,
             "{read_paths}" => &self.read,
             "{deny_read_paths}" => &self.deny_read,
@@ -927,6 +964,7 @@ mod tests {
             "/opt/cache",
         ];
         assert_eq!(rules.write, strings(&write));
+        assert_eq!(rules.write_locks, strings(&[write[1], write[6]]));
         assert_eq!(
             rules.deny_write,
             strings(&[
@@ -1723,6 +1761,34 @@ mod tests {
         assert_eq!(rules.list("{deny_read_entries}"), Some(expected.as_slice()));
         // The other lists do not change.
         assert_eq!(rules.deny_read[0], home.to_str().unwrap());
+    }
+
+    #[test]
+    fn only_a_write_path_that_is_a_file_gets_the_protected_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |rel: &str| dir.path().join(rel).to_str().unwrap().to_owned();
+        std::fs::create_dir(path("dir")).unwrap();
+        std::fs::write(path("file"), "").unwrap();
+        // The lock file does not exist at the start.
+        let mut rules = SandboxRules {
+            write: vec![path("dir"), path("lock"), path("file"), path("absent")],
+            write_locks: vec![path("lock")],
+            ..SandboxRules::default()
+        };
+        let write = rules.write.clone();
+        rules.add_write_file_entries();
+        let mut expected = Vec::new();
+        for file in ["lock", "file"] {
+            for name in [".git", ".agents", ".codex", ".aws"] {
+                expected.push(path(&format!("{file}/{name}")));
+            }
+        }
+        assert_eq!(rules.write_file_entries, expected);
+        assert_eq!(
+            rules.list("{write_file_entries}"),
+            Some(expected.as_slice())
+        );
+        assert_eq!(rules.write, write);
     }
 
     #[test]
