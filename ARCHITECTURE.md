@@ -2227,7 +2227,8 @@ tells the agent these commands. The text is the setting
 - The absolute path of `bdm` one time, for a shell without `bdm` on the
   `PATH`. The placeholder `{bdm}` gives the path of the running `bdm`,
   quoted for `sh` when it has a special character.
-- One line for each command: `bdm review <number> --agent <id> --json`,
+- One line for each command: `bdm prs --json` (8.16),
+  `bdm review <number> --agent <id> --json`,
   `bdm review --branch <branch> --agent <id> --json`,
   `bdm start --project --agent <id> --prompt-file <file> --json`,
   `bdm start <bead id> --agent <id> --json`, `bdm wait <session> --json`

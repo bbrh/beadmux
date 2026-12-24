@@ -118,6 +118,7 @@ project session (`P`, `bdm start --project`). The default text
 (`PROJECT_SYSTEM_PROMPT`) tells the agent that it runs in a project session
 of `bdm`, and gives one line for each command of the helper sessions:
 
+- `bdm prs --json`
 - `bdm review <number> --agent <id> --json` and
   `bdm review --branch <branch> --agent <id> --json`
 - `bdm start --project --agent <id> --prompt-file <file> --json` and
