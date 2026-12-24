@@ -321,7 +321,7 @@ pub struct BeadEdit {                    // the input of `bd update` for an edit
 
 pub struct AgentSession {
     pub name: String,                    // tmux session name, for example "bdm-bdtest-hkd_2"
-    pub bead_id: BeadId,                 // empty for a project session
+    pub bead_id: String,                 // Empty for a project session or a review without a bead.
     pub agent: String,                   // agent definition id, "claude"
     pub workdir: PathBuf,                // the project root, or a directory in the worktree
     pub agent_session_id: Option<String>, // the UUID of `claude --session-id`, or the OpenCode id that `bdm` found (8.1)
@@ -329,7 +329,9 @@ pub struct AgentSession {
     pub resumed_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
     pub exit_code: Option<i32>,
-    pub worktree: Option<Worktree>,      // phase 2
+    pub review: Option<Review>,          // The pull request for review. Other sessions use None.
+    pub branch_review: Option<BranchReview>, // The branch for review. Other sessions use None.
+    pub worktree: Option<Worktree>,      // The Git worktree of the session, if applicable.
     pub wrapper: Option<Vec<String>>,    // the wrapper of the start (8.18); None: not known
     pub sandbox: Option<bool>,           // the sandbox of the start or the last resume (8.13); None: not known
     pub model: Option<String>,           // the model of the start (8.1); None: no model, or not known
@@ -5321,8 +5323,9 @@ Limits:
 The TUI uses one state value and a pure update function.
 
 ```rust
-enum Msg {                               // extract
+pub enum Msg {
     Key(KeyEvent),
+    FocusLost,
     Mouse(MouseEvent),                   // a button or a wheel event (9.9)
     EdgeScroll,                          // the scroll timer of a selection drag past an edge (9.9)
     Paste(String),
@@ -5330,26 +5333,41 @@ enum Msg {                               // extract
     Tick(DateTime<Utc>),
     Animate,                             // a step of the push marker (9.5)
     BeadsLoaded(Result<Vec<Bead>, BeadsError>),
+    BeadsChanged(BeadChanges),
     DetailLoaded(BeadId, Result<Box<LoadedDetail>, BeadsError>),
     Sessions(Arc<Vec<SessionView>>),
     RootState(Option<RootState>),
     SummaryLoaded(Result<Arc<ProjectGit>, String>),
-    AgentStarted { view: SessionView, warning: Option<StartWarning> },
+    AgentStarted { view: Box<SessionView>, warnings: Vec<String> },
+    ModelsLoaded { agent: String, result: Result<Vec<ModelEntry>, String> }, // the model list (8.1)
     AgentFailed { bead: BeadId, error: String },
     AgentsFailed { failures: Vec<(BeadId, String)> }, // the failed starts of StartAgents (9.5)
-    ModelsLoaded { agent: String, result: Result<Vec<ModelEntry>, String> }, // the model list (8.1)
     ReadyLoaded(Result<Vec<Bead>, BeadsError>),
     BeadActionDone(BeadAction, Result<(), String>),
     BeadCreated(NewBead, Result<BeadId, String>),
+    Delegate(DelegateMsg),
+    ActionDone(String),
+    ActionFailed(String),
     EditorClosed { target: EditorTarget, result: EditResult },
-    PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor>, history: Option<u32> },
+    WorktreeRemoved { name: String, result: Result<RemovedWorktree, String> },
+    PaneFrame { name: String, scrollback: u32, text: Text<'static>, cursor: Option<PaneCursor>, alternate: bool, history: Option<u32>, mouse: bool },
+    PaneError { name: String, error: String },
     InputFailed { name: String, error: String },
+    Notice(String),
     TerminalDirs { dirs: Vec<TerminalDir>, error: Option<String> },
     Terminals(Arc<Vec<TerminalView>>),
     TerminalStarted(TerminalView),
-    MapReady(Arc<BeadMap>),              // the map of the beads (9.13)
+    PrBases { bead: BeadId, name: String, branch: String, result: Result<Vec<BaseBranch>, String> },
+    PullRequestDone { bead: BeadId, branch: String, result: Result<pull_request::Done, String> },
+    PullRequests { scope: PrScope, result: Result<Vec<OpenPullRequest>, PrListError> },
     MergedPrs { scope: PrScope, result: Result<Vec<MergedPullRequest>, String> }, // Activity (9.15)
     Deployments(Result<Vec<Deployment>, DeploymentsError>), // the deployments of the project (9.16)
+    MapReady(Arc<BeadMap>),              // the map of the beads (9.13)
+    DiffLoaded { target: DiffTarget, head: String, result: Result<Vec<FileDiff>, String> },
+    DiffRendered { target: DiffTarget, head: String, width: u16, result: Result<RenderedFiles, String> },
+    DecisionsLoaded(Result<Vec<Inspection>, String>),
+    DecisionDone(Result<String, String>),
+    History(Box<crate::tui::history::Event>),
 }
 
 enum Cmd {                               // extract
