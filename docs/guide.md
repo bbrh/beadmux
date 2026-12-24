@@ -791,10 +791,12 @@ See ARCHITECTURE 8.24 and 9.16.
 - The git state of each worktree, also after the agent exits. The Agent view
   shows it after the branch, for example
   `bead/x.1 · 3 changed · 2 not in main · bdm-x_1`. `changed` counts the
-  changed files and the untracked files. `not in main` counts the commits of
-  the branch that are not merged into the base branch. A clean and merged
-  worktree shows no count. The tree shows `±` on the bead, and `bdm ls` shows the
-  columns CHANGED and UNMERGED. The base branch is the setting
+  changed files and the untracked files. The empty files that the sandbox
+  of Claude Code makes on Linux while a command runs do not count (see
+  [the limits of the sandbox](sandbox.md#limits)). `not in main` counts the
+  commits of the branch that are not merged into the base branch. A clean
+  and merged worktree shows no count. The tree shows `±` on the bead, and
+  `bdm ls` shows the columns CHANGED and UNMERGED. The base branch is the setting
   `agent.base_branch`, else the branch of the main worktree. `bdm` checks the
   worktrees every 5 seconds, and when an agent becomes idle or exits. A
   missing worktree shows `git state unknown`. The changes in the work tree

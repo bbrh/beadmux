@@ -158,6 +158,39 @@ ignored_files = [
   ".claude/agents",
   ".claude/commands",
 ]
+# The mount point files of the sandbox on Linux. While a Bash command runs,
+# the working directory of the session has an empty file at each of these
+# names that does not exist: bubblewrap makes it as the mount point for a
+# path that the command cannot write. Claude Code removes the files when
+# the command ends. git shows them as untracked files, so a state check of
+# bdm does not count an untracked empty file with one of these names.
+# Checked with Claude Code 2.1.358 and bubblewrap 0.12.0, in a worktree
+# with a `.claude/settings.json`: it got the other 22 files.
+mount_points = [
+  ".bashrc",
+  ".bash_profile",
+  ".profile",
+  ".zshrc",
+  ".zprofile",
+  ".gitconfig",
+  ".gitmodules",
+  ".mcp.json",
+  ".ripgreprc",
+  ".idea",
+  ".vscode",
+  ".claude/agents",
+  ".claude/commands",
+  ".claude/hooks",
+  ".claude/launch.json",
+  ".claude/loop.md",
+  ".claude/output-styles",
+  ".claude/routines",
+  ".claude/scheduled_tasks.json",
+  ".claude/settings.json",
+  ".claude/settings.local.json",
+  ".claude/skills",
+  ".claude/workflows",
+]
 # "{unix_sockets}" is agent.sandbox_sockets of the global configuration, for
 # example the socket of a local database, or of the Dolt server in the bd
 # server mode. Claude Code

@@ -319,6 +319,39 @@ conversation of the agent continues.
   worktree for work that you do not trust. A terminal of `T` runs on the
   host without a sandbox, so this limit also applies to it. A web server
   or a build in a terminal of a worktree runs the code of the agent.
+- On Linux, the sandbox of Claude Code makes empty files in the working
+  directory of the session while a Bash command of the agent runs. Each
+  file is the mount point for a path that the command cannot write and
+  that does not exist. Claude Code removes the files when the command
+  ends. git does not track them, so `git status` shows them as untracked
+  files. A check with Claude Code 2.1.358 and bubblewrap 0.12.0 found
+  these names: `.bashrc`, `.bash_profile`, `.profile`, `.zshrc`,
+  `.zprofile`, `.gitconfig`, `.gitmodules`, `.mcp.json`, `.ripgreprc`,
+  `.idea` and `.vscode`, and in `.claude/`: `agents`, `commands`, `hooks`,
+  `launch.json`, `loop.md`, `output-styles`, `routines`,
+  `scheduled_tasks.json`, `settings.local.json`, `skills` and `workflows`.
+  The repository of the check had a `.claude/settings.json`. The sandbox
+  protects this file in the same way, so the rule below also applies to
+  this name.
+  - `bdm` does not count these files as changed files: not in the tree,
+    not in the Agent view, not in the project summary and not in `bdm ls`.
+    The rule applies to an untracked empty file with one of these names in
+    the working directory of a sandboxed session of Claude Code. A file
+    with content, a file that git tracks and an empty file with another
+    name count.
+  - An agent that runs `git add -A` or `git add .` while another command
+    runs can stage the empty files and commit them. `bdm` then counts
+    them, and the diff of the branch shows them. The start prompt tells
+    the agent to add only the files of its work.
+  - `bdm` does not delete these files. When the agent stops in the middle
+    of a command, for example after a kill, the files can stay. `bdm` then
+    shows no changed file, but `D` and `bdm remove` fail, because git does
+    not remove a worktree with untracked files. Delete the empty files in
+    the worktree, then remove the worktree.
+  - A later version of Claude Code can make a file with another name.
+    `bdm` counts that file until the list has the name. The list is
+    `sandbox.mount_points` in the agent definition
+    ([ARCHITECTURE.md](../ARCHITECTURE.md) 8.13).
 - The agent can read the full project, also the other worktrees in
   `.bdm/worktrees/`. It can write to the `bead/*` branches of other
   sessions. With a chosen branch, it can also write to the other branches

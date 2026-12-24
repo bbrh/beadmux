@@ -1991,7 +1991,8 @@ with a worktree, live or exited, `Runtime::refresh_worktrees` reads:
   --porcelain=v2 -z --branch --no-ahead-behind --untracked-files=all` in
   the worktree. `changed_files` counts the tracked files with a change,
   staged or not staged. `untracked_files` counts the files that git does
-  not track and does not ignore. `head` is the commit of `# branch.oid`
+  not track and does not ignore, without the mount point files of the
+  sandbox of the session (see below). `head` is the commit of `# branch.oid`
   when `# branch.head` is the branch of the record, else `None`.
   `--no-ahead-behind` stops the commit count against the upstream, which
   the check does not use.
@@ -2101,6 +2102,43 @@ a git repository. A failure goes only to the debug log, because a project
 without git is a normal case. A session without a worktree runs in the
 project root, so its change to `Idle` or `Exited` starts a check round at
 once.
+
+**The mount point files of a sandbox.** On Linux, the sandbox of Claude
+Code (bubblewrap) denies a write to a path that does not exist with a
+mount on that path. For the mount, it makes an empty file there: the mount
+point file. Thus, while a Bash command of the agent runs, the working
+directory of the session has an empty file for each protected name that
+does not exist, for example `.bashrc`, `.mcp.json`, `.vscode` and
+`.claude/skills`. Claude Code removes the files when the command ends. git
+shows them as untracked files: 22 files in a worktree of this repository
+with Claude Code 2.1.358 and bubblewrap 0.12.0. They are not work of the
+agent, so the checks do not count them:
+
+- `sandbox.mount_points` of the agent definition (8.13) has the names,
+  relative to the working directory of the session. `claude.toml` has 23
+  names: the 22 of the check and `.claude/settings.json`, which that
+  worktree had.
+- A session has mount points when its record has `sandbox: Some(true)`,
+  and also with `None`, because an adopted session or an old record can
+  have a sandbox. A session with `Some(false)` has none.
+- After `git status`, `worktree::mount_point_files` reads the file system
+  at each name. A mount point file is a regular file of 0 bytes.
+  `GitStatus::parse` does not count an untracked entry with the path of a
+  mount point file. A file that Claude Code removes between the two steps
+  counts until the next check.
+- These files count: a file with content, a symbolic link, a file in a
+  directory with one of the names, an empty file with another name or in
+  another directory, and a file that git tracks, for example after
+  `git add -A`.
+- The check of a worktree uses the mount points of its session. The check
+  of the project root and the project summary (9.7) use the mount points
+  of each session without a worktree. A worktree without a session record
+  has none.
+
+`bdm` does not delete a mount point file. When Claude Code does not remove
+the files, for example after a kill of the agent in the middle of a
+command, they stay without a count, and `git worktree remove` refuses the
+worktree because of them.
 
 Claude Code can show a folder trust dialog in a new directory. A pane rule
 gives `Waiting` for this dialog, and the user answers it in the live focus.
@@ -2382,6 +2420,7 @@ have this table, `opencode.toml` does not. The table has these keys:
 | `config_args` | The argument template of one `config` key, for example `["-c", "{key}={value}"]`. |
 | `args` | Arguments of a sandboxed start, before the `config` arguments. |
 | `ignored_files` | Files of the project, relative to the project root, that a sandboxed session does not load. `bdm doctor` names the files that exist. |
+| `mount_points` | The names of the mount point files of the sandbox, relative to the working directory of the session. A state check does not count an untracked empty file with one of these names (8.9). |
 | `domains` | Network domains of each sandboxed session. |
 | `env` | More variable names that pass `bdm agent-exec`. |
 | `refused_permission_modes`, `refused_args`, `refused_config` | The settings that a sandboxed start refuses. |
@@ -2406,6 +2445,12 @@ args = ["--setting-sources", "user", "--strict-mcp-config"]   # no settings of t
 ignored_files = [".claude/settings.json", ".claude/settings.local.json", ".mcp.json",
   "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", ".claude/rules", ".claude/skills",
   ".claude/agents", ".claude/commands"]
+# The empty files of bubblewrap on Linux while a Bash command runs (8.9).
+mount_points = [".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".gitconfig",
+  ".gitmodules", ".mcp.json", ".ripgreprc", ".idea", ".vscode", ".claude/agents",
+  ".claude/commands", ".claude/hooks", ".claude/launch.json", ".claude/loop.md",
+  ".claude/output-styles", ".claude/routines", ".claude/scheduled_tasks.json",
+  ".claude/settings.json", ".claude/settings.local.json", ".claude/skills", ".claude/workflows"]
 # domains = []                     # network domains of each sandboxed session
 
 [sandbox.settings.sandbox]
@@ -3064,6 +3109,12 @@ sandbox allows ("The read paths"). A note does not change the exit code.
   `.githooks/pre-commit` or `.beads/hooks/pre-commit`. The git of the host
   runs the changed hook after a git command of the operator writes it into
   a worktree, for example a merge ("The hooks directories").
+- On Linux, the working directory of a session of Claude Code has the
+  mount point files of the sandbox while a Bash command runs (8.9). The
+  checks of `bdm` do not count them, but `git status` shows them, and
+  `git add -A` at that time stages them. The list of the names is for one
+  version of Claude Code. A name that a later version adds counts as an
+  untracked file until `sandbox.mount_points` has it.
 - The sandbox of Claude Code can open all local ports or none.
   `agent.sandbox_local_ports` opens all of them for each sandboxed
   session, also the ports of other local services, and the agent can

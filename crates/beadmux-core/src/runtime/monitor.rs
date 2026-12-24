@@ -31,6 +31,7 @@ use super::{
     OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR, OPTION_WORKTREE, Runtime, SessionView,
     State, WORKTREE_INTERVAL,
 };
+use crate::agent::def::AgentRegistry;
 use crate::agent::hook::{read_hook_record, session_of_record_path};
 use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
 use crate::agent::title::session_title;
@@ -359,10 +360,14 @@ impl Runtime {
     /// without a lock.
     pub(super) async fn check_worktrees(&self) {
         self.check_root().await;
-        let targets: Vec<(String, Worktree)> = self
+        let targets: Vec<(String, Worktree, Vec<PathBuf>)> = self
             .current()
             .iter()
-            .filter_map(|view| Some((view.session.name.clone(), view.session.worktree.clone()?)))
+            .filter_map(|view| {
+                let tree = view.session.worktree.clone()?;
+                let points = mount_points(&self.inner.agents, &view.session);
+                Some((view.session.name.clone(), tree, points))
+            })
             .collect();
         let mut results = Vec::with_capacity(targets.len());
         if !targets.is_empty() {
@@ -378,9 +383,12 @@ impl Runtime {
                 )
                 .await
                 .map_err(|err| err.to_string());
-            for (name, tree) in targets {
+            for (name, tree, points) in targets {
                 let result = match &check {
-                    Ok(check) => check.run(&tree).await.map_err(|err| err.to_string()),
+                    Ok(check) => check
+                        .run(&tree, &points)
+                        .await
+                        .map_err(|err| err.to_string()),
                     Err(err) => Err(err.clone()),
                 };
                 results.push((name, tree.path, result));
@@ -428,9 +436,24 @@ impl Runtime {
         });
     }
 
+    /// The mount points ([`mount_points`]) of the sessions that have no
+    /// worktree. They run in the project root.
+    pub(super) fn root_mount_points(&self) -> Vec<PathBuf> {
+        let mut points: Vec<PathBuf> = self
+            .current()
+            .iter()
+            .filter(|view| view.session.worktree.is_none())
+            .flat_map(|view| mount_points(&self.inner.agents, &view.session))
+            .collect();
+        points.sort();
+        points.dedup();
+        points
+    }
+
     /// Reads the git state of the project root and publishes it.
     async fn check_root(&self) {
-        let root = match worktree::root_state(&self.inner.options.project_root).await {
+        let (root, points) = (&self.inner.options.project_root, self.root_mount_points());
+        let root = match worktree::root_state(root, &points).await {
             Ok(state) => Some(state),
             Err(err) => {
                 tracing::debug!(%err, "git state of the project root unknown");
@@ -601,6 +624,25 @@ fn watch_hooks(dir: PathBuf, events: mpsc::Sender<()>) -> Option<RecommendedWatc
     Some(watcher)
 }
 
+/// The paths where the sandbox of `session` can make a mount point file
+/// ([`worktree::mount_point_files`]): the names of `sandbox.mount_points`
+/// of its agent definition, in its working directory. A session that
+/// started without a sandbox has none. A record that does not know the
+/// sandbox counts as sandboxed.
+fn mount_points(agents: &AgentRegistry, session: &AgentSession) -> Vec<PathBuf> {
+    if session.sandbox == Some(false) {
+        return Vec::new();
+    }
+    let sandbox = agents
+        .get(&session.agent)
+        .and_then(|def| def.sandbox.as_ref());
+    sandbox
+        .iter()
+        .flat_map(|sandbox| &sandbox.mount_points)
+        .map(|name| session.workdir.join(name))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +683,37 @@ mod tests {
             effort: None,
             custom_name: None,
             owner: None,
+        }
+    }
+
+    #[test]
+    fn only_a_session_with_a_sandbox_has_mount_points() {
+        let agents = AgentRegistry::builtin().unwrap();
+        let session = |agent: &str, sandbox: Option<bool>| AgentSession {
+            agent: agent.to_owned(),
+            workdir: PathBuf::from("/repo/sub"),
+            sandbox,
+            ..record("bdm-x")
+        };
+        // The names are in the working directory of the session. An old
+        // record does not know the sandbox.
+        for sandbox in [Some(true), None] {
+            let points = mount_points(&agents, &session("claude", sandbox));
+            assert_eq!(points.len(), 23);
+            for name in [".mcp.json", ".claude/skills"] {
+                let path = Path::new("/repo/sub").join(name);
+                assert!(points.contains(&path), "{name}");
+            }
+        }
+        assert_eq!(
+            mount_points(&agents, &session("claude", Some(false))),
+            Vec::<PathBuf>::new()
+        );
+        // The sandbox of Codex has no mount point names, and OpenCode has
+        // no sandbox. An unknown agent has no definition.
+        for agent in ["codex", "opencode", "other"] {
+            let points = mount_points(&agents, &session(agent, Some(true)));
+            assert_eq!(points, Vec::<PathBuf>::new(), "{agent}");
         }
     }
 

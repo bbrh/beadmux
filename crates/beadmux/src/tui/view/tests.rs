@@ -1917,6 +1917,7 @@ async fn project_summary_shows_each_section_of_a_repository() {
         None,
         &known,
         &beadmux_core::merged::Merged::default(),
+        &[],
     )
     .await
     .unwrap();

@@ -664,6 +664,7 @@ impl Runtime {
             agent.base_branch.as_deref(),
             &known,
             &self.inner.merged.last(),
+            &self.root_mount_points(),
         )
         .await
     }

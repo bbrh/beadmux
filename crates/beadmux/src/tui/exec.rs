@@ -1212,12 +1212,14 @@ impl SummarySource {
             None => {
                 let base = self.base_branch.as_deref();
                 let (known, merged) = (HashMap::new(), Merged::default());
+                // Without a runtime, no session has mount points.
                 project_git::read(
                     &self.project_root,
                     &self.worktree_dir,
                     base,
                     &known,
                     &merged,
+                    &[],
                 )
                 .await
             }
