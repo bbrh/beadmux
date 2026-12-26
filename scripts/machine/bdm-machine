@@ -15,9 +15,11 @@ usage() {
 bdm-machine: one isolated OrbStack machine for each bdm project. Run on the Mac.
 
 Move a project into a machine:
-  1. bdm-machine new <machine> [--skills "<names>"] [--continue]
+  1. bdm-machine new <machine> [--skills "<names>"] [--repos] [--continue]
        Create the machine, install the tools and bdm, copy the skills,
        check the isolation. Time: approximately 5 minutes.
+       --repos asks for a GitHub owner and its repositories, then does the
+       GitHub login of step 2 and the clones of step 3.
        --continue completes a setup that stopped.
   2. orb -m <machine>
        Log in by hand in the machine: claude, codex login, gh auth login,
@@ -29,6 +31,7 @@ Move a project into a machine:
      Do not start bdm for this project on the Mac again.
 
 Regular work:
+  bdm-machine repos <machine>          Select repositories of GitHub, log in, clone them.
   bdm-machine sync <machine>|--all     Copy the skills and the global CLAUDE.md again.
   bdm-machine backup <machine>|--all   Save the beads data of the machine on the Mac.
   bdm-machine check <machine>          Check the isolation of the machine.
@@ -47,6 +50,8 @@ trap cleanup EXIT
 tmpdir() { if [ -z "$work" ]; then work="$(mktemp -d)"; fi; }
 
 valid_name() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,39}$ ]] && [ "$1" != defaults ]; }
+valid_owner() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; }
+valid_repo() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$1" != . ] && [ "$1" != .. ]; }
 valid_skill() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; }
 # grep reads all the input: with -q it stops early, and pipefail then reports a failure.
 machine_exists() { orb list -q 2>/dev/null | grep -x -- "$1" >/dev/null; }
@@ -102,13 +107,126 @@ version_env() {
   echo "$out"
 }
 
+# Ask for one GitHub owner and for repositories of this owner. Record them.
+# A fine-grained token has one owner, so a machine has one owner.
+pick_repos() {
+  local name="$1" owners owner list answer n r picked filter="" numbers='^[0-9 ]*[0-9][0-9 ]*$'
+  command -v gh >/dev/null || die "the gh command is necessary on the Mac to select repositories"
+  [ -t 0 ] || die "the selection of repositories needs a terminal"
+  owners="$(gh api user --jq .login && gh api user/orgs --paginate --jq '.[].login')" ||
+    die "gh cannot read your GitHub account. Run on the Mac: gh auth login"
+
+  say "Select the owner of the repositories"
+  echo "$owners" | awk '{ printf "%4d  %s\n", NR, $0 }'
+  read -r -p "Number: " answer
+  [[ "$answer" =~ ^[0-9]+$ ]] || die "not a number: $answer"
+  owner="$(echo "$owners" | sed -n "${answer}p")"
+  valid_owner "$owner" || die "no owner with the number $answer"
+
+  list="$(gh repo list "$owner" --limit 1000 --no-archived --json name --jq '.[].name' | LC_ALL=C sort -f)" ||
+    die "gh cannot list the repositories of $owner"
+  [ -n "$list" ] || die "$owner has no repository that you can read"
+  while :; do
+    say "Select the repositories of $owner"
+    echo "$list" | F="$filter" awk 'index(tolower($0), tolower(ENVIRON["F"])) { printf "%4d  %s\n", NR, $0 }'
+    read -r -p "Numbers with spaces between them, or a text to filter the list: " answer
+    [[ "$answer" =~ $numbers ]] && break
+    filter="$answer"
+  done
+  picked=""
+  for n in $answer; do
+    r="$(echo "$list" | sed -n "${n}p")"
+    valid_repo "$r" || die "no repository with the number $n"
+    case " $picked " in *" $r "*) ;; *) picked="${picked:+$picked }$r" ;; esac
+  done
+  conf_set "$name" repo_owner "$owner"
+  conf_set "$name" repos "$picked"
+  echo "Selected: $owner: $picked"
+}
+
+# Log in to GitHub in the machine with a token for the recorded repositories.
+# Then clone each repository.
+github_setup() {
+  local name="$1" owner repos r tname url token="" failed=no
+  owner="$(conf_get "$name" repo_owner)"
+  repos="$(conf_get "$name" repos)"
+  valid_owner "$owner" || die "no valid repo_owner in $conf_dir/$name.conf"
+  [ -n "$repos" ] || die "no repos in $conf_dir/$name.conf"
+  for r in $repos; do
+    valid_repo "$r" || die "bad repository name in $conf_dir/$name.conf: $r"
+  done
+
+  if in_machine "$name" 'gh auth status --hostname github.com >/dev/null 2>&1'; then
+    say "The machine $name has a GitHub login. The login does not change."
+  else
+    tname="bdm-$name"
+    url="https://github.com/settings/personal-access-tokens/new?name=${tname:0:40}&description=bdm-machine+$name&target_name=$owner&expires_in=90&contents=write&pull_requests=write"
+    say "Make the GitHub token for $name"
+    echo "The page for a new fine-grained token opens in the browser. If it does not"
+    echo "open, use this URL:"
+    echo "  $url"
+    echo "The page has the name, the owner $owner, the expiry (90 days) and the"
+    echo "permissions (Contents and Pull requests: read and write). Do these steps:"
+    echo "  1. Repository access: select \"Only select repositories\"."
+    echo "  2. Select these repositories: $repos"
+    echo "  3. Select \"Generate token\" and copy the token."
+    if command -v open >/dev/null; then open "$url" >/dev/null 2>&1 || true; fi
+    read -r -s -p "Paste the token (no characters show). An empty line skips the login: " token
+    echo
+    if [ -z "$token" ]; then
+      echo "No login. Log in by hand in the machine (gh auth login, gh auth setup-git)."
+      echo "Then run: bdm-machine repos $name"
+      return 0
+    fi
+    [[ "$token" =~ ^[A-Za-z0-9_]+$ ]] || die "this text is not a GitHub token"
+    # The token goes through stdin. It is not in a command line and not in a file of the Mac.
+    printf '%s\n' "$token" |
+      orb run -m "$name" bash -lc 'gh auth login --hostname github.com --git-protocol https --with-token && gh auth setup-git' ||
+      die "the GitHub login in $name failed"
+    token=""
+    echo "ok    GitHub login in $name"
+  fi
+
+  say "Clone the repositories to ~/src in $name"
+  for r in $repos; do
+    if in_machine "$name" "[ -d ~/src/$r/.git ]"; then
+      echo "ok    ~/src/$r exists"
+    elif in_machine "$name" "mkdir -p ~/src && git clone -q 'https://github.com/$owner/$r.git' ~/src/$r"; then
+      echo "ok    ~/src/$r"
+    else
+      echo "FAIL  $owner/$r"; failed=yes
+    fi
+  done
+  if [ "$failed" = yes ]; then
+    die "a clone failed. Make sure that the token includes the repository. An organization can also hold a new token until an owner approves it. Then run: bdm-machine repos $name"
+  fi
+  echo
+  echo "To move the beads data of a repository to the machine:"
+  echo "  bdm-machine project $name https://github.com/$owner/<repository>.git <project directory on the Mac>"
+}
+
+cmd_repos() {
+  local name="${1:-}" owner repos answer=n
+  [ -n "$name" ] || die "usage: bdm-machine repos <machine>"
+  need_machine "$name"
+  owner="$(conf_get "$name" repo_owner)"
+  repos="$(conf_get "$name" repos)"
+  if [ -n "$owner" ] && [ -n "$repos" ] && [ -t 0 ]; then
+    read -r -p "Use the recorded selection ($owner: $repos)? [Y/n] " answer
+    [ -n "$answer" ] || answer=y
+  fi
+  case "$answer" in y|Y) ;; *) pick_repos "$name" ;; esac
+  github_setup "$name"
+}
+
 cmd_new() {
-  local name="${1:-}" skills="" continue_setup=no gn ge
-  [ -n "$name" ] || die "usage: bdm-machine new <machine> [--skills \"<names>\"] [--continue]"
+  local name="${1:-}" skills="" continue_setup=no with_repos=no gn ge
+  [ -n "$name" ] || die "usage: bdm-machine new <machine> [--skills \"<names>\"] [--repos] [--continue]"
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --skills) skills="${2:-}"; shift 2 ;;
+      --repos) with_repos=yes; shift ;;
       --continue) continue_setup=yes; shift ;;
       *) die "unknown option: $1" ;;
     esac
@@ -120,6 +238,10 @@ cmd_new() {
   fi
   [ -n "$skills" ] || skills="$(setting "$name" skills bdm-harvest)"
   check_skills "$skills"
+  # Ask before the long steps. With --continue, a recorded selection stays.
+  if [ "$with_repos" = yes ] && [ -z "$(conf_get "$name" repos)" ]; then
+    pick_repos "$name"
+  fi
 
   if machine_exists "$name"; then
     say "The machine $name exists. Continue the setup."
@@ -155,6 +277,18 @@ done'
 
   sync_one "$name"
   cmd_check "$name"
+
+  if [ "$with_repos" = yes ]; then
+    github_setup "$name"
+    cat <<EOF
+
+The machine $name is ready. Next step:
+  orb -m $name
+  In the machine, log in by hand: claude, codex login. A login command
+  prints a URL. Open the URL on the Mac.
+EOF
+    return 0
+  fi
 
   cat <<EOF
 
@@ -352,6 +486,7 @@ cmd="${1:-}"
 case "$cmd" in
   new) cmd_new "$@" ;;
   project) cmd_project "$@" ;;
+  repos) cmd_repos "$@" ;;
   sync) for_machines sync_one "${1:-}" ;;
   backup) command -v jq >/dev/null || die "the jq command is necessary on the Mac"
           for_machines backup_one "${1:-}" ;;
