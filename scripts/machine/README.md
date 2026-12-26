@@ -40,7 +40,9 @@ The command does these steps in approximately 5 minutes:
    Claude Code and `bdm`.
 3. Copy the git name and the git email of the Mac to the machine.
 4. Copy the selected skills and the global `CLAUDE.md` (see "Skills").
-5. Check the isolation.
+5. Install your packages, set the login shell and run your setup script
+   (see "Your tools").
+6. Check the isolation.
 
 If a step fails, correct the cause and run
 `bdm-machine new <machine> --continue`. The command then installs only what
@@ -50,6 +52,8 @@ Options:
 
 - `--skills "<names>"`: the skills for this machine, for example
   `--skills "bdm-harvest intake epic"`.
+- `--packages "<names>"`: the Debian packages for this machine, for example
+  `--packages "neovim zsh zoxide"`. See "Your tools".
 - `--repos`: select the repositories of the machine and let `bdm-machine`
   do the GitHub login and the clones. See "Select the repositories".
 - `BDM_MACHINE_MEMORY=16G`, `BDM_MACHINE_DISK=128G`: other limits.
@@ -159,7 +163,7 @@ become old.
 | Command | Function |
 | --- | --- |
 | `bdm-machine repos <machine>` | Select repositories of GitHub, log in and clone them. |
-| `bdm-machine sync <machine>` | Copy the skills and the global `CLAUDE.md` again. |
+| `bdm-machine sync <machine>` | Copy the skills and the global `CLAUDE.md` again. Apply the settings of "Your tools". |
 | `bdm-machine backup <machine>` | Save the beads data of the machine on the Mac. |
 | `bdm-machine check <machine>` | Check the isolation. |
 | `bdm-machine list` | Show the machines, their settings and the last backup. |
@@ -195,8 +199,58 @@ claude_md=yes
 - `repo_owner`, `repos`: the GitHub owner and the names of the selected
   repositories. `--repos` and `bdm-machine repos` write them.
 
+- `packages`, `shell`, `setup`: see "Your tools".
+
 `bdm-machine` never copies `~/.claude/settings.json`. This file has
 environment variables and hooks for the Mac.
+
+## Your tools
+
+Three settings give a machine the tools for your own work in its terminal.
+`new` and `sync` apply them. Put a value for all machines in
+`defaults.conf` and a value for one machine in `<machine>.conf`:
+
+```
+packages=neovim zsh zoxide fzf fd-find bat git-delta unzip
+shell=zsh
+setup=~/.config/bdm-machine/setup.sh
+```
+
+- `packages`: a list of Debian package names, or `none`. `bdm-machine`
+  installs each package that is absent. It does not remove a package. The
+  example shows the built-in default.
+- `shell`: the login shell, `zsh` or `bash`. Built-in default: `zsh`. If
+  the shell is not installed, the login shell does not change. A change
+  applies to each new login and to a new tmux server.
+- `setup`: a script on the Mac. `bdm-machine` sends it to the machine and
+  runs it there with `bash`, as the user, after the packages. `sudo` needs
+  no password. The script runs at each `new` and each `sync`, so a second
+  run must do no damage. Use it for all that is not a package: your
+  dotfiles, a prompt, a newer Neovim. Built-in default: no script.
+
+For zsh, `bdm-machine` also writes two files:
+
+- `~/.zshenv` gets `~/.local/bin` and `~/.cargo/bin` in the `PATH`. Without
+  these lines, zsh does not find `bdm`, `cargo` and `claude`.
+- `~/.zshrc`, only if the file is absent: the history, the completion,
+  `zoxide`, `fzf`, and the names `fd` and `bat` for `fdfind` and `batcat`.
+  Change this file as necessary, or replace it in your setup script.
+
+If the machine has no definition of the terminal of the Mac (`$TERM`, for
+example `xterm-ghostty`), `bdm-machine` copies the definition. Without it,
+the keys and the colours of a program such as `nvim` are wrong.
+
+Rules:
+
+- Debian 13 has Neovim 0.10. If your configuration needs a newer version,
+  remove `neovim` from `packages` and install Neovim in your setup script.
+- Do not copy `~/.zshrc`, a shell history or other files of the Mac home
+  directory into the machine without a check. Such a file can contain a
+  token, and each agent without a sandbox in the machine can read it.
+- Each agent in the machine can also read the setup script. Put no secret
+  in it.
+- The tools of the project, for example Node.js, are not in this list.
+  Install them in the machine (step 4).
 
 ### /intake
 
@@ -261,6 +315,7 @@ tested.
 | `bdm-machine` | The command. |
 | `cloud-init.yaml` | The system packages of a new machine. |
 | `provision.sh` | Runs in the machine: the user tools and `bdm`. |
+| `tools.sh` | Runs in the machine: your packages, the login shell and the files of zsh. |
 | `beads-import.sh` | Runs in the machine: the beads database from an export. |
 | `check-isolation.sh` | Runs on the Mac: the isolation check. |
 
@@ -285,6 +340,15 @@ Tested on 2026-12-26 on Linux, with substitutes for `orb`, `git clone` and
 the `gh` of the machine: the selection of the owner and the repositories
 (with the real `gh`), the token step, the clones, a second run with a
 recorded selection, a clone that fails and a text that is not a token.
+
+Tested on 2026-12-26 on Linux, with substitutes for `orb`, `sudo` and
+`dpkg-query`: `sync` and `list` with the settings `packages`, `shell` and
+`setup`, a bad package name and a bad shell name. The `~/.zshenv` and the
+`~/.zshrc` of `tools.sh` were read by zsh 5.9 with `zoxide`.
+
+Not tested: the install of the packages with apt, the change of the login
+shell, the copy of the terminal definition, `fzf` in zsh, and `bdm` with
+zsh as the login shell.
 
 Not tested: `new --repos` and `repos` with a real machine and a real token,
 the logins, the clone of a private repository, a beads workspace
