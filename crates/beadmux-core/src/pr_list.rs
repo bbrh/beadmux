@@ -35,6 +35,16 @@ const FIELDS: &str = "number,title,url,headRefName,headRefOid,baseRefName,isDraf
                       isCrossRepository,author,reviewDecision,statusCheckRollup,updatedAt,createdAt";
 const MERGED_FIELDS: &str = "number,title,url,mergedAt,author,headRefName,isCrossRepository";
 
+/// The field of [`FIELDS`] with the checks.
+const CHECKS_FIELD: &str = ",statusCheckRollup";
+
+/// The texts of `gh` for a token that cannot read the checks. A fine-grained
+/// token cannot read the check runs of a private repository.
+const CHECKS_DENIED: [&str; 2] = [
+    "Resource not accessible by personal access token",
+    "statusCheckRollup",
+];
+
 /// The text of `gh pr view <number>` for a number without a pull request.
 const UNKNOWN_NUMBER: &str = "Could not resolve to a PullRequest";
 
@@ -129,17 +139,26 @@ impl OpenPullRequest {
 
 /// The open pull requests of the repository in `dir`, the newest change
 /// first. [`PrScope::Mine`] gives only the pull requests of the `gh` user.
-/// [`PrScope::Off`] gives an empty list and runs nothing.
+/// [`PrScope::Off`] gives an empty list and runs nothing. When the token
+/// cannot read the checks, the pull requests have no checks.
 pub async fn list<R: Runner>(
     runner: &R,
     dir: &Path,
     scope: PrScope,
 ) -> Result<Vec<OpenPullRequest>, PullRequestError> {
     let limit = LIST_LIMIT.to_string();
-    let args = vec![
-        "pr", "list", "--state", "open", "--limit", &limit, "--json", FIELDS,
-    ];
-    let raw: Vec<RawPullRequest> = query(runner, dir, scope, args).await?;
+    let args = |fields| {
+        vec![
+            "pr", "list", "--state", "open", "--limit", &limit, "--json", fields,
+        ]
+    };
+    let raw: Vec<RawPullRequest> = match query(runner, dir, scope, args(FIELDS)).await {
+        Err(PullRequestError::Failed { message, .. }) if checks_denied(&message) => {
+            let fields = FIELDS.replace(CHECKS_FIELD, "");
+            query(runner, dir, scope, args(&fields)).await?
+        }
+        other => other?,
+    };
     let mut list: Vec<_> = raw.into_iter().map(RawPullRequest::into_open).collect();
     list.sort_by(|a, b| (b.updated_at, b.number).cmp(&(a.updated_at, a.number)));
     Ok(list)
@@ -159,8 +178,13 @@ pub async fn view<R: Runner>(
 ) -> Result<OpenPullRequest, PullRequestError> {
     let text = number.to_string();
     let fields = format!("{FIELDS},state");
-    let call = Call::new(Program::Gh, dir, &["pr", "view", &text, "--json", &fields]);
-    let finished = runner.run(&call).await?;
+    let mut call = Call::new(Program::Gh, dir, &["pr", "view", &text, "--json", &fields]);
+    let mut finished = runner.run(&call).await?;
+    if !finished.success && checks_denied(&finished.stderr) {
+        let fields = fields.replace(CHECKS_FIELD, "");
+        call = Call::new(Program::Gh, dir, &["pr", "view", &text, "--json", &fields]);
+        finished = runner.run(&call).await?;
+    }
     if !finished.success {
         if finished.stderr.contains(UNKNOWN_NUMBER) {
             return Err(PullRequestError::UnknownPullRequest(number));
@@ -231,6 +255,13 @@ async fn query<T: DeserializeOwned>(
     }
     serde_json::from_str(finished.stdout.trim())
         .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))
+}
+
+/// True when `stderr` of `gh` tells that the token cannot read the checks.
+/// The command then runs again without the checks: a pull request without
+/// its checks is better than no pull request.
+fn checks_denied(stderr: &str) -> bool {
+    CHECKS_DENIED.iter().all(|text| stderr.contains(text))
 }
 
 /// True when the error tells that the directory has no pull requests to
@@ -460,22 +491,29 @@ mod tests {
     use crate::pull_request::Finished;
     use std::sync::Mutex;
 
-    /// Gives one answer to each call and keeps the calls.
+    /// Gives the answers in sequence, then the last answer again, and keeps
+    /// the calls.
     struct Fake {
-        answer: Finished,
+        answers: Vec<Finished>,
         calls: Mutex<Vec<Call>>,
     }
 
     impl Fake {
         fn new(success: bool, stdout: &str, stderr: &str) -> Self {
             Self {
-                answer: Finished {
-                    success,
-                    stdout: stdout.to_owned(),
-                    stderr: stderr.to_owned(),
-                },
+                answers: Vec::new(),
                 calls: Mutex::new(Vec::new()),
             }
+            .then(success, stdout, stderr)
+        }
+
+        fn then(mut self, success: bool, stdout: &str, stderr: &str) -> Self {
+            self.answers.push(Finished {
+                success,
+                stdout: stdout.to_owned(),
+                stderr: stderr.to_owned(),
+            });
+            self
         }
 
         fn lines(&self) -> Vec<String> {
@@ -485,8 +523,10 @@ mod tests {
 
     impl Runner for Fake {
         async fn run(&self, call: &Call) -> Result<Finished, PullRequestError> {
-            self.calls.lock().unwrap().push(call.clone());
-            Ok(self.answer.clone())
+            let mut calls = self.calls.lock().unwrap();
+            let answer = &self.answers[calls.len().min(self.answers.len() - 1)];
+            calls.push(call.clone());
+            Ok(answer.clone())
         }
     }
 
@@ -555,6 +595,47 @@ mod tests {
                 .is_empty()
         );
         assert!(fake.lines().is_empty());
+    }
+
+    const DENIED: &str = "GraphQL: Resource not accessible by personal access token \
+        (search.nodes.0.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0)";
+
+    #[tokio::test]
+    async fn a_token_without_the_checks_gives_the_pull_requests_without_checks() {
+        let fields = FIELDS.replace(CHECKS_FIELD, "");
+        assert!(!fields.contains("statusCheckRollup"));
+        let without = r#"[{"number": 7, "headRefName": "bead/x.1",
+            "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-04T08:15:00Z"}]"#;
+
+        let fake = Fake::new(false, "", DENIED).then(true, without, "");
+        let prs = list(&fake, Path::new("/repo"), PrScope::All).await.unwrap();
+        assert_eq!(
+            fake.lines(),
+            [
+                format!("gh pr list --state open --limit 50 --json {FIELDS}"),
+                format!("gh pr list --state open --limit 50 --json {fields}"),
+            ]
+        );
+        assert_eq!(prs.len(), 1);
+        assert_eq!(prs[0].checks, None);
+
+        let one = r#"{"number": 7, "state": "OPEN",
+            "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-04T08:15:00Z"}"#;
+        let fake = Fake::new(false, "", DENIED).then(true, one, "");
+        let pr = view(&fake, Path::new("/repo"), 7).await.unwrap();
+        assert_eq!(pr.checks, None);
+        assert_eq!(
+            fake.lines(),
+            [
+                format!("gh pr view 7 --json {FIELDS},state"),
+                format!("gh pr view 7 --json {fields},state"),
+            ]
+        );
+
+        // Another failure does not run the command again.
+        let fake = Fake::new(false, "", "HTTP 401: Bad credentials");
+        assert!(list(&fake, Path::new("/repo"), PrScope::All).await.is_err());
+        assert_eq!(fake.lines().len(), 1);
     }
 
     #[tokio::test]
