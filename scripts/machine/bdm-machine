@@ -8,6 +8,7 @@ conf_dir="${BDM_MACHINE_CONFIG:-$HOME/.config/bdm-machine}"
 backup_dir="${BDM_MACHINE_BACKUPS:-$HOME/.local/share/bdm-machine/backups}"
 skills_src="$HOME/.claude/skills"
 claude_md_src="$HOME/.claude/CLAUDE.md"
+default_packages="neovim zsh zoxide fzf fd-find bat git-delta unzip"
 work=""
 
 usage() {
@@ -15,9 +16,10 @@ usage() {
 bdm-machine: one isolated OrbStack machine for each bdm project. Run on the Mac.
 
 Move a project into a machine:
-  1. bdm-machine new <machine> [--skills "<names>"] [--repos] [--continue]
+  1. bdm-machine new <machine> [--skills "<names>"] [--packages "<names>"] [--repos] [--continue]
        Create the machine, install the tools and bdm, copy the skills,
-       check the isolation. Time: approximately 5 minutes.
+       install your packages, check the isolation. Time: approximately
+       5 minutes.
        --repos asks for a GitHub owner and its repositories, then does the
        GitHub login of step 2 and the clones of step 3.
        --continue completes a setup that stopped.
@@ -33,6 +35,7 @@ Move a project into a machine:
 Regular work:
   bdm-machine repos <machine>          Select repositories of GitHub, log in, clone them.
   bdm-machine sync <machine>|--all     Copy the skills and the global CLAUDE.md again.
+                                       Apply the settings packages, shell and setup.
   bdm-machine backup <machine>|--all   Save the beads data of the machine on the Mac.
   bdm-machine check <machine>          Check the isolation of the machine.
   bdm-machine list                     Show the machines and their settings.
@@ -52,6 +55,7 @@ tmpdir() { if [ -z "$work" ]; then work="$(mktemp -d)"; fi; }
 valid_name() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,39}$ ]] && [ "$1" != defaults ]; }
 valid_owner() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; }
 valid_repo() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$1" != . ] && [ "$1" != .. ]; }
+valid_package() { [[ "$1" =~ ^[a-z0-9][a-z0-9+.-]{0,99}$ ]]; }
 valid_skill() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; }
 # grep reads all the input: with -q it stops early, and pipefail then reports a failure.
 machine_exists() { orb list -q 2>/dev/null | grep -x -- "$1" >/dev/null; }
@@ -93,6 +97,52 @@ check_skills() {
     valid_skill "$s" || die "bad skill name: $s"
     [ -f "$skills_src/$s/SKILL.md" ] || die "no skill $s in $skills_src"
   done
+}
+
+check_packages() {
+  local p
+  [ "$1" = none ] && return 0
+  for p in $1; do
+    valid_package "$p" || die "bad package name: $p"
+  done
+}
+
+# Give the machine the definition of the terminal of the Mac, if it has none.
+# Without it, the keys and the colours of a program such as nvim are wrong.
+copy_terminfo() {
+  local name="$1" term="${TERM:-}"
+  [[ "$term" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || return 0
+  if in_machine "$name" "infocmp '$term' >/dev/null 2>&1"; then return 0; fi
+  if ! infocmp -x "$term" >/dev/null 2>&1; then return 0; fi
+  if infocmp -x "$term" | orb run -m "$name" bash -lc 'tic -x - >/dev/null 2>&1'; then
+    echo "ok    terminal definition $term"
+  else
+    echo "WARN  the machine did not accept the terminal definition $term"
+  fi
+}
+
+# Install the packages, set the login shell and run the setup script of the user.
+tools_one() {
+  local name="$1" packages shell setup
+  packages="$(setting "$name" packages "$default_packages")"
+  shell="$(setting "$name" shell zsh)"
+  setup="$(setting "$name" setup "")"
+  check_packages "$packages"
+  case "$shell" in zsh|bash) ;; *) die "bad value of shell: $shell (use zsh or bash)" ;; esac
+  case "$setup" in "~/"*) setup="$HOME/${setup#"~/"}" ;; esac
+  if [ -n "$setup" ] && ! [ -f "$setup" ]; then die "no setup script $setup"; fi
+  [ "$packages" != none ] || packages=""
+
+  say "Install the packages and set the login shell in $name"
+  send_file "$name" "$here/tools.sh" tools.sh
+  in_machine "$name" "PACKAGES='$packages' LOGIN_SHELL='$shell' sh ~/.bdm-machine/tools.sh"
+  echo "ok    packages: ${packages:-none}"
+  copy_terminfo "$name"
+  if [ -n "$setup" ]; then
+    say "Run the setup script $setup in $name"
+    send_file "$name" "$setup" setup.sh
+    in_machine "$name" 'bash ~/.bdm-machine/setup.sh'
+  fi
 }
 
 # Version variables of the caller for provision.sh.
@@ -220,12 +270,13 @@ cmd_repos() {
 }
 
 cmd_new() {
-  local name="${1:-}" skills="" continue_setup=no with_repos=no gn ge
-  [ -n "$name" ] || die "usage: bdm-machine new <machine> [--skills \"<names>\"] [--repos] [--continue]"
+  local name="${1:-}" skills="" packages="" continue_setup=no with_repos=no gn ge
+  [ -n "$name" ] || die "usage: bdm-machine new <machine> [--skills \"<names>\"] [--packages \"<names>\"] [--repos] [--continue]"
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --skills) skills="${2:-}"; shift 2 ;;
+      --packages) packages="${2:-}"; shift 2 ;;
       --repos) with_repos=yes; shift ;;
       --continue) continue_setup=yes; shift ;;
       *) die "unknown option: $1" ;;
@@ -238,6 +289,7 @@ cmd_new() {
   fi
   [ -n "$skills" ] || skills="$(setting "$name" skills bdm-harvest)"
   check_skills "$skills"
+  check_packages "$packages"
   # Ask before the long steps. With --continue, a recorded selection stays.
   if [ "$with_repos" = yes ] && [ -z "$(conf_get "$name" repos)" ]; then
     pick_repos "$name"
@@ -254,6 +306,7 @@ cmd_new() {
       --user-data "$here/cloud-init.yaml" debian:trixie "$name"
   fi
   conf_set "$name" skills "$skills"
+  if [ -n "$packages" ]; then conf_set "$name" packages "$packages"; fi
 
   say "Wait for the system packages"
   in_machine "$name" 'cloud-init status --wait >/dev/null 2>&1 || true
@@ -331,6 +384,7 @@ sync_one() {
       echo "WARN  no file $claude_md_src"
     fi
   fi
+  tools_one "$name"
 }
 
 # Run a command for one machine, or for each machine that has a settings file.
@@ -395,6 +449,9 @@ cmd_list() {
     echo "  project:   $(conf_get "$name" project)"
     echo "  skills:    $(setting "$name" skills bdm-harvest)"
     echo "  CLAUDE.md: $(setting "$name" claude_md yes)"
+    echo "  packages:  $(setting "$name" packages "$default_packages")"
+    echo "  shell:     $(setting "$name" shell zsh)"
+    echo "  setup:     $(setting "$name" setup none)"
     echo "  backup:    ${last:-none}"
   done
 }
