@@ -50,6 +50,8 @@ Options:
 
 - `--skills "<names>"`: the skills for this machine, for example
   `--skills "bdm-harvest intake epic"`.
+- `--repos`: select the repositories of the machine and let `bdm-machine`
+  do the GitHub login and the clones. See "Select the repositories".
 - `BDM_MACHINE_MEMORY=16G`, `BDM_MACHINE_DISK=128G`: other limits.
 - `BD_VERSION`, `CODEX_VERSION`, `CLAUDE_VERSION`, `RUST_VERSION`, `BDM_GIT`:
   other versions. The defaults are at the top of `provision.sh`. Keep
@@ -82,6 +84,33 @@ Each agent without a sandbox in the machine can read each credential of the
 machine. Give the machine only a credential that reaches what this project
 needs. Do not give the machine a production password, a cloud login with
 wide rights or a token for all repositories.
+
+### Select the repositories
+
+`bdm-machine new <machine> --repos` and `bdm-machine repos <machine>` do the
+GitHub login of step 2 and the clones of step 3. They need `gh` with a login
+on the Mac. Use `repos` for a machine that exists.
+
+1. Select one owner: your account or one of your organizations. A
+   fine-grained token has one owner, so a machine has one owner.
+2. Select the repositories of this owner. Type their numbers, or type a text
+   to filter the list. `new` asks these two questions before the long steps.
+3. The page for a new fine-grained token opens in the browser of the Mac.
+   The page has the owner, the expiry (90 days) and the two permissions.
+   GitHub cannot fill in the repositories: select "Only select repositories"
+   and the repositories that `bdm-machine` shows. Then generate the token.
+4. Paste the token into `bdm-machine`. The command sends the token to
+   `gh auth login --with-token` in the machine and runs `gh auth setup-git`.
+   The token is not kept on the Mac. An empty line skips the login.
+5. The command clones each repository to `~/src/<repository>`.
+
+If the machine has a GitHub login, the command keeps it and only clones. To
+add a repository later, add it to the token on GitHub, then run
+`bdm-machine repos <machine>` and make a new selection.
+
+The command does not move beads data. For each repository with beads data,
+run `bdm-machine project` with the project directory (step 3). Do the logins
+of `claude` and `codex` by hand (step 2).
 
 ### 3. Clone the project and move the beads data
 
@@ -129,6 +158,7 @@ become old.
 
 | Command | Function |
 | --- | --- |
+| `bdm-machine repos <machine>` | Select repositories of GitHub, log in and clone them. |
 | `bdm-machine sync <machine>` | Copy the skills and the global `CLAUDE.md` again. |
 | `bdm-machine backup <machine>` | Save the beads data of the machine on the Mac. |
 | `bdm-machine check <machine>` | Check the isolation. |
@@ -162,6 +192,8 @@ claude_md=yes
 - `claude_md`: `yes` copies `~/.claude/CLAUDE.md` of the Mac to the machine.
   Built-in default: `yes`.
 - `project`: the clone in the machine. `bdm-machine project` writes it.
+- `repo_owner`, `repos`: the GitHub owner and the names of the selected
+  repositories. `--repos` and `bdm-machine repos` write them.
 
 `bdm-machine` never copies `~/.claude/settings.json`. This file has
 environment variables and hooks for the Mac.
@@ -249,6 +281,12 @@ after the test:
   `bd` read and write, and a commit work in the sandbox. The project root, the
   home directory and the network are blocked.
 
-Not tested: the logins, the clone of a private repository, a beads workspace
+Tested on 2026-12-26 on Linux, with substitutes for `orb`, `git clone` and
+the `gh` of the machine: the selection of the owner and the repositories
+(with the real `gh`), the token step, the clones, a second run with a
+recorded selection, a clone that fails and a text that is not a token.
+
+Not tested: `new --repos` and `repos` with a real machine and a real token,
+the logins, the clone of a private repository, a beads workspace
 with a Dolt remote or with a tracked `.beads/issues.jsonl`, the Linear MCP
 server with an API key, and `/intake` in a machine.
