@@ -13,6 +13,7 @@
 //! The heads come from the git host, so they are untrusted text. Only full
 //! commit ids stay, so a head never becomes a flag of git.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -112,10 +113,12 @@ struct Loaded {
     error: Option<String>,
 }
 
-/// The heads of the merged pull requests from the last `gh` call.
+/// The heads of the merged pull requests from the last `gh` call for each
+/// base branch. The sessions can have different base branches (ARCHITECTURE
+/// 8.25).
 #[derive(Debug, Default)]
 pub(crate) struct MergedHeads {
-    last: Mutex<Option<Loaded>>,
+    last: Mutex<HashMap<String, Loaded>>,
     /// Orders the `gh` calls: a second caller waits and uses the result of
     /// the first.
     load: tokio::sync::Mutex<()>,
@@ -123,7 +126,7 @@ pub(crate) struct MergedHeads {
 
 impl MergedHeads {
     /// The heads of the pull requests that were merged into `base`. `gh` runs
-    /// in `dir` when the last result is for another base, or when it is
+    /// in `dir` when there is no result for this base, or when it is
     /// [`MERGED_INTERVAL`] older than `now`. A failed call keeps the heads of
     /// the last call for the same base until the next call.
     pub(crate) async fn get<R: Runner>(
@@ -134,7 +137,7 @@ impl MergedHeads {
         now: Instant,
     ) -> Merged {
         let _load = self.load.lock().await;
-        let old = self.lock().clone().filter(|old| old.merged.base == base);
+        let old = self.lock().get(base).cloned();
         if let Some(old) = &old
             && now.saturating_duration_since(old.at) < MERGED_INTERVAL
         {
@@ -161,18 +164,20 @@ impl MergedHeads {
             base: base.to_owned(),
             heads,
         };
-        *self.lock() = Some(Loaded {
+        let loaded = Loaded {
             merged: merged.clone(),
             at: now,
             error,
-        });
+        };
+        self.lock().insert(base.to_owned(), loaded);
         merged
     }
 
     /// Reads the base branch and the worktrees for a round of worktree
     /// checks ([`StateCheck::load`]), and gives the check the heads of the
     /// pull requests that were merged into the base branch ([`Self::get`]).
-    /// `base` is the setting `agent.base_branch`. [`PrScope::Off`] runs no
+    /// `base` is the base in the records of the sessions, else the setting
+    /// `agent.base_branch`. [`PrScope::Off`] runs no
     /// `gh`. When git cannot select the heads that the repository has, the
     /// count does not use them.
     pub(crate) async fn state_check<R: Runner>(
@@ -199,7 +204,8 @@ impl MergedHeads {
     /// merged into the base branch has the branch head in its history
     /// ([`worktree::delete_merged_branch`]). The heads come from
     /// [`Self::get`], so they agree with the commit count of the worktree
-    /// checks. `base` is the setting `agent.base_branch`. `chosen`: the
+    /// checks. `base` is the base in the record of the session, else the
+    /// setting `agent.base_branch`. `chosen`: the
     /// operator chose the branch at the start. [`PrScope::Off`] runs no
     /// `gh` and keeps the branch. Returns false when the branch stays.
     pub(crate) async fn delete_branch<R: Runner>(
@@ -219,15 +225,15 @@ impl MergedHeads {
         worktree::delete_merged_branch(project_root, branch, chosen, &merged.heads).await
     }
 
-    /// The heads of the last call, without a call of `gh`.
-    pub(crate) fn last(&self) -> Merged {
+    /// The heads of the last call for `base`, without a call of `gh`.
+    pub(crate) fn last(&self, base: &str) -> Merged {
         self.lock()
-            .as_ref()
+            .get(base)
             .map(|loaded| loaded.merged.clone())
             .unwrap_or_default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Loaded>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Loaded>> {
         self.last.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -333,7 +339,7 @@ mod tests {
             base: "main".to_owned(),
             heads: heads.iter().map(|oid| (*oid).to_owned()).collect(),
         };
-        assert_eq!(cache.last(), Merged::default());
+        assert_eq!(cache.last("main"), Merged::default());
         assert_eq!(cache.get(&fake, dir, "main", start).await, merged(&[A]));
         let later = start + MERGED_INTERVAL / 2;
         assert_eq!(cache.get(&fake, dir, "main", later).await, merged(&[A]));
@@ -345,7 +351,7 @@ mod tests {
         assert_eq!(fake.lines().len(), 2);
         let next = next + MERGED_INTERVAL;
         assert_eq!(cache.get(&fake, dir, "main", next).await, merged(&[B]));
-        assert_eq!(cache.last(), merged(&[B]));
+        assert_eq!(cache.last("main"), merged(&[B]));
 
         // Another base calls gh at once and does not get the old heads.
         let other = cache.get(&fake, dir, "release", next).await;
@@ -353,6 +359,10 @@ mod tests {
         assert!(other.heads.is_empty());
         assert_eq!(fake.lines().len(), 4);
         assert!(fake.lines()[3].contains("--base=release"));
+        // The two bases keep their results, so gh does not run again.
+        assert_eq!(cache.get(&fake, dir, "main", next).await, merged(&[B]));
+        assert_eq!(cache.get(&fake, dir, "release", next).await, other);
+        assert_eq!(fake.lines().len(), 4);
     }
 
     /// A `gh` that writes its arguments to `gh.log` and gives the merged
@@ -436,7 +446,7 @@ esac
     /// Makes a worktree for the bead `id` with one commit for each text.
     async fn worktree_with(root: &Path, id: &str, texts: &[&str]) -> Worktree {
         let name = format!("bdm-{id}");
-        let tree = prepare(root, Path::new(DEFAULT_WORKTREE_DIR), &name, id, None)
+        let tree = prepare(root, Path::new(DEFAULT_WORKTREE_DIR), &name, id, None, None)
             .await
             .unwrap()
             .worktree;

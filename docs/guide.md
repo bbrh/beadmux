@@ -262,8 +262,8 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
 ## The promotion of a bead
 
 The promotion tells how far the finished work of a bead goes before you must
-decide. At this time, `bdm` only keeps and shows it: no merge and no pull
-request uses it.
+decide. At this time, `bdm` uses it for the start of an agent. It does not
+merge the work, and it opens no pull request without your command.
 
 Set the field `Promote to` in the bead form (`+` or `e`), or use `bdm set`:
 
@@ -280,6 +280,27 @@ gets the work before the first stage. Set the two fields on an epic, and
 its children use them too. The Details view shows the route of the work,
 and the bead that a value comes from. A value that is not valid counts as
 `none`.
+
+The start of an agent in a worktree uses these values:
+
+- The branch of the agent starts at the feature branch, else at the branch of
+  the first stage. This is the base branch, also for `none`. The diff, the
+  count of the commits, `bdm review --branch` and `bdm pr` compare with it.
+  Without a stage and a feature branch, nothing changes.
+- The base branch must exist, as a local branch or as a branch of `origin`.
+  Else the agent does not start. `bdm` does not make the branch. A feature
+  branch that is not valid also stops the start.
+- You confirm the stage: `bdm start` asks, and the start window has the field
+  `Promote`. The first choice is `none`, because an agent can change the
+  stage of a bead. A start that does not ask, for example `S`, picked beads,
+  `bdm start --json`, a delegated run or a start by another agent, gives
+  `none` and a warning.
+- The session keeps the base branch and the stage. A later change of the bead
+  has no effect on the session. Start a new agent for a new stage.
+- When you choose the branch of the agent, use another prefix than the
+  feature branch and the stages. With the feature branch `feature/a`, `bdm`
+  refuses `feature/x`, because the sandbox would let the agent write
+  `feature/a`.
 
 ## The project root
 
@@ -838,8 +859,9 @@ See ARCHITECTURE 8.24 and 9.16.
   [the limits of the sandbox](sandbox.md#limits)). `not in main` counts the
   commits of the branch that are not merged into the base branch. A clean
   and merged worktree shows no count. The tree shows `±` on the bead, and
-  `bdm ls` shows the columns CHANGED and UNMERGED. The base branch is the setting
-  `agent.base_branch`, else the branch of the main worktree. `bdm` checks the
+  `bdm ls` shows the columns CHANGED and UNMERGED. The base branch is the
+  base branch of [the promotion](#the-promotion-of-a-bead) at the start of the
+  session, else the setting `agent.base_branch`, else the branch of the main worktree. `bdm` checks the
   worktrees every 5 seconds, and when an agent becomes idle or exits. A
   missing worktree shows `git state unknown`. The changes in the work tree
   of a git submodule do not count. A squash merge or a rebase merge, for
@@ -847,7 +869,7 @@ See ARCHITECTURE 8.24 and 9.16.
   when the base branch has a commit with the same change, or when it is in
   the head of one of the last 100 pull requests that were merged into the
   base branch (`gh pr list --state merged`: in the TUI at most one call
-  each minute, in `bdm ls` and `bdm pr` one call for each run).
+  each minute for each base branch, in `bdm ls` and `bdm pr` one call for each run).
   A commit after the merge counts again. Without `gh`, and with
   `ui.pull_requests = "off"`, the commits of a squash merge stay in the
   count. `git branch -d` refuses the branch after a squash merge. Then the
@@ -959,7 +981,8 @@ See ARCHITECTURE 8.24 and 9.16.
   branch name is valid, for example `main`, `fix-login` or `feature/a/b`.
   `bdm` reads the commit of the local branch, else of `origin/<branch>`.
   It does not run `git fetch` and does not run `gh`. The agent reviews the change against the base branch:
-  `--base <branch>`, else `agent.base_branch`, else the branch of the main
+  `--base <branch>`, else the base branch that the session of the branch
+  keeps, else `agent.base_branch`, else the branch of the main
   worktree. The agent runs in its own new worktree without a branch, with
   the sandbox of a review agent. The branch name gives the bead, as for a
   pull request, and the agent writes its findings to a comment on the bead,
@@ -1032,7 +1055,7 @@ bdm start <bead-id> --json      # Print the new session as one JSON object with 
 bdm review <number>             # Start a review agent on an open pull request in a new worktree, without the TUI
 bdm review <number> --agent codex --json  # Review with another agent (also --model, --effort, --size), and print the new session as one JSON object
 bdm review --branch bead/x-1    # Start a review agent on a branch without a pull request, in a new worktree at its head commit
-bdm review --branch bead/x-1 --base release  # Review the branch against another base branch (default: agent.base_branch, else the branch of the main worktree)
+bdm review --branch bead/x-1 --base release  # Review the branch against another base branch (default: the base branch of the session, else agent.base_branch, else the branch of the main worktree)
 bdm ls                          # List the agent sessions, their owners, their branches, the git state of their worktrees and their status
 bdm attach <bead-id|session>    # Attach to the tmux session of an agent
 bdm wait <bead-id|session>      # Wait until an agent is idle, shows a dialog or exited

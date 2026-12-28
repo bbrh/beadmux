@@ -535,7 +535,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                     .await?;
                 return Ok(StartResult::Skipped(note));
             }
-            Err(StartPointError::Git(error)) => {
+            Err(error @ (StartPointError::Git(_) | StartPointError::Read(_))) => {
                 let reason = format!("cannot prepare the start point: {error}");
                 return self.fail_start(run, start, reason, now).await;
             }
@@ -921,7 +921,7 @@ mod tests {
                     branch: format!("bead/{bead}"),
                     commit: blocker.commit.clone(),
                 },
-                None => StartPoint::Head,
+                None => StartPoint::Base,
             })
         }
 

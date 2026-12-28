@@ -17,7 +17,7 @@ control_mode = true     # false: the Agent view captures the pane every 100 ms, 
 [agent]
 worktree = true         # false: new bead agent sessions run in the project root
 worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
-# base_branch = "main"  # the base branch for the commits that are not merged (default: the branch of the main worktree)
+# base_branch = "main"  # the base branch for the commits that are not merged, when the session keeps no base branch from the promotion (default: the branch of the main worktree)
 
 [agents.claude]         # also [agents.codex] and [agents.opencode]
 # model = "..."         # the model of a new agent, a name that the agent CLI accepts (default: the agent uses its own setting); only the global file sets it
@@ -185,6 +185,10 @@ name = "main"
 branch = "main"
 via = "pr"
 ```
+
+With a stage, each new worktree of a bead starts at the branch of the first
+stage, or at the feature branch of the bead, and not at the branch of the
+project root. The branch must exist.
 
 A `.bdm.toml` with stages replaces all stages of the global file. See
 [The promotion of a bead](guide.md#the-promotion-of-a-bead).

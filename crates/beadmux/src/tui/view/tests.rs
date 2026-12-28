@@ -674,6 +674,46 @@ fn start_window_of_a_bead_a_terminal_and_the_project_section() {
 }
 
 #[test]
+fn start_window_with_a_promotion() {
+    let mut app = loaded(110, 24);
+    app.project.promote.stages = vec![Stage {
+        name: "main".to_owned(),
+        branch: "trunk".to_owned(),
+        via: Via::Pr,
+    }];
+    let window = |app: &mut App, stage: &str| {
+        let mut beads = beads();
+        let bead = beads.iter_mut().find(|b| b.id.as_str() == "bdtest-k2m.1");
+        let metadata = &mut bead.unwrap().metadata;
+        metadata.insert("bdm_promote".to_owned(), stage.to_owned());
+        if stage == "none" {
+            metadata.insert("bdm_feature_branch".to_owned(), "a b".to_owned());
+        }
+        update(app, Msg::BeadsLoaded(Ok(beads)));
+        select(app, "bdtest-k2m.1");
+        press(app, 't');
+        let screen = draw(app);
+        update(app, key(KeyCode::Esc));
+        screen
+    };
+    let screen = window(&mut app, "main");
+    for part in [
+        "Promote",
+        "● none",
+        "○ main",
+        "trunk (pull request)",
+        "base branch trunk",
+    ] {
+        assert!(screen.contains(part), "{part:?} is not in {screen}");
+    }
+    let screen = window(&mut app, "none");
+    assert!(
+        screen.contains("the feature branch is not valid"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn start_window_with_the_model_list() {
     let mut app = loaded(80, 18);
     select(&mut app, "bdtest-k2m.1");

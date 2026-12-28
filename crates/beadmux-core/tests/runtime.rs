@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, render_prompt};
 use beadmux_core::config::{DEFAULT_PROMPT, PROJECT_SYSTEM_PROMPT};
+use beadmux_core::promote::{RouteStep, SessionPromotion, Via};
 use beadmux_core::runtime::{
     BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
     OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
@@ -356,6 +357,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         effort: None,
         custom_name: None,
         owner: None,
+        promotion: None,
     }
 }
 
@@ -2422,6 +2424,110 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let adopted = runtime.find_session("bdm-t_1").expect("adopted session");
     assert_eq!(adopted.session.worktree.as_ref(), Some(&worktree));
     assert_eq!(adopted.session.workdir, tree);
+}
+
+#[tokio::test]
+async fn a_start_with_a_promotion_uses_and_records_the_base_branch() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let identity = ["-c", "user.email=test@example.com", "-c", "user.name=test"];
+    let main = git(&env.root, &["branch", "--show-current"]);
+    git(&env.root, &["checkout", "-q", "-b", "feature/a"]);
+    std::fs::write(env.root.join("a.txt"), "a\n").expect("write");
+    git(&env.root, &["add", "a.txt"]);
+    let commit = [&identity[..], &["commit", "-q", "-m", "a"]].concat();
+    git(&env.root, &commit);
+    git(&env.root, &["checkout", "-q", main.trim()]);
+    let runtime = env.open().await;
+    let promotion = |base: &str| SessionPromotion {
+        base: base.to_owned(),
+        to: "review".to_owned(),
+        route: vec![RouteStep {
+            branch: base.to_owned(),
+            via: Via::Merge,
+        }],
+    };
+    let start = |base: &str, confirmed: bool| StartOptions {
+        promotion: Some(promotion(base)),
+        stage_confirmed: confirmed,
+        ..options(Some(true), false)
+    };
+
+    // A base branch that does not exist stops the start, and bdm does not
+    // make it.
+    let err = runtime
+        .start_agent_with("t.1", &brief("One"), start("develop", true))
+        .await
+        .expect_err("no base branch");
+    assert!(matches!(err, CoreError::MissingBaseBranch(_)), "{err:?}");
+    assert_eq!(git(&env.root, &["branch", "--list", "develop"]), "");
+    // The branch of the session is not in the directory of the base.
+    let chosen = StartOptions {
+        branch: Some("feature/b".to_owned()),
+        ..start("feature/a", true)
+    };
+    let err = runtime
+        .start_agent_with("t.1", &brief("One"), chosen)
+        .await
+        .expect_err("the directory of the base");
+    assert!(matches!(err, CoreError::Promotion(_)), "{err:?}");
+    assert!(runtime.sessions().borrow().is_empty());
+
+    let started = runtime
+        .start_agent_with("t.1", &brief("One"), start("feature/a", true))
+        .await
+        .expect("start");
+    assert_eq!(started.warning, None);
+    let session = started.view.session;
+    assert_eq!(session.promotion, Some(promotion("feature/a")));
+    let tree = session.worktree.expect("worktree");
+    assert!(tree.path.join("a.txt").is_file(), "the files of the base");
+    let argv = env.wait_argv("bdm-t_1").await;
+    let note = "the base branch of `bead/t.1` is `feature/a`";
+    assert!(argv.iter().any(|arg| arg.contains(note)), "{argv:?}");
+
+    // A start without a confirmation keeps only the base.
+    let started = runtime
+        .start_agent_with("t.2", &brief("Two"), start("feature/a", false))
+        .await
+        .expect("start");
+    let expected = StartWarning::StageNotConfirmed("review".to_owned());
+    assert_eq!(started.warning, Some(expected));
+    let held = Some(promotion("feature/a").without_stage());
+    assert_eq!(started.view.session.promotion, held);
+
+    // Each worktree compares with the base in its record.
+    let started = runtime
+        .start_agent_with("t.3", &brief("Three"), options(Some(true), false))
+        .await
+        .expect("start");
+    assert_eq!(started.view.session.promotion, None);
+    runtime.refresh_worktrees().await;
+    for (name, base) in [("bdm-t_1", "feature/a"), ("bdm-t_3", main.trim())] {
+        match worktree_state_of(&runtime, name) {
+            Some(WorktreeState::Known(counts)) => {
+                assert_eq!((counts.base.as_str(), counts.unmerged_commits), (base, 0));
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    let commit = [&identity[..], &["commit", "-q", "--allow-empty", "-m", "b"]].concat();
+    git(&tree.path, &commit);
+    let review = runtime.branch_review("bead/t.1", None).await;
+    assert_eq!(review.expect("review").base, "feature/a");
+    let review = runtime.branch_review("bead/t.1", Some(main.trim())).await;
+    assert_eq!(review.expect("review").base, main.trim());
+
+    // A session in the project root has no promotion.
+    let root = StartOptions {
+        worktree: Some(false),
+        ..start("develop", true)
+    };
+    let started = runtime
+        .start_agent_with("t.4", &brief("Four"), root)
+        .await
+        .expect("start");
+    assert_eq!(started.view.session.promotion, None);
 }
 
 #[tokio::test]

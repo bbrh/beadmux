@@ -49,13 +49,19 @@
 //! more than [`SEND_LIMIT`] bytes and a text with a control character other
 //! than a line break or a tab.
 //!
+//! A bead session with a promotion (ARCHITECTURE 8.25) gets a note after the
+//! rendered template ([`with_promotion_note`]): the base branch, the stage,
+//! the route and the rules. The note is not a placeholder, so a template of
+//! the operator cannot leave it out.
+//!
 //! All bead text and all pull request text is untrusted. The prompt goes to
 //! the agent as one argv element, so the text cannot change the command.
 
 use std::fmt;
 
-use crate::agent::launch::expand_placeholders;
+use crate::agent::launch::{expand_placeholders, shell_quote};
 use crate::error::{CoreError, Result};
+use crate::promote::SessionPromotion;
 use crate::session::model::BranchReview;
 
 /// The maximum length of the sections in `{content}`, in bytes. tmux refuses
@@ -270,6 +276,38 @@ pub fn render_prompt(template: &str, bead_id: &str, branch: &str, brief: &BeadBr
     not_an_option(prompt.trim_end())
 }
 
+/// `prompt` with the promotion note at its end, after an empty line.
+/// `branch` is the session branch.
+/// [`crate::promote::PromoteConfig`] checked the branches of `promotion`.
+pub fn with_promotion_note(prompt: &str, branch: &str, promotion: &SessionPromotion) -> String {
+    let branch = clean_line(branch);
+    let base = clean_line(&promotion.base);
+    let range = shell_quote(&format!("{base}...HEAD"));
+    let route = if promotion.is_none() {
+        format!("The finished work stays on `{branch}` and waits for the operator.")
+    } else {
+        let steps: Vec<String> = promotion
+            .route
+            .iter()
+            .map(|step| format!("`{}` ({})", clean_line(&step.branch), step.via))
+            .collect();
+        format!(
+            "The operator confirmed the stage `{}`. Later, the finished work goes through these \
+             branches, in this order: {}. This is not your work.",
+            clean_line(&promotion.to),
+            steps.join(", ")
+        )
+    };
+    format!(
+        "{}\n\nPromotion: the base branch of `{branch}` is `{base}`. To see the change, run \
+         `git diff {range}`. {route} Work only on `{branch}`. Do not merge it into \
+         another branch, do not push it and do not open a pull request. bdm keeps these values \
+         from the start of the session. Do not change `bdm_promote` or `bdm_feature_branch` of a \
+         bead: a change has no effect on this session.",
+        prompt.trim_end()
+    )
+}
+
 /// Renders the review prompt template (see the module documentation).
 /// `bead_id` is the bead of the pull request, empty when it has none. The
 /// text has no whitespace at the end.
@@ -457,12 +495,44 @@ fn cut(text: &str, limit: usize) -> &str {
 mod tests {
     use super::*;
     use crate::config::{DEFAULT_BRANCH_REVIEW_PROMPT, DEFAULT_PROMPT, DEFAULT_REVIEW_PROMPT};
+    use crate::promote::{RouteStep, Via};
 
     fn content(description: &str) -> BeadContent {
         BeadContent {
             description: description.to_owned(),
             ..BeadContent::default()
         }
+    }
+
+    #[test]
+    fn the_promotion_note_gives_the_base_the_route_and_the_rules() {
+        let step = |branch: &str, via| RouteStep {
+            branch: branch.to_owned(),
+            via,
+        };
+        let promotion = SessionPromotion {
+            base: "feature/a".to_owned(),
+            to: "main".to_owned(),
+            route: vec![step("feature/a", Via::Merge), step("main", Via::Pr)],
+        };
+        let text = with_promotion_note("Do it.\n", "bead/x-1", &promotion);
+        for part in [
+            "Do it.\n\nPromotion: the base branch of `bead/x-1` is `feature/a`.",
+            "`git diff feature/a...HEAD`",
+            "confirmed the stage `main`",
+            "in this order: `feature/a` (merge), `main` (pull request).",
+            "Do not merge it into another branch, do not push it",
+        ] {
+            assert!(text.contains(part), "{part:?} is not in {text}");
+        }
+        let text = with_promotion_note("Do it.", "bead/x-1", &promotion.without_stage());
+        assert!(text.contains("is `feature/a`"), "{text}");
+        assert!(
+            text.contains("stays on `bead/x-1` and waits for the operator"),
+            "{text}"
+        );
+        assert!(!text.contains("confirmed") && !text.contains("`main`"));
+        assert!(text.contains("do not push it"), "{text}");
     }
 
     fn brief(content: Option<BeadContent>, claimed: bool) -> BeadBrief {

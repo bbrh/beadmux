@@ -7,6 +7,7 @@
 //! beads, the title gives their number, and the window has no terminal and
 //! no branch field.
 
+use beadmux_core::promote::NONE;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
@@ -14,6 +15,7 @@ use ratatui::text::{Line, Span};
 
 use super::form::radio;
 use super::overlay::{dialog, input_span};
+use crate::promotion::route_of;
 use crate::tui::app::{
     ModelList, ModelOption, StartField, StartForm, StartRow, label, no_model_text,
 };
@@ -40,6 +42,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
         StartField::Effort,
         StartField::Directory,
         StartField::Branch,
+        StartField::Promote,
         StartField::Prompt,
     ]
     .iter()
@@ -89,6 +92,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                     vec![note],
                 ]
             }
+            StartField::Promote => promotion(form, field),
             StartField::Prompt => {
                 let first = match form.row() {
                     StartRow::Review => "Review prompt",
@@ -249,6 +253,28 @@ fn efforts(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
             theme::error(),
         )]);
     }
+    rows
+}
+
+/// The choices of the promote field: `none` and the stage of the bead. Below,
+/// a line gives the route of the stage, and a line the base branch. A promotion that is
+/// not valid gives only its error, and the window does not start the agent.
+fn promotion(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
+    let line = |text: &str, style| {
+        let text = text::truncate(text, field);
+        vec![Span::styled(text, style)]
+    };
+    let found = match &form.promotion {
+        Some(Ok(found)) => found,
+        Some(Err(error)) => return vec![line(error, theme::error())],
+        None => return Vec::new(),
+    };
+    let stage = (!found.is_none()).then(|| found.to.clone());
+    let selected = usize::from(form.promote && stage.is_some());
+    let names = std::iter::once(NONE.to_owned()).chain(stage);
+    let mut rows = radio(names, |i| i == selected, field);
+    rows.push(line(&route_of(found), theme::dim()));
+    rows.push(line(&format!("base branch {}", found.base), theme::dim()));
     rows
 }
 

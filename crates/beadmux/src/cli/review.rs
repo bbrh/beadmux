@@ -32,8 +32,9 @@ pub enum ReviewSubject {
     Branch {
         /// The branch, as the operator gives it. The runtime checks it.
         branch: String,
-        /// The base branch of `--base`. `None`: the setting
-        /// `agent.base_branch`, else the branch of the main worktree.
+        /// The base branch of `--base`. `None`: the base in the record of the
+        /// session of the branch, else the setting `agent.base_branch`, else
+        /// the branch of the main worktree.
         base: Option<String>,
     },
 }
@@ -133,6 +134,8 @@ async fn checked_options(
         model: args.model.clone(),
         effort: args.effort.clone(),
         caller,
+        promotion: None,
+        stage_confirmed: false,
     };
     let id = options
         .agent
@@ -295,6 +298,7 @@ mod tests {
                 effort: None,
                 custom_name: None,
                 owner: None,
+                promotion: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::promote::SessionPromotion;
+
 /// The prefix of all tmux session names that `bdm` makes.
 pub const SESSION_PREFIX: &str = "bdm-";
 
@@ -103,6 +105,14 @@ pub struct AgentSession {
     /// an adopted session or an old record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The base branch, the stage and the route that the start recorded
+    /// (ARCHITECTURE 8.25). The metadata of the bead does not change them
+    /// later. `None`: the session has no worktree, or neither a stage nor a
+    /// feature branch applied at the start, or `bdm` does not know them, for
+    /// example for an adopted session or an old record. Then the work goes
+    /// to no stage, and the setting `agent.base_branch` gives the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<SessionPromotion>,
 }
 
 /// The pull request of a review session.
@@ -166,6 +176,12 @@ impl AgentSession {
     /// Returns true for a helper session: a session with an owner.
     pub fn is_helper(&self) -> bool {
         self.owner.is_some()
+    }
+
+    /// The base branch in the record, as a git revision. `None`: the setting
+    /// `agent.base_branch` applies.
+    pub fn base(&self) -> Option<&str> {
+        self.promotion.as_ref().map(|p| p.base.as_str())
     }
 
     /// The start time of the current run: the last resume, else the first start.
@@ -405,6 +421,31 @@ mod tests {
         assert!(text.contains(r#""effort":"high""#), "{text}");
         let back: AgentSession = serde_json::from_str(&text).unwrap();
         assert_eq!(back, session);
+    }
+
+    #[test]
+    fn the_record_keeps_the_promotion_and_an_old_record_has_none() {
+        use crate::promote::{RouteStep, Via};
+        let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!((session.promotion.as_ref(), session.base()), (None, None));
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("promotion")
+        );
+        session.promotion = Some(SessionPromotion {
+            base: "develop".to_owned(),
+            to: "development".to_owned(),
+            route: vec![RouteStep {
+                branch: "develop".to_owned(),
+                via: Via::Merge,
+            }],
+        });
+        let text = serde_json::to_string(&session).unwrap();
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
+        assert_eq!(back.base(), Some("develop"));
     }
 
     #[test]

@@ -17,8 +17,9 @@ use beadmux_core::config::{
 use beadmux_core::decisions::Inspection;
 use beadmux_core::deployments::Deployment;
 use beadmux_core::diff::{DiffSource, FileDiff};
+use beadmux_core::merged::host_branch;
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
-use beadmux_core::promote::PromoteConfig;
+use beadmux_core::promote::{PromoteConfig, SessionPromotion};
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
@@ -355,10 +356,12 @@ pub enum Cmd {
         options: StartOptions,
     },
     /// Starts one agent on each bead, all with the same options (`t` with
-    /// picked beads). Each bead comes with its title.
+    /// picked beads). Each bead comes with its title. `promotions` has the
+    /// promotion of each bead that has one, or the error of its start.
     StartAgents {
         beads: Vec<(BeadId, String)>,
         options: StartOptions,
+        promotions: HashMap<BeadId, Result<SessionPromotion, String>>,
     },
     /// Starts a review agent on an open pull request (ARCHITECTURE 8.17).
     /// `key` is the review key of the pull request, `bead` its bead.
@@ -451,11 +454,14 @@ pub enum Cmd {
         name: Option<String>,
     },
     /// Lists the base branches for a pull request of the session `name`
-    /// with the branch `branch`.
+    /// with the branch `branch`. `base` is the base branch in the record of
+    /// the session (ARCHITECTURE 8.25). `None`: the setting
+    /// `agent.base_branch`.
     LoadPrBases {
         bead: BeadId,
         name: String,
         branch: String,
+        base: Option<String>,
     },
     /// Pushes `branch` and opens a pull request to `base` (ARCHITECTURE
     /// 8.15).
@@ -3870,7 +3876,34 @@ impl App {
             effort: choice.effort,
             // The TUI is the operator, so its starts have no owner (8.20).
             caller: None,
+            promotion: choice.promotion,
+            stage_confirmed: choice.stage_confirmed,
         }
+    }
+
+    /// The promotion of a new session on `bead`, from the bead and its
+    /// ancestors in the tree (ARCHITECTURE 8.25). `None`: no promotion, or
+    /// a start with the directory choice `worktree` gets no worktree. The
+    /// error is the error of the start.
+    fn start_promotion(
+        &self,
+        bead: &Bead,
+        worktree: Option<bool>,
+    ) -> Option<Result<SessionPromotion, String>> {
+        if !worktree.unwrap_or(self.project.agent.worktree) {
+            return None;
+        }
+        let ancestors = self.tree.as_ref().into_iter().flat_map(|tree| {
+            let parent = bead.parent_id();
+            let above = parent.map(|id| tree.ancestors(id)).unwrap_or_default();
+            parent
+                .into_iter()
+                .chain(above)
+                .filter_map(|id| tree.bead(id))
+        });
+        let config = &self.project.promote;
+        let promotion = config.resolve(std::iter::once(bead).chain(ancestors));
+        config.for_session(&promotion).transpose()
     }
 
     fn push_start(
@@ -3968,8 +4001,17 @@ impl App {
         if self.focus.is_none() {
             self.select_row(&bead.id);
         }
+        let promotion = match self.start_promotion(&bead, None).transpose() {
+            Ok(promotion) => promotion,
+            Err(error) => {
+                self.report_error(format!("Cannot start an agent on {}", bead.id), error);
+                return;
+            }
+        };
+        // `S` shows no stage, so the operator confirms none.
         let options = StartOptions {
             size: self.pane_size(),
+            promotion,
             ..StartOptions::default()
         };
         self.push_start(bead.id, bead.title, options, cmds);
@@ -4227,6 +4269,10 @@ impl App {
         let session = self
             .selected_session()
             .map(|s| (s.session.name.clone(), s.session.worktree.clone()));
+        let base = self
+            .selected_session()
+            .and_then(|s| s.session.base())
+            .map(|base| host_branch(base).to_owned());
         let text = match session {
             None if self.title_selected() => self.no_agent_text(&id),
             None => format!("No agent on {}.", label(&id)),
@@ -4246,6 +4292,7 @@ impl App {
                     bead: id,
                     name,
                     branch: tree.branch,
+                    base,
                 });
                 return;
             }

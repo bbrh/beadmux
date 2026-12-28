@@ -5,6 +5,7 @@
 use std::process::ExitCode;
 
 use beadmux_beads::BeadId;
+use beadmux_core::merged::host_branch;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{Runtime, SessionView};
 use beadmux_core::{CoreError, WorktreeState};
@@ -34,7 +35,10 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
              has no branch for a pull request"
         );
     }
-    let base = runtime.base_branch(base.as_deref()).await?;
+    // The base in the record comes before the setting, never the present
+    // metadata of the bead (8.25).
+    let recorded = view.session.base().map(host_branch);
+    let base = runtime.base_branch(base.as_deref().or(recorded)).await?;
     if let Some(WorktreeState::Known(counts)) = &view.worktree_state
         && counts.uncommitted() > 0
     {
@@ -141,6 +145,7 @@ mod tests {
                 effort: None,
                 custom_name: None,
                 owner: None,
+                promotion: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,
