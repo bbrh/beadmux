@@ -195,7 +195,21 @@ impl Project {
             status: AgentStatus::Idle,
             uncommitted: 0,
             paths: PathState::Inside,
+            start: Some(git(
+                &self.root,
+                &["merge-base", "main", &format!("refs/heads/bead/{bead}")],
+            )),
+            others: Vec::new(),
         }
+    }
+
+    /// Runs the first step to `develop` with checks that passed.
+    async fn checked(&self, work: &Work) -> Report {
+        let head = work.head.as_deref().unwrap();
+        let refspec = format!("{head}:refs/heads/{}", work.branch);
+        git(&self.root, &["push", "-q", "origin", &refspec]);
+        self.check_state(head, "SUCCESS");
+        self.run(work).await
     }
 
     async fn run(&self, work: &Work) -> Report {
@@ -706,4 +720,223 @@ async fn a_changed_workflow_holds_also_when_a_later_commit_takes_it_back() {
         kinds(&p.run(&p.work("a", to_develop())).await),
         ["workflows"]
     );
+}
+
+/// The record of another session on `bead/<bead>`.
+fn session(bead: &str, route: Vec<RouteStep>, start: Option<&str>) -> Session {
+    let promotion = SessionPromotion {
+        base: "develop".to_owned(),
+        to: if route.is_empty() { "none" } else { "x" }.to_owned(),
+        route,
+    };
+    Session {
+        owner: Owner::new(bead, Some(&promotion)),
+        branch: format!("bead/{bead}"),
+        start: start.map(str::to_owned),
+    }
+}
+
+/// The blocker `a` with one commit, and `b` that starts at this commit. Gives
+/// the start commit of `a` and the commit of `a`.
+fn dependent(p: &Project) -> (String, String) {
+    let start = p.head("develop");
+    let a = p.commit("bead/a", "develop", "a.txt", "a");
+    p.commit("bead/b", "bead/a", "b.txt", "b");
+    (start, a)
+}
+
+fn work_of_b(p: &Project, a: &str, others: Vec<Session>) -> Work {
+    Work {
+        start: Some(a.to_owned()),
+        others,
+        ..p.work("b", to_main())
+    }
+}
+
+fn refused(beads: &[&str]) -> Hold {
+    Hold::BeadsRefuse(beads.iter().map(|bead| (*bead).to_owned()).collect())
+}
+
+#[tokio::test]
+async fn a_dependent_bead_needs_the_permission_of_its_blocker() {
+    let p = Project::new();
+    let (start, a) = dependent(&p);
+    let work = work_of_b(&p, &a, vec![session("a", Vec::new(), Some(&start))]);
+    let before = p.refs();
+    let held = p.run(&work).await;
+    assert_eq!(held.outcome, Outcome::Held(vec![refused(&["a"])]));
+    assert_eq!(p.refs(), before, "nothing was pushed");
+
+    // The release moves the work of a, and the ledger keeps its bead: the
+    // next stage asks again, also without the record of a.
+    let pushed = p.release(&work, &held).await;
+    assert_eq!(pushed.outcome, Outcome::Waits(Wait::Checks));
+    p.check_state(work.head.as_deref().unwrap(), "SUCCESS");
+    let held = p.run(&work).await;
+    let moved = p.release(&work, &held).await;
+    assert!(matches!(moved.outcome, Outcome::Merged(_)), "{moved:?}");
+    let later = Work {
+        others: Vec::new(),
+        ..work
+    };
+    let held = p.run(&later).await;
+    assert_eq!(held.outcome, Outcome::Held(vec![refused(&["a"])]));
+    assert_eq!(held.step.unwrap().target, "main");
+}
+
+#[tokio::test]
+async fn a_dependent_bead_moves_when_its_blocker_permits_the_stage() {
+    let p = Project::new();
+    let (start, a) = dependent(&p);
+    let work = work_of_b(&p, &a, vec![session("a", to_develop(), Some(&start))]);
+    let moved = p.checked(&work).await;
+    assert!(matches!(moved.outcome, Outcome::Merged(_)), "{moved:?}");
+    // a permits develop, but not main.
+    let held = p.run(&work).await;
+    assert_eq!(held.outcome, Outcome::Held(vec![refused(&["a"])]));
+}
+
+#[tokio::test]
+async fn the_ledger_gives_the_permission_of_a_promoted_blocker() {
+    let p = Project::new();
+    let (_, a) = dependent(&p);
+    git(&p.root, &["branch", "feature/x", "develop"]);
+    let blocker = Work {
+        others: vec![session("b", Vec::new(), Some(&a))],
+        ..p.work("a", vec![step("feature/x", Via::Merge)])
+    };
+    let moved = p.checked(&blocker).await;
+    assert!(matches!(moved.outcome, Outcome::Merged(_)));
+    // The session and the branch of a are gone.
+    git(&p.root, &["branch", "-q", "-D", "bead/a"]);
+    let held = p.run(&work_of_b(&p, &a, Vec::new())).await;
+    assert_eq!(held.outcome, Outcome::Held(vec![refused(&["a"])]));
+
+    // The work of a blocker that is in the target already needs nothing.
+    let p = Project::new();
+    let a = p.commit("bead/a", "develop", "a.txt", "a");
+    p.to_develop("a", to_develop()).await;
+    p.commit("bead/b", "bead/a", "b.txt", "b");
+    let others = vec![session("a", Vec::new(), None)];
+    let moved = p.checked(&work_of_b(&p, &a, others)).await;
+    assert!(matches!(moved.outcome, Outcome::Merged(_)), "{moved:?}");
+}
+
+#[tokio::test]
+async fn a_merge_of_another_session_branch_needs_its_permission() {
+    let p = Project::new();
+    let start = p.head("develop");
+    p.commit("bead/a", "develop", "a.txt", "a");
+    p.commit("bead/b", "develop", "b.txt", "b");
+    git(&p.root, &["switch", "-q", "bead/b"]);
+    git(&p.root, &["merge", "-q", "--no-edit", "bead/a"]);
+    git(&p.root, &["switch", "-q", "other"]);
+    let with = |others| Work {
+        others,
+        ..p.work("b", to_develop())
+    };
+    let none = with(vec![session("a", Vec::new(), Some(&start))]);
+    let held = p.run(&none).await;
+    assert_eq!(held.outcome, Outcome::Held(vec![refused(&["a"])]));
+    // Without a record of a, bdm does not know the permission. The branch of a
+    // does not change this.
+    assert_eq!(kinds(&p.run(&with(Vec::new())).await), ["unknown_commits"]);
+    git(&p.root, &["branch", "-q", "-D", "bead/a"]);
+    assert_eq!(kinds(&p.run(&with(Vec::new())).await), ["unknown_commits"]);
+
+    // A fast-forward leaves no merge commit.
+    let a = p.commit("bead/a", "develop", "a2.txt", "a");
+    git(&p.root, &["branch", "-q", "-f", "bead/b", "bead/a"]);
+    let own = p.commit("bead/b", "develop", "b2.txt", "b");
+    let held = p.run(&with(Vec::new())).await;
+    assert_eq!(
+        held.outcome,
+        Outcome::Held(vec![Hold::UnknownCommits(vec![a])])
+    );
+    let some = with(vec![session("a", to_develop(), Some(&start))]);
+    let moved = p.checked(&some).await;
+    assert_eq!(moved.outcome, Outcome::Merged(own));
+}
+
+#[tokio::test]
+async fn a_blocker_does_not_need_the_permission_of_its_dependent_bead() {
+    let p = Project::new();
+    let (_, a) = dependent(&p);
+    let work = |start| Work {
+        others: vec![session("b", Vec::new(), start)],
+        ..p.work("a", to_develop())
+    };
+    // Without the start of b, the commit can be its work.
+    let held = p.run(&work(None)).await;
+    assert_eq!(held.outcome, Outcome::Held(vec![refused(&["b"])]));
+    let moved = p.checked(&work(Some(&a))).await;
+    assert_eq!(moved.outcome, Outcome::Merged(a));
+}
+
+#[tokio::test]
+async fn a_deleted_branch_of_another_bead_gives_no_permission() {
+    let p = Project::new();
+    let (start, a) = dependent(&p);
+    git(&p.root, &["branch", "-q", "-D", "bead/a"]);
+    let held = p.run(&work_of_b(&p, &a, Vec::new())).await;
+    let unknown = Hold::UnknownCommits(vec![a.clone()]);
+    assert_eq!(held.outcome, Outcome::Held(vec![unknown]));
+    assert!(held.release().is_some());
+    // The record is there: a can have made each commit after its start.
+    let others = vec![session("a", Vec::new(), Some(&start))];
+    let held = p.run(&work_of_b(&p, &a, others)).await;
+    assert_eq!(kinds(&held), ["unknown_commits", "beads_refuse"]);
+}
+
+#[tokio::test]
+async fn an_old_record_without_a_start_commit_holds() {
+    let p = Project::new();
+    let head = p.commit("bead/a", "develop", "a.txt", "a");
+    let old = Work {
+        start: None,
+        ..p.work("a", to_main())
+    };
+    let held = p.run(&old).await;
+    let unknown = Hold::UnknownCommits(vec![head.clone()]);
+    assert_eq!(held.outcome, Outcome::Held(vec![unknown]));
+    p.release(&old, &held).await;
+    p.check_state(&head, "SUCCESS");
+    let held = p.run(&old).await;
+    assert_eq!(p.release(&old, &held).await.outcome, Outcome::Merged(head));
+    // The release gives no owner, so the next stage asks again.
+    assert_eq!(kinds(&p.run(&old).await), ["unknown_commits"]);
+}
+
+#[tokio::test]
+async fn a_second_session_proves_the_work_of_the_same_bead() {
+    let p = Project::new();
+    let start = p.head("develop");
+    let first = p.commit("bead/a", "develop", "a.txt", "a");
+    git(&p.root, &["branch", "bead/a-2", "bead/a"]);
+    let last = p.commit("bead/a-2", "bead/a", "b.txt", "b");
+    let work = |start: Option<&str>| Work {
+        branch: "bead/a-2".to_owned(),
+        head: Some(last.clone()),
+        start: Some(first.clone()),
+        others: vec![session("a", Vec::new(), start)],
+        ..p.work("a", to_develop())
+    };
+    let held = p.run(&work(None)).await;
+    let unknown = Hold::UnknownCommits(vec![first.clone()]);
+    assert_eq!(held.outcome, Outcome::Held(vec![unknown]));
+    // The confirmation of the promoted session applies.
+    let moved = p.checked(&work(Some(&start))).await;
+    assert_eq!(moved.outcome, Outcome::Merged(last.clone()));
+}
+
+#[tokio::test]
+async fn a_branch_without_its_start_commit_is_not_the_work_after_it() {
+    let p = Project::new();
+    let (start, a) = dependent(&p);
+    // The agent of b replaces the commit of a by a new one.
+    git(&p.root, &["branch", "-q", "-f", "bead/b", "develop"]);
+    p.commit("bead/b", "develop", "a.txt", "a changed");
+    let others = vec![session("a", Vec::new(), Some(&start))];
+    let held = p.run(&work_of_b(&p, &a, others)).await;
+    assert_eq!(kinds(&held), ["unknown_commits"]);
 }

@@ -863,6 +863,7 @@ pub(super) mod tests {
             owner: None,
             promotion: None,
             paths: None,
+            start_commit: None,
         };
         SessionStore::for_workspace(&env.paths, &env.workspace)
             .update(|sessions| sessions.push(session))

@@ -121,6 +121,13 @@ pub struct AgentSession {
     /// example for an adopted session or an old record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<SessionPaths>,
+    /// The head of the session branch at the start, before the agent ran
+    /// (ARCHITECTURE 8.27). The commits before it are not the work of this
+    /// session. A new start in the same worktree keeps the value of the
+    /// record that it replaces. `None`: the session has no session branch, or
+    /// `bdm` does not know the commit, for example for an old record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_commit: Option<String>,
 }
 
 /// The pull request of a review session.
@@ -437,6 +444,7 @@ mod tests {
         let old = r#"{"name":"bdm-x_1","bead_id":"x.1","agent":"claude","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
         let mut session: AgentSession = serde_json::from_str(old).unwrap();
         assert_eq!((session.promotion.as_ref(), session.base()), (None, None));
+        assert_eq!(session.start_commit, None);
         assert!(
             !serde_json::to_string(&session)
                 .unwrap()
@@ -450,6 +458,7 @@ mod tests {
                 via: Via::Merge,
             }],
         });
+        session.start_commit = Some("a".repeat(40));
         let text = serde_json::to_string(&session).unwrap();
         let back: AgentSession = serde_json::from_str(&text).unwrap();
         assert_eq!(back, session);

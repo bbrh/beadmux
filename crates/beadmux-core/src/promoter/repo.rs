@@ -5,11 +5,11 @@
 //! `bead/`. So git reads no replace object and no commit graph file, and
 //! never uses the git directory of a worktree.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::pull_request::{Call, Finished, PUSH_TIMEOUT, Program, PullRequestError, Runner};
-use crate::worktree::{REMOTE, is_commit_id, list_for_state};
+use crate::worktree::{BRANCH_PREFIX, REMOTE, is_commit_id, list_for_state};
 
 /// The arguments before each git command.
 const SAFE: [&str; 3] = ["--no-replace-objects", "-c", "core.commitGraph=false"];
@@ -156,6 +156,39 @@ impl<R: Runner> Repo<'_, R> {
             self.stdout(&call).await?;
         }
         Ok(out)
+    }
+
+    /// The heads of the branches below `bead/` and of `branches`.
+    pub async fn session_heads(&self, branches: &[&str]) -> Result<BTreeMap<String, String>> {
+        let mut refs = vec![format!("refs/heads/{BRANCH_PREFIX}")];
+        refs.extend(branches.iter().map(|branch| format!("refs/heads/{branch}")));
+        let mut args = vec![
+            "for-each-ref",
+            "--format=%(objectname) %(refname) %(symref)",
+        ];
+        args.extend(refs.iter().map(String::as_str));
+        let text = self.text(&args).await?;
+        Ok(parse_refs(&text)
+            .map(|(oid, name)| (name.to_owned(), oid.to_owned()))
+            .collect())
+    }
+
+    /// The commits of `head` that neither `base` nor `start` has. With
+    /// `first_parent`, only the line of the first parents.
+    pub async fn made(
+        &self,
+        head: &str,
+        base: &str,
+        start: Option<&str>,
+        first_parent: bool,
+    ) -> Result<Vec<String>> {
+        let mut args = vec!["rev-list"];
+        args.extend(first_parent.then_some("--first-parent"));
+        args.extend([head, "--not", base]);
+        args.extend(start);
+        args.push("--");
+        let text = self.text(&args).await?;
+        Ok(text.lines().map(str::to_owned).collect())
     }
 
     pub async fn has_commit(&self, oid: &str) -> Result<bool> {

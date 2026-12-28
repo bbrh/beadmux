@@ -170,6 +170,7 @@ mod tests {
             owner: None,
             promotion: None,
             paths: None,
+            start_commit: None,
         }
     }
 

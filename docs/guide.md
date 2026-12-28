@@ -319,16 +319,18 @@ run thus often says that the work waits for the checks. Run the command again
 when they are done.
 
 The work moves only when the agent stopped, the bead is closed, all changes are
-committed, the checks passed, the merge has no conflict, and each bead in the
-source branch permits the stage. Else `bdm` holds the work and shows all
+committed, the checks passed, the merge has no conflict, and each bead with
+work in the source branch permits the stage. The branch of an agent can also have
+the work of another bead: an agent can start from the work of the bead before it,
+or merge its branch. Else `bdm` holds the work and shows all
 reasons. On a terminal, `bdm` asks you to release these holds:
 
 | Hold | Why `bdm` asks |
 | --- | --- |
 | The bead has no expected paths | `bdm` cannot find a change in the wrong place |
 | No check ran on GitHub | You must check the work by hand |
-| `bdm` does not know the bead of a commit | For example a commit of your own, or a merge that `bdm promote` did not do |
-| Another bead does not permit the stage | A pull request between stages has the work of all its beads |
+| `bdm` does not know the bead of a commit | For example a commit of your own, a merge that `bdm promote` did not do, work from a removed agent, or an agent that an older `bdm` started |
+| Another bead does not permit the stage | Its work would move too. This also applies when `bdm` cannot tell which of two beads made a commit |
 | A change below `.github` | The commit can change its own checks |
 | A git hook would run | It runs on your computer, outside the sandbox |
 | The pull request was closed | Somebody refused the work |

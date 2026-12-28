@@ -1123,6 +1123,7 @@ impl Runtime {
             (Some(_), _) | (None, WorktreeMode::Off) => (None, None),
             (None, _) => options.recorded_promotion(),
         };
+        let mut start_commit = None;
         let mut paths = match (review, mode) {
             (Some(_), _) | (None, WorktreeMode::Off) => None,
             // No path is accepted at the start.
@@ -1149,6 +1150,12 @@ impl Runtime {
             if sandboxed && let Ok(prepared) = &prepared {
                 let tree = Some(prepared.worktree.path.as_path());
                 git_dirs = worktree::git_dirs(&inner.options.project_root, tree).await?;
+            }
+            if review.is_none()
+                && let Ok(prepared) = &prepared
+            {
+                let old = self.view(&name).map(|view| view.session);
+                start_commit = self.start_commit(prepared, bead_id, old.as_ref()).await?;
             }
             state = inner.state.lock().await;
             let prepared = match prepared {
@@ -1255,6 +1262,7 @@ impl Runtime {
             owner,
             promotion,
             paths,
+            start_commit,
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -1820,7 +1828,7 @@ impl Runtime {
         let view = self
             .view(name)
             .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
-        let work = Work::new(&view, bead)?;
+        let work = Work::new(&view, bead, &self.current())?;
         let inner = &self.inner;
         let place = Place {
             project_root: inner.options.project_root.clone(),
@@ -2230,6 +2238,21 @@ impl Runtime {
         .await
     }
 
+    /// The start commit for the record of a new session: the head of its
+    /// branch, else the start of the record `old` ([`same_worktree`]).
+    async fn start_commit(
+        &self,
+        prepared: &worktree::Prepared,
+        bead_id: &str,
+        old: Option<&AgentSession>,
+    ) -> Result<Option<String>> {
+        if let Some(old) = old.filter(|old| same_worktree(old, prepared, bead_id)) {
+            return Ok(old.start_commit.clone());
+        }
+        let root = &self.inner.options.project_root;
+        worktree::local_head(root, &prepared.worktree.branch).await
+    }
+
     /// True when the session starts in a sandbox: a bead session or a review
     /// session with the setting `agent.sandbox`.
     fn sandboxed(&self, session: &AgentSession) -> bool {
@@ -2506,6 +2529,15 @@ fn resume_wrapper(record: &AgentSession, current: &[String]) -> Vec<String> {
     }
 }
 
+/// True when a new session goes on in the worktree of the record `old`, which
+/// it replaces: the work after the start of `old` is also work of the bead.
+fn same_worktree(old: &AgentSession, prepared: &worktree::Prepared, bead_id: &str) -> bool {
+    let tree = old.worktree.as_ref();
+    prepared.reused
+        && old.bead_id == bead_id
+        && tree.is_some_and(|tree| tree.branch == prepared.worktree.branch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2533,7 +2565,31 @@ mod tests {
             owner: None,
             promotion: None,
             paths: None,
+            start_commit: None,
         }
+    }
+
+    #[test]
+    fn only_a_start_in_the_same_worktree_keeps_the_old_start_commit() {
+        let tree = |branch: &str| Worktree {
+            path: PathBuf::from("/repo/.bdm/worktrees/bdm-x_1"),
+            branch: branch.to_owned(),
+            chosen: false,
+        };
+        let prepared = |reused| worktree::Prepared {
+            worktree: tree("bead/x.1"),
+            workdir: PathBuf::from("/repo"),
+            reused,
+        };
+        let mut old = record("x.1", None);
+        assert!(!same_worktree(&old, &prepared(true), "x.1"));
+        old.worktree = Some(tree("bead/x.1"));
+        assert!(same_worktree(&old, &prepared(true), "x.1"));
+        assert!(!same_worktree(&old, &prepared(true), "x.2"));
+        // A new worktree can have a branch that somebody made again.
+        assert!(!same_worktree(&old, &prepared(false), "x.1"));
+        old.worktree = Some(tree("bead/other"));
+        assert!(!same_worktree(&old, &prepared(true), "x.1"));
     }
 
     fn promotion(to: &str) -> SessionPromotion {
