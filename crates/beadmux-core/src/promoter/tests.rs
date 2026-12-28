@@ -1,3 +1,5 @@
+mod evaluator;
+
 use std::path::Path;
 
 use super::*;
@@ -213,12 +215,14 @@ impl Project {
     }
 
     async fn run(&self, work: &Work) -> Report {
-        run(&self.runner, &self.place, work, None).await.unwrap()
+        run(&self.runner, &self.place, work, None, None)
+            .await
+            .unwrap()
     }
 
     async fn release(&self, work: &Work, report: &Report) -> Report {
         let release = report.release().expect("a release");
-        run(&self.runner, &self.place, work, Some(&release))
+        run(&self.runner, &self.place, work, Some(&release), None)
             .await
             .unwrap()
     }
@@ -425,7 +429,9 @@ async fn the_operator_releases_only_the_holds_and_the_commit_that_they_saw() {
         ..moved
     };
     let old = held.release().unwrap();
-    let again = run(&p.runner, &p.place, &moved, Some(&old)).await.unwrap();
+    let again = run(&p.runner, &p.place, &moved, Some(&old), None)
+        .await
+        .unwrap();
     assert_eq!(kinds(&again).len(), 3);
     assert!(!p.base.join("pre-push").exists());
 

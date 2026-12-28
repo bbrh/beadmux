@@ -50,6 +50,14 @@ max_attempts = 2        # the limit of starts and retries of one bead in a deleg
 always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
 on_finish = false       # true: the TUI runs `bdm promote` when an agent stops; a .bdm.toml can set false, but not true
 
+[promote.evaluator]     # a small LLM that can hold a promotion; only the global file sets this section
+enabled = false
+command = "claude"      # Claude Code 2.1.248 or later, or a program with the same arguments
+model = "haiku"         # the model that gets the change and the text of the beads
+timeout_secs = 180      # 1 to 600
+max_input_bytes = 200000  # 1 to 1000000; a larger input holds the work
+max_budget_cents = 50   # the cost limit of one run in US cents (1 to 1000)
+
 [[promote.stages]]      # the branches that finished work goes through, in order; there is no default stage
 name = "main"           # the name that you select on a bead
 branch = "main"         # the branch
@@ -201,6 +209,13 @@ With `promote.on_finish = true`, the TUI
 [moves the finished work](guide.md#move-the-finished-work) of an agent to the
 next stage when the agent stops and its bead is closed. `bdm` then pushes the
 branch of the agent without a command. Thus only the global file can turn it on.
+
+`promote.evaluator` turns on
+[the LLM evaluator](guide.md#the-llm-evaluator). `bdm` ignores this section in a
+`.bdm.toml`, with a warning. The program gets the environment variables of a sandboxed
+agent. When your login needs one more, for example `ANTHROPIC_API_KEY` or
+`CLAUDE_CONFIG_DIR`, add its name to `agent.sandbox_env`. The sandboxed agents then
+get the variable too.
 
 `promote.always_permitted` lists files and folders that each agent can change
 without an alert, also when its bead has

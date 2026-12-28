@@ -34,12 +34,15 @@ pub async fn run(ctx: &AppContext, target: &str, json: bool) -> anyhow::Result<E
     }
     print(name, &report);
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    if let Some(release) = report.release().filter(|_| caller.is_none() && terminal) {
+    let mut next = report.release().filter(|_| caller.is_none() && terminal);
+    while let Some(release) = next {
         let question = "Release these holds for this commit and continue?";
-        if ask(question, std::io::stderr()).await? {
-            report = promote(runtime, beads, &bd, &view, Some(&release), None).await?;
-            print(name, &report);
+        if !ask(question, std::io::stderr()).await? {
+            break;
         }
+        report = promote(runtime, beads, &bd, &view, Some(&release), None).await?;
+        print(name, &report);
+        next = report.release_after(&release);
     }
     Ok(exit_code(&report))
 }

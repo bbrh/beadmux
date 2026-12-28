@@ -27,7 +27,7 @@ pub async fn promote(
         facts(beads, &BeadId::new(session.bead_id.as_str())).await?
     };
     let report = runtime
-        .promote(&session.name, bead, release, caller)
+        .promote(&session.name, beads, bead, release, caller)
         .await?;
     comment(beads, bd, view, &report).await;
     Ok(report)
@@ -59,7 +59,9 @@ pub async fn promote_finished(
     if !bead.closed {
         return Ok(None);
     }
-    let report = runtime.promote(&session.name, bead, None, None).await?;
+    let report = runtime
+        .promote(&session.name, beads, bead, None, None)
+        .await?;
     comment(beads, bd, view, &report).await;
     Ok(Some(report))
 }

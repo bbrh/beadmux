@@ -1,5 +1,5 @@
 //! `bdm promote`: moves the finished work of an agent session one stage with
-//! fixed checks, without an LLM (ARCHITECTURE 8.27).
+//! fixed checks (ARCHITECTURE 8.27).
 //!
 //! [`run`] finds the present stage, checks the work, and then does one step of
 //! the route that the operator confirmed at the start ([`SessionPromotion`]):
@@ -8,9 +8,13 @@
 //!
 //! The permission comes from the session record and from the ledger on the
 //! host ([`ledger`]), never from the metadata of a bead or a commit message.
+//! With the setting `promote.evaluator`, a small LLM can hold the work after
+//! all fixed checks ([`Evaluator`]). It never permits something.
+//!
 //! The result is a [`Report`]: the work moved, it waits, or it is held with
 //! all reasons.
 
+mod evaluator;
 mod host;
 mod ledger;
 mod origin;
@@ -28,6 +32,8 @@ use crate::pull_request::{self, PullRequest, PullRequestError, Runner};
 use crate::runtime::{SessionView, locks};
 use crate::session::model::AgentStatus;
 use crate::worktree::WorktreeState;
+use evaluator::Subject;
+pub use evaluator::{Doubt, Evaluator, EvaluatorConfig};
 use host::{CommitChecks, PullState};
 use ledger::{Carried, Ledger, Own, Owner, Pull};
 use origin::Session;
@@ -225,6 +231,12 @@ pub enum Hold {
     ChecksFailed,
     ChecksUnreadable(String),
     NoChecks,
+    /// The LLM evaluator does not confirm the work.
+    Evaluator {
+        /// The commit of the target that the answer is for.
+        base: String,
+        doubt: Doubt,
+    },
 }
 
 impl Hold {
@@ -237,7 +249,8 @@ impl Hold {
             | Self::Workflows
             | Self::Hooks(_)
             | Self::PullRequestClosed(_)
-            | Self::NoChecks => true,
+            | Self::NoChecks
+            | Self::Evaluator { .. } => true,
             // A pull request does not change the local branch.
             Self::CheckedOut { update, .. } => !update,
             Self::NoStage
@@ -284,6 +297,7 @@ impl Hold {
             Self::ChecksFailed => "checks_failed",
             Self::ChecksUnreadable(_) => "checks_unreadable",
             Self::NoChecks => "no_checks",
+            Self::Evaluator { .. } => "evaluator",
         }
     }
 }
@@ -362,6 +376,7 @@ impl fmt::Display for Hold {
             Self::ChecksFailed => f.write_str("a check of the commit failed on GitHub"),
             Self::ChecksUnreadable(error) => write!(f, "bdm cannot read the checks: {error}"),
             Self::NoChecks => f.write_str("no check of the commit ran on GitHub"),
+            Self::Evaluator { doubt, .. } => doubt.fmt(f),
         }
     }
 }
@@ -391,6 +406,20 @@ impl Report {
             step: step.clone(),
             holds: holds.clone(),
         })
+    }
+
+    /// The release of the evaluator hold of this report, together with the
+    /// holds that the operator released `before` for the same step. The
+    /// evaluator runs only after that release, so its hold needs a second
+    /// question. `None`: the report has no evaluator hold to release.
+    pub fn release_after(&self, before: &Release) -> Option<Release> {
+        let mut release = self.release()?;
+        let evaluator = |hold: &Hold| matches!(hold, Hold::Evaluator { .. });
+        if release.step != before.step || !release.holds.iter().all(evaluator) {
+            return None;
+        }
+        release.holds.extend(before.holds.iter().cloned());
+        Some(release)
     }
 }
 
@@ -432,20 +461,29 @@ enum Checked {
 /// `release` has the holds that the operator releases. A hold that is not in
 /// it, and a hold of another commit, stays. The caller makes sure that the
 /// operator gave it ([`crate::runtime::Runtime::promote`]).
+///
+/// `evaluator` is `None` when the settings do not turn it on.
 pub async fn run<R: Runner>(
     runner: &R,
     place: &Place,
     work: &Work,
     release: Option<&Release>,
+    evaluator: Option<&Evaluator<'_>>,
 ) -> Result<Report> {
     let lock = place.ledger.with_extension("lock");
     let _lock = blocking(move || locks::lock(&lock)).await?;
-    let ready = match check(runner, place, work, release).await? {
+    let mut ready = match check(runner, place, work, release).await? {
         Checked::Stop(report) => return Ok(report),
         Checked::Ready(ready) => ready,
     };
-    // All fixed checks passed and nothing moved yet. A check that can only
-    // hold the work back belongs here (bdd-cw1.5).
+    if let Some(evaluator) = evaluator
+        && !release.is_some_and(|release| ready.is_evaluated(release))
+    {
+        ready = match evaluate(runner, place, work, release, evaluator, ready).await? {
+            Checked::Stop(report) => return Ok(report),
+            Checked::Ready(ready) => ready,
+        };
+    }
     let step = ready.step.clone();
     let outcome = move_work(runner, place, work, *ready).await?;
     tracing::info!(bead = %work.bead_id, target = %step.target, ?outcome, "work promoted");
@@ -453,6 +491,56 @@ pub async fn run<R: Runner>(
         step: Some(step),
         outcome,
     })
+}
+
+/// Asks the evaluator about a step that passed all fixed checks. The program
+/// can take minutes, so the fixed checks run again after it.
+async fn evaluate<R: Runner>(
+    runner: &R,
+    place: &Place,
+    work: &Work,
+    release: Option<&Release>,
+    evaluator: &Evaluator<'_>,
+    ready: Box<Ready>,
+) -> Result<Checked> {
+    let root = place.project_root.as_path();
+    let mut beads = vec![work.bead_id.clone()];
+    for owner in &ready.carried.owners {
+        if !beads.contains(&owner.bead) {
+            beads.push(owner.bead.clone());
+        }
+    }
+    let subject = Subject {
+        step: &ready.step,
+        base: &ready.base,
+        tree: &ready.tree,
+        beads,
+    };
+    let judged = evaluator
+        .judge(&Repo { runner, root }, place, &subject)
+        .await?;
+    let held = |doubt| {
+        let hold = Hold::Evaluator {
+            base: ready.base.clone(),
+            doubt,
+        };
+        Ok(Checked::Stop(Report::held(
+            Some(ready.step.clone()),
+            vec![hold],
+        )))
+    };
+    if let Some(doubt) = judged.doubt {
+        return held(doubt);
+    }
+    if !judged.ran {
+        return Ok(Checked::Ready(ready));
+    }
+    match check(runner, place, work, release).await? {
+        Checked::Ready(next) if next.step != ready.step || next.base != ready.base => held(
+            Doubt::Failed("a branch changed at the same time, run the command again".to_owned()),
+        ),
+        checked => Ok(checked),
+    }
 }
 
 /// The fixed checks. They can add commits of `origin` to the repository, and
@@ -771,6 +859,13 @@ async fn save(ledger: &Ledger, place: &Place) -> Result<()> {
 }
 
 impl Ready {
+    /// True when `release` has the hold of the evaluator for this step and
+    /// this commit of the target.
+    fn is_evaluated(&self, release: &Release) -> bool {
+        let same = |hold: &Hold| matches!(hold, Hold::Evaluator { base, .. } if *base == self.base);
+        release.step == self.step && release.holds.iter().any(same)
+    }
+
     /// Writes the commits of the session branch, and the commit `merge` that
     /// brings the work to the target, to the ledger. A range with an unknown
     /// commit gives no owner to `merge`, so a later stage holds again.

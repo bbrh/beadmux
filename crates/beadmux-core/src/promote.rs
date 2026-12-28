@@ -21,6 +21,7 @@ use beadmux_beads::{Bead, BeadId};
 use serde::{Deserialize, Serialize};
 
 use crate::expected::{self, PATHS_KEY, SessionPaths};
+use crate::promoter::EvaluatorConfig;
 use crate::worktree::{BranchRule, branch_dir, is_valid_review_branch_name};
 
 /// The metadata key of the last stage.
@@ -59,6 +60,9 @@ pub struct PromoteConfig {
     /// The TUI runs the promotion when an agent stops ([`crate::promoter`]).
     /// A project file can only turn it off.
     pub on_finish: bool,
+    /// The LLM evaluator of a promotion ([`crate::promoter`]). Only the global
+    /// file can set it.
+    pub evaluator: EvaluatorConfig,
 }
 
 /// One stage of [`PromoteConfig::stages`].
@@ -95,7 +99,8 @@ impl fmt::Display for Via {
 
 impl PromoteConfig {
     /// The keys of the section.
-    pub(crate) const KEYS: &'static [&'static str] = &["stages", "always_permitted", "on_finish"];
+    pub(crate) const KEYS: &'static [&'static str] =
+        &["stages", "always_permitted", "on_finish", "evaluator"];
     /// The keys of one stage.
     pub(crate) const STAGE_KEYS: &'static [&'static str] = &["name", "branch", "via"];
 
@@ -141,7 +146,8 @@ impl PromoteConfig {
             }
         }
         expected::check_list(&self.always_permitted)
-            .map_err(|reason| ("promote.always_permitted", reason))
+            .map_err(|reason| ("promote.always_permitted", reason))?;
+        self.evaluator.check()
     }
 
     /// Checks a value for [`PROMOTE_KEY`].

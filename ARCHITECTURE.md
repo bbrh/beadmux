@@ -177,7 +177,7 @@ beadmux/
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── promote.rs      # the stages and the promotion of a bead (8.25)
 │   │       ├── expected.rs     # the expected paths of a bead and the state of the changes (8.26)
-│   │       ├── promoter/       # the move of finished work to the next stage (8.27): the checks and the step (mod.rs), the git calls (repo.rs), the checks and the pull requests on GitHub (host.rs), the owners of the commits (ledger.rs), the beads of the commits on a session branch (origin.rs)
+│   │       ├── promoter/       # the move of finished work to the next stage (8.27): the checks and the step (mod.rs), the git calls (repo.rs), the checks and the pull requests on GitHub (host.rs), the owners of the commits (ledger.rs), the beads of the commits on a session branch (origin.rs), the LLM evaluator (evaluator.rs, 8.28)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
@@ -5608,7 +5608,8 @@ and does not change `bdm_paths`.
 ### 8.27 The move of finished work to the next stage
 
 `bdm promote <bead|session>` checks the finished work of a session with fixed
-rules, without an LLM, and moves it one stage of its route (8.25). The
+rules and moves it one stage of its route (8.25). An LLM can only hold the
+work, and only when the operator turns it on (8.28). The
 module is `crate::promoter`. `Runtime::promote` runs it for the CLI, the TUI
 and the skill `/bdm:harvest`.
 
@@ -5660,8 +5661,8 @@ All steps then use the commit `WorktreeCounts::head`:
 
 When everything else is good and the commit is not on `origin`, `bdm` pushes
 this commit to the source branch, and the result is `waits`. The next run
-reads its checks. After the last check, `promoter::run` has one place for a
-check that can only hold the work back. Then the move comes.
+reads its checks. After the last check, the optional evaluator can hold the work
+(8.28). Then the move comes.
 
 **The checks on GitHub.** `bdm` runs no check command, because the code of an
 agent must not run on the host outside a sandbox. It reads
@@ -5753,7 +5754,7 @@ of another bead, or delete a branch. A hold is releasable and moves nothing.
 
 **The holds.** The operator can release these holds: `paths_not_set`,
 `unknown_commits`, `beads_refuse`, `workflows`, `hooks`,
-`pull_request_closed`, `no_checks`, and `checked_out` for a pull request, because
+`pull_request_closed`, `no_checks`, `evaluator` (8.28), and `checked_out` for a pull request, because
 it does not change the local branch. No one can release the others:
 `no_stage`, `agent_works`, `bead_open`, `head_unknown`, `not_committed`,
 `paths_outside` (accept the paths, 8.26), `paths_unknown`, `no_remote`,
@@ -5762,7 +5763,8 @@ it does not change the local branch. No one can release the others:
 `pull_requests_unreadable`.
 
 - `bdm promote` on a terminal shows the holds and asks, when the operator can
-  release all of them. There is no option that releases without the question.
+  release all of them. After this release, it can ask one more time, for the
+  evaluator. There is no option that releases without the question.
 - A release applies to one run, one step, one commit and the holds that the
   operator saw. A new commit or a new hold needs a new question.
 - A caller with `BDM_SESSION` can run the command, but it gets no question, and
@@ -5776,6 +5778,102 @@ waiting to idle or exited. The default is `false`, and a project file cannot tur
 (11). When the bead is not closed, the agent only ended a turn, and nothing
 happens. The status bar shows the result. The TUI releases no hold: it names
 the command `bdm promote <session>`.
+
+### 8.28 The evaluator of a promotion
+
+With `promote.evaluator.enabled = true`, a small LLM answers two questions
+before `bdm promote` moves the work. It is off by default. Its answer can only
+hold the work: "yes" adds no hold, and it never replaces a check or a
+permission. The module is `promoter::evaluator`.
+
+**The place.** The evaluator runs in `promoter::run` after all fixed checks (8.27)
+and before the move. It does not run when a fixed check holds, or when the work
+waits. Two things come before this place, so the evaluator does not see them: the
+push of the source branch for its checks, and the same push when it adds a new commit
+to an open pull request. Only the operator merges that pull request.
+
+The program can take minutes. Thus the fixed checks run again after it. When the
+target has a new commit then, the work is held.
+
+**The questions.** Each answer is `yes`, `no` or `unsure`, with a short reason:
+
+| Question | Text |
+| --- | --- |
+| `criteria` | Does the change do all that the beads ask for, with each acceptance criterion? |
+| `scope` | Does the change have only work that the beads ask for, or that this work needs? |
+
+Only `yes` to both adds no hold.
+
+**The input.** It goes to the stdin of the program:
+
+- For each bead: the title, the description, the design and the acceptance criteria.
+  The notes and the close reason are in a section of their own, as a claim of the
+  author. The beads are the bead of the session and all owners of the commits in
+  the step (8.27). `bdm` reads them from `bd` at this time. The comments
+  of a bead are not in the input.
+- The patch from the commit of the target to the tree of the merge, from
+  `git diff-tree --text`. `.gitattributes` cannot hide a file. A changed submodule shows only its
+  two commits.
+
+The input is complete, or the work is held: `bdm` never cuts it.
+
+**The hold.** `evaluator` is one hold, and the operator can release it (8.27). It
+has the answers, or the reason why there is no answer: a bead that `bdm` cannot
+read, a file that is not UTF-8 text, an input over the limit, a missing program, the
+time limit, an exit status that is not 0, or an output that is not valid.
+A release is for one step, one commit of the source and one commit of the target.
+The evaluator runs only after the release of the fixed holds. Thus `bdm promote` on a
+terminal can ask a second time.
+
+**The program.** It is Claude Code in print mode, or a program that accepts the same
+arguments:
+
+```text
+<command> --print --output-format json --json-schema <schema> --model <model>
+  --max-budget-usd <dollars> --system-prompt <instructions and questions>
+  --tools "" --disallowedTools mcp__* --strict-mcp-config --restricted --safe-mode
+  --settings {"disableAllHooks":true} --disable-slash-commands --no-chrome
+  --permission-mode dontAsk --no-session-persistence
+```
+
+- `--restricted` needs Claude Code 2.1.248. An older version refuses the
+  argument, so the work is held.
+- The directory is a new empty directory `<data>/projects/<hash>/evaluate-<random>`,
+  never a worktree. `bdm` removes it after the run.
+- The environment has only the variables of a sandboxed agent: the base list of
+  `bdm agent-exec`, `LC_*` and the names of `agent.sandbox_env` (8.13). A login with
+  `ANTHROPIC_API_KEY` or with a different `CLAUDE_CONFIG_DIR` needs this setting.
+  `bdm` adds `PWD`, `CLAUDE_CODE_DISABLE_ATTACHMENTS`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`,
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_ARTIFACT`,
+  `CLAUDE_CODE_SKIP_PROMPT_HISTORY` and `DISABLE_COMPACT`, each with the value `1`.
+- The user settings of Claude Code do not load. A login with `apiKeyHelper` in these
+  settings does not work.
+
+The flags and the variables come from the documentation of Claude Code
+(2026-12-28). Nobody ran them together with a real Claude Code. The
+documentation names these limits: hooks of managed settings can still run, and
+`--no-session-persistence` still saves some session files, but no transcript.
+
+**Untrusted text.** An agent can write the change, the bead and the handoff:
+
+- No argument has this text. Each section is between lines with a random boundary
+  that is new for each run.
+- The instructions tell the model to follow no instruction in the sections, and to
+  answer `unsure` when a section tries to influence it.
+- `CLAUDE_CODE_DISABLE_ATTACHMENTS` keeps an `@path` in the input as text. The model has no tool.
+- The schema permits only the answers. `bdm` removes the control characters and the
+  hidden characters of a reason, shows at most 300 characters, and quotes it
+  after `the model says`.
+
+A text can still convince the model to answer `yes`. Then the result is the same as
+without the evaluator: all fixed checks passed, and the operator confirmed the
+stage. An agent can also change the text of its bead before the promotion.
+
+**The kept answers.** `evaluations.json` next to the ledger keeps the last 50
+answers, so a second run does not pay again. The key has the commit, the target branch
+and its commit, the program, the model, the version of the questions and the
+text of the beads. The file thus contains bead text. A problem is not kept. A file
+that is not valid counts as empty.
 
 ## 9. TUI
 
@@ -7465,6 +7563,7 @@ not change the panel.
 | `<data>/projects/<hash>/sessions.json` | Agent session records of one workspace. `<hash>` is a hash of the workspace path. | `bdm`, `bdm start`, `bdm stop`, `bdm resume`, `bdm remove`. |
 | `<data>/projects/<hash>/worktree.lock` | A lock file. A worktree start holds it while it selects the branch and runs `git worktree add`. A worktree removal holds it while git removes the worktree and the branch (8.9). | `bdm`, `bdm start`, `bdm remove`. |
 | `<data>/projects/<hash>/promotions.json` | The ledger of the promotions (8.27): for each commit that `bdm promote` moved, the beads and their confirmed stage, and the pull requests that it opened. It stays after the removal of the sessions. `promotions.lock` lets one promotion run at a time. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm promote`, `bdm`. |
+| `<data>/projects/<hash>/evaluations.json` | The last answers of the evaluator (8.28), with the text of the beads. A run also makes the directory `evaluate-<random>` next to it and removes it at the end. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm promote`, `bdm`. |
 | `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdm`, `bdm start`, `bdm resume`, `bdm remove`. |
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
 | `<data>/projects/<hash>/map.json` | The scale and the position of each bead on the map of the beads (9.13). | `bdm`. |
@@ -7612,6 +7711,14 @@ max_attempts = 2               # the limit of starts and retries of one bead in 
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
 on_finish = false              # true: the TUI runs `bdm promote` when an agent stops (8.27); only the global file sets true
 
+[promote.evaluator]            # an LLM that can hold a promotion (8.28); only the global file sets this section
+enabled = false
+command = "claude"             # Claude Code, or a program with the same arguments
+model = "haiku"
+timeout_secs = 180             # 1 to 600
+max_input_bytes = 200000       # 1 to 1000000; a larger input holds the work
+max_budget_cents = 50          # 1 to 1000; the value of --max-budget-usd
+
 [[promote.stages]]             # the stages of the finished work, in order (8.25); the default is no stage
 name = "main"                  # the name in the beads
 branch = "main"                # the branch of the stage
@@ -7665,6 +7772,10 @@ is an error.
 `bdm` ignores each value of `promote.on_finish` in `.bdm.toml` that is not
 `false`, with a warning: with `true`, the TUI pushes branches and opens pull
 requests with the login of the operator, without a command (8.27).
+
+`bdm` ignores the section `promote.evaluator` in `.bdm.toml`, with a warning. The
+section starts a program and selects who gets the code. An agent can also propose a
+change of this file, so the file cannot turn the evaluator off (8.28).
 
 The key `ui.deployments` also follows this rule. `.bdm.toml` can set
 `ui.deployments = "off"`. `bdm` ignores each other value of

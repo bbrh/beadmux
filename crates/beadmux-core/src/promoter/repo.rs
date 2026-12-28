@@ -243,6 +243,29 @@ impl<R: Runner> Repo<'_, R> {
         self.text(&args).await
     }
 
+    /// The complete patch between two trees. No attribute and no setting of
+    /// the repository hides a change: `--text` also shows a file that
+    /// `.gitattributes` calls binary.
+    pub async fn patch(&self, old: &str, new: &str) -> Result<String> {
+        self.text(&[
+            "diff-tree",
+            "-r",
+            "--patch",
+            "--text",
+            "--unified=3",
+            "--find-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            "--submodule=short",
+            old,
+            new,
+            "--",
+        ])
+        .await
+    }
+
     /// True when a commit of the range changes a file below `.github`, also
     /// when a later commit takes the change back.
     pub async fn changes_workflows(&self, base: &str, head: &str) -> Result<bool> {

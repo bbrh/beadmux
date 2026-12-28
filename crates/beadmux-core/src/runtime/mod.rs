@@ -60,7 +60,7 @@
 //! runtime reads the git directories of the session and gives the sandbox
 //! rules to the launch plan. A project session never has a sandbox.
 
-mod agent_cli;
+pub(crate) mod agent_cli;
 pub(crate) mod locks;
 mod mirror;
 mod models;
@@ -75,6 +75,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use beadmux_beads::BeadsClient;
 use beadmux_tmux::{
     CaptureOpts, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD, OPTION_CUSTOM_NAME,
     OPTION_PROJECT, OPTION_TERMINAL, PaneInfo, Tmux, TmuxError,
@@ -102,7 +103,7 @@ use crate::fsutil::blocking;
 use crate::merged::MergedHeads;
 use crate::paths::{canonical_path, workspace_hash};
 use crate::promote::SessionPromotion;
-use crate::promoter::{self, BeadFacts, Place, Release, Report, Work};
+use crate::promoter::{self, BeadFacts, Evaluator, Place, Release, Report, Work};
 use crate::pull_request::{PullRequestError, SystemRunner};
 use crate::session::model::{BranchReview, Review};
 use crate::terminal::{self, TerminalView, WindowMode};
@@ -1815,9 +1816,13 @@ impl Runtime {
     /// `release` has the holds that the operator releases. `caller` is the
     /// value of `BDM_SESSION`: an agent session can run a promotion, but it
     /// cannot release a hold.
+    ///
+    /// `beads` gives the text of the beads to the evaluator. Without the
+    /// evaluator (the setting `promote.evaluator`), nothing reads it.
     pub async fn promote(
         &self,
         name: &str,
+        beads: &dyn BeadsClient,
         bead: BeadFacts,
         release: Option<&Release>,
         caller: Option<&str>,
@@ -1834,7 +1839,13 @@ impl Runtime {
             project_root: inner.options.project_root.clone(),
             ledger: inner.paths.promotions_file(&inner.options.workspace),
         };
-        promoter::run(&inner.gh, &place, &work, release).await
+        let evaluator = Evaluator::new(
+            &inner.config.promote.evaluator,
+            beads,
+            &inner.config.agent.sandbox_env,
+            std::env::vars_os(),
+        );
+        promoter::run(&inner.gh, &place, &work, release, evaluator.as_ref()).await
     }
 
     /// The paths that a session with the record `paths` can change.
