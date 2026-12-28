@@ -479,7 +479,7 @@ fn summary(checks: &[RawCheck]) -> Option<Checks> {
 }
 
 /// Untrusted text without control characters.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
@@ -512,6 +512,7 @@ mod tests {
                 success,
                 stdout: stdout.to_owned(),
                 stderr: stderr.to_owned(),
+                ..Finished::default()
             });
             self
         }

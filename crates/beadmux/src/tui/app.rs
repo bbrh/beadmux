@@ -291,6 +291,12 @@ pub enum Msg {
         branch: String,
         result: Result<pull_request::Done, String>,
     },
+    /// The end of [`Cmd::Promote`] for the session `name`: the message, or
+    /// the problem. `None`: the bead is not closed.
+    PromotionDone {
+        name: String,
+        result: Option<Result<String, String>>,
+    },
     /// The open pull requests of `scope` (ARCHITECTURE 8.16), or the error.
     PullRequests {
         scope: PrScope,
@@ -482,6 +488,9 @@ pub enum Cmd {
         branch: String,
         base: String,
     },
+    /// Checks the finished work of the session and moves it one stage
+    /// (ARCHITECTURE 8.27).
+    Promote(Box<SessionView>),
     /// Lists the open pull requests of `scope` with `gh pr list`.
     LoadPullRequests(PrScope),
     LoadMergedPrs {
@@ -1254,6 +1263,8 @@ pub struct App {
     /// The right panel showed the project summary at the last sync.
     summary_open: bool,
     sessions_seen: bool,
+    /// The sessions with a running promotion (`promote.on_finish`).
+    promoting: HashSet<String>,
     /// The agent session that the user selected for a bead, by name.
     chosen: HashMap<BeadId, String>,
     pub details: HashMap<BeadId, DetailEntry>,
@@ -1389,6 +1400,7 @@ impl App {
             summary: SummaryEntry::default(),
             summary_open: false,
             sessions_seen: false,
+            promoting: HashSet::new(),
             chosen: HashMap::new(),
             details: HashMap::new(),
             overlay: None,
@@ -4639,6 +4651,7 @@ impl App {
                 self.pane_scrolled.remove(&old.session.name);
             }
         }
+        self.promote_finished(&list, cmds);
         self.chosen
             .retain(|_, name| list.iter().any(|s| &s.session.name == name));
         self.sessions = list;
@@ -5078,6 +5091,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             branch,
             result,
         } => app.on_pull_request(&bead, &branch, result),
+        Msg::PromotionDone { name, result } => app.on_promotion(&name, result),
         Msg::PullRequests { scope, result } => {
             app.on_prs(scope, result);
             app.prune_diffs();
@@ -5120,6 +5134,7 @@ mod form;
 mod history;
 mod map;
 mod paths;
+mod promote;
 mod prs;
 mod recent;
 mod rename;

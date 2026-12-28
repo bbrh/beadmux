@@ -263,6 +263,7 @@ mod tests {
                     success: *success,
                     stdout: if *success { text } else { "" }.to_owned(),
                     stderr: if *success { "" } else { text }.to_owned(),
+                    ..Finished::default()
                 })
                 .collect();
             Self {

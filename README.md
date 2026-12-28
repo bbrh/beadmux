@@ -146,6 +146,7 @@ bdm send <bead|session> --file <file>  # send a prompt to an idle agent
 bdm pr <bead|session>        # push the branch of an agent and open a pull request
 bdm set <bead> --promote <stage>  # set how far the finished work of a bead goes
 bdm paths <bead|session>     # show the changes outside the expected paths of a bead
+bdm promote <bead|session>   # check the finished work of an agent and move it one stage
 bdm prs [--json]             # list the open pull requests with their beads and agents
 bdm decisions                # list the questions of agents that wait for your answer
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them

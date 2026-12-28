@@ -61,7 +61,7 @@
 //! rules to the launch plan. A project session never has a sandbox.
 
 mod agent_cli;
-mod locks;
+pub(crate) mod locks;
 mod mirror;
 mod models;
 mod monitor;
@@ -102,7 +102,8 @@ use crate::fsutil::blocking;
 use crate::merged::MergedHeads;
 use crate::paths::{canonical_path, workspace_hash};
 use crate::promote::SessionPromotion;
-use crate::pull_request::SystemRunner;
+use crate::promoter::{self, BeadFacts, Place, Release, Report, Work};
+use crate::pull_request::{PullRequestError, SystemRunner};
 use crate::session::model::{BranchReview, Review};
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
@@ -1797,6 +1798,35 @@ impl Runtime {
             .await??;
         tracing::info!(session = name, "the operator accepted changed paths");
         self.tick(&mut state, false).await
+    }
+
+    /// Moves the finished work of the session `name` one stage, when all
+    /// fixed checks pass ([`promoter::run`], ARCHITECTURE 8.27). `bead` has
+    /// the facts of its bead from `bd`. It checks the worktrees first.
+    ///
+    /// `release` has the holds that the operator releases. `caller` is the
+    /// value of `BDM_SESSION`: an agent session can run a promotion, but it
+    /// cannot release a hold.
+    pub async fn promote(
+        &self,
+        name: &str,
+        bead: BeadFacts,
+        release: Option<&Release>,
+        caller: Option<&str>,
+    ) -> std::result::Result<Report, PullRequestError> {
+        promoter::check_release(release, caller)?;
+        self.refresh().await?;
+        self.refresh_worktrees().await;
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        let work = Work::new(&view, bead)?;
+        let inner = &self.inner;
+        let place = Place {
+            project_root: inner.options.project_root.clone(),
+            ledger: inner.paths.promotions_file(&inner.options.workspace),
+        };
+        promoter::run(&inner.gh, &place, &work, release).await
     }
 
     /// The paths that a session with the record `paths` can change.

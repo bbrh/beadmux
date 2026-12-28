@@ -32,7 +32,7 @@ use crate::worktree::{GIT_REPO_ENV, REMOTE};
 
 /// The time limit of `git push`: it sends the commits and runs the
 /// `pre-push` hook.
-const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
 /// The time limit of the other calls.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most characters of the bead description in the body.
@@ -189,6 +189,8 @@ impl Call {
 pub struct Finished {
     /// The exit status is 0.
     pub success: bool,
+    /// The exit status. `None`: a signal stopped the program.
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -288,6 +290,7 @@ impl Runner for SystemRunner {
         tracing::debug!(command = %call.shown(), status = ?output.status.code(), "pull request step");
         Ok(Finished {
             success: output.status.success(),
+            code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
@@ -371,6 +374,20 @@ pub async fn open<R: Runner>(runner: &R, pr: &PullRequest) -> Result<Opened, Pul
         });
     }
     let text = body(&pr.bead_id, &pr.description, subjects.lines());
+    Ok(Opened {
+        url: create(runner, pr, text).await?,
+        created: true,
+        commits,
+    })
+}
+
+/// Opens a pull request with the body `text` for a branch that `origin` has,
+/// and returns its URL.
+pub(crate) async fn create<R: Runner>(
+    runner: &R,
+    pr: &PullRequest,
+    text: String,
+) -> Result<String, PullRequestError> {
     let file = blocking(move || {
         let mut file = tempfile::Builder::new()
             .prefix("bdm-pr-")
@@ -382,17 +399,13 @@ pub async fn open<R: Runner>(runner: &R, pr: &PullRequest) -> Result<Opened, Pul
         Ok(file.into_temp_path())
     })
     .await?;
-    let url = create(runner, pr, &file).await;
+    let url = run_create(runner, pr, &file).await;
     blocking(move || {
         let path = file.to_path_buf();
         file.close().map_err(io_err("remove", path))
     })
     .await?;
-    Ok(Opened {
-        url: url?,
-        created: true,
-        commits,
-    })
+    url
 }
 
 /// The ref of the base branch for the commit count: the local branch, else
@@ -446,7 +459,7 @@ async fn open_pull_request<R: Runner>(
 
 /// Runs `gh pr create` with the body file `body` and returns the URL of the
 /// new pull request.
-async fn create<R: Runner>(
+async fn run_create<R: Runner>(
     runner: &R,
     pr: &PullRequest,
     body: &Path,
@@ -569,6 +582,7 @@ mod tests {
             success: true,
             stdout: stdout.to_owned(),
             stderr: String::new(),
+            ..Finished::default()
         }
     }
 
@@ -577,6 +591,7 @@ mod tests {
             success: false,
             stdout: String::new(),
             stderr: stderr.to_owned(),
+            ..Finished::default()
         }
     }
 

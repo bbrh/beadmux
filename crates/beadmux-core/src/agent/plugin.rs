@@ -87,6 +87,7 @@ mod tests {
         assert!(!skill.contains("{classify_sh}"));
         // Open pull requests have this marker, and the script reads it.
         assert!(skill.contains("`<!-- bdm-harvest: <session>=<recorded head> "));
+        assert!(skill.contains("\nbdm promote <session> --json\n"));
         // The other text in braces stays.
         assert!(skill.contains("repos/{owner}/{repo}/pulls/"));
     }

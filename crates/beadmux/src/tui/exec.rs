@@ -17,6 +17,7 @@ use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
 use beadmux_core::promote::StartValues;
+use beadmux_core::promoter::RUN_TIMEOUT;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
@@ -44,6 +45,7 @@ use crate::brief;
 use crate::cli::session_caller;
 use crate::context::{AgentCli, check_agent_start, project_root_of, workspace_bd};
 use crate::delegate::DelegateEnv;
+use crate::promoter;
 use crate::pull_request::{self, Target};
 
 /// The wait after the last selection change before the details load.
@@ -688,6 +690,23 @@ impl Executor {
                         branch,
                         result,
                     });
+                });
+            }
+            Cmd::Promote(view) => {
+                let (beads, bd) = (Arc::clone(&self.beads), self.bd.clone());
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let name = view.session.name.clone();
+                    let job = promoter::promote_finished(&rt, beads.as_ref(), &bd, &view);
+                    let result = match tokio::time::timeout(RUN_TIMEOUT, job).await {
+                        Ok(Ok(None)) => None,
+                        Ok(Ok(Some(report))) => Some(promoter::message(&name, &report)),
+                        Ok(Err(e)) => Some(Err(format!("Cannot promote {name}: {e:#}"))),
+                        Err(_) => Some(Err(format!(
+                            "The promotion of {name} did not finish in {}s.",
+                            RUN_TIMEOUT.as_secs()
+                        ))),
+                    };
+                    let _ = tx.send(Msg::PromotionDone { name, result });
                 });
             }
             Cmd::LoadPullRequests(scope) => {

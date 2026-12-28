@@ -77,6 +77,9 @@ struct JsonRow<'a> {
     /// The state of the changed files and the expected paths: `not_set`,
     /// `inside`, `outside` or `unknown`.
     paths: &'static str,
+    /// The stage that the operator confirmed at the start, or `none`. `null`
+    /// without a stage in the settings and without a feature branch.
+    promote: Option<&'a str>,
     /// The changed files outside the expected paths that the operator did
     /// not accept. `null` when `paths` is `not_set` or `unknown`.
     paths_outside: Option<Vec<String>>,
@@ -126,6 +129,7 @@ impl<'a> JsonRow<'a> {
             unmerged_commits: counts.map(|c| c.unmerged_commits),
             base: counts.map(|c| c.base.as_str()),
             paths,
+            promote: session.promotion.as_ref().map(|p| p.to.as_str()),
             paths_outside,
             created_at: session.created_at,
             resumed_at: session.resumed_at,

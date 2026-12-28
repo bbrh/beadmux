@@ -1122,6 +1122,16 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         ui.remove("deployments");
         warn("ui.deployments".to_owned());
     }
+    // A project file can turn the promotion at the end of an agent off, but
+    // not on: it pushes branches with the login of the operator.
+    if let Some(toml::Value::Table(promote)) = table.get_mut("promote")
+        && promote
+            .get("on_finish")
+            .is_some_and(|value| value.as_bool() != Some(false))
+    {
+        promote.remove("on_finish");
+        warn("promote.on_finish".to_owned());
+    }
     for (section, keys) in [
         ("beads", PROJECT_FORBIDDEN_BEADS),
         ("tmux", PROJECT_FORBIDDEN_TMUX),
@@ -1329,6 +1339,20 @@ mod tests {
                 Err(CoreError::InvalidConfig { key, .. }) if key == "promote.always_permitted"
             ));
         }
+    }
+
+    #[test]
+    fn a_project_file_cannot_turn_the_promotion_at_the_end_of_an_agent_on() {
+        let on = "[promote]\non_finish = true\n";
+        assert!(!load("", "").0.promote.on_finish);
+        assert!(load(on, "").0.promote.on_finish);
+        for text in [on, "[promote]\non_finish = \"yes\"\n"] {
+            let (config, warnings) = load("", text);
+            assert!(!config.promote.on_finish);
+            assert_eq!(warnings[0].key, "promote.on_finish");
+        }
+        let (config, warnings) = load(on, "[promote]\non_finish = false\n");
+        assert!(!config.promote.on_finish && warnings.is_empty());
     }
 
     #[test]

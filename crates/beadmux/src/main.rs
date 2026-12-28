@@ -2,6 +2,7 @@ mod brief;
 mod cli;
 mod context;
 mod delegate;
+mod promoter;
 mod promotion;
 mod pull_request;
 mod tui;

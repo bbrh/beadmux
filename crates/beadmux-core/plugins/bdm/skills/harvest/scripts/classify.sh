@@ -116,6 +116,7 @@ jq -n --argjson sessions "$sessions" --argjson beads "$beads" --argjson prs "$pr
         changed: (if $s.changed_files == null or $s.untracked_files == null then null
                   else $s.changed_files + $s.untracked_files end),
         unmerged: $s.unmerged_commits,
+        promote: (if $s.promote == "none" then null else $s.promote end),
         pull_request: pull_request_of($s),
         created_at: $s.created_at
       };
