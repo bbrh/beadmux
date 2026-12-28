@@ -67,7 +67,7 @@ use crate::expected::{Permitted, check_path};
 use crate::fsutil::blocking;
 use crate::merged::Merged;
 use crate::paths::canonical_path;
-use crate::project_git::{self, GitStatus};
+use crate::project_git::GitStatus;
 use crate::session::model::{BranchReview, Worktree};
 
 /// The default of the setting `agent.worktree_dir`, relative to the git top
@@ -1448,15 +1448,6 @@ impl StateCheck {
         let paths = text.split('\0').filter(|path| !path.is_empty());
         Ok(paths.map(str::to_owned).collect())
     }
-}
-
-/// Reads the git state of the project root with one `git status` call,
-/// with `--no-optional-locks` and the time limit of a state check. The
-/// mount point files at `mount_points` do not count
-/// ([`mount_point_files`]).
-pub(crate) async fn root_state(project_root: &Path, mount_points: &[PathBuf]) -> Result<RootState> {
-    let status = project_git::root_status(project_root, mount_points).await?;
-    Ok(status.root_state())
 }
 
 /// The mount point files at `points` now, as `git status` writes them in
@@ -3167,6 +3158,11 @@ prunable gitdir file points to non-existent location
             .await
             .unwrap();
         assert!(root.join("inside/worktrees/bdm-y/README.md").is_file());
+    }
+
+    async fn root_state(root: &Path, mount_points: &[PathBuf]) -> Result<RootState> {
+        let (status, _) = crate::project_git::root_status(root, mount_points).await?;
+        Ok(status.root_state())
     }
 
     #[tokio::test]

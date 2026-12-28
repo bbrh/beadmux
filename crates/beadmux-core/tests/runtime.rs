@@ -361,6 +361,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         promotion: None,
         paths: None,
         start_commit: None,
+        root_start: None,
     }
 }
 
@@ -775,6 +776,8 @@ async fn a_session_shows_the_pane_title_that_its_agent_sets() {
     // Outside a git repository, the project root has no git state.
     runtime.refresh_worktrees().await;
     assert_eq!(*runtime.root_state().borrow(), None);
+    let view = runtime.find_session(&name).expect("session");
+    assert_eq!((view.session.root_start, view.root_changes), (None, None));
 }
 
 #[tokio::test]
@@ -2922,6 +2925,56 @@ async fn worktree_sessions_show_their_git_state_also_after_the_exit() {
         worktree_state_of(&other, "bdm-t_1"),
         known(&tree.branch, &work, 0, 0, 0)
     );
+}
+
+#[tokio::test]
+async fn a_project_session_shows_the_changes_of_the_project_root_since_its_start() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    std::fs::write(env.root.join("old.txt"), "old\n").expect("write");
+    let changes = |runtime: &Runtime, name: &str| {
+        let view = runtime.find_session(name).expect("session");
+        view.root_changes.map(|changes| changes.to_string())
+    };
+    let runtime = env.open().await;
+    let project = |allow_more: bool| runtime.start_project_session((80, 24), allow_more);
+    let first = project(false).await.expect("start").session.name;
+    // A bead session in the project root has no start state.
+    let bead = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(false), false))
+        .await
+        .expect("start in the project root")
+        .view
+        .session;
+    assert_eq!(bead.root_start, None);
+    runtime.refresh_worktrees().await;
+    assert_eq!(changes(&runtime, &first), None);
+
+    std::fs::write(env.root.join("new.txt"), "new\n").expect("write");
+    let second = project(true).await.expect("start").session.name;
+    runtime.refresh_worktrees().await;
+    let one = Some("1 file changed".to_owned());
+    assert_eq!(changes(&runtime, &first), one);
+    assert_eq!(changes(&runtime, &second), None);
+    assert_eq!(changes(&runtime, &bead.name), None);
+    // A monitor tick keeps the changes, and a new process finds them again.
+    runtime.refresh().await.expect("refresh");
+    assert_eq!(changes(&runtime, &first), one);
+    let other = env.open().await;
+    other.refresh_worktrees().await;
+    assert_eq!(changes(&other, &first), one);
+
+    // An exited session has no changes, and a resume is a new start.
+    runtime.stop_agent(&first).await.expect("stop");
+    assert_eq!(changes(&runtime, &first), None);
+    let resumed = runtime.resume_agent(&first, (80, 24)).await;
+    assert!(resumed.expect("resume").session.root_start.is_some());
+    runtime.refresh_worktrees().await;
+    assert_eq!(changes(&runtime, &first), None);
+    std::fs::remove_file(env.root.join("new.txt")).expect("remove");
+    runtime.refresh_worktrees().await;
+    assert_eq!(changes(&runtime, &first), one);
+    assert_eq!(changes(&runtime, &second), one);
 }
 
 #[tokio::test]

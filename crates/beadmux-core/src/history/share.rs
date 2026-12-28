@@ -183,6 +183,7 @@ mod tests {
             status,
             attached: false,
             worktree_state: None,
+            root_changes: None,
             pane_title: None,
         }
     }

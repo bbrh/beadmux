@@ -173,6 +173,7 @@ beadmux/
 │   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs), session id search (session_ids.rs), model list (models.rs), the end of a wait (wait.rs)
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
 │   │       ├── project_git.rs  # the git data of the project summary
+│   │       ├── root_changes.rs # the start state of a project session, and the changes since the start (8.12)
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── promote.rs      # the stages and the promotion of a bead (8.25)
@@ -345,6 +346,7 @@ pub struct AgentSession {
     pub owner: Option<String>,           // the owner of a helper session (8.20); None: not a helper session
     pub promotion: Option<SessionPromotion>, // the base branch, the confirmed stage and the route (8.25)
     pub paths: Option<SessionPaths>,     // the expected and the accepted paths (8.26); None: not set, or not known
+    pub root_start: Option<RootStart>,   // the start state of the project root (8.12); None: not a project session, or not known
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -2121,7 +2123,8 @@ The rules of the check:
 project root with `git --no-optional-locks status --porcelain=v2 -z
 --branch --untracked-files=all --ignore-submodules=dirty`, with the same
 interval and time limit. The round reads the project root also without a
-session. `RootState` has the branch (`# branch.head`, `None` for a detached
+session. The same `git status` call gives the changes since the start of
+each live project session (8.12). `RootState` has the branch (`# branch.head`, `None` for a detached
 `HEAD`) and `uncommitted`: the changed files and the untracked files. The
 worktrees in `.bdm/worktrees/` do not count, because git ignores that
 directory. `Runtime::root_state` publishes the state in a `watch` channel.
@@ -2363,7 +2366,8 @@ The rules of the system prompt:
   session keep their own system prompts (8.4, 8.17).
 - An empty text, or a text with only whitespace, gives no system prompt.
 - The rule for changes is an instruction to the agent. `bdm` does not
-  enforce it. A custom text replaces the full default text, also this rule.
+  enforce it. The TUI shows the changes of the project root during the
+  session (see "The changes of the project root" below). A custom text replaces the full default text, also this rule.
 - Only the global file sets `agents.<id>.project_system_prompt`. `bdm`
   ignores the key in `.bdm.toml`, with a warning, because the text goes to
   an agent without a sandbox (11).
@@ -2372,6 +2376,61 @@ The rules of the system prompt:
   in `crates/beadmux-core/src/agent/launch.rs` holds the default text.
 - Not in this version: an MCP server, and a change of the `CLAUDE.md` or
   `AGENTS.md` of the project.
+
+**The changes of the project root.** The TUI shows when the project root
+changes during a project session (9.7). `bdm` compares the git state of the
+project root with the start state of the session
+(`crates/beadmux-core/src/root_changes.rs`). It uses only git and the file
+system, so the check works for each agent, and it needs no sandbox.
+
+- The start state is the field `root_start` of the session record. It has
+  the branch, or the commit of a detached `HEAD`, and the changed files and
+  the untracked files. It is in `sessions.json`, so it survives a restart of
+  `bdm`.
+- `bdm` reads the start state before the agent starts, and before it takes
+  the state lock, so the monitor does not wait for git. A resume reads a new
+  start state, because the project root can change while the session is
+  exited.
+- Each project session has a start state, also a helper session in the
+  project root (8.20): the rule for changes applies to the work in the
+  project root, and a helper session there works in the same checkout. A
+  bead session has none, also without a worktree (`--no-worktree`): it must
+  change files. Its changes give the mark on the live project sessions.
+- Without a start state, a session gets no mark: a record of an older
+  `bdm`, an adopted session, and a project root that is not in a git
+  repository. The start of the session does not fail.
+- Each check round of 8.9 compares the state with the start state of each
+  live project session. The round runs every 5 seconds, and at once when a
+  session changes to `Idle` or `Exited`. It runs outside the monitor and the
+  TUI. git gets `--no-optional-locks`, so it takes no `index.lock`. When git
+  fails, the result of the last check stays.
+- These differences count (`SessionView::root_changes`): another branch,
+  another commit of a detached `HEAD`, each changed or untracked file that
+  is not in the start state, and each file of the start state with another
+  content. For a file of the start state, `bdm` compares the length and the
+  modification time, then a hash of the content. Thus a commit or `git add`
+  of such a file does not count, and `git restore` counts.
+- These files do not count: files in a directory `.beads` or `.bdm`, files
+  that git ignores, and the mount point files of a sandbox (8.9).
+- The result goes away when the state is the start state again, and when the
+  session exits.
+
+The check does not know who made a change. The operator, each session in the
+project root and each program can change the files. Thus the texts name no
+cause. The limits:
+
+- A commit on the same branch does not count, and its files do not count
+  after the commit, because `git status` is clean. A fast-forward, for
+  example `git pull --ff-only` of `/bdm:harvest`, looks the same, and it must
+  give no mark. A change that is made and committed between two checks gives
+  no mark.
+- A check during a git command, for example a merge, can see a state that
+  goes away at the next check.
+- A file of the start state with more than 1 MiB has no hash, so a new
+  modification time counts. A new file mode, and a second change in a
+  submodule that was changed at the start, do not count.
+- With more than 1000 changed and untracked files at the start, the start
+  state has no files, and only the checkout counts.
 
 **The plugin.** `bdm` ships the Claude Code plugin `bdm` with the skill
 `harvest`. The command of the skill is `/bdm:harvest`. The skill checks the
@@ -6594,6 +6653,23 @@ terminal too.
   uses the units of 9.8. When a label would get less than 12 columns, or
   less than its full width when it is shorter, the rows hide the ages. The
   label and the status stay.
+- The marker `±` follows the status glyph of a live project session when the
+  project root changed since the start of the session (8.12), also on a
+  helper row: `●± Plan the release`. The Agent view shows the changes before
+  the tmux session name: `root: branch main → topic, 2 files changed`. The
+  marker goes away when the state is the start state again.
+- A change gives one message in the status bar, after the current message
+  (`App::root_changes_text`): `Project root: branch main → topic, 2 files
+  changed during the session Plan the release.` The message comes for the
+  first changed files and for each new checkout, not at each check. A new
+  number of files changes only the text of the Agent view, because an agent
+  that works changes the number at almost each check. A new `bdm` process
+  shows the message one time for the changes that it finds.
+- The message names the session only when no other session is live in the
+  project root. Else it ends with `during 2 live sessions.` The count has
+  each live session without a worktree, also a bead session. When more than
+  one project session gets the change, the message has the changes since
+  the start of the newest one.
 - A helper session in the project root is a project session with an owner
   (8.20). Its row, the helper row, is directly below the row of its owner,
   with 2 more columns of indent. The helper rows of one owner show the
@@ -7841,6 +7917,8 @@ escape applies to the system prompt of a project session.
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
 | Unit | The promotion of finished work (8.27): each hold, the release, the merge, the pull request, the wait, the owners of the commits after a squash merge and a rebase merge, and the beads of the commits on a session branch: a blocker, a merged branch, a deleted branch and an old record. | Temporary git repositories with a local bare `origin`, and a fake `gh` script. The tests use no network. |
+| Unit | The changes of the project root during a project session (8.12, 9.7): the comparison, the record in the store, the mark and the message. | Temporary git repositories, `update` with session lists, and a snapshot. |
+| Integration | The start state at a start and a resume, and the changes in a second process (8.12). | Real tmux and git, with the fake agent. |
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |

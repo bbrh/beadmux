@@ -2,6 +2,7 @@
 //! hook records, status detection, the session store, the TUI state, the
 //! map of the beads, the activity digest, the
 //! last events journal record, the git data of the project summary, the
+//! changes of the project root during a project session, the
 //! terminals in the project root and the worktrees, the pull requests of
 //! the session branches, the list of the open pull requests, the heads of
 //! the merged pull requests, the delegated runs, the deployment model and
@@ -31,6 +32,7 @@ pub mod project_git;
 pub mod promote;
 pub mod promoter;
 pub mod pull_request;
+pub mod root_changes;
 pub mod runtime;
 pub mod session;
 pub mod terminal;
@@ -57,6 +59,7 @@ pub use error::{CoreError, Result};
 pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
 pub use project_git::ProjectGit;
+pub use root_changes::{RootChanges, RootHead, RootStart};
 pub use session::model::{
     AgentSession, AgentStatus, BranchReview, Review, TmuxState, Worktree, is_valid_session_name,
     project_dir_name, session_name_for_bead, session_name_for_branch_review,

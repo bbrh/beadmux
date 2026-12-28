@@ -1580,6 +1580,39 @@ fn project_section_shows_the_helper_sessions_below_their_owner() {
 }
 
 #[test]
+fn a_changed_project_root_marks_the_project_sessions_and_gives_a_message() {
+    use beadmux_core::{RootChanges, RootHead};
+
+    let mut app = helper_app(160);
+    app.flash = None;
+    let head = |name: &str| RootHead::Branch(name.to_owned());
+    let changes = RootChanges {
+        head: Some((head("main"), head("bug/parser"))),
+        files: 3,
+    };
+    let mut list = app.sessions.as_ref().clone();
+    // The owner and one helper session started before the change.
+    for name in ["bdm-root-demo", "bdm-root-demo-3"] {
+        let view = list.iter_mut().find(|view| view.session.name == name);
+        view.unwrap().root_changes = Some(changes.clone());
+    }
+    let before = app.sessions.clone();
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    let changed = draw(&app);
+    assert!(changed.contains("  ●± Plan the release"), "{changed}");
+    assert!(
+        changed.contains("    ◆± codex · started 09:12"),
+        "{changed}"
+    );
+    assert_snapshot!(changed);
+    // The mark goes away with the changes.
+    update(&mut app, Msg::Sessions(before));
+    assert!(!draw(&app).contains('±'));
+}
+
+#[test]
 fn the_agent_view_of_a_helper_session_names_its_owner() {
     let mut app = helper_app(160);
     press(&mut app, 'g');

@@ -866,6 +866,7 @@ mod tests {
             attached: false,
             last_activity: "2026-12-05T10:00:00Z".parse().unwrap(),
             worktree_state: None,
+            root_changes: None,
             pane_title: None,
         }
     }

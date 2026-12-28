@@ -98,6 +98,8 @@ pub const PROJECT_CHROME: usize = 4;
 const PROJECT_LABEL: &str = "the project root";
 /// The name of the project section at the start of a sentence.
 const PROJECT_LABEL_FIRST: &str = "The project root";
+/// The longest session title in the message about a changed project root.
+const ROOT_SESSION_NAME: usize = 40;
 
 /// The name of a tree row in a message: the bead id, `the project root`,
 /// or `the pull request #7` for the review sessions of a pull request.
@@ -4642,6 +4644,9 @@ impl App {
             let text = format!("{names} waits for input. Press n to go there.");
             self.flash(Level::Warn, text);
         }
+        if let Some(text) = self.root_changes_text(&list) {
+            self.notice(Level::Warn, text);
+        }
         for old in self.sessions.iter().filter(|s| s.is_live()) {
             let live = list
                 .iter()
@@ -4658,6 +4663,39 @@ impl App {
         self.sessions_seen = true;
         self.apply_marks();
         self.relink_prs();
+    }
+
+    /// The message about new changes of the project root during a project
+    /// session of `list` ([`RootChanges::is_news_after`]). One change gives
+    /// one message for all sessions, with the changes since the start of
+    /// the newest session that got them. The text names no cause: the
+    /// operator and each session in the project root can make a change.
+    ///
+    /// [`RootChanges::is_news_after`]: beadmux_core::RootChanges::is_news_after
+    fn root_changes_text(&self, list: &[SessionView]) -> Option<String> {
+        let (view, changes) = list
+            .iter()
+            .filter_map(|view| Some((view, view.root_changes.as_ref()?)))
+            .filter(|(view, changes)| {
+                let old = self
+                    .sessions
+                    .iter()
+                    .find(|old| old.session.name == view.session.name);
+                changes.is_news_after(old.and_then(|old| old.root_changes.as_ref()))
+            })
+            .max_by_key(|(view, _)| view.session.run_started_at())?;
+        let live = list
+            .iter()
+            .filter(|view| view.is_live() && view.session.worktree.is_none())
+            .count();
+        let during = if live > 1 {
+            format!("{live} live sessions")
+        } else {
+            let name = view.title().unwrap_or(&view.session.name);
+            format!("the session {}", text::truncate(name, ROOT_SESSION_NAME))
+        };
+        // The status bar cuts the end, so the changes come first.
+        Some(format!("Project root: {changes} during {during}."))
     }
 
     /// The desktop notification for agents that changed to `Waiting`.

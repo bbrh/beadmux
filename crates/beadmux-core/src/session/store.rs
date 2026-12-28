@@ -171,6 +171,7 @@ mod tests {
             promotion: None,
             paths: None,
             start_commit: None,
+            root_start: None,
         }
     }
 
@@ -204,6 +205,52 @@ mod tests {
             store.load().unwrap()[1].custom_name.as_deref(),
             Some("Login")
         );
+    }
+
+    #[test]
+    fn the_start_state_of_the_project_root_survives_a_reload() {
+        use crate::root_changes::{RootHead, RootStart, StartFile};
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("sessions.json"));
+        let old = r#"{"version": 1, "sessions": [
+            {"name": "bdm-root-app", "bead_id": "", "agent": "claude",
+             "workdir": "/repo", "agent_session_id": null,
+             "created_at": "2026-12-04T10:00:00Z"}
+        ]}"#;
+        fs::write(store.path(), old).unwrap();
+        // A record of an older bdm has no start state.
+        assert_eq!(store.load().unwrap()[0].root_start, None);
+        store.update(|list| list.push(session("bdm-x"))).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(!text.contains("root_start"), "{text}");
+
+        let file = StartFile::File {
+            len: 3,
+            modified: 1_796_378_400_123_456_789,
+            hash: Some(u64::MAX),
+        };
+        let files = [
+            ("notes.txt".to_owned(), file),
+            ("gone.txt".to_owned(), StartFile::Missing),
+            ("link".to_owned(), StartFile::Link { hash: 1 }),
+            ("sub".to_owned(), StartFile::Other),
+        ];
+        let starts = [
+            RootStart {
+                head: RootHead::Branch("main".to_owned()),
+                files: Some(files.into_iter().collect()),
+            },
+            RootStart {
+                head: RootHead::Detached("4f2a1b0".to_owned()),
+                files: None,
+            },
+        ];
+        for start in starts {
+            store
+                .update(|list| list[0].root_start = Some(start.clone()))
+                .unwrap();
+            assert_eq!(store.load().unwrap()[0].root_start, Some(start));
+        }
     }
 
     #[test]
