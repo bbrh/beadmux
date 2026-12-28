@@ -36,6 +36,7 @@ use crate::agent::def::AgentRegistry;
 use crate::agent::hook::{read_hook_record, session_of_record_path};
 use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
 use crate::agent::title::session_title;
+use crate::expected::SessionPaths;
 use crate::fsutil::blocking;
 use crate::session::model::{
     AgentSession, AgentStatus, TmuxState, Worktree, is_valid_agent_session_id,
@@ -59,6 +60,17 @@ pub(super) struct CheckedWorktree {
     /// and another worktree does not get this result.
     path: PathBuf,
     state: WorktreeState,
+}
+
+/// The inputs of the worktree check of one session.
+struct CheckTarget {
+    name: String,
+    tree: Worktree,
+    points: Vec<PathBuf>,
+    /// The base in the record.
+    base: Option<String>,
+    /// The expected paths in the record.
+    paths: Option<SessionPaths>,
 }
 
 impl Runtime {
@@ -361,14 +373,18 @@ impl Runtime {
     /// without a lock.
     pub(super) async fn check_worktrees(&self) {
         self.check_root().await;
-        let targets: Vec<(String, Worktree, Vec<PathBuf>, Option<String>)> = self
+        let targets: Vec<CheckTarget> = self
             .current()
             .iter()
             .filter_map(|view| {
-                let tree = view.session.worktree.clone()?;
-                let points = mount_points(&self.inner.agents, &view.session);
-                let base = view.session.base().map(str::to_owned);
-                Some((view.session.name.clone(), tree, points, base))
+                let session = &view.session;
+                Some(CheckTarget {
+                    name: session.name.clone(),
+                    tree: session.worktree.clone()?,
+                    points: mount_points(&self.inner.agents, session),
+                    base: session.base().map(str::to_owned),
+                    paths: session.paths.clone(),
+                })
             })
             .collect();
         let mut results = Vec::with_capacity(targets.len());
@@ -376,7 +392,14 @@ impl Runtime {
         // One check for each base branch. The base in the record comes before
         // the setting.
         let mut checks = HashMap::new();
-        for (name, tree, points, base) in targets {
+        for target in targets {
+            let CheckTarget {
+                name,
+                tree,
+                points,
+                base,
+                paths,
+            } = target;
             let base = base.or_else(|| config.agent.base_branch.clone());
             let check = match checks.entry(base) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -397,7 +420,7 @@ impl Runtime {
             };
             let result = match check {
                 Ok(check) => check
-                    .run(&tree, &points)
+                    .run(&tree, &points, self.permitted(paths.as_ref()))
                     .await
                     .map_err(|err| err.to_string()),
                 Err(err) => Err(err.clone()),
@@ -694,6 +717,7 @@ mod tests {
             custom_name: None,
             owner: None,
             promotion: None,
+            paths: None,
         }
     }
 

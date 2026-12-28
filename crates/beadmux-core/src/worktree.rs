@@ -57,11 +57,13 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::process::Command;
 
 use crate::error::{CoreError, Result, io_err};
+use crate::expected::{Permitted, check_path};
 use crate::fsutil::blocking;
 use crate::merged::Merged;
 use crate::paths::canonical_path;
@@ -164,6 +166,10 @@ pub struct WorktreeCounts {
     /// another branch or a detached `HEAD` checked out, or before the first
     /// commit.
     pub head: Option<String>,
+    /// The changed paths that the expected paths of the session do not
+    /// permit, sorted ([`StateCheck::run`], ARCHITECTURE 8.26). `None`: the
+    /// session has no expected paths, or the comparison failed.
+    pub outside: Option<Arc<Vec<String>>>,
 }
 
 impl WorktreeCounts {
@@ -1207,11 +1213,33 @@ pub(crate) async fn list_for_state(project_root: &Path) -> Result<Vec<Listed>> {
     Ok(parse_worktree_list(&text))
 }
 
+/// The folders of the last commit in `project_root` that can be expected paths
+/// ([`crate::expected::check_path`]), relative to the top directory of the
+/// repository.
+pub async fn folders(project_root: &Path) -> Result<Vec<String>> {
+    let args = [
+        NO_OPTIONAL_LOCKS,
+        "ls-tree",
+        "-r",
+        "-d",
+        "--name-only",
+        "-z",
+        "--full-tree",
+        "HEAD",
+    ];
+    let args: Vec<OsString> = args.map(OsString::from).to_vec();
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    let paths = text.split('\0').filter(|path| check_path(path).is_ok());
+    Ok(paths.map(str::to_owned).collect())
+}
+
 /// The facts from the main repository that the state checks of one round
 /// need. git keeps them outside the worktrees, so an agent cannot change
 /// them.
 #[derive(Debug, Clone)]
 pub(crate) struct StateCheck {
+    /// The project root.
+    root: PathBuf,
     /// The base branch of the commit count.
     base: String,
     /// The administrative directory of each linked worktree
@@ -1232,6 +1260,7 @@ impl StateCheck {
             None => main_branch(project_root).await?,
         };
         Ok(Self {
+            root: project_root.to_path_buf(),
             base,
             admin_dirs: admin_dirs(project_root).await?,
             merged: Vec::new(),
@@ -1262,10 +1291,18 @@ impl StateCheck {
     /// merged pull request ([`StateCheck::use_merged`]). Both calls use
     /// `--no-optional-locks` and a short time limit. The mount point files
     /// at `mount_points` do not count ([`mount_point_files`]).
+    ///
+    /// With `permitted`, it also gives the changed paths that `permitted`
+    /// does not cover: the paths of the `git status` call, and the paths of
+    /// the commits up to the head commit of that call
+    /// ([`StateCheck::committed_paths`]). So the paths belong to
+    /// [`WorktreeCounts::head`]. An error of this comparison does not hide
+    /// the counts.
     pub(crate) async fn run(
         &self,
         tree: &Worktree,
         mount_points: &[PathBuf],
+        permitted: Option<Permitted<'_>>,
     ) -> Result<WorktreeCounts> {
         let unusable = |reason: &str| CoreError::WorktreeState {
             path: tree.path.clone(),
@@ -1299,6 +1336,18 @@ impl StateCheck {
         // `--work-tree` makes the paths of git relative to `tree.path`.
         let skip = mount_point_files(&tree.path, mount_points).await?;
         let status = GitStatus::parse(&text, &skip);
+        // The commit count and the expected paths are for the branch of the
+        // record, so the head commit must be of that branch too.
+        let on_branch = status.branch.as_deref() == Some(tree.branch.as_str());
+        let outside = match permitted {
+            Some(permitted) if on_branch => {
+                let uncommitted = GitStatus::changed_paths(&text, &skip);
+                let head = status.oid.as_deref();
+                self.outside(&tree.branch, head, uncommitted, permitted)
+                    .await
+            }
+            _ => None,
+        };
         let mut count = pinned.to_vec();
         count.extend([
             "rev-list".into(),
@@ -1316,16 +1365,76 @@ impl StateCheck {
             .trim()
             .parse()
             .map_err(|_| unusable(&format!("git rev-list gave {count:?}")))?;
-        // The commit count is for the branch of the record, so the head
-        // commit must be of that branch too.
-        let on_branch = status.branch.as_deref() == Some(tree.branch.as_str());
         Ok(WorktreeCounts {
             changed_files: status.changed,
             untracked_files: status.untracked,
             unmerged_commits,
             base: self.base.clone(),
             head: status.oid.filter(|_| on_branch),
+            outside: outside.map(Arc::new),
         })
+    }
+
+    /// The paths of `uncommitted` and of the commits of `branch` up to `head`
+    /// that `permitted` does not cover. `None`: `bdm` does not know them.
+    async fn outside(
+        &self,
+        branch: &str,
+        head: Option<&str>,
+        uncommitted: Option<Vec<String>>,
+        permitted: Permitted<'_>,
+    ) -> Option<Vec<String>> {
+        let committed = match self.committed_paths(branch, head?).await {
+            Ok(paths) => paths,
+            Err(err) => {
+                tracing::debug!(branch, %err, "cannot compare the expected paths");
+                return None;
+            }
+        };
+        let mut paths = uncommitted?;
+        paths.extend(committed);
+        paths.retain(|path| !permitted.covers(path));
+        paths.sort();
+        paths.dedup();
+        Some(paths)
+    }
+
+    /// The paths that differ between the merge base with the base branch, and
+    /// the commit `head`. `--no-renames` gives the old and the new path of a
+    /// rename.
+    ///
+    /// git runs in the project root, because the agent can write the git
+    /// directory of its worktree. For the same reason, `head` must be the
+    /// head of `branch` there. A new commit after the status gives an error
+    /// too, and the next check compares it.
+    async fn committed_paths(&self, branch: &str, head: &str) -> Result<Vec<String>> {
+        let args: Vec<OsString> = vec![
+            "rev-parse".into(),
+            "--verify".into(),
+            format!("refs/heads/{branch}").into(),
+        ];
+        let tip = run_git(&self.root, &args, STATE_TIMEOUT).await?;
+        if tip.trim() != head {
+            return Err(CoreError::BranchMoved(branch.to_owned()));
+        }
+        let args: Vec<OsString> = vec![
+            NO_OPTIONAL_LOCKS.into(),
+            // The project root can be below the top directory.
+            "-c".into(),
+            "diff.relative=false".into(),
+            "diff".into(),
+            "--name-only".into(),
+            "-z".into(),
+            "--no-renames".into(),
+            "--no-ext-diff".into(),
+            "--ignore-submodules=dirty".into(),
+            "--end-of-options".into(),
+            format!("{}...{head}", self.base).into(),
+            "--".into(),
+        ];
+        let text = run_git(&self.root, &args, STATE_TIMEOUT).await?;
+        let paths = text.split('\0').filter(|path| !path.is_empty());
+        Ok(paths.map(str::to_owned).collect())
     }
 }
 
@@ -1902,6 +2011,120 @@ prunable gitdir file points to non-existent location
     }
 
     #[tokio::test]
+    async fn the_check_gives_each_changed_path_outside_the_expected_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        for folder in ["src/a", "src/ab", "docs"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            let text = format!("a file of the folder {folder}\n");
+            std::fs::write(root.join(folder).join("one.txt"), &text).unwrap();
+            std::fs::write(root.join(folder).join("two.txt"), &text).unwrap();
+        }
+        run(&root, &["add", "src", "docs"]);
+        run(&root, &["commit", "-q", "-m", "files"]);
+        let found = folders(&root.join("docs")).await.unwrap();
+        assert_eq!(found, ["docs", "src", "src/a", "src/ab"]);
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None, None)
+            .await
+            .unwrap()
+            .worktree;
+        let top = tree.path.clone();
+        let expected = ["src/a".to_owned()];
+        let always = ["Cargo.lock".to_owned()];
+        let permitted = Permitted {
+            expected: &expected,
+            always: &always,
+        };
+        let outside = async || {
+            let check = StateCheck::load(&root, None).await.unwrap();
+            let points = [top.join(".bashrc")];
+            let counts = check.run(&tree, &points, Some(permitted)).await.unwrap();
+            counts.outside.map(|paths| paths.to_vec())
+        };
+        let known = |paths: &[&str]| Some(paths.iter().map(|p| (*p).to_owned()).collect());
+        assert_eq!(outside().await, known(&[]));
+
+        // Changes in the permitted paths, and a mount point file.
+        std::fs::write(top.join("src/a/new.txt"), "x\n").unwrap();
+        std::fs::write(top.join("Cargo.lock"), "x\n").unwrap();
+        std::fs::write(top.join(".bashrc"), "").unwrap();
+        assert_eq!(outside().await, known(&[]));
+
+        // An untracked, a changed, a deleted and a staged file. The names
+        // have characters that git quotes in other formats.
+        std::fs::write(top.join("new ü\n.txt"), "x\n").unwrap();
+        std::fs::write(top.join("src/ab/one.txt"), "x\n").unwrap();
+        std::fs::remove_file(top.join("docs/one.txt")).unwrap();
+        run(&top, &["mv", "docs/two.txt", "src/a/moved.txt"]);
+        let paths = [
+            "docs/one.txt",
+            "docs/two.txt",
+            "new ü\n.txt",
+            "src/ab/one.txt",
+        ];
+        assert_eq!(outside().await, known(&paths));
+
+        // The commits of the branch give the same paths, also when a setting
+        // makes git find renames or hide a part.
+        run(&root, &["config", "diff.renames", "copies"]);
+        run(&root, &["config", "diff.relative", "true"]);
+        run(&top, &["rm", "-q", "--cached", "docs/one.txt"]);
+        run(&top, &["add", "src", "new ü\n.txt", "Cargo.lock"]);
+        run(&top, &["commit", "-q", "-m", "work"]);
+        assert_eq!(outside().await, known(&paths));
+
+        // A later commit of the base branch is not a change of the session.
+        std::fs::write(root.join("docs/three.txt"), "x\n").unwrap();
+        run(&root, &["add", "docs/three.txt"]);
+        run(&root, &["commit", "-q", "-m", "later"]);
+        assert_eq!(outside().await, known(&paths));
+
+        // A file in the git directory of the worktree does not replace a
+        // branch.
+        let admin = root.join(".git/worktrees/bdm-x");
+        let head = stdout(&top, &["rev-parse", "HEAD"]).await;
+        std::fs::write(admin.join("main"), &head).unwrap();
+        assert_eq!(outside().await, known(&paths));
+        std::fs::remove_file(admin.join("main")).unwrap();
+
+        // Without the branch of the record, bdm does not know the paths.
+        run(&top, &["checkout", "-q", "--detach"]);
+        assert_eq!(outside().await, None);
+        run(&top, &["checkout", "-q", "bead/x"]);
+        let gone = StateCheck::load(&root, Some("gone")).await.unwrap();
+        let compare = async |check: &StateCheck, head: &str| {
+            let none = Some(Vec::new());
+            check.outside("bead/x", Some(head), none, permitted).await
+        };
+        let head = head.trim();
+        assert_eq!(compare(&gone, head).await, None);
+        // The commit of the worktree must be the head of the branch.
+        let check_main = StateCheck::load(&root, None).await.unwrap();
+        assert_eq!(compare(&check_main, head).await, known(&paths));
+        let old = stdout(&root, &["rev-parse", "main"]).await;
+        assert_eq!(compare(&check_main, old.trim()).await, None);
+        // Without expected paths, there is no comparison.
+        assert_eq!(check(&root, &tree, None).await.unwrap().outside, None);
+    }
+
+    #[test]
+    fn changed_paths_reads_each_kind_of_entry() {
+        let text = "# branch.oid 4f2a\0# branch.head bead/x\0\
+                    1 .M N... 100644 100644 100644 a a a b.txt\0\
+                    2 R. N... 100644 100644 100644 a a R100 new name\0? old\0\
+                    u UU N... 100644 100644 100644 100644 a a a both.txt\0\
+                    ? repo/\0? skipped\0";
+        let skip = ["skipped".to_owned()];
+        assert_eq!(
+            GitStatus::changed_paths(text, &skip).unwrap(),
+            ["a b.txt", "? old", "new name", "both.txt", "repo"]
+        );
+        for bad in ["x file\0", "1 .M N...\0", "2 R. N... 1 1 1 a a R100 new"] {
+            assert_eq!(GitStatus::changed_paths(bad, &[]), None, "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_base_branch_that_is_missing_or_not_valid_gives_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let root = repository(dir.path());
@@ -1971,7 +2194,10 @@ prunable gitdir file points to non-existent location
     }
 
     async fn check(root: &Path, tree: &Worktree, base: Option<&str>) -> Result<WorktreeCounts> {
-        StateCheck::load(root, base).await?.run(tree, &[]).await
+        StateCheck::load(root, base)
+            .await?
+            .run(tree, &[], None)
+            .await
     }
 
     async fn counts(root: &Path, tree: &Worktree) -> (u32, u32, u32) {
@@ -2325,7 +2551,7 @@ prunable gitdir file points to non-existent location
     async fn count_with(root: &Path, tree: &Worktree, merged: &Merged) -> Result<u32> {
         let mut check = StateCheck::load(root, None).await?;
         check.use_merged(root, merged).await?;
-        Ok(check.run(tree, &[]).await?.unmerged_commits)
+        Ok(check.run(tree, &[], None).await?.unmerged_commits)
     }
 
     /// The commit count with the heads `heads` of pull requests that were
@@ -2978,7 +3204,7 @@ prunable gitdir file points to non-existent location
         run(top, &["add", ".gitconfig"]);
 
         let check = StateCheck::load(&root, None).await.unwrap();
-        let state = check.run(&tree.worktree, &points).await.unwrap();
+        let state = check.run(&tree.worktree, &points, None).await.unwrap();
         assert_eq!((state.changed_files, state.untracked_files), (1, 5));
         // Without the mount points, each file counts.
         assert_eq!(counts(&root, &tree.worktree).await, (1, 7, 0));

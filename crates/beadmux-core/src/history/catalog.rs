@@ -562,6 +562,7 @@ pub(crate) mod tests {
             custom_name: None,
             owner: None,
             promotion: None,
+            paths: None,
         }
     }
 

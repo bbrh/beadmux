@@ -46,6 +46,9 @@ enabled = true          # false: no delegated run starts in this project (bdm de
 max_workers = 2         # the limit of workers of a delegated run at the same time (1 to 8); a .bdm.toml can only make it lower
 max_attempts = 2        # the limit of starts and retries of one bead in a delegated run (1 to 5); a .bdm.toml can only make it lower
 
+[promote]
+always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
+
 [[promote.stages]]      # the branches that finished work goes through, in order; there is no default stage
 name = "main"           # the name that you select on a bead
 branch = "main"         # the branch
@@ -192,6 +195,14 @@ project root. The branch must exist.
 
 A `.bdm.toml` with stages replaces all stages of the global file. See
 [The promotion of a bead](guide.md#the-promotion-of-a-bead).
+
+`promote.always_permitted` lists files and folders that each agent can change
+without an alert, also when its bead has
+[expected paths](guide.md#the-expected-paths-of-a-bead). Each path is relative
+to the top directory of the repository, without `.` and `..`. A `.bdm.toml`
+with this key replaces the list of the global file. `bdm` reads the
+`.bdm.toml` of the project root, not the copy in the worktree of an agent.
+Restart `bdm` after a change.
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 

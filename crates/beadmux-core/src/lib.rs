@@ -18,6 +18,7 @@ pub mod delegate;
 pub mod deployments;
 pub mod diff;
 pub mod error;
+pub mod expected;
 mod fsutil;
 pub mod history;
 pub mod journal_mark;

@@ -136,6 +136,7 @@ fn view(name: &str, bead: &str, status: AgentStatus, created_at: DateTime<Utc>) 
             custom_name: None,
             owner: None,
             promotion: None,
+            paths: None,
         },
         status,
         attached: false,

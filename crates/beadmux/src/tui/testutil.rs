@@ -158,6 +158,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             custom_name: None,
             owner: None,
             promotion: None,
+            paths: None,
         },
         status,
         attached: false,

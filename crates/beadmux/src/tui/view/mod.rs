@@ -7,6 +7,7 @@ mod diff;
 mod form;
 mod map;
 mod overlay;
+mod paths;
 mod prs;
 mod start;
 mod status;

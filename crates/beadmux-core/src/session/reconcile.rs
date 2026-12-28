@@ -168,6 +168,7 @@ pub fn reconcile(
             custom_name: None,
             owner: None,
             promotion: None,
+            paths: None,
         };
         if let TmuxState::Dead { code } = tmux {
             mark_ended(&mut session, code, now);
@@ -224,6 +225,7 @@ mod tests {
             custom_name: None,
             owner: None,
             promotion: None,
+            paths: None,
         }
     }
 

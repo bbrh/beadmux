@@ -97,6 +97,7 @@ use crate::agent::prompt::{BeadBrief, ReviewBrief, ReviewTarget, check_prompt, c
 use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::agent::title::custom_name;
 use crate::error::{CoreError, io_err};
+use crate::expected::{self, PathState, Permitted, SessionPaths};
 use crate::fsutil::blocking;
 use crate::merged::MergedHeads;
 use crate::paths::{canonical_path, workspace_hash};
@@ -210,6 +211,11 @@ pub struct StartOptions {
     /// The operator saw the stage of `promotion` and confirmed it. Without
     /// it, and with a `caller`, the record gets the stage `none`.
     pub stage_confirmed: bool,
+    /// The expected paths of the bead
+    /// ([`crate::promote::PromoteConfig::for_start`], ARCHITECTURE 8.26). The
+    /// record keeps the folders, and the prompt gives them to the agent. Only
+    /// a bead session with a worktree uses them.
+    pub paths: Option<SessionPaths>,
 }
 
 impl StartOptions {
@@ -397,6 +403,19 @@ fn recorded_base<'a>(sessions: &'a [SessionView], branch: &str) -> Option<&'a st
         .base()
 }
 
+/// Adds the paths `accepted` to the record of the session `name`
+/// ([`Runtime::accept_paths`]).
+fn accept_in(records: &mut [AgentSession], name: &str, accepted: Vec<String>) -> Result<()> {
+    let record = records.iter_mut().find(|record| record.name == name);
+    let record = record.ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+    let paths = record.paths.as_mut();
+    let paths = paths.ok_or_else(|| CoreError::NoExpectedPaths(name.to_owned()))?;
+    paths.accepted.extend(accepted);
+    paths.accepted.sort();
+    paths.accepted.dedup();
+    Ok(())
+}
+
 /// What a new session works on: a bead, a pull request, a branch, or
 /// nothing for a project session.
 #[derive(Debug, Clone, Copy)]
@@ -447,6 +466,24 @@ impl SessionView {
     /// The tmux session exists and its pane is not dead.
     pub fn is_live(&self) -> bool {
         !matches!(self.status, AgentStatus::Exited { .. })
+    }
+
+    /// How the changes of the session agree with its expected paths
+    /// (ARCHITECTURE 8.26), from the record and the last worktree check. Call
+    /// [`Runtime::refresh_worktrees`] first for the present state. A session
+    /// with expected paths and without a result gives [`PathState::Unknown`],
+    /// never [`PathState::Inside`].
+    pub fn path_state(&self) -> PathState {
+        let Some(paths) = &self.session.paths else {
+            return PathState::NotSet;
+        };
+        match &self.worktree_state {
+            Some(WorktreeState::Known(counts)) => counts
+                .outside
+                .as_ref()
+                .map_or(PathState::Unknown, |outside| paths.state(outside)),
+            Some(WorktreeState::Unknown) | None => PathState::Unknown,
+        }
     }
 
     /// The title of the session in the views: the custom name, else the
@@ -1085,6 +1122,14 @@ impl Runtime {
             (Some(_), _) | (None, WorktreeMode::Off) => (None, None),
             (None, _) => options.recorded_promotion(),
         };
+        let mut paths = match (review, mode) {
+            (Some(_), _) | (None, WorktreeMode::Off) => None,
+            // No path is accepted at the start.
+            (None, _) => options
+                .paths
+                .clone()
+                .map(|paths| SessionPaths::new(paths.expected)),
+        };
         let (workdir, worktree) = if mode == WorktreeMode::Off {
             (inner.options.project_root.clone(), None)
         } else {
@@ -1111,6 +1156,7 @@ impl Runtime {
                     tracing::warn!(dir = %dir.display(), "not in a git repository: no worktree");
                     warning = Some(StartWarning::NotGitRepository);
                     promotion = None;
+                    paths = None;
                     None
                 }
                 Err(err) => return Err(err),
@@ -1171,6 +1217,7 @@ impl Runtime {
             effort: effort.as_deref(),
             owner: owner.as_deref(),
             promotion: promotion.as_ref(),
+            permitted: self.permitted(paths.as_ref()),
         })?;
         let plan = self
             .write_launch_files(plan, &name, LaunchMode::Start, helper)
@@ -1206,6 +1253,7 @@ impl Runtime {
             custom_name: None,
             owner,
             promotion,
+            paths,
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -1360,6 +1408,7 @@ impl Runtime {
             effort: record.effort.as_deref(),
             owner: record.owner.as_deref(),
             promotion: record.promotion.as_ref(),
+            permitted: self.permitted(record.paths.as_ref()),
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self
@@ -1718,6 +1767,44 @@ impl Runtime {
         }
         tracing::info!(session = name, "agent session renamed");
         self.tick(&mut state, false).await
+    }
+
+    /// Records that the operator accepts the changed paths `accepted` of the
+    /// session `name` (ARCHITECTURE 8.26). The caller gives the paths that it
+    /// showed to the operator, so a path that changed later is not accepted.
+    /// `caller` is the value of `BDM_SESSION`: with one, the call fails,
+    /// because no agent session can accept a path.
+    pub async fn accept_paths(
+        &self,
+        name: &str,
+        accepted: &[String],
+        caller: Option<&str>,
+    ) -> Result<()> {
+        if let Some(caller) = caller {
+            return Err(CoreError::AcceptCaller(caller.to_owned()));
+        }
+        if let Some(path) = accepted
+            .iter()
+            .find(|path| path.contains(char::REPLACEMENT_CHARACTER))
+        {
+            return Err(CoreError::AcceptPath(expected::shown(path)));
+        }
+        let mut state = self.inner.state.lock().await;
+        let (target, accepted) = (name.to_owned(), accepted.to_vec());
+        self.inner
+            .store
+            .update_async(move |records| accept_in(records, &target, accepted))
+            .await??;
+        tracing::info!(session = name, "the operator accepted changed paths");
+        self.tick(&mut state, false).await
+    }
+
+    /// The paths that a session with the record `paths` can change.
+    fn permitted<'a>(&'a self, paths: Option<&'a SessionPaths>) -> Option<Permitted<'a>> {
+        paths.map(|paths| Permitted {
+            expected: &paths.expected,
+            always: &self.inner.config.promote.always_permitted,
+        })
     }
 
     /// Gives the terminal `name` the custom name `text`, in the user
@@ -2415,6 +2502,7 @@ mod tests {
             custom_name: None,
             owner: None,
             promotion: None,
+            paths: None,
         }
     }
 
@@ -2457,6 +2545,55 @@ mod tests {
         };
         assert_eq!(none.recorded_promotion().1, None);
         assert_eq!(StartOptions::default().recorded_promotion(), (None, None));
+    }
+
+    #[test]
+    fn the_path_state_needs_a_comparison_and_an_acceptance() {
+        let mut session = record("x.1", None);
+        session.name = "bdm-x_1".to_owned();
+        let state = |session: &AgentSession, checked: Option<WorktreeState>| {
+            SessionView {
+                last_activity: session.created_at,
+                session: session.clone(),
+                status: AgentStatus::Unknown,
+                attached: false,
+                worktree_state: checked,
+                pane_title: None,
+            }
+            .path_state()
+        };
+        let outside = |paths: Option<&[&str]>| {
+            let paths = paths.map(|paths| paths.iter().map(|p| (*p).to_owned()).collect());
+            Some(WorktreeState::Known(crate::WorktreeCounts {
+                outside: paths.map(Arc::new),
+                ..crate::WorktreeCounts::default()
+            }))
+        };
+        let accept = |session: &mut AgentSession, path: &str| {
+            let records = std::slice::from_mut(session);
+            accept_in(records, "bdm-x_1", vec![path.to_owned()])
+        };
+        assert_eq!(state(&session, outside(None)), PathState::NotSet);
+        let err = accept(&mut session, "a").unwrap_err();
+        assert!(matches!(err, CoreError::NoExpectedPaths(_)), "{err}");
+
+        session.paths = Some(SessionPaths::new(vec!["src".to_owned()]));
+        for unknown in [None, Some(WorktreeState::Unknown), outside(None)] {
+            assert_eq!(state(&session, unknown), PathState::Unknown);
+        }
+        assert_eq!(state(&session, outside(Some(&[]))), PathState::Inside);
+        let both = || outside(Some(&["a", "b"]));
+        accept(&mut session, "a").unwrap();
+        let open = PathState::Outside(vec!["b".to_owned()]);
+        assert_eq!(state(&session, both()), open);
+        // The record keeps the acceptance and the difference to "not set".
+        let text = serde_json::to_string(&session).unwrap();
+        let mut session: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(state(&session, both()), open);
+        accept(&mut session, "b").unwrap();
+        assert_eq!(state(&session, both()), PathState::Inside);
+        let err = accept_in(&mut [session], "other", Vec::new()).unwrap_err();
+        assert!(matches!(err, CoreError::UnknownSession(_)), "{err}");
     }
 
     #[test]

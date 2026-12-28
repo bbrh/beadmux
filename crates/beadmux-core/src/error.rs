@@ -450,6 +450,24 @@ pub enum CoreError {
         /// The owner of the caller.
         owner: String,
     },
+    /// The head of a session branch is not the commit that the worktree
+    /// reports.
+    #[error("the head of the branch {0} is not the head of its worktree")]
+    BranchMoved(String),
+    /// An agent session asked to accept changed paths (ARCHITECTURE 8.26).
+    /// Only the operator can accept them.
+    #[error(
+        "the agent session {0} cannot accept a change outside the expected paths: \
+         only the operator can accept it"
+    )]
+    AcceptCaller(String),
+    /// The record of the session has no expected paths.
+    #[error("the agent session {0} has no expected paths")]
+    NoExpectedPaths(String),
+    /// The name of a changed path is not UTF-8, so it does not tell one file
+    /// from another.
+    #[error("bdm cannot accept {0}: the name is not UTF-8. Rename the file")]
+    AcceptPath(String),
 }
 
 /// The owner of the sessions of `bead_id` in a message: `bead <id>`, or

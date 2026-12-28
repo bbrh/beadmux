@@ -92,7 +92,7 @@ use crate::agent::models::is_valid_model;
 use crate::agent::plugin;
 use crate::agent::prompt::{
     BeadBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
-    render_prompt, render_review_prompt, with_promotion_note,
+    render_prompt, render_review_prompt, with_paths_note, with_promotion_note,
 };
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{
@@ -100,6 +100,7 @@ use crate::config::{
     REVIEW_SYSTEM_PROMPT,
 };
 use crate::error::{CoreError, Result};
+use crate::expected::Permitted;
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
 use crate::promote::SessionPromotion;
@@ -218,6 +219,10 @@ pub struct LaunchRequest<'a> {
     /// The prompt of a start gets the promotion note
     /// ([`with_promotion_note`]). `None`: no note.
     pub promotion: Option<&'a SessionPromotion>,
+    /// The paths that a bead session can change (ARCHITECTURE 8.26). The
+    /// prompt of a start gets the paths note ([`with_paths_note`]). `None`:
+    /// no note.
+    pub permitted: Option<Permitted<'a>>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -332,8 +337,12 @@ impl LaunchPlan {
                     None => default_branch(req.bead_id),
                 };
                 let prompt = render_prompt(template, req.bead_id, &branch, req.bead);
-                Some(match req.promotion {
+                let prompt = match req.promotion {
                     Some(promotion) => with_promotion_note(&prompt, &branch, promotion),
+                    None => prompt,
+                };
+                Some(match req.permitted {
+                    Some(permitted) => with_paths_note(&prompt, permitted),
                     None => prompt,
                 })
             }
@@ -958,6 +967,7 @@ mod tests {
             effort: None,
             owner: None,
             promotion: None,
+            permitted: None,
         })
         .unwrap()
     }
@@ -1068,6 +1078,13 @@ mod tests {
         assert!(!has_note(LaunchPlan::build(&req).unwrap()));
         req.promotion = Some(&promotion);
         assert!(has_note(LaunchPlan::build(&req).unwrap()));
+        let expected = ["src/a".to_owned()];
+        req.permitted = Some(Permitted {
+            expected: &expected,
+            always: &[],
+        });
+        let prompt = LaunchPlan::build(&req).unwrap().prompt.unwrap();
+        assert!(prompt.contains("Expected paths:") && prompt.contains("`src/a`"));
         req.no_prompt = true;
         assert_eq!(LaunchPlan::build(&req).unwrap().prompt, None);
     }
@@ -1140,6 +1157,7 @@ mod tests {
             effort: None,
             owner: None,
             promotion: None,
+            permitted: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_review_prompt(&config.review_prompt, "", &review);
@@ -1281,6 +1299,7 @@ mod tests {
             effort: None,
             owner: None,
             promotion: None,
+            permitted: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -2788,6 +2807,7 @@ mod tests {
             effort: None,
             owner: None,
             promotion: None,
+            permitted: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -2991,6 +3011,7 @@ mod tests {
             effort: None,
             owner: None,
             promotion: None,
+            permitted: None,
         }
     }
 
@@ -3319,6 +3340,7 @@ mod tests {
             effort: None,
             owner: None,
             promotion: None,
+            permitted: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -3357,6 +3379,7 @@ mod tests {
             effort: None,
             owner: None,
             promotion: None,
+            permitted: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

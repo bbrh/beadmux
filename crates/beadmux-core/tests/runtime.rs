@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, render_prompt};
 use beadmux_core::config::{DEFAULT_PROMPT, PROJECT_SYSTEM_PROMPT};
+use beadmux_core::expected::{PathState, SessionPaths};
 use beadmux_core::promote::{RouteStep, SessionPromotion, Via};
 use beadmux_core::runtime::{
     BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
@@ -358,6 +359,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         custom_name: None,
         owner: None,
         promotion: None,
+        paths: None,
     }
 }
 
@@ -2450,6 +2452,7 @@ async fn a_start_with_a_promotion_uses_and_records_the_base_branch() {
     let start = |base: &str, confirmed: bool| StartOptions {
         promotion: Some(promotion(base)),
         stage_confirmed: confirmed,
+        paths: Some(SessionPaths::new(vec!["src".to_owned()])),
         ..options(Some(true), false)
     };
 
@@ -2485,6 +2488,30 @@ async fn a_start_with_a_promotion_uses_and_records_the_base_branch() {
     let argv = env.wait_argv("bdm-t_1").await;
     let note = "the base branch of `bead/t.1` is `feature/a`";
     assert!(argv.iter().any(|arg| arg.contains(note)), "{argv:?}");
+    let note = "top directory of the repository: `src`.";
+    assert!(argv.iter().any(|arg| arg.contains(note)), "{argv:?}");
+
+    // Only the operator accepts a change outside the expected paths, and the
+    // record keeps the path.
+    let path_state = async || {
+        runtime.refresh_worktrees().await;
+        let view = runtime.resolve_session("bdm-t_1").expect("session");
+        view.path_state()
+    };
+    assert_eq!(path_state().await, PathState::Inside);
+    std::fs::write(tree.path.join("b.txt"), "b\n").expect("write");
+    let outside = vec!["b.txt".to_owned()];
+    assert_eq!(path_state().await, PathState::Outside(outside.clone()));
+    let err = runtime
+        .accept_paths("bdm-t_1", &outside, Some("bdm-t_1"))
+        .await
+        .expect_err("an agent session");
+    assert!(matches!(err, CoreError::AcceptCaller(_)), "{err:?}");
+    assert_eq!(path_state().await, PathState::Outside(outside.clone()));
+    let accepted = runtime.accept_paths("bdm-t_1", &outside, None).await;
+    accepted.expect("accept");
+    assert_eq!(path_state().await, PathState::Inside);
+    std::fs::remove_file(tree.path.join("b.txt")).expect("remove");
 
     // A start without a confirmation keeps only the base.
     let started = runtime
@@ -2774,6 +2801,7 @@ fn known(
         unmerged_commits: unmerged,
         base: base.to_owned(),
         head: Some(head.to_owned()),
+        outside: None,
     }))
 }
 

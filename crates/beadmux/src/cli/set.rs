@@ -1,10 +1,11 @@
-//! `bdm set <bead>`: shows or changes the promotion of a bead
-//! (ARCHITECTURE 8.25).
+//! `bdm set <bead>`: shows or changes the promotion and the expected paths of
+//! a bead (ARCHITECTURE 8.25, 8.26).
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadsClient, BeadsError};
+use beadmux_core::expected::{self, PATHS_KEY};
 use beadmux_core::promote::{FEATURE_BRANCH_KEY, INHERIT, PROMOTE_KEY, PromoteConfig};
 
 use super::agent::caller;
@@ -20,6 +21,10 @@ pub struct Changes {
     pub feature_branch: Option<String>,
     /// `--no-feature-branch`.
     pub no_feature_branch: bool,
+    /// Each `--path`. The list replaces the list of the bead.
+    pub paths: Vec<String>,
+    /// `--no-paths`.
+    pub no_paths: bool,
 }
 
 /// Runs the command. Without a change, it only shows the values.
@@ -46,7 +51,9 @@ pub async fn run(ctx: &AppContext, bead: &str, changes: &Changes) -> anyhow::Res
     }
     let rows = promotion::rows(config, chain);
     if rows.is_empty() {
-        println!("{id} has no promotion: its work stays on the session branch.");
+        println!(
+            "{id} has no promotion and no expected paths: its work stays on the session branch."
+        );
     }
     for row in rows {
         let from = row.from.map(|id| format!("  (from {id})"));
@@ -75,6 +82,18 @@ fn metadata_edit(
         metadata.insert(FEATURE_BRANCH_KEY.to_owned(), Some(branch.clone()));
     } else if changes.no_feature_branch {
         metadata.insert(FEATURE_BRANCH_KEY.to_owned(), None);
+    }
+    if !changes.paths.is_empty() {
+        // The completion of a shell adds a `/` to a folder.
+        let paths: Vec<String> = changes
+            .paths
+            .iter()
+            .map(|path| path.strip_suffix('/').unwrap_or(path).to_owned())
+            .collect();
+        let value = expected::to_value(&paths).map_err(anyhow::Error::msg)?;
+        metadata.insert(PATHS_KEY.to_owned(), Some(value));
+    } else if changes.no_paths {
+        metadata.insert(PATHS_KEY.to_owned(), None);
     }
     Ok(metadata)
 }
@@ -106,6 +125,7 @@ mod tests {
                 promote: promote.map(str::to_owned),
                 feature_branch: branch.map(str::to_owned),
                 no_feature_branch: none,
+                ..Changes::default()
             };
             metadata_edit(&config, &changes)
         };
@@ -117,6 +137,24 @@ mod tests {
         assert_eq!(set[FEATURE_BRANCH_KEY].as_deref(), Some("feature/a"));
         assert!(edit(Some("main"), None, false).is_err(), "no such stage");
         assert!(edit(None, Some("1.10"), false).is_err());
+    }
+
+    #[test]
+    fn the_paths_are_one_checked_list() {
+        let edit = |paths: &[&str], no_paths: bool| {
+            let changes = Changes {
+                paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+                no_paths,
+                ..Changes::default()
+            };
+            metadata_edit(&PromoteConfig::default(), &changes)
+        };
+        let set = edit(&["src/a/", "docs", "docs/x"], false).unwrap();
+        assert_eq!(set[PATHS_KEY].as_deref(), Some(r#"["docs","src/a"]"#));
+        assert_eq!(edit(&[], true).unwrap()[PATHS_KEY], None);
+        for bad in ["/", "/etc", "..", ".", "", "a//b"] {
+            assert!(edit(&["docs", bad], false).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

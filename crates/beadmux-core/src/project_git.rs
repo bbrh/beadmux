@@ -113,6 +113,37 @@ impl GitStatus {
         status
     }
 
+    /// The paths with a change in the text of [`GitStatus::parse`]: staged,
+    /// not staged and untracked. A rename gives the old and the new path.
+    /// `None`: `bdm` cannot read an entry.
+    pub(crate) fn changed_paths(text: &str, skip: &[String]) -> Option<Vec<String>> {
+        let mut paths = Vec::new();
+        let mut fields = text.split('\0');
+        while let Some(entry) = fields.next() {
+            if entry.is_empty() || entry.starts_with("# ") {
+                continue;
+            }
+            let (kind, rest) = entry.split_once(' ')?;
+            // The number of the fields before the path.
+            let before = match kind {
+                "1" => 7,
+                "2" => 8,
+                "u" => 9,
+                "?" => 0,
+                _ => return None,
+            };
+            let path = rest.splitn(before + 1, ' ').nth(before)?;
+            if kind == "2" {
+                paths.push(fields.next()?.to_owned());
+            }
+            if kind != "?" || !skip.iter().any(|skipped| skipped == path) {
+                // A repository in the worktree is a directory: `a/`.
+                paths.push(path.trim_end_matches('/').to_owned());
+            }
+        }
+        Some(paths)
+    }
+
     /// The state of the title row of the project section.
     pub(crate) fn root_state(&self) -> RootState {
         RootState {
@@ -395,7 +426,7 @@ async fn check_one(
         chosen: false,
     };
     // A worktree without a session record has no mount points.
-    match check.run(&tree, &[]).await {
+    match check.run(&tree, &[], None).await {
         Ok(counts) => WorktreeState::Known(counts),
         Err(err) => {
             tracing::debug!(path = %tree.path.display(), %err, "worktree state unknown");

@@ -176,6 +176,7 @@ beadmux/
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── promote.rs      # the stages and the promotion of a bead (8.25)
+│   │       ├── expected.rs     # the expected paths of a bead and the state of the changes (8.26)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
@@ -193,13 +194,13 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, prs, decisions, history, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, prs, decisions, history, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
-│           ├── promotion.rs    # the promotion of a bead: as text, and for a start (8.25)
+│           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
-│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
+│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── editor.rs   # the editor of Ctrl-g: the command, the temporary file, the run
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
@@ -341,6 +342,7 @@ pub struct AgentSession {
     pub custom_name: Option<String>,     // the name that the operator gave the session (`E`, 9.5); None: the default label
     pub owner: Option<String>,           // the owner of a helper session (8.20); None: not a helper session
     pub promotion: Option<SessionPromotion>, // the base branch, the confirmed stage and the route (8.25)
+    pub paths: Option<SessionPaths>,     // the expected and the accepted paths (8.26); None: not set, or not known
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -382,8 +384,8 @@ Rules for the model:
 | `bd update --claim -- <id>...` | Claim a bead from the UI (`c`), and before the start of an agent on the bead (8.4). | 2 |
 | `bd update --status <s> -- <id>...` | Change the status from the UI (`m`). | 2 |
 | `bd close [--reason=<r>] -- <id>...`, `bd reopen -- <id>...` | Close (`C`) and reopen (`o`) from the UI. | 2 |
-| `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--labels="<l>"]... [--metadata=<json>] --json` | Create a bead from the UI (`+`). The metadata has the promotion (8.25). | 2 |
-| `bd update [--title=<t>] [--type=<type>] [--status=<s>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... [--set-metadata=<key>=<value>]... [--unset-metadata=<key>]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. `bdm set` uses the metadata flags (8.25). | 2 |
+| `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--labels="<l>"]... [--metadata=<json>] --json` | Create a bead from the UI (`+`). The metadata has the promotion (8.25) and the expected paths (8.26). | 2 |
+| `bd update [--title=<t>] [--type=<type>] [--status=<s>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... [--set-metadata=<key>=<value>]... [--unset-metadata=<key>]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. `bdm set` uses the metadata flags (8.25, 8.26). | 2 |
 | `bd comments add -- <id> <text>` | Add the comment `PR: <url>` after a pull request (8.15). Also with the `bd serve` backend. | 3 |
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
@@ -2438,7 +2440,8 @@ target: a bead, `--next` and `--project`. stdout then has only the object,
 also without the line `Next ready bead`. Warnings and errors go to stderr.
 The status is the status after the start check of `bdm start`: a short wait
 and one monitor tick. The git fields (`changed_files`, `untracked_files`,
-`unmerged_commits` and `base`) are `null`, because no worktree check ran. An
+`unmerged_commits` and `base`) are `null`, and `paths` (8.26) is `not_set` or
+`unknown`, because no worktree check ran. An
 agent that exits at once gives exit status 1 and no object.
 
 The agent of a project session can start other agent sessions with `bdm`,
@@ -2462,7 +2465,8 @@ branch (8.9).
 JSON output has the fields `changed_files`, `untracked_files`,
 `unmerged_commits` and `base`. They are `null` for a session without a
 worktree and for an unknown state. `bdm ls` runs the worktree check before
-it prints.
+it prints. The column PATHS and the fields `paths` and `paths_outside` are
+in 8.26.
 
 ### 8.13 The sandbox of a bead agent
 
@@ -5378,7 +5382,7 @@ Limits:
 
 The promotion tells how far the finished work of a bead goes without a
 question to the operator. The start of a session uses the values, and the
-session record keeps them. In this version, `bdm` does not merge the work and
+session record keeps them. The expected paths of the bead are in 8.26. In this version, `bdm` does not merge the work and
 opens no pull request because of a stage.
 
 **The stages.** `promote.stages` is an ordered list. Each stage has a
@@ -5474,6 +5478,126 @@ prompt, also after a prompt of the operator: the session branch, the base
 branch, the route, and the rules. The agent does not merge, does not push,
 does not open a pull request and does not change the two keys. A session
 without a prompt gets no note.
+
+### 8.26 The expected paths of a bead
+
+A bead can name the folders that its work changes. `bdm` compares them with
+the changed files of the worktree, and shows a change outside. Such a change
+holds the promotion (8.25) until the operator accepts it. `bdm` does not
+stop a write. The module is `crate::expected`.
+
+**The value.** The metadata key `bdm_paths` has a JSON list of texts, for
+example `["crates/a","docs"]`. `bd` stores it as a list, and `bdm` reads both
+forms. Each path is relative to the top directory of the repository. A path
+can also be a file. A bead without the key gets the value of its nearest
+ancestor with the key (`PromoteConfig::resolve`).
+
+**Values that are not valid.** An agent can write the metadata, so the value
+is untrusted. `expected::parse` refuses:
+
+- A value that is not a list of texts, and an empty list.
+- An absolute path, and a path with an empty part, `.` or `..`. Thus no value
+  permits the whole repository.
+- A path with a control character, a character that a terminal does not
+  show, a backtick, U+FFFD, or a space at an end.
+- More than 50 paths, or more than 1024 bytes in total. The prompt contains
+  the paths, and tmux limits the size of the start command (8.12).
+
+A value that is not valid does not fall back to an ancestor. The Details
+view, the bead form and `bdm set` show it. It stops the start of a session
+with a worktree before the claim: a session without the paths would run
+without the alert.
+
+**The writes.** `bdm set <bead> --path <folder>` writes the list, one option
+for each folder, and `--no-paths` removes the key. The bead form has a folder
+picker (9.6). Both sort the list and remove a path below another path of the
+list.
+
+**The record.** `PromoteConfig::for_start` gives the values of a start
+(`StartValues`). `AgentSession::paths` keeps them as `SessionPaths`:
+
+| Field | Value |
+| --- | --- |
+| `expected` | The paths of the bead at the start. |
+| `accepted` | The changed paths outside `expected` that the operator accepted. Empty at the start. |
+
+A later change of the metadata does not change the record, and a resume keeps
+it. A new start gets a new record without an accepted path. Only a bead
+session with a worktree has the field. `None` tells that no paths were set,
+or that `bdm` does not know them (an adopted session, an old record). The
+operator sees the paths before the confirmation of a stage, or `not set`, in
+the question of `bdm start` and in the start window.
+
+**The setting.** `promote.always_permitted` lists the paths that each session
+can change, for example `Cargo.lock`. The default is an empty list. A
+project file replaces the list of the global file. The rules of the paths
+are the same, and a list that is not valid stops the load. The runtime has
+the configuration of the project root. It never reads the file in the
+worktree of the agent.
+
+**The comparison.** The worktree check (8.9) also compares the paths of a
+session with expected paths:
+
+1. The text of its `git status` call gives the staged, the not staged and
+   the untracked files (`GitStatus::changed_paths`). A rename gives the old
+   and the new path. The mount point files do not count.
+2. `git rev-parse --verify refs/heads/<branch>` in the project root must give
+   the head commit of the status.
+3. `git diff --name-only -z --no-renames <base>...<head>` in the project root
+   gives the paths of the commits, also of deleted files. `<base>` is the
+   base of the check.
+
+`Permitted::covers` compares whole parts: `src/a` does not permit
+`src/ab`. `WorktreeCounts::outside` keeps the paths that are not permitted.
+They belong to the commit `WorktreeCounts::head`. A session without expected
+paths runs no additional git call. The two calls have the time limit of the
+check. They run in the project root, because the agent can write the git
+directory of its worktree.
+
+`outside` is `None` when a step fails, when `HEAD` of the worktree is not on
+the branch of the record, and when the agent makes a commit between the
+steps. The other counts stay known.
+
+**The state.** `SessionView::path_state` gives one `PathState`. A promotion
+must call `Runtime::refresh_worktrees` first, and must use the commit
+`WorktreeCounts::head`:
+
+| State | Meaning |
+| --- | --- |
+| `NotSet` | The record has no expected paths. There is no alert. |
+| `Inside` | Each changed path is permitted or accepted. |
+| `Outside(paths)` | These paths are not permitted and not accepted. They hold the promotion. |
+| `Unknown` | There is no comparison yet, or it failed. This is never `Inside`. |
+
+**The acceptance.** `Runtime::accept_paths` adds paths to `accepted` in the
+session record on the host. The sandbox does not let the agent write the
+record. The operator accepts in the paths window (`p`, 9.5) or with `bdm
+paths <bead|session> --accept`.
+
+- The acceptance has the exact paths that the operator saw. A new path
+  outside needs a new acceptance. A new change of an accepted file does not.
+- A caller with `BDM_SESSION` gets `CoreError::AcceptCaller`. This applies to
+  each agent session, not only to a helper session. `bdm paths --accept`
+  needs a terminal, and there is no option that accepts without the question.
+  A session without a sandbox can run as the operator, so this is not a
+  security limit for it.
+- `bdm` cannot accept a file name that is not UTF-8, because the name can
+  be the name of more than one file.
+
+**The views.**
+
+- The tree shows a red `!` after the agent marker, and the Agent view shows
+  `2 outside` or `paths unknown` (9.5).
+- `bdm paths <bead|session>` shows the expected paths, the accepted paths and
+  each change outside.
+- `bdm ls` has the column PATHS when a session has expected paths: `inside`,
+  `2 outside`, `?` or `-`. The JSON output has `paths` (`not_set`, `inside`,
+  `outside` or `unknown`) and the list `paths_outside`.
+
+**The prompt.** `with_paths_note` adds a note after the prompt of a bead
+session: the expected paths, the paths of the setting, and the hold. The
+agent makes a change outside only when the work needs it, gives the reason,
+and does not change `bdm_paths`.
 
 ## 9. TUI
 
@@ -5810,6 +5934,17 @@ terminal too.
   that is not committed. Without the pull request in the list, for example
   with the list off or with the scope of another author, the marker is
   `±`.
+- A red `!` follows these markers when a session of the bead has a change
+  outside its expected paths that the operator did not accept (8.26), for
+  example `●±!`. An exited session counts too. The Agent view shows `2
+  outside` after the git state, or `paths unknown` after a comparison that
+  failed.
+- `p` opens the paths window of the selected session (`Overlay::Paths`): the
+  expected paths, and each change outside. `y` accepts the changes that the
+  window shows (`Cmd::AcceptPaths`). The window keeps the list of its open,
+  so a later change is not accepted. `Enter` and `Esc` close it. On a row
+  without expected paths, `p` shows a message, and the help grays it out
+  (`When::Paths`).
 - `n` and `N` go through each waiting session, also through two waiting
   sessions on one bead. The order is the order of the rows: the project
   section, the review agents of the pull request section (8.17), then the
@@ -5837,7 +5972,7 @@ terminal too.
   | `Effort` | `Default`, then each level of the selected model, else of `launch.efforts` (8.1). `Default` gives no effort arguments, also when the setting has a level. Only for an agent and a model with effort levels. | The setting `agents.<id>.effort`, else `Default`. |
   | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
   | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). The branch has the form `<prefix>/<name>`, with one `/`. A branch without a prefix, for example `main`, or with two `/`, for example `team/bug/x`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
-  | `Promote` | `none` or the stage of the bead (8.25). Lines below give the route and the base branch, or why the bead cannot start. Only for an agent on a bead with a new worktree, when a stage or a feature branch applies. | `none`: an agent can write the stage of the bead. |
+  | `Promote` | `none` or the stage of the bead (8.25). Lines below give the route, the base branch and the expected paths (8.26), or why the bead cannot start. Only for an agent on a bead with a new worktree, when a stage, a feature branch or expected paths apply. | `none`: an agent can write the stage of the bead. |
   | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
 
   `Tab`, `⇧Tab`, `↑` and `↓` select a field, and the order wraps around.
@@ -5890,8 +6025,8 @@ terminal too.
   terminal menu does (8.14). On a row with a live agent, the start
   confirmation follows and keeps all choices. A branch that is not valid
   keeps the window open on the field `Branch`, with an error message. The
-  default branch, typed, gives `None`. A feature branch that is not valid
-  keeps the window open on the field `Promote`. The executor checks the CLI of the
+  default branch, typed, gives `None`. A feature branch or a list of expected
+  paths that is not valid keeps the window open on the field `Promote`. The executor checks the CLI of the
   selected agent before the start (8.3). A missing CLI gives an error dialog
   with the install hint.
 - While some beads are picked (9.6), `t` opens the start window for the
@@ -6077,6 +6212,17 @@ terminal too.
   value that the settings do not have is one more choice. The field
   `Feature` has the feature branch. `Enter` with a new feature branch that
   is not valid selects this field, shows the reason and sends nothing.
+- The field `Paths` shows the expected paths of the bead (8.26). `Space` or
+  `→` opens the folder picker (`Overlay::Folders`), which keeps the form.
+  `Cmd::LoadFolders` reads the folders of the last commit in the project root
+  with `git ls-tree`. The picker is a folder tree with checkboxes: `[x]` is a
+  selected folder, a dim `[x]` is a folder below it, and `[-]` has a selected
+  folder below it. `←` `→` close and open a folder, and `Space` changes the
+  checkbox. A selected folder replaces the selected folders below it. A path
+  of the bead that the commit does not have stays in the tree. `Enter` goes
+  back to the form with the selection, and `Esc` without it. Without a
+  selected folder, the bead has no value of its own, and gets the value of
+  its ancestor. A value that is not valid stays until the picker replaces it.
 - When the right column of two columns has too few rows, it scrolls to the
   active field.
 - `Enter` compares the values with the values at the open of the form. It
@@ -7282,6 +7428,9 @@ providers = ["claude", "codex", "opencode"] # the providers that bdm reads; an u
 enabled = true                 # false: no delegated run starts in this project
 max_workers = 2                # the limit of workers of a run at the same time (1 to 8); a run can only make it lower
 max_attempts = 2               # the limit of starts and retries of one bead in a run (1 to 5); a run can only make it lower
+
+[promote]
+always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
 
 [[promote.stages]]             # the stages of the finished work, in order (8.25); the default is no stage
 name = "main"                  # the name in the beads

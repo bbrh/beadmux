@@ -21,7 +21,7 @@ use beadmux_core::delegate::{
     apply, check_goal, check_worker_start, default_goal, first_prompt, handoff, pause,
     prepare_start_point, preview, read_proposal, resume, scope_beads, scope_text, write_brief,
 };
-use beadmux_core::promote::{PromoteConfig, SessionPromotion};
+use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::{
     BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, WorktreeState,
@@ -575,7 +575,7 @@ impl<'a> Delegation<'a> {
             .map_err(anyhow::Error::msg)
             .context("the coordinator cannot start")?;
         if plan.new.mode == RunMode::Implement {
-            let options = worker_options(&plan.new.worker, (0, 0), None, None);
+            let options = worker_options(&plan.new.worker, (0, 0), None, StartValues::default());
             check_agent_start(runtime, cli(&plan.new.worker), &options)
                 .await
                 .map_err(anyhow::Error::msg)
@@ -803,6 +803,7 @@ async fn start_coordinator(
         caller: None,
         promotion: None,
         stage_confirmed: false,
+        paths: None,
     };
     let view = runtime.start_project_session_with(options).await?;
     let name = view.session.name;
@@ -838,7 +839,7 @@ fn worker_options(
     worker: &RunAgent,
     size: (u16, u16),
     owner: Option<String>,
-    promotion: Option<SessionPromotion>,
+    values: StartValues,
 ) -> StartOptions {
     StartOptions {
         size,
@@ -854,8 +855,9 @@ fn worker_options(
         model: worker.model.clone().map(ModelChoice::Model),
         effort: worker.effort.clone().map(EffortChoice::Level),
         caller: owner,
-        promotion,
+        promotion: values.promotion,
         stage_confirmed: false,
+        paths: values.paths,
     }
 }
 
@@ -900,8 +902,8 @@ impl RuntimeHost<'_> {
             .await;
     }
 
-    /// The promotion of a worker on `bead` (8.25).
-    async fn promotion(&self, bead: &BeadId) -> Result<Option<SessionPromotion>, String> {
+    /// The promotion and the expected paths of a worker on `bead` (8.25, 8.26).
+    async fn start_values(&self, bead: &BeadId) -> Result<StartValues, String> {
         read_for_session(self.promote, self.beads, bead).await
     }
 }
@@ -925,9 +927,9 @@ impl WorkerHost for RuntimeHost<'_> {
         bead: &str,
         after: &[Prerequisite],
     ) -> Result<StartPoint, StartPointError> {
-        let promotion = self.promotion(&BeadId::from(bead)).await;
-        let promotion = promotion.map_err(StartPointError::Read)?;
-        let base = promotion.as_ref().map(|p| p.base.as_str());
+        let values = self.start_values(&BeadId::from(bead)).await;
+        let values = values.map_err(StartPointError::Read)?;
+        let base = values.promotion.as_ref().map(|p| p.base.as_str());
         prepare_start_point(self.project_root, bead, after, base).await
     }
 
@@ -947,9 +949,9 @@ impl WorkerHost for RuntimeHost<'_> {
             // The dispatch claimed the bead before.
             claimed: true,
         };
-        let promotion = self.promotion(&detail.id).await?;
+        let values = self.start_values(&detail.id).await?;
         let owner = self.owner.clone();
-        let options = worker_options(&request.run.worker, self.size, owner, promotion);
+        let options = worker_options(&request.run.worker, self.size, owner, values);
         let started = runtime
             .start_agent_with(detail.id.as_str(), &brief, options)
             .await

@@ -16,12 +16,14 @@ use beadmux_core::decisions::Decisions;
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
+use beadmux_core::promote::StartValues;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::vercel;
+use beadmux_core::worktree;
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, Paths, ProjectGit, RootState, UiStateFile, project_git,
 };
@@ -332,7 +334,7 @@ impl Executor {
             Cmd::StartAgents {
                 beads: starts,
                 options,
-                promotions,
+                values,
             } => {
                 if self.runtime.is_none() {
                     let _ = self.tx.send(all_failed(starts, "tmux is not available."));
@@ -348,12 +350,18 @@ impl Executor {
                     }
                     let start = |bead: BeadId, title: String| {
                         let (rt, beads, mut options) = (&rt, beads.as_ref(), options.clone());
-                        let promotion = promotions.get(&bead).cloned().transpose();
+                        let values = values
+                            .get(&bead)
+                            .cloned()
+                            .unwrap_or(Ok(StartValues::default()));
                         async move {
-                            options.promotion = match promotion {
-                                Ok(promotion) => promotion,
+                            match values {
+                                Ok(values) => {
+                                    options.promotion = values.promotion;
+                                    options.paths = values.paths;
+                                }
                                 Err(error) => return (bead, Err(error)),
-                            };
+                            }
                             let started = start_on_bead(rt, beads, &bead, &title, options).await;
                             (bead, started)
                         }
@@ -425,6 +433,7 @@ impl Executor {
                     caller: None,
                     promotion: None,
                     stage_confirmed: false,
+                    paths: None,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -540,6 +549,23 @@ impl Executor {
                             dirs: vec![TerminalDir::root(&root)],
                             error: Some(e.to_string()),
                         },
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::LoadFolders => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let found = worktree::folders(&root).await;
+                    let _ = tx.send(Msg::Folders(found.map_err(|e| e.to_string())));
+                });
+            }
+            Cmd::AcceptPaths { name, paths } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let caller = session_caller();
+                    let msg = match rt.accept_paths(&name, &paths, caller.as_deref()).await {
+                        Ok(()) => Msg::ActionDone(format!("Accepted the changes of {name}.")),
+                        Err(e) => Msg::ActionFailed(format!("Cannot accept the changes: {e}")),
                     };
                     let _ = tx.send(msg);
                 });
@@ -1825,6 +1851,7 @@ mod tests {
             caller: None,
             promotion: None,
             stage_confirmed: false,
+            paths: None,
         };
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
@@ -1874,7 +1901,7 @@ mod tests {
         exec.run(Cmd::StartAgents {
             beads: starts(&["x-1", "x-2"]),
             options: options(Some("codex")),
-            promotions: HashMap::new(),
+            values: HashMap::new(),
         });
         assert_eq!(
             next_failures(&mut rx).await,
@@ -1950,7 +1977,7 @@ mod tests {
                 (BeadId::from("x-2"), "Two".to_owned()),
             ],
             options: StartOptions::default(),
-            promotions: HashMap::new(),
+            values: HashMap::new(),
         });
         let error = "tmux is not available.".to_owned();
         assert_eq!(
@@ -2013,6 +2040,7 @@ mod tests {
                 caller: None,
                 promotion: None,
                 stage_confirmed: false,
+                paths: None,
             },
         };
 

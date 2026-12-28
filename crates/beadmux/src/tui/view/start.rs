@@ -257,24 +257,34 @@ fn efforts(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
 }
 
 /// The choices of the promote field: `none` and the stage of the bead. Below,
-/// a line gives the route of the stage, and a line the base branch. A promotion that is
-/// not valid gives only its error, and the window does not start the agent.
+/// a line gives the route of the stage, a line the base branch, and a line the
+/// expected paths. Values that are not valid give only the error, and the
+/// window does not start the agent.
 fn promotion(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
     let line = |text: &str, style| {
         let text = text::truncate(text, field);
         vec![Span::styled(text, style)]
     };
-    let found = match &form.promotion {
-        Some(Ok(found)) => found,
-        Some(Err(error)) => return vec![line(error, theme::error())],
-        None => return Vec::new(),
+    let values = match &form.values {
+        Ok(values) => values,
+        Err(error) => return vec![line(error, theme::error())],
     };
-    let stage = (!found.is_none()).then(|| found.to.clone());
+    let found = values.promotion.as_ref();
+    let stage = found
+        .filter(|found| !found.is_none())
+        .map(|found| found.to.clone());
     let selected = usize::from(form.promote && stage.is_some());
     let names = std::iter::once(NONE.to_owned()).chain(stage);
     let mut rows = radio(names, |i| i == selected, field);
-    rows.push(line(&route_of(found), theme::dim()));
-    rows.push(line(&format!("base branch {}", found.base), theme::dim()));
+    if let Some(found) = found {
+        rows.push(line(&route_of(found), theme::dim()));
+        rows.push(line(&format!("base branch {}", found.base), theme::dim()));
+    }
+    let paths = match &values.paths {
+        Some(paths) => format!("paths {}", paths.expected.join(", ")),
+        None => "paths not set".to_owned(),
+    };
+    rows.push(line(&paths, theme::dim()));
     rows
 }
 

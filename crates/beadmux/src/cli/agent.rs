@@ -179,6 +179,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         caller: caller.clone(),
         promotion: None,
         stage_confirmed: false,
+        paths: None,
     };
     let (id, prepared, options) = match &args.target {
         StartTarget::Project => return start_project(runtime, args, caller).await,
@@ -233,12 +234,15 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         println!("Base branch: {}", found.base);
         println!("Promote to: {} ({})", found.to, promotion::route_of(found));
     }
+    if let Some(paths) = &view.session.paths {
+        println!("Expected paths: {}", paths.expected.join(", "));
+    }
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
 }
 
-/// Adds the promotion of the bead `id` to the options of a start (ARCHITECTURE
-/// 8.25), before the claim. The operator confirms a stage on the terminal. A
+/// Adds the promotion and the expected paths of the bead `id` to the options
+/// of a start (ARCHITECTURE 8.25, 8.26), before the claim. The operator confirms a stage on the terminal. A
 /// start of an agent session, a start without a terminal, and a start with
 /// `may_ask` false (`--json`) ask nothing, so the session gets the stage
 /// `none`.
@@ -253,16 +257,25 @@ async fn with_promotion(
         return Ok(options);
     }
     let config = &ctx.config.promote;
-    options.promotion = promotion::read_for_session(config, ctx.beads.as_ref(), id)
+    let values = promotion::read_for_session(config, ctx.beads.as_ref(), id)
         .await
         .map_err(anyhow::Error::msg)?;
+    options.promotion = values.promotion;
+    options.paths = values.paths;
     runtime.check_promotion(id.as_str(), &options).await?;
     let terminal = may_ask && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     if let Some(found) = &options.promotion
         && asks_for_stage(found, options.caller.as_deref(), terminal)
     {
+        // The expected paths are a limit of the promotion, and an agent can
+        // write them, so the operator sees them with the question.
+        let paths = match &options.paths {
+            Some(paths) => paths.expected.join(", "),
+            None => "not set".to_owned(),
+        };
         let question = format!(
-            "Promote the finished work of {id} to {}: {}? No keeps it on the session branch.",
+            "Expected paths: {paths}.\nPromote the finished work of {id} to {}: {}? \
+             No keeps it on the session branch.",
             found.to,
             promotion::route_of(found)
         );
@@ -303,6 +316,7 @@ async fn start_project(
         caller,
         promotion: None,
         stage_confirmed: false,
+        paths: None,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -595,7 +609,7 @@ async fn confirm(question: &str) -> anyhow::Result<bool> {
 }
 
 /// Writes a yes or no question to `out` and reads the answer from stdin.
-async fn ask(
+pub(super) async fn ask(
     question: &str,
     mut out: impl std::io::Write + Send + 'static,
 ) -> anyhow::Result<bool> {
@@ -774,6 +788,7 @@ mod tests {
                 custom_name: None,
                 owner: None,
                 promotion: None,
+                paths: None,
             },
             status,
             attached: false,

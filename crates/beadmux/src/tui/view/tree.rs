@@ -1,9 +1,10 @@
 //! The tree panel.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use beadmux_beads::{BeadId, BeadTree, MarkSummary, TreeRow};
+use beadmux_core::expected::PathState;
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::TerminalView;
 use beadmux_core::{AgentStatus, RootState};
@@ -100,10 +101,15 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let width = usize::from(area.width);
     let updates = app.last_updates(&rows);
     let work = work_of_beads(app);
+    let outside = beads_outside(app);
     let mut parts: Vec<Option<RowParts>> = rows
         .iter()
         .map(|row| {
-            let work = work_mark(app, &work, &row.id);
+            let mut work: Vec<Span<'static>> = work_mark(app, &work, &row.id).into_iter().collect();
+            if outside.contains(row.id.as_str()) {
+                let glyph = theme::OUTSIDE_GLYPH.to_string();
+                work.push(Span::styled(glyph, theme::error()));
+            }
             RowParts::new(tree, row, id_width, selected == Some(&row.id), work)
         })
         .collect();
@@ -216,6 +222,16 @@ fn work_of_beads(app: &App) -> HashMap<&str, Work> {
         }
     }
     work
+}
+
+/// The beads with an agent session that has a change outside its expected
+/// paths (ARCHITECTURE 8.26). Exited sessions count too.
+fn beads_outside(app: &App) -> HashSet<&str> {
+    app.sessions
+        .iter()
+        .filter(|view| matches!(view.path_state(), PathState::Outside(_)))
+        .map(|view| view.session.bead_id.as_str())
+        .collect()
 }
 
 /// The marker after the agent glyph of the bead `id`: the push marker while
@@ -658,7 +674,7 @@ impl RowParts {
         row: &TreeRow<AgentMark>,
         id_width: usize,
         selected: bool,
-        work: Option<Span<'static>>,
+        work: Vec<Span<'static>>,
     ) -> Option<Self> {
         let bead = tree.bead(&row.id)?;
         let dimmed = row.dimmed;
@@ -768,12 +784,13 @@ fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'s
 /// The agent glyph of the bead and the roll-up counts of its subtree, for
 /// example `● ●1 ◆1`. The glyph shows the most urgent session: `own` has
 /// the most urgent mark first. With more than one session, the number of
-/// sessions follows: `◆×2`. The marker `work` follows the glyph: `✕±`, or
-/// `✕↑` during a push and when open pull requests have all the work.
+/// sessions follows: `◆×2`. The markers `work` follow the glyph: `✕±`, or
+/// `✕↑` during a push and when open pull requests have all the work, and
+/// `✕±!` with a change outside the expected paths.
 fn marks(
     own: &[AgentMark],
     descendants: &MarkSummary<AgentMark>,
-    work: Option<Span<'static>>,
+    work: Vec<Span<'static>>,
 ) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if let Some(mark) = own.first() {

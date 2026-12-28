@@ -5,6 +5,7 @@
 //! of the workspace follow the labels field.
 
 use beadmux_beads::NewBead;
+use beadmux_core::expected;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
@@ -12,6 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 
 use super::overlay::input_span;
+use crate::promotion::paths_of;
 use crate::tui::app::{App, BeadForm, FormField, status_label};
 use crate::tui::{layout, text, theme};
 
@@ -38,14 +40,16 @@ const LABELS_HINT: &str = "Optional: ui, api";
 /// The hint of an empty feature branch field.
 const FEATURE_HINT: &str = "Optional: a branch";
 
+/// The text of a paths field without a value.
+const PATHS_HINT: &str = "Optional: folders";
+
 /// Lines for a part of the form, and the cursor position in these lines.
 struct Part {
     lines: Vec<Line<'static>>,
     /// The row and the column of the cursor, when the active field of the
     /// form is in this part and has a cursor.
     cursor: Option<(usize, usize)>,
-    /// The row after the active field, when the field is in the header or in
-    /// the right column.
+    /// The row after the active field, when the field is in this part.
     active_end: Option<usize>,
 }
 
@@ -146,6 +150,8 @@ pub fn render(app: &App, form: &BeadForm, area: Rect, buf: &mut Buffer) -> Optio
         };
         rule_line(buf, inner, top.bottom(), None);
         let texts = texts(form, usize::from(top.width), usize::from(top.height));
+        // A small form does not have a row for each field.
+        let texts = texts.scrolled(usize::from(top.height));
         let in_texts = texts.draw(top, buf);
         let in_properties = properties.draw(bottom, buf);
         cursor = cursor.or(in_texts).or(in_properties);
@@ -218,6 +224,7 @@ fn texts(form: &BeadForm, width: usize, height: usize) -> Part {
     );
     let mut lines = Vec::new();
     let mut cursor = None;
+    let mut active_end = None;
     for (i, (field, wrapped)) in fields.iter().zip(&wrapped).enumerate() {
         let is_active = active == Some(i);
         let shown = rows.get(i).copied().unwrap_or(1);
@@ -252,11 +259,14 @@ fn texts(form: &BeadForm, width: usize, height: usize) -> Part {
             };
             lines.push(line);
         }
+        if is_active {
+            active_end = Some(lines.len());
+        }
     }
     Part {
         lines,
         cursor,
-        active_end: None,
+        active_end,
     }
 }
 
@@ -325,6 +335,12 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
         }
         None => vec![Span::styled("none", theme::dim())],
     };
+    let paths = match &form.paths {
+        Some(value) if expected::parse(value).is_ok() => Span::raw(paths_of(value)),
+        Some(value) => Span::styled(format!("not valid: {}", paths_of(value)), theme::error()),
+        None => Span::styled(PATHS_HINT, theme::faint()),
+    };
+    let paths = Span::styled(text::truncate(&paths.content, field), paths.style);
     let promote = form.promote;
     let promotes = form.promotes.iter().cloned();
     let rows = [
@@ -347,6 +363,7 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
             FormField::Feature,
             vec![vec![input_span(&form.feature_branch, FEATURE_HINT, field)]],
         ),
+        (FormField::Paths, vec![vec![paths]]),
         (
             FormField::Labels,
             vec![vec![input_span(&form.labels, LABELS_HINT, field)]],

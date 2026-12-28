@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::expected::SessionPaths;
 use crate::promote::SessionPromotion;
 
 /// The prefix of all tmux session names that `bdm` makes.
@@ -113,6 +114,13 @@ pub struct AgentSession {
     /// to no stage, and the setting `agent.base_branch` gives the base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promotion: Option<SessionPromotion>,
+    /// The expected paths of the bead at the start, and the paths outside
+    /// them that the operator accepted (ARCHITECTURE 8.26). The metadata of
+    /// the bead does not change them later. `None`: no expected paths were
+    /// set, the session has no worktree, or `bdm` does not know them, for
+    /// example for an adopted session or an old record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<SessionPaths>,
 }
 
 /// The pull request of a review session.
