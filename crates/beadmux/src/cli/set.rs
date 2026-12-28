@@ -1,0 +1,136 @@
+//! `bdm set <bead>`: shows or changes the promotion of a bead
+//! (ARCHITECTURE 8.25).
+
+use std::collections::BTreeMap;
+use std::process::ExitCode;
+
+use beadmux_beads::{Bead, BeadEdit, BeadId, BeadsClient, BeadsError};
+use beadmux_core::promote::{FEATURE_BRANCH_KEY, INHERIT, PROMOTE_KEY, PromoteConfig};
+
+use super::agent::caller;
+use crate::context::{AppContext, workspace_bd};
+use crate::promotion;
+
+/// The changes of `bdm set`.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// `--promote`.
+    pub promote: Option<String>,
+    /// `--feature-branch`.
+    pub feature_branch: Option<String>,
+    /// `--no-feature-branch`.
+    pub no_feature_branch: bool,
+}
+
+/// Runs the command. Without a change, it only shows the values.
+pub async fn run(ctx: &AppContext, bead: &str, changes: &Changes) -> anyhow::Result<ExitCode> {
+    let config = &ctx.config.promote;
+    let id = BeadId::from(bead);
+    let metadata = metadata_edit(config, changes)?;
+    if !metadata.is_empty() {
+        if let Some(runtime) = &ctx.runtime {
+            runtime.check_caller(caller().as_deref())?;
+        }
+        let edit = BeadEdit {
+            metadata,
+            ..BeadEdit::default()
+        };
+        workspace_bd(&ctx.config, &ctx.workspace.path)
+            .edit(&id, &edit)
+            .await?;
+    }
+    let beads = ctx.beads.list_all().await?;
+    let chain = chain(&beads, &id);
+    if chain.is_empty() {
+        return Err(BeadsError::NotFound(id).into());
+    }
+    let rows = promotion::rows(config, chain);
+    if rows.is_empty() {
+        println!("{id} has no promotion: its work stays on the session branch.");
+    }
+    for row in rows {
+        let from = row.from.map(|id| format!("  (from {id})"));
+        println!("{:<8} {}{}", row.label, row.text, from.unwrap_or_default());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The metadata changes, after the check of the values.
+fn metadata_edit(
+    config: &PromoteConfig,
+    changes: &Changes,
+) -> anyhow::Result<BTreeMap<String, Option<String>>> {
+    let mut metadata = BTreeMap::new();
+    if let Some(value) = &changes.promote {
+        let value = (value != INHERIT).then(|| value.clone());
+        if let Some(value) = &value {
+            config.check_promote(value).map_err(anyhow::Error::msg)?;
+        }
+        metadata.insert(PROMOTE_KEY.to_owned(), value);
+    }
+    if let Some(branch) = &changes.feature_branch {
+        config
+            .check_feature_branch(branch)
+            .map_err(anyhow::Error::msg)?;
+        metadata.insert(FEATURE_BRANCH_KEY.to_owned(), Some(branch.clone()));
+    } else if changes.no_feature_branch {
+        metadata.insert(FEATURE_BRANCH_KEY.to_owned(), None);
+    }
+    Ok(metadata)
+}
+
+/// The bead `id`, then its ancestors from the parent to the root. A cycle
+/// ends the chain.
+fn chain<'a>(beads: &'a [Bead], id: &BeadId) -> Vec<&'a Bead> {
+    let find = |id: &BeadId| beads.iter().find(|bead| bead.id == *id);
+    let mut chain: Vec<&Bead> = Vec::new();
+    let mut next = find(id);
+    while let Some(bead) = next.filter(|bead| chain.iter().all(|b| b.id != bead.id)) {
+        chain.push(bead);
+        next = bead.parent_id().and_then(find);
+    }
+    chain
+}
+
+#[cfg(test)]
+mod tests {
+    use beadmux_beads::fake::bead;
+
+    use super::*;
+
+    #[test]
+    fn the_values_are_checked_and_inherit_removes_the_key() {
+        let config = PromoteConfig::default();
+        let edit = |promote: Option<&str>, branch: Option<&str>, none: bool| {
+            let changes = Changes {
+                promote: promote.map(str::to_owned),
+                feature_branch: branch.map(str::to_owned),
+                no_feature_branch: none,
+            };
+            metadata_edit(&config, &changes)
+        };
+        assert!(edit(None, None, false).unwrap().is_empty());
+        let removed = edit(Some("inherit"), None, true).unwrap();
+        assert_eq!(removed.values().collect::<Vec<_>>(), [&None, &None]);
+        let set = edit(Some("review"), Some("feature/a"), false).unwrap();
+        assert_eq!(set[PROMOTE_KEY].as_deref(), Some("review"));
+        assert_eq!(set[FEATURE_BRANCH_KEY].as_deref(), Some("feature/a"));
+        assert!(edit(Some("main"), None, false).is_err(), "no such stage");
+        assert!(edit(None, Some("1.10"), false).is_err());
+    }
+
+    #[test]
+    fn a_cycle_ends_the_chain() {
+        let mut a = bead("x-a", "A");
+        let mut b = bead("x-b", "B");
+        a.parent = Some(b.id.clone());
+        b.parent = Some(a.id.clone());
+        let beads = [a, b];
+        let ids: Vec<&str> = chain(&beads, &BeadId::from("x-a"))
+            .iter()
+            .map(|bead| bead.id.as_str())
+            .collect();
+        assert_eq!(ids, ["x-a", "x-b"]);
+        assert!(chain(&beads, &BeadId::from("x-c")).is_empty());
+    }
+}

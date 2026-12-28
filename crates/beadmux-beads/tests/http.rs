@@ -191,7 +191,8 @@ fn ids(beads: &[beadmux_beads::Bead]) -> Vec<&str> {
 
 #[tokio::test]
 async fn reads_follow_the_pages_and_send_the_headers() {
-    let items = fixture("list.json").as_array().unwrap().clone();
+    let mut items = fixture("list.json").as_array().unwrap().clone();
+    items[0]["metadata"] = json!({"bdm_promote": "main"});
     let server = FakeServe::start(move |r| match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/v0/beads/issues?all=true&limit=0") => {
             ok(json!({"items": items[..10], "has_more": true, "next_cursor": "c 1"}))
@@ -211,7 +212,9 @@ async fn reads_follow_the_pages_and_send_the_headers() {
     .await;
     let client = server.client();
 
-    assert_eq!(client.list_all().await.unwrap().len(), 15);
+    let all = client.list_all().await.unwrap();
+    assert_eq!(all.len(), 15);
+    assert_eq!(all[0].metadata["bdm_promote"], "main");
     let some = client
         .list_some(&[BeadId::from("ws1-ofc.2"), BeadId::from("ws1-gone")])
         .await
@@ -418,6 +421,16 @@ async fn refusals_give_typed_errors() {
         client.edit(&id, &edit).await,
         Err(BeadsError::NotFound(parent))
     );
+    // The caller writes metadata with the `bd` CLI.
+    assert!(!client.writes_metadata());
+    let edit = BeadEdit {
+        metadata: [("key".to_owned(), None)].into(),
+        ..BeadEdit::default()
+    };
+    assert!(matches!(
+        client.edit(&id, &edit).await,
+        Err(BeadsError::Unsupported(_))
+    ));
     let writes = |seen: Vec<Seen>| seen.iter().filter(|r| r.method != "GET").count();
     assert_eq!(writes(server.seen()), 2, "no write with an unknown parent");
     let new = NewBead {

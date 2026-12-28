@@ -213,6 +213,7 @@ fn plain_bead(id: &str, title: &str, issue_type: &str, now: DateTime<Utc>) -> Be
         updated_at: now,
         closed_at: None,
         close_reason: None,
+        metadata: std::collections::BTreeMap::new(),
     }
 }
 

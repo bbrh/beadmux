@@ -35,6 +35,8 @@ const ACTIVE_MIN_ROWS: usize = 5;
 const TEXT_MIN_ROWS: usize = 2 * FormField::TEXTS.len() + ACTIVE_MIN_ROWS - 1;
 /// The hint of an empty labels field.
 const LABELS_HINT: &str = "Optional: ui, api";
+/// The hint of an empty feature branch field.
+const FEATURE_HINT: &str = "Optional: a branch";
 
 /// Lines for a part of the form, and the cursor position in these lines.
 struct Part {
@@ -42,9 +44,22 @@ struct Part {
     /// The row and the column of the cursor, when the active field of the
     /// form is in this part and has a cursor.
     cursor: Option<(usize, usize)>,
+    /// The row after the active field, when the field is in the header or in
+    /// the right column.
+    active_end: Option<usize>,
 }
 
 impl Part {
+    /// Removes rows at the top, so that `height` rows show the active field.
+    fn scrolled(mut self, height: usize) -> Self {
+        let hidden = self.active_end.map_or(0, |end| end.saturating_sub(height));
+        self.lines.drain(..hidden.min(self.lines.len()));
+        self.cursor = self
+            .cursor
+            .map(|(row, column)| (row.saturating_sub(hidden), column));
+        self
+    }
+
     /// Draws the lines in `rect`. Returns the cursor position when the
     /// cursor is in `rect`.
     fn draw(&self, rect: Rect, buf: &mut Buffer) -> Option<Position> {
@@ -110,7 +125,8 @@ pub fn render(app: &App, form: &BeadForm, area: Rect, buf: &mut Buffer) -> Optio
             buf.set_string(line_x, y, "│", theme::faint());
         }
         let texts = texts(form, usize::from(left.width), usize::from(left.height));
-        let properties = properties(form, usize::from(right.width), usize::from(right.height));
+        let height = usize::from(right.height);
+        let properties = properties(form, usize::from(right.width), height).scrolled(height);
         let in_texts = texts.draw(left, buf);
         let in_properties = properties.draw(right, buf);
         cursor = cursor.or(in_texts).or(in_properties);
@@ -177,6 +193,7 @@ fn header(form: &BeadForm, width: usize) -> Part {
     Part {
         lines: vec![Line::from(spans)],
         cursor: active.then_some((0, POINTER + label_width + column)),
+        active_end: active.then_some(1),
     }
 }
 
@@ -236,7 +253,11 @@ fn texts(form: &BeadForm, width: usize, height: usize) -> Part {
             lines.push(line);
         }
     }
-    Part { lines, cursor }
+    Part {
+        lines,
+        cursor,
+        active_end: None,
+    }
 }
 
 /// The rows of each multi-line field, without the heading rows. The other
@@ -304,6 +325,8 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
         }
         None => vec![Span::styled("none", theme::dim())],
     };
+    let promote = form.promote;
+    let promotes = form.promotes.iter().cloned();
     let rows = [
         (
             FormField::Type,
@@ -319,6 +342,11 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
             FormField::Assignee,
             vec![vec![input_span(&form.assignee, "Optional", field)]],
         ),
+        (FormField::Promote, radio(promotes, |i| i == promote, field)),
+        (
+            FormField::Feature,
+            vec![vec![input_span(&form.feature_branch, FEATURE_HINT, field)]],
+        ),
         (
             FormField::Labels,
             vec![vec![input_span(&form.labels, LABELS_HINT, field)]],
@@ -326,6 +354,7 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
     ];
     let mut lines = Vec::new();
     let mut cursor = None;
+    let mut active_end = None;
     for (field_kind, values) in rows {
         if !form.has_field(field_kind) {
             continue;
@@ -333,6 +362,7 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
         let active = field_kind == form.field;
         let input = match field_kind {
             FormField::Assignee => Some(&form.assignee),
+            FormField::Feature => Some(&form.feature_branch),
             FormField::Labels => Some(&form.labels),
             _ => None,
         };
@@ -351,6 +381,9 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
             spans.extend(value);
             lines.push(Line::from(spans));
         }
+        if active {
+            active_end = Some(lines.len());
+        }
     }
     if !form.top_labels.is_empty() {
         let names = form.top_labels.iter().cloned();
@@ -362,7 +395,11 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
             lines.push(Line::from(spans));
         }
     }
-    Part { lines, cursor }
+    Part {
+        lines,
+        cursor,
+        active_end,
+    }
 }
 
 /// The choices of a field as radio buttons: `● ` before the selected

@@ -95,6 +95,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         home: std::env::var_os("HOME").map(PathBuf::from),
         agent: config.agent.clone(),
         delegate: config.delegate.clone(),
+        promote: config.promote.clone(),
     };
     let mut app = App::new(AppInit {
         workspace: label,

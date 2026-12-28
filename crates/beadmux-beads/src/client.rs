@@ -173,11 +173,19 @@ pub trait BeadsClient: Send + Sync {
     /// but the client does not know its id. The next reload shows it.
     async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError>;
 
+    /// False when [`BeadsClient::create`] and [`BeadsClient::edit`] refuse
+    /// metadata with [`BeadsError::Unsupported`]. Then use
+    /// [`crate::BdCli`] for such a write.
+    fn writes_metadata(&self) -> bool {
+        true
+    }
+
     /// Runs `bd update [--title=<title>] [--type=<type>] [--status=<status>]
     /// [--priority=<p>] [--parent=<id>] [--description=<text>]
     /// [--design=<text>] [--acceptance=<text>] [--notes=<text>]
-    /// [--assignee=<name>] [--set-labels=<label>]... -- <id>` with a flag for
-    /// each field of `edit` that is not `None`.
+    /// [--assignee=<name>] [--set-labels=<label>]...
+    /// [--set-metadata=<key>=<value>]... [--unset-metadata=<key>]... -- <id>`
+    /// with a flag for each field of `edit` that is not `None`.
     ///
     /// The client removes the spaces at the start and at the end of the
     /// title, the type, the text fields and the labels. An edit with no

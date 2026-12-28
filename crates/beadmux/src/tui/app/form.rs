@@ -1,9 +1,10 @@
 //! The bead form: a new bead (`+`) and the result of `bd create`, or a
 //! change of the selected bead (`e`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus, NewBead, clean_labels};
+use beadmux_core::promote::{FEATURE_BRANCH_KEY, INHERIT, PROMOTE_KEY, PromoteConfig};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
@@ -47,11 +48,13 @@ pub enum FormField {
     Priority,
     Parent,
     Assignee,
+    Promote,
+    Feature,
     Labels,
 }
 
 impl FormField {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Title,
         Self::Description,
         Self::Design,
@@ -62,6 +65,8 @@ impl FormField {
         Self::Priority,
         Self::Parent,
         Self::Assignee,
+        Self::Promote,
+        Self::Feature,
         Self::Labels,
     ];
 
@@ -75,12 +80,14 @@ impl FormField {
     ];
 
     /// The fields of the right column.
-    pub const PROPERTIES: [Self; 6] = [
+    pub const PROPERTIES: [Self; 8] = [
         Self::Type,
         Self::Status,
         Self::Priority,
         Self::Parent,
         Self::Assignee,
+        Self::Promote,
+        Self::Feature,
         Self::Labels,
     ];
 
@@ -96,6 +103,8 @@ impl FormField {
             Self::Priority => "Priority",
             Self::Parent => "Parent",
             Self::Assignee => "Assignee",
+            Self::Promote => "Promote to",
+            Self::Feature => "Feature",
             Self::Labels => "Labels",
         }
     }
@@ -156,6 +165,13 @@ pub struct BeadForm {
     /// The index of the parent in `parents`. `None`: no parent.
     pub parent: Option<usize>,
     pub assignee: Input,
+    /// The choices of the last stage: [`INHERIT`], the choices of the
+    /// settings, and the value of the bead when the settings do not have it.
+    pub promotes: Vec<String>,
+    /// The index of the last stage in `promotes`.
+    pub promote: usize,
+    /// The feature branch. Blank: the bead has no value of its own.
+    pub feature_branch: Input,
     /// The labels, with a comma between two labels.
     pub labels: Input,
     /// The labels that the most beads of the workspace use, as
@@ -170,7 +186,12 @@ pub struct BeadForm {
 
 impl BeadForm {
     /// An empty form with these parent choices and top labels.
-    fn new(parents: Vec<ParentChoice>, parent: Option<usize>, top_labels: Vec<String>) -> Self {
+    fn new(
+        parents: Vec<ParentChoice>,
+        parent: Option<usize>,
+        top_labels: Vec<String>,
+        promote: &PromoteConfig,
+    ) -> Self {
         Self {
             target: None,
             field: FormField::Title,
@@ -186,6 +207,12 @@ impl BeadForm {
             parents,
             parent,
             assignee: Input::default(),
+            promotes: std::iter::once(INHERIT)
+                .chain(promote.choices())
+                .map(str::to_owned)
+                .collect(),
+            promote: 0,
+            feature_branch: Input::default(),
             labels: Input::default(),
             top_labels,
             description: TextArea::default(),
@@ -269,7 +296,23 @@ impl BeadForm {
             notes: self.notes.value().trim().to_owned(),
             assignee: self.assignee.value().trim().to_owned(),
             labels: clean_labels(&labels),
+            metadata: self.metadata(),
         }
+    }
+
+    /// The metadata of the promotion. A key without a value of the bead is
+    /// not in it.
+    fn metadata(&self) -> BTreeMap<String, String> {
+        let promote = self.promotes.get(self.promote).filter(|_| self.promote > 0);
+        let feature = self.feature_branch.value().trim();
+        let feature = (!feature.is_empty()).then(|| feature.to_owned());
+        [
+            (PROMOTE_KEY, promote.cloned()),
+            (FEATURE_BRANCH_KEY, feature),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+        .collect()
     }
 
     /// The multi-line text field of `field`, if it has one.
@@ -300,6 +343,7 @@ impl BeadForm {
         match field {
             FormField::Title => Some(&mut self.title),
             FormField::Assignee => Some(&mut self.assignee),
+            FormField::Feature => Some(&mut self.feature_branch),
             FormField::Labels => Some(&mut self.labels),
             _ => None,
         }
@@ -421,6 +465,11 @@ impl BeadForm {
                     self.priority = priority;
                 }
             }
+            FormField::Promote if left || right => {
+                let count = self.promotes.len();
+                let step = if right { 1 } else { count - 1 };
+                self.promote = (self.promote + step) % count;
+            }
             FormField::Parent if left || right => self.step_parent(right),
             _ => {}
         }
@@ -494,12 +543,26 @@ fn edit_between(target: &EditTarget, after: &NewBead, status: BeadStatus) -> Bea
         notes: changed(&before.notes, &after.notes),
         assignee: changed(&before.assignee, &after.assignee),
         labels: changed(&before.labels, &after.labels),
+        metadata: before
+            .metadata
+            .keys()
+            .chain(after.metadata.keys())
+            .filter(|key| before.metadata.get(*key) != after.metadata.get(*key))
+            .map(|key| (key.clone(), after.metadata.get(key).cloned()))
+            .collect(),
     }
 }
 
 /// The values with the changes of `edit`. [`NewBead`] has no status: the
 /// caller selects the status of `edit`.
 fn with_edit(values: NewBead, edit: BeadEdit) -> NewBead {
+    let mut metadata = values.metadata;
+    for (key, value) in edit.metadata {
+        match value {
+            Some(value) => metadata.insert(key, value),
+            None => metadata.remove(&key),
+        };
+    }
     NewBead {
         title: edit.title.unwrap_or(values.title),
         issue_type: edit.issue_type.unwrap_or(values.issue_type),
@@ -513,6 +576,7 @@ fn with_edit(values: NewBead, edit: BeadEdit) -> NewBead {
         notes: edit.notes.unwrap_or(values.notes),
         assignee: edit.assignee.unwrap_or(values.assignee),
         labels: edit.labels.unwrap_or(values.labels),
+        metadata,
     }
 }
 
@@ -521,7 +585,7 @@ impl App {
     /// shows the values of that create again.
     pub(super) fn open_new_bead(&mut self) {
         let (parents, parent) = self.parent_choices();
-        let mut form = BeadForm::new(parents, parent, self.top_labels());
+        let mut form = BeadForm::new(parents, parent, self.top_labels(), &self.project.promote);
         if let Some(draft) = self.draft.take() {
             self.fill_form(&mut form, draft);
         }
@@ -549,8 +613,14 @@ impl App {
             notes: text(&bead.notes),
             assignee: text(&bead.assignee),
             labels: bead.labels.clone(),
+            metadata: bead.metadata.clone(),
         };
-        let mut form = BeadForm::new(self.ancestor_choices(&id), None, self.top_labels());
+        let mut form = BeadForm::new(
+            self.ancestor_choices(&id),
+            None,
+            self.top_labels(),
+            &self.project.promote,
+        );
         self.fill_form(&mut form, current);
         form.select_status(status);
         let before = form.values();
@@ -581,6 +651,15 @@ impl App {
                 form.types.len() - 1
             }
         };
+        let value = |key: &str| values.metadata.get(key).filter(|v| !v.is_empty());
+        form.promote = value(PROMOTE_KEY).map_or(0, |value| {
+            let index = form.promotes.iter().position(|p| p == value);
+            index.unwrap_or_else(|| {
+                form.promotes.push(value.clone());
+                form.promotes.len() - 1
+            })
+        });
+        form.feature_branch = Input::new(value(FEATURE_BRANCH_KEY).cloned().unwrap_or_default());
         form.priority = values.priority.min(NewBead::MAX_PRIORITY);
         form.parent = values.parent.map(|id| {
             form.parents
@@ -673,6 +752,9 @@ impl App {
                         None => "Type a title for the new bead.",
                     };
                     self.flash(Level::Info, text);
+                } else if let Some(error) = self.feature_branch_error(&form, &values) {
+                    form.field = FormField::Feature;
+                    self.flash(Level::Warn, error);
                 } else {
                     let status = form.status_choice();
                     self.submit(form.target, values, status, cmds);
@@ -688,6 +770,17 @@ impl App {
             _ => form.edit(key),
         }
         Some(Overlay::BeadForm(form))
+    }
+
+    /// Why the feature branch of `values` is not valid. A value that the bead
+    /// had before does not stop the other changes.
+    fn feature_branch_error(&self, form: &BeadForm, values: &NewBead) -> Option<String> {
+        let branch = values.metadata.get(FEATURE_BRANCH_KEY)?;
+        let before = form.target.as_ref().map(|target| &target.before);
+        if before.and_then(|b| b.metadata.get(FEATURE_BRANCH_KEY)) == Some(branch) {
+            return None;
+        }
+        self.project.promote.check_feature_branch(branch).err()
     }
 
     /// Creates the bead, or changes the bead of `target`. A new bead has no
@@ -710,7 +803,13 @@ impl App {
         if edit.is_empty() {
             self.flash(Level::Info, format!("No change to {id}."));
         } else {
-            self.bead_action(BeadAction::Edit { bead: id, edit }, cmds);
+            self.bead_action(
+                BeadAction::Edit {
+                    bead: id,
+                    edit: Box::new(edit),
+                },
+                cmds,
+            );
         }
     }
 

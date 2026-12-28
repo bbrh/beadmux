@@ -317,6 +317,9 @@ impl BeadsClient for BdCli {
             }
         }
         args.extend(bead.labels.iter().map(|l| label_flag("labels", l)));
+        if !bead.metadata.is_empty() {
+            args.push(format!("--metadata={}", serde_json::json!(bead.metadata)));
+        }
         args.push("--json".to_owned());
         let command = args.join(" ");
         let out = self.run(args).await.map_err(|e| match &bead.parent {
@@ -364,6 +367,10 @@ impl BeadsClient for BdCli {
             Some(labels) => args.extend(labels.iter().map(|l| label_flag("set-labels", l))),
             None => {}
         }
+        args.extend(edit.metadata.iter().map(|(key, value)| match value {
+            Some(value) => format!("--set-metadata={key}={value}"),
+            None => format!("--unset-metadata={key}"),
+        }));
         let parent = edit.parent.clone().flatten();
         let ids = std::slice::from_ref(id);
         self.write(ids, args, Done::Edited(Box::new(edit)))

@@ -45,6 +45,11 @@ providers = ["claude", "codex", "opencode"]  # the providers that bdm reads; onl
 enabled = true          # false: no delegated run starts in this project (bdm delegate, the key O); a .bdm.toml can set false, but not true
 max_workers = 2         # the limit of workers of a delegated run at the same time (1 to 8); a .bdm.toml can only make it lower
 max_attempts = 2        # the limit of starts and retries of one bead in a delegated run (1 to 5); a .bdm.toml can only make it lower
+
+[[promote.stages]]      # the branches that finished work goes through, in order; there is no default stage
+name = "main"           # the name that you select on a bead
+branch = "main"         # the branch
+via = "pr"              # "pr" (the default) or "merge"
 ```
 
 Examples of `ui.terminal_command`:
@@ -165,6 +170,24 @@ higher: use the options `--max-workers` and `--max-attempts` of
 lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
 `.bdm.toml`, with a warning. To keep a project manual at all times, set
 `delegate.enabled = false`.
+
+The `[[promote.stages]]` settings give the stages for the field `Promote to`
+of a bead. Put the first stage first. This example has two stages:
+
+```toml
+[[promote.stages]]
+name = "development"
+branch = "develop"
+via = "merge"
+
+[[promote.stages]]
+name = "main"
+branch = "main"
+via = "pr"
+```
+
+A `.bdm.toml` with stages replaces all stages of the global file. See
+[The promotion of a bead](guide.md#the-promotion-of-a-bead).
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
 

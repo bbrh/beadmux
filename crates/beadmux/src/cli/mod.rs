@@ -21,6 +21,7 @@ mod prs;
 pub(crate) mod result;
 mod review;
 mod send;
+mod set;
 mod wait;
 
 use std::ffi::OsString;
@@ -313,6 +314,25 @@ enum Command {
         #[arg(long, value_name = "BRANCH")]
         base: Option<String>,
     },
+    /// Show or change how far the finished work of a bead goes without a
+    /// question to the operator. Without an option, bdm shows the values,
+    /// also the values from an ancestor. bdm keeps the values in the
+    /// metadata of the bead. A helper session cannot change them.
+    Set {
+        /// The bead id.
+        bead: String,
+        /// The last stage: none, review or the name of a stage of
+        /// promote.stages. inherit removes the value of the bead.
+        #[arg(long, value_name = "STAGE")]
+        promote: Option<String>,
+        /// The branch that gets the work first, before the stages.
+        #[arg(long, value_name = "BRANCH")]
+        feature_branch: Option<String>,
+        /// Remove the feature branch of the bead. A value of an ancestor
+        /// then applies.
+        #[arg(long, conflicts_with = "feature_branch")]
+        no_feature_branch: bool,
+    },
     /// List the open pull requests of the repository with their beads and
     /// agent sessions. bdm runs gh pr list at each run and lists at most 50
     /// pull requests, the newest change first.
@@ -538,6 +558,20 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Pr { target, base } => {
             let ctx = AppContext::load(&options).await?;
             pr::run(&ctx, &target, base).await
+        }
+        Command::Set {
+            bead,
+            promote,
+            feature_branch,
+            no_feature_branch,
+        } => {
+            let ctx = AppContext::load(&options).await?;
+            let changes = set::Changes {
+                promote,
+                feature_branch,
+                no_feature_branch,
+            };
+            set::run(&ctx, &bead, &changes).await
         }
         Command::Prs { json, all } => {
             let ctx = AppContext::load(&options).await?;

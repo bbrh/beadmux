@@ -1,6 +1,6 @@
 //! An in-memory [`BeadsClient`] for tests. Enable the cargo feature `fake`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
@@ -432,6 +432,7 @@ impl BeadsClient for FakeBeadsClient {
         created.notes = text(new.notes);
         created.assignee = text(new.assignee);
         created.labels = new.labels;
+        created.metadata = new.metadata;
         created.created_at = now;
         created.updated_at = now;
         if let Some(parent) = new.parent {
@@ -612,6 +613,12 @@ fn edit_fields(edit: &BeadEdit, f: Fields<'_>) {
     if let Some(labels) = &edit.labels {
         f.labels.clone_from(labels);
     }
+    for (key, value) in &edit.metadata {
+        match value {
+            Some(value) => f.metadata.insert(key.clone(), value.clone()),
+            None => f.metadata.remove(key),
+        };
+    }
     *f.updated_at = Utc::now();
 }
 
@@ -666,6 +673,7 @@ struct Fields<'a> {
     acceptance_criteria: &'a mut Option<String>,
     notes: &'a mut Option<String>,
     labels: &'a mut Vec<String>,
+    metadata: &'a mut BTreeMap<String, String>,
     status: &'a mut BeadStatus,
     assignee: &'a mut Option<String>,
     updated_at: &'a mut DateTime<Utc>,
@@ -685,6 +693,7 @@ impl<'a> Fields<'a> {
             acceptance_criteria: &mut b.acceptance_criteria,
             notes: &mut b.notes,
             labels: &mut b.labels,
+            metadata: &mut b.metadata,
             status: &mut b.status,
             assignee: &mut b.assignee,
             updated_at: &mut b.updated_at,
@@ -704,6 +713,7 @@ impl<'a> Fields<'a> {
             acceptance_criteria: &mut d.acceptance_criteria,
             notes: &mut d.notes,
             labels: &mut d.labels,
+            metadata: &mut d.metadata,
             status: &mut d.status,
             assignee: &mut d.assignee,
             updated_at: &mut d.updated_at,
@@ -758,6 +768,7 @@ pub fn detail_from_bead(bead: &Bead, all: &[Bead]) -> BeadDetail {
         updated_at: bead.updated_at,
         closed_at: bead.closed_at,
         close_reason: bead.close_reason.clone(),
+        metadata: bead.metadata.clone(),
     }
 }
 
@@ -784,6 +795,7 @@ pub fn bead(id: &str, title: &str) -> Bead {
         updated_at: time,
         closed_at: None,
         close_reason: None,
+        metadata: BTreeMap::new(),
     }
 }
 
@@ -1078,6 +1090,7 @@ mod tests {
             notes: String::new(),
             assignee: " alice ".to_owned(),
             labels: vec!["ui".to_owned(), " core".to_owned()],
+            metadata: [("key".to_owned(), "value".to_owned())].into(),
         };
         let first = client.create(&child).await.unwrap();
         let second = client.create(&child).await.unwrap();
@@ -1108,6 +1121,7 @@ mod tests {
             (Some("Plan"), Some("Check"), None, Some("alice"))
         );
         assert_eq!(made.labels, ["core", "ui"]);
+        assert_eq!(made.metadata["key"], "value");
         assert_eq!((made.issue_type.as_str(), made.priority), ("bug", 0));
         assert_eq!(made.status, BeadStatus::Open);
         assert_eq!(
@@ -1173,6 +1187,7 @@ mod tests {
             notes: Some("Note".to_owned()),
             assignee: Some("bob".to_owned()),
             labels: Some(vec!["b".to_owned(), "a".to_owned()]),
+            metadata: [("key".to_owned(), Some("value".to_owned()))].into(),
         };
         client.edit(&id, &edit).await.unwrap();
         let listed = client.list_all().await.unwrap();
@@ -1205,6 +1220,7 @@ mod tests {
             (Some("Plan"), Some("Check"), Some("Note"), Some("bob"))
         );
         assert_eq!(shown.labels, ["a", "b"]);
+        assert_eq!(shown.metadata["key"], "value");
 
         let remove = BeadEdit {
             parent: Some(None),
@@ -1212,6 +1228,7 @@ mod tests {
             design: Some(String::new()),
             assignee: Some(String::new()),
             labels: Some(Vec::new()),
+            metadata: [("key".to_owned(), None)].into(),
             ..BeadEdit::default()
         };
         client.edit(&id, &remove).await.unwrap();
@@ -1226,7 +1243,7 @@ mod tests {
             (made.design.as_deref(), made.assignee.as_deref()),
             (None, None)
         );
-        assert!(made.labels.is_empty());
+        assert!(made.labels.is_empty() && made.metadata.is_empty());
         assert_eq!(
             made.notes.as_deref(),
             Some("Note"),

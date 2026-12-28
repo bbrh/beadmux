@@ -529,6 +529,9 @@ impl BeadsClient for HttpClient {
 
     async fn create(&self, bead: &NewBead) -> Result<BeadId, BeadsError> {
         let bead = bead.checked()?;
+        if !bead.metadata.is_empty() {
+            return Err(no_metadata());
+        }
         let mut body = json!({
             "actor": self.actor(),
             "title": bead.title,
@@ -564,8 +567,15 @@ impl BeadsClient for HttpClient {
         Ok(created.id)
     }
 
+    fn writes_metadata(&self) -> bool {
+        false
+    }
+
     async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> Result<(), BeadsError> {
         let edit = edit.checked()?;
+        if !edit.metadata.is_empty() {
+            return Err(no_metadata());
+        }
         let mut patch = Map::new();
         if let Some(title) = &edit.title {
             patch.insert("title".to_owned(), Value::String(title.clone()));
@@ -612,6 +622,12 @@ impl BeadsClient for HttpClient {
                 None => e,
             })
     }
+}
+
+/// The client does not write metadata through `bd serve`. The caller uses
+/// [`crate::BdCli`] for such a write.
+fn no_metadata() -> BeadsError {
+    BeadsError::Unsupported("write the metadata of a bead through bd serve".to_owned())
 }
 
 /// Reads the journal every [`EVENTS_POLL`]. The first read gives the head,

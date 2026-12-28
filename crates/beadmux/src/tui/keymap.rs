@@ -629,7 +629,8 @@ pub const FORM_STATUS_HINTS: &[(&str, &str)] =
 pub const FORM_PRIORITY_HINTS: &[(&str, &str)] =
     &[("←→", "change"), ("0-4", "set"), ("tab ↑↓", "field")];
 
-/// The hints while the parent field of the bead form is active.
+/// The hints while the parent field or the promotion field of the bead form
+/// is active.
 pub const FORM_PARENT_HINTS: &[(&str, &str)] = &[("←→", "change"), ("tab ↑↓", "field")];
 
 /// The hint of `⏎` in the form for a new bead.

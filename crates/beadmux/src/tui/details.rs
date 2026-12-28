@@ -6,6 +6,8 @@ use chrono::{DateTime, Utc};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::promotion;
+
 use super::app::{App, LoadedDetail, PROJECT_ID, PrItem};
 use super::mark::AgentMark;
 use super::text::{self, DocLine};
@@ -65,6 +67,7 @@ fn document(app: &App, id: &BeadId) -> Vec<DocLine> {
         .map(AsRef::as_ref);
     let mut out = Vec::new();
     meta(&mut out, bead, loaded, tree);
+    promotion(&mut out, app, bead, tree);
     if let Some(Some(Err(error))) = entry.map(|e| e.data.as_ref()) {
         out.push(DocLine::new(vec![Span::styled(
             format!("Cannot load the details: {error}"),
@@ -169,6 +172,25 @@ fn meta(
     let reason = detail.map_or(&bead.close_reason, |d| &d.close_reason);
     if let Some(reason) = reason.as_deref().filter(|r| !r.is_empty()) {
         out.push(field("reason", vec![Span::raw(reason.to_owned())]));
+    }
+}
+
+/// The last stage and the feature branch, when the bead or an ancestor has
+/// them.
+fn promotion(out: &mut Vec<DocLine>, app: &App, bead: &Bead, tree: &BeadTree<AgentMark>) {
+    let ancestors = tree.ancestors(&bead.id);
+    let chain = std::iter::once(bead).chain(ancestors.into_iter().filter_map(|id| tree.bead(id)));
+    for row in promotion::rows(&app.project.promote, chain) {
+        let style = if row.error {
+            theme::error()
+        } else {
+            Style::new()
+        };
+        let mut value = vec![Span::styled(row.text, style)];
+        if let Some(from) = row.from {
+            value.push(Span::styled(format!("  from {from}"), theme::dim()));
+        }
+        out.push(field(row.label, value));
     }
 }
 
