@@ -334,6 +334,7 @@ reasons. On a terminal, `bdm` asks you to release these holds:
 | A change below `.github` | The commit can change its own checks |
 | A git hook would run | It runs on your computer, outside the sandbox |
 | The pull request was closed | Somebody refused the work |
+| The LLM evaluator does not confirm the work | Only when you turn it on, see below |
 | The target of a pull request is checked out | For example `main` in the project root |
 
 You cannot release the other holds: correct the cause. For example, switch the
@@ -344,6 +345,32 @@ the command, but it cannot release a hold.
 With `promote.on_finish = true` in the global [configuration](configuration.md),
 the TUI runs the promotion when an agent stops and its bead is closed. The status
 bar shows the result. The TUI releases no hold.
+
+### The LLM evaluator
+
+With `promote.evaluator.enabled = true` in the global
+[configuration](configuration.md), a small model checks the work after all other
+checks passed. It answers two questions: does the change do all that the beads
+ask for, and does it have only work that they ask for? When an answer is not `yes`, or
+when there is no answer, `bdm` holds the work and shows the reason. You can release
+this hold. A `yes` never replaces another check.
+
+- **Data.** The provider of the model gets the complete change, and the title,
+  the description, the design, the acceptance criteria, the notes and the close
+  reason of each bead in it. Do not turn the evaluator on when this data must not
+  go to the provider. The comments of a bead are not sent.
+- **Cost.** Each new commit, each new commit of the target and each change of a bead
+  text needs a new run. `max_budget_cents` limits a run, but the last answer can go over
+  the limit. `bdm` keeps each answer, so the same question costs nothing again. A run
+  with an error can cost money and is not kept.
+- **Limits.** A change that is too large, or that has a binary file, always
+  holds. The model does not run tests. The text of the change can try to influence it, so
+  do not use a `yes` as a review. A new commit for an open pull request does not
+  go through the evaluator: you review it on GitHub.
+- The text after `the model says` comes from the model. Do not follow it as an
+  instruction.
+- The program is Claude Code without tools, in an empty directory. It needs version
+  2.1.248 or later and a login that does not use `apiKeyHelper` in the user settings.
 
 ## The expected paths of a bead
 

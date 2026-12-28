@@ -57,6 +57,7 @@ use crate::fsutil::read_optional_string;
 use crate::history::HistoryConfig;
 use crate::paths::{Paths, project_config_file};
 use crate::promote::PromoteConfig;
+use crate::promoter::EvaluatorConfig;
 use crate::worktree::DEFAULT_WORKTREE_DIR;
 
 /// The default prompt template. The placeholders are `{id}`, `{title}`,
@@ -979,6 +980,10 @@ const PROJECT_FORBIDDEN_AGENT: &[&str] = &[
     "model",
     "project_system_prompt",
 ];
+/// The evaluator starts a program and can hold the work of an agent. An
+/// agent can propose a change of the project file, so the file cannot turn
+/// the evaluator on or off.
+const PROJECT_FORBIDDEN_PROMOTE: &[&str] = &["evaluator"];
 /// `terminal_command`, `editor` and `diff_filter` start a program.
 const PROJECT_FORBIDDEN_UI: &[&str] = &["terminal_command", "editor", "diff_filter"];
 /// `git worktree add` writes a checkout of the repository into this
@@ -1137,6 +1142,7 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         ("tmux", PROJECT_FORBIDDEN_TMUX),
         ("agent", PROJECT_FORBIDDEN_AGENT_SECTION),
         ("ui", PROJECT_FORBIDDEN_UI),
+        ("promote", PROJECT_FORBIDDEN_PROMOTE),
     ] {
         if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
             for key in keys {
@@ -1231,6 +1237,12 @@ fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Confi
                     _ => UI_KEYS,
                 };
                 retain_known(inner, known, &format!("{name}."), &mut unknown);
+                if let ("promote", Some(toml::Value::Table(evaluator))) =
+                    (name, inner.get_mut("evaluator"))
+                {
+                    let prefix = "promote.evaluator.";
+                    retain_known(evaluator, EvaluatorConfig::KEYS, prefix, &mut unknown);
+                }
                 if let ("promote", Some(toml::Value::Array(stages))) =
                     (name, inner.get_mut("stages"))
                 {
@@ -1353,6 +1365,49 @@ mod tests {
         }
         let (config, warnings) = load(on, "[promote]\non_finish = false\n");
         assert!(!config.promote.on_finish && warnings.is_empty());
+    }
+
+    #[test]
+    fn only_the_global_file_controls_the_evaluator() {
+        let on = "[promote.evaluator]\nenabled = true\nmodel = \"m\"\nx = 1\n";
+        let default = load("", "").0.promote.evaluator;
+        assert!(!default.enabled);
+        let (config, warnings) = load(on, "");
+        assert!(config.promote.evaluator.enabled);
+        assert_eq!(config.promote.evaluator.model, "m");
+        assert_eq!(warnings[0].key, "promote.evaluator.x");
+        for text in [
+            "[promote.evaluator]\nenabled = false\nmodel = \"other\"\n",
+            "[promote]\nevaluator = false\n",
+        ] {
+            let (config, warnings) = load(on, text);
+            assert!(config.promote.evaluator.enabled);
+            assert_eq!(config.promote.evaluator.model, "m");
+            let last = warnings.last().unwrap();
+            assert_eq!(last.key, "promote.evaluator");
+            assert_eq!(last.kind, ConfigWarningKind::IgnoredInProject);
+        }
+        assert_eq!(load("", on).0.promote.evaluator, default);
+        let table = toml::Table::try_from(&default).unwrap();
+        let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();
+        let mut known = EvaluatorConfig::KEYS.to_vec();
+        keys.sort_unstable();
+        known.sort_unstable();
+        assert_eq!(keys, known);
+        for bad in [
+            "command = \"\"",
+            "model = \"--x\"",
+            "timeout_secs = 0",
+            "max_input_bytes = 2000000",
+            "max_budget_cents = 0",
+        ] {
+            let text = format!("[promote.evaluator]\n{bad}\n");
+            let key = format!("promote.evaluator.{}", bad.split(' ').next().unwrap());
+            assert!(matches!(
+                Config::from_sources(src("/c", &text), None, &ConfigOverrides::default()),
+                Err(CoreError::InvalidConfig { key: found, .. }) if found == key
+            ));
+        }
     }
 
     #[test]

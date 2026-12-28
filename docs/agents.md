@@ -24,7 +24,8 @@
 - A project session of Claude Code gets the plugin `bdm` with the skill
   `/bdm:harvest`, which brings the finished work of the agent sessions to
   the end (see [guide.md](guide.md#the-project-root)). For a session with a
-  confirmed stage, the skill runs `bdm promote --json`. It reports the holds
+  confirmed stage, the skill runs `bdm promote --json`. It reports the holds,
+  also the hold `evaluator` of the [LLM evaluator](guide.md#the-llm-evaluator),
   and never releases one. The launch key
   `plugin_dir_args` of the agent definition gives the plugin directory to
   the agent, with the placeholder `{path}`. The built-in definition of

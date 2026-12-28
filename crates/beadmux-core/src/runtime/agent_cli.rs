@@ -21,9 +21,17 @@ pub(super) async fn agent_output(
     limit: Duration,
 ) -> io::Result<Output> {
     let mut child = Command::new(command);
+    child.args(args).current_dir(dir);
+    output_of(child, stdin, limit).await
+}
+
+/// [`agent_output`] for a command that the caller prepared.
+pub(crate) async fn output_of(
+    mut child: Command,
+    stdin: Option<&str>,
+    limit: Duration,
+) -> io::Result<Output> {
     child
-        .args(args)
-        .current_dir(dir)
         .stdin(match stdin {
             Some(_) => Stdio::piped(),
             None => Stdio::null(),
