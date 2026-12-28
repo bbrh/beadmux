@@ -13,6 +13,7 @@
 
 mod host;
 mod ledger;
+mod origin;
 mod repo;
 
 use std::fmt;
@@ -28,7 +29,8 @@ use crate::runtime::{SessionView, locks};
 use crate::session::model::AgentStatus;
 use crate::worktree::WorktreeState;
 use host::{CommitChecks, PullState};
-use ledger::{Carried, Ledger, Owner, Pull};
+use ledger::{Carried, Ledger, Own, Owner, Pull};
+use origin::Session;
 use repo::{Newest, PUSH_HOOKS, REF_HOOKS, Repo};
 
 /// The time limit of [`run`] for a caller that must end, for example the TUI.
@@ -67,17 +69,28 @@ pub struct Work {
     /// The files with a change that is not committed.
     uncommitted: u32,
     paths: PathState,
+    /// The head of the branch at the start of the session.
+    start: Option<String>,
+    /// The other sessions with a session branch.
+    others: Vec<Session>,
 }
 
 impl Work {
     /// The work of `view` after [`crate::runtime::Runtime::refresh_worktrees`].
-    pub fn new(view: &SessionView, bead: BeadFacts) -> std::result::Result<Self, CoreError> {
+    /// `sessions` has all sessions of the workspace.
+    pub fn new(
+        view: &SessionView,
+        bead: BeadFacts,
+        sessions: &[SessionView],
+    ) -> std::result::Result<Self, CoreError> {
         let session = &view.session;
-        let tree = session.worktree.as_ref();
-        let branch = tree.map(|tree| tree.branch.clone()).unwrap_or_default();
-        if branch.is_empty() || session.bead_id.is_empty() || session.is_review() {
-            return Err(CoreError::NoPromotion(session.name.clone()));
-        }
+        let own =
+            Session::new(session).ok_or_else(|| CoreError::NoPromotion(session.name.clone()))?;
+        let others = sessions
+            .iter()
+            .filter(|other| other.session.name != session.name)
+            .filter_map(|other| Session::new(&other.session))
+            .collect();
         let counts = match &view.worktree_state {
             Some(WorktreeState::Known(counts)) => Some(counts),
             Some(WorktreeState::Unknown) | None => None,
@@ -85,12 +98,14 @@ impl Work {
         Ok(Self {
             bead_id: session.bead_id.clone(),
             bead,
-            branch,
+            branch: own.branch,
             promotion: session.promotion.clone().filter(|p| !p.is_none()),
             status: view.status,
             head: counts.and_then(|counts| counts.head.clone()),
             uncommitted: counts.map(|counts| counts.uncommitted()).unwrap_or(0),
             paths: view.path_state(),
+            start: own.start,
+            others,
         })
     }
 
@@ -400,7 +415,8 @@ struct Ready {
     base: String,
     /// The tree of the merge.
     tree: String,
-    own: Option<Owner>,
+    /// The step starts at a session branch.
+    at_start: bool,
     carried: Carried,
     ledger: Ledger,
 }
@@ -575,7 +591,21 @@ async fn check<R: Runner>(
     })
     .await?;
     let commits = repo.range(&base, commit).await?;
-    let own = at_start.then(|| Owner::new(&work.bead_id, promotion));
+    let own = if at_start {
+        let session = Session {
+            owner: Owner::new(&work.bead_id, Some(promotion)),
+            branch: work.branch.clone(),
+            start: work.start.clone(),
+        };
+        let origins =
+            origin::origins(&repo, &session, &work.others, &base, commit, &commits).await?;
+        Some(Own {
+            owner: session.owner,
+            origins,
+        })
+    } else {
+        None
+    };
     let mut carried = ledger.carried(&commits, own.as_ref(), &step.branch);
     if !carried.unknown.is_empty()
         && add_merged(&repo, &mut ledger, source, &carried.unknown).await?
@@ -583,8 +613,8 @@ async fn check<R: Runner>(
         save(&ledger, place).await?;
         carried = ledger.carried(&commits, own.as_ref(), &step.branch);
     }
-    // The branch of a stage must have the work of this bead, so that a session
-    // without work does not move the work of others.
+    // The source must have work of this bead, so that a session without work
+    // does not move the work of others.
     if !carried
         .owners
         .iter()
@@ -669,7 +699,7 @@ async fn check<R: Runner>(
         local,
         base,
         tree,
-        own,
+        at_start,
         carried,
         ledger,
     };
@@ -745,9 +775,8 @@ impl Ready {
     /// brings the work to the target, to the ledger. A range with an unknown
     /// commit gives no owner to `merge`, so a later stage holds again.
     async fn keep(&mut self, place: &Place, merge: Option<&String>) -> Result<()> {
-        if let Some(own) = &self.own {
-            self.ledger
-                .add(std::slice::from_ref(own), &self.carried.own);
+        for (commit, owners) in &self.carried.made {
+            self.ledger.add(owners, std::slice::from_ref(commit));
         }
         if let Some(merge) = merge
             && self.carried.unknown.is_empty()
@@ -804,7 +833,7 @@ async fn move_work<R: Runner>(
         title: work.bead.title.clone(),
         description: work.bead.description.clone(),
     };
-    if ready.own.is_none() {
+    if !ready.at_start {
         let beads: Vec<&str> = ready
             .carried
             .owners

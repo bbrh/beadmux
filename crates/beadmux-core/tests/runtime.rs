@@ -360,6 +360,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         owner: None,
         promotion: None,
         paths: None,
+        start_commit: None,
     }
 }
 
@@ -2375,6 +2376,8 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     );
     let stored = env.store().load().expect("load");
     assert_eq!(stored[0].worktree.as_ref(), Some(&worktree));
+    let start = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    assert_eq!(stored[0].start_commit.as_ref(), Some(&start));
 
     // A second session gets its own worktree and branch.
     let second = runtime
@@ -2388,6 +2391,9 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     assert_eq!(second_tree.branch, "bead/t.1-2");
 
     // Stop keeps the worktree. A new start on the name uses it again.
+    std::fs::write(tree.join("work.txt"), "work").expect("write");
+    git(&tree, &["add", "work.txt"]);
+    git(&tree, &["commit", "-q", "-m", "work"]);
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     runtime.stop_agent("bdm-t_1-2").await.expect("stop");
     assert!(tree.is_dir());
@@ -2398,6 +2404,7 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
         .view;
     assert_eq!(again.session.name, "bdm-t_1");
     assert_eq!(again.session.worktree.as_ref(), Some(&worktree));
+    assert_eq!(again.session.start_commit, Some(start));
 
     // A resume needs the old directory.
     let moved = env.root.join("moved-tree");

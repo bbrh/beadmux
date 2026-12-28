@@ -129,6 +129,8 @@ pub(crate) struct Prepared {
     pub worktree: Worktree,
     /// The project root inside the worktree.
     pub workdir: PathBuf,
+    /// The worktree existed before the start.
+    pub reused: bool,
 }
 
 /// The git state of the worktree of a session.
@@ -262,6 +264,7 @@ pub(crate) async fn prepare(
         let (path, listed) = (path.clone(), listed.clone());
         blocking(move || Ok(existing_at(&path, &listed))).await?
     };
+    let reused = matches!(found, Existing::Worktree(_));
     let branch = match found {
         Existing::Missing => {
             add(
@@ -298,7 +301,15 @@ pub(crate) async fn prepare(
     };
     let project_root = project_root.to_path_buf();
     let chosen = chosen.is_some();
-    blocking(move || workdir_in(&project_root, &toplevel, path, branch, chosen)).await
+    let made = move || workdir_in(&project_root, &toplevel, path, branch, chosen);
+    let prepared = blocking(made).await?;
+    Ok(Prepared { reused, ..prepared })
+}
+
+/// The head commit of the local branch `branch`.
+pub(crate) async fn local_head(project_root: &Path, branch: &str) -> Result<Option<String>> {
+    let found = find_branch(project_root, branch).await?;
+    Ok(found.and_then(|(oid, local)| local.then_some(oid)))
 }
 
 /// Makes the detached worktree of a review session in the directory
@@ -682,6 +693,7 @@ fn workdir_in(
             chosen,
         },
         workdir,
+        reused: false,
     })
 }
 
@@ -1968,6 +1980,21 @@ prunable gitdir file points to non-existent location
             ["topic", "main", "release"]
         );
         assert_eq!(base_branch(&root, None).await.unwrap(), "main");
+    }
+
+    #[tokio::test]
+    async fn a_start_reads_the_local_head_and_sees_a_worktree_that_existed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let first = prepare(&root, default_dir(), "bdm-x", "x", None, None);
+        let first = first.await.unwrap();
+        assert!(!first.reused);
+        let again = prepare(&root, default_dir(), "bdm-x", "x", None, None);
+        assert!(again.await.unwrap().reused);
+        let head = local_head(&root, &first.worktree.branch).await.unwrap();
+        let main = base_head(&root, "main").await.unwrap().commit;
+        assert_eq!(head, Some(main));
+        assert_eq!(local_head(&root, "bead/none").await.unwrap(), None);
     }
 
     #[tokio::test]

@@ -177,7 +177,7 @@ beadmux/
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── promote.rs      # the stages and the promotion of a bead (8.25)
 │   │       ├── expected.rs     # the expected paths of a bead and the state of the changes (8.26)
-│   │       ├── promoter/       # the move of finished work to the next stage (8.27): the checks and the step (mod.rs), the git calls (repo.rs), the checks and the pull requests on GitHub (host.rs), the owners of the commits (ledger.rs)
+│   │       ├── promoter/       # the move of finished work to the next stage (8.27): the checks and the step (mod.rs), the git calls (repo.rs), the checks and the pull requests on GitHub (host.rs), the owners of the commits (ledger.rs), the beads of the commits on a session branch (origin.rs)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
@@ -5472,7 +5472,8 @@ start of picked beads, `bdm start --json` and a start without a terminal ask
 nothing. Then the record gets the base and the stage `none`, and the start
 gives `StartWarning::StageNotConfirmed`.
 
-**The record.** `AgentSession::promotion` keeps the values. A change of the
+**The record.** `AgentSession::promotion` keeps the values, and
+`AgentSession::start_commit` the head of the session branch at the start (8.27). A change of the
 metadata or of the settings does not change it, and a resume keeps it. Only a
 new start gives a new confirmation. The worktree check, the diff view, the
 branch review and the pull request (8.9, 8.15, 8.17) use the base of the
@@ -5645,7 +5646,8 @@ All steps then use the commit `WorktreeCounts::head`:
    merged pull request on GitHub had the commit. The text of the bead does not count.
 4. The target branch: it exists, it has no diverged branch on `origin`, and
    no worktree has it checked out.
-5. The owners of the commits that the target does not have (see below).
+5. The owners of the commits that the target does not have, for a session branch
+   and for a stage (see below).
 6. A change of a file below `.github/` in one of these commits, also when a
    later commit takes it back.
 7. The merge, with `git merge-tree`. It needs no checkout. A merge driver of the git
@@ -5683,21 +5685,71 @@ agent must not run on the host outside a sandbox. It reads
   between two stages has the title `Promote <source> to <target>` and names
   the beads.
 
-**The owners of the commits.** A step between two stages moves all commits of
-the source branch. Thus each bead in it must permit the target. The ledger
-`promotions.json` keeps the owners on the host (10.1): for each commit that a
-promotion moved, the bead, the confirmed stage and its route. It stays when
-the session is removed. A commit message is no proof.
+**The owners of the commits.** A step moves all commits of the source that
+the target does not have. Thus each bead in them must permit the target. A
+commit message and an author are no proof.
 
-- A commit without an owner gives `unknown_commits`. Examples are a commit that the
-  operator made, and the work of a pull request that `bdm pr` or a merge
-  train opened.
-- An owner whose route does not have the target gives `beads_refuse`.
-- A squash merge or a rebase merge makes new commits on GitHub. They get the
-  owners of the pull request when a promotion opened it, and GitHub names the
-  merge commit. For a rebase merge, the other commits must have the same
-  changes as a commit of the pull request.
-- A new confirmation for the same bead replaces its old entry of a commit.
+The ledger `promotions.json` keeps the owners on the host (10.1): for each
+commit that a promotion moved, the bead, the confirmed stage and its route. It
+stays when the session is removed. Between two stages, only the ledger counts.
+On a session branch, a commit with an entry has the owners of the entry. For the
+present bead, its present confirmation replaces the old one.
+
+A session branch can also contain work of another bead without an entry: a
+dependent bead of a delegated run starts at the commit of its blocker (8.21), and
+an agent can merge another branch. `promoter::origin` finds the beads of these
+commits from the session records and the local branches:
+
+- `AgentSession::start_commit` is the head of the session branch at the start,
+  before the agent runs. A start in the worktree of the record that it replaces
+  keeps the old value. A resume keeps it too.
+- A session made a commit **for sure** when the commit is on the first-parent line
+  of its branch after the start commit. The branch must still contain the start
+  commit.
+- A session **can** have made each commit of its branch after the start commit.
+  Without a start commit (an old record), this is each commit of the branch.
+  Without the branch, it is each commit of the range after the start commit.
+
+| Commit | Owners |
+| --- | --- |
+| The promoted session or another session of its bead made it for sure | The bead. |
+| A session of another bead can have made it | Also this bead. It must permit the target, else `beads_refuse`. |
+| No session made it for sure | Not known: `unknown_commits`. Examples are the commits before the start of a session whose blocker has no record, a merge of a branch without a record, and the work of a record without a start commit. |
+| A branch below `bead/` that has no session record contains it | Not known: `unknown_commits`. |
+
+Thus a blocker does not need the permission of a dependent bead: its commits are
+before the start commit of that session. When another agent merged the
+branch of the blocker after its start, both beads can have made the commits, and
+both must permit the target.
+
+The ledger gets all owners of a known commit, also after a release. It gets no
+entry for a commit that is not known. Thus a later stage asks again. A new
+confirmation for a bead replaces its old entry of a commit.
+
+GitHub makes new commits at a squash merge or a rebase merge. They get the owners
+of the pull request when a promotion opened it, and GitHub names the merge
+commit. For a rebase merge, the other commits must have the same changes as a
+commit of the pull request. The work of a pull request that `bdm pr` or a merge
+train opened, and a commit that the operator made on a stage, give
+`unknown_commits`.
+
+An agent can write each branch below `bead/`, also of another bead. These cases
+are not visible, and the work counts as work of the present bead:
+
+- An agent copies a change: `git cherry-pick`, a squash, a rebase, or the same
+  text in a new commit.
+- An agent moves its branch forward to commits of another bead without a
+  merge commit (a fast-forward), and no session record or branch shows
+  their origin. For example, the other session was removed with its
+  branch, or an agent moved the other branch back.
+- The session of the other bead was removed and started again on the same branch.
+  Then its record has a later start commit, and an agent of a different session made
+  a fast-forward to the earlier commits.
+- A change of a branch between the check and the move. The move itself uses only
+  the checked commit.
+
+An agent can also cause a hold: it can make a branch below `bead/` at the commits
+of another bead, or delete a branch. A hold is releasable and moves nothing.
 
 **The holds.** The operator can release these holds: `paths_not_set`,
 `unknown_commits`, `beads_refuse`, `workflows`, `hooks`,
@@ -7663,7 +7715,7 @@ escape applies to the system prompt of a project session.
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
-| Unit | The promotion of finished work (8.27): each hold, the release, the merge, the pull request, the wait, and the owners of the commits after a squash merge and a rebase merge. | Temporary git repositories with a local bare `origin`, and a fake `gh` script. The tests use no network. |
+| Unit | The promotion of finished work (8.27): each hold, the release, the merge, the pull request, the wait, the owners of the commits after a squash merge and a rebase merge, and the beads of the commits on a session branch: a blocker, a merged branch, a deleted branch and an old record. | Temporary git repositories with a local bare `origin`, and a fake `gh` script. The tests use no network. |
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |

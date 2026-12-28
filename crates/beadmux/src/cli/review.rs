@@ -301,6 +301,7 @@ mod tests {
                 owner: None,
                 promotion: None,
                 paths: None,
+                start_commit: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,

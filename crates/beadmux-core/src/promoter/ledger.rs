@@ -6,13 +6,15 @@
 //! record is gone. The caller holds the lock of the promotions, so a read and
 //! the write after it are one step.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::origin::Origin;
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, read_optional};
-use crate::promote::{RouteStep, SessionPromotion};
+use crate::promote::{NONE, RouteStep, SessionPromotion};
 
 /// The version of the file that this program writes.
 const VERSION: u32 = 1;
@@ -28,15 +30,20 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub fn new(bead: &str, promotion: &SessionPromotion) -> Self {
+    /// Without a promotion, the bead permits no stage.
+    pub fn new(bead: &str, promotion: Option<&SessionPromotion>) -> Self {
+        let (to, route) = match promotion {
+            Some(promotion) => (promotion.to.clone(), promotion.route.clone()),
+            None => (NONE.to_owned(), Vec::new()),
+        };
         Self {
             bead: bead.to_owned(),
-            to: promotion.to.clone(),
-            route: promotion.route.clone(),
+            to,
+            route,
         }
     }
 
-    fn permits(&self, branch: &str) -> bool {
+    pub fn permits(&self, branch: &str) -> bool {
         self.route.iter().any(|step| step.branch == branch)
     }
 }
@@ -74,10 +81,17 @@ pub(super) struct Carried {
     pub owners: Vec<Owner>,
     /// The beads whose confirmed stage does not permit the target.
     pub refused: Vec<String>,
-    /// The commits of the session branch that belong to its bead.
-    pub own: Vec<String>,
-    /// The commits without an entry.
+    /// The commits of the session branch for the ledger, with their beads.
+    pub made: Vec<(String, Vec<Owner>)>,
+    /// The commits whose bead `bdm` does not know for sure.
     pub unknown: Vec<String>,
+}
+
+/// The bead of a session branch, and the beads of the commits on the branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Own {
+    pub owner: Owner,
+    pub origins: HashMap<String, Origin>,
 }
 
 impl Ledger {
@@ -118,34 +132,43 @@ impl Ledger {
     /// `target`. A commit can have more than one bead: then each one must
     /// permit the target.
     ///
-    /// `own` is the bead of a session branch. The commits of the branch
-    /// without an entry belong to it, and its present confirmation replaces
-    /// an older one. Between two stages, `own` is `None`.
-    pub fn carried(&self, commits: &[String], own: Option<&Owner>, target: &str) -> Carried {
+    /// `own` is given for a session branch. An entry of the ledger wins over
+    /// the origin of the commit, and the present confirmation of the bead
+    /// replaces its older one. Between two stages, `own` is `None`.
+    pub fn carried(&self, commits: &[String], own: Option<&Own>, target: &str) -> Carried {
         let mut found = Carried::default();
         for commit in commits {
-            let mut owners: Vec<&Owner> = self
+            let mut owners: Vec<Owner> = self
                 .entries
                 .iter()
                 .filter(|entry| entry.commits.contains(commit))
-                .map(|entry| &entry.owner)
-                .filter(|owner| own.is_none_or(|own| own.bead != owner.bead))
+                .map(|entry| entry.owner.clone())
                 .collect();
-            if owners.is_empty() {
-                match own {
-                    Some(own) => {
-                        found.own.push(commit.clone());
-                        owners.push(own);
+            let mut known = !owners.is_empty();
+            if let Some(own) = own {
+                if known {
+                    for owner in &mut owners {
+                        if owner.bead == own.owner.bead {
+                            owner.clone_from(&own.owner);
+                        }
                     }
-                    None => found.unknown.push(commit.clone()),
+                } else if let Some(origin) = own.origins.get(commit) {
+                    known = origin.known;
+                    owners.clone_from(&origin.owners);
                 }
+                if known {
+                    found.made.push((commit.clone(), owners.clone()));
+                }
+            }
+            if !known {
+                found.unknown.push(commit.clone());
             }
             for owner in owners {
                 if !owner.permits(target) && !found.refused.contains(&owner.bead) {
                     found.refused.push(owner.bead.clone());
                 }
-                if !found.owners.contains(owner) {
-                    found.owners.push(owner.clone());
+                if !found.owners.contains(&owner) {
+                    found.owners.push(owner);
                 }
             }
         }
@@ -236,11 +259,28 @@ mod tests {
         ledger.add(&[owner("a", &["develop"])], &list(&["1"]));
         ledger.add(&[owner("b", &["develop"])], &list(&["2"]));
         let own = owner("a", &["develop", "main"]);
-        let found = ledger.carried(&list(&["1", "3"]), Some(&own), "main");
+        let origin = |known, owners: &[&Owner]| Origin {
+            owners: owners.iter().map(|owner| (*owner).clone()).collect(),
+            known,
+        };
+        let branch = Own {
+            owner: own.clone(),
+            origins: [
+                ("3".to_owned(), origin(true, &[&own])),
+                ("4".to_owned(), origin(false, &[&owner("c", &[])])),
+            ]
+            .into(),
+        };
+        let found = ledger.carried(&list(&["1", "3"]), Some(&branch), "main");
         assert_eq!(found.owners, std::slice::from_ref(&own));
         assert!(found.refused.is_empty() && found.unknown.is_empty());
-        let found = ledger.carried(&list(&["2", "3"]), Some(&own), "main");
+        let found = ledger.carried(&list(&["2", "3"]), Some(&branch), "main");
         assert_eq!(found.refused, ["b"]);
+        // A commit that is not known gets no entry.
+        let found = ledger.carried(&list(&["3", "4", "5"]), Some(&branch), "main");
+        assert_eq!(found.unknown, ["4", "5"]);
+        assert_eq!(found.refused, ["c"]);
+        assert_eq!(found.made, [("3".to_owned(), vec![own.clone()])]);
         // The new confirmation replaces the old entry of the same bead only.
         ledger.add(&[own], &list(&["1"]));
         assert!(
