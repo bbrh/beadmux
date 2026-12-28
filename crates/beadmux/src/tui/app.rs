@@ -19,7 +19,7 @@ use beadmux_core::deployments::Deployment;
 use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::merged::host_branch;
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
-use beadmux_core::promote::{PromoteConfig, SessionPromotion};
+use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
@@ -274,6 +274,9 @@ pub enum Msg {
     Terminals(Arc<Vec<TerminalView>>),
     /// A terminal of `Cmd::StartTerminal` runs.
     TerminalStarted(TerminalView),
+    /// The folders of the repository for the folder picker, or the error
+    /// text.
+    Folders(Result<Vec<String>, String>),
     /// The base branches for a pull request of the session `name` (`u`),
     /// or the error text.
     PrBases {
@@ -356,12 +359,13 @@ pub enum Cmd {
         options: StartOptions,
     },
     /// Starts one agent on each bead, all with the same options (`t` with
-    /// picked beads). Each bead comes with its title. `promotions` has the
-    /// promotion of each bead that has one, or the error of its start.
+    /// picked beads). Each bead comes with its title. `values` has the
+    /// promotion and the expected paths of each bead, or the error of its
+    /// start. A bead without an entry has none.
     StartAgents {
         beads: Vec<(BeadId, String)>,
         options: StartOptions,
-        promotions: HashMap<BeadId, Result<SessionPromotion, String>>,
+        values: HashMap<BeadId, Result<StartValues, String>>,
     },
     /// Starts a review agent on an open pull request (ARCHITECTURE 8.17).
     /// `key` is the review key of the pull request, `bead` its bead.
@@ -452,6 +456,14 @@ pub enum Cmd {
     Rename {
         target: RenameTarget,
         name: Option<String>,
+    },
+    /// Lists the folders of the repository for the folder picker.
+    LoadFolders,
+    /// Records that the operator accepts the changed `paths` of a session
+    /// (ARCHITECTURE 8.26).
+    AcceptPaths {
+        name: String,
+        paths: Vec<String>,
     },
     /// Lists the base branches for a pull request of the session `name`
     /// with the branch `branch`. `base` is the base branch in the record of
@@ -1031,6 +1043,11 @@ pub enum Overlay {
     Rename(RenameDialog),
     /// The bead form: a new bead (`+`) or a change of a bead (`e`).
     BeadForm(Box<BeadForm>),
+    /// The folder picker of the bead form (`space` on the field `Paths`).
+    Folders(Box<FolderPicker>),
+    /// The expected paths of an agent session, and its changes outside them
+    /// (`p`).
+    Paths(PathsWindow),
     /// The terminal menu (`T`): selects the directory of a new terminal or
     /// of a window. `index` is the selected entry of `dirs`.
     TerminalMenu {
@@ -3260,6 +3277,8 @@ impl App {
                 }
             },
             Overlay::Rename(dialog) => self.on_rename_key(dialog, key, cmds),
+            Overlay::Folders(picker) => self.on_folders_key(picker, key),
+            Overlay::Paths(window) => self.on_paths_key(window, key, cmds),
             Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
@@ -3444,6 +3463,7 @@ impl App {
             KeyCode::Char('+') => self.open_new_bead(),
             KeyCode::Char('e') => self.open_edit_bead(),
             KeyCode::Char('E') => self.open_rename(),
+            KeyCode::Char('p') => self.open_paths(),
             KeyCode::Char('i') => self.open_inbox(),
             KeyCode::Char('y') => self.copy_id(cmds),
             KeyCode::Char('Y') => self.copy_dir(cmds),
@@ -3876,22 +3896,19 @@ impl App {
             effort: choice.effort,
             // The TUI is the operator, so its starts have no owner (8.20).
             caller: None,
-            promotion: choice.promotion,
+            promotion: choice.values.promotion,
             stage_confirmed: choice.stage_confirmed,
+            paths: choice.values.paths,
         }
     }
 
-    /// The promotion of a new session on `bead`, from the bead and its
-    /// ancestors in the tree (ARCHITECTURE 8.25). `None`: no promotion, or
-    /// a start with the directory choice `worktree` gets no worktree. The
-    /// error is the error of the start.
-    fn start_promotion(
-        &self,
-        bead: &Bead,
-        worktree: Option<bool>,
-    ) -> Option<Result<SessionPromotion, String>> {
+    /// The promotion and the expected paths of a new session on `bead`, from
+    /// the bead and its ancestors in the tree (ARCHITECTURE 8.25, 8.26). They
+    /// are empty when a start with the directory choice `worktree` gets no
+    /// worktree. The error is the error of the start.
+    fn start_values(&self, bead: &Bead, worktree: Option<bool>) -> Result<StartValues, String> {
         if !worktree.unwrap_or(self.project.agent.worktree) {
-            return None;
+            return Ok(StartValues::default());
         }
         let ancestors = self.tree.as_ref().into_iter().flat_map(|tree| {
             let parent = bead.parent_id();
@@ -3901,9 +3918,8 @@ impl App {
                 .chain(above)
                 .filter_map(|id| tree.bead(id))
         });
-        let config = &self.project.promote;
-        let promotion = config.resolve(std::iter::once(bead).chain(ancestors));
-        config.for_session(&promotion).transpose()
+        let chain = std::iter::once(bead).chain(ancestors);
+        self.project.promote.for_start(chain)
     }
 
     fn push_start(
@@ -4001,8 +4017,8 @@ impl App {
         if self.focus.is_none() {
             self.select_row(&bead.id);
         }
-        let promotion = match self.start_promotion(&bead, None).transpose() {
-            Ok(promotion) => promotion,
+        let values = match self.start_values(&bead, None) {
+            Ok(values) => values,
             Err(error) => {
                 self.report_error(format!("Cannot start an agent on {}", bead.id), error);
                 return;
@@ -4011,7 +4027,8 @@ impl App {
         // `S` shows no stage, so the operator confirms none.
         let options = StartOptions {
             size: self.pane_size(),
-            promotion,
+            promotion: values.promotion,
+            paths: values.paths,
             ..StartOptions::default()
         };
         self.push_start(bead.id, bead.title, options, cmds);
@@ -5038,6 +5055,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             );
         }
         Msg::Notice(text) => app.notice(Level::Warn, text),
+        Msg::Folders(result) => app.on_folders(result),
         Msg::TerminalDirs { dirs, error } => app.open_terminal_menu(dirs, error),
         Msg::Terminals(list) => app.on_terminals(list, &mut cmds),
         Msg::TerminalStarted(view) => app.on_terminal_started(view, &mut cmds),
@@ -5101,6 +5119,7 @@ mod diff;
 mod form;
 mod history;
 mod map;
+mod paths;
 mod prs;
 mod recent;
 mod rename;
@@ -5114,6 +5133,7 @@ pub use delegate::{
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};
 pub use map::MapState;
+pub use paths::{Check, FolderPicker, PathsWindow};
 pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text};
 pub use recent::RecentEntry;

@@ -4,6 +4,7 @@ use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadId, Comment};
 use beadmux_core::AgentStatus;
 use beadmux_core::config::PrScope;
+use beadmux_core::expected::SessionPaths;
 use beadmux_core::promote::{Stage, Via};
 use beadmux_core::runtime::PaneCursor;
 use crossterm::event::KeyCode;
@@ -546,7 +547,78 @@ fn a_low_bead_form_scrolls_to_the_active_field() {
     assert!(screen.contains("› Labels"), "{screen}");
     update(&mut app, key(KeyCode::BackTab));
     let screen = draw(&app);
+    assert!(screen.contains("› Paths"), "{screen}");
+    update(&mut app, key(KeyCode::BackTab));
+    let screen = draw(&app);
     assert!(screen.contains("› Feature"), "{screen}");
+}
+
+#[test]
+fn a_change_outside_the_expected_paths_shows_a_marker_and_a_window() {
+    let mut app = loaded(120, 24);
+    let mut show = |outside: Option<Vec<String>>, accepted: &[&str]| {
+        let mut view = session("bdtest-hkd.2", AgentStatus::Running);
+        let mut paths = SessionPaths::new(vec!["src/a".to_owned()]);
+        paths.accepted = accepted.iter().map(|p| (*p).to_owned()).collect();
+        view.session.paths = Some(paths);
+        view.session.worktree = Some(beadmux_core::Worktree {
+            path: "/repo/.bdm/worktrees/x".into(),
+            branch: "bead/x".to_owned(),
+            chosen: false,
+        });
+        let beadmux_core::WorktreeState::Known(mut counts) = counts(1, 0, 0) else {
+            panic!("the counts are known");
+        };
+        counts.outside = outside.map(Arc::new);
+        view.worktree_state = Some(beadmux_core::WorktreeState::Known(counts));
+        update(&mut app, Msg::Sessions(Arc::new(vec![view])));
+        select(&mut app, "bdtest-hkd.2");
+        press(&mut app, '2');
+        let main = draw(&app);
+        press(&mut app, 'p');
+        let window = draw(&app);
+        update(&mut app, key(KeyCode::Esc));
+        (main, window)
+    };
+    let outside = vec!["docs/a.md".to_owned(), "x\u{1b}[2J".to_owned()];
+    let (main, window) = show(Some(outside.clone()), &[]);
+    assert!(main.contains("●±!"), "{main}");
+    assert!(window.contains("Accept 2 changes outside? y/n"), "{window}");
+    assert!(window.contains("  docs/a.md"), "{window}");
+    assert!(window.contains(r#"  "x\u{1b}[2J""#), "{window}");
+    // An accepted path is not open.
+    let (main, window) = show(Some(vec!["docs/a.md".to_owned()]), &["docs/a.md"]);
+    assert!(!main.contains("±!"), "{main}");
+    assert!(window.contains("No change outside is open."), "{window}");
+    let (main, window) = show(None, &[]);
+    assert!(!main.contains("±!"), "{main}");
+    assert!(window.contains("unknown"), "{window}");
+}
+
+#[test]
+fn the_folder_picker_shows_checkboxes() {
+    let mut app = loaded(80, 24);
+    let mut beads = beads();
+    let bead = beads.iter_mut().find(|b| b.id.as_str() == "bdtest-hkd.2");
+    let value = r#"["src/a"]"#.to_owned();
+    bead.unwrap().metadata.insert("bdm_paths".to_owned(), value);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    // From the title back to the labels, then to the paths.
+    for _ in 0..2 {
+        update(&mut app, key(KeyCode::BackTab));
+    }
+    let screen = draw(&app);
+    assert!(screen.contains("src/a"), "{screen}");
+    press(&mut app, ' ');
+    let folders = ["docs", "src", "src/a", "src/a/b", "src/b"];
+    let folders = folders.map(str::to_owned).to_vec();
+    update(&mut app, Msg::Folders(Ok(folders)));
+    let screen = draw(&app);
+    for part in ["›   [ ] docs", "▾ [-] src", "▸ [x] a", "  [ ] b"] {
+        assert!(screen.contains(part), "{part:?} is not in {screen}");
+    }
 }
 
 #[test]
@@ -703,6 +775,7 @@ fn start_window_with_a_promotion() {
         "○ main",
         "trunk (pull request)",
         "base branch trunk",
+        "paths not set",
     ] {
         assert!(screen.contains(part), "{part:?} is not in {screen}");
     }
@@ -987,6 +1060,7 @@ fn remove_confirmation_dialog_and_its_hints() {
             unmerged_commits: 4,
             base: "main".to_owned(),
             head: None,
+            outside: None,
         },
     ));
     update(&mut app, Msg::Sessions(Arc::new(vec![view])));
@@ -1727,6 +1801,7 @@ fn counts(changed: u32, untracked: u32, unmerged: u32) -> beadmux_core::Worktree
         unmerged_commits: unmerged,
         base: "main".to_owned(),
         head: None,
+        outside: None,
     })
 }
 
@@ -1838,6 +1913,7 @@ fn with_head(changed: u32, unmerged: u32, head: &str) -> beadmux_core::WorktreeS
         unmerged_commits: unmerged,
         base: "main".to_owned(),
         head: Some(head.to_owned()),
+        outside: None,
     })
 }
 

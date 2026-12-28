@@ -244,6 +244,7 @@ mod tests {
             unmerged_commits: unmerged,
             base: "main".to_owned(),
             head: Some("0123abc".to_owned()),
+            outside: None,
         }
     }
 

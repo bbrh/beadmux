@@ -1,6 +1,7 @@
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
 use beadmux_core::config::PanelView;
+use beadmux_core::expected::SessionPaths;
 use beadmux_core::promote::{SessionPromotion, Stage, Via};
 use beadmux_core::runtime::StartWarning;
 use beadmux_core::{AgentStatus, WorktreeCounts};
@@ -302,6 +303,7 @@ fn start_produces_a_command_with_the_pane_size() {
             caller: None,
             promotion: None,
             stage_confirmed: false,
+            paths: None,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -438,6 +440,7 @@ fn exited_sessions() -> Arc<Vec<SessionView>> {
             unmerged_commits: 4,
             base: "main".to_owned(),
             head: None,
+            outside: None,
         },
     ));
     Arc::new(vec![tree, session("bdtest-hkd.1", exited)])
@@ -588,13 +591,13 @@ fn stop_asks_for_a_confirmation() {
 }
 
 #[test]
-fn p_does_nothing_on_a_live_agent() {
+fn p_opens_no_window_without_expected_paths() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-hkd.1");
     assert!(press(&mut app, 'p').is_empty());
     assert!(app.overlay.is_none());
     assert!(app.focus.is_none());
-    assert!(app.flash.is_none());
+    assert_eq!(flash_text(&app), "The agent has no expected paths.");
 }
 
 #[test]
@@ -2537,6 +2540,7 @@ fn a_second_agent_needs_a_confirmation() {
         caller: None,
         promotion: None,
         stage_confirmed: false,
+        paths: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -2741,7 +2745,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 120);
+    let mut tall = loaded(110, 121);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));
@@ -4799,6 +4803,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         caller: None,
         promotion: None,
         stage_confirmed: false,
+        paths: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -5082,6 +5087,187 @@ fn the_start_window_confirms_the_stage_only_when_the_operator_chooses_it() {
 }
 
 #[test]
+fn a_start_takes_the_expected_paths_of_the_epic() {
+    let mut app = promoted(&[("bdm_paths", r#"["docs"]"#)]);
+    let docs = Some(SessionPaths::new(vec!["docs".to_owned()]));
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 't');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(start_options(&cmds).expect("start").1.paths, docs);
+    app.starting.clear();
+    let (_, options) = start_options(&press_start(&mut app)).expect("start");
+    assert_eq!(options.paths, docs);
+
+    // Bad paths stop the start: the session must not run without them.
+    let mut app = promoted(&[("bdm_paths", r#"["/"]"#)]);
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 't');
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(flash_text(&app).contains("expected paths of bdtest-hkd is not valid"));
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(start_options(&press_start(&mut app)), None);
+}
+
+/// Opens the edit form of `bdtest-hkd.2` with the value `value`, then the
+/// folder picker with some folders.
+fn picker_app(value: Option<&str>) -> App {
+    let mut app = loaded(120, 30);
+    let mut list = beads();
+    let bead = list.iter_mut().find(|b| b.id == id("bdtest-hkd.2"));
+    if let Some(value) = value {
+        let metadata = &mut bead.unwrap().metadata;
+        metadata.insert("bdm_paths".to_owned(), value.to_owned());
+    }
+    update(&mut app, Msg::BeadsLoaded(Ok(list)));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    go_to(&mut app, FormField::Paths);
+    assert!(press(&mut app, ' ').contains(&Cmd::LoadFolders));
+    let folders = ["docs", "src", "src-old", "src/a", "src/a/b", "src/ab"];
+    let folders = folders.map(str::to_owned).to_vec();
+    update(&mut app, Msg::Folders(Ok(folders)));
+    app
+}
+
+/// The visible rows of the folder picker.
+fn folder_rows(app: &App) -> Vec<(String, Check)> {
+    let Some(Overlay::Folders(picker)) = &app.overlay else {
+        panic!("no folder picker: {:?}", app.overlay);
+    };
+    let rows = picker.rows();
+    rows.iter()
+        .map(|row| (row.path.to_owned(), row.check))
+        .collect()
+}
+
+/// The new value of the paths that `Enter` in the bead form sends. The outer
+/// `None`: no change.
+fn paths_edit(app: &mut App) -> Option<Option<String>> {
+    let cmds = update(app, key(KeyCode::Enter));
+    edit_of(&cmds)?.1.metadata.get("bdm_paths").cloned()
+}
+
+#[test]
+fn the_folder_picker_selects_folders_with_checkboxes() {
+    let mut app = picker_app(None);
+    let row = |path: &str, check: Check| (path.to_owned(), check);
+    let off = |path: &str| row(path, Check::Off);
+    assert_eq!(folder_rows(&app), [off("docs"), off("src"), off("src-old")]);
+    press(&mut app, 'j');
+    press(&mut app, 'l');
+    press(&mut app, 'j');
+    press(&mut app, ' ');
+    let rows = [
+        off("docs"),
+        row("src", Check::Below),
+        row("src/a", Check::On),
+        off("src/ab"),
+        off("src-old"),
+    ];
+    assert_eq!(folder_rows(&app), rows);
+    // A folder below a selected folder keeps its state.
+    press(&mut app, 'l');
+    press(&mut app, 'j');
+    press(&mut app, ' ');
+    assert_eq!(flash_text(&app), "A folder above it is selected.");
+    assert_eq!(folder_rows(&app)[3], row("src/a/b", Check::Above));
+    // The parent replaces the folders below it.
+    press(&mut app, 'h');
+    press(&mut app, 'h');
+    press(&mut app, 'h');
+    press(&mut app, ' ');
+    assert_eq!(folder_rows(&app)[1], row("src", Check::On));
+    assert_eq!(folder_rows(&app)[2], row("src/a", Check::Above));
+    press(&mut app, 'g');
+    update(&mut app, key(KeyCode::Up));
+    press(&mut app, ' ');
+    update(&mut app, key(KeyCode::Enter));
+    let expected = Some(Some(r#"["docs","src"]"#.to_owned()));
+    assert_eq!(paths_edit(&mut app), expected);
+}
+
+#[test]
+fn the_folder_picker_keeps_or_removes_the_value_of_the_bead() {
+    // A path that the last commit does not have stays in the tree.
+    let value = r#"["new/x","src/a/b"]"#;
+    let mut app = picker_app(Some(value));
+    let on: Vec<String> = folder_rows(&app)
+        .into_iter()
+        .filter(|(_, check)| *check == Check::On)
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(on, ["new/x", "src/a/b"]);
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(paths_edit(&mut app), None);
+
+    // Esc keeps the value. Without a selected folder, the key goes away.
+    let mut app = picker_app(Some(r#"["docs"]"#));
+    press(&mut app, ' ');
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(paths_edit(&mut app), None);
+    let mut app = picker_app(Some(r#"["docs"]"#));
+    press(&mut app, ' ');
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(paths_edit(&mut app), Some(None));
+
+    // A value that is not valid shows, and other changes do not touch it.
+    let mut app = picker_app(Some("/"));
+    let Some(Overlay::Folders(picker)) = &app.overlay else {
+        panic!("no folder picker");
+    };
+    assert!(picker.note.is_some());
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(form(&app).paths.as_deref(), Some("/"));
+    assert_eq!(paths_edit(&mut app), None);
+    // An error of the list keeps the picker open.
+    let mut app = picker_app(None);
+    update(&mut app, Msg::Folders(Err("no commit".to_owned())));
+    assert!(matches!(app.overlay, Some(Overlay::Folders(_))));
+}
+
+#[test]
+fn p_accepts_only_the_changes_that_the_window_shows() {
+    let mut app = loaded(120, 30);
+    let with_outside = |outside: Option<&[&str]>| {
+        let mut view = testutil::session("bdtest-hkd.2", AgentStatus::Running);
+        view.session.paths = Some(SessionPaths::new(vec!["src".to_owned()]));
+        let paths = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
+        view.worktree_state = Some(WorktreeState::Known(beadmux_core::WorktreeCounts {
+            outside: outside.map(|outside| Arc::new(paths(outside))),
+            ..beadmux_core::WorktreeCounts::default()
+        }));
+        Msg::Sessions(Arc::new(vec![view]))
+    };
+    update(&mut app, with_outside(Some(&["a", "b"])));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'p');
+    // A change that comes while the window is open is not in it.
+    update(&mut app, with_outside(Some(&["a", "b", "c"])));
+    let accept = Cmd::AcceptPaths {
+        name: "bdm-bdtest-hkd_2".to_owned(),
+        paths: vec!["a".to_owned(), "b".to_owned()],
+    };
+    assert!(press(&mut app, 'y').contains(&accept));
+    assert!(app.overlay.is_none());
+    // `Enter` closes the window and accepts nothing.
+    press(&mut app, 'p');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(!cmds.iter().any(|c| matches!(c, Cmd::AcceptPaths { .. })));
+    assert!(app.overlay.is_none());
+    // Nothing to accept without a change, or without a comparison.
+    for outside in [Some(&[][..]), None] {
+        update(&mut app, with_outside(outside));
+        press(&mut app, 'p');
+        assert!(press(&mut app, 'y').is_empty());
+        assert!(matches!(app.overlay, Some(Overlay::Paths(_))));
+        update(&mut app, key(KeyCode::Esc));
+    }
+    update(&mut app, Msg::Sessions(sessions()));
+    press(&mut app, 'p');
+    assert!(app.overlay.is_none());
+}
+
+#[test]
 fn a_bad_feature_branch_stops_each_start_of_the_tui() {
     let mut app = promoted(&[("bdm_feature_branch", "a b")]);
     select(&mut app, "bdtest-hkd.3");
@@ -5098,13 +5284,14 @@ fn a_bad_feature_branch_stops_each_start_of_the_tui() {
     pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1"]);
     press(&mut app, 't');
     let cmds = update(&mut app, key(KeyCode::Enter));
-    let promotions = cmds.iter().find_map(|c| match c {
-        Cmd::StartAgents { promotions, .. } => Some(promotions.clone()),
+    let values = cmds.iter().find_map(|c| match c {
+        Cmd::StartAgents { values, .. } => Some(values.clone()),
         _ => None,
     });
-    let promotions = promotions.expect("start");
-    assert!(promotions[&id("bdtest-hkd.3")].is_err());
-    let other = promotions[&id("bdtest-k2m.1")].as_ref().unwrap();
+    let values = values.expect("start");
+    assert!(values[&id("bdtest-hkd.3")].is_err());
+    let other = values[&id("bdtest-k2m.1")].as_ref().unwrap();
+    let other = other.promotion.as_ref().unwrap();
     assert_eq!((other.base.as_str(), other.to.as_str()), ("trunk", "none"));
 }
 
@@ -5194,6 +5381,7 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         caller: None,
         promotion: None,
         stage_confirmed: false,
+        paths: None,
     };
     let beads = vec![
         (
@@ -6199,6 +6387,7 @@ fn changes_that_are_not_committed_need_a_confirmation() {
         unmerged_commits: 1,
         base: "main".to_owned(),
         head: None,
+        outside: None,
     };
     let mut app = app_with_worktree(Some(counts));
     press(&mut app, 'u');

@@ -1313,6 +1313,25 @@ mod tests {
     }
 
     #[test]
+    fn a_project_file_replaces_the_permitted_paths() {
+        let global = "[promote]\nalways_permitted = [\"Cargo.lock\"]\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty());
+        assert_eq!(config.promote.always_permitted, ["Cargo.lock"]);
+        let (config, warnings) = load(global, "[promote]\nalways_permitted = [\"docs\"]\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.promote.always_permitted, ["docs"]);
+        for bad in ["/", ".", "../x"] {
+            let text = format!("[promote]\nalways_permitted = [{bad:?}]\n");
+            let bad = src("/c/config.toml", &text);
+            assert!(matches!(
+                Config::from_sources(bad, None, &ConfigOverrides::default()),
+                Err(CoreError::InvalidConfig { key, .. }) if key == "promote.always_permitted"
+            ));
+        }
+    }
+
+    #[test]
     fn defaults_match_the_architecture() {
         let (config, warnings) =
             Config::from_sources(None, None, &ConfigOverrides::default()).unwrap();

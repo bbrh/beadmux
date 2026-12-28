@@ -41,7 +41,8 @@ pull request, until the list of pull requests loads again. A green `↑`
 replaces `±` when open pull requests have all the work of the worktrees:
 no changes that are not committed, and the head commit of each branch is
 the head commit of an open pull request in the list. A new change or a new
-commit gives `±` again. `▌` at the left of a row marks a picked bead (see
+commit gives `±` again. A red `!` tells that an agent changed a file outside
+[the expected paths](#the-expected-paths-of-a-bead). `▌` at the left of a row marks a picked bead (see
 [Bead actions](#bead-actions)).
 
 - A tree of beads from the beads parent-child hierarchy. Each row shows the
@@ -301,6 +302,38 @@ The start of an agent in a worktree uses these values:
   feature branch and the stages. With the feature branch `feature/a`, `bdm`
   refuses `feature/x`, because the sandbox would let the agent write
   `feature/a`.
+
+## The expected paths of a bead
+
+A bead can name the folders that its work changes. `bdm` then shows you when
+the agent changes a file outside them. `bdm` does not stop the write.
+
+- Select the field `Paths` in the bead form (`+` or `e`) and press `Space`.
+  A folder tree with checkboxes opens. `←` `→` close and open a folder,
+  `Space` selects it, and `Enter` goes back to the form. Or use `bdm set
+  <bead> --path crates/login --path docs`.
+- Set the paths on an epic, and its children use them too. A child with its
+  own paths uses only its own.
+- The agent gets the paths in its prompt. The session keeps the paths of its
+  start: a later change of the bead has no effect on it.
+- Committed, staged, not staged, new and deleted files count. A renamed file
+  counts with its old and its new path.
+- A path that is not valid, for example `/` or `../x`, stops the start of the
+  agent. Correct the value in the bead form.
+
+A change outside shows a red `!` on the bead, `2 outside` in the Agent view,
+and the column PATHS in `bdm ls`. The change holds the promotion of the work
+until you accept it: `p` shows the files, and `y` accepts them. `bdm paths
+<bead|session>` shows the same list, and `--accept` asks you to accept it.
+You accept only the files of the list. A change of another file outside
+needs a new acceptance. An agent cannot accept.
+
+`paths unknown` tells that `bdm` could not compare the files, for example
+because the agent is on another branch. This also holds the promotion. A bead
+without expected paths gives no alert.
+
+For files that each task can change, for example `Cargo.lock`, use the setting
+`promote.always_permitted` (see [configuration.md](configuration.md)).
 
 ## The project root
 
@@ -1071,6 +1104,8 @@ bdm pr <bead-id|session>        # Push the branch of an agent and open a pull re
 bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
 bdm set <bead-id>               # Show how far the finished work of a bead goes
 bdm set <bead-id> --promote main --feature-branch feature/login  # Change it (--promote inherit and --no-feature-branch remove the values)
+bdm set <bead-id> --path crates/login --path docs  # Set the folders that the work of a bead changes (--no-paths removes them)
+bdm paths <bead-id|session>     # Show the expected paths of an agent and its changes outside them (--accept asks you to accept the changes)
 bdm prs                         # List your open pull requests with their checks, review, bead and agents (at most 50)
 bdm prs --all --json            # List the open pull requests of all authors as JSON, for an agent
 bdm decisions                   # List the decision records that wait for the operator, and the sessions that show a dialog

@@ -98,6 +98,9 @@ fn hint_set(app: &App) -> Hints {
         }
         Some(Overlay::CloseReason { .. }) => keymap::REASON_HINTS,
         Some(Overlay::Rename(_)) => keymap::RENAME_HINTS,
+        Some(Overlay::Folders(_)) => keymap::FOLDERS_HINTS,
+        Some(Overlay::Paths(ref window)) if window.outside().is_empty() => keymap::DISMISS_HINTS,
+        Some(Overlay::Paths(_)) => keymap::PATHS_HINTS,
         Some(Overlay::Decisions(ref inbox)) if inbox.prompt.is_some() => {
             keymap::DECISION_PROMPT_HINTS
         }
@@ -161,6 +164,7 @@ fn form_hints(form: &BeadForm) -> Hints {
         FormField::Status => keymap::FORM_STATUS_HINTS,
         FormField::Priority => keymap::FORM_PRIORITY_HINTS,
         FormField::Parent | FormField::Promote => keymap::FORM_PARENT_HINTS,
+        FormField::Paths => keymap::FORM_PATHS_HINTS,
     }
     .to_vec();
     set.push(match form.target {

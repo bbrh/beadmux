@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, PROJECT_ID};
 use crate::tui::layout;
-use crate::tui::summary::git_state;
+use crate::tui::summary::{git_state, path_state};
 use crate::tui::text;
 use crate::tui::theme;
 
@@ -78,6 +78,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         spans.push(Span::styled(place, theme::accent()));
         spans.push(sep());
         for part in git_state(view.worktree_state.as_ref()) {
+            spans.push(part);
+            spans.push(sep());
+        }
+        if let Some(part) = path_state(view) {
             spans.push(part);
             spans.push(sep());
         }

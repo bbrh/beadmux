@@ -16,6 +16,7 @@ mod history_share;
 mod hook;
 mod logging;
 mod ls;
+mod paths;
 mod pr;
 mod prs;
 pub(crate) mod result;
@@ -317,8 +318,9 @@ enum Command {
         base: Option<String>,
     },
     /// Show or change how far the finished work of a bead goes without a
-    /// question to the operator. Without an option, bdm shows the values,
-    /// also the values from an ancestor. bdm keeps the values in the
+    /// question to the operator, and the folders that its work changes.
+    /// Without an option, bdm shows the values, also the values from an
+    /// ancestor. bdm keeps the values in the
     /// metadata of the bead. A helper session cannot change them.
     Set {
         /// The bead id.
@@ -334,6 +336,28 @@ enum Command {
         /// then applies.
         #[arg(long, conflicts_with = "feature_branch")]
         no_feature_branch: bool,
+        /// A folder that the work of the bead changes, relative to the top
+        /// directory of the repository. Use the option again for each
+        /// folder: the new list replaces the old list.
+        #[arg(long = "path", value_name = "FOLDER")]
+        paths: Vec<String>,
+        /// Remove the expected folders of the bead. A value of an ancestor
+        /// then applies.
+        #[arg(long, conflicts_with = "paths")]
+        no_paths: bool,
+    },
+    /// Show the expected paths of an agent session, and the changed files
+    /// outside them. Such a change holds the promotion of the work until the
+    /// operator accepts it.
+    Paths {
+        /// A session name, or a bead id with one agent session with a
+        /// worktree.
+        target: String,
+        /// Accept the shown changes, after a question on the terminal. A
+        /// later change of another file outside the paths needs a new
+        /// acceptance. An agent session cannot accept a change.
+        #[arg(long)]
+        accept: bool,
     },
     /// List the open pull requests of the repository with their beads and
     /// agent sessions. bdm runs gh pr list at each run and lists at most 50
@@ -566,14 +590,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             promote,
             feature_branch,
             no_feature_branch,
+            paths,
+            no_paths,
         } => {
             let ctx = AppContext::load(&options).await?;
             let changes = set::Changes {
                 promote,
                 feature_branch,
                 no_feature_branch,
+                paths,
+                no_paths,
             };
             set::run(&ctx, &bead, &changes).await
+        }
+        Command::Paths { target, accept } => {
+            let ctx = AppContext::load(&options).await?;
+            paths::run(&ctx, &target, accept).await
         }
         Command::Prs { json, all } => {
             let ctx = AppContext::load(&options).await?;

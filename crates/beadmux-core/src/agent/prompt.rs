@@ -52,7 +52,8 @@
 //! A bead session with a promotion (ARCHITECTURE 8.25) gets a note after the
 //! rendered template ([`with_promotion_note`]): the base branch, the stage,
 //! the route and the rules. The note is not a placeholder, so a template of
-//! the operator cannot leave it out.
+//! the operator cannot leave it out. A bead session with expected paths
+//! (ARCHITECTURE 8.26) gets a second note with them ([`with_paths_note`]).
 //!
 //! All bead text and all pull request text is untrusted. The prompt goes to
 //! the agent as one argv element, so the text cannot change the command.
@@ -61,6 +62,7 @@ use std::fmt;
 
 use crate::agent::launch::{expand_placeholders, shell_quote};
 use crate::error::{CoreError, Result};
+use crate::expected::Permitted;
 use crate::promote::SessionPromotion;
 use crate::session::model::BranchReview;
 
@@ -308,6 +310,32 @@ pub fn with_promotion_note(prompt: &str, branch: &str, promotion: &SessionPromot
     )
 }
 
+/// `prompt` with the note about the expected paths at its end, after an empty
+/// line. [`crate::expected::check_path`] checked the paths.
+pub fn with_paths_note(prompt: &str, permitted: Permitted<'_>) -> String {
+    let list = |paths: &[String]| {
+        let paths: Vec<String> = paths.iter().map(|path| format!("`{path}`")).collect();
+        paths.join(", ")
+    };
+    let always = if permitted.always.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Each session can also change these paths: {}.",
+            list(permitted.always)
+        )
+    };
+    format!(
+        "{}\n\nExpected paths: the operator expects changes only in these paths, relative to the \
+         top directory of the repository: {}.{always} bdm compares the changed files with them. A \
+         change outside is possible, but it holds the promotion of the work until the operator \
+         accepts it. Make such a change only when the work needs it, and give the reason in your \
+         result. Do not change `bdm_paths` of a bead: a change has no effect on this session.",
+        prompt.trim_end(),
+        list(permitted.expected),
+    )
+}
+
 /// Renders the review prompt template (see the module documentation).
 /// `bead_id` is the bead of the pull request, empty when it has none. The
 /// text has no whitespace at the end.
@@ -533,6 +561,24 @@ mod tests {
         );
         assert!(!text.contains("confirmed") && !text.contains("`main`"));
         assert!(text.contains("do not push it"), "{text}");
+    }
+
+    #[test]
+    fn the_paths_note_gives_the_expected_and_the_permitted_paths() {
+        let expected = ["src/a", "docs"].map(str::to_owned);
+        let always = ["Cargo.lock".to_owned()];
+        let note = |always| {
+            let permitted = Permitted {
+                expected: &expected,
+                always,
+            };
+            with_paths_note("Do it.\n", permitted)
+        };
+        let text = note(&always);
+        assert!(text.starts_with("Do it.\n\nExpected paths:"), "{text}");
+        assert!(text.contains("repository: `src/a`, `docs`."), "{text}");
+        assert!(text.contains("also change these paths: `Cargo.lock`."));
+        assert!(!note(&[]).contains("also change"));
     }
 
     fn brief(content: Option<BeadContent>, claimed: bool) -> BeadBrief {

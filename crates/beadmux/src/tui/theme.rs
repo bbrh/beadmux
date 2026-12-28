@@ -94,6 +94,10 @@ pub const PUSH_GLYPH: char = '↑';
 /// its worktrees. It replaces [`WORK_GLYPH`].
 pub const SENT_GLYPH: char = '↑';
 
+/// The tree marker of a bead with a change outside the expected paths that
+/// the operator did not accept. It follows the marker of the work.
+pub const OUTSIDE_GLYPH: char = '!';
+
 /// The marker of a picked bead (`space`). It is in the padding column at
 /// the left of the row, so the selection highlight does not hide it.
 pub const PICKED_GLYPH: char = '▌';

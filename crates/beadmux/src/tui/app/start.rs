@@ -6,7 +6,7 @@
 //! each picked bead that has no live agent, all with the same values.
 
 use beadmux_beads::BeadId;
-use beadmux_core::promote::SessionPromotion;
+use beadmux_core::promote::StartValues;
 use beadmux_core::runtime::session_name_for_branch;
 use beadmux_core::terminal::TerminalDir;
 use beadmux_core::worktree::{BRANCH_MAX, branch_from_text, default_branch, is_valid_branch_name};
@@ -41,9 +41,10 @@ pub struct StartChoice {
     pub model: Option<ModelChoice>,
     /// The effort of the agent. `None`: the setting `agents.<id>.effort`.
     pub effort: Option<EffortChoice>,
-    /// The promotion of the bead, for a new worktree (ARCHITECTURE 8.25).
-    pub promotion: Option<SessionPromotion>,
-    /// The operator saw the stage of `promotion` in the window and
+    /// The promotion and the expected paths of the bead, for a new worktree
+    /// (ARCHITECTURE 8.25, 8.26).
+    pub values: StartValues,
+    /// The operator saw the stage of the promotion in the window and
     /// confirmed it.
     pub stage_confirmed: bool,
 }
@@ -175,10 +176,10 @@ pub struct StartForm {
     pub branch: Input,
     /// The default branch `bead/<id>`, the hint of the branch field.
     pub default_branch: String,
-    /// The promotion of the bead for a new worktree, as the window shows it,
-    /// or why the start is not possible.
-    pub promotion: Option<Result<SessionPromotion, String>>,
-    /// The operator chose the stage of `promotion`: the start confirms it.
+    /// The promotion and the expected paths of the bead for a new worktree,
+    /// as the window shows them, or why the start is not possible.
+    pub values: Result<StartValues, String>,
+    /// The operator chose the stage of the promotion: the start confirms it.
     /// Else the session gets the stage `none`. An agent can write the stage
     /// of the bead, so the window does not choose it.
     pub promote: bool,
@@ -236,7 +237,7 @@ impl StartForm {
         }
         if self.has_branch() {
             fields.push(StartField::Branch);
-            if self.promotion.is_some() {
+            if self.values != Ok(StartValues::default()) {
                 fields.push(StartField::Promote);
             }
         }
@@ -495,8 +496,8 @@ impl StartForm {
         let branch = self.typed_branch();
         let branch = (self.has_branch() && !branch.is_empty() && branch != self.default_branch)
             .then(|| branch.to_owned());
-        let promotion = self.promotion.clone().filter(|_| self.has_branch());
-        let promotion = promotion.and_then(Result::ok);
+        let values = self.values.clone().ok().filter(|_| self.has_branch());
+        let values = values.unwrap_or_default();
         StartChoice {
             worktree,
             agent: self.agent().map(|agent| agent.id.clone()),
@@ -504,8 +505,8 @@ impl StartForm {
             no_prompt: !self.prompt && self.row() != StartRow::Project,
             model: self.model_choice(),
             effort: self.effort_choice(),
-            stage_confirmed: self.promote && promotion.is_some(),
-            promotion,
+            stage_confirmed: self.promote && values.promotion.is_some(),
+            values,
         }
     }
 }
@@ -613,11 +614,12 @@ impl App {
         let worktree = self.project.agent.worktree;
         let default_branch = default_branch(id.as_str());
         // The picked beads have no field, because each bead has its own
-        // stage. `start_picked` reads the promotions.
+        // stage. `start_picked` reads the values.
         let bead = self.tree.as_ref().and_then(|tree| tree.bead(&id));
-        let promotion = bead
-            .filter(|_| picked.is_none())
-            .and_then(|bead| self.start_promotion(bead, Some(true)));
+        let values = match bead.filter(|_| picked.is_none()) {
+            Some(bead) => self.start_values(bead, Some(true)),
+            None => Ok(StartValues::default()),
+        };
         let mut form = Box::new(StartForm {
             bead: id,
             title,
@@ -634,7 +636,7 @@ impl App {
             dir,
             branch: Input::default(),
             default_branch,
-            promotion,
+            values,
             promote: false,
             prompt: true,
         });
@@ -742,7 +744,7 @@ impl App {
             return Some(Overlay::StartForm(Box::new(form)));
         }
         if form.has_branch()
-            && let Some(Err(error)) = &form.promotion
+            && let Err(error) = &form.values
         {
             let text = format!("Cannot start: {error}");
             self.flash(Level::Error, text);
@@ -785,13 +787,12 @@ impl App {
         };
         let tree = self.tree.as_ref();
         let title_of = |id: &BeadId| tree.and_then(|t| t.bead(id)).map(|b| b.title.clone());
-        let promotions = target
+        let values = target
             .ids()
             .iter()
             .filter_map(|id| {
                 let bead = tree.and_then(|t| t.bead(id))?;
-                let promotion = self.start_promotion(bead, choice.worktree)?;
-                Some((id.clone(), promotion))
+                Some((id.clone(), self.start_values(bead, choice.worktree)))
             })
             .collect();
         let beads: Vec<(BeadId, String)> = target
@@ -821,7 +822,7 @@ impl App {
         cmds.push(Cmd::StartAgents {
             beads,
             options,
-            promotions,
+            values,
         });
     }
 }

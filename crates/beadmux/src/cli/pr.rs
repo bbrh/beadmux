@@ -81,7 +81,7 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
 /// The session of `target`: the session with this name, else the session
 /// of the bead `target` with a worktree. A bead with more than one session
 /// with a worktree needs the session name.
-fn pick(runtime: &Runtime, target: &str) -> anyhow::Result<SessionView> {
+pub(super) fn pick(runtime: &Runtime, target: &str) -> anyhow::Result<SessionView> {
     if let Some(view) = runtime
         .find_session(target)
         .filter(|view| view.session.name == target)
@@ -146,6 +146,7 @@ mod tests {
                 custom_name: None,
                 owner: None,
                 promotion: None,
+                paths: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,

@@ -13,12 +13,14 @@
 //! [`PromoteConfig::for_session`] gives the base branch, the stage and the
 //! route of a new session. The session record keeps them, so a later change
 //! of the metadata or of the settings does not change them.
+//! [`PromoteConfig::for_start`] adds the expected paths ([`crate::expected`]).
 
 use std::fmt;
 
 use beadmux_beads::{Bead, BeadId};
 use serde::{Deserialize, Serialize};
 
+use crate::expected::{self, PATHS_KEY, SessionPaths};
 use crate::worktree::{BranchRule, branch_dir, is_valid_review_branch_name};
 
 /// The metadata key of the last stage.
@@ -49,6 +51,11 @@ pub struct PromoteConfig {
     /// The stages, from the first to the last. The work gets to a stage
     /// from the stage before it. A project file replaces the whole list.
     pub stages: Vec<Stage>,
+    /// The files and folders that each session can change without an
+    /// acceptance, for example `Cargo.lock` ([`crate::expected`]). A project
+    /// file replaces the whole list. The runtime reads the file in the
+    /// project root, never the file in the worktree of an agent.
+    pub always_permitted: Vec<String>,
 }
 
 /// One stage of [`PromoteConfig::stages`].
@@ -85,7 +92,7 @@ impl fmt::Display for Via {
 
 impl PromoteConfig {
     /// The keys of the section.
-    pub(crate) const KEYS: &'static [&'static str] = &["stages"];
+    pub(crate) const KEYS: &'static [&'static str] = &["stages", "always_permitted"];
     /// The keys of one stage.
     pub(crate) const STAGE_KEYS: &'static [&'static str] = &["name", "branch", "via"];
 
@@ -130,7 +137,8 @@ impl PromoteConfig {
                 }
             }
         }
-        Ok(())
+        expected::check_list(&self.always_permitted)
+            .map_err(|reason| ("promote.always_permitted", reason))
     }
 
     /// Checks a value for [`PROMOTE_KEY`].
@@ -176,6 +184,7 @@ impl PromoteConfig {
     pub fn resolve<'a>(&self, chain: impl IntoIterator<Item = &'a Bead>) -> Promotion {
         let mut to = None;
         let mut feature_branch = None;
+        let mut paths = None;
         for (depth, bead) in chain.into_iter().enumerate() {
             let from = (depth > 0).then(|| bead.id.clone());
             let value = |key: &str| bead.metadata.get(key).cloned();
@@ -190,11 +199,22 @@ impl PromoteConfig {
                 feature_branch = value(FEATURE_BRANCH_KEY).map(|value| Setting {
                     error: self.check_feature_branch(&value).err(),
                     value,
+                    from: from.clone(),
+                });
+            }
+            if paths.is_none() {
+                paths = value(PATHS_KEY).map(|value| Setting {
+                    error: expected::parse(&value).err(),
+                    value,
                     from,
                 });
             }
         }
-        Promotion { to, feature_branch }
+        Promotion {
+            to,
+            feature_branch,
+            paths,
+        }
     }
 
     /// The promotion of a new session of a bead with the values
@@ -206,19 +226,8 @@ impl PromoteConfig {
     /// not start from another branch without a message.
     pub fn for_session(&self, promotion: &Promotion) -> Result<Option<SessionPromotion>, String> {
         let base = match &promotion.feature_branch {
-            Some(Setting {
-                error: Some(error),
-                from,
-                ..
-            }) => {
-                let from = from
-                    .as_ref()
-                    .map(|id| format!(" of {id}"))
-                    .unwrap_or_default();
-                return Err(format!("the feature branch{from} is not valid: {error}"));
-            }
-            Some(setting) => Some(&setting.value),
-            None => self.stages.first().map(|stage| &stage.branch),
+            Some(setting) => Some(setting.checked("the feature branch")?),
+            None => self.stages.first().map(|stage| stage.branch.as_str()),
         };
         let Some(base) = base else {
             return Ok(None);
@@ -230,12 +239,34 @@ impl PromoteConfig {
         };
         let route = promotion.route(self).into_iter();
         Ok(Some(SessionPromotion {
-            base: base.clone(),
+            base: base.to_owned(),
             to,
             route: route
                 .map(|(branch, via)| RouteStep { branch, via })
                 .collect(),
         }))
+    }
+
+    /// The values of a new session of the bead `chain`, as
+    /// [`PromoteConfig::resolve`] takes it. A feature branch or expected paths
+    /// that are not valid give an error: the session must not start with
+    /// other values without a message.
+    pub fn for_start<'a>(
+        &self,
+        chain: impl IntoIterator<Item = &'a Bead>,
+    ) -> Result<StartValues, String> {
+        let found = self.resolve(chain);
+        let paths = match &found.paths {
+            Some(setting) => {
+                let value = setting.checked("the value of the expected paths")?;
+                Some(SessionPaths::new(expected::parse(value)?))
+            }
+            None => None,
+        };
+        Ok(StartValues {
+            promotion: self.for_session(&found)?,
+            paths,
+        })
     }
 
     /// Checks the branch `chosen` that the operator chose for a session with
@@ -266,6 +297,16 @@ impl PromoteConfig {
     }
 }
 
+/// The values of a new session ([`PromoteConfig::for_start`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartValues {
+    /// The base branch, the stage and the route. `None`: the bead has no
+    /// feature branch and the settings have no stage.
+    pub promotion: Option<SessionPromotion>,
+    /// The expected paths. `None`: neither the bead nor an ancestor has them.
+    pub paths: Option<SessionPaths>,
+}
+
 /// One value of the metadata, from the bead or from an ancestor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
@@ -280,6 +321,16 @@ pub struct Setting {
 impl Setting {
     fn valid(&self) -> Option<&str> {
         self.error.is_none().then_some(self.value.as_str())
+    }
+
+    /// The value, or an error that starts with `name` and the ancestor.
+    fn checked(&self, name: &str) -> Result<&str, String> {
+        let Some(error) = &self.error else {
+            return Ok(&self.value);
+        };
+        let from = self.from.as_ref().map(|id| format!(" of {id}"));
+        let from = from.unwrap_or_default();
+        Err(format!("{name}{from} is not valid: {error}"))
     }
 }
 
@@ -302,6 +353,8 @@ pub struct Promotion {
     pub to: Option<Setting>,
     /// The value of [`FEATURE_BRANCH_KEY`].
     pub feature_branch: Option<Setting>,
+    /// The value of [`PATHS_KEY`].
+    pub paths: Option<Setting>,
 }
 
 impl Promotion {
@@ -444,6 +497,7 @@ mod tests {
                 stage("development", "develop", Via::Merge),
                 stage("main", "main", Via::Pr),
             ],
+            always_permitted: Vec::new(),
         }
     }
 
@@ -594,6 +648,29 @@ mod tests {
     }
 
     #[test]
+    fn a_start_takes_the_paths_of_the_nearest_bead_with_a_value() {
+        let config = PromoteConfig::default();
+        let epic = with("x-1", &[(PATHS_KEY, r#"["src","docs"]"#)]);
+        let plain = with("x-1.1", &[]);
+        let paths = |chain: &[Bead]| config.for_start(chain).map(|values| values.paths);
+        assert_eq!(paths(std::slice::from_ref(&plain)), Ok(None));
+        let expected = vec!["src".to_owned(), "docs".to_owned()];
+        assert_eq!(
+            paths(&[plain, epic.clone()]),
+            Ok(Some(SessionPaths::new(expected)))
+        );
+
+        // A value that is not valid does not fall back to the ancestor.
+        for bad in ["[]", "null", r#"["/"]"#, r#"["src",".."]"#, "src"] {
+            let chain = [with("x-1.1", &[(PATHS_KEY, bad)]), epic.clone()];
+            let err = paths(&chain).unwrap_err();
+            assert!(err.contains("expected paths is not valid"), "{err}");
+            let found = config.resolve(&chain).paths.unwrap();
+            assert_eq!((found.value.as_str(), found.from), (bad, None));
+        }
+    }
+
+    #[test]
     fn a_session_branch_is_not_in_the_directory_of_a_target() {
         let mut config = config();
         config.stages.push(stage("prod", "release/prod", Via::Pr));
@@ -622,6 +699,11 @@ mod tests {
             (stage("main", "r", Via::Pr), "two stages have the name"),
             (stage("prod", "main", Via::Pr), "two stages have the branch"),
         ];
+        let mut paths = config();
+        paths.always_permitted = vec!["Cargo.lock".to_owned()];
+        assert_eq!(paths.check(), Ok(()));
+        paths.always_permitted.push("..".to_owned());
+        assert_eq!(paths.check().unwrap_err().0, "promote.always_permitted");
         for (stage, text) in bad {
             let mut config = config();
             config.stages.push(stage);

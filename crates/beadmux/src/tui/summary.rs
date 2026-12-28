@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use beadmux_core::expected::PathState;
 use beadmux_core::project_git::{DiffStat, GitStatus, ListedWorktree};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::{AgentStatus, ProjectGit, WorktreeState};
@@ -553,6 +554,22 @@ pub fn git_state(state: Option<&WorktreeState>) -> Vec<Span<'static>> {
         ));
     }
     parts
+}
+
+/// The state of the expected paths of a session (ARCHITECTURE 8.26): `2
+/// outside`, or `paths unknown` after a comparison that failed. Before the
+/// first check, and with an unknown git state, it gives nothing.
+pub fn path_state(view: &SessionView) -> Option<Span<'static>> {
+    match view.path_state() {
+        PathState::Outside(paths) => Some(Span::styled(
+            format!("{} outside", paths.len()),
+            theme::error(),
+        )),
+        PathState::Unknown if matches!(view.worktree_state, Some(WorktreeState::Known(_))) => {
+            Some(Span::styled("paths unknown", theme::work()))
+        }
+        PathState::NotSet | PathState::Inside | PathState::Unknown => None,
+    }
 }
 
 #[cfg(test)]

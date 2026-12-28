@@ -1,11 +1,13 @@
 //! `bdm ls`: the agent sessions of the workspace, as a table or as JSON. When
 //! a session has a git worktree, the table has the columns BRANCH, CHANGED
-//! and UNMERGED (ARCHITECTURE 8.9). When a session has an owner, the table
-//! has the column OWNER (ARCHITECTURE 8.20).
+//! and UNMERGED (ARCHITECTURE 8.9). When a session has expected paths, the
+//! table has the column PATHS (ARCHITECTURE 8.26). When a session has an
+//! owner, the table has the column OWNER (ARCHITECTURE 8.20).
 
 use std::path::Path;
 use std::process::ExitCode;
 
+use beadmux_core::expected::PathState;
 use beadmux_core::runtime::SessionView;
 use beadmux_core::{AgentSession, AgentStatus, WorktreeCounts, WorktreeState};
 use chrono::{DateTime, Utc};
@@ -72,6 +74,12 @@ struct JsonRow<'a> {
     unmerged_commits: Option<u32>,
     /// The base branch of `unmerged_commits`.
     base: Option<&'a str>,
+    /// The state of the changed files and the expected paths: `not_set`,
+    /// `inside`, `outside` or `unknown`.
+    paths: &'static str,
+    /// The changed files outside the expected paths that the operator did
+    /// not accept. `null` when `paths` is `not_set` or `unknown`.
+    paths_outside: Option<Vec<String>>,
     created_at: DateTime<Utc>,
     resumed_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
@@ -82,6 +90,12 @@ impl<'a> JsonRow<'a> {
     fn of(view: &'a SessionView, now: DateTime<Utc>) -> Self {
         let session = &view.session;
         let counts = counts(view);
+        let (paths, paths_outside) = match view.path_state() {
+            PathState::NotSet => ("not_set", None),
+            PathState::Inside => ("inside", Some(Vec::new())),
+            PathState::Outside(outside) => ("outside", Some(outside)),
+            PathState::Unknown => ("unknown", None),
+        };
         JsonRow {
             bead_id: (!session.bead_id.is_empty()).then_some(session.bead_id.as_str()),
             review: session.review.as_ref().map(|review| review.number),
@@ -111,6 +125,8 @@ impl<'a> JsonRow<'a> {
             untracked_files: counts.map(|c| c.untracked_files),
             unmerged_commits: counts.map(|c| c.unmerged_commits),
             base: counts.map(|c| c.base.as_str()),
+            paths,
+            paths_outside,
             created_at: session.created_at,
             resumed_at: session.resumed_at,
             ended_at: session.ended_at,
@@ -151,6 +167,17 @@ fn git_cells(view: &SessionView) -> [String; 2] {
     }
 }
 
+/// The PATHS cell: the number of the changed files outside the expected
+/// paths that the operator did not accept.
+fn paths_cell(view: &SessionView) -> String {
+    match view.path_state() {
+        PathState::NotSet => NONE_CELL.to_owned(),
+        PathState::Inside => "inside".to_owned(),
+        PathState::Outside(outside) => format!("{} outside", outside.len()),
+        PathState::Unknown => UNKNOWN_CELL.to_owned(),
+    }
+}
+
 /// The BEAD cell of a session: the bead id, [`PROJECT_CELL`], `#7` for the
 /// review of a pull request, or `review <branch>` for a branch review. A
 /// review with a bead gets the bead id first.
@@ -174,12 +201,16 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
     }
     let branches = sessions.iter().any(|view| view.session.worktree.is_some());
     let owners = sessions.iter().any(|view| view.session.is_helper());
+    let paths = sessions.iter().any(|view| view.session.paths.is_some());
     let mut header = vec!["BEAD", "SESSION"];
     if owners {
         header.push("OWNER");
     }
     if branches {
         header.extend(["BRANCH", "CHANGED", "UNMERGED"]);
+    }
+    if paths {
+        header.push("PATHS");
     }
     header.extend(["STATUS", "AGE"]);
     let header: Vec<String> = header.into_iter().map(str::to_owned).collect();
@@ -204,6 +235,9 @@ fn render_table(sessions: &[SessionView], now: DateTime<Utc>) -> String {
                 };
                 row.push(branch.to_owned());
                 row.extend(git_cells(view));
+            }
+            if paths {
+                row.push(paths_cell(view));
             }
             row.push(status);
             row.push(format_age(
@@ -256,9 +290,11 @@ fn format_age(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beadmux_core::expected::SessionPaths;
     use beadmux_core::{BranchReview, Review, Worktree};
     use chrono::{TimeDelta, TimeZone};
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     const SESSION_ID: &str = "5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10";
 
@@ -288,6 +324,7 @@ mod tests {
                 custom_name: None,
                 owner: None,
                 promotion: None,
+                paths: None,
             },
             status,
             attached: false,
@@ -344,6 +381,7 @@ x.1         bdm-x_1         Exited (3)         2h
             unmerged_commits: unmerged,
             base: "main".to_owned(),
             head: None,
+            outside: None,
         }))
     }
 
@@ -380,6 +418,45 @@ x.1   bdm-x_1-3  bead/x.1-3  0        0         Exited   3h
 y.2   bdm-y_2    -           -        -         Waiting  5s
 ";
         assert_eq!(render_table(&sessions, now()), expected);
+    }
+
+    #[test]
+    fn the_paths_show_when_a_session_has_expected_paths() {
+        let with_paths = |outside: Option<&[&str]>| {
+            let view = view("x.1", AgentStatus::Idle, TimeDelta::minutes(1));
+            let mut view = with_worktree(view, "bead/x.1");
+            view.session.paths = Some(SessionPaths::new(vec!["src".to_owned()]));
+            let paths = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
+            view.worktree_state = Some(WorktreeState::Known(WorktreeCounts {
+                outside: outside.map(|outside| Arc::new(paths(outside))),
+                ..WorktreeCounts::default()
+            }));
+            view
+        };
+        let sessions = [
+            with_paths(Some(&["a", "b"])),
+            with_paths(Some(&[])),
+            with_paths(None),
+            view("y.2", AgentStatus::Idle, TimeDelta::minutes(1)),
+        ];
+        let table = render_table(&sessions, now());
+        let lines: Vec<&str> = table.lines().collect();
+        assert!(lines[0].contains("UNMERGED  PATHS"), "{table}");
+        for (line, cell) in lines[1..].iter().zip(["2 outside", "inside", "?", "-"]) {
+            assert!(line.contains(&format!("  {cell}  ")), "{table}");
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json(&sessions, now()).unwrap()).unwrap();
+        let states = [
+            ("outside", serde_json::json!(["a", "b"])),
+            ("inside", serde_json::json!([])),
+            ("unknown", serde_json::Value::Null),
+            ("not_set", serde_json::Value::Null),
+        ];
+        for (index, (state, outside)) in states.into_iter().enumerate() {
+            assert_eq!(value[index]["paths"], state);
+            assert_eq!(value[index]["paths_outside"], outside);
+        }
     }
 
     #[test]

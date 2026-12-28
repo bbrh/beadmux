@@ -1,13 +1,14 @@
-//! The promotion of a bead (ARCHITECTURE 8.25): as text for the Details view
-//! and `bdm set`, and for the start of a session.
+//! The promotion and the expected paths of a bead (ARCHITECTURE 8.25, 8.26):
+//! as text for the Details view and `bdm set`, and for the start of a session.
 
 use beadmux_beads::{Bead, BeadId, BeadsClient};
+use beadmux_core::expected;
 use beadmux_core::promote::{
-    PromoteConfig, PromoteTo, Promotion, REVIEW, SessionPromotion, Setting, Via,
+    PromoteConfig, PromoteTo, Promotion, REVIEW, SessionPromotion, Setting, StartValues, Via,
 };
 
-/// Reads the bead `id` and its ancestors from `bd`, and gives the promotion
-/// of a new session on the bead ([`PromoteConfig::for_session`]). The error
+/// Reads the bead `id` and its ancestors from `bd`, and gives the values of a
+/// new session on the bead ([`PromoteConfig::for_start`]). The error
 /// is the error of the start: a session does not start from another branch
 /// when `bdm` cannot read the values. An ancestor that `bd` does not know,
 /// for example a deleted bead, ends the chain.
@@ -15,7 +16,7 @@ pub async fn read_for_session(
     config: &PromoteConfig,
     beads: &dyn BeadsClient,
     id: &BeadId,
-) -> Result<Option<SessionPromotion>, String> {
+) -> Result<StartValues, String> {
     let mut chain: Vec<Bead> = Vec::new();
     let mut next = Some(id.clone());
     // A cycle ends the chain.
@@ -36,7 +37,7 @@ pub async fn read_for_session(
             None => None,
         };
     }
-    config.for_session(&config.resolve(&chain))
+    config.for_start(&chain)
 }
 
 /// The route of a session, for example `develop (merge) → main (pull
@@ -81,7 +82,20 @@ pub fn rows<'a>(config: &PromoteConfig, chain: impl IntoIterator<Item = &'a Bead
         .feature_branch
         .as_ref()
         .map(|setting| row("feature", setting, setting.value.clone()));
-    to.into_iter().chain(feature).collect()
+    let paths = promotion
+        .paths
+        .as_ref()
+        .map(|setting| row("paths", setting, paths_of(&setting.value)));
+    to.into_iter().chain(feature).chain(paths).collect()
+}
+
+/// The value of [`expected::PATHS_KEY`] as text, for example `crates/a, docs`.
+/// A value that is not valid shows as a quoted text.
+pub fn paths_of(value: &str) -> String {
+    match expected::parse(value) {
+        Ok(paths) => paths.join(", "),
+        Err(_) => format!("{value:?}"),
+    }
 }
 
 /// A value that is not valid is untrusted text, so the row shows only its
@@ -114,6 +128,7 @@ fn stage_text(config: &PromoteConfig, promotion: &Promotion, setting: &Setting) 
 mod tests {
     use beadmux_beads::BeadsError;
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
+    use beadmux_core::expected::{PATHS_KEY, SessionPaths};
     use beadmux_core::promote::{FEATURE_BRANCH_KEY, PROMOTE_KEY, Stage, Via};
 
     use super::*;
@@ -125,6 +140,7 @@ mod tests {
                 branch: "trunk".to_owned(),
                 via: Via::Pr,
             }],
+            ..PromoteConfig::default()
         };
         let mut epic = bead("x-1", "Epic");
         for (key, value) in values {
@@ -144,12 +160,17 @@ mod tests {
             .insert(FEATURE_BRANCH_KEY.to_owned(), "feature/a".to_owned());
         epic.metadata
             .insert(PROMOTE_KEY.to_owned(), REVIEW.to_owned());
+        epic.metadata
+            .insert(PATHS_KEY.to_owned(), r#"["docs"]"#.to_owned());
         let mut child = bead("x-1.1", "Child");
         child.parent = Some(BeadId::from("x-1"));
         let client = FakeBeadsClient::with_beads(vec![epic, child, bead("x-2", "Other")]);
         let read = async |id: &str| read_for_session(&config, &client, &BeadId::from(id)).await;
 
-        let found = read("x-1.1").await.unwrap().unwrap();
+        let values = read("x-1.1").await.unwrap();
+        let docs = SessionPaths::new(vec!["docs".to_owned()]);
+        assert_eq!(values.paths, Some(docs));
+        let found = values.promotion.unwrap();
         assert_eq!(
             (found.base.as_str(), found.to.as_str()),
             ("feature/a", "review")
@@ -157,7 +178,7 @@ mod tests {
         assert_eq!(route_of(&found), "feature/a (merge)");
         let held = found.without_stage();
         assert_eq!(route_of(&held), "stays on the session branch");
-        assert_eq!(read("x-2").await, Ok(None));
+        assert_eq!(read("x-2").await, Ok(StartValues::default()));
 
         // Without the values, the start must stop.
         assert!(read("x-9").await.unwrap_err().contains("x-9"));
@@ -188,6 +209,12 @@ mod tests {
             [ok("none: stays on the session branch")]
         );
         let bad = texts(&[(PROMOTE_KEY, "prod\u{1b}[2J")]);
+        assert!(bad[0].1 && !bad[0].0.contains('\u{1b}'), "{bad:?}");
+        assert_eq!(
+            texts(&[(PATHS_KEY, r#"["crates/a","docs"]"#)]),
+            [ok("crates/a, docs")]
+        );
+        let bad = texts(&[(PATHS_KEY, "[\"/\u{1b}[2J\"]")]);
         assert!(bad[0].1 && !bad[0].0.contains('\u{1b}'), "{bad:?}");
     }
 }

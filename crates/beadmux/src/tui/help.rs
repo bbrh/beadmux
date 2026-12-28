@@ -251,6 +251,7 @@ fn usable(app: &App, when: When) -> bool {
         When::MapFocus => app.map.focus,
         When::MapLayout => app.map.focus && app.map_time().is_none(),
         When::MapTime => app.map_time().is_some(),
+        When::Paths => session.is_some_and(|s| s.session.paths.is_some()),
         When::Rename => tmux && (app.selected_terminal().is_some() || session.is_some()),
     }
 }

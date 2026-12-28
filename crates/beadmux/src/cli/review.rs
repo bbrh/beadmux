@@ -136,6 +136,7 @@ async fn checked_options(
         caller,
         promotion: None,
         stage_confirmed: false,
+        paths: None,
     };
     let id = options
         .agent
@@ -299,6 +300,7 @@ mod tests {
                 custom_name: None,
                 owner: None,
                 promotion: None,
+                paths: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,

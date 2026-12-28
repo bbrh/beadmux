@@ -890,6 +890,7 @@ mod tests {
                 unmerged_commits: 1,
                 base: "main".to_owned(),
                 head: Some(commit.to_owned()),
+                outside: None,
             }),
         }
     }

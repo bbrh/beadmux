@@ -71,6 +71,8 @@ pub enum When {
     LastPane,
     /// tmux runs, and the selected row is a terminal or has an agent.
     Rename,
+    /// The selected row has an agent with expected paths.
+    Paths,
     /// The diff view is open, or the selected row is an open pull request
     /// or has an agent with a worktree.
     Diff,
@@ -289,6 +291,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "u",
                 "Push the branch of the agent and open a pull request",
                 When::PullRequest,
+            ),
+            (
+                "p",
+                "Show or accept the changes outside the expected paths",
+                When::Paths,
             ),
             (
                 "T",
@@ -607,6 +614,25 @@ pub const RENAME_HINTS: &[(&str, &str)] = &[
     ("^r", "default name"),
     ("esc", "cancel"),
 ];
+
+/// The hints of the folder picker.
+pub const FOLDERS_HINTS: &[(&str, &str)] = &[
+    ("j k", "move"),
+    ("←→", "close or open"),
+    ("space", "select"),
+    ("⏎", "done"),
+    ("esc", "cancel"),
+];
+
+/// The hints of the window of the expected paths (`p`) with a change outside.
+pub const PATHS_HINTS: &[(&str, &str)] = &[
+    ("y", "accept the changes"),
+    ("j k", "scroll"),
+    ("esc", "close"),
+];
+
+/// The hints while the paths field of the bead form is active.
+pub const FORM_PATHS_HINTS: &[(&str, &str)] = &[("space", "select folders"), ("tab ↑↓", "field")];
 
 /// The hints while a one-line field of the bead form is active: the title,
 /// the assignee or the labels. The status bar adds the hints of `⏎` and

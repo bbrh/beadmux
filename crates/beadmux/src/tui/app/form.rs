@@ -4,11 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus, NewBead, clean_labels};
+use beadmux_core::expected::PATHS_KEY;
 use beadmux_core::promote::{FEATURE_BRANCH_KEY, INHERIT, PROMOTE_KEY, PromoteConfig};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
-use super::{App, BeadAction, Cmd, EditorTarget, Level, Overlay, STATUS_CHOICES, is_editor_key};
+use super::{
+    App, BeadAction, Cmd, EditorTarget, FolderPicker, Level, Overlay, STATUS_CHOICES, is_editor_key,
+};
 use crate::tui::textarea::{self, TextArea};
 
 /// The types that the form offers, with their keys.
@@ -50,11 +53,12 @@ pub enum FormField {
     Assignee,
     Promote,
     Feature,
+    Paths,
     Labels,
 }
 
 impl FormField {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Title,
         Self::Description,
         Self::Design,
@@ -67,6 +71,7 @@ impl FormField {
         Self::Assignee,
         Self::Promote,
         Self::Feature,
+        Self::Paths,
         Self::Labels,
     ];
 
@@ -80,7 +85,7 @@ impl FormField {
     ];
 
     /// The fields of the right column.
-    pub const PROPERTIES: [Self; 8] = [
+    pub const PROPERTIES: [Self; 9] = [
         Self::Type,
         Self::Status,
         Self::Priority,
@@ -88,6 +93,7 @@ impl FormField {
         Self::Assignee,
         Self::Promote,
         Self::Feature,
+        Self::Paths,
         Self::Labels,
     ];
 
@@ -105,6 +111,7 @@ impl FormField {
             Self::Assignee => "Assignee",
             Self::Promote => "Promote to",
             Self::Feature => "Feature",
+            Self::Paths => "Paths",
             Self::Labels => "Labels",
         }
     }
@@ -172,6 +179,9 @@ pub struct BeadForm {
     pub promote: usize,
     /// The feature branch. Blank: the bead has no value of its own.
     pub feature_branch: Input,
+    /// The value of [`PATHS_KEY`], also when it is not valid. `None`: the
+    /// bead has no value of its own. The folder picker changes it.
+    pub paths: Option<String>,
     /// The labels, with a comma between two labels.
     pub labels: Input,
     /// The labels that the most beads of the workspace use, as
@@ -213,6 +223,7 @@ impl BeadForm {
                 .collect(),
             promote: 0,
             feature_branch: Input::default(),
+            paths: None,
             labels: Input::default(),
             top_labels,
             description: TextArea::default(),
@@ -300,8 +311,8 @@ impl BeadForm {
         }
     }
 
-    /// The metadata of the promotion. A key without a value of the bead is
-    /// not in it.
+    /// The metadata of the promotion and of the expected paths. A key without
+    /// a value of the bead is not in it.
     fn metadata(&self) -> BTreeMap<String, String> {
         let promote = self.promotes.get(self.promote).filter(|_| self.promote > 0);
         let feature = self.feature_branch.value().trim();
@@ -309,6 +320,7 @@ impl BeadForm {
         [
             (PROMOTE_KEY, promote.cloned()),
             (FEATURE_BRANCH_KEY, feature),
+            (PATHS_KEY, self.paths.clone()),
         ]
         .into_iter()
         .filter_map(|(key, value)| Some((key.to_owned(), value?)))
@@ -660,6 +672,7 @@ impl App {
             })
         });
         form.feature_branch = Input::new(value(FEATURE_BRANCH_KEY).cloned().unwrap_or_default());
+        form.paths = values.metadata.get(PATHS_KEY).cloned();
         form.priority = values.priority.min(NewBead::MAX_PRIORITY);
         form.parent = values.parent.map(|id| {
             form.parents
@@ -766,6 +779,10 @@ impl App {
             KeyCode::Down | KeyCode::Up => {
                 let paragraph = key.modifiers == KeyModifiers::ALT;
                 form.arrow(key.code == KeyCode::Down, paragraph);
+            }
+            KeyCode::Right | KeyCode::Char(' ' | 'l') if form.field == FormField::Paths => {
+                cmds.push(Cmd::LoadFolders);
+                return Some(Overlay::Folders(Box::new(FolderPicker::new(form))));
             }
             _ => form.edit(key),
         }

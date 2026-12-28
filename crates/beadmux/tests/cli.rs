@@ -2276,6 +2276,7 @@ fn session_record(
         custom_name: None,
         owner: None,
         promotion: None,
+        paths: None,
     }
 }
 

@@ -37,6 +37,14 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             let (input, hint) = (&dialog.input, dialog.default.as_str());
             Some(input_dialog(area, buf, &title, input, hint, vec![note]))
         }
+        Overlay::Folders(picker) => {
+            super::paths::folders(picker, area, buf);
+            None
+        }
+        Overlay::Paths(window) => {
+            super::paths::window(window, area, buf);
+            None
+        }
         Overlay::StatusMenu { beads, index } => {
             status_menu(app, beads, *index, area, buf);
             None
@@ -358,7 +366,7 @@ fn help_search(query: &Input, matches: Option<usize>, inner: Rect, buf: &mut Buf
 
 /// Shows on the bottom border of a dialog how many rows it hides: below the
 /// last row, else above the first row.
-fn mark_hidden(inner: Rect, buf: &mut Buffer, above: usize, below: usize) {
+pub(super) fn mark_hidden(inner: Rect, buf: &mut Buffer, above: usize, below: usize) {
     let more = match (above > 0, below > 0) {
         (_, true) => format!(" ↓ {below} more "),
         (true, false) => format!(" ↑ {above} more "),
