@@ -16,6 +16,7 @@
 //! The file I/O of a tick (the session store and the hook records) runs on
 //! blocking threads, not on the async worker threads.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -360,39 +361,48 @@ impl Runtime {
     /// without a lock.
     pub(super) async fn check_worktrees(&self) {
         self.check_root().await;
-        let targets: Vec<(String, Worktree, Vec<PathBuf>)> = self
+        let targets: Vec<(String, Worktree, Vec<PathBuf>, Option<String>)> = self
             .current()
             .iter()
             .filter_map(|view| {
                 let tree = view.session.worktree.clone()?;
                 let points = mount_points(&self.inner.agents, &view.session);
-                Some((view.session.name.clone(), tree, points))
+                let base = view.session.base().map(str::to_owned);
+                Some((view.session.name.clone(), tree, points, base))
             })
             .collect();
         let mut results = Vec::with_capacity(targets.len());
-        if !targets.is_empty() {
-            let config = &self.inner.config;
-            let check = self
-                .inner
-                .merged
-                .state_check(
-                    &self.inner.gh,
-                    &self.inner.options.project_root,
-                    config.agent.base_branch.as_deref(),
-                    config.ui.pull_requests,
-                )
-                .await
-                .map_err(|err| err.to_string());
-            for (name, tree, points) in targets {
-                let result = match &check {
-                    Ok(check) => check
-                        .run(&tree, &points)
+        let config = &self.inner.config;
+        // One check for each base branch. The base in the record comes before
+        // the setting.
+        let mut checks = HashMap::new();
+        for (name, tree, points, base) in targets {
+            let base = base.or_else(|| config.agent.base_branch.clone());
+            let check = match checks.entry(base) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let check = self
+                        .inner
+                        .merged
+                        .state_check(
+                            &self.inner.gh,
+                            &self.inner.options.project_root,
+                            entry.key().as_deref(),
+                            config.ui.pull_requests,
+                        )
                         .await
-                        .map_err(|err| err.to_string()),
-                    Err(err) => Err(err.clone()),
-                };
-                results.push((name, tree.path, result));
-            }
+                        .map_err(|err| err.to_string());
+                    entry.insert(check)
+                }
+            };
+            let result = match check {
+                Ok(check) => check
+                    .run(&tree, &points)
+                    .await
+                    .map_err(|err| err.to_string()),
+                Err(err) => Err(err.clone()),
+            };
+            results.push((name, tree.path, result));
         }
 
         let mut states = self.inner.worktree_states();
@@ -683,6 +693,7 @@ mod tests {
             effort: None,
             custom_name: None,
             owner: None,
+            promotion: None,
         }
     }
 

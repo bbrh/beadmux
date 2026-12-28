@@ -100,6 +100,7 @@ use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::merged::MergedHeads;
 use crate::paths::{canonical_path, workspace_hash};
+use crate::promote::SessionPromotion;
 use crate::pull_request::SystemRunner;
 use crate::session::model::{BranchReview, Review};
 use crate::terminal::{self, TerminalView, WindowMode};
@@ -201,6 +202,14 @@ pub struct StartOptions {
     /// operator, for example the TUI. [`Runtime::check_caller`] gives the
     /// owner of the new session from it.
     pub caller: Option<String>,
+    /// The promotion of the bead ([`crate::promote::PromoteConfig::for_session`],
+    /// ARCHITECTURE 8.25). The worktree starts from its base branch, and the
+    /// record keeps it. `None`: a new branch starts at `HEAD` of the project
+    /// root. Only a bead session with a worktree uses it.
+    pub promotion: Option<SessionPromotion>,
+    /// The operator saw the stage of `promotion` and confirmed it. Without
+    /// it, and with a `caller`, the record gets the stage `none`.
+    pub stage_confirmed: bool,
 }
 
 impl StartOptions {
@@ -223,6 +232,19 @@ impl StartOptions {
         }
         Ok(Some(branch.to_owned()))
     }
+
+    /// The promotion for the record of a session with a worktree, and the
+    /// warning for a stage that the operator did not confirm.
+    fn recorded_promotion(&self) -> (Option<SessionPromotion>, Option<StartWarning>) {
+        let confirmed = self.stage_confirmed && self.caller.is_none();
+        match self.promotion.clone() {
+            Some(found) if !confirmed && !found.is_none() => {
+                let warning = StartWarning::StageNotConfirmed(found.to.clone());
+                (Some(found.without_stage()), Some(warning))
+            }
+            found => (found, None),
+        }
+    }
 }
 
 /// The first session name to try for a session on the chosen branch
@@ -242,11 +264,14 @@ pub struct Started {
 }
 
 /// A problem that does not stop a start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartWarning {
     /// The setting `agent.worktree` asks for a worktree, but the project root
     /// is not in a git repository. The agent runs in the project root.
     NotGitRepository,
+    /// The bead has this stage, but the operator did not confirm it for the
+    /// session. The record has the stage `none`.
+    StageNotConfirmed(String),
 }
 
 impl fmt::Display for StartWarning {
@@ -255,6 +280,11 @@ impl fmt::Display for StartWarning {
             Self::NotGitRepository => f.write_str(
                 "the project root is not in a git repository, so the agent runs there \
                  without a worktree. Set agent.worktree = false to stop this warning",
+            ),
+            Self::StageNotConfirmed(stage) => write!(
+                f,
+                "nobody confirmed the stage {stage} for this session, so its work stays on the \
+                 session branch"
             ),
         }
     }
@@ -355,6 +385,16 @@ fn make_branch_dirs(common: &Path, chosen: Option<&str>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The base in the record of the newest session with the branch `branch`.
+fn recorded_base<'a>(sessions: &'a [SessionView], branch: &str) -> Option<&'a str> {
+    sessions
+        .iter()
+        .map(|view| &view.session)
+        .filter(|s| s.worktree.as_ref().is_some_and(|t| t.branch == branch))
+        .max_by_key(|s| s.created_at)?
+        .base()
 }
 
 /// What a new session works on: a bead, a pull request, a branch, or
@@ -656,12 +696,17 @@ impl Runtime {
             })
             .collect();
         let (options, agent) = (&self.inner.options, &self.inner.config.agent);
+        // Without a base branch, `read` gives the error.
+        let merged = worktree::base_branch(&options.project_root, agent.base_branch.as_deref())
+            .await
+            .map(|base| self.inner.merged.last(&base))
+            .unwrap_or_default();
         project_git::read(
             &options.project_root,
             &agent.worktree_dir,
             agent.base_branch.as_deref(),
             &known,
-            &self.inner.merged.last(),
+            &merged,
             &self.root_mount_points(),
         )
         .await
@@ -693,6 +738,8 @@ impl Runtime {
     /// [`CoreError::SessionLive`]. With a worktree, the agent runs in
     /// `<worktree dir>/<session name>` (setting `agent.worktree_dir`, see
     /// [`crate::worktree`]), and the record has the worktree and its branch.
+    /// `options.promotion` gives the base branch of a new branch and goes to
+    /// the record ([`Runtime::check_promotion`]).
     /// `options.branch` changes the branch, the session name and the
     /// worktree directory. When only the setting `agent.worktree` asks for
     /// a worktree and the project root is not in a git repository, the
@@ -717,12 +764,8 @@ impl Runtime {
             return Err(CoreError::EmptyBeadId);
         }
         let branch = options.chosen_branch(bead_id)?;
-        let mode = match (options.worktree, &branch) {
-            (Some(true), _) | (None, Some(_)) => WorktreeMode::Required,
-            (Some(false), _) => WorktreeMode::Off,
-            (None, None) if self.inner.config.agent.worktree => WorktreeMode::Preferred,
-            (None, None) => WorktreeMode::Off,
-        };
+        let mode = self.worktree_mode(options.worktree, branch.is_some());
+        self.check_promotion(bead_id, &options).await?;
         let branch = branch.filter(|_| mode != WorktreeMode::Off);
         let base = match &branch {
             Some(branch) => session_name_for_branch(branch),
@@ -734,6 +777,54 @@ impl Runtime {
             branch: branch.as_deref(),
         };
         self.start(target, bead, base, mode, &options).await
+    }
+
+    /// Where a bead session runs. `chosen`: the operator chose the branch.
+    fn worktree_mode(&self, worktree: Option<bool>, chosen: bool) -> WorktreeMode {
+        match (worktree, chosen) {
+            (Some(true), _) | (None, true) => WorktreeMode::Required,
+            (Some(false), _) => WorktreeMode::Off,
+            (None, false) if self.inner.config.agent.worktree => WorktreeMode::Preferred,
+            (None, false) => WorktreeMode::Off,
+        }
+    }
+
+    /// True when a bead session with `options` gets a worktree, so that the
+    /// promotion of the bead applies ([`StartOptions::promotion`]).
+    pub fn uses_worktree(&self, options: &StartOptions) -> bool {
+        let chosen = options
+            .branch
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty());
+        self.worktree_mode(options.worktree, chosen) != WorktreeMode::Off
+    }
+
+    /// Checks the promotion of a start on the bead `bead_id`: the base
+    /// branch exists ([`worktree::base_head`]), and the branch that the
+    /// operator chose is not in the directory of a branch that gets work
+    /// ([`crate::promote::PromoteConfig::check_session_branch`]). The TUI and
+    /// `bdm start` call it before the claim. [`Runtime::start_agent_with`]
+    /// does the same check.
+    pub async fn check_promotion(&self, bead_id: &str, options: &StartOptions) -> Result<()> {
+        let Some(promotion) = &options.promotion else {
+            return Ok(());
+        };
+        let branch = options.chosen_branch(bead_id)?;
+        if self.worktree_mode(options.worktree, branch.is_some()) == WorktreeMode::Off {
+            return Ok(());
+        }
+        if let Some(branch) = &branch {
+            let config = &self.inner.config.promote;
+            config
+                .check_session_branch(promotion, branch)
+                .map_err(CoreError::Promotion)?;
+        }
+        let root = &self.inner.options.project_root;
+        match worktree::base_head(root, &promotion.base).await {
+            // The start decides about a project without git.
+            Ok(_) | Err(CoreError::NotGitRepository { .. }) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     /// Checks that a bead agent session of the agent `agent` (`None`: the
@@ -880,7 +971,8 @@ impl Runtime {
     /// The base branch of a pull request or of a review: `given` (for
     /// example `--base` of `bdm pr` and `bdm review --branch`), else the
     /// setting `agent.base_branch`, else the branch of the main worktree
-    /// (ARCHITECTURE 8.9).
+    /// (ARCHITECTURE 8.9). The base in the record of a session comes before
+    /// the setting ([`AgentSession::base`]): the caller gives it.
     pub async fn base_branch(&self, given: Option<&str>) -> Result<String> {
         let setting = given.or(self.inner.config.agent.base_branch.as_deref());
         worktree::base_branch(&self.inner.options.project_root, setting).await
@@ -888,11 +980,17 @@ impl Runtime {
 
     /// Checks the branch `branch` for a branch review and reads its head
     /// commit (ARCHITECTURE 8.17, [`worktree::branch_review`]). `base` is
-    /// the base branch of the caller. Without it, the base branch follows
-    /// [`Runtime::base_branch`]. `bdm` does not run `git fetch`. Nothing
+    /// the base branch of the caller. Without it, the record of the newest
+    /// session with the branch gives the base ([`AgentSession::base`]), else
+    /// the base branch follows [`Runtime::base_branch`].
+    /// `bdm` does not run `git fetch`. Nothing
     /// starts: [`Runtime::start_branch_review`] takes the result.
     pub async fn branch_review(&self, branch: &str, base: Option<&str>) -> Result<BranchReview> {
-        let base = base.or(self.inner.config.agent.base_branch.as_deref());
+        let sessions = self.current();
+        let setting = self.inner.config.agent.base_branch.as_deref();
+        let base = base
+            .or_else(|| recorded_base(&sessions, branch))
+            .or(setting);
         worktree::branch_review(&self.inner.options.project_root, branch, base).await
     }
 
@@ -983,7 +1081,10 @@ impl Runtime {
         let reservation = self.reserve_name(&state, &base, &key).await?;
         drop(selection);
         let name = reservation.name().to_owned();
-        let mut warning = None;
+        let (mut promotion, mut warning) = match (review, mode) {
+            (Some(_), _) | (None, WorktreeMode::Off) => (None, None),
+            (None, _) => options.recorded_promotion(),
+        };
         let (workdir, worktree) = if mode == WorktreeMode::Off {
             (inner.options.project_root.clone(), None)
         } else {
@@ -994,7 +1095,10 @@ impl Runtime {
                 Some(ReviewTarget::Branch(review)) => {
                     self.prepare_branch_review(&name, review).await
                 }
-                None => self.prepare_worktree(&name, bead_id, branch).await,
+                None => {
+                    self.prepare_worktree(&name, bead_id, branch, promotion.as_mut())
+                        .await
+                }
             };
             if sandboxed && let Ok(prepared) = &prepared {
                 let tree = Some(prepared.worktree.path.as_path());
@@ -1006,6 +1110,7 @@ impl Runtime {
                 Err(CoreError::NotGitRepository { dir }) if mode == WorktreeMode::Preferred => {
                     tracing::warn!(dir = %dir.display(), "not in a git repository: no worktree");
                     warning = Some(StartWarning::NotGitRepository);
+                    promotion = None;
                     None
                 }
                 Err(err) => return Err(err),
@@ -1065,6 +1170,7 @@ impl Runtime {
             model: model.as_deref(),
             effort: effort.as_deref(),
             owner: owner.as_deref(),
+            promotion: promotion.as_ref(),
         })?;
         let plan = self
             .write_launch_files(plan, &name, LaunchMode::Start, helper)
@@ -1099,6 +1205,7 @@ impl Runtime {
             effort,
             custom_name: None,
             owner,
+            promotion,
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -1252,6 +1359,7 @@ impl Runtime {
             model: record.model.as_deref(),
             effort: record.effort.as_deref(),
             owner: record.owner.as_deref(),
+            promotion: record.promotion.as_ref(),
         })?;
         self.clear_dead_session(&state, name).await?;
         let plan = self
@@ -1348,9 +1456,9 @@ impl Runtime {
         let mut state = inner.state.lock().await;
         let hold = self.hold_name(name, locks::Purpose::Remove).await?;
         self.tick(&mut state, false).await?;
-        let tree = self
-            .exited_view(name)?
-            .session
+        let session = self.exited_view(name)?.session;
+        let base = session.base().map(str::to_owned);
+        let tree = session
             .worktree
             .ok_or_else(|| CoreError::NoWorktree(name.to_owned()))?;
         // git can take seconds, so the monitor runs while git works. The name
@@ -1359,7 +1467,9 @@ impl Runtime {
         // The path stops to resolve when git removes the worktree.
         let given = tree.path.clone();
         let real = blocking(move || Ok(canonical_path(&given))).await?;
-        let branch = self.remove_tree(&tree, delete_branch).await?;
+        let branch = self
+            .remove_tree(&tree, base.as_deref(), delete_branch)
+            .await?;
         let mut state = inner.state.lock().await;
         let terminals = self
             .stop_terminals_in(&[tree.path.as_path(), real.as_path()])
@@ -1882,8 +1992,14 @@ impl Runtime {
     /// Removes the worktree `tree`, then on request its branch. The git
     /// mutex and the worktree lock order this git work with the starts, so
     /// a start cannot check out the branch of a merged pull request between
-    /// the check and the deletion.
-    async fn remove_tree(&self, tree: &Worktree, delete_branch: bool) -> Result<BranchOutcome> {
+    /// the check and the deletion. `base` is the base in the record of the
+    /// session.
+    async fn remove_tree(
+        &self,
+        tree: &Worktree,
+        base: Option<&str>,
+        delete_branch: bool,
+    ) -> Result<BranchOutcome> {
         let inner = &self.inner;
         let _git = inner.git.lock().await;
         let path = inner.worktree_lock.clone();
@@ -1907,7 +2023,7 @@ impl Runtime {
                 .delete_branch(
                     &inner.gh,
                     root,
-                    config.agent.base_branch.as_deref(),
+                    base.or(config.agent.base_branch.as_deref()),
                     config.ui.pull_requests,
                     &tree.branch,
                     tree.chosen,
@@ -1963,23 +2079,36 @@ impl Runtime {
     }
 
     /// Makes the worktree of a new session. The worktree lock of the project
-    /// stays only during the git work, not while the agent starts.
+    /// stays only during the git work, not while the agent starts. A new
+    /// branch starts at the base branch of `promotion`, and `promotion` gets
+    /// the git revision of that branch.
     async fn prepare_worktree(
         &self,
         name: &str,
         bead_id: &str,
         branch: Option<&str>,
+        promotion: Option<&mut SessionPromotion>,
     ) -> Result<worktree::Prepared> {
         let inner = &self.inner;
         let _git = inner.git.lock().await;
         let path = inner.worktree_lock.clone();
         let _lock = blocking(move || locks::lock(&path)).await?;
+        let start = match promotion {
+            Some(promotion) => {
+                let root = &inner.options.project_root;
+                let base = worktree::base_head(root, &promotion.base).await?;
+                promotion.base = base.revision;
+                Some(base.commit)
+            }
+            None => None,
+        };
         worktree::prepare(
             &inner.options.project_root,
             &inner.config.agent.worktree_dir,
             name,
             bead_id,
             branch,
+            start.as_deref(),
         )
         .await
     }
@@ -2285,7 +2414,82 @@ mod tests {
             effort: None,
             custom_name: None,
             owner: None,
+            promotion: None,
         }
+    }
+
+    fn promotion(to: &str) -> SessionPromotion {
+        SessionPromotion {
+            base: "develop".to_owned(),
+            to: to.to_owned(),
+            route: vec![crate::promote::RouteStep {
+                branch: "develop".to_owned(),
+                via: crate::promote::Via::Merge,
+            }],
+        }
+    }
+
+    #[test]
+    fn only_a_confirmation_of_the_operator_records_a_stage() {
+        let options = |confirmed: bool, caller: Option<&str>| StartOptions {
+            promotion: Some(promotion("development")),
+            stage_confirmed: confirmed,
+            caller: caller.map(str::to_owned),
+            ..StartOptions::default()
+        };
+        let confirmed = options(true, None).recorded_promotion();
+        assert_eq!(confirmed, (Some(promotion("development")), None));
+        // Without a confirmation, and for a start that an agent session asks
+        // for, only the base stays.
+        for held in [
+            options(false, None),
+            options(true, Some("bdm-root-x")),
+            options(false, Some("bdm-root-x")),
+        ] {
+            let (found, warning) = held.recorded_promotion();
+            assert_eq!(found, Some(promotion("development").without_stage()));
+            let expected = StartWarning::StageNotConfirmed("development".to_owned());
+            assert_eq!(warning, Some(expected));
+        }
+        let none = StartOptions {
+            promotion: Some(promotion("none").without_stage()),
+            ..StartOptions::default()
+        };
+        assert_eq!(none.recorded_promotion().1, None);
+        assert_eq!(StartOptions::default().recorded_promotion(), (None, None));
+    }
+
+    #[test]
+    fn the_newest_session_with_the_branch_gives_the_base() {
+        let view = |branch: &str, hour: u32, base: Option<&str>| {
+            let mut session = record("x.1", None);
+            session.created_at = Utc.with_ymd_and_hms(2026, 12, 4, hour, 0, 0).unwrap();
+            session.worktree = Some(Worktree {
+                path: PathBuf::from("/repo/tree"),
+                branch: branch.to_owned(),
+                chosen: false,
+            });
+            session.promotion = base.map(|base| SessionPromotion {
+                base: base.to_owned(),
+                ..promotion("none").without_stage()
+            });
+            SessionView {
+                last_activity: session.created_at,
+                session,
+                status: AgentStatus::Unknown,
+                attached: false,
+                worktree_state: None,
+                pane_title: None,
+            }
+        };
+        let sessions = [
+            view("bead/x.1", 12, Some("feature/b")),
+            view("bead/x.1", 10, Some("feature/a")),
+            view("bead/x.2", 13, None),
+        ];
+        assert_eq!(recorded_base(&sessions, "bead/x.1"), Some("feature/b"));
+        assert_eq!(recorded_base(&sessions, "bead/x.2"), None);
+        assert_eq!(recorded_base(&sessions, "main"), None);
     }
 
     #[test]

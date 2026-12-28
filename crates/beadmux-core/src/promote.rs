@@ -9,13 +9,17 @@
 //! The metadata is not trusted: an agent can write it with `bd`. A value
 //! that is not valid never gives a stage. It gives [`PromoteTo::None`], and
 //! it also hides the value of an ancestor.
+//!
+//! [`PromoteConfig::for_session`] gives the base branch, the stage and the
+//! route of a new session. The session record keeps them, so a later change
+//! of the metadata or of the settings does not change them.
 
 use std::fmt;
 
 use beadmux_beads::{Bead, BeadId};
 use serde::{Deserialize, Serialize};
 
-use crate::worktree::{BranchRule, is_valid_review_branch_name};
+use crate::worktree::{BranchRule, branch_dir, is_valid_review_branch_name};
 
 /// The metadata key of the last stage.
 pub const PROMOTE_KEY: &str = "bdm_promote";
@@ -144,6 +148,13 @@ impl PromoteConfig {
     /// Checks a value for [`FEATURE_BRANCH_KEY`].
     pub fn check_feature_branch(&self, branch: &str) -> Result<(), String> {
         check_target(branch)?;
+        // The prompt of the agent contains the branch.
+        if !branch.chars().all(is_plain) {
+            return Err(format!(
+                "{branch:?} has a character that a feature branch cannot have: use letters, \
+                 digits and - _ . / + @ # = ,"
+            ));
+        }
         if let Some(stage) = self.stages.iter().find(|stage| stage.branch == branch) {
             return Err(format!(
                 "{branch:?} is the branch of the stage {}",
@@ -184,6 +195,74 @@ impl PromoteConfig {
             }
         }
         Promotion { to, feature_branch }
+    }
+
+    /// The promotion of a new session of a bead with the values
+    /// `promotion`. The base branch is the feature branch, else the branch
+    /// of the first stage, also when the work goes to no stage. `None`: the
+    /// bead has no feature branch and the settings have no stage.
+    ///
+    /// A feature branch that is not valid gives an error: the session must
+    /// not start from another branch without a message.
+    pub fn for_session(&self, promotion: &Promotion) -> Result<Option<SessionPromotion>, String> {
+        let base = match &promotion.feature_branch {
+            Some(Setting {
+                error: Some(error),
+                from,
+                ..
+            }) => {
+                let from = from
+                    .as_ref()
+                    .map(|id| format!(" of {id}"))
+                    .unwrap_or_default();
+                return Err(format!("the feature branch{from} is not valid: {error}"));
+            }
+            Some(setting) => Some(&setting.value),
+            None => self.stages.first().map(|stage| &stage.branch),
+        };
+        let Some(base) = base else {
+            return Ok(None);
+        };
+        let to = match promotion.target(self) {
+            PromoteTo::None => NONE.to_owned(),
+            PromoteTo::Review(_) => REVIEW.to_owned(),
+            PromoteTo::Stage(stage) => stage.name,
+        };
+        let route = promotion.route(self).into_iter();
+        Ok(Some(SessionPromotion {
+            base: base.clone(),
+            to,
+            route: route
+                .map(|(branch, via)| RouteStep { branch, via })
+                .collect(),
+        }))
+    }
+
+    /// Checks the branch `chosen` that the operator chose for a session with
+    /// the promotion `promotion`. The sandbox lets the agent write the
+    /// directory of its branch, for example all `feature/*` branches (8.13).
+    /// Thus no branch that gets work can be in that directory. The compare
+    /// ignores the case, as the file system of macOS does.
+    pub fn check_session_branch(
+        &self,
+        promotion: &SessionPromotion,
+        chosen: &str,
+    ) -> Result<(), String> {
+        let stages = self.stages.iter().map(|stage| stage.branch.as_str());
+        let route = promotion.route.iter().map(|step| step.branch.as_str());
+        let chosen_lower = chosen.to_lowercase();
+        let dir = branch_dir(&chosen_lower).map(|dir| format!("{dir}/"));
+        for target in stages.chain(route).chain([promotion.base.as_str()]) {
+            let lower = target.to_lowercase();
+            if lower == chosen_lower || dir.as_ref().is_some_and(|dir| lower.starts_with(dir)) {
+                return Err(format!(
+                    "the session cannot have the branch {chosen}: the sandbox would let the \
+                     agent write {target}, which gets the work of the promotion. Use a branch \
+                     with another prefix"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -271,6 +350,53 @@ impl Promotion {
         }
         route
     }
+}
+
+/// The promotion of one agent session. The session record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPromotion {
+    /// The base branch: the start of the session branch, and the branch for
+    /// the diff, the commit count, the review and the pull request. In the
+    /// record it is a git revision: `origin/<branch>` when the repository
+    /// had no local branch at the start.
+    pub base: String,
+    /// The last stage that the operator confirmed at the start: `none`,
+    /// `review` or the name of a stage.
+    pub to: String,
+    /// The branches that the work goes through, in order, as they were at
+    /// the start. Empty for `none`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<RouteStep>,
+}
+
+/// One branch of [`SessionPromotion::route`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteStep {
+    /// The branch.
+    pub branch: String,
+    /// How the work gets to the branch.
+    pub via: Via,
+}
+
+impl SessionPromotion {
+    /// True when the work goes to no other branch.
+    pub fn is_none(&self) -> bool {
+        self.to == NONE
+    }
+
+    /// The promotion without a stage: only the base branch stays.
+    pub fn without_stage(self) -> Self {
+        Self {
+            to: NONE.to_owned(),
+            route: Vec::new(),
+            ..self
+        }
+    }
+}
+
+/// True for a character that a feature branch can have.
+fn is_plain(c: char) -> bool {
+    c.is_alphanumeric() || "-_./+@#=,".contains(c)
 }
 
 fn is_valid_stage_name(name: &str) -> bool {
@@ -394,9 +520,91 @@ mod tests {
             assert!(config().resolve(&chain).to.unwrap().error.is_some());
             assert_eq!(target(&chain), PromoteTo::None, "{value:?}");
         }
-        for branch in ["--force", "main", "bead/x-2", "a b", "1.1", "null", ""] {
+        let bad = [
+            "--force",
+            "main",
+            "bead/x-2",
+            "a b",
+            "1.1",
+            "null",
+            "",
+            "a`b`",
+            "a\u{2028}b",
+        ];
+        for branch in bad {
             let chain = [with("x-1.1", &[(FEATURE_BRANCH_KEY, branch)]), epic.clone()];
             assert_eq!(target(&chain), PromoteTo::None, "{branch:?}");
+        }
+    }
+
+    /// The promotion of a new session on a bead with `values`.
+    fn session(
+        config: &PromoteConfig,
+        values: &[(&str, &str)],
+    ) -> Result<Option<SessionPromotion>, String> {
+        config.for_session(&config.resolve(&[with("x-1", values)]))
+    }
+
+    #[test]
+    fn a_session_starts_from_the_first_stage() {
+        let config = config();
+        let empty = PromoteConfig::default();
+        let step = |branch: &str, via| RouteStep {
+            branch: branch.to_owned(),
+            via,
+        };
+        assert_eq!(session(&empty, &[]), Ok(None));
+        assert_eq!(session(&empty, &[(PROMOTE_KEY, "main")]), Ok(None));
+
+        // `none` and a stage that is not valid still give the base.
+        for values in [&[][..], &[(PROMOTE_KEY, "production")]] {
+            let found = session(&config, values).unwrap().unwrap();
+            assert_eq!((found.base.as_str(), found.is_none()), ("develop", true));
+            assert!(found.route.is_empty());
+        }
+        let feature = (FEATURE_BRANCH_KEY, "feature/a");
+        let found = session(&empty, &[feature]).unwrap().unwrap();
+        assert_eq!((found.base.as_str(), found.is_none()), ("feature/a", true));
+
+        let main = session(&config, &[(PROMOTE_KEY, "main"), feature]);
+        let main = main.unwrap().unwrap();
+        assert_eq!(
+            (main.base.as_str(), main.to.as_str()),
+            ("feature/a", "main")
+        );
+        assert_eq!(
+            main.route,
+            [
+                step("feature/a", Via::Merge),
+                step("develop", Via::Merge),
+                step("main", Via::Pr)
+            ]
+        );
+        let held = main.without_stage();
+        assert_eq!((held.base.as_str(), held.is_none()), ("feature/a", true));
+        assert!(held.route.is_empty());
+    }
+
+    #[test]
+    fn a_session_does_not_start_with_a_bad_feature_branch() {
+        for branch in ["--force", "main", "bead/x-2", "a b"] {
+            let err = session(&config(), &[(FEATURE_BRANCH_KEY, branch)]).unwrap_err();
+            assert!(err.contains("the feature branch is not valid"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_session_branch_is_not_in_the_directory_of_a_target() {
+        let mut config = config();
+        config.stages.push(stage("prod", "release/prod", Via::Pr));
+        let found = session(&config, &[(FEATURE_BRANCH_KEY, "feature/a/b")]);
+        let found = found.unwrap().unwrap();
+        for chosen in ["feature/x", "Feature/x", "release/2", "release/prod"] {
+            let err = config.check_session_branch(&found, chosen).unwrap_err();
+            assert!(err.contains(chosen), "{err}");
+        }
+        for chosen in ["bug/a", "bead/x-1", "feat/a"] {
+            assert_eq!(config.check_session_branch(&found, chosen), Ok(()));
         }
     }
 

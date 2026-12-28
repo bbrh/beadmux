@@ -561,6 +561,7 @@ pub(crate) mod tests {
             effort: None,
             custom_name: None,
             owner: None,
+            promotion: None,
         }
     }
 

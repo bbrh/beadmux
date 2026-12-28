@@ -258,8 +258,9 @@ session cannot.
 - A worker starts only with `bdm delegate dispatch`, only on a bead of the
   scope, and only when the bead can start.
 - A worker runs only in a git worktree of its own.
-- A worker starts only at a commit that the run knows: `HEAD` of the
-  project root, or the verified commit of a blocker.
+- A worker starts only at a commit that the run knows: a commit of its base
+  branch ([the promotion](guide.md#the-promotion-of-a-bead)), else of `HEAD`
+  of the project root, or the verified commit of a blocker.
 - The run never has more than `max_workers` beads in the state `running`.
   A bead never has more than `max_attempts` attempts.
 - A bead gets the state `verified` only when the facts of `bdm` agree, and
@@ -334,8 +335,9 @@ state `failed`.
   in the project root. A project outside git starts no worker.
 - A bead that depends on a bead of the run starts after the verify of its
   blocker. Its worktree starts at the verified commit of the blocker.
-- A worker starts only at a commit that the run knows: `HEAD` of the
-  project root, or the verified commit of a blocker. An agent in a sandbox
+- A worker starts only at a commit that the run knows: a commit of its base
+  branch ([the promotion](guide.md#the-promotion-of-a-bead)), else of `HEAD`
+  of the project root, or the verified commit of a blocker. An agent in a sandbox
   can write the branches `bead/<id>`. Thus `bdm` examines the branch
   `bead/<id>` of the bead before the start.
 - When the branch has commits that the run does not know, `bdm` holds the

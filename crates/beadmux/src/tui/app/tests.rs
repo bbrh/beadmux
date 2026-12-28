@@ -1,7 +1,7 @@
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
 use beadmux_core::config::PanelView;
-use beadmux_core::promote::{Stage, Via};
+use beadmux_core::promote::{SessionPromotion, Stage, Via};
 use beadmux_core::runtime::StartWarning;
 use beadmux_core::{AgentStatus, WorktreeCounts};
 use chrono::TimeDelta;
@@ -300,6 +300,8 @@ fn start_produces_a_command_with_the_pane_size() {
             model: None,
             effort: None,
             caller: None,
+            promotion: None,
+            stage_confirmed: false,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -2533,6 +2535,8 @@ fn a_second_agent_needs_a_confirmation() {
         model: None,
         effort: None,
         caller: None,
+        promotion: None,
+        stage_confirmed: false,
     };
     assert_eq!(
         start_options(&cmds),
@@ -4793,6 +4797,8 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         model: None,
         effort: None,
         caller: None,
+        promotion: None,
+        stage_confirmed: false,
     };
     assert_eq!(
         start_options(&cmds),
@@ -5013,6 +5019,95 @@ fn the_start_window_starts_a_terminal_in_a_worktree_of_the_bead() {
     }));
 }
 
+/// An app with the stage `main` (branch `trunk`) and the metadata `values`
+/// on the epic `bdtest-hkd`.
+fn promoted(values: &[(&str, &str)]) -> App {
+    let mut app = loaded(120, 30);
+    app.project.promote.stages = vec![Stage {
+        name: "main".to_owned(),
+        branch: "trunk".to_owned(),
+        via: Via::Pr,
+    }];
+    let mut list = beads();
+    let epic = list.iter_mut().find(|b| b.id == id("bdtest-hkd"));
+    let values = values.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+    epic.unwrap().metadata = values.collect();
+    update(&mut app, Msg::BeadsLoaded(Ok(list)));
+    app
+}
+
+#[test]
+fn the_start_window_confirms_the_stage_only_when_the_operator_chooses_it() {
+    let mut app = promoted(&[("bdm_promote", "main"), ("bdm_feature_branch", "feature/a")]);
+    let start = |app: &mut App, choose: bool| {
+        select(app, "bdtest-hkd.3");
+        press(app, 't');
+        tab_to(app, StartField::Promote);
+        if choose {
+            press(app, ' ');
+        }
+        let cmds = update(app, key(KeyCode::Enter));
+        app.starting.clear();
+        start_options(&cmds).expect("start").1
+    };
+    let options = start(&mut app, false);
+    let found = options.promotion.expect("promotion");
+    assert_eq!(
+        (found.base.as_str(), found.to.as_str()),
+        ("feature/a", "main")
+    );
+    assert_eq!(found.route.len(), 2);
+    assert!(!options.stage_confirmed, "Enter alone confirms no stage");
+    let options = start(&mut app, true);
+    assert!(options.stage_confirmed);
+    assert!(options.promotion.is_some());
+
+    // The project root has no base branch and no stage.
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Promote);
+    press(&mut app, ' ');
+    tab_to(&mut app, StartField::Directory);
+    press(&mut app, 'l');
+    assert!(!start_form(&app).fields().contains(&StartField::Promote));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!((options.promotion, options.stage_confirmed), (None, false));
+    app.starting.clear();
+
+    // `S` shows no stage, so it confirms none.
+    let (_, options) = start_options(&press_start(&mut app)).expect("start");
+    assert_eq!(options.promotion.expect("promotion").to, "main");
+    assert!(!options.stage_confirmed);
+}
+
+#[test]
+fn a_bad_feature_branch_stops_each_start_of_the_tui() {
+    let mut app = promoted(&[("bdm_feature_branch", "a b")]);
+    select(&mut app, "bdtest-hkd.3");
+    press(&mut app, 't');
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(start_form(&app).field, StartField::Promote);
+    assert!(flash_text(&app).contains("feature branch of bdtest-hkd is not valid"));
+    update(&mut app, key(KeyCode::Esc));
+    assert_eq!(start_options(&press_start(&mut app)), None);
+    assert!(app.starting.is_empty());
+
+    // With picked beads, only the bead with the error does not start.
+    let mut app = promoted(&[("bdm_feature_branch", "a b")]);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1"]);
+    press(&mut app, 't');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let promotions = cmds.iter().find_map(|c| match c {
+        Cmd::StartAgents { promotions, .. } => Some(promotions.clone()),
+        _ => None,
+    });
+    let promotions = promotions.expect("start");
+    assert!(promotions[&id("bdtest-hkd.3")].is_err());
+    let other = promotions[&id("bdtest-k2m.1")].as_ref().unwrap();
+    assert_eq!((other.base.as_str(), other.to.as_str()), ("trunk", "none"));
+}
+
 #[test]
 fn the_start_window_asks_before_a_second_agent_and_keeps_the_choices() {
     let mut app = loaded(120, 30);
@@ -5038,7 +5133,7 @@ fn the_start_window_asks_before_a_second_agent_and_keeps_the_choices() {
 /// The beads and the options of the start of some beads.
 fn starts_of(cmds: &[Cmd]) -> Option<(Vec<(String, String)>, StartOptions)> {
     cmds.iter().find_map(|c| match c {
-        Cmd::StartAgents { beads, options } => {
+        Cmd::StartAgents { beads, options, .. } => {
             let beads = beads
                 .iter()
                 .map(|(id, title)| (id.to_string(), title.clone()));
@@ -5097,6 +5192,8 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         model: None,
         effort: None,
         caller: None,
+        promotion: None,
+        stage_confirmed: false,
     };
     let beads = vec![
         (
@@ -5873,6 +5970,26 @@ fn open_pr(bead: &str, branch: &str, base: &str) -> Cmd {
 }
 
 #[test]
+fn the_base_in_the_record_goes_to_the_base_branch_menu() {
+    let mut app = app_with_worktree(None);
+    let mut list = (*sessions()).clone();
+    let mut extra = testutil::extra_session("bdtest-hkd.2", AgentStatus::Idle, 2);
+    extra.session.promotion = Some(SessionPromotion {
+        base: "origin/feature/a".to_owned(),
+        to: "none".to_owned(),
+        route: Vec::new(),
+    });
+    list.push(extra);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let cmds = press(&mut app, 'u');
+    let base = cmds.iter().find_map(|c| match c {
+        Cmd::LoadPrBases { base, .. } => base.as_deref(),
+        _ => None,
+    });
+    assert_eq!(base, Some("feature/a"));
+}
+
+#[test]
 fn u_opens_the_base_branch_menu_and_enter_gives_the_pull_request() {
     let mut app = app_with_worktree(None);
     let cmds = press(&mut app, 'u');
@@ -5880,6 +5997,7 @@ fn u_opens_the_base_branch_menu_and_enter_gives_the_pull_request() {
         bead: BeadId::from("bdtest-hkd.2"),
         name: "bdm-bdtest-hkd_2-2".to_owned(),
         branch: "bead/bdtest-hkd.2-2".to_owned(),
+        base: None,
     }));
     assert!(app.overlay.is_none(), "the menu waits for the list");
     update(&mut app, pr_bases_msg());

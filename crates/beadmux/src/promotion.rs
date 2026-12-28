@@ -1,8 +1,60 @@
-//! The promotion of a bead as text, for the Details view and `bdm set`
-//! (ARCHITECTURE 8.25).
+//! The promotion of a bead (ARCHITECTURE 8.25): as text for the Details view
+//! and `bdm set`, and for the start of a session.
 
-use beadmux_beads::{Bead, BeadId};
-use beadmux_core::promote::{PromoteConfig, PromoteTo, Promotion, REVIEW, Setting};
+use beadmux_beads::{Bead, BeadId, BeadsClient};
+use beadmux_core::promote::{
+    PromoteConfig, PromoteTo, Promotion, REVIEW, SessionPromotion, Setting, Via,
+};
+
+/// Reads the bead `id` and its ancestors from `bd`, and gives the promotion
+/// of a new session on the bead ([`PromoteConfig::for_session`]). The error
+/// is the error of the start: a session does not start from another branch
+/// when `bdm` cannot read the values. An ancestor that `bd` does not know,
+/// for example a deleted bead, ends the chain.
+pub async fn read_for_session(
+    config: &PromoteConfig,
+    beads: &dyn BeadsClient,
+    id: &BeadId,
+) -> Result<Option<SessionPromotion>, String> {
+    let mut chain: Vec<Bead> = Vec::new();
+    let mut next = Some(id.clone());
+    // A cycle ends the chain.
+    while let Some(id) = next.filter(|id| chain.iter().all(|bead| bead.id != *id)) {
+        let found = beads.list_some(std::slice::from_ref(&id)).await;
+        let found = found.map_err(|e| format!("cannot read the promotion of {id}: {e}"))?;
+        next = match found.into_iter().find(|bead| bead.id == id) {
+            Some(bead) => {
+                let parent = bead.parent_id().cloned();
+                chain.push(bead);
+                parent
+            }
+            None if chain.is_empty() => {
+                return Err(format!(
+                    "cannot read the promotion: bd does not know the bead {id}"
+                ));
+            }
+            None => None,
+        };
+    }
+    config.for_session(&config.resolve(&chain))
+}
+
+/// The route of a session, for example `develop (merge) → main (pull
+/// request)`. Without a stage: where the work stays.
+pub fn route_of(promotion: &SessionPromotion) -> String {
+    if promotion.is_none() {
+        return "stays on the session branch".to_owned();
+    }
+    let steps = promotion.route.iter();
+    route_text(steps.map(|step| (step.branch.as_str(), step.via)))
+}
+
+fn route_text<'a>(route: impl Iterator<Item = (&'a str, Via)>) -> String {
+    let steps: Vec<String> = route
+        .map(|(branch, via)| format!("{branch} ({via})"))
+        .collect();
+    steps.join(" → ")
+}
 
 /// One row of the promotion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,12 +98,9 @@ fn row(label: &'static str, setting: &Setting, text: String) -> Row {
 fn stage_text(config: &PromoteConfig, promotion: &Promotion, setting: &Setting) -> String {
     let value = &setting.value;
     if promotion.target(config) != PromoteTo::None {
-        let route: Vec<String> = promotion
-            .route(config)
-            .into_iter()
-            .map(|(branch, via)| format!("{branch} ({via})"))
-            .collect();
-        return format!("{value}: {}", route.join(" → "));
+        let route = promotion.route(config);
+        let steps = route.iter().map(|(branch, via)| (branch.as_str(), *via));
+        return format!("{value}: {}", route_text(steps));
     }
     let reason = match &promotion.feature_branch {
         Some(feature) if feature.error.is_some() => " (the feature branch is not valid)",
@@ -63,7 +112,8 @@ fn stage_text(config: &PromoteConfig, promotion: &Promotion, setting: &Setting) 
 
 #[cfg(test)]
 mod tests {
-    use beadmux_beads::fake::bead;
+    use beadmux_beads::BeadsError;
+    use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
     use beadmux_core::promote::{FEATURE_BRANCH_KEY, PROMOTE_KEY, Stage, Via};
 
     use super::*;
@@ -84,6 +134,36 @@ mod tests {
         let rows = rows(&config, [&child, &epic]);
         assert!(rows.iter().all(|r| r.from == Some(BeadId::from("x-1"))));
         rows.into_iter().map(|r| (r.text, r.error)).collect()
+    }
+
+    #[tokio::test]
+    async fn a_session_reads_the_values_of_the_ancestors() {
+        let config = PromoteConfig::default();
+        let mut epic = bead("x-1", "Epic");
+        epic.metadata
+            .insert(FEATURE_BRANCH_KEY.to_owned(), "feature/a".to_owned());
+        epic.metadata
+            .insert(PROMOTE_KEY.to_owned(), REVIEW.to_owned());
+        let mut child = bead("x-1.1", "Child");
+        child.parent = Some(BeadId::from("x-1"));
+        let client = FakeBeadsClient::with_beads(vec![epic, child, bead("x-2", "Other")]);
+        let read = async |id: &str| read_for_session(&config, &client, &BeadId::from(id)).await;
+
+        let found = read("x-1.1").await.unwrap().unwrap();
+        assert_eq!(
+            (found.base.as_str(), found.to.as_str()),
+            ("feature/a", "review")
+        );
+        assert_eq!(route_of(&found), "feature/a (merge)");
+        let held = found.without_stage();
+        assert_eq!(route_of(&held), "stays on the session branch");
+        assert_eq!(read("x-2").await, Ok(None));
+
+        // Without the values, the start must stop.
+        assert!(read("x-9").await.unwrap_err().contains("x-9"));
+        client.fail_next(FakeOp::ListSome, BeadsError::Closed);
+        let err = read("x-1.1").await.unwrap_err();
+        assert!(err.contains("cannot read the promotion"), "{err}");
     }
 
     #[test]

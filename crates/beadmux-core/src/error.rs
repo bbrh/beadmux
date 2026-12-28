@@ -225,11 +225,24 @@ pub enum CoreError {
         /// The base branch.
         base: String,
     },
-    /// The base branch of a branch review is not a valid branch name
-    /// ([`crate::worktree::is_valid_review_branch_name`]), so `bdm` does not
-    /// give it to the agent.
+    /// The base branch of a branch review or of a new session is not a valid
+    /// branch name ([`crate::worktree::is_valid_review_branch_name`]), so
+    /// `bdm` does not give it to git or to the agent.
     #[error("invalid base branch {0:?}: {rule}", rule = BranchRule::Review)]
     InvalidBaseBranch(String),
+    /// The base branch of a new session (ARCHITECTURE 8.25) is not a local
+    /// branch and not a branch of `origin` that git knows.
+    #[error(
+        "the base branch {0} of the promotion does not exist: the repository has no \
+         refs/heads/{0} and no refs/remotes/origin/{0}. bdm does not make the branch and does not \
+         run git fetch. Make the branch, or change the feature branch of the bead or \
+         promote.stages"
+    )]
+    MissingBaseBranch(String),
+    /// The promotion of a bead does not permit the start (ARCHITECTURE
+    /// 8.25).
+    #[error("{0}")]
+    Promotion(String),
     /// The head commit of a branch review is not a commit of the
     /// repository, so the worktree cannot have it.
     #[error("the head commit {oid:?} of the branch {branch} is not in the repository")]

@@ -332,6 +332,7 @@ impl Executor {
             Cmd::StartAgents {
                 beads: starts,
                 options,
+                promotions,
             } => {
                 if self.runtime.is_none() {
                     let _ = self.tx.send(all_failed(starts, "tmux is not available."));
@@ -346,8 +347,13 @@ impl Executor {
                         return;
                     }
                     let start = |bead: BeadId, title: String| {
-                        let (rt, beads, options) = (&rt, beads.as_ref(), options.clone());
+                        let (rt, beads, mut options) = (&rt, beads.as_ref(), options.clone());
+                        let promotion = promotions.get(&bead).cloned().transpose();
                         async move {
+                            options.promotion = match promotion {
+                                Ok(promotion) => promotion,
+                                Err(error) => return (bead, Err(error)),
+                            };
                             let started = start_on_bead(rt, beads, &bead, &title, options).await;
                             (bead, started)
                         }
@@ -417,6 +423,8 @@ impl Executor {
                     effort,
                     // The TUI is the operator, so its starts have no owner.
                     caller: None,
+                    promotion: None,
+                    stage_confirmed: false,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -609,9 +617,14 @@ impl Executor {
                     let _ = tx.send(Msg::DecisionDone(result));
                 });
             }
-            Cmd::LoadPrBases { bead, name, branch } => {
+            Cmd::LoadPrBases {
+                bead,
+                name,
+                branch,
+                base,
+            } => {
                 let (root, tx) = (self.project_root.clone(), self.tx.clone());
-                let setting = self.base_branch.clone();
+                let setting = base.or_else(|| self.base_branch.clone());
                 tokio::spawn(async move {
                     let result =
                         beadmux_core::worktree::base_branches(&root, setting.as_deref(), &branch)
@@ -795,8 +808,8 @@ impl Executor {
     }
 }
 
-/// Reads and claims the bead, then starts its agent. `Ok` is the message of
-/// the new session. `Err` is the error of the start.
+/// Checks the promotion, reads and claims the bead, then starts its agent.
+/// `Ok` is the message of the new session. `Err` is the error of the start.
 async fn start_on_bead(
     runtime: &Runtime,
     beads: &dyn BeadsClient,
@@ -804,6 +817,11 @@ async fn start_on_bead(
     title: &str,
     options: StartOptions,
 ) -> Result<Msg, String> {
+    // Before the claim, as the other checks.
+    runtime
+        .check_promotion(bead.as_str(), &options)
+        .await
+        .map_err(|e| e.to_string())?;
     let prepared = brief::prepare(beads, bead, title).await;
     let started = runtime
         .start_agent_with(bead.as_str(), &prepared.brief, options)
@@ -1805,6 +1823,8 @@ mod tests {
             model: None,
             effort: None,
             caller: None,
+            promotion: None,
+            stage_confirmed: false,
         };
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
@@ -1854,6 +1874,7 @@ mod tests {
         exec.run(Cmd::StartAgents {
             beads: starts(&["x-1", "x-2"]),
             options: options(Some("codex")),
+            promotions: HashMap::new(),
         });
         assert_eq!(
             next_failures(&mut rx).await,
@@ -1929,6 +1950,7 @@ mod tests {
                 (BeadId::from("x-2"), "Two".to_owned()),
             ],
             options: StartOptions::default(),
+            promotions: HashMap::new(),
         });
         let error = "tmux is not available.".to_owned();
         assert_eq!(
@@ -1989,6 +2011,8 @@ mod tests {
                 model: None,
                 effort: None,
                 caller: None,
+                promotion: None,
+                stage_confirmed: false,
             },
         };
 

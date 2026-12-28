@@ -2,7 +2,7 @@
 //! their worktrees.
 
 use std::fmt;
-use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
+use std::io::{BufRead as _, IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -12,6 +12,7 @@ use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId};
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
+use beadmux_core::promote::SessionPromotion;
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, ModelChoice, session_name_for_bead};
@@ -21,6 +22,7 @@ use super::ls;
 use crate::brief;
 use crate::context::{AgentCli, AppContext};
 use crate::delegate::{StartKind, guard_start};
+use crate::promotion;
 
 /// The pane size when the terminal size is not known.
 const FALLBACK_SIZE: PaneSize = PaneSize {
@@ -162,32 +164,6 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
             args.effort.as_ref(),
         )?;
     }
-    let (id, prepared) = match &args.target {
-        StartTarget::Project => return start_project(runtime, args, caller).await,
-        StartTarget::Bead(bead) => {
-            let detail = beads
-                .show(&BeadId::new(bead))
-                .await
-                .with_context(|| format!("cannot read bead {bead}"))?;
-            let id = detail.id.as_str().to_owned();
-            (id, brief::prepare_detail(beads, &detail).await)
-        }
-        StartTarget::Next => {
-            let ready = beads.ready().await.context("cannot read the ready beads")?;
-            let bead = next_ready(&ready, |id| has_live_session(runtime, id)).context(
-                "no ready bead to start: each ready bead is an epic, has an assignee \
-                     or has a live agent session",
-            )?;
-            if !args.json {
-                println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
-            }
-            let id = bead.id.as_str().to_owned();
-            (id, brief::prepare(beads, &bead.id, &bead.title).await)
-        }
-    };
-    for warning in &prepared.warnings {
-        eprintln!("warning: {warning}");
-    }
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
     let options = StartOptions {
         size: (size.cols, size.rows),
@@ -200,8 +176,39 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         project_prompt: None,
         model: args.model.clone(),
         effort: args.effort.clone(),
-        caller,
+        caller: caller.clone(),
+        promotion: None,
+        stage_confirmed: false,
     };
+    let (id, prepared, options) = match &args.target {
+        StartTarget::Project => return start_project(runtime, args, caller).await,
+        StartTarget::Bead(bead) => {
+            let detail = beads
+                .show(&BeadId::new(bead))
+                .await
+                .with_context(|| format!("cannot read bead {bead}"))?;
+            let options = with_promotion(ctx, runtime, &detail.id, options, !args.json).await?;
+            let id = detail.id.as_str().to_owned();
+            (id, brief::prepare_detail(beads, &detail).await, options)
+        }
+        StartTarget::Next => {
+            let ready = beads.ready().await.context("cannot read the ready beads")?;
+            let bead = next_ready(&ready, |id| has_live_session(runtime, id)).context(
+                "no ready bead to start: each ready bead is an epic, has an assignee \
+                     or has a live agent session",
+            )?;
+            if !args.json {
+                println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
+            }
+            let options = with_promotion(ctx, runtime, &bead.id, options, !args.json).await?;
+            let id = bead.id.as_str().to_owned();
+            let prepared = brief::prepare(beads, &bead.id, &bead.title).await;
+            (id, prepared, options)
+        }
+    };
+    for warning in &prepared.warnings {
+        eprintln!("warning: {warning}");
+    }
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
         .await?;
@@ -222,8 +229,51 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     if let Some(tree) = &view.session.worktree {
         println!("Worktree: {} (branch {})", tree.path.display(), tree.branch);
     }
+    if let Some(found) = &view.session.promotion {
+        println!("Base branch: {}", found.base);
+        println!("Promote to: {} ({})", found.to, promotion::route_of(found));
+    }
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Adds the promotion of the bead `id` to the options of a start (ARCHITECTURE
+/// 8.25), before the claim. The operator confirms a stage on the terminal. A
+/// start of an agent session, a start without a terminal, and a start with
+/// `may_ask` false (`--json`) ask nothing, so the session gets the stage
+/// `none`.
+async fn with_promotion(
+    ctx: &AppContext,
+    runtime: &Runtime,
+    id: &BeadId,
+    mut options: StartOptions,
+    may_ask: bool,
+) -> anyhow::Result<StartOptions> {
+    if !runtime.uses_worktree(&options) {
+        return Ok(options);
+    }
+    let config = &ctx.config.promote;
+    options.promotion = promotion::read_for_session(config, ctx.beads.as_ref(), id)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    runtime.check_promotion(id.as_str(), &options).await?;
+    let terminal = may_ask && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if let Some(found) = &options.promotion
+        && asks_for_stage(found, options.caller.as_deref(), terminal)
+    {
+        let question = format!(
+            "Promote the finished work of {id} to {}: {}? No keeps it on the session branch.",
+            found.to,
+            promotion::route_of(found)
+        );
+        options.stage_confirmed = ask(&question, std::io::stderr()).await?;
+    }
+    Ok(options)
+}
+
+/// True when `bdm start` asks the operator to confirm the stage.
+fn asks_for_stage(promotion: &SessionPromotion, caller: Option<&str>, terminal: bool) -> bool {
+    !promotion.is_none() && caller.is_none() && terminal
 }
 
 /// `bdm start --project`: an agent in the project root, without a bead.
@@ -251,6 +301,8 @@ async fn start_project(
         model: args.model.clone(),
         effort: args.effort.clone(),
         caller,
+        promotion: None,
+        stage_confirmed: false,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -539,11 +591,18 @@ async fn confirm(question: &str) -> anyhow::Result<bool> {
             "stdin is not a terminal, so bdm cannot ask. Give --yes to remove without a question"
         );
     }
+    ask(question, std::io::stdout()).await
+}
+
+/// Writes a yes or no question to `out` and reads the answer from stdin.
+async fn ask(
+    question: &str,
+    mut out: impl std::io::Write + Send + 'static,
+) -> anyhow::Result<bool> {
     let question = format!("{question} [y/N] ");
     let answer = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
-        let mut stdout = std::io::stdout();
-        stdout.write_all(question.as_bytes())?;
-        stdout.flush()?;
+        out.write_all(question.as_bytes())?;
+        out.flush()?;
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line)?;
         Ok(line)
@@ -665,6 +724,19 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     #[test]
+    fn only_the_operator_at_a_terminal_confirms_a_stage() {
+        let promotion = SessionPromotion {
+            base: "develop".to_owned(),
+            to: "main".to_owned(),
+            route: Vec::new(),
+        };
+        assert!(asks_for_stage(&promotion, None, true));
+        assert!(!asks_for_stage(&promotion, None, false));
+        assert!(!asks_for_stage(&promotion, Some("bdm-root-x"), true));
+        assert!(!asks_for_stage(&promotion.without_stage(), None, true));
+    }
+
+    #[test]
     fn a_branch_changes_a_space_and_needs_a_prefix() {
         assert_eq!(parse_branch("bug/abc-123").unwrap(), "bug/abc-123");
         assert_eq!(
@@ -701,6 +773,7 @@ mod tests {
                 effort: None,
                 custom_name: None,
                 owner: None,
+                promotion: None,
             },
             status,
             attached: false,

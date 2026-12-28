@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use beadmux_beads::{Bead, BeadStatus, BeadsClient, bd_actor};
+use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, bd_actor};
 use beadmux_core::delegate::{
     ApplyPlan, ApplyReport, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
     ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore,
@@ -21,6 +21,7 @@ use beadmux_core::delegate::{
     apply, check_goal, check_worker_start, default_goal, first_prompt, handoff, pause,
     prepare_start_point, preview, read_proposal, resume, scope_beads, scope_text, write_brief,
 };
+use beadmux_core::promote::{PromoteConfig, SessionPromotion};
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::{
     BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, WorktreeState,
@@ -31,6 +32,7 @@ use tokio::sync::OnceCell;
 
 use crate::cli::result::{ResultError, read_result};
 use crate::context::{AgentCli, AppContext, check_agent_start};
+use crate::promotion::read_for_session;
 
 /// The wait after a start before the check for an agent that exited at once.
 const START_CHECK_DELAY: Duration = Duration::from_millis(500);
@@ -573,7 +575,7 @@ impl<'a> Delegation<'a> {
             .map_err(anyhow::Error::msg)
             .context("the coordinator cannot start")?;
         if plan.new.mode == RunMode::Implement {
-            let options = worker_options(&plan.new.worker, (0, 0), None);
+            let options = worker_options(&plan.new.worker, (0, 0), None, None);
             check_agent_start(runtime, cli(&plan.new.worker), &options)
                 .await
                 .map_err(anyhow::Error::msg)
@@ -609,6 +611,8 @@ impl<'a> Delegation<'a> {
             runtime: self.runtime,
             paths: self.paths,
             project_root: self.project_root,
+            beads: self.beads,
+            promote: &self.config.promote,
             // A worker is a helper session of the coordinator (8.20), also
             // when the operator runs the dispatch.
             owner: run.coordinator_session.clone(),
@@ -797,6 +801,8 @@ async fn start_coordinator(
         model: agent.model.clone().map(ModelChoice::Model),
         effort: agent.effort.clone().map(EffortChoice::Level),
         caller: None,
+        promotion: None,
+        stage_confirmed: false,
     };
     let view = runtime.start_project_session_with(options).await?;
     let name = view.session.name;
@@ -826,8 +832,14 @@ async fn exited_at_once(runtime: &Runtime, name: &str) -> Option<String> {
     (!view.is_live()).then(|| view.status.to_string())
 }
 
-/// The start options of a worker with the agent choice `worker`.
-fn worker_options(worker: &RunAgent, size: (u16, u16), owner: Option<String>) -> StartOptions {
+/// The start options of a worker with the agent choice `worker`. No operator
+/// confirms the stage of a worker, so its record gets the stage `none`.
+fn worker_options(
+    worker: &RunAgent,
+    size: (u16, u16),
+    owner: Option<String>,
+    promotion: Option<SessionPromotion>,
+) -> StartOptions {
     StartOptions {
         size,
         // Required: outside git the start fails. A worker never runs in
@@ -842,6 +854,8 @@ fn worker_options(worker: &RunAgent, size: (u16, u16), owner: Option<String>) ->
         model: worker.model.clone().map(ModelChoice::Model),
         effort: worker.effort.clone().map(EffortChoice::Level),
         caller: owner,
+        promotion,
+        stage_confirmed: false,
     }
 }
 
@@ -865,6 +879,8 @@ pub struct RuntimeHost<'a> {
     runtime: Option<&'a Runtime>,
     paths: &'a Paths,
     project_root: &'a Path,
+    beads: &'a dyn BeadsClient,
+    promote: &'a PromoteConfig,
     owner: Option<String>,
     size: (u16, u16),
     refreshed: OnceCell<()>,
@@ -882,6 +898,11 @@ impl RuntimeHost<'_> {
                 runtime.refresh_worktrees().await;
             })
             .await;
+    }
+
+    /// The promotion of a worker on `bead` (8.25).
+    async fn promotion(&self, bead: &BeadId) -> Result<Option<SessionPromotion>, String> {
+        read_for_session(self.promote, self.beads, bead).await
     }
 }
 
@@ -904,7 +925,10 @@ impl WorkerHost for RuntimeHost<'_> {
         bead: &str,
         after: &[Prerequisite],
     ) -> Result<StartPoint, StartPointError> {
-        prepare_start_point(self.project_root, bead, after).await
+        let promotion = self.promotion(&BeadId::from(bead)).await;
+        let promotion = promotion.map_err(StartPointError::Read)?;
+        let base = promotion.as_ref().map(|p| p.base.as_str());
+        prepare_start_point(self.project_root, bead, after, base).await
     }
 
     async fn launch(&self, request: WorkerRequest<'_>) -> Result<Launched, String> {
@@ -923,13 +947,16 @@ impl WorkerHost for RuntimeHost<'_> {
             // The dispatch claimed the bead before.
             claimed: true,
         };
-        let options = worker_options(&request.run.worker, self.size, self.owner.clone());
+        let promotion = self.promotion(&detail.id).await?;
+        let owner = self.owner.clone();
+        let options = worker_options(&request.run.worker, self.size, owner, promotion);
         let started = runtime
             .start_agent_with(detail.id.as_str(), &brief, options)
             .await
             .map_err(|error| error.to_string())?;
         let session = started.view.session;
         let name = session.name.clone();
+        let base = session.base().map(str::to_owned);
         let Some(tree) = session.worktree else {
             stop(runtime, &name).await;
             return Err(format!("the session {name} has no worktree"));
@@ -948,7 +975,8 @@ impl WorkerHost for RuntimeHost<'_> {
         }
         // The session branch can get commits between the check of the
         // start point and the start of the worktree.
-        let checked = check_worker_start(self.project_root, &tree.path, request.start_point);
+        let (root, point) = (self.project_root, request.start_point);
+        let checked = check_worker_start(root, &tree.path, point, base.as_deref());
         if let Err(error) = checked.await {
             stop(runtime, &name).await;
             return Err(format!("the session {name} cannot do its work: {error}"));

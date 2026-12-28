@@ -167,7 +167,8 @@ enum Command {
         #[arg(long, value_name = "BRANCH", allow_hyphen_values = true)]
         branch: Option<String>,
         /// The base branch of the review, only with --branch. The default
-        /// is agent.base_branch, else the branch of the main worktree.
+        /// is the base branch that the session of the branch recorded, else
+        /// agent.base_branch, else the branch of the main worktree.
         // clap does not enforce `requires` when the number is given,
         // because `--branch` conflicts with the number.
         #[arg(
@@ -309,8 +310,9 @@ enum Command {
         /// A session name, or a bead id with one agent session with a
         /// worktree.
         target: String,
-        /// The base branch of the pull request. The default is
-        /// agent.base_branch, else the branch of the main worktree.
+        /// The base branch of the pull request. The default is the base
+        /// branch that the session recorded, else agent.base_branch, else
+        /// the branch of the main worktree.
         #[arg(long, value_name = "BRANCH")]
         base: Option<String>,
     },

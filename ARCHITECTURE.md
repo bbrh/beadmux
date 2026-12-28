@@ -195,7 +195,7 @@ beadmux/
 │           ├── main.rs
 │           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, prs, decisions, history, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
-│           ├── promotion.rs    # the promotion of a bead as text (8.25)
+│           ├── promotion.rs    # the promotion of a bead: as text, and for a start (8.25)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -340,6 +340,7 @@ pub struct AgentSession {
     pub effort: Option<String>,          // the effort level of the start (8.1); None: no level, or not known
     pub custom_name: Option<String>,     // the name that the operator gave the session (`E`, 9.5); None: the default label
     pub owner: Option<String>,           // the owner of a helper session (8.20); None: not a helper session
+    pub promotion: Option<SessionPromotion>, // the base branch, the confirmed stage and the route (8.25)
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -1898,7 +1899,9 @@ these steps:
    worktree has checked out stops the start with
    `CoreError::BranchCheckedOut`, because git checks out a branch in one
    worktree only. An existing branch is used again. A new branch starts at
-   `HEAD` of the project root. The record has `Worktree::chosen` for a
+   the base branch of the promotion of the bead (8.25). Without a stage and
+   without a feature branch, it starts at `HEAD` of the project root. The
+   record has `Worktree::chosen` for a
    chosen branch.
 4. Run `git worktree add` for `<worktree directory>/<session name>`, with
    argv elements. A worktree that exists in that directory is used again.
@@ -2021,8 +2024,8 @@ with a worktree, live or exited, `Runtime::refresh_worktrees` reads:
   --`, where `<branch>` is the branch of the record, and each `<head>` is
   the head of a merged pull request (see below).
 
-The base branch is the setting `agent.base_branch`, else the branch that the
-main worktree has checked out (the first entry of `git worktree list
+The base branch is the base in the record of the session (8.25), else the
+setting `agent.base_branch`, else the branch that the main worktree has checked out (the first entry of `git worktree list
 --porcelain`). The setting accepts each revision that git knows, for example
 `origin/main`. A project file can set it.
 
@@ -2051,8 +2054,9 @@ gets the heads from `MergedHeads::get`. It runs `gh pr list --state merged
 runner and the environment of 8.15, the time limit of a state check (10
 seconds) and the `gh` program of `RuntimeOptions::gh`. `<branch>` is the
 base branch without `refs/heads/`, `refs/remotes/origin/` or `origin/`.
-`gh` runs at most once in 60 seconds (`MERGED_INTERVAL`), and at once when
-the base branch changes. One call runs at a time. Each process starts
+The sessions can have different base branches, so each base branch has its
+own heads. `gh` runs at most once in 60 seconds (`MERGED_INTERVAL`) for each
+base branch. One call runs at a time. Each process starts
 without heads, so `bdm ls` and `bdm pr` run `gh` once for each run. The
 rules:
 
@@ -3470,8 +3474,9 @@ and `bdm pr <bead|session> [--base <branch>]` start the same steps.
 
 `bdm pr` selects the session with the name `<session>`, else the one
 session of the bead with a worktree. A bead with more than one such session
-needs the session name. The default base branch is `agent.base_branch`,
-else the branch of the main worktree (8.9). The TUI menu lists the base
+needs the session name. The default base branch is the base in the record of
+the session (8.25), else `agent.base_branch`, else the branch of the main
+worktree (8.9). The TUI menu lists the base
 branches with `worktree::base_branches`: `git for-each-ref` on
 `refs/heads/` and `refs/remotes/origin/`, with `--no-optional-locks`. The
 base branch comes first, then the local branches, then the branches of
@@ -3846,7 +3851,8 @@ steps (`cli/review.rs`):
      only inside a full ref name (`refs/heads/<branch>`,
      `refs/remotes/origin/<branch>`), never as an argument of its own. Thus
      a valid name cannot become an option of git.
-   - The base branch is `--base`, else `agent.base_branch`, else the branch
+   - The base branch is `--base`, else the base in the record of the newest
+     session of the branch (8.25), else `agent.base_branch`, else the branch
      of the main worktree, as for `bdm pr` (8.9, `Runtime::base_branch`). A
      base that `worktree::is_valid_review_branch_name` refuses gives
      `CoreError::InvalidBaseBranch`.
@@ -4547,23 +4553,25 @@ start is the coordinator session, so the worker is its helper session
 (8.20) and gets a result file. The sandbox settings apply to a worker as
 to each bead session (8.13).
 
-**The start point of a worker.** A run ends without a merge, so
-the commit of a verified blocker is usually not in `HEAD` of the project
-root. `prepare_start_point` gives one of these results:
+**The start point of a worker.** The base of a worker is the base branch of
+the promotion of its bead (8.25), else `HEAD` of the project root. A run ends
+without a merge, so the commit of a verified blocker is usually not in the
+base. A base branch that does not exist gives `StartPointError::Hold`.
+`prepare_start_point` gives one of these results:
 
-- All commits of the blockers are in `HEAD`: `StartPoint::Head`.
-- One commit has all other commits that are not in `HEAD`:
+- All commits of the blockers are in the base: `StartPoint::Base`.
+- One commit has all other commits that are not in the base:
   `StartPoint::Branch`. `bdm` makes the session branch `bead/<id>` at this
   commit, and the worktree start takes the branch that exists (8.9).
 - Else `StartPointError::Hold`: the blockers are on separate branches.
   `bdm` does not merge, so the bead needs the operator.
 
-A worker starts only at a commit that the run knows: `HEAD` of the
-project root, or the verified commit of a blocker. An agent in a sandbox
+A worker starts only at a commit that the run knows: a commit of the
+base, or the verified commit of a blocker. An agent in a sandbox
 can write the branches below `refs/heads/bead` (8.13). Thus a session
 branch that exists is a start point only in these conditions:
 
-- `StartPoint::Head`: the branch has no commit that is not in `HEAD`.
+- `StartPoint::Base`: the branch has no commit that is not in the base.
 - `StartPoint::Branch`: the branch is at the commit of the blocker.
 
 Else the result is `StartPointError::Hold`, and the bead gets the state
@@ -4571,7 +4579,8 @@ Else the result is `StartPointError::Hold`, and the bead gets the state
 
 A branch can change between this check and the start of the worktree.
 Thus `launch` calls `check_worker_start` after the start. The function
-reads `HEAD` of the worktree and applies the same two conditions. `launch`
+reads `HEAD` of the worktree and applies the same two conditions, with the
+base in the record of the worker session. `launch`
 stops a worker that fails this check, and a worker that did not get the
 session branch. Each of the two counts one attempt.
 
@@ -5368,8 +5377,9 @@ Limits:
 ### 8.25 The promotion of a bead
 
 The promotion tells how far the finished work of a bead goes without a
-question to the operator. In this version, `bdm` stores, checks and shows
-the values. No start, merge or pull request uses them.
+question to the operator. The start of a session uses the values, and the
+session record keeps them. In this version, `bdm` does not merge the work and
+opens no pull request because of a stage.
 
 **The stages.** `promote.stages` is an ordered list. Each stage has a
 `name`, a `branch` and a way in, `via`: `pr` (the default) or `merge`. The
@@ -5416,6 +5426,54 @@ is a JSON value: `bd update --set-metadata` stores `1.10` as the number
 <bead>` without an option shows the values. A helper session cannot change
 them with `bdm set` (`Runtime::check_caller`). This is not a security limit,
 because an agent can run `bd`. `bd` keeps the other metadata keys.
+
+**The start.** The promotion applies to a bead session with a worktree, not
+to a session in the project root, a review, a project session or a terminal.
+`PromoteConfig::for_session` gives the `SessionPromotion`:
+
+| Field | Value |
+| --- | --- |
+| `base` | The feature branch, else the branch of the first stage, also for the stage `none`. |
+| `to` | `none`, `review` or the name of the stage. |
+| `route` | The branches of the route with their way in. Empty for `none`. |
+
+- Without a stage in the settings and without a feature branch, there is no
+  promotion, and the rules of 8.9 apply without a change.
+- A feature branch that is not valid stops the start. The start must not use
+  another base without a message. A stage that is not valid gives `none`.
+- The base branch must exist as a local branch or as `origin/<branch>`
+  (`worktree::base_head`), else the start stops with
+  `CoreError::MissingBaseBranch`. The local branch wins. `bdm` does not make
+  the branch and does not run `git fetch`. The record keeps the revision that
+  `bdm` found, for example `origin/develop`.
+- A chosen session branch (8.9) cannot be in the directory of a branch that
+  gets work: with the feature branch `feature/a`, the session branch
+  `feature/x` stops the start (`CoreError::Promotion`). The sandbox lets the
+  agent write the whole directory of its branch (8.13), so the agent could
+  change `feature/a`.
+- `Runtime::check_promotion` does these checks of the base and the branch
+  before the claim, and the start does them again.
+
+**The confirmation.** An agent can write the stage of a bead, so only a
+confirmation of the operator puts a stage into the record
+(`StartOptions::stage_confirmed`). `bdm start` asks on the terminal. The
+start window has the field `Promote` with the default `none` (9.5). A start
+from an agent session (8.20), a worker of a delegated run (8.24), `S`, the
+start of picked beads, `bdm start --json` and a start without a terminal ask
+nothing. Then the record gets the base and the stage `none`, and the start
+gives `StartWarning::StageNotConfirmed`.
+
+**The record.** `AgentSession::promotion` keeps the values. A change of the
+metadata or of the settings does not change it, and a resume keeps it. Only a
+new start gives a new confirmation. The worktree check, the diff view, the
+branch review and the pull request (8.9, 8.15, 8.17) use the base of the
+record. A record without the field works as before.
+
+**The prompt.** `with_promotion_note` adds a note after the rendered bead
+prompt, also after a prompt of the operator: the session branch, the base
+branch, the route, and the rules. The agent does not merge, does not push,
+does not open a pull request and does not change the two keys. A session
+without a prompt gets no note.
 
 ## 9. TUI
 
@@ -5477,7 +5535,7 @@ enum Cmd {                               // extract
     LoadSummary,
     LoadModels(String),                  // the agent id: runs the list command (8.1)
     StartAgent { bead: BeadId, title: String, options: StartOptions },
-    StartAgents { beads: Vec<(BeadId, String)>, options: StartOptions }, // one agent on each picked bead (9.5)
+    StartAgents { beads: Vec<(BeadId, String)>, options: StartOptions, promotions: HashMap<BeadId, Result<SessionPromotion, String>> }, // one agent on each picked bead (9.5)
     StartProject { size: (u16, u16), allow_more: bool, agent: Option<String>, model: Option<ModelChoice>, effort: Option<EffortChoice> },
     ResumeAgent { name: String, size: (u16, u16) },
     StopAgent(String),
@@ -5779,6 +5837,7 @@ terminal too.
   | `Effort` | `Default`, then each level of the selected model, else of `launch.efforts` (8.1). `Default` gives no effort arguments, also when the setting has a level. Only for an agent and a model with effort levels. | The setting `agents.<id>.effort`, else `Default`. |
   | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
   | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). The branch has the form `<prefix>/<name>`, with one `/`. A branch without a prefix, for example `main`, or with two `/`, for example `team/bug/x`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
+  | `Promote` | `none` or the stage of the bead (8.25). Lines below give the route and the base branch, or why the bead cannot start. Only for an agent on a bead with a new worktree, when a stage or a feature branch applies. | `none`: an agent can write the stage of the bead. |
   | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
 
   `Tab`, `⇧Tab`, `↑` and `↓` select a field, and the order wraps around.
@@ -5831,7 +5890,8 @@ terminal too.
   terminal menu does (8.14). On a row with a live agent, the start
   confirmation follows and keeps all choices. A branch that is not valid
   keeps the window open on the field `Branch`, with an error message. The
-  default branch, typed, gives `None`. The executor checks the CLI of the
+  default branch, typed, gives `None`. A feature branch that is not valid
+  keeps the window open on the field `Promote`. The executor checks the CLI of the
   selected agent before the start (8.3). A missing CLI gives an error dialog
   with the install hint.
 - While some beads are picked (9.6), `t` opens the start window for the

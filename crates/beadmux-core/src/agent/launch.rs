@@ -92,7 +92,7 @@ use crate::agent::models::is_valid_model;
 use crate::agent::plugin;
 use crate::agent::prompt::{
     BeadBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
-    render_prompt, render_review_prompt,
+    render_prompt, render_review_prompt, with_promotion_note,
 };
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{
@@ -102,6 +102,7 @@ use crate::config::{
 use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
+use crate::promote::SessionPromotion;
 use crate::session::model::is_valid_session_name;
 use crate::worktree::default_branch;
 
@@ -213,6 +214,10 @@ pub struct LaunchRequest<'a> {
     /// start with an owner ends with the result note ([`RESULT_NOTE`]). A
     /// project session with an owner gets no system prompt.
     pub owner: Option<&'a str>,
+    /// The promotion in the record of a bead session (ARCHITECTURE 8.25).
+    /// The prompt of a start gets the promotion note
+    /// ([`with_promotion_note`]). `None`: no note.
+    pub promotion: Option<&'a SessionPromotion>,
 }
 
 /// Everything that is necessary to start the agent in tmux.
@@ -326,7 +331,11 @@ impl LaunchPlan {
                     Some(branch) => branch.to_owned(),
                     None => default_branch(req.bead_id),
                 };
-                Some(render_prompt(template, req.bead_id, &branch, req.bead))
+                let prompt = render_prompt(template, req.bead_id, &branch, req.bead);
+                Some(match req.promotion {
+                    Some(promotion) => with_promotion_note(&prompt, &branch, promotion),
+                    None => prompt,
+                })
             }
             (LaunchMode::Start, None) => req.project_prompt.map(project_prompt),
             (LaunchMode::Resume, _) => None,
@@ -948,6 +957,7 @@ mod tests {
             model: None,
             effort: None,
             owner: None,
+            promotion: None,
         })
         .unwrap()
     }
@@ -1044,6 +1054,22 @@ mod tests {
         }
         req.branch = Some("bug/abc-123");
         assert!(permits(LaunchPlan::build(&req).unwrap(), "bug/abc-123"));
+
+        // The promotion note is only in the prompt of a start.
+        let promotion = SessionPromotion {
+            base: "feature/a".to_owned(),
+            to: crate::promote::NONE.to_owned(),
+            route: Vec::new(),
+        };
+        let has_note = |plan: LaunchPlan| {
+            let prompt = plan.prompt.unwrap_or_default();
+            prompt.contains("the base branch of `bug/abc-123` is `feature/a`")
+        };
+        assert!(!has_note(LaunchPlan::build(&req).unwrap()));
+        req.promotion = Some(&promotion);
+        assert!(has_note(LaunchPlan::build(&req).unwrap()));
+        req.no_prompt = true;
+        assert_eq!(LaunchPlan::build(&req).unwrap().prompt, None);
     }
 
     #[test]
@@ -1113,6 +1139,7 @@ mod tests {
             model: None,
             effort: None,
             owner: None,
+            promotion: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_review_prompt(&config.review_prompt, "", &review);
@@ -1253,6 +1280,7 @@ mod tests {
             model: None,
             effort: None,
             owner: None,
+            promotion: None,
         };
         let settings = "/data/sessions/bdm-root-repo/settings.json".to_string();
         let plan = LaunchPlan::build(&req).unwrap();
@@ -2759,6 +2787,7 @@ mod tests {
             model: None,
             effort: None,
             owner: None,
+            promotion: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
@@ -2961,6 +2990,7 @@ mod tests {
             model: None,
             effort: None,
             owner: None,
+            promotion: None,
         }
     }
 
@@ -3288,6 +3318,7 @@ mod tests {
             model: None,
             effort: None,
             owner: None,
+            promotion: None,
         })
         .unwrap();
         plan.write_files().unwrap();
@@ -3325,6 +3356,7 @@ mod tests {
             model: None,
             effort: None,
             owner: None,
+            promotion: None,
         })
         .unwrap();
         sandboxed.write_files().unwrap();

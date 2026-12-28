@@ -2275,6 +2275,7 @@ fn session_record(
         effort: None,
         custom_name: None,
         owner: None,
+        promotion: None,
     }
 }
 
