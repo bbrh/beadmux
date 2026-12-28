@@ -16,8 +16,9 @@
 //! A project session (an empty bead id) without an owner gets the project
 //! system prompt (`agents.<id>.project_system_prompt`, default
 //! [`crate::config::PROJECT_SYSTEM_PROMPT`]) with the commands for helper
-//! sessions, at a start and at a resume. `{bdm}` in the text is the
-//! absolute path of `bdm`, quoted for `sh`. A helper session in the project
+//! sessions and the rule to start an agent on a bead and not to do the
+//! work, at a start and at a resume. `{bdm}` in the text is the absolute
+//! path of `bdm`, quoted for `sh`. A helper session in the project
 //! root gets no system prompt, because it cannot start sessions. A project
 //! session gets no `BEADS_ACTOR`. Its start gets the prompt of the caller
 //! ([`LaunchRequest::project_prompt`]) through `prompt_args`, else no

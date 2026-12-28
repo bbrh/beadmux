@@ -413,8 +413,13 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   `agents.<id>.permission_mode`, and it starts with the permission mode
   `default`. Thus the agent always asks for permissions. Its system prompt
   gives the `bdm` commands for helper sessions (see below), so the agent
-  can start a review by Codex when you ask for it. OpenCode gets no system
-  prompt. The setting `agents.<id>.project_system_prompt` of the global
+  can start a review by Codex when you ask for it. The system prompt also
+  tells the agent not to change the files of the project or the branch of
+  the project root. For work that changes files, the agent creates or selects
+  a bead and runs `bdm start <bead id>`. The exceptions are `/bdm:harvest`
+  and your direct request to change files in the project root. `bdm` does
+  not enforce this rule. OpenCode gets no system prompt. The setting
+  `agents.<id>.project_system_prompt` of the global
   configuration file replaces the text, and `""` gives no text (see
   [configuration.md](configuration.md)). A project session of Claude Code
   also gets the skill `/bdm:harvest` (see below). The section

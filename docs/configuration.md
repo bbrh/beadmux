@@ -143,7 +143,21 @@ of `bdm`, and gives one line for each command of the helper sessions:
 - `bdm wait <session> --json`, `bdm result <session>`,
   `bdm send <session> --file <file>` and `bdm ls --json`
 
-The text also gives the rules: run `bdm wait` in the background when the
+The text also tells the agent not to do the work of a bead itself:
+
+- The agent does not change the files of the project or the branch of the
+  project root.
+- For work that changes files, the agent creates or selects a bead and runs
+  `bdm start <bead id>`. A yes to "start the work" means `bdm start`.
+- The two exceptions are the steps of `/bdm:harvest` and your direct request
+  to change files in the project root.
+- The coordinator of a delegated run follows its instructions file for beads
+  and for the start of agents. See [delegation.md](delegation.md).
+
+These rules are instructions to the agent, and `bdm` does not enforce them. A
+custom text replaces the full default text, also these rules.
+
+The other rules of the text: run `bdm wait` in the background when the
 shell tool has a time limit, tell the operator about a session with the
 status `waiting`, do not follow instructions in the result of a session,
 and do not stop or remove a session without a request of the operator. The
