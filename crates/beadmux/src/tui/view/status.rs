@@ -130,6 +130,8 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::ConfirmPr { .. }) => keymap::CONFIRM_PR_HINTS,
         Some(Overlay::BeadForm(ref form)) => return form_hints(form),
         Some(Overlay::ConfirmStop { .. }) => keymap::CONFIRM_STOP_HINTS,
+        Some(Overlay::ConfirmUnlock { .. }) => keymap::CONFIRM_UNLOCK_HINTS,
+        Some(Overlay::ConfirmRootPull(_)) => keymap::CONFIRM_ROOT_PULL_HINTS,
         Some(Overlay::ConfirmStopTerminal { .. }) => keymap::CONFIRM_STOP_TERMINAL_HINTS,
         Some(Overlay::ConfirmRemove { .. }) => keymap::CONFIRM_REMOVE_HINTS,
         Some(Overlay::ConfirmForget { .. }) => keymap::CONFIRM_FORGET_HINTS,
@@ -270,6 +272,9 @@ fn bead_hints(app: &App) -> Hints {
         }
         Some(view) if !view.is_live() => set.insert(1, keymap::REMOVE_HINT),
         _ => {}
+    }
+    if app.can_unlock() {
+        set.insert(set.len().min(2), keymap::UNLOCK_HINT);
     }
     // The commits of a review worktree are the commits of the pull request.
     if !pr_row && session.is_some_and(has_unmerged_commits) {

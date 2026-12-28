@@ -29,6 +29,9 @@ const PROJECT_TITLE: &str = "Project root";
 pub const MAP_TITLE: &str = "Map of the beads";
 /// The row of the project section without a project session.
 const START_TEXT: &str = "Start in the project root";
+/// The note of the title row while an agent asks for a pull of the project
+/// root.
+const PULL_TEXT: &str = "F: pull?";
 /// The text while a project session starts.
 const STARTING_TEXT: &str = "Starting an agent…";
 /// The shortest title that the update column leaves. With less room for a
@@ -314,7 +317,13 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
             TreeLine::ProjectTitle => {
                 let title = section_title(
                     width,
-                    starting && !sessions.is_empty(),
+                    match app.root_pull {
+                        Some(_) => Some((PULL_TEXT, theme::accent_bold())),
+                        None if starting && !sessions.is_empty() => {
+                            Some((STARTING_TEXT, theme::faint()))
+                        }
+                        None => None,
+                    },
                     app.root_state.as_ref(),
                 );
                 (title, app.title_selected())
@@ -389,23 +398,27 @@ fn number_hint(x: u16, y: u16, n: usize, buf: &mut Buffer) {
 }
 
 /// The title row: `⌂ Project root · main · 3 changed`. The git state
-/// follows the title when it is known and fits.
-fn section_title(width: usize, starting: bool, root: Option<&RootState>) -> Line<'static> {
+/// follows the title when it is known and fits. `note` is the text at the
+/// end: a request for a pull of the project root, or the start of another
+/// project session, whose row comes when it runs.
+fn section_title(
+    width: usize,
+    note: Option<(&'static str, Style)>,
+    root: Option<&RootState>,
+) -> Line<'static> {
     let mut spans = vec![
         Span::styled("⌂ ", theme::accent()),
         Span::styled(PROJECT_TITLE, theme::accent_bold()),
     ];
-    // Another project session starts. Its row comes when it runs.
-    let note = starting.then_some(STARTING_TEXT);
-    let note_width = note.map_or(0, |note| text::width(note) + 1);
+    let note_width = note.map_or(0, |(note, _)| text::width(note) + 1);
     let used = spans_width(&spans);
     if let Some(root) = root {
         spans.extend(root_spans(root, width.saturating_sub(used + note_width)));
     }
-    if let Some(note) = note {
+    if let Some((note, style)) = note {
         let gap = width.saturating_sub(spans_width(&spans) + text::width(note));
         spans.push(Span::raw(" ".repeat(gap.max(1))));
-        spans.push(Span::styled(note, theme::faint()));
+        spans.push(Span::styled(note, style));
     }
     Line::from(spans)
 }

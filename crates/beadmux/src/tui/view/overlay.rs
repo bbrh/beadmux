@@ -2,8 +2,8 @@
 //! dialog, the status menu, the start window, the terminal menu, the base
 //! branch menu of a pull request, the bead form, confirmations and errors.
 
-use beadmux_core::BaseBranch;
 use beadmux_core::terminal::TerminalDir;
+use beadmux_core::{BaseBranch, is_valid_session_name};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
@@ -142,6 +142,66 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
                 ),
             ];
             dialog(area, buf, " Stop agent ", theme::ACCENT_BRIGHT, 64, &lines);
+            None
+        }
+        Overlay::ConfirmUnlock { name, live } => {
+            let mut lines = vec![Line::from(vec![
+                Span::raw("Unlock the project files for "),
+                Span::styled(name.clone(), theme::accent()),
+                Span::raw("? y/n"),
+            ])];
+            let first = if *live {
+                "The agent stops now. Then the same conversation resumes without the lock."
+            } else {
+                "The conversation resumes without the lock."
+            };
+            for text in [
+                first,
+                "The agent can then change all files in the project root.",
+                "The next resume with r locks the session again.",
+            ] {
+                lines.push(Line::styled(text, theme::dim()));
+            }
+            dialog(area, buf, " Unlock ", theme::ACCENT_BRIGHT, 64, &lines);
+            None
+        }
+        Overlay::ConfirmRootPull(offer) => {
+            let state = match &offer.state {
+                Ok(state) => {
+                    let head: String = state.head.chars().take(7).collect();
+                    Line::from(vec![
+                        Span::styled(state.branch.clone(), theme::accent()),
+                        Span::raw(format!(" at {head}, from {}", state.upstream)),
+                    ])
+                }
+                Err(error) => Line::styled(error.clone(), theme::error()),
+            };
+            // An agent wrote the name, so only a valid name shows.
+            let session = offer.request.session.as_deref();
+            let who = session
+                .filter(|name| is_valid_session_name(name))
+                .unwrap_or("A bdm command");
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw("Run "),
+                    Span::styled("git pull --ff-only", theme::accent()),
+                    Span::raw(" in the project root? y/n"),
+                ]),
+                state,
+                Line::styled(format!("{who} asks for it."), theme::dim()),
+                Line::styled(
+                    "bdm runs the command one time, outside the lock, with the git hooks.",
+                    theme::dim(),
+                ),
+            ];
+            dialog(
+                area,
+                buf,
+                " Pull the project root ",
+                theme::ACCENT_BRIGHT,
+                64,
+                &lines,
+            );
             None
         }
         Overlay::ConfirmStopTerminal { name, label } => {

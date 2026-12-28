@@ -96,10 +96,18 @@ status = "running"
 event = "PreToolUse"
 status = "running"
 waiting_tools = ["AskUserQuestion"]
+edit_tools = ["Edit", "MultiEdit", "Write", "NotebookEdit"]
 
 [[hooks]]
 event = "PostToolUse"
 status = "running"
+
+# A command that fails in a locked project session gets a note about the
+# lock (ARCHITECTURE 8.29).
+[[hooks]]
+event = "PostToolUseFailure"
+status = "running"
+locked_only = true
 
 [[hooks]]
 event = "Stop"

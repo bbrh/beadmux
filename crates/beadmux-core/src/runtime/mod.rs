@@ -95,6 +95,9 @@ use crate::agent::launch::{
     check_sandbox, start_effort, start_model,
 };
 use crate::agent::prompt::{BeadBrief, ReviewBrief, ReviewTarget, check_prompt, check_send_prompt};
+use crate::agent::root_lock::{
+    LockInput, LockProgram, LockState, RootLock, check_operator, root_is_writable,
+};
 use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
 use crate::agent::title::custom_name;
 use crate::error::{CoreError, io_err};
@@ -106,6 +109,7 @@ use crate::promote::SessionPromotion;
 use crate::promoter::{self, BeadFacts, Evaluator, Place, Release, Report, Work};
 use crate::pull_request::{PullRequestError, SystemRunner};
 use crate::root_changes::{self, RootChanges, RootStart};
+use crate::root_pull::RootPullFiles;
 use crate::session::model::{BranchReview, Review};
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
@@ -157,6 +161,10 @@ pub struct RuntimeOptions {
     /// The `gh` program for the heads of the merged pull requests
     /// ([`crate::merged`]): a name on the `PATH` or a path.
     pub gh: PathBuf,
+    /// The program that locks the project root (ARCHITECTURE 8.29). `None`:
+    /// the program of the system ([`LockProgram::find`]). No setting gives
+    /// it, because an agent could change the setting.
+    pub lock_program: Option<LockProgram>,
 }
 
 /// The options of [`Runtime::start_agent_with`] and
@@ -219,6 +227,10 @@ pub struct StartOptions {
     /// record keeps the folders, and the prompt gives them to the agent. Only
     /// a bead session with a worktree uses them.
     pub paths: Option<SessionPaths>,
+    /// Start a project session without the lock of the project root
+    /// (ARCHITECTURE 8.29). Only the operator can do this
+    /// ([`check_operator`]). Other sessions ignore it.
+    pub unlock: bool,
 }
 
 impl StartOptions {
@@ -966,6 +978,10 @@ impl Runtime {
     /// A start with an owner ([`Runtime::check_caller`]) is a helper session
     /// of a project session. It does not need `options.allow_more`, because
     /// its owner is a live project session.
+    ///
+    /// The session is locked (ARCHITECTURE 8.29), except with
+    /// `options.unlock`. When the lock does not work, the start gives
+    /// [`CoreError::RootLock`].
     pub async fn start_project_session_with(&self, options: StartOptions) -> Result<SessionView> {
         if let Some(text) = &options.project_prompt {
             check_prompt(text)?;
@@ -1105,11 +1121,16 @@ impl Runtime {
         if sandboxed && mode == WorktreeMode::Off {
             git_dirs = worktree::git_dirs(&inner.options.project_root, None).await?;
         }
-        // git runs before the state lock, so the monitor does not wait for it.
-        let root_start = if bead_id.is_empty() && review.is_none() {
-            self.root_start().await
+        // git and the test of the lock run before the state lock, so the
+        // monitor does not wait for them.
+        let project = bead_id.is_empty() && review.is_none();
+        let (root_lock, root_start) = if project {
+            let lock = self
+                .root_lock(options.unlock, options.caller.as_deref())
+                .await?;
+            (lock, self.root_start().await)
         } else {
-            None
+            (None, None)
         };
         let size = options.size;
         let mut state = inner.state.lock().await;
@@ -1226,6 +1247,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Start,
             sandbox: rules.as_ref(),
+            root_lock: root_lock.as_ref(),
             review,
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
@@ -1275,6 +1297,7 @@ impl Runtime {
             paths,
             start_commit,
             root_start,
+            root_lock: project.then(|| lock_state(root_lock.as_ref())),
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -1297,6 +1320,42 @@ impl Runtime {
         Ok(Started { view, warning })
     }
 
+    /// The lock of a new run of a project session. `None` with `unlock`,
+    /// which only the operator can use: `caller` is the value of
+    /// `BDM_SESSION`.
+    async fn root_lock(&self, unlock: bool, caller: Option<&str>) -> Result<Option<RootLock>> {
+        let options = &self.inner.options;
+        let root = &options.project_root;
+        if unlock {
+            check_operator(root, caller, "start a project session without the lock").await?;
+            return Ok(None);
+        }
+        let git = worktree::git_dirs(root, None).await?;
+        let input = LockInput {
+            root: root.clone(),
+            workspace: options.workspace.clone(),
+            git,
+            worktree_dir: self.inner.config.agent.worktree_dir.clone(),
+            data_dir: self.inner.paths.data_dir().to_path_buf(),
+        };
+        let given = options.lock_program.clone();
+        let lock = blocking(move || {
+            let program = match given {
+                Some(program) => program,
+                None => LockProgram::find().map_err(|reason| CoreError::RootLock { reason })?,
+            };
+            RootLock::prepare(program, &input)
+        })
+        .await?;
+        // A `bdm` in a locked session starts a helper session. Seatbelt
+        // cannot start inside Seatbelt, so the test would fail there. The
+        // session itself starts in the tmux server, outside the lock.
+        if root_is_writable(root).await? {
+            lock.test().await?;
+        }
+        Ok(Some(lock))
+    }
+
     /// The start state of a project session: the git state of the project
     /// root now. `None` when git cannot read it, for example outside a git
     /// repository. The session starts also without it.
@@ -1317,7 +1376,69 @@ impl Runtime {
     /// own session id and the record does not have it, the resume searches
     /// the session list of the agent first. A search without a result gives
     /// [`CoreError::SessionIdNotFound`].
+    ///
+    /// A project session is locked again, also when the operator unlocked
+    /// its last run (ARCHITECTURE 8.29).
     pub async fn resume_agent(&self, name: &str, size: (u16, u16)) -> Result<SessionView> {
+        self.resume(name, size, false, None).await
+    }
+
+    /// Runs the project session `name` without the lock of the project root
+    /// (ARCHITECTURE 8.29). Only the operator can do this: `caller` is the
+    /// value of `BDM_SESSION`. A live session stops first, then the same
+    /// conversation resumes. A session that cannot resume does not stop.
+    pub async fn unlock_session(
+        &self,
+        name: &str,
+        size: (u16, u16),
+        caller: Option<&str>,
+    ) -> Result<SessionView> {
+        let inner = &self.inner;
+        let root = &inner.options.project_root;
+        check_operator(root, caller, "unlock a project session").await?;
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        let session = &view.session;
+        if !session.is_project() {
+            return Err(CoreError::NoRootLock(name.to_owned()));
+        }
+        if view.is_live() {
+            let def = inner.agents.require(&session.agent)?;
+            if !def.launch.can_resume() {
+                return Err(CoreError::ResumeNotSupported {
+                    name: name.to_owned(),
+                    agent: def.name.clone(),
+                });
+            }
+            if def.launch.resume_needs_session_id() && session.agent_session_id.is_none() {
+                let not_found = |reason: String| CoreError::SessionIdNotFound {
+                    name: name.to_owned(),
+                    agent: def.name.clone(),
+                    reason,
+                };
+                let found = if self.needs_session_id(session) {
+                    self.find_session_id(session, None).await
+                } else {
+                    Ok(None)
+                };
+                let id = found.map_err(not_found)?.ok_or_else(|| {
+                    not_found("the conversation has no session id yet".to_owned())
+                })?;
+                self.save_session_id(session, &id).await?;
+            }
+            self.stop_agent(name).await?;
+        }
+        self.resume(name, size, true, caller).await
+    }
+
+    async fn resume(
+        &self,
+        name: &str,
+        size: (u16, u16),
+        unlock: bool,
+        caller: Option<&str>,
+    ) -> Result<SessionView> {
         if !is_valid_session_name(name) {
             return Err(CoreError::InvalidSessionName(name.to_owned()));
         }
@@ -1336,9 +1457,12 @@ impl Runtime {
         };
         // The project root can change while the session is exited, so each
         // run has its own start state.
-        let root_start = match self.view(name) {
-            Some(view) if view.session.is_project() => self.root_start().await,
-            _ => None,
+        let (root_lock, root_start) = match self.view(name) {
+            Some(view) if view.session.is_project() => (
+                self.root_lock(unlock, caller).await?,
+                self.root_start().await,
+            ),
+            _ => (None, None),
         };
         let mut state = self.inner.state.lock().await;
         let key = self
@@ -1439,6 +1563,7 @@ impl Runtime {
             bdm_exe: &inner.options.bdm_exe,
             mode: LaunchMode::Resume,
             sandbox: rules.as_ref(),
+            root_lock: root_lock.as_ref(),
             review,
             wrapper: &wrapper,
             wrapper_bdm: inner.config.agent.wrapper_bdm.as_deref(),
@@ -1462,6 +1587,7 @@ impl Runtime {
         record.wrapper = Some(wrapper);
         record.sandbox = Some(rules.is_some());
         record.root_start = root_start;
+        record.root_lock = record.is_project().then(|| lock_state(root_lock.as_ref()));
         self.new_session(&record, plan, size).await?;
         let resumed = record.clone();
         inner
@@ -1473,6 +1599,7 @@ impl Runtime {
                         stored.wrapper.clone_from(&resumed.wrapper);
                         stored.sandbox = resumed.sandbox;
                         stored.root_start.clone_from(&resumed.root_start);
+                        stored.root_lock = resumed.root_lock;
                         stored.ended_at = None;
                         stored.exit_code = None;
                     }
@@ -1966,6 +2093,12 @@ impl Runtime {
     /// session ([`Paths::session_result_file`]).
     pub fn paths(&self) -> &Paths {
         &self.inner.paths
+    }
+
+    /// The request for a pull of the project root (ARCHITECTURE 8.29).
+    pub fn root_pull(&self) -> RootPullFiles {
+        let options = self.options();
+        RootPullFiles::new(self.paths(), &options.workspace, &options.project_root)
     }
 
     fn capture_opts(&self, name: &str, request: CaptureRequest) -> Result<CaptureOpts> {
@@ -2507,6 +2640,14 @@ fn path_text(path: &Path) -> Result<String> {
         .ok_or_else(|| CoreError::NonUtf8Path(path.to_path_buf()))
 }
 
+/// The state in the record of a run with the lock `lock`.
+fn lock_state(lock: Option<&RootLock>) -> LockState {
+    match lock {
+        Some(_) => LockState::Locked,
+        None => LockState::Unlocked,
+    }
+}
+
 /// The owner of a session that the agent session `caller` starts
 /// ([`Runtime::check_caller`]).
 fn owner_of_caller(caller: &AgentSession) -> Result<Option<String>> {
@@ -2611,6 +2752,7 @@ mod tests {
             paths: None,
             start_commit: None,
             root_start: None,
+            root_lock: None,
         }
     }
 

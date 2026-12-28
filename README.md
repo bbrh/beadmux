@@ -188,7 +188,9 @@ agents in your own VM or container, see
 
 ## Run bdm in an isolated machine
 
-The sandbox does not fence a project session. An agent in the project root
+The sandbox does not fence a project session. It only starts with
+[a lock](docs/sandbox.md#the-lock-of-a-project-session) that keeps the
+project files read-only. An agent in the project root
 runs as you, and can use each login of your computer. On a Mac with OrbStack,
 the command `bdm-machine` puts all of `bdm` for one project into one isolated
 machine: the tmux server, `bdm`, `bd` and all agents. See

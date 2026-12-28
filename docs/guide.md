@@ -418,8 +418,10 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   tells the agent not to change the files of the project or the branch of
   the project root. For work that changes files, the agent creates or selects
   a bead and runs `bdm start <bead id>`. The exceptions are `/bdm:harvest`
-  and your direct request to change files in the project root. `bdm` does
-  not enforce this rule, but it shows the changes (see below). OpenCode gets no system prompt. The setting
+  and your direct request to change files in the project root. `bdm` also
+  locks the project files for the session, and it shows the changes (see
+  below). OpenCode gets only the note about the lock when its definition has
+  a flag for a system prompt, and the built-in definition has none. The setting
   `agents.<id>.project_system_prompt` of the global
   configuration file replaces the text, and `""` gives no text (see
   [configuration.md](configuration.md)). A project session of Claude Code
@@ -445,6 +447,23 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   label. In a narrow tree, the rows hide the time first. The Agent view
   shows the custom name, else the pane title, after the status, also for a
   bead session. The tmux session name stays in the Agent view.
+- The lock of the project files. A project session starts `locked`: the agent
+  can read all files, but it can write in the project root only in `.beads`,
+  `.git` and `.bdm`. Thus an agent cannot do the work of a bead in the
+  project root by mistake. The Agent view shows `locked`, `unlocked` or
+  `no limit` (a session of an older `bdm`).
+  - To let an agent change the project files, press `U` on its row and `y`.
+    `bdm` stops the agent and resumes the same conversation without the lock.
+    The next resume with `r` locks the session again.
+  - To start an unlocked session, select `Unlocked` in the field `Files` of
+    the start window, or run `bdm start --project --unlock`.
+  - An agent cannot unlock a session with a `bdm` command.
+  - An agent that needs the new commits of the remote runs `bdm pull-root`.
+    The title row then shows `F: pull?`. `F` shows the request, and `y` runs
+    `git pull --ff-only` in the project root one time.
+  - When the sandbox program does not work, the start stops with an error.
+    See [sandbox.md](sandbox.md#the-lock-of-a-project-session) for the rules
+    and the limits.
 - Changes of the project root during a project session. `bdm` keeps the git
   state of the project root at the start of each project session. When the
   branch changes, or when a file changes or a new file comes, the session row
@@ -480,6 +499,8 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   the merged sessions. The agent asks you before each commit, push, merge and
   purge, but not before `bdm promote`: you confirmed the stage at the start.
   It reports the holds and never releases one.
+  At the end, it asks for the pull of the project root with `bdm pull-root`
+  (see above).
   `/bdm:harvest --report` only prints the groups. The skill uses `bd`,
   `git`, `jq` and `gh`. A bead session, a review session, a helper session
   and a session of Codex or OpenCode do not get the skill.
@@ -1183,6 +1204,9 @@ bdm start <bead-id> --no-sandbox   # Start the agent without the sandbox (settin
 bdm start --next                # Start an agent on the next ready bead
 bdm start --project             # Start a project session: the project root, no bead
 bdm start --project --prompt-file task.md  # Start a project session with the text of a file as its first prompt (- reads stdin, at most 8192 bytes)
+bdm start --project --unlock    # Start a project session that can change the project files (only the operator)
+bdm resume <session> --unlock   # Stop a project session when it runs, and resume it without the lock of the project files (only the operator)
+bdm pull-root                   # Ask the operator for git pull --ff-only in the project root, and wait (an agent runs it; exit 2: no answer)
 bdm start <bead-id> --json      # Print the new session as one JSON object with the fields of bdm ls --json, also with --next and --project
 bdm review <number>             # Start a review agent on an open pull request in a new worktree, without the TUI
 bdm review <number> --agent codex --json  # Review with another agent (also --model, --effort, --size), and print the new session as one JSON object

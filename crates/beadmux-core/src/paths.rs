@@ -203,6 +203,12 @@ impl Paths {
         self.project_dir(workspace).join("promotions.json")
     }
 
+    /// `<data>/projects/<hash>/pull/`: the request for a pull of the project
+    /// root ([`crate::root_pull`]).
+    pub fn root_pull_dir(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("pull")
+    }
+
     /// `<data>/projects/<hash>/starts/`: one lock file for each session name
     /// that a start holds.
     pub fn starts_dir(&self, workspace: &Path) -> PathBuf {

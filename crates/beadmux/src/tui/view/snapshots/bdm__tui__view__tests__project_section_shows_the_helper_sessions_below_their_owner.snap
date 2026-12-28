@@ -3,7 +3,7 @@ source: crates/beadmux/src/tui/view/tests.rs
 expression: draw(&app)
 ---
 "╭ beads · demo · 7 open · 4 agents ─────────────────────┬ Project root · demo ──────────────────────────────────────────── Agent │ Details ╮"
-"│ ⌂ Project root · main · 3 changed                     │ 2/4 · ◆ Waiting · codex · 52m · bdm-root-demo-3 · helper of bdm-root-demo        │"
+"│ ⌂ Project root · main · 3 changed                     │ 2/4 · ◆ Waiting · codex · 52m · no limit · bdm-root-demo-3 · helper of bdm-root- │"
 "│   ● Plan the release                      Running  1m │ Waiting for the agent output…                                                    │"
 "│     ◆ codex · started 09:12               Waiting 12m │                                                                                  │"
 "│     ○ Review #7                           Idle     5m │                                                                                  │"

@@ -4,7 +4,7 @@ use beadmux_core::config::PanelView;
 use beadmux_core::expected::SessionPaths;
 use beadmux_core::promote::{SessionPromotion, Stage, Via};
 use beadmux_core::runtime::StartWarning;
-use beadmux_core::{AgentStatus, WorktreeCounts};
+use beadmux_core::{AgentStatus, LockState, WorktreeCounts};
 use chrono::TimeDelta;
 use crossterm::event::KeyCode;
 use ratatui::text::Text;
@@ -304,6 +304,7 @@ fn start_produces_a_command_with_the_pane_size() {
             promotion: None,
             stage_confirmed: false,
             paths: None,
+            unlock: false,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -2586,6 +2587,7 @@ fn a_second_agent_needs_a_confirmation() {
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        unlock: false,
     };
     assert_eq!(
         start_options(&cmds),
@@ -2790,7 +2792,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 122);
+    let mut tall = loaded(110, 124);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));
@@ -3702,6 +3704,7 @@ fn project_start(cmds: &[Cmd]) -> Option<((u16, u16), bool)> {
             agent: None,
             model: None,
             effort: None,
+            unlock: false,
         } => Some((*size, *allow_more)),
         _ => None,
     })
@@ -3893,6 +3896,7 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
         agent: Some("claude".to_owned()),
         model: None,
         effort: None,
+        unlock: false,
     }));
     assert!(app.overlay.is_none());
     press(&mut app, 'j');
@@ -4062,6 +4066,7 @@ fn the_agent_keys_on_the_title_row_ask_for_a_session_row() {
         agent: Some("claude".to_owned()),
         model: None,
         effort: None,
+        unlock: false,
     }));
     assert!(app.project_selected() && !app.title_selected());
     update(
@@ -4849,6 +4854,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        unlock: false,
     };
     assert_eq!(
         start_options(&cmds),
@@ -5427,6 +5433,7 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        unlock: false,
     };
     let beads = vec![
         (
@@ -5644,7 +5651,8 @@ fn the_start_window_on_the_project_section_starts_a_project_session() {
             StartField::Start,
             StartField::Model,
             StartField::Effort,
-            StartField::Directory
+            StartField::Directory,
+            StartField::Files
         ],
         "a project session has no worktree and no prompt"
     );
@@ -5660,8 +5668,130 @@ fn the_start_window_on_the_project_section_starts_a_project_session() {
         agent: Some("codex".to_owned()),
         model: None,
         effort: None,
+        unlock: false,
     }));
     assert_eq!(flash_text(&app), "Starting Codex on the project root…");
+}
+
+#[test]
+fn the_start_window_can_unlock_one_project_session() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    assert!(!start_form(&app).unlock, "locked is the default");
+    tab_to(&mut app, StartField::Files);
+    press(&mut app, 'l');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let unlocked = |cmd: &Cmd| matches!(cmd, Cmd::StartProject { unlock: true, .. });
+    assert!(cmds.iter().any(unlocked), "{cmds:?}");
+
+    // The next window starts with the lock again.
+    let mut app = loaded(120, 30);
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    assert!(!start_form(&app).unlock);
+    press(&mut app, 'q');
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    assert!(!start_form(&app).fields().contains(&StartField::Files));
+}
+
+/// An app with one selected project session.
+fn with_lock(status: AgentStatus, root_lock: Option<LockState>) -> App {
+    let mut app = loaded(120, 30);
+    let mut view = project_session(status, 0);
+    view.session.root_lock = root_lock;
+    update(&mut app, Msg::Sessions(Arc::new(vec![view])));
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    app
+}
+
+#[test]
+fn u_unlocks_a_project_session_after_a_confirmation() {
+    let mut app = with_lock(AgentStatus::Idle, Some(LockState::Locked));
+    assert!(press(&mut app, 'U').is_empty());
+    assert!(press(&mut app, 'n').is_empty());
+    assert!(app.overlay.is_none());
+    press(&mut app, 'U');
+    let cmds = press(&mut app, 'y');
+    let unlock = Cmd::UnlockSession {
+        name: "bdm-root-demo".to_owned(),
+        size: app.pane_size(),
+    };
+    assert!(cmds.contains(&unlock), "{cmds:?}");
+
+    // An exited session resumes without the lock.
+    let exited = AgentStatus::Exited { code: Some(0) };
+    let mut app = with_lock(exited, Some(LockState::Unlocked));
+    press(&mut app, 'U');
+    let live = matches!(
+        app.overlay,
+        Some(Overlay::ConfirmUnlock { live: false, .. })
+    );
+    assert!(live);
+}
+
+#[test]
+fn u_does_nothing_for_a_session_without_a_lock() {
+    // `None` is also a session of an older version.
+    for state in [Some(LockState::Unlocked), None] {
+        let mut app = with_lock(AgentStatus::Running, state);
+        press(&mut app, 'U');
+        assert!(app.overlay.is_none());
+        assert_eq!(flash_text(&app), "bdm-root-demo runs without the lock.");
+    }
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'U');
+    assert_eq!(flash_text(&app), "Select a project session to unlock it.");
+}
+
+#[test]
+fn only_y_in_the_dialog_approves_a_pull_of_the_project_root() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'F');
+    assert_eq!(
+        flash_text(&app),
+        "No agent asks for a pull of the project root."
+    );
+
+    let offer = testutil::root_pull(testutil::pull_state());
+    let cmds = update(&mut app, Msg::RootPull(Some(offer.clone())));
+    assert!(cmds.contains(&Cmd::Bell));
+    assert!(app.overlay.is_none(), "a request opens no dialog");
+    // The same request with a new git state is not news.
+    let changed = testutil::root_pull(Err("no upstream".to_owned()));
+    assert!(update(&mut app, Msg::RootPull(Some(changed))).is_empty());
+    update(&mut app, Msg::RootPull(Some(offer.clone())));
+
+    press(&mut app, 'F');
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(app.overlay.is_some(), "Enter does not approve");
+    let approve = Cmd::ApproveRootPull(Box::new(offer.clone()));
+    assert_eq!(press(&mut app, 'y'), [approve]);
+    press(&mut app, 'F');
+    let refuse = Cmd::RefuseRootPull(Box::new(offer.clone()));
+    assert_eq!(press(&mut app, 'n'), [refuse]);
+
+    // Esc keeps the request. The dialog closes when the request ends.
+    press(&mut app, 'F');
+    assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
+    assert!(app.root_pull.is_some());
+    press(&mut app, 'F');
+    update(&mut app, Msg::RootPull(None));
+    assert!(app.overlay.is_none());
+    assert_eq!(flash_text(&app), "The request for the pull ended.");
+}
+
+#[test]
+fn a_pull_that_git_cannot_run_has_no_approval() {
+    let mut app = loaded(120, 30);
+    let offer = testutil::root_pull(Err("the branch has no upstream".to_owned()));
+    update(&mut app, Msg::RootPull(Some(offer)));
+    press(&mut app, 'F');
+    assert!(press(&mut app, 'y').is_empty());
+    assert!(app.overlay.is_some());
 }
 
 fn level(level: &str) -> Option<EffortChoice> {
@@ -5878,6 +6008,7 @@ fn the_model_goes_into_a_bead_start_and_a_project_start() {
         agent: Some("claude".to_owned()),
         model: given_model("model-a"),
         effort: None,
+        unlock: false,
     }));
 
     // The start confirmation keeps the model.
@@ -6067,6 +6198,7 @@ fn the_effort_goes_into_a_bead_start_and_a_project_start() {
         agent: Some("codex".to_owned()),
         model: None,
         effort: level("low"),
+        unlock: false,
     }));
 }
 

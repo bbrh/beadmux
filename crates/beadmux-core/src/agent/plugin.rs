@@ -81,6 +81,9 @@ mod tests {
         let skill = std::fs::read_to_string(plugin.join(HARVEST_SKILL_FILE)).unwrap();
         assert!(skill.starts_with("---\nname: harvest\ndescription: "));
         assert!(skill.contains("\n# /bdm:harvest: "));
+        // The project root is read-only in a locked session (8.29).
+        assert!(skill.contains("Run `bdm pull-root`"));
+        assert!(!skill.contains("run `git pull"));
         let call = format!("\n```bash\nbash \"{}\"\n```\n", script.to_str().unwrap());
         assert!(skill.contains(&call), "{skill}");
         assert!(!skill.contains("~/.claude/skills"));

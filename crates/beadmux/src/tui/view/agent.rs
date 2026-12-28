@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 
 use crate::tui::app::{App, PROJECT_ID};
 use crate::tui::layout;
-use crate::tui::summary::{git_state, path_state};
+use crate::tui::summary::{git_state, lock_state, path_state};
 use crate::tui::text;
 use crate::tui::theme;
 
@@ -59,6 +59,11 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         ),
         sep(),
     ]);
+    // An exited session has no lock: the next run gets a new one.
+    if session.is_project() && view.is_live() {
+        spans.push(lock_state(session.root_lock));
+        spans.push(sep());
+    }
     // The session name comes last: a narrow panel cuts it first.
     if let Some(worktree) = &session.worktree {
         let short = |oid: &str| -> String { oid.chars().take(7).collect() };

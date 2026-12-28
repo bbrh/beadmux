@@ -35,7 +35,8 @@ session.
 
 **Project session**: An agent session without a bead. It runs in the project
 root and never has a worktree. It gets no prompt, except the text of
-`--prompt-file`. Its bead id is empty (8.12).
+`--prompt-file`. Its bead id is empty (8.12). It starts locked: the project
+files are read-only for the agent (8.29).
 
 **Helper session**: An agent session that the agent of a project session
 started with a `bdm` command. Its record keeps its owner (8.20).
@@ -174,6 +175,7 @@ beadmux/
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
 │   │       ├── project_git.rs  # the git data of the project summary
 │   │       ├── root_changes.rs # the start state of a project session, and the changes since the start (8.12)
+│   │       ├── root_pull.rs    # the request of an agent for a pull of the project root (8.29)
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── promote.rs      # the stages and the promotion of a bead (8.25)
@@ -347,6 +349,7 @@ pub struct AgentSession {
     pub promotion: Option<SessionPromotion>, // the base branch, the confirmed stage and the route (8.25)
     pub paths: Option<SessionPaths>,     // the expected and the accepted paths (8.26); None: not set, or not known
     pub root_start: Option<RootStart>,   // the start state of the project root (8.12); None: not a project session, or not known
+    pub root_lock: Option<LockState>,    // the lock of the project root (8.29): Locked or Unlocked; None: no limit
 }
 
 pub struct Worktree { pub path: PathBuf, pub branch: String }
@@ -967,6 +970,7 @@ system_prompt_args = ["--append-system-prompt", "{text}"]
 plugin_dir_args = ["--plugin-dir", "{path}"]  # the plugin of a project session (8.12), optional
 permission_mode_args = ["--permission-mode", "{mode}"]
 project_permission_mode = "default"   # the permission mode of a project session (8.12)
+                                      # locked_permission_mode: the mode in the lock (8.29), only codex.toml has it
 model_args = ["--model", "{model}"]   # the model of a session, optional
 model_flags = ["--model"]             # the flags that give a model in agents.<id>.args
 effort_args = ["--effort", "{effort}"]  # the effort of a session, optional
@@ -982,6 +986,12 @@ format = "claude"                     # the parser: claude, codex or lines
 event = "PreToolUse"
 status = "running"
 waiting_tools = ["AskUserQuestion"]   # `bdm hook` writes "waiting" for these tools
+edit_tools = ["Edit", "MultiEdit", "Write", "NotebookEdit"]  # `bdm hook` refuses them in a locked root (8.29)
+
+[[hooks]]
+event = "PostToolUseFailure"
+status = "running"
+locked_only = true                    # only for a locked session (8.29)
 
 [[hooks]]
 event = "Notification"
@@ -1536,7 +1546,10 @@ on stdin. Codex and OpenCode do not run `bdm hook` (8.1). The command:
      "agent_session_id": "5f0c…" }
    ```
 
-5. Exits with code 0 in all cases. A hook must never stop the agent.
+5. In a locked project session, prints an answer for an edit or a failed
+   command in the project root (8.29). The arguments `--edit-tool`,
+   `--locked-root` and `--writable` give the rules.
+6. Exits with code 0 in all cases. A hook must never stop the agent.
 
 The command must finish in less than 50 ms. It does not load the beads
 snapshot or the configuration, and it does not connect to tmux. It runs
@@ -1850,7 +1863,9 @@ These actions use the selected agent session of the selected bead (9.5).
   level of the record (`model`, `effort`), not the current settings
   `agents.<id>.model` and `agents.<id>.effort`. A record without a model or
   without a level gives no arguments for it, for example a record of an
-  older `bdm`.
+  older `bdm`. A project session is locked again (8.29).
+- **Unlock** (`U`): stops a live project session and resumes it without the
+  lock of the project root (8.29).
 
 ### 8.9 Worktrees
 
@@ -2282,7 +2297,9 @@ The start has these steps:
 3. Select the name `bdm-root-<project directory>`, else `-2`, `-3` and so
    on. The directory name keeps the names of two projects on one tmux
    server apart.
-4. Start the agent in the project root. A project session never has a
+4. Prepare and test the lock of the project root, except for an unlocked
+   start (8.29).
+5. Start the agent in the project root. A project session never has a
    worktree, also with `agent.worktree = true`.
 
 The launch plan of a project session differs from the plan of a bead:
@@ -2302,13 +2319,15 @@ The launch plan of a project session differs from the plan of a bead:
   For Claude Code it is `default`: `--permission-mode default` also overrides
   a `defaultMode` in the Claude Code settings of the user. For Codex it is
   `workspace-write`: with `--sandbox workspace-write`, Codex changes files
-  only in the project root. Without this key, the plan gives no permission
+  only in the project root. In the lock, `launch.locked_permission_mode`
+  replaces the mode (8.29). Without this key, the plan gives no permission
   flag. OpenCode has no key, so a project session of OpenCode uses the
   permission settings of OpenCode.
 - The plan gives the plugin directory of the session through
   `launch.plugin_dir_args` (see "The plugin" below).
 - The plan gives the model and the effort as for a bead (8.1).
-- The plan has no sandbox arguments. Claude Code thus loads all its
+- The agent runs in the outer sandbox of the lock (8.29), but the plan has
+  no arguments for the sandbox of 8.13. Claude Code thus loads all its
   setting sources, also `.claude/settings.json`, `.mcp.json` and
   `CLAUDE.md` of the project (8.13).
 - A resume follows the same rules. A resume gives no prompt, as each
@@ -2365,12 +2384,16 @@ The rules of the system prompt:
   sessions (8.20), so it gets no system prompt. A bead session and a review
   session keep their own system prompts (8.4, 8.17).
 - An empty text, or a text with only whitespace, gives no system prompt.
-- The rule for changes is an instruction to the agent. `bdm` does not
-  enforce it. The TUI shows the changes of the project root during the
-  session (see "The changes of the project root" below). A custom text replaces the full default text, also this rule.
+- A locked session gets the note of the lock after the text, also a helper
+  session and a session with an empty text (8.29).
+- The lock enforces the rule for changes of files (8.29). In an unlocked
+  session, the rule is only an instruction. The rule for the branch is an
+  instruction in each session. The TUI shows the changes of the project root
+  during the session (see "The changes of the project root" below). A custom
+  text replaces the full default text, also this rule.
 - Only the global file sets `agents.<id>.project_system_prompt`. `bdm`
   ignores the key in `.bdm.toml`, with a warning, because the text goes to
-  an agent without a sandbox (11).
+  an agent without the sandbox of 8.13 (11).
 - Each turn of the agent includes the text, so the text is short (about
   2.2 KiB). The snapshot test `the_project_system_prompt_renders_the_commands`
   in `crates/beadmux-core/src/agent/launch.rs` holds the default text.
@@ -2554,7 +2577,7 @@ sandbox by default (setting `agent.sandbox`, flag `--no-sandbox`). The
 sandbox has two parts: the sandbox of the agent, and the reduced
 environment of `bdm agent-exec`. The operator keeps the tmux panes, the
 `bead/<id>` branches and the review on the host. A project session never
-has a sandbox (8.12).
+has this sandbox. It has the lock of the project root (8.29).
 
 **The sandbox of the agent.** The table `[sandbox]` of the agent definition
 tells how the agent starts in its sandbox. `claude.toml` and `codex.toml`
@@ -4338,7 +4361,7 @@ session can be live or exited.
   `cli/result.rs`). A hard link can give a file outside the sandbox (8.13,
   "Limits"). An empty file gives an empty output and exit status 0.
 - The result is untrusted text. The helper session reads text of the
-  repository and of pull requests, and the owner has no sandbox. `bdm`
+  repository and of pull requests, and the owner can use the network and the logins (8.29). `bdm`
   removes the escape sequences and each control character except the line
   break and the tab, as the status detection does for the pane text
   (`strip_ansi`, 8.6). Bytes that are not UTF-8 become U+FFFD. The agent of
@@ -5948,6 +5971,171 @@ and its commit, the program, the model, the version of the questions and the
 text of the beads. The file thus contains bead text. A problem is not kept. A file
 that is not valid counts as empty.
 
+### 8.29 The lock of the project root
+
+A project session (8.12) starts locked: the agent and all its commands can
+read the whole computer, but the files in the project root are read-only,
+except in `.beads`, `.git` and `.bdm`. The operator can unlock one session
+for one run. The lock stops mistakes: an agent that does the work of a bead
+in the project root gets an error. It does not stop an agent that tries to
+get around it (see "Limits" below). It is not the sandbox of a bead agent
+(8.13): the network, the home directory and the logins stay as usual.
+
+**The outer sandbox.** `bdm` starts the whole agent process in a sandbox
+program (`crates/beadmux-core/src/agent/root_lock.rs`). `<root>` is the
+canonical path of the project root. On Linux:
+
+```text
+bwrap --dev-bind / / --ro-bind <root> <root> --bind <path> <path>... --die-with-parent <argv of the agent>
+```
+
+On macOS:
+
+```text
+/usr/bin/sandbox-exec -p <profile> <argv of the agent>
+```
+
+```text
+(version 1)
+(allow default)
+(deny file-write* (subpath "<root>"))
+(allow file-write* (subpath "<path>")...)
+```
+
+- `bdm` builds argv elements, not a shell command. The profile escapes `"`
+  and `\` in a path.
+- The write paths in the root are `.git`, `.beads` and `.bdm`, and:
+  - `<workspace>.gate.lock`, the lock file of `bd`.
+  - The workspace and the git directories, when a redirect, a symbolic link
+    or a linked worktree puts them at another path in the root.
+  - `agent.worktree_dir` and the data directory of `bdm`, when they are in
+    the root.
+- `bdm` makes the lock file and the worktree directory before the start,
+  because bubblewrap can bind only a path that exists. A project root
+  outside git has no `.git` path. A write path that contains the project
+  root refuses the start, because it would open the root.
+- Before each locked start, `bdm` runs a short script in the same sandbox.
+  The script checks that the root is read-only and that each write path is
+  writable. A missing program, an error of the program or a wrong result
+  gives `CoreError::RootLock`. The error names the cause and the unlock.
+  `bdm` never starts a session without the lock on its own.
+- The lock does not depend on the agent, so each agent definition gets it.
+  Nobody tested OpenCode in it.
+- The own sandbox of Codex cannot start in bubblewrap. The key
+  `launch.locked_permission_mode` gives the permission mode in the lock:
+  `danger-full-access` for Codex. `bdm` uses it only together with the
+  outer sandbox. An unlocked Codex session keeps `workspace-write`.
+
+**The state.** The record has `root_lock`: `locked`, `unlocked`, or no value.
+A record of an older `bdm` and an adopted session have no value, and `bdm`
+shows `no limit` for them. The Agent view, the project summary and the key
+`project_files` of `bdm ls --json` show the state. `bdm doctor` shows it in
+the line `project files`: `locked` and the program, or `no limit` and the
+reason with a warning. The line does not change the exit code.
+
+**The unlock.** Each start and each resume locks the session, except these
+operations of the operator:
+
+| Place | Operation |
+| --- | --- |
+| Start window (`t`) | The field `Files` with `Unlocked`. |
+| `U` in the TUI | Asks, stops a live session, and resumes the same conversation without the lock. |
+| `bdm start --project --unlock` | An unlocked start. |
+| `bdm resume <session> --unlock` | The operation of `U`. |
+
+- An unlock is for one run. The next resume (`r`, `bdm resume`) locks the
+  session again.
+- `Runtime::unlock_session` checks that the conversation can resume before
+  it stops a live session.
+- There is no setting for the unlock, because an agent can write the
+  settings files.
+- `check_operator` refuses an agent for the unlocked start, the unlock and
+  the approval of a pull. It refuses a caller with `BDM_SESSION`. It also
+  makes a file in the project root and removes it: a `bdm` in a locked
+  session cannot do this, also with `env -u BDM_SESSION`.
+- A helper session in the project root is locked too.
+
+**The message to the agent.** The system prompt of a locked session ends with
+`RootLock::note`, also with a custom `project_system_prompt`, with an empty
+text and for a helper session. The note names the read-only root, the error
+texts, `bdm start <bead id>`, `U` and `bdm pull-root`. For Claude Code,
+`bdm hook` also gives the message (8.5):
+
+- `PreToolUse` of an edit tool (`edit_tools` in the agent definition) with a
+  path in the locked root gives the answer `deny` with the reason.
+- `PostToolUseFailure` of a command with the error text of a read-only file
+  system gives the message as additional context. Only a locked session has
+  this hook (`locked_only`).
+
+The hook only explains. The sandbox program is the limit.
+
+**The pull of the project root.** `/bdm:harvest` ends with `git pull
+--ff-only` in the project root, and this changes files. In a locked session
+the agent runs `bdm pull-root` (`crates/beadmux-core/src/root_pull.rs`):
+
+1. The command checks that git can pull and that a TUI of this workspace
+   runs. Each TUI holds a shared lock on `tui.lock`. Without a TUI, the
+   command fails at once.
+2. It writes `request.json` with a new id, the session name and the end
+   time. It waits for the answer, at most `--timeout` seconds (default 1800).
+   It takes no other argument. The request has no command and no path.
+3. The TUI checks for a request each second. It shows `F: pull?` in the title
+   row of the project section and a message, and it rings the bell or sends
+   a desktop notification by the settings. It opens no dialog.
+4. `F` opens the dialog with the command, the branch, the commit, the
+   upstream branch and the session that asks. Only `y` approves. `n`
+   refuses, and `Esc` keeps the request.
+5. After `y`, the process of the TUI removes the request and compares the
+   branch, the commit and the upstream branch with the dialog. When they are
+   the same, it runs `git pull --ff-only` in the project root, at most 120
+   seconds, and writes `answer.json`.
+
+- An approval is for one request and one git state. A new request, a request
+  after its end and a changed state need a new approval.
+- Exit status: 0 after the pull, 2 at the time limit, 1 for a refusal, a
+  failed pull, no TUI or another request that waits.
+- A helper session cannot ask (8.20).
+
+**Checks on the host.** On 2026-12-28, on Linux 7.3.7 (OrbStack) with Claude
+Code 2.1.358 and Codex 0.180.0, the bubblewrap form gave these results:
+
+- Claude Code: Bash and Write failed in the root (`EROFS`). `.beads`, `.git`
+  and `.bdm` were writable for Bash.
+- Codex with `danger-full-access` in the outer sandbox: the shell failed in
+  the root, and the three directories were writable. The check did not test
+  the edit tool of Codex.
+- The own sandbox of Codex in the outer sandbox did not start. Alone, its
+  tested profile did not protect the root.
+- The own sandbox of Claude Code with the same rules also blocked `.beads`,
+  `.git` and `.bdm`.
+
+Nobody checked the macOS form yet.
+
+**Limits.**
+
+- The lock stops mistakes, not a determined agent. The agent runs as the
+  user. It can, for example, start a program outside the lock with the tmux
+  server, change the files of `bdm` in the data directory, or put another
+  `bwrap` on the `PATH` of a later start.
+- `.git` is writable. A commit and the change of a branch name can work. A
+  checkout that changes files fails, but it can leave the index changed. The
+  mark `±` shows a branch change (8.12). The agent can also write the git
+  hooks and the git configuration, and git outside the lock uses them, also
+  the approved pull.
+- Only the project root is locked. When it is a subdirectory of a git
+  repository, the other directories of the repository stay writable.
+- Setuid programs, for example `sudo`, do not work in bubblewrap.
+- Claude Code cannot save `.claude/settings.local.json` in the locked root,
+  so it does not keep a permission for the project.
+- Tools that write into the root fail, for example a build into `target/`.
+- On macOS, a program that uses Seatbelt itself cannot start in the lock.
+- In the lock, Codex has no sandbox of its own, also no limit for the
+  network.
+- `codex resume --last` can take another conversation of the project root
+  (8.1). This also applies to an unlock.
+- An agent with a user definition for Codex needs `locked_permission_mode`.
+  Without it, the sandbox of Codex fails in the lock.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -6323,6 +6511,7 @@ terminal too.
   | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). The branch has the form `<prefix>/<name>`, with one `/`. A branch without a prefix, for example `main`, or with two `/`, for example `team/bug/x`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
   | `Promote` | `none` or the stage of the bead (8.25). Lines below give the route, the base branch and the expected paths (8.26), or why the bead cannot start. Only for an agent on a bead with a new worktree, when a stage, a feature branch or expected paths apply. | `none`: an agent can write the stage of the bead. |
   | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
+  | `Files` | `Locked` or `Unlocked` (8.29). Only for a project session. | `Locked`, each time the window opens. |
 
   `Tab`, `⇧Tab`, `↑` and `↓` select a field, and the order wraps around.
   `←` `→` change the value. Outside the branch field and the model field,
@@ -6737,6 +6926,11 @@ terminal too.
   The start window on the section also selects the row of the project
   session. When a project session is live, `P`, and a start on the section,
   ask `Start a second agent on the project root? y/n`.
+- `U` unlocks the selected project session after a question, and `F` shows
+  the request of an agent for a pull of the project root (8.29). While a
+  request waits, the title row shows `F: pull?`.
+- The status line of the Agent view shows `locked`, `unlocked` or `no limit`
+  for a live project session (8.29).
 - `Enter`, `f`, `x`, `r`, `[` and `]` work on the selected project
   session as on the sessions of a bead. `n` and `N` go through the section
   before the pull request section and the first bead.
@@ -6774,7 +6968,8 @@ terminal too.
     character gets single quotes. Then one line for each live session, in
     the order of the Agents section: the label of the Agents section,
     the agent, and the `sandbox` value of the record:
-    `sandbox`, `no sandbox` or `sandbox unknown`. A wrapper of the record
+    `sandbox`, `no sandbox` or `sandbox unknown`. A project session shows
+    `locked`, `unlocked` or `no limit` (8.29). A wrapper of the record
     follows as `wrapper <argv>`, and a bead or review session without the
     `wrapper` value gets `wrapper unknown`. `bdm` does not check the
     environment of the wrapper (8.18), so the section shows no VM or
@@ -7658,6 +7853,7 @@ not change the panel.
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
 | `<data>/projects/<hash>/map.json` | The scale and the position of each bead on the map of the beads (9.13). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
+| `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, and the lock files `run.lock` and `step.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
@@ -7835,7 +8031,8 @@ with a warning, because all projects share one tmux server. A project
 session does not use `agents.*.args` and `agents.*.permission_mode` at all
 (8.12). `bdm` also ignores `agents.*.project_system_prompt` in `.bdm.toml`,
 with a warning: the text goes to the agent of a project session, and this
-agent has no sandbox.
+agent does not have the sandbox of 8.13. No key turns off the lock of the
+project root (8.29).
 
 The sandbox keys follow the same rule. `.bdm.toml` can set
 `agent.sandbox = true`. `bdm` ignores another value of `agent.sandbox` and
@@ -7918,6 +8115,9 @@ escape applies to the system prompt of a project session.
 | Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
 | Unit | The promotion of finished work (8.27): each hold, the release, the merge, the pull request, the wait, the owners of the commits after a squash merge and a rebase merge, and the beads of the commits on a session branch: a blocker, a merged branch, a deleted branch and an old record. | Temporary git repositories with a local bare `origin`, and a fake `gh` script. The tests use no network. |
 | Unit | The changes of the project root during a project session (8.12, 9.7): the comparison, the record in the store, the mark and the message. | Temporary git repositories, `update` with session lists, and a snapshot. |
+| Unit | The lock of the project root (8.29): the argv, the profile, the write paths, the refusals, the note, the hook answers, the request for a pull, the keys and the dialogs. | Temporary git repositories, `update` with messages, and a snapshot. |
+| Integration | The lock with the real `bwrap` or `sandbox-exec` (8.29). | A temporary directory. Without a program that works, the test prints `SKIPPED` and the reason. |
+| Integration | The lock state at a start, an unlock and a resume, and a start without a program that works (8.29). | Real tmux, with the fake agent and a fake `bwrap`. |
 | Integration | The start state at a start and a resume, and the changes in a second process (8.12). | Real tmux and git, with the fake agent. |
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |

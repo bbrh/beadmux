@@ -24,7 +24,14 @@
 //! ([`LaunchRequest::project_prompt`]) through `prompt_args`, else no
 //! prompt. It does not use the configured `args` and `permission_mode`. It
 //! gets the `project_permission_mode` of the agent definition, so its
-//! permission checks stay on. It never has a sandbox.
+//! permission checks stay on. It never has the sandbox of a bead session.
+//!
+//! A locked project session ([`LaunchRequest::root_lock`], ARCHITECTURE
+//! 8.29) runs in an outer sandbox: the command line of
+//! [`RootLock::argv`] comes before the argv of the agent in the pane. The
+//! agent gets the `locked_permission_mode` of its definition, a note at the
+//! end of its system prompt, also with a custom text and as a helper
+//! session, and the rules of the lock in its hook commands.
 //!
 //! A project session without an owner also gets the plugin `bdm`
 //! ([`crate::agent::plugin`]), when the agent definition has
@@ -95,6 +102,7 @@ use crate::agent::prompt::{
     BeadBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
     render_prompt, render_review_prompt, with_paths_note, with_promotion_note,
 };
+use crate::agent::root_lock::RootLock;
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{
     AgentConfig, BRANCH_REVIEW_SYSTEM_PROMPT, DEFAULT_EPIC_PROMPT, RESULT_NOTE,
@@ -188,6 +196,9 @@ pub struct LaunchRequest<'a> {
     /// system prompt of the target. A review session is not a project
     /// session, also without a bead.
     pub review: Option<ReviewTarget<'a>>,
+    /// The outer sandbox of a locked project session. `None`: no lock. Other
+    /// sessions ignore it.
+    pub root_lock: Option<&'a RootLock>,
     /// The command before the pane command (setting `agent.wrapper`).
     /// Empty: no wrapper. A project session ignores it.
     pub wrapper: &'a [String],
@@ -232,7 +243,8 @@ pub struct LaunchPlan {
     /// The agent program and its arguments.
     pub argv: Vec<String>,
     /// What the tmux pane runs, without a shell: `argv`, or `<bdm>
-    /// agent-exec --plan <exec_path>` for a sandboxed session. With a
+    /// agent-exec --plan <exec_path>` for a sandboxed session. In a locked
+    /// project session, the outer sandbox comes before `argv`. With a
     /// wrapper: the wrapper, then `<wrapper_bdm> agent-exec --plan
     /// <exec_path>`.
     pub pane_argv: Vec<String>,
@@ -303,7 +315,8 @@ impl LaunchPlan {
         let bead_id = clean_line(req.bead_id);
         let bead_title = clean_line(&req.bead.title);
         let vars = [("id", bead_id.as_str()), ("title", bead_title.as_str())];
-        let system_prompt = match req.review {
+        let root_lock = req.root_lock.filter(|_| project);
+        let mut system_prompt = match req.review {
             _ if project && req.owner.is_some() => String::new(),
             _ if project => {
                 let bdm = shell_quote(utf8(req.bdm_exe)?);
@@ -323,6 +336,13 @@ impl LaunchPlan {
                 .trim()
                 .to_string(),
         };
+        if root_lock.is_some() {
+            let note = RootLock::note(&shell_quote(utf8(req.bdm_exe)?), req.owner.is_some());
+            if !system_prompt.is_empty() {
+                system_prompt.push_str("\n\n");
+            }
+            system_prompt.push_str(&note);
+        }
         let prompt = match (req.mode, req.review) {
             _ if req.no_prompt => None,
             (LaunchMode::Start, Some(ReviewTarget::PullRequest(review))) => Some(
@@ -388,10 +408,10 @@ impl LaunchPlan {
         if let Some(dir) = &plugin_dir {
             push_expanded(&mut argv, &launch.plugin_dir_args, &[("path", utf8(dir)?)]);
         }
-        let permission_mode = if project {
-            &launch.project_permission_mode
-        } else {
-            &req.config.permission_mode
+        let permission_mode = match &launch.locked_permission_mode {
+            Some(_) if root_lock.is_some() => &launch.locked_permission_mode,
+            _ if project => &launch.project_permission_mode,
+            _ => &req.config.permission_mode,
         };
         if let Some(mode) = permission_mode {
             push_expanded(&mut argv, &launch.permission_mode_args, &[("mode", mode)]);
@@ -459,7 +479,7 @@ impl LaunchPlan {
         } else {
             req.bdm_exe
         };
-        let mut settings = hook_settings(req.def, bdm_exe)?;
+        let mut settings = hook_settings(req.def, bdm_exe, root_lock)?;
         let exec_path = req.paths.session_plan_file(req.session_name);
         let mut pass = Vec::new();
         if let Some((def, rules)) = sandbox {
@@ -497,7 +517,12 @@ impl LaunchPlan {
             };
             (pane_argv, Some(exec))
         } else {
-            (argv.clone(), None)
+            let mut pane_argv = root_lock
+                .map(RootLock::argv)
+                .transpose()?
+                .unwrap_or_default();
+            pane_argv.extend(argv.iter().cloned());
+            (pane_argv, None)
         };
 
         Ok(Self {
@@ -778,11 +803,15 @@ fn with_result_note(prompt: &str, result_file: &Path) -> Result<String> {
 
 /// The settings JSON with one matcher group per `[[hooks]]` entry:
 /// `{ "hooks": { "<event>": [ { "matcher": "...", "hooks": [ { "type":
-/// "command", "command": "...", "timeout": 10 } ] } ] } }`.
-pub fn hook_settings(def: &AgentDef, bdm_exe: &Path) -> Result<Value> {
+/// "command", "command": "...", "timeout": 10 } ] } ] } }`. `lock` is the
+/// lock of a locked project session.
+pub fn hook_settings(def: &AgentDef, bdm_exe: &Path, lock: Option<&RootLock>) -> Result<Value> {
     let exe = utf8(bdm_exe)?;
     let mut events = Map::new();
     for hook in &def.hooks {
+        if hook.locked_only && lock.is_none() {
+            continue;
+        }
         let mut group = Map::new();
         if let Some(matcher) = hook.matcher.as_deref().filter(|m| !m.is_empty()) {
             group.insert("matcher".to_string(), Value::String(matcher.to_string()));
@@ -791,7 +820,7 @@ pub fn hook_settings(def: &AgentDef, bdm_exe: &Path) -> Result<Value> {
             "hooks".to_string(),
             json!([{
                 "type": "command",
-                "command": hook_command(exe, hook),
+                "command": hook_command(exe, hook, lock)?,
                 "timeout": HOOK_TIMEOUT_SECS,
             }]),
         );
@@ -806,25 +835,34 @@ pub fn hook_settings(def: &AgentDef, bdm_exe: &Path) -> Result<Value> {
 }
 
 /// The shell command of one hook entry. `waiting_tools` go on the command
-/// line only when they can change the status.
-pub fn hook_command(bdm_exe: &str, hook: &HookDef) -> String {
+/// line only when they can change the status. The paths of `lock` go on the
+/// command line of a hook that can give an answer about it.
+pub fn hook_command(bdm_exe: &str, hook: &HookDef, lock: Option<&RootLock>) -> Result<String> {
     let waiting_tools = if hook.status == HookStatus::Waiting {
         Vec::new()
     } else {
         hook.waiting_tools.clone()
     };
-    let args = HookArgs {
+    let mut args = HookArgs {
         event: Some(hook.event.clone()),
         status: Some(hook.status),
         waiting_tools,
+        ..HookArgs::default()
     };
+    if let Some(lock) = lock.filter(|_| hook.locked_only || !hook.edit_tools.is_empty()) {
+        args.edit_tools.clone_from(&hook.edit_tools);
+        args.locked_root = Some(utf8(&lock.root)?.to_owned());
+        for path in &lock.writable {
+            args.writable.push(utf8(path)?.to_owned());
+        }
+    }
     let mut command = shell_quote(bdm_exe);
     command.push_str(" hook");
     for arg in args.to_args() {
         command.push(' ');
         command.push_str(&shell_quote(&arg));
     }
-    command
+    Ok(command)
 }
 
 /// Quotes one word for `sh`. A word of safe characters stays as it is.
@@ -931,6 +969,7 @@ mod tests {
     use super::*;
     use crate::agent::hook::HookArgs;
     use crate::agent::prompt::{BeadContent, PROMPT_LIMIT, ReviewBrief};
+    use crate::agent::root_lock::LockProgram;
     use crate::config::{
         Config, ConfigOverrides, ConfigSource, DEFAULT_PROMPT, DEFAULT_SYSTEM_PROMPT,
         PROJECT_SYSTEM_PROMPT,
@@ -958,6 +997,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            root_lock: None,
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
@@ -1148,6 +1188,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            root_lock: None,
             review: Some(ReviewTarget::PullRequest(&review)),
             wrapper: &[],
             wrapper_bdm: None,
@@ -1290,6 +1331,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            root_lock: None,
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
@@ -1323,7 +1365,10 @@ mod tests {
         assert_eq!(plan.prompt, None);
         assert_eq!(plan.system_prompt, project_system_prompt());
         assert!(plan.env.iter().all(|(key, _)| key != BEADS_ACTOR_ENV));
-        assert_eq!(plan.settings, hook_settings(&def, req.bdm_exe).unwrap());
+        assert_eq!(
+            plan.settings,
+            hook_settings(&def, req.bdm_exe, None).unwrap()
+        );
 
         req.mode = LaunchMode::Resume;
         let plan = LaunchPlan::build(&req).unwrap();
@@ -1750,10 +1795,10 @@ mod tests {
     /// One tmux command starts the agent, and tmux refuses a command of more
     /// than about 16 KiB (ARCHITECTURE 8.12). The largest start of a project
     /// session has the system prompt, the largest prompt of the caller, a
-    /// model, an effort and long paths. Its argv and its environment must
-    /// have at most 12 KiB, so 4 KiB stay free for the other words of the
-    /// tmux command and the session options. tmux counts each argument with
-    /// a NUL byte at its end.
+    /// model, an effort, long paths and the outer sandbox of the lock. Its
+    /// argv and its environment must have at most 14 KiB, so 2 KiB stay free
+    /// for the other words of the tmux command and the session options. tmux
+    /// counts each argument with a NUL byte at its end.
     #[test]
     fn the_largest_project_start_stays_below_the_tmux_limit() {
         let home = format!("/Users/{}", "u".repeat(64));
@@ -1762,12 +1807,20 @@ mod tests {
         let root = format!("{home}/{}", "p".repeat(128));
         let workspace = format!("{root}/.beads");
         let bdm = format!("{home}/.cargo/bin/bdm");
-        let name = format!("bdm-root-{}", "p".repeat(128));
+        let name = crate::session_name_for_project(Path::new(&root));
         let brief = BeadBrief::default();
         let config = AgentConfig::default();
         let prompt = format!("{};", "\"".repeat(PROMPT_LIMIT - 1));
         assert_eq!(prompt.len(), PROMPT_LIMIT);
         let model = "m".repeat(64);
+        // A lock with the usual write paths.
+        let lock = RootLock {
+            program: LockProgram::Bubblewrap("/usr/bin/bwrap".into()),
+            root: root.clone().into(),
+            writable: [".beads", ".beads.gate.lock", ".git", ".bdm"]
+                .map(|name| Path::new(&root).join(name))
+                .to_vec(),
+        };
         for id in ["claude", "codex", "opencode"] {
             let def = AgentDef::builtin(id).unwrap().unwrap();
             let req = LaunchRequest {
@@ -1778,12 +1831,12 @@ mod tests {
                 project_prompt: Some(&prompt),
                 model: Some(&model),
                 effort: def.launch.efforts.last().map(String::as_str),
+                root_lock: Some(&lock),
                 ..project_request(&def, &config, &paths, &brief, LaunchMode::Start)
             };
             let plan = LaunchPlan::build(&req).unwrap();
             assert!(!plan.system_prompt.is_empty(), "{id}");
-            assert_eq!(plan.pane_argv, plan.argv, "{id}");
-            let argv: usize = plan.argv.iter().map(|arg| arg.len() + 1).sum();
+            let argv: usize = plan.pane_argv.iter().map(|arg| arg.len() + 1).sum();
             let env: usize = plan
                 .env
                 .iter()
@@ -1791,7 +1844,7 @@ mod tests {
                 .sum();
             let total = argv + env;
             assert!(
-                total <= PROMPT_LIMIT + 4 * 1024,
+                total <= PROMPT_LIMIT + 6 * 1024,
                 "{id}: {total} bytes (argv {argv}, environment {env})"
             );
         }
@@ -2798,6 +2851,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            root_lock: None,
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
@@ -2865,7 +2919,7 @@ mod tests {
         // use the absolute path of `bdm` on the host.
         assert_eq!(
             plan.settings,
-            hook_settings(&def, Path::new("/usr/local/bin/bdm")).unwrap()
+            hook_settings(&def, Path::new("/usr/local/bin/bdm"), None).unwrap()
         );
 
         // `agent.wrapper_bdm` gives the absolute path inside the wrapper, for
@@ -2874,7 +2928,7 @@ mod tests {
         req.wrapper_bdm = Some(inner);
         let plan = LaunchPlan::build(&req).unwrap();
         assert_eq!(plan.pane_argv[wrapper.len()], "/opt/bdm/bin/bdm");
-        assert_eq!(plan.settings, hook_settings(&def, inner).unwrap());
+        assert_eq!(plan.settings, hook_settings(&def, inner, None).unwrap());
         let text = serde_json::to_string(&plan.settings).unwrap();
         assert!(text.contains("/opt/bdm/bin/bdm"), "{text}");
 
@@ -2962,7 +3016,10 @@ mod tests {
         let plan = LaunchPlan::build(&req).unwrap();
         assert_eq!(plan.pane_argv, plan.argv);
         assert!(plan.exec.is_none());
-        assert_eq!(plan.settings, hook_settings(&def, req.bdm_exe).unwrap());
+        assert_eq!(
+            plan.settings,
+            hook_settings(&def, req.bdm_exe, None).unwrap()
+        );
 
         let rules = rules();
         let sandboxed = LaunchPlan::build(&LaunchRequest {
@@ -3002,6 +3059,7 @@ mod tests {
             bdm_exe: Path::new("/usr/local/bin/bdm"),
             mode,
             sandbox: None,
+            root_lock: None,
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
@@ -3331,6 +3389,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: None,
+            root_lock: None,
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
@@ -3370,6 +3429,7 @@ mod tests {
             bdm_exe: Path::new("/bdm"),
             mode: LaunchMode::Start,
             sandbox: Some(&rules),
+            root_lock: None,
             review: None,
             wrapper: &[],
             wrapper_bdm: None,
@@ -3407,7 +3467,8 @@ mod tests {
         );
 
         let def = claude();
-        let settings = hook_settings(&def, &exe).unwrap();
+        let lock = root_lock(LockProgram::Bubblewrap("/usr/bin/bwrap".into()));
+        let settings = hook_settings(&def, &exe, Some(&lock)).unwrap();
         for hook in &def.hooks {
             let group = settings["hooks"][&hook.event]
                 .as_array()
@@ -3430,6 +3491,121 @@ mod tests {
             assert_eq!(parsed.event.as_deref(), Some(hook.event.as_str()));
             assert_eq!(parsed.status, Some(hook.status));
             assert_eq!(parsed.waiting_tools, hook.waiting_tools);
+            assert_eq!(parsed.edit_tools, hook.edit_tools);
+            if hook.locked_only || !hook.edit_tools.is_empty() {
+                assert_eq!(parsed.locked_root.as_deref(), Some("/repo/my project"));
+                assert_eq!(parsed.writable.len(), lock.writable.len());
+            }
         }
+    }
+
+    fn root_lock(program: LockProgram) -> RootLock {
+        RootLock {
+            program,
+            root: "/repo/my project".into(),
+            writable: vec![
+                "/repo/my project/.beads".into(),
+                "/repo/my project/.git".into(),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_locked_project_session_runs_in_the_outer_sandbox() {
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let lock = root_lock(LockProgram::Bubblewrap("/usr/bin/bwrap".into()));
+        for id in ["claude", "codex", "opencode"] {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            for mode in [LaunchMode::Start, LaunchMode::Resume] {
+                let open = project_request(&def, &config, &paths, &brief, mode);
+                let locked = LaunchPlan::build(&LaunchRequest {
+                    root_lock: Some(&lock),
+                    ..open
+                })
+                .unwrap();
+                let open = LaunchPlan::build(&open).unwrap();
+                let outer = lock.argv().unwrap();
+                assert_eq!(locked.pane_argv[..outer.len()], outer, "{id}");
+                assert_eq!(locked.pane_argv[outer.len()..], locked.argv, "{id}");
+                assert_eq!(open.pane_argv, open.argv, "{id}");
+                assert_eq!(locked.exec, None, "{id}");
+                // Codex without its own sandbox starts only in the lock.
+                let mode_of = |argv: &[String]| {
+                    let at = argv.iter().position(|arg| arg == "--sandbox")?;
+                    argv.get(at + 1).cloned()
+                };
+                let (inside, outside) = match id {
+                    "codex" => (Some("danger-full-access"), Some("workspace-write")),
+                    _ => (None, None),
+                };
+                assert_eq!(mode_of(&locked.argv).as_deref(), inside, "{id}");
+                assert_eq!(mode_of(&open.argv).as_deref(), outside, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_session_gets_the_note_also_with_a_custom_text_and_as_a_helper() {
+        let def = claude();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let lock = root_lock(LockProgram::Bubblewrap("/usr/bin/bwrap".into()));
+        for text in ["Custom rules.", ""] {
+            let config = AgentConfig {
+                project_system_prompt: text.to_owned(),
+                ..AgentConfig::default()
+            };
+            let req = LaunchRequest {
+                root_lock: Some(&lock),
+                ..project_request(&def, &config, &paths, &brief, LaunchMode::Start)
+            };
+            let prompt = LaunchPlan::build(&req).unwrap().system_prompt;
+            assert!(prompt.starts_with(text), "{prompt}");
+            let note = prompt[text.len()..].trim_start();
+            insta::allow_duplicates! {
+                insta::assert_snapshot!(note, @r#"This session is locked: the files in the project root are read-only for you and your commands, except in .beads, .git and .bdm. A write there fails with "Read-only file system" or "Operation not permitted". Do not work around it. For work that changes files, create or select a bead and run bdm start <bead id>. For a direct change in the project root, ask the operator to unlock this session (key U in bdm). To pull the project root, run /usr/local/bin/bdm pull-root: the operator approves it in bdm."#);
+            }
+            let helper = LaunchRequest {
+                owner: Some("bdm-root-repo"),
+                ..req
+            };
+            let prompt = LaunchPlan::build(&helper).unwrap().system_prompt;
+            insta::allow_duplicates! {
+                insta::assert_snapshot!(prompt, @r#"This session is locked: the files in the project root are read-only for you and your commands, except in .beads, .git and .bdm. A write there fails with "Read-only file system" or "Operation not permitted". Do not work around it. When files must change, say so in your result."#);
+            }
+        }
+        // A bead session ignores the lock.
+        let config = AgentConfig::default();
+        let bead = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        let locked = LaunchRequest {
+            root_lock: Some(&lock),
+            ..bead
+        };
+        assert_eq!(
+            LaunchPlan::build(&locked).unwrap(),
+            LaunchPlan::build(&bead).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_hooks_of_a_locked_session_know_the_locked_paths() {
+        let lock = root_lock(LockProgram::Bubblewrap("/usr/bin/bwrap".into()));
+        let command = |event: &str, lock: Option<&RootLock>| {
+            let settings = hook_settings(&claude(), Path::new("/bdm"), lock).unwrap();
+            settings["hooks"][event][0]["hooks"][0]["command"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        insta::assert_snapshot!(command("PreToolUse", Some(&lock)).unwrap(), @"/bdm hook --event PreToolUse --status running --waiting-tool AskUserQuestion --edit-tool Edit --edit-tool MultiEdit --edit-tool Write --edit-tool NotebookEdit --locked-root '/repo/my project' --writable '/repo/my project/.beads' --writable '/repo/my project/.git'");
+        insta::assert_snapshot!(command("PostToolUseFailure", Some(&lock)).unwrap(), @"/bdm hook --event PostToolUseFailure --status running --locked-root '/repo/my project' --writable '/repo/my project/.beads' --writable '/repo/my project/.git'");
+        assert_eq!(command("PostToolUseFailure", None), None);
+        assert_eq!(command("Stop", Some(&lock)), command("Stop", None));
+        assert!(
+            !command("PreToolUse", None)
+                .unwrap()
+                .contains("--locked-root")
+        );
     }
 }

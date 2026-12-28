@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use beadmux_core::expected::PathState;
 use beadmux_core::runtime::SessionView;
-use beadmux_core::{AgentSession, AgentStatus, WorktreeCounts, WorktreeState};
+use beadmux_core::{AgentSession, AgentStatus, LockState, WorktreeCounts, WorktreeState};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -52,6 +52,9 @@ struct JsonRow<'a> {
     session: &'a str,
     /// The owner of a helper session, else `null`.
     owner: Option<&'a str>,
+    /// `locked`, `unlocked` or `no limit` for a project session (ARCHITECTURE
+    /// 8.29), else `null`.
+    project_files: Option<&'static str>,
     agent: &'a str,
     /// `starting`, `running`, `waiting`, `idle`, `exited` or `unknown`.
     status: String,
@@ -108,6 +111,9 @@ impl<'a> JsonRow<'a> {
                 .map(|review| review.branch.as_str()),
             session: &session.name,
             owner: session.owner.as_deref(),
+            project_files: session
+                .is_project()
+                .then(|| LockState::label(session.root_lock)),
             agent: &session.agent,
             status: view.status.label().to_lowercase(),
             exit_code: match view.status {
@@ -331,6 +337,7 @@ mod tests {
                 paths: None,
                 start_commit: None,
                 root_start: None,
+                root_lock: None,
             },
             status,
             attached: false,

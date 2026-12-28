@@ -3,7 +3,7 @@ source: crates/beadmux/src/tui/view/tests.rs
 expression: "format!(\"{wide}\\n{narrow}\\n{narrower}\")"
 ---
 "╭ beads · demo · 7 open · 2 agents ─────────┬ Project root · demo ────────────────────────── Agent │ Details ╮"
-"│ ⌂ Project root · main · 3 changed         │ 1/2 · ○ Idle · Worktrees and sa… · claude · 4m · bdm-root-demo │"
+"│ ⌂ Project root · main · 3 changed         │ 1/2 · ○ Idle · Worktrees and s… · claude · 4m · no limit · bdm │"
 "│   ○ Worktrees and sandboxing… Idle     4m │ >                                                              │"
 "│   ● Open beads cleanup        Running 12m │                                                                │"
 "│ ◇ Map of the beads                        │                                                                │"

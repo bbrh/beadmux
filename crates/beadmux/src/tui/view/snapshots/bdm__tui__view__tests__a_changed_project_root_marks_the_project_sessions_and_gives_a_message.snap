@@ -3,7 +3,7 @@ source: crates/beadmux/src/tui/view/tests.rs
 expression: changed
 ---
 "╭ beads · demo · 7 open · 4 agents ─────────────────────────────┬ Project root · demo ──────────────────────────────────────────────────────── Agent │ Details ╮"
-"│ ⌂ Project root · main · 3 changed                             │ 1/4 · ● Running · Plan the release · claude · 1h34m · root: branch main → bug/parser, 3 file │"
+"│ ⌂ Project root · main · 3 changed                             │ 1/4 · ● Running · Plan the release · claude · 1h34m · no limit · root: branch main → bug/par │"
 "│   ●± Plan the release                             Running  1m │ Waiting for the agent output…                                                                │"
 "│     ◆± codex · started 09:12                      Waiting 12m │                                                                                              │"
 "│     ○ Review #7                                   Idle     5m │                                                                                              │"

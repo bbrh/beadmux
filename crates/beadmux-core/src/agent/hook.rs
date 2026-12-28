@@ -17,6 +17,7 @@ use crate::error::{CoreError, Result};
 use crate::fsutil::{atomic_write, is_temp_name, read_optional, remove_optional};
 use crate::paths::Paths;
 use crate::session::model::{AgentStatus, is_valid_session_name};
+use crate::worktree::resolve_path;
 
 /// The environment variable that holds the tmux session name of the agent.
 pub const SESSION_ENV: &str = "BDM_SESSION";
@@ -145,6 +146,10 @@ pub fn session_of_record_path(path: &Path) -> Option<String> {
 /// With `--status`, the hook writes that status, or `waiting` when the
 /// `tool_name` of the input is one of the `--waiting-tool` values. Without
 /// `--status`, the built-in Claude Code mapping applies.
+///
+/// In a locked project session, the hooks for the tool calls also have
+/// `[--edit-tool <tool>]... --locked-root <path> [--writable <path>]...`
+/// ([`hook_answer`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookArgs {
     /// The hook event name. Without it, `hook_event_name` from stdin applies.
@@ -153,6 +158,12 @@ pub struct HookArgs {
     pub status: Option<HookStatus>,
     /// Tools that give `waiting` instead of `status`.
     pub waiting_tools: Vec<String>,
+    /// The tools that change a file.
+    pub edit_tools: Vec<String>,
+    /// The read-only project root of a locked project session.
+    pub locked_root: Option<String>,
+    /// The paths below `locked_root` that stay writable.
+    pub writable: Vec<String>,
 }
 
 impl HookArgs {
@@ -167,6 +178,15 @@ impl HookArgs {
         }
         for tool in &self.waiting_tools {
             args.extend(["--waiting-tool".to_string(), tool.clone()]);
+        }
+        for tool in &self.edit_tools {
+            args.extend(["--edit-tool".to_string(), tool.clone()]);
+        }
+        if let Some(root) = &self.locked_root {
+            args.extend(["--locked-root".to_string(), root.clone()]);
+        }
+        for path in &self.writable {
+            args.extend(["--writable".to_string(), path.clone()]);
         }
         args
     }
@@ -186,7 +206,15 @@ impl HookArgs {
                 Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
                 _ => (arg, None),
             };
-            if !matches!(flag, "--event" | "--status" | "--waiting-tool") {
+            if !matches!(
+                flag,
+                "--event"
+                    | "--status"
+                    | "--waiting-tool"
+                    | "--edit-tool"
+                    | "--locked-root"
+                    | "--writable"
+            ) {
                 continue;
             }
             let Some(value) = inline.or_else(|| args.next().map(|v| v.as_ref().to_string())) else {
@@ -195,6 +223,9 @@ impl HookArgs {
             match flag {
                 "--event" => out.event = Some(value),
                 "--status" => out.status = value.parse().ok(),
+                "--edit-tool" => out.edit_tools.push(value),
+                "--locked-root" => out.locked_root = Some(value),
+                "--writable" => out.writable.push(value),
                 _ => out.waiting_tools.push(value),
             }
         }
@@ -279,6 +310,67 @@ pub fn run_hook(
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<HookOutcome> {
     run_hook_at(args, stdin, env, Utc::now())
+}
+
+/// The answer of a hook to the agent, in the output format of Claude Code.
+/// Only a hook of a locked project session (ARCHITECTURE 8.29) has one:
+///
+/// - Before a call of an edit tool for a read-only path: a refusal.
+/// - After a tool call that failed because of a read-only path: a note.
+///
+/// The outer sandbox makes the limit. The answer only tells the agent what
+/// to do.
+pub fn hook_answer(args: &HookArgs, stdin: &[u8]) -> Option<String> {
+    let root = args.locked_root.as_deref()?;
+    let input: serde_json::Value = serde_json::from_slice(stdin).ok()?;
+    let field = |key: &str| input[key].as_str();
+    let event = args.event.as_deref().or_else(|| field("hook_event_name"))?;
+    let advice = "For work that changes files, create or select a bead and run \
+                  `bdm start <bead id>`. For a direct change in the project root, ask the \
+                  operator to unlock this session (key U in bdm). A helper session gives the \
+                  necessary change in its result.";
+    let output = match event {
+        "PreToolUse" => {
+            let tool = field("tool_name")?;
+            if !args.edit_tools.iter().any(|name| name == tool) {
+                return None;
+            }
+            let given = ["file_path", "notebook_path"]
+                .iter()
+                .find_map(|key| input["tool_input"][key].as_str())?;
+            let path = resolve_path(&Path::new(field("cwd").unwrap_or(root)).join(given));
+            if !path.starts_with(root) || args.writable.iter().any(|dir| path.starts_with(dir)) {
+                return None;
+            }
+            serde_json::json!({
+                "hookEventName": event,
+                "permissionDecision": "deny",
+                "permissionDecisionReason": format!(
+                    "This project session is locked: {} is read-only. {advice}",
+                    path.display()
+                ),
+            })
+        }
+        "PostToolUseFailure" => {
+            let error = field("error")?.to_lowercase();
+            if !["read-only file system", "operation not permitted"]
+                .iter()
+                .any(|text| error.contains(text))
+            {
+                return None;
+            }
+            serde_json::json!({
+                "hookEventName": event,
+                "additionalContext": format!(
+                    "This project session is locked: the files in {root} are read-only, except \
+                     in .beads, .git and .bdm. If the command wrote there, do not try another \
+                     way. {advice}"
+                ),
+            })
+        }
+        _ => return None,
+    };
+    Some(serde_json::json!({ "hookSpecificOutput": output }).to_string())
 }
 
 fn run_hook_at(
@@ -376,6 +468,7 @@ mod tests {
             event: Some(event.to_string()),
             status: Some(status),
             waiting_tools: waiting.iter().map(|t| t.to_string()).collect(),
+            ..HookArgs::default()
         }
     }
 
@@ -572,5 +665,61 @@ mod tests {
             HookStatus::Exited.to_agent_status(),
             AgentStatus::Exited { code: None }
         );
+    }
+
+    #[test]
+    fn a_locked_session_answers_edits_of_locked_paths_and_read_only_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join(".bdm")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join(".bdm/link")).unwrap();
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let hook = |event: &str| HookArgs {
+            edit_tools: vec!["Write".to_owned(), "NotebookEdit".to_owned()],
+            locked_root: Some(text(&root)),
+            writable: vec![text(&root.join(".bdm"))],
+            ..args(event, HookStatus::Running, &[])
+        };
+        let pre = hook("PreToolUse");
+        assert_eq!(HookArgs::parse(pre.to_args()), pre);
+        let edit = |args: &HookArgs, tool: &str, key: &str, path: &str| {
+            let input = serde_json::json!({
+                "cwd": text(&root), "tool_name": tool, "tool_input": { key: path },
+            });
+            hook_answer(args, input.to_string().as_bytes())
+        };
+        for path in [
+            text(&root.join("src/a.rs")),
+            "a.rs".into(),
+            ".bdm/link/a.rs".into(),
+        ] {
+            let answer = edit(&pre, "Write", "file_path", &path).expect(&path);
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            let output = &answer["hookSpecificOutput"];
+            assert_eq!(output["hookEventName"], "PreToolUse");
+            assert_eq!(output["permissionDecision"], "deny");
+            let reason = output["permissionDecisionReason"].as_str().unwrap();
+            assert!(reason.contains("bdm start <bead id>"), "{reason}");
+        }
+        assert!(edit(&pre, "NotebookEdit", "notebook_path", "a.ipynb").is_some());
+        for (tool, path) in [
+            ("Write", ".bdm/x"),
+            ("Write", "/elsewhere/a"),
+            ("Read", "a.rs"),
+        ] {
+            assert_eq!(edit(&pre, tool, "file_path", path), None, "{tool} {path}");
+        }
+        let open = args("PreToolUse", HookStatus::Running, &[]);
+        assert_eq!(edit(&open, "Write", "file_path", "a.rs"), None);
+
+        let failure = |error: &str| {
+            let input = serde_json::json!({ "tool_name": "Bash", "error": error });
+            hook_answer(&hook("PostToolUseFailure"), input.to_string().as_bytes())
+        };
+        let answer = failure("Exit code 1\ntouch: x: Read-only file system").unwrap();
+        assert!(answer.contains("additionalContext"), "{answer}");
+        assert!(failure("sh: x: Operation not permitted").is_some());
+        assert_eq!(failure("Exit code 1"), None);
+        assert_eq!(hook_answer(&pre, b"no json"), None);
     }
 }

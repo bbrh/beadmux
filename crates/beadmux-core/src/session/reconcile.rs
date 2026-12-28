@@ -171,6 +171,7 @@ pub fn reconcile(
             paths: None,
             start_commit: None,
             root_start: None,
+            root_lock: None,
         };
         if let TmuxState::Dead { code } = tmux {
             mark_ended(&mut session, code, now);
@@ -230,6 +231,7 @@ mod tests {
             paths: None,
             start_commit: None,
             root_start: None,
+            root_lock: None,
         }
     }
 

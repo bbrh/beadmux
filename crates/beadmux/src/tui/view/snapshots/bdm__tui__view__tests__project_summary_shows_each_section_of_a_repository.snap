@@ -28,7 +28,7 @@ expression: title
 "│                                                  │ wrapper   none                                                            │"
 "│                                                  │ bdtest-hkd.1  claude  sandbox                                             │"
 "│                                                  │ bdtest-hkd.2  claude  sandbox                                             │"
-"│                                                  │ project root  claude  no sandbox                                          │"
+"│                                                  │ project root  claude  no limit                                            │"
 "│                                                  │                                                                           │"
 "│                                                  │ Worktrees                                                                 │"
 "│                                                  │ directory ~/demo/.bdm/worktrees                                           │"

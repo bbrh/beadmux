@@ -21,6 +21,10 @@
 //! an agent cannot open a read path below a denied directory, a note names
 //! the directories whose names the commands can see.
 //!
+//! The line `project files` tells if a project session can be locked
+//! (ARCHITECTURE 8.29): the command runs the outer sandbox one time on a
+//! temporary directory. `no limit` gives a warning, not the exit code 1.
+//!
 //! The command also shows `gh` and `gh auth status`. Only `bdm pr`, `bdm
 //! prs`, `bdm review <number>` and the `u` key of the TUI need `gh`, so a
 //! missing `gh` gives a warning, not the exit code 1.
@@ -38,13 +42,17 @@ use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
 use beadmux_core::agent::sandbox::{
     BdServer, HOME_READ_PATHS, expand_home, home_dir, open_dirs, program_read_paths, socket_paths,
 };
-use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, Paths, tmux_conf};
+use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, LockProgram, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
 
 /// The system of this build, as in `sandbox.*_systems` of an agent
 /// definition.
 const OS: &str = std::env::consts::OS;
+
+/// The warning when no project session can be locked.
+const NO_ROOT_LOCK: &str = "bdm cannot lock the project files for a project session, so a project \
+                            session starts only with --unlock and has no limit";
 
 /// Runs the command.
 pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
@@ -149,10 +157,14 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             warnings.extend(server_warnings(&sandboxed, &server, allowed));
         }
     }
-    let ((tools, agent_clis), gh) = tokio::join!(
+    let ((tools, agent_clis), gh, root_lock) = tokio::join!(
         ToolReport::check_all(&bd, &config, &agents),
-        GhState::check()
+        GhState::check(),
+        LockProgram::check()
     );
+    if root_lock.is_err() {
+        warnings.push(NO_ROOT_LOCK.to_owned());
+    }
     if !gh.version.is_ok() {
         warnings.push(GH_MISSING.to_owned());
     }
@@ -160,6 +172,7 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
         tools,
         gh,
         sandbox: SandboxState::check(config.agent.sandbox),
+        root_lock: root_lock.map(|program| program.path().to_path_buf()),
         sockets,
         unsandboxed,
         agents: agent_clis,
@@ -524,6 +537,9 @@ struct Report {
     gh: GhState,
     /// The sandbox program.
     sandbox: SandboxState,
+    /// The program that locks the project files for a project session, or
+    /// why it does not work.
+    root_lock: Result<PathBuf, String>,
     /// The Unix sockets of `agent.sandbox_sockets`, when the sandbox is on.
     sockets: Vec<String>,
     /// The ids of the agents without a sandbox, when the sandbox is on.
@@ -574,6 +590,11 @@ impl Report {
         }));
         lines.push(("default agent".to_owned(), self.default_agent_text()));
         lines.push(("sandbox".to_owned(), self.sandbox_text()));
+        let root_lock = match &self.root_lock {
+            Ok(program) => format!("locked   {}", path(program)),
+            Err(reason) => format!("no limit {reason}"),
+        };
+        lines.push(("project files".to_owned(), root_lock));
         if !self.sockets.is_empty() {
             lines.push(("sandbox sockets".to_owned(), self.sockets.join(", ")));
         }
@@ -695,6 +716,7 @@ mod tests {
                 auth: Some(Ok("Logged in to github.com account op (keyring)".into())),
             },
             sandbox: SandboxState::Ok("Seatbelt (sandbox-exec)"),
+            root_lock: Ok("/usr/bin/sandbox-exec".into()),
             sockets: Vec::new(),
             unsandboxed: vec!["opencode".into()],
             default_agent: "claude".into(),
@@ -726,6 +748,7 @@ agent codex     missing  brew install codex
 agent opencode  ok       1.18.3  (no sandbox)
 default agent   claude
 sandbox         ok       Seatbelt (sandbox-exec)
+project files   locked   /usr/bin/sandbox-exec
 workspace       /repo/.beads
 project root    /repo
 config file     /nonexistent/c/config.toml (not found)
@@ -738,6 +761,14 @@ warning: a warning
 note: a note
 ";
         assert_eq!(report.render(), expected);
+        // Only a project session needs the program, so the exit code stays.
+        let report = Report {
+            root_lock: Err("bwrap (bubblewrap) is not installed".into()),
+            ..report
+        };
+        assert!(report.is_healthy());
+        let line = "project files   no limit bwrap (bubblewrap) is not installed\n";
+        assert!(report.render().contains(line), "{}", report.render());
     }
 
     #[test]

@@ -525,8 +525,9 @@ These checks are a guard against an error of an agent. They are not a
 security barrier: a program that removes `BDM_SESSION` from its
 environment is the operator for `bdm`.
 
-**The sandbox.** The coordinator is a project session: it has no sandbox,
-and it starts with the permission mode `default`, so it asks you for
+**The sandbox.** The coordinator is a project session: the project files are
+read-only for it (see
+[sandbox.md](sandbox.md#the-lock-of-a-project-session)), and it starts with the permission mode `default`, so it asks you for
 permissions. A worker is a bead agent session: the setting `agent.sandbox`
 and the other sandbox settings apply to it, as for a manual start. See
 [sandbox.md](sandbox.md).

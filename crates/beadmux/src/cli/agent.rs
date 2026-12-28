@@ -15,7 +15,7 @@ use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
-use beadmux_core::{CoreError, EffortChoice, ModelChoice, session_name_for_bead};
+use beadmux_core::{CoreError, EffortChoice, LockState, ModelChoice, session_name_for_bead};
 use chrono::Utc;
 
 use super::ls;
@@ -108,6 +108,8 @@ pub struct StartArgs {
     pub no_prompt: bool,
     /// The file with the first prompt of a project session. `-` reads stdin.
     pub prompt_file: Option<PathBuf>,
+    /// Start a project session without the lock of the project root.
+    pub unlock: bool,
     /// Print the new session as one JSON object.
     pub json: bool,
 }
@@ -180,6 +182,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        unlock: false,
     };
     let (id, prepared, options) = match &args.target {
         StartTarget::Project => return start_project(runtime, args, caller).await,
@@ -317,6 +320,7 @@ async fn start_project(
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        unlock: args.unlock,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -331,8 +335,17 @@ async fn start_project(
         view.session.agent,
         view.session.workdir.display()
     );
+    println!("{}", lock_line(&view));
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The state of the lock of a project session (ARCHITECTURE 8.29).
+fn lock_line(view: &SessionView) -> String {
+    format!(
+        "Project files: {}",
+        LockState::label(view.session.root_lock)
+    )
 }
 
 /// The agent session that runs this `bdm` process: the value of
@@ -492,14 +505,21 @@ pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
 pub async fn resume(
     ctx: &AppContext,
     target: &str,
+    unlock: bool,
     size: Option<PaneSize>,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     let view = resolve(runtime, target, Want::Exited)?;
     let size = size.unwrap_or_else(PaneSize::of_terminal);
-    let view = runtime
-        .resume_agent(&view.session.name, (size.cols, size.rows))
-        .await?;
+    let (name, size_of_pane) = (&view.session.name, (size.cols, size.rows));
+    let view = if unlock {
+        let caller = caller();
+        runtime
+            .unlock_session(name, size_of_pane, caller.as_deref())
+            .await?
+    } else {
+        runtime.resume_agent(name, size_of_pane).await?
+    };
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }
@@ -508,6 +528,9 @@ pub async fn resume(
         view.session.name,
         place(&view)
     );
+    if view.session.is_project() {
+        println!("{}", lock_line(&view));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -791,6 +814,7 @@ mod tests {
                 paths: None,
                 start_commit: None,
                 root_start: None,
+                root_lock: None,
             },
             status,
             attached: false,

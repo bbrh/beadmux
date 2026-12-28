@@ -804,6 +804,7 @@ async fn start_coordinator(
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        unlock: false,
     };
     let view = runtime.start_project_session_with(options).await?;
     let name = view.session.name;
@@ -858,6 +859,7 @@ fn worker_options(
         promotion: values.promotion,
         stage_confirmed: false,
         paths: values.paths,
+        unlock: false,
     }
 }
 

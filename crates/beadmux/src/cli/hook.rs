@@ -2,14 +2,15 @@
 //!
 //! The command reads the hook input from stdin and writes one hook record.
 //! It exits with code 0 in all cases, because a hook must never stop the
-//! agent. It writes an error to the log file and does nothing else.
+//! agent. It writes an error to the log file. Only a hook of a locked project
+//! session writes to stdout ([`hook_answer`]).
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 
-use beadmux_core::{HookArgs, Paths, run_hook};
+use beadmux_core::{HookArgs, Paths, hook_answer, run_hook};
 
 /// The largest hook input that the command reads.
 const MAX_INPUT: u64 = 1 << 20;
@@ -24,6 +25,11 @@ pub fn run(args: &[OsString]) -> ExitCode {
         }
         if let Err(err) = run_hook(&args, &input, &|key: &str| std::env::var_os(key)) {
             log_error(&err.to_string());
+        }
+        if let Some(answer) = hook_answer(&args, &input)
+            && let Err(err) = writeln!(std::io::stdout(), "{answer}")
+        {
+            log_error(&format!("cannot write the hook answer: {err}"));
         }
     }));
     if result.is_err() {

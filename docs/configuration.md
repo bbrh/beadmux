@@ -150,12 +150,17 @@ The text also tells the agent not to do the work of a bead itself:
 - For work that changes files, the agent creates or selects a bead and runs
   `bdm start <bead id>`. A yes to "start the work" means `bdm start`.
 - The two exceptions are the steps of `/bdm:harvest` and your direct request
-  to change files in the project root.
+  to change files in the project root, which needs an unlocked session.
 - The coordinator of a delegated run follows its instructions file for beads
   and for the start of agents. See [delegation.md](delegation.md).
 
-These rules are instructions to the agent, and `bdm` does not enforce them. A
-custom text replaces the full default text, also these rules.
+These rules are instructions to the agent. A custom text replaces the full
+default text, also these rules. For the files, a project session also has a
+lock: the project root is read-only for the agent, except in `.beads`, `.git`
+and `.bdm`. The agent of a locked session gets a note about the lock after
+each text, also after a custom text or `""`. No setting turns off the lock:
+you unlock one session (see
+[sandbox.md](sandbox.md#the-lock-of-a-project-session)).
 
 The other rules of the text: run `bdm wait` in the background when the
 shell tool has a time limit, tell the operator about a session with the

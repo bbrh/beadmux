@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, render_prompt};
+use beadmux_core::agent::root_lock::{LockProgram, LockState, RootLock};
 use beadmux_core::config::{DEFAULT_PROMPT, PROJECT_SYSTEM_PROMPT};
 use beadmux_core::expected::{PathState, SessionPaths};
 use beadmux_core::promote::{RouteStep, SessionPromotion, Via};
@@ -97,6 +98,8 @@ struct TestEnv {
     socket: String,
     tmux: Tmux,
     agent: PathBuf,
+    /// The fake sandbox program of a locked project session.
+    bwrap: PathBuf,
 }
 
 impl TestEnv {
@@ -120,6 +123,7 @@ impl TestEnv {
             socket,
             tmux,
             agent,
+            bwrap: beadmux_testutil::fake_bwrap(&base),
         }
     }
 
@@ -146,6 +150,7 @@ impl TestEnv {
             workspace: self.workspace.clone(),
             monitor_interval,
             gh: self.agent.with_file_name("no-gh"),
+            lock_program: Some(LockProgram::Bubblewrap(self.bwrap.clone())),
         }
     }
 
@@ -362,6 +367,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         paths: None,
         start_commit: None,
         root_start: None,
+        root_lock: None,
     }
 }
 
@@ -1750,6 +1756,91 @@ async fn more_sessions_on_one_bead_get_numbered_names() {
     assert_eq!(names.iter().filter(|n| *n == "bdm-t_1-2").count(), 1);
 }
 
+/// The system prompt of a locked project session.
+fn locked_system_prompt() -> String {
+    let note = RootLock::note("/usr/local/bin/bdm", false);
+    format!("{}\n\n{note}", project_system_prompt())
+}
+
+/// The system prompt has the note of the lock only in a locked run.
+fn has_lock_note(argv: &[String]) -> bool {
+    arg_after(argv, "--append-system-prompt")
+        .is_some_and(|text| text.contains("This session is locked"))
+}
+
+#[tokio::test]
+async fn an_unlock_holds_for_one_run_of_a_project_session() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let view = runtime
+        .start_project_session((80, 24), false)
+        .await
+        .expect("start");
+    let name = view.session.name.clone();
+    assert_eq!(view.session.root_lock, Some(LockState::Locked));
+    assert!(has_lock_note(&env.wait_argv(&name).await));
+
+    // The agent has `BDM_SESSION`. The session continues.
+    let err = runtime
+        .unlock_session(&name, (80, 24), Some(&name))
+        .await
+        .expect_err("an unlock by the agent");
+    assert!(matches!(err, CoreError::OperatorOnly { .. }), "{err}");
+    assert!(runtime.find_session(&name).expect("session").is_live());
+
+    // The operator unlocks the live session: the same conversation resumes.
+    std::fs::remove_file(env.argv_file(&name)).expect("remove argv");
+    let unlocked = runtime
+        .unlock_session(&name, (80, 24), None)
+        .await
+        .expect("unlock");
+    assert_eq!(unlocked.session.root_lock, Some(LockState::Unlocked));
+    let argv = env.wait_argv(&name).await;
+    let id = view.session.agent_session_id.expect("uuid").to_string();
+    assert_eq!(arg_after(&argv, "--resume"), Some(id.as_str()));
+    assert!(!has_lock_note(&argv));
+
+    // An ordinary resume locks the session again.
+    runtime.stop_agent(&name).await.expect("stop");
+    std::fs::remove_file(env.argv_file(&name)).expect("remove argv");
+    let locked = runtime.resume_agent(&name, (80, 24)).await.expect("resume");
+    assert_eq!(locked.session.root_lock, Some(LockState::Locked));
+    assert!(has_lock_note(&env.wait_argv(&name).await));
+}
+
+#[tokio::test]
+async fn a_project_session_does_not_start_without_a_working_lock() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    beadmux_testutil::write_executable(&env.bwrap, "#!/bin/sh\necho no namespace >&2\nexit 1\n");
+    let start = |unlock, caller: Option<&str>| StartOptions {
+        size: (80, 24),
+        unlock,
+        caller: caller.map(str::to_owned),
+        ..StartOptions::default()
+    };
+    let err = runtime
+        .start_project_session_with(start(false, None))
+        .await
+        .expect_err("a start without a lock");
+    assert!(matches!(err, CoreError::RootLock { .. }), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("no namespace"), "{text}");
+    assert!(text.contains("bdm start --project --unlock"), "{text}");
+    assert!(runtime.sessions().borrow().is_empty());
+
+    let err = runtime
+        .start_project_session_with(start(true, Some("bdm-root-other")))
+        .await
+        .expect_err("an unlocked start by an agent");
+    assert!(matches!(err, CoreError::OperatorOnly { .. }), "{err}");
+    let view = runtime
+        .start_project_session_with(start(true, None))
+        .await
+        .expect("an unlocked start");
+    assert_eq!(view.session.root_lock, Some(LockState::Unlocked));
+}
+
 #[tokio::test]
 async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     let env = TestEnv::new(AGENT);
@@ -1780,14 +1871,14 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     assert!(view.session.is_project());
     assert_eq!(view.session.worktree, None);
     assert_eq!(view.session.workdir, env.root);
-    assert!(!env.root.join(".bdm").exists());
+    assert!(!env.root.join(".bdm/worktrees").join(name).exists());
 
     let argv = env.wait_argv(name).await;
     let uuid = view.session.agent_session_id.expect("uuid").to_string();
     let settings = env.paths.session_settings_file(name).display().to_string();
     let plugin_dir = env.paths.session_plugin_dir(name);
     let plugin = plugin_dir.display().to_string();
-    let system_prompt = project_system_prompt();
+    let system_prompt = locked_system_prompt();
     let expected = [
         "--session-id",
         &uuid,
@@ -1922,7 +2013,7 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     let uuid = view.session.agent_session_id.expect("uuid").to_string();
     let settings = env.paths.session_settings_file(&name).display().to_string();
     let plugin = env.paths.session_plugin_dir(&name).display().to_string();
-    let system_prompt = project_system_prompt();
+    let system_prompt = locked_system_prompt();
     let expected = [
         "--session-id",
         &uuid,
@@ -2009,7 +2100,7 @@ async fn a_project_session_as_the_caller_owns_the_new_session() {
     assert!(helper.is_project());
     assert_eq!(helper.owner.as_deref(), Some(owner.as_str()));
     // The prompt ends with the result note. A helper session cannot start
-    // sessions, so it gets no system prompt.
+    // sessions, so its system prompt has only the note of the lock.
     let argv = env.wait_argv(&helper.name).await;
     assert_eq!(argv[argv.len() - 2], "--");
     let prompt = argv.last().expect("prompt");
@@ -2017,7 +2108,9 @@ async fn a_project_session_as_the_caller_owns_the_new_session() {
         prompt.starts_with("Review #7.\n\nWhen the work is complete"),
         "{prompt}"
     );
-    assert!(!argv.iter().any(|a| a.starts_with("developer_instructions")));
+    let instructions = arg_after(&argv, "-c").expect("the system prompt");
+    let note = "developer_instructions=\"This session is locked";
+    assert!(instructions.starts_with(note), "{instructions}");
     // A start of the operator still needs allow_more.
     let err = runtime
         .start_project_session_with(from_caller(None, false))

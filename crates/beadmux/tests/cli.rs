@@ -132,6 +132,7 @@ impl Fixture {
         write_script(&base.join("agent.sh"), FAKE_AGENT);
         std::fs::create_dir_all(base.join("bin")).expect("bin dir");
         write_script(&base.join("bin/gh"), FAKE_GH);
+        beadmux_testutil::fake_bwrap(&base.join("bin"));
         std::fs::create_dir_all(base.join("config")).expect("config dir");
         let agent = base.join("agent.sh");
         let config: String = ["claude", "codex", "opencode"]
@@ -354,6 +355,7 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
         "{doctor}"
     );
     assert!(!doctor.contains("gho_"), "{doctor}");
+    assert!(doctor.contains("project files   locked   "), "{doctor}");
     assert!(
         doctor.contains(&fx.project.display().to_string()),
         "{doctor}"
@@ -477,6 +479,72 @@ fn cli_flow_with_fake_bd_and_fake_agent() {
     let sessions = fx.ls_json();
     assert_eq!(sessions.as_array().map(Vec::len), Some(1), "{sessions}");
     assert_eq!(sessions[0]["session"], "bdm-t-1_2");
+}
+
+#[test]
+fn the_hook_of_a_locked_session_refuses_an_edit_in_the_project_root() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let args = [
+        "--status",
+        "running",
+        "--edit-tool",
+        "Write",
+        "--locked-root",
+        "/repo",
+        "--writable",
+        "/repo/.bdm",
+    ];
+    let input = |path: &str| {
+        serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": { "file_path": path },
+        })
+        .to_string()
+    };
+    let run = |path| run_hook(dir.path(), Some("bdm-root-x"), &args, &input(path));
+    let refused = run("/repo/src/main.rs");
+    assert_eq!(refused.status.code(), Some(0));
+    let answer = one_json_object(&refused);
+    let output = &answer["hookSpecificOutput"];
+    assert_eq!(output["permissionDecision"], "deny", "{answer}");
+    let reason = output["permissionDecisionReason"].as_str();
+    assert!(reason.is_some_and(|text| text.contains("bdm start <bead id>")));
+    assert!(run("/repo/.bdm/worktrees/x/main.rs").stdout.is_empty());
+}
+
+#[test]
+fn an_agent_session_cannot_unlock_and_a_pull_needs_a_tui() {
+    let fx = Fixture::new();
+    fx.bdm_ok(&["start", "--project"]);
+    let name = "bdm-root-project";
+    let locked = || fx.ls_json()[0]["project_files"].clone();
+    assert_eq!(locked(), "locked");
+    for args in [
+        &["start", "--project", "--unlock"][..],
+        &["resume", name, "--unlock"],
+    ] {
+        let refused = bdm_from(&fx, name, args);
+        assert_eq!(refused.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(error.contains("only the operator"), "{error}");
+    }
+    assert_eq!(locked(), "locked");
+    git(&fx.project, &["init", "-q", "-b", "main"]);
+    git(
+        &fx.project,
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    );
+    git(&fx.project, &["branch", "up"]);
+    git(&fx.project, &["branch", "-q", "--set-upstream-to=up"]);
+    let pull = bdm_from(&fx, name, &["pull-root"]);
+    assert_eq!(pull.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&pull.stderr).into_owned();
+    assert!(error.contains("no TUI"), "{error}");
+
+    let resumed = fx.bdm_ok(&["resume", name, "--unlock"]);
+    assert!(resumed.contains("unlocked"), "{resumed}");
+    assert_eq!(locked(), "unlocked");
 }
 
 #[test]
@@ -1090,12 +1158,11 @@ fn a_start_from_a_project_session_records_the_owner() {
         serde_json::from_slice(&output.stdout).expect("one JSON object");
     assert_eq!(helper["session"], "bdm-root-project-2");
     assert_eq!(helper["owner"], "bdm-root-project");
-    // A helper session cannot start sessions, so it gets no system prompt.
+    // A helper session cannot start sessions, so its system prompt has only
+    // the note of the lock.
     let argv = fx.argv("bdm-root-project-2");
-    assert!(
-        !argv.iter().any(|a| a.starts_with("developer_instructions")),
-        "{argv:?}"
-    );
+    let note = "developer_instructions=\"This session is locked";
+    assert!(argv.iter().any(|arg| arg.starts_with(note)), "{argv:?}");
 
     let rows = fx.ls_json();
     let owner_of = |name: &str| {
@@ -2279,6 +2346,7 @@ fn session_record(
         paths: None,
         start_commit: None,
         root_start: None,
+        root_lock: None,
     }
 }
 
