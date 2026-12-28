@@ -45,7 +45,7 @@ Press `?` in `bdm` to see and search these keys.
 | `m` | Change the status of the bead, or of the picked beads that are not closed: open, in progress, blocked or deferred |
 | `C` | Close the bead, or the picked beads that are not closed. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
 | `o` | Reopen a closed bead, or the picked beads that are closed |
-| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority or the parent, and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
+| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority, the parent or the promotion, and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
 | `y` | Copy the id of the selected bead to the clipboard. With picked beads, copy the ids of all picked beads on one line |
 | `Esc` | Close a dialog. In the tree, one press does the first of these steps that applies: go back to the live end of the agent output, remove all beads from the picked beads, clear the filter |

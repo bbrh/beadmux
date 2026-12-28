@@ -56,6 +56,7 @@ use crate::error::{CoreError, Result};
 use crate::fsutil::read_optional_string;
 use crate::history::HistoryConfig;
 use crate::paths::{Paths, project_config_file};
+use crate::promote::PromoteConfig;
 use crate::worktree::DEFAULT_WORKTREE_DIR;
 
 /// The default prompt template. The placeholders are `{id}`, `{title}`,
@@ -220,6 +221,8 @@ pub struct Config {
     pub history: HistoryConfig,
     /// The `[delegate]` section.
     pub delegate: DelegateConfig,
+    /// The `[promote]` section ([`crate::promote`]).
+    pub promote: PromoteConfig,
 }
 
 impl Default for Config {
@@ -232,6 +235,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             history: HistoryConfig::default(),
             delegate: DelegateConfig::default(),
+            promote: PromoteConfig::default(),
         }
     }
 }
@@ -896,7 +900,7 @@ enum Layer {
 }
 
 const TOP_KEYS: &[&str] = &[
-    "beads", "tmux", "agent", "agents", "ui", "history", "delegate",
+    "beads", "tmux", "agent", "agents", "ui", "history", "delegate", "promote",
 ];
 const BEADS_KEYS: &[&str] = &[
     "bd_path",
@@ -1059,6 +1063,7 @@ impl Config {
                 .and_then(|()| config.ui.check())
                 .and_then(|()| config.history.check())
                 .and_then(|()| config.delegate.check())
+                .and_then(|()| config.promote.check())
                 .map_err(|(key, reason)| CoreError::InvalidConfig {
                     path: source.path.to_path_buf(),
                     key: key.to_owned(),
@@ -1212,9 +1217,20 @@ fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Confi
                     "agent" => AGENT_KEYS,
                     "history" => HistoryConfig::KEYS,
                     "delegate" => DELEGATE_KEYS,
+                    "promote" => PromoteConfig::KEYS,
                     _ => UI_KEYS,
                 };
                 retain_known(inner, known, &format!("{name}."), &mut unknown);
+                if let ("promote", Some(toml::Value::Array(stages))) =
+                    (name, inner.get_mut("stages"))
+                {
+                    for stage in stages {
+                        if let toml::Value::Table(stage) = stage {
+                            let prefix = "promote.stages.";
+                            retain_known(stage, PromoteConfig::STAGE_KEYS, prefix, &mut unknown);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1266,6 +1282,34 @@ mod tests {
             &ConfigOverrides::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_project_file_replaces_the_stages() {
+        let global = "[[promote.stages]]\nname = \"main\"\nbranch = \"main\"\n";
+        let project = "[[promote.stages]]\nname = \"development\"\nbranch = \"develop\"\n\
+                       via = \"merge\"\ncolor = \"red\"\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty());
+        assert_eq!(config.promote.stages[0].via, crate::promote::Via::Pr);
+        let (config, warnings) = load(global, project);
+        let names: Vec<&str> = config
+            .promote
+            .stages
+            .iter()
+            .map(|stage| stage.name.as_str())
+            .collect();
+        assert_eq!(names, ["development"]);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "promote.stages.color");
+        let bad = src(
+            "/c/config.toml",
+            "[[promote.stages]]\nname = \"none\"\nbranch = \"x\"\n",
+        );
+        assert!(matches!(
+            Config::from_sources(bad, None, &ConfigOverrides::default()),
+            Err(CoreError::InvalidConfig { key, .. }) if key == "promote.stages"
+        ));
     }
 
     #[test]
@@ -2253,6 +2297,7 @@ mod tests {
                 "agent" => AGENT_KEYS,
                 "history" => HistoryConfig::KEYS,
                 "delegate" => DELEGATE_KEYS,
+                "promote" => PromoteConfig::KEYS,
                 _ => UI_KEYS,
             };
             for key in value.as_table().unwrap().keys() {

@@ -686,6 +686,7 @@ async fn real_bd_create_makes_root_beads_and_children() {
         notes: "-n note".to_owned(),
         assignee: "-u alice".to_owned(),
         labels: vec!["b,c".to_owned(), "a\"q".to_owned()],
+        metadata: [("text".to_owned(), "1.10".to_owned())].into(),
     };
     let child = client.create(&child).await.unwrap();
 
@@ -700,6 +701,7 @@ async fn real_bd_create_makes_root_beads_and_children() {
     );
     let made = find(&child);
     assert_eq!(made.title, "-x --y");
+    assert_eq!(made.metadata["text"], "1.10");
     assert_eq!((made.issue_type.as_str(), made.priority), ("bug", 0));
     assert_eq!(made.parent.as_ref(), Some(&epic));
     let detail = client.show(&child).await.unwrap();
@@ -764,9 +766,17 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
         notes: Some("-n note".to_owned()),
         assignee: Some("-u alice".to_owned()),
         labels: Some(vec!["b,c".to_owned(), "a\"q".to_owned()]),
+        metadata: [
+            ("bdm_promote".to_owned(), Some("main".to_owned())),
+            ("branch".to_owned(), Some("feature/a=b".to_owned())),
+        ]
+        .into(),
     };
+    ws.bd(&["update", child.as_str(), "--set-metadata=other=kept"]);
     client.edit(&child, &all).await.unwrap();
     let detail = client.show(&child).await.unwrap();
+    let values: Vec<&str> = detail.metadata.values().map(String::as_str).collect();
+    assert_eq!(values, ["main", "feature/a=b", "kept"]);
     assert_eq!(detail.id, child, "the id does not change");
     assert_eq!(detail.title, "-x --y");
     assert_eq!((detail.issue_type.as_str(), detail.priority), ("bug", 0));
@@ -797,10 +807,17 @@ async fn real_bd_edit_changes_the_fields_and_the_parent() {
         notes: Some(String::new()),
         assignee: Some(String::new()),
         labels: Some(Vec::new()),
+        metadata: [
+            ("bdm_promote".to_owned(), None),
+            ("not_set".to_owned(), None),
+        ]
+        .into(),
         ..BeadEdit::default()
     };
     client.edit(&child, &remove).await.unwrap();
     let detail = client.show(&child).await.unwrap();
+    let keys: Vec<&str> = detail.metadata.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["branch", "other"], "bd keeps the other keys");
     assert_eq!((detail.parent, detail.description), (None, None));
     assert_eq!(
         (
@@ -1030,6 +1047,7 @@ async fn real_bd_serve_matches_the_http_client() {
     let blocker = ws.create(&["Blocker", "-p", "0"]);
     ws.bd(&["dep", "add", child.as_str(), blocker.as_str()]);
     ws.bd(&["comments", "add", child.as_str(), "A *comment*"]);
+    ws.bd(&["update", child.as_str(), "--set-metadata=bdm_promote=main"]);
     let serve = Serve::start(&ws);
     let client = HttpClient::new(HttpConfig {
         addr: serve.addr,
@@ -1058,6 +1076,7 @@ async fn real_bd_serve_matches_the_http_client() {
     assert_eq!(listed, by_id(cli.list_all().await.unwrap()));
     let find = |id: &BeadId| listed.iter().find(|b| &b.id == id).unwrap();
     assert_eq!(find(&child).parent.as_ref(), Some(&epic));
+    assert_eq!(find(&child).metadata["bdm_promote"], "main");
     assert!(
         find(&child)
             .deps()
@@ -1146,6 +1165,7 @@ async fn real_bd_serve_matches_the_http_client() {
         notes: "-n note".to_owned(),
         assignee: "alice".to_owned(),
         labels: vec!["b,c".to_owned(), "a".to_owned()],
+        ..NewBead::default()
     };
     let made = client.create(&new).await.unwrap();
     let detail = cli.show(&made).await.unwrap();

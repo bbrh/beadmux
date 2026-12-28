@@ -5,7 +5,7 @@
 //! While some beads are picked (`space`), `c`, `m`, `C`, `o` and `y` apply
 //! to the picked beads and not to the selected bead.
 
-use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus};
+use beadmux_beads::{Bead, BeadId, BeadStatus};
 use crossterm::event::{KeyCode, KeyEvent};
 use tui_input::Input;
 
@@ -216,7 +216,7 @@ impl App {
             }
             Err(mut error) => {
                 if let BeadAction::Edit { bead, edit } = action {
-                    self.edit_draft = Some((bead.clone(), edit.clone()));
+                    self.edit_draft = Some((bead.clone(), edit.as_ref().clone()));
                     error.push_str(&format!(
                         "\n\nPress e on {bead} to open the form again with your values."
                     ));
@@ -249,12 +249,8 @@ impl App {
     /// parent. Their lists of children change.
     fn changed_details(&self, action: &BeadAction) -> Vec<BeadId> {
         let mut ids = action.beads().to_vec();
-        if let BeadAction::Edit {
-            bead,
-            edit: BeadEdit {
-                parent: Some(new), ..
-            },
-        } = action
+        if let BeadAction::Edit { bead, edit } = action
+            && let Some(new) = &edit.parent
         {
             let tree = self.tree.as_ref();
             let old = tree.and_then(|t| t.bead(bead)).and_then(Bead::parent_id);

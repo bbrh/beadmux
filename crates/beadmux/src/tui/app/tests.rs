@@ -1,6 +1,7 @@
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
 use beadmux_core::config::PanelView;
+use beadmux_core::promote::{Stage, Via};
 use beadmux_core::runtime::StartWarning;
 use beadmux_core::{AgentStatus, WorktreeCounts};
 use chrono::TimeDelta;
@@ -2871,7 +2872,7 @@ fn new_bead_form_creates_a_bead_next_to_the_selection() {
     update(&mut app, key(KeyCode::Down));
     assert_eq!(form(&app).field, FormField::Assignee);
     type_text(&mut app, " alice ");
-    update(&mut app, key(KeyCode::Down));
+    go_to(&mut app, FormField::Labels);
     assert_eq!(form(&app).field, FormField::Labels);
     update(&mut app, Msg::Paste("ui, ,backend\n,ui".to_owned()));
     assert_eq!(form(&app).labels.value(), "ui, ,backend ,ui");
@@ -3039,10 +3040,7 @@ fn new_bead_form_defaults_follow_the_selection() {
     let mut empty = App::new(testutil::init(120, 30));
     update(&mut empty, Msg::BeadsLoaded(Ok(Vec::new())));
     press(&mut empty, '+');
-    for _ in 0..3 {
-        update(&mut empty, key(KeyCode::BackTab));
-    }
-    assert_eq!(form(&empty).field, FormField::Parent);
+    go_to(&mut empty, FormField::Parent);
     update(&mut empty, key(KeyCode::Right));
     assert_eq!(parent_of_form(&empty), None, "no bead can be the parent");
 }
@@ -3102,6 +3100,7 @@ fn failed_create_keeps_the_values_for_the_next_form() {
         notes: "See the mockup".to_owned(),
         assignee: "alice".to_owned(),
         labels: vec!["theme".to_owned(), "ui".to_owned()],
+        metadata: [("bdm_promote".to_owned(), "none".to_owned())].into(),
     };
     let cmds = update(
         &mut app,
@@ -3146,7 +3145,7 @@ fn failed_create_keeps_the_values_for_the_next_form() {
 
 fn edit_of(cmds: &[Cmd]) -> Option<(BeadId, BeadEdit)> {
     bead_cmds(cmds).into_iter().find_map(|a| match a {
-        BeadAction::Edit { bead, edit } => Some((bead, edit)),
+        BeadAction::Edit { bead, edit } => Some((bead, *edit)),
         _ => None,
     })
 }
@@ -3192,7 +3191,7 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     assert_eq!(parent_of_form(&app), None);
     update(&mut app, key(KeyCode::Tab));
     update(&mut app, ctrl('u'));
-    update(&mut app, key(KeyCode::Tab));
+    go_to(&mut app, FormField::Labels);
     type_text(&mut app, ", auth");
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(
@@ -3227,6 +3226,71 @@ fn edit_form_shows_the_bead_and_sends_only_the_changes() {
     let cmds = update(&mut app, key(KeyCode::Esc));
     assert!(app.overlay.is_none());
     assert_eq!(edit_of(&cmds), None);
+}
+
+#[test]
+fn the_form_sets_and_removes_the_promotion() {
+    let mut list = beads();
+    let bead = list
+        .iter_mut()
+        .find(|b| b.id == id("bdtest-hkd.2"))
+        .unwrap();
+    bead.metadata = [
+        ("bdm_promote".to_owned(), "gone".to_owned()),
+        ("bdm_feature_branch".to_owned(), "a b".to_owned()),
+        ("other".to_owned(), "kept".to_owned()),
+    ]
+    .into();
+    let mut app = loaded(120, 30);
+    app.project.promote.stages = vec![Stage {
+        name: "main".to_owned(),
+        branch: "trunk".to_owned(),
+        via: Via::Pr,
+    }];
+    update(&mut app, Msg::BeadsLoaded(Ok(list)));
+    select(&mut app, "bdtest-hkd.2");
+    press(&mut app, 'e');
+    let shown = form(&app);
+    assert_eq!(
+        shown.promotes,
+        ["inherit", "none", "review", "main", "gone"],
+        "the value of the bead stays a choice"
+    );
+    assert_eq!(shown.promote, 4);
+
+    // Values that do not change are not in the edit, also when they are bad.
+    go_to(&mut app, FormField::Promote);
+    update(&mut app, key(KeyCode::Left));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let edit = |cmds: &[Cmd]| edit_of(cmds).expect("an edit").1;
+    assert_eq!(
+        edit(&cmds),
+        BeadEdit {
+            metadata: [("bdm_promote".to_owned(), Some("main".to_owned()))].into(),
+            ..BeadEdit::default()
+        }
+    );
+
+    press(&mut app, 'e');
+    go_to(&mut app, FormField::Promote);
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(form(&app).promote, 0, "the choices wrap around");
+    go_to(&mut app, FormField::Feature);
+    update(&mut app, ctrl('u'));
+    type_text(&mut app, "trunk");
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(edit_of(&cmds), None, "the branch of a stage");
+    assert_eq!(form(&app).field, FormField::Feature);
+    update(&mut app, ctrl('u'));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        edit(&cmds).metadata,
+        [
+            ("bdm_promote".to_owned(), None),
+            ("bdm_feature_branch".to_owned(), None),
+        ]
+        .into()
+    );
 }
 
 #[test]
@@ -3339,7 +3403,10 @@ fn edit_form_changes_the_status_of_a_bead_and_an_epic() {
 
     // After a failure, the next form has the status of the change again.
     let (bead, edit) = blocked.clone().unwrap();
-    let action = BeadAction::Edit { bead, edit };
+    let action = BeadAction::Edit {
+        bead,
+        edit: Box::new(edit),
+    };
     let failed = Msg::BeadActionDone(action, Err("bd: database is locked".to_owned()));
     update(&mut app, failed);
     update(&mut app, key(KeyCode::Esc));
@@ -3511,7 +3578,7 @@ fn edit_reloads_after_a_success_and_keeps_the_values_after_a_failure() {
     };
     let action = BeadAction::Edit {
         bead: id("bdtest-hkd.2"),
-        edit: edit.clone(),
+        edit: Box::new(edit.clone()),
     };
     let cmds = update(&mut app, Msg::BeadActionDone(action.clone(), Ok(())));
     assert!(cmds.contains(&Cmd::ReloadBeads));

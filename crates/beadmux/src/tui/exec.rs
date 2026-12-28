@@ -440,13 +440,16 @@ impl Executor {
                 });
             }
             Cmd::Bead(action) => {
-                let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
+                let metadata =
+                    matches!(&action, BeadAction::Edit { edit, .. } if !edit.metadata.is_empty());
+                let (beads, tx) = (writer(&self.beads, &self.bd, metadata), self.tx.clone());
                 tokio::spawn(async move {
                     let _ = tx.send(bead_action(beads.as_ref(), action).await);
                 });
             }
             Cmd::CreateBead(bead) => {
-                let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
+                let metadata = !bead.metadata.is_empty();
+                let (beads, tx) = (writer(&self.beads, &self.bd, metadata), self.tx.clone());
                 tokio::spawn(async move {
                     let _ = tx.send(create_bead(beads.as_ref(), bead).await);
                 });
@@ -861,6 +864,16 @@ fn all_failed(starts: Vec<(BeadId, String)>, error: &str) -> Msg {
 /// the start.
 async fn check_cli(cli: Result<AgentCli, String>) -> Result<(), String> {
     cli?.check_start().await
+}
+
+/// The client for a write of a bead. A write with `metadata` uses the `bd` CLI
+/// when the beads backend cannot write metadata.
+fn writer(beads: &Arc<dyn BeadsClient>, bd: &BdCli, metadata: bool) -> Arc<dyn BeadsClient> {
+    if metadata && !beads.writes_metadata() {
+        Arc::new(bd.clone())
+    } else {
+        Arc::clone(beads)
+    }
 }
 
 impl Drop for Executor {
@@ -1664,8 +1677,23 @@ pub fn to_text(raw: &str) -> Text<'static> {
 mod tests {
     use super::*;
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
-    use beadmux_beads::{BeadEdit, BeadStatus};
+    use beadmux_beads::{BdCliConfig, BeadEdit, BeadStatus, HttpClient, HttpConfig};
     use beadmux_core::{EffortChoice, ModelChoice, ReviewBrief};
+
+    #[test]
+    fn only_a_metadata_write_leaves_the_serve_backend() {
+        let serve: Arc<dyn BeadsClient> = Arc::new(HttpClient::new(HttpConfig {
+            addr: ([127, 0, 0, 1], 1).into(),
+            token: None,
+            actor: "test".to_owned(),
+            timeout: Duration::from_secs(1),
+        }));
+        let bd = BdCli::new(BdCliConfig::default());
+        assert!(Arc::ptr_eq(&writer(&serve, &bd, false), &serve));
+        assert!(writer(&serve, &bd, true).writes_metadata());
+        let cli: Arc<dyn BeadsClient> = Arc::new(bd.clone());
+        assert!(Arc::ptr_eq(&writer(&cli, &bd, true), &cli));
+    }
 
     #[test]
     fn resize_waits_for_the_capture_interval_of_the_same_session() {
@@ -2698,10 +2726,10 @@ mod tests {
         assert_eq!(first_status(&client).await, Some(BeadStatus::Open));
         let edit = BeadAction::Edit {
             bead: id.clone(),
-            edit: BeadEdit {
+            edit: Box::new(BeadEdit {
                 title: Some("Uno".to_owned()),
                 ..BeadEdit::default()
-            },
+            }),
         };
         bead_action(&client, edit).await;
         let beads = client.list_all().await.unwrap_or_default();

@@ -226,9 +226,10 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
 - Create a bead in the UI (`+`). The form fills the screen above the status
   bar. The title is at the top. The left column has the description, the
   design, the acceptance criteria and the notes. The right column has the
-  type, the priority, the parent, the assignee and the labels. A narrow
-  terminal shows the right column below the text fields. The parent is the
-  selected bead when it is an epic, else the parent of the selected bead.
+  type, the priority, the parent, the assignee, the promotion and the labels.
+  A narrow terminal shows the right column below the text fields. The parent
+  is the selected bead when it is an epic, else the parent of the selected
+  bead.
   Below the labels field, the form shows up to 20 labels that the most
   beads use. `●` marks a label that the field contains.
   `bdm` selects the new bead in the tree.
@@ -257,6 +258,28 @@ commit gives `±` again. `▌` at the left of a row marks a picked bead (see
   paragraph above. `Alt-↓` moves the cursor to the end of the paragraph,
   then to the end of the paragraph below. A paragraph is a group of lines
   between blank lines.
+
+## The promotion of a bead
+
+The promotion tells how far the finished work of a bead goes before you must
+decide. At this time, `bdm` only keeps and shows it: no merge and no pull
+request uses it.
+
+Set the field `Promote to` in the bead form (`+` or `e`), or use `bdm set`:
+
+| Promote to | The work |
+| --- | --- |
+| `inherit` | The value of the parent. Without one, as `none` |
+| `none` | Stays on the branch of the agent and waits for you |
+| `review` | Goes to the feature branch and waits for your review. Without a feature branch, as `none` |
+| A stage, for example `main` | Goes through each stage up to this one |
+
+You define the stages and their branches in the
+[configuration](configuration.md). The field `Feature` names a branch that
+gets the work before the first stage. Set the two fields on an epic, and
+its children use them too. The Details view shows the route of the work,
+and the bead that a value comes from. A value that is not valid counts as
+`none`.
 
 ## The project root
 
@@ -1023,6 +1046,8 @@ bdm remove <bead-id|session>    # Remove an exited agent: its record and its wor
 bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, without a question
 bdm pr <bead-id|session>        # Push the branch of an agent and open a pull request with gh
 bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
+bdm set <bead-id>               # Show how far the finished work of a bead goes
+bdm set <bead-id> --promote main --feature-branch feature/login  # Change it (--promote inherit and --no-feature-branch remove the values)
 bdm prs                         # List your open pull requests with their checks, review, bead and agents (at most 50)
 bdm prs --all --json            # List the open pull requests of all authors as JSON, for an agent
 bdm decisions                   # List the decision records that wait for the operator, and the sessions that show a dialog

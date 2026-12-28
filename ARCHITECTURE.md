@@ -175,6 +175,7 @@ beadmux/
 │   │       ├── project_git.rs  # the git data of the project summary
 │   │       ├── tmux_conf.rs    # <data>/tmux.conf for the bdm tmux server
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
+│   │       ├── promote.rs      # the stages and the promotion of a bead (8.25)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
@@ -192,8 +193,9 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, prs, decisions, history, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, prs, decisions, history, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
+│           ├── promotion.rs    # the promotion of a bead as text (8.25)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
@@ -379,8 +381,8 @@ Rules for the model:
 | `bd update --claim -- <id>...` | Claim a bead from the UI (`c`), and before the start of an agent on the bead (8.4). | 2 |
 | `bd update --status <s> -- <id>...` | Change the status from the UI (`m`). | 2 |
 | `bd close [--reason=<r>] -- <id>...`, `bd reopen -- <id>...` | Close (`C`) and reopen (`o`) from the UI. | 2 |
-| `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--labels="<l>"]... --json` | Create a bead from the UI (`+`). | 2 |
-| `bd update [--title=<t>] [--type=<type>] [--status=<s>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. | 2 |
+| `bd create --title=<t> --type=<type> --priority=<p> [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--labels="<l>"]... [--metadata=<json>] --json` | Create a bead from the UI (`+`). The metadata has the promotion (8.25). | 2 |
+| `bd update [--title=<t>] [--type=<type>] [--status=<s>] [--priority=<p>] [--parent=<id>] [--description=<d>] [--design=<d>] [--acceptance=<a>] [--notes=<n>] [--assignee=<a>] [--set-labels="<l>"]... [--set-metadata=<key>=<value>]... [--unset-metadata=<key>]... -- <id>` | Edit a bead from the UI (`e`). Only the changed fields. `bdm set` uses the metadata flags (8.25). | 2 |
 | `bd comments add -- <id> <text>` | Add the comment `PR: <url>` after a pull request (8.15). Also with the `bd serve` backend. | 3 |
 | `bd events tail --follow --since <seq> --json` | Follow the events journal (7.3). | 3 |
 | `bd events tail --since <seq> --limit 1 --json` | Check the saved journal record before the follow (7.3). | 3 |
@@ -928,6 +930,11 @@ mode, so the fallback timer is the only signal of a Dolt pull.
   bar shows the error. `bdm` does not change to `BdCli`. Start `bd serve`
   again, or start `bdm` again.
 - `list_some` loads all beads.
+- `HttpClient` does not write metadata: `create` and `edit` give
+  `BeadsError::Unsupported`, and `writes_metadata` is false. The executor
+  then runs the whole write with `BdCli`. The contract test with
+  a real `bd serve` checks that its list has the metadata. This check needs
+  `dolt`, and it did not run with `bd` 1.3.4.
 
 ## 8. Agent integration
 
@@ -5358,6 +5365,58 @@ Limits:
 - `bdm` has no command that gives the deployments to an agent.
 - `bdm doctor` does not check the Vercel CLI.
 
+### 8.25 The promotion of a bead
+
+The promotion tells how far the finished work of a bead goes without a
+question to the operator. In this version, `bdm` stores, checks and shows
+the values. No start, merge or pull request uses them.
+
+**The stages.** `promote.stages` is an ordered list. Each stage has a
+`name`, a `branch` and a way in, `via`: `pr` (the default) or `merge`. The
+work gets to a stage from the stage before it. The code has no branch name,
+and the default is an empty list. A project file replaces the whole list of
+the global file, because the branches belong to the project. The load
+refuses these stages:
+
+- A name that is not a lowercase letter, then lowercase letters, digits,
+  `-` and `_`, or that has more than 32 characters.
+- The names `none`, `review`, `inherit`, `true`, `false` and `null`.
+- Two stages with the same name or the same branch.
+- A branch that git does not accept as a name, and a branch below `bead/`.
+  An agent can write the branches below `bead/`.
+
+**The values.** The custom metadata of the bead has two keys:
+
+| Key | Value |
+| --- | --- |
+| `bdm_promote` | `none`, `review` or the name of a stage. |
+| `bdm_feature_branch` | A branch that gets the work before the stages. |
+
+A bead without a key gets the value of its nearest ancestor with the key.
+Each key has its own search (`PromoteConfig::resolve`). The result
+(`Promotion::target`):
+
+| `bdm_promote` | Result |
+| --- | --- |
+| No value, `none` | The work stays on the session branch. |
+| `review` | The work goes to the feature branch. Without one, as `none`. |
+| A stage | The work goes through the feature branch, then through each stage up to this one (`Promotion::route`). |
+
+**Values that are not valid.** An agent can write the metadata with `bd`, so
+the values are untrusted. A stage name that the settings do not have, and a
+feature branch that is not valid, give `none`. A value that is not a text,
+for example `null` or a list, is also not valid. These values do not fall
+back to the value of an ancestor, because that value can permit more. The
+Details view shows the reason. The rules of the branch of a stage also apply to a
+feature branch. It is also not the branch of a stage, and not a text that
+is a JSON value: `bd update --set-metadata` stores `1.10` as the number
+`1.1`.
+
+**The writes.** The bead form (9.6) and `bdm set` write the keys. `bdm set
+<bead>` without an option shows the values. A helper session cannot change
+them with `bdm set` (`Runtime::check_caller`). This is not a security limit,
+because an agent can run `bd`. `bd` keeps the other metadata keys.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -5953,6 +6012,13 @@ terminal too.
   current parent, and the parents of the current parent up to the root. A
   bead below the bead cannot be the parent, because `bd` refuses a cycle.
   `e` does nothing on the project section.
+- The field `Promote to` has the choices `inherit`, `none`, `review` and the
+  names of the stages (8.25). `inherit` removes the value of the bead. A
+  value that the settings do not have is one more choice. The field
+  `Feature` has the feature branch. `Enter` with a new feature branch that
+  is not valid selects this field, shows the reason and sends nothing.
+- When the right column of two columns has too few rows, it scrolls to the
+  active field.
 - `Enter` compares the values with the values at the open of the form. It
   sends `Cmd::Bead(BeadAction::Edit)` with only the changed fields. With no
   change, the form closes with a message and sends nothing. After a success,
@@ -7156,6 +7222,11 @@ providers = ["claude", "codex", "opencode"] # the providers that bdm reads; an u
 enabled = true                 # false: no delegated run starts in this project
 max_workers = 2                # the limit of workers of a run at the same time (1 to 8); a run can only make it lower
 max_attempts = 2               # the limit of starts and retries of one bead in a run (1 to 5); a run can only make it lower
+
+[[promote.stages]]             # the stages of the finished work, in order (8.25); the default is no stage
+name = "main"                  # the name in the beads
+branch = "main"                # the branch of the stage
+via = "pr"                     # "pr" (the default) or "merge"
 ```
 
 **Security rule**: a project file comes from the repository, and a repository

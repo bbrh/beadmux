@@ -18,6 +18,7 @@ use beadmux_core::decisions::Inspection;
 use beadmux_core::deployments::Deployment;
 use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
+use beadmux_core::promote::PromoteConfig;
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
@@ -635,7 +636,7 @@ pub enum BeadAction {
     /// A change of the fields of a bead (`e`).
     Edit {
         bead: BeadId,
-        edit: BeadEdit,
+        edit: Box<BeadEdit>,
     },
 }
 
@@ -808,6 +809,8 @@ pub struct ProjectInfo {
     pub agent: AgentSection,
     /// The `[delegate]` settings, for the Delegate window (8.21).
     pub delegate: DelegateConfig,
+    /// The `[promote]` settings, for the bead form and the Details view.
+    pub promote: PromoteConfig,
 }
 
 /// The selected row of a section above the beads: the project section or

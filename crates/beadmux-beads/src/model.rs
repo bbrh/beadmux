@@ -5,6 +5,7 @@
 //! to `Other`, and missing optional fields get their default value.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -261,6 +262,14 @@ pub struct Bead {
     /// The reason that was given when the bead was closed.
     #[serde(default)]
     pub close_reason: Option<String>,
+    /// The custom metadata, each value as a text. A value that is not a text,
+    /// for example a number or `null`, is its JSON text.
+    #[serde(
+        default,
+        deserialize_with = "value_texts",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub metadata: BTreeMap<String, String>,
 }
 
 impl Bead {
@@ -362,6 +371,14 @@ pub struct BeadDetail {
     /// The reason that was given when the bead was closed.
     #[serde(default)]
     pub close_reason: Option<String>,
+    /// The custom metadata, each value as a text. A value that is not a text,
+    /// for example a number or `null`, is its JSON text.
+    #[serde(
+        default,
+        deserialize_with = "value_texts",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub metadata: BTreeMap<String, String>,
 }
 
 /// One comment from `bd comments --json`.
@@ -454,6 +471,8 @@ pub struct NewBead {
     pub assignee: String,
     /// The labels. `bd` also gives the new bead the labels of the parent.
     pub labels: Vec<String>,
+    /// The custom metadata. `bd` keeps each value as a text.
+    pub metadata: BTreeMap<String, String>,
 }
 
 impl NewBead {
@@ -500,6 +519,7 @@ impl NewBead {
             notes: self.notes.trim().to_owned(),
             assignee: self.assignee.trim().to_owned(),
             labels: clean_labels(&self.labels),
+            metadata: self.metadata.clone(),
         })
     }
 }
@@ -547,6 +567,10 @@ pub struct BeadEdit {
     /// The new labels. They replace all labels. An empty list removes all
     /// labels.
     pub labels: Option<Vec<String>>,
+    /// The changes of the custom metadata. `None` removes the key. `bd`
+    /// keeps the other keys. `bd` stores a text that is a JSON number, for
+    /// example `1.10`, as a number, so the text can change.
+    pub metadata: BTreeMap<String, Option<String>>,
 }
 
 impl BeadEdit {
@@ -563,6 +587,7 @@ impl BeadEdit {
             && self.notes.is_none()
             && self.assignee.is_none()
             && self.labels.is_none()
+            && self.metadata.is_empty()
     }
 
     /// Returns a copy without the spaces at the start and at the end of the
@@ -592,6 +617,14 @@ impl BeadEdit {
         if let Some(status) = self.status.filter(|s| !s.is_settable()) {
             return Err(BeadsError::StatusNotAllowed(status));
         }
+        // `bd` splits the value of `--set-metadata` at the first `=`.
+        if self
+            .metadata
+            .keys()
+            .any(|key| key.trim().is_empty() || key.contains('='))
+        {
+            return invalid("a metadata key is empty or contains `=`");
+        }
         let trim = |text: &Option<String>| text.as_deref().map(|t| t.trim().to_owned());
         Ok(Self {
             title: title.map(str::to_owned),
@@ -605,6 +638,7 @@ impl BeadEdit {
             notes: trim(&self.notes),
             assignee: trim(&self.assignee),
             labels: self.labels.as_deref().map(clean_labels),
+            metadata: self.metadata.clone(),
         })
     }
 
@@ -634,6 +668,10 @@ impl BeadEdit {
                 .labels
                 .as_ref()
                 .is_none_or(|l| *l == clean_labels(&detail.labels))
+            && self
+                .metadata
+                .iter()
+                .all(|(key, value)| detail.metadata.get(key) == value.as_ref())
     }
 }
 
@@ -649,6 +687,26 @@ where
     T: Default + Deserialize<'de>,
 {
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// The values of a JSON object as texts. A value that is not an object gives
+/// an empty map. No key is lost: a reader must see that a bead has a value,
+/// also when the value has the wrong type.
+fn value_texts<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(serde_json::Value::Object(map)) = value else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(map
+        .into_iter()
+        .map(|(key, value)| match value {
+            serde_json::Value::String(text) => (key, text),
+            value => (key, value.to_string()),
+        })
+        .collect())
 }
 
 fn lenient_time<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
@@ -679,6 +737,27 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_metadata_keeps_each_value_as_a_text() {
+        let read = |metadata: serde_json::Value| value_texts(metadata).unwrap();
+        let map = read(serde_json::json!({
+            "text": "main", "number": 7, "bool": true, "null": null, "object": {"a": 1},
+        }));
+        let texts: Vec<(&str, &str)> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            texts,
+            [
+                ("bool", "true"),
+                ("null", "null"),
+                ("number", "7"),
+                ("object", "{\"a\":1}"),
+                ("text", "main"),
+            ]
+        );
+        assert!(read(serde_json::json!(null)).is_empty());
+        assert!(read(serde_json::json!("text")).is_empty());
+    }
 
     fn fixture(name: &str) -> String {
         let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));

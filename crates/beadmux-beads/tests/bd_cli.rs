@@ -630,6 +630,7 @@ async fn create_passes_each_flag_and_its_value_as_one_element() {
             " ".to_owned(),
             "b".to_owned(),
         ],
+        metadata: [("bdm_promote".to_owned(), "main".to_owned())].into(),
     };
     assert_eq!(client.create(&child).await, Ok(BeadId::from("t-g11.1")));
     let root = NewBead {
@@ -644,7 +645,8 @@ async fn create_passes_each_flag_and_its_value_as_one_element() {
             "[create][--title=-x --y][--type=task][--priority=3][--parent=t-g11]\
              [--description=-d line1",
             "line2][--design=-g][--acceptance=-a][--notes=-n][--assignee=-u]\
-             [--labels=\"a\"\"q,r\"][--labels=\"b\"][--json]",
+             [--labels=\"a\"\"q,r\"][--labels=\"b\"]\
+             [--metadata={\"bdm_promote\":\"main\"}][--json]",
             "[create][--title=Root][--type=epic][--priority=0][--json]",
         ]
     );
@@ -729,6 +731,11 @@ async fn edit_passes_each_flag_and_its_value_as_one_element() {
         notes: Some("-n".to_owned()),
         assignee: Some(" -u ".to_owned()),
         labels: Some(vec!["b".to_owned(), " a\"q ".to_owned()]),
+        metadata: [
+            ("bdm_promote".to_owned(), Some("a=b".to_owned())),
+            ("old".to_owned(), None),
+        ]
+        .into(),
     };
     client.edit(&id, &all).await.unwrap();
     let remove = BeadEdit {
@@ -753,7 +760,8 @@ async fn edit_passes_each_flag_and_its_value_as_one_element() {
             "[update][--title=-x --y][--type=bug][--status=deferred][--priority=0]\
              [--parent=t-g11][--description=-d line1",
             "line2][--design=-g][--acceptance=-a][--notes=-n][--assignee=-u]\
-             [--set-labels=\"a\"\"q\"][--set-labels=\"b\"][--][t-1]",
+             [--set-labels=\"a\"\"q\"][--set-labels=\"b\"]\
+             [--set-metadata=bdm_promote=a=b][--unset-metadata=old][--][t-1]",
             "[update][--parent=][--description=][--design=][--acceptance=][--notes=]\
              [--assignee=][--set-labels=][--][t-1]",
             "[update][--priority=4][--][t-1]",

@@ -4,6 +4,7 @@ use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadId, Comment};
 use beadmux_core::AgentStatus;
 use beadmux_core::config::PrScope;
+use beadmux_core::promote::{Stage, Via};
 use beadmux_core::runtime::PaneCursor;
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
@@ -533,6 +534,45 @@ fn small_bead_form_shows_the_top_labels_that_fit() {
     press(&mut narrow, '+');
     let narrow = draw(&narrow);
     assert_snapshot!(format!("{wide}\n{narrow}"));
+}
+
+#[test]
+fn a_low_bead_form_scrolls_to_the_active_field() {
+    let mut app = loaded(110, 15);
+    press(&mut app, '+');
+    assert!(!draw(&app).contains("Labels"));
+    update(&mut app, key(KeyCode::BackTab));
+    let screen = draw(&app);
+    assert!(screen.contains("› Labels"), "{screen}");
+    update(&mut app, key(KeyCode::BackTab));
+    let screen = draw(&app);
+    assert!(screen.contains("› Feature"), "{screen}");
+}
+
+#[test]
+fn the_details_show_the_promotion_and_its_origin() {
+    let mut app = loaded(120, 30);
+    app.project.promote.stages = vec![Stage {
+        name: "main".to_owned(),
+        branch: "trunk".to_owned(),
+        via: Via::Pr,
+    }];
+    let mut beads = beads();
+    beads[0]
+        .metadata
+        .insert("bdm_promote".to_owned(), "main".to_owned());
+    assert_eq!(beads[0].id.as_str(), "bdtest-hkd");
+    update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+    let text = |id: &str| {
+        let lines = crate::tui::details::lines(&app, &BeadId::from(id), 100);
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        lines.join("\n")
+    };
+    let row = "promote main: trunk (pull request)";
+    assert!(text("bdtest-hkd").contains(row));
+    assert!(!text("bdtest-hkd").contains("from bdtest-hkd"));
+    assert!(text("bdtest-hkd.2").contains(&format!("{row}  from bdtest-hkd")));
+    assert!(!text("bdtest-q7d").contains("promote"));
 }
 
 #[test]

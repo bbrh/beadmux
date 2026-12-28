@@ -151,14 +151,16 @@ fn hint_set(app: &App) -> Hints {
 /// The hints of the active field, then the hints of `⏎` and `esc`.
 fn form_hints(form: &BeadForm) -> Hints {
     let mut set = match form.field {
-        FormField::Title | FormField::Assignee | FormField::Labels => keymap::FORM_LINE_HINTS,
+        FormField::Title | FormField::Assignee | FormField::Feature | FormField::Labels => {
+            keymap::FORM_LINE_HINTS
+        }
         FormField::Description | FormField::Design | FormField::Acceptance | FormField::Notes => {
             keymap::FORM_TEXT_HINTS
         }
         FormField::Type => keymap::FORM_TYPE_HINTS,
         FormField::Status => keymap::FORM_STATUS_HINTS,
         FormField::Priority => keymap::FORM_PRIORITY_HINTS,
-        FormField::Parent => keymap::FORM_PARENT_HINTS,
+        FormField::Parent | FormField::Promote => keymap::FORM_PARENT_HINTS,
     }
     .to_vec();
     set.push(match form.target {

@@ -8,6 +8,7 @@ use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind, TreeSort};
 use beadmux_core::bead_map::{BeadMap, MapPoint};
 use beadmux_core::config::{AgentSection, DelegateConfig, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
+use beadmux_core::promote::PromoteConfig;
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
 use beadmux_core::{
@@ -198,6 +199,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
             home: Some(PathBuf::from("/home/test")),
             agent: AgentSection::default(),
             delegate: DelegateConfig::default(),
+            promote: PromoteConfig::default(),
         },
         tools: ToolReport {
             bd: ToolState::Ok("1.0.5".to_owned()),

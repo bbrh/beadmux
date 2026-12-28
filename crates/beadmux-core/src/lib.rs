@@ -27,6 +27,7 @@ pub mod notify;
 pub mod paths;
 pub mod pr_list;
 pub mod project_git;
+pub mod promote;
 pub mod pull_request;
 pub mod runtime;
 pub mod session;
