@@ -17,7 +17,9 @@
   mode, because the sandbox of `bdm` replaces it.
 - A project session of Claude Code or Codex gets a different system prompt:
   the `bdm` commands that start and control helper sessions, for example
-  `bdm review <number> --agent codex --json`. A helper session in the
+  `bdm review <number> --agent codex --json`. The text also tells the agent
+  to start an agent on a bead with `bdm start <bead id>`, and not to change
+  the files of the project itself. A helper session in the
   project root gets no system prompt. The setting
   `agents.<id>.project_system_prompt` replaces the text, and `""` gives no
   text. See [configuration.md](configuration.md).
