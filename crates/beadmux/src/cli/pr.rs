@@ -148,11 +148,13 @@ mod tests {
                 promotion: None,
                 paths: None,
                 start_commit: None,
+                root_start: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,
             last_activity: at,
             worktree_state: None,
+            root_changes: None,
             pane_title: None,
         }
     }

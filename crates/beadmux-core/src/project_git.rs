@@ -75,7 +75,14 @@ impl GitStatus {
     /// whose path is in `skip` does not count
     /// ([`worktree::mount_point_files`]).
     pub(crate) fn parse(text: &str, skip: &[String]) -> Self {
+        Self::parse_files(text, skip).0
+    }
+
+    /// Like [`GitStatus::parse`], with the path of each file that counts:
+    /// the changed files and the untracked files. A rename has the new path.
+    fn parse_files(text: &str, skip: &[String]) -> (Self, Vec<String>) {
         let mut status = Self::default();
+        let mut files = Vec::new();
         let mut fields = text.split('\0');
         while let Some(entry) = fields.next() {
             if let Some(head) = entry.strip_prefix("# branch.head ") {
@@ -93,6 +100,13 @@ impl GitStatus {
             match kind {
                 "1" | "2" | "u" => {
                     status.changed = status.changed.saturating_add(1);
+                    // The path is the last field. It can contain spaces.
+                    let count = match kind {
+                        "1" => 8,
+                        "2" => 9,
+                        _ => 10,
+                    };
+                    files.extend(rest.splitn(count, ' ').nth(count - 1).map(str::to_owned));
                     // `XY`: X is the staged change, `.` for none. An
                     // unmerged entry has no staged change.
                     let staged = rest.chars().next().filter(|&x| x != '.' && kind != "u");
@@ -106,11 +120,14 @@ impl GitStatus {
                     }
                 }
                 "?" if skip.iter().any(|path| path == rest) => {}
-                "?" => status.untracked = status.untracked.saturating_add(1),
+                "?" => {
+                    status.untracked = status.untracked.saturating_add(1);
+                    files.push(rest.to_owned());
+                }
                 _ => {}
             }
         }
-        status
+        (status, files)
     }
 
     /// The paths with a change in the text of [`GitStatus::parse`]: staged,
@@ -242,7 +259,7 @@ pub async fn read(
     Ok(ProjectGit {
         toplevel,
         remotes: remotes.map_err(text),
-        status: status.map_err(text),
+        status: status.map(|(status, _)| status).map_err(text),
         last_commit: last_commit.map_err(text),
         diff: diff.map_err(text),
         worktree_dir,
@@ -257,13 +274,13 @@ fn args(list: &[&str]) -> Vec<OsString> {
         .collect()
 }
 
-/// `git status --porcelain=v2 -z --branch` of the project root. The mount
-/// point files at `mount_points` do not count
+/// `git status --porcelain=v2 -z --branch` of the project root, with the
+/// paths of the files ([`GitStatus::parse_files`]). The mount point files at `mount_points` do not count
 /// ([`worktree::mount_point_files`]).
 pub(crate) async fn root_status(
     project_root: &Path,
     mount_points: &[PathBuf],
-) -> Result<GitStatus> {
+) -> Result<(GitStatus, Vec<String>)> {
     let args = args(&[
         "status",
         "--porcelain=v2",
@@ -280,7 +297,7 @@ pub(crate) async fn root_status(
         let toplevel = worktree::toplevel(project_root).await?;
         worktree::mount_point_files(&toplevel, mount_points).await?
     };
-    Ok(GitStatus::parse(&text, &skip))
+    Ok(GitStatus::parse_files(&text, &skip))
 }
 
 /// `git remote -v`: the fetch URL of each remote.
@@ -512,8 +529,19 @@ mod tests {
                     2 R. N... 100644 100644 100644 a a R100 new.rs\0old.rs\0\
                     u UU N... 100644 100644 100644 100644 a b c both.rs\0\
                     ? notes.txt\0? 1 x.txt\0";
+        let (status, files) = GitStatus::parse_files(text, &[]);
+        let paths = [
+            "src/lib.rs",
+            "src/main.rs",
+            "README.md",
+            "new.rs",
+            "both.rs",
+            "notes.txt",
+            "1 x.txt",
+        ];
+        assert_eq!(files, paths);
         assert_eq!(
-            GitStatus::parse(text, &[]),
+            status,
             GitStatus {
                 branch: Some("main".to_owned()),
                 oid: Some("4f2a".to_owned()),

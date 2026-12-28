@@ -245,6 +245,7 @@ mod tests {
             attached: false,
             last_activity: activity.parse().unwrap(),
             worktree_state: None,
+            root_changes: None,
             pane_title: None,
         }
     }

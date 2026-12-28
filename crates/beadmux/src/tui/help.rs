@@ -153,6 +153,14 @@ fn legend(key_width: usize) -> Vec<DocLine> {
         Span::styled(theme::WORK_GLYPH.to_string(), theme::work()),
         Span::styled(" changes or commits that are not merged", theme::dim()),
     ];
+    let root = vec![
+        Span::styled(text::pad("Root", key_width), theme::dim()),
+        Span::styled(theme::WORK_GLYPH.to_string(), theme::work()),
+        Span::styled(
+            " the project root changed during the project session",
+            theme::dim(),
+        ),
+    ];
     let push = vec![
         Span::styled(text::pad("Push", key_width), theme::dim()),
         Span::styled(theme::PUSH_GLYPH.to_string(), theme::push(0)),
@@ -174,7 +182,7 @@ fn legend(key_width: usize) -> Vec<DocLine> {
         Span::styled(theme::PICKED_GLYPH.to_string(), theme::picked()),
         Span::styled(" the bead is one of the picked beads", theme::dim()),
     ];
-    [agents, beads, picked, worktree, push, sent]
+    [agents, beads, picked, worktree, root, push, sent]
         .into_iter()
         .map(|spans| DocLine::new(spans).indented(key_width))
         .collect()

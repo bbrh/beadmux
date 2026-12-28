@@ -42,7 +42,8 @@ replaces `±` when open pull requests have all the work of the worktrees:
 no changes that are not committed, and the head commit of each branch is
 the head commit of an open pull request in the list. A new change or a new
 commit gives `±` again. A red `!` tells that an agent changed a file outside
-[the expected paths](#the-expected-paths-of-a-bead). `▌` at the left of a row marks a picked bead (see
+[the expected paths](#the-expected-paths-of-a-bead). On the row of a project
+session, `±` tells that the project root changed during the session. `▌` at the left of a row marks a picked bead (see
 [Bead actions](#bead-actions)).
 
 - A tree of beads from the beads parent-child hierarchy. Each row shows the
@@ -418,7 +419,7 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   the project root. For work that changes files, the agent creates or selects
   a bead and runs `bdm start <bead id>`. The exceptions are `/bdm:harvest`
   and your direct request to change files in the project root. `bdm` does
-  not enforce this rule. OpenCode gets no system prompt. The setting
+  not enforce this rule, but it shows the changes (see below). OpenCode gets no system prompt. The setting
   `agents.<id>.project_system_prompt` of the global
   configuration file replaces the text, and `""` gives no text (see
   [configuration.md](configuration.md)). A project session of Claude Code
@@ -444,6 +445,27 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   label. In a narrow tree, the rows hide the time first. The Agent view
   shows the custom name, else the pane title, after the status, also for a
   bead session. The tmux session name stays in the Agent view.
+- Changes of the project root during a project session. `bdm` keeps the git
+  state of the project root at the start of each project session. When the
+  branch changes, or when a file changes or a new file comes, the session row
+  shows `±` after the status glyph, and the status bar shows a message:
+
+  ```text
+  ⌂ Project root · topic · 2 changed
+    ●± Plan the release                         Running  1m
+
+  ! Project root: branch main → topic, 2 files changed during the session Plan the release.
+  ```
+
+  The Agent view shows the changes too. This works for each agent. `bdm` does
+  not know who made a change: it can be you, the agent of the session or
+  another session. With more than one live session in the project root, the
+  message gives only their number. `±` goes away when the project root has the
+  state of the start again. A resume of the session is a new start. Files in
+  `.beads`, files that git ignores, and files that were already changed at
+  the start and stay as they are do not count. A commit on the same branch
+  does not count, so commit or restore the files, and `±` goes away. A
+  session that started with an older `bdm` shows no `±`.
 - The skill `/bdm:harvest`: `bdm` ships this skill and loads it into each
   project session of Claude Code. You do not install it. Type
   `/bdm:harvest` in a project session, or ask the agent to "harvest". The

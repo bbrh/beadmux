@@ -2790,7 +2790,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 121);
+    let mut tall = loaded(110, 122);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));
@@ -6711,4 +6711,106 @@ fn a_key_release_does_not_redraw() {
     assert!(!app.take_dirty());
     press(&mut app, 'j');
     assert!(app.take_dirty());
+}
+
+/// The changes of the project root in the session `name` of `list`.
+fn with_root_changes(
+    mut list: Vec<SessionView>,
+    name: &str,
+    branch: Option<&str>,
+    files: usize,
+) -> Vec<SessionView> {
+    use beadmux_core::{RootChanges, RootHead};
+
+    let head = branch.map(|to| {
+        let head = |name: &str| RootHead::Branch(name.to_owned());
+        (head("main"), head(to))
+    });
+    let view = list.iter_mut().find(|view| view.session.name == name);
+    view.expect("session").root_changes = Some(RootChanges { head, files });
+    list
+}
+
+/// The project session `name` that started `minutes` after the others.
+fn root_session(name: &str, minutes: i64) -> SessionView {
+    let mut view = session("", AgentStatus::Running);
+    view.session.name = name.to_owned();
+    view.session.created_at += TimeDelta::minutes(minutes);
+    view
+}
+
+#[test]
+fn a_change_of_the_project_root_gives_one_message() {
+    let mut app = loaded(120, 30);
+    // The message for `list`, empty when it gives none.
+    let mut message = |list: Vec<SessionView>| {
+        app.flash = None;
+        update(&mut app, Msg::Sessions(Arc::new(list)));
+        flash_text(&app).to_owned()
+    };
+    let one = || vec![root_session("bdm-root-demo", 0)];
+    let changed = |branch, files| with_root_changes(one(), "bdm-root-demo", branch, files);
+    assert_eq!(message(one()), "");
+    assert_eq!(
+        message(changed(None, 1)),
+        "Project root: 1 file changed during the session bdm-root-demo."
+    );
+    // The same state and a new number of files give no message.
+    assert_eq!(message(changed(None, 1)), "");
+    assert_eq!(message(changed(None, 7)), "");
+    assert_eq!(
+        message(changed(Some("topic"), 7)),
+        "Project root: branch main → topic, 7 files changed during the session bdm-root-demo."
+    );
+    assert_eq!(message(changed(Some("topic"), 7)), "");
+    // The start state again, then a new change.
+    assert_eq!(message(one()), "");
+    assert!(message(changed(None, 2)).contains("2 files changed"));
+}
+
+#[test]
+fn the_message_names_no_session_when_more_than_one_is_live_in_the_project_root() {
+    let mut app = loaded(120, 30);
+    let list = |other: SessionView| vec![root_session("bdm-root-demo", 0), other];
+    let mut message = |list: Vec<SessionView>| {
+        app.flash = None;
+        update(&mut app, Msg::Sessions(Arc::new(Vec::new())));
+        update(&mut app, Msg::Sessions(Arc::new(list)));
+        flash_text(&app).to_owned()
+    };
+    // Two project sessions: one message, with the changes since the start
+    // of the newest session.
+    let two = list(root_session("bdm-root-demo-2", 5));
+    let two = with_root_changes(two, "bdm-root-demo", None, 3);
+    let two = with_root_changes(two, "bdm-root-demo-2", None, 1);
+    assert_eq!(
+        message(two),
+        "Project root: 1 file changed during 2 live sessions."
+    );
+    // A bead session without a worktree also works in the project root.
+    let bead = list(session("bdtest-hkd.2", AgentStatus::Running));
+    let bead = with_root_changes(bead, "bdm-root-demo", None, 1);
+    assert!(message(bead).ends_with("during 2 live sessions."));
+    // These sessions do not count: a session with a worktree and an exited
+    // session.
+    for other in [
+        crate::tui::testutil::extra_session("bdtest-hkd.2", AgentStatus::Running, 2),
+        session("bdtest-hkd.2", AgentStatus::Exited { code: Some(0) }),
+    ] {
+        let list = with_root_changes(list(other), "bdm-root-demo", None, 1);
+        assert!(message(list).ends_with("during the session bdm-root-demo."));
+    }
+}
+
+#[test]
+fn the_message_about_the_project_root_comes_after_the_waiting_message() {
+    let mut app = loaded(120, 30);
+    app.flash = None;
+    let mut view = root_session("bdm-root-demo", 0);
+    view.status = AgentStatus::Waiting;
+    let list = with_root_changes(vec![view], "bdm-root-demo", None, 1);
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert!(flash_text(&app).contains("waits for input"));
+    update(&mut app, Msg::Tick(clock() + TimeDelta::seconds(7)));
+    assert!(flash_text(&app).starts_with("Project root: 1 file changed"));
 }

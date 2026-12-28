@@ -8,8 +8,9 @@
 //!
 //! The worktree checks (ARCHITECTURE 8.9) run in a second loop, because git
 //! can be slow. A check does not take the state lock. It keeps its results
-//! in `Inner::worktree_states`, and a tick copies them into its views. The
-//! same loop reads the git state of the project root. The commit count of a
+//! in `Inner::checks`, and a tick copies them into its views. The same loop
+//! reads the git state of the project root, and compares it with the start
+//! state of each live project session (8.12). The commit count of a
 //! round uses the heads of the merged pull requests ([`crate::merged`]),
 //! from a `gh` call at most once each minute.
 //!
@@ -38,13 +39,14 @@ use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_s
 use crate::agent::title::session_title;
 use crate::expected::SessionPaths;
 use crate::fsutil::blocking;
+use crate::root_changes::{self, RootChanges, RootScan};
 use crate::session::model::{
     AgentSession, AgentStatus, TmuxState, Worktree, is_valid_agent_session_id,
     is_valid_session_name,
 };
 use crate::session::reconcile::{LiveRow, ReconciledSession, reconcile};
 use crate::terminal::{TerminalView, TmuxTerminal};
-use crate::worktree::{self, WorktreeState};
+use crate::worktree::WorktreeState;
 use crate::{HookRecord, Result};
 
 /// The wait after a hook record event, so that a burst of hook events gives
@@ -71,6 +73,27 @@ struct CheckTarget {
     base: Option<String>,
     /// The expected paths in the record.
     paths: Option<SessionPaths>,
+}
+
+/// The results of the last git checks, by session name.
+#[derive(Debug, Default)]
+pub(super) struct Checks {
+    worktrees: HashMap<String, CheckedWorktree>,
+    /// The changes of the project root, with the start time of the run. A
+    /// new run with the same name does not get the result of the old run.
+    root: HashMap<String, (DateTime<Utc>, RootChanges)>,
+}
+
+impl Checks {
+    /// Sets the results of the checks in `view`.
+    fn apply(&self, view: &mut SessionView) {
+        view.worktree_state = state_of(&self.worktrees, &view.session);
+        view.root_changes = self
+            .root
+            .get(&view.session.name)
+            .filter(|(run, _)| view.is_live() && *run == view.session.run_started_at())
+            .map(|(_, changes)| changes.clone());
+    }
 }
 
 impl Runtime {
@@ -142,6 +165,7 @@ impl Runtime {
                 attached,
                 last_activity,
                 worktree_state: None,
+                root_changes: None,
                 pane_title,
             });
         }
@@ -338,14 +362,14 @@ impl Runtime {
         }
     }
 
-    /// Adds the worktree states and publishes the list when it differs
+    /// Adds the results of the git checks and publishes the list when it differs
     /// from the current list. Wakes the worktree checks when a session with
     /// a worktree is new, or when a session changed to `Idle` or `Exited`.
     fn publish(&self, mut views: Vec<SessionView>) {
         // The lock orders this publish and the publish of a worktree check.
-        let states = self.inner.worktree_states();
+        let checks = self.inner.checks();
         for view in &mut views {
-            view.worktree_state = state_of(&states, &view.session);
+            checks.apply(view);
         }
         let current = self.current();
         let wake = views.iter().any(|view| {
@@ -362,7 +386,7 @@ impl Runtime {
                 true
             }
         });
-        drop(states);
+        drop(checks);
         if wake {
             self.inner.worktree_wake.notify_one();
         }
@@ -428,7 +452,7 @@ impl Runtime {
             results.push((name, tree.path, result));
         }
 
-        let mut states = self.inner.worktree_states();
+        let mut checks = self.inner.checks();
         let fresh = results
             .into_iter()
             .map(|(name, path, result)| {
@@ -437,7 +461,7 @@ impl Runtime {
                     Err(err) => {
                         // One log entry when the state becomes unknown, not
                         // one at each check.
-                        let old = states.get(&name).filter(|old| old.path == path);
+                        let old = checks.worktrees.get(&name).filter(|old| old.path == path);
                         if old.is_none_or(|old| old.state != WorktreeState::Unknown) {
                             tracing::warn!(session = %name, %err, "worktree state unknown");
                         }
@@ -447,21 +471,19 @@ impl Runtime {
                 (name, CheckedWorktree { path, state })
             })
             .collect();
-        *states = fresh;
+        checks.worktrees = fresh;
+        self.publish_checks(&checks);
+    }
+
+    /// Publishes the session list with the results of `checks` when it
+    /// differs from the current list.
+    fn publish_checks(&self, checks: &Checks) {
         self.inner.sessions.send_if_modified(|current| {
-            let mut changed = false;
-            let views: Vec<SessionView> = current
-                .iter()
-                .map(|view| {
-                    let mut view = view.clone();
-                    let state = state_of(&states, &view.session);
-                    if view.worktree_state != state {
-                        view.worktree_state = state;
-                        changed = true;
-                    }
-                    view
-                })
-                .collect();
+            let mut views: Vec<SessionView> = current.to_vec();
+            for view in &mut views {
+                checks.apply(view);
+            }
+            let changed = **current != views;
             if changed {
                 *current = Arc::new(views);
             }
@@ -483,21 +505,58 @@ impl Runtime {
         points
     }
 
-    /// Reads the git state of the project root and publishes it.
+    /// Reads the git state of the project root and publishes it, with the
+    /// changes since the start of each live project session.
     async fn check_root(&self) {
         let (root, points) = (&self.inner.options.project_root, self.root_mount_points());
-        let root = match worktree::root_state(root, &points).await {
-            Ok(state) => Some(state),
+        let scan = match root_changes::scan(root, &points).await {
+            Ok(scan) => Some(scan),
             Err(err) => {
                 tracing::debug!(%err, "git state of the project root unknown");
                 None
             }
         };
+        let root = scan.as_ref().map(|scan| scan.state.clone());
         self.inner.root_state.send_if_modified(|current| {
             let changed = *current != root;
             *current = root;
             changed
         });
+        // Without a git state, the sessions keep the result of the last
+        // check, so a short git error does not remove a mark.
+        if let Some(scan) = scan {
+            self.check_root_changes(scan).await;
+        }
+    }
+
+    /// Compares `scan` with the start state of each live project session,
+    /// stores the results and publishes them.
+    async fn check_root_changes(&self, scan: RootScan) {
+        let (runs, starts): (Vec<_>, Vec<_>) = self
+            .current()
+            .iter()
+            .filter(|view| view.is_live())
+            .filter_map(|view| {
+                let start = view.session.root_start.clone()?;
+                let run = (view.session.name.clone(), view.session.run_started_at());
+                Some((run, start))
+            })
+            .unzip();
+        let root = &self.inner.options.project_root;
+        let changes = match root_changes::compare(root, scan, starts).await {
+            Ok(changes) => changes,
+            Err(err) => {
+                tracing::debug!(%err, "cannot compare the project root with its start state");
+                return;
+            }
+        };
+        let mut checks = self.inner.checks();
+        checks.root = runs
+            .into_iter()
+            .zip(changes)
+            .filter_map(|((name, run), changes)| Some((name, (run, changes?))))
+            .collect();
+        self.publish_checks(&checks);
     }
 
     /// The worktree check loop. It runs until the task is aborted.
@@ -658,7 +717,7 @@ fn watch_hooks(dir: PathBuf, events: mpsc::Sender<()>) -> Option<RecommendedWatc
 }
 
 /// The paths where the sandbox of `session` can make a mount point file
-/// ([`worktree::mount_point_files`]): the names of `sandbox.mount_points`
+/// ([`crate::worktree::mount_point_files`]): the names of `sandbox.mount_points`
 /// of its agent definition, in its working directory. A session that
 /// started without a sandbox has none. A record that does not know the
 /// sandbox counts as sandboxed.
@@ -719,6 +778,7 @@ mod tests {
             promotion: None,
             paths: None,
             start_commit: None,
+            root_start: None,
         }
     }
 
@@ -751,6 +811,39 @@ mod tests {
             let points = mount_points(&agents, &session(agent, Some(true)));
             assert_eq!(points, Vec::<PathBuf>::new(), "{agent}");
         }
+    }
+
+    #[test]
+    fn only_the_live_run_of_a_check_gets_the_changes_of_the_project_root() {
+        let mut view = SessionView {
+            session: record("bdm-root-app"),
+            status: AgentStatus::Idle,
+            attached: false,
+            last_activity: Utc::now(),
+            worktree_state: None,
+            root_changes: None,
+            pane_title: None,
+        };
+        let changes = RootChanges {
+            head: None,
+            files: 2,
+        };
+        let run = view.session.run_started_at();
+        let mut checks = Checks::default();
+        checks.apply(&mut view);
+        assert_eq!(view.root_changes, None);
+        let name = view.session.name.clone();
+        checks.root.insert(name, (run, changes.clone()));
+        checks.apply(&mut view);
+        assert_eq!(view.root_changes, Some(changes.clone()));
+        view.status = AgentStatus::Exited { code: Some(0) };
+        checks.apply(&mut view);
+        assert_eq!(view.root_changes, None);
+        // A resume is a new run.
+        view.status = AgentStatus::Starting;
+        view.session.resumed_at = Some(run + chrono::TimeDelta::minutes(1));
+        checks.apply(&mut view);
+        assert_eq!(view.root_changes, None);
     }
 
     #[test]

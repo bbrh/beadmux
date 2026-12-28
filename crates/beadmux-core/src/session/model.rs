@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::expected::SessionPaths;
 use crate::promote::SessionPromotion;
 
+use crate::root_changes::RootStart;
+
 /// The prefix of all tmux session names that `bdm` makes.
 pub const SESSION_PREFIX: &str = "bdm-";
 
@@ -128,6 +130,12 @@ pub struct AgentSession {
     /// `bdm` does not know the commit, for example for an old record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_commit: Option<String>,
+    /// The git state of the project root at the start of the current run of
+    /// a project session (ARCHITECTURE 8.12). `None`: another session, a
+    /// project root that git cannot read, an adopted session or an old
+    /// record. The session then gets no mark for changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_start: Option<RootStart>,
 }
 
 /// The pull request of a review session.

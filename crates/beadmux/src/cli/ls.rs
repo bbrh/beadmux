@@ -330,11 +330,13 @@ mod tests {
                 promotion: None,
                 paths: None,
                 start_commit: None,
+                root_start: None,
             },
             status,
             attached: false,
             last_activity: now() - age,
             worktree_state: None,
+            root_changes: None,
             pane_title: None,
         }
     }

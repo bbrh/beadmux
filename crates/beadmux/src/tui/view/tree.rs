@@ -562,6 +562,8 @@ struct SessionRow {
     fallback: bool,
     /// The time since the last activity, for example `4m`.
     age: String,
+    /// The project root changed since the start of the session.
+    root_changed: bool,
     /// A helper row below the row of its owner.
     helper: bool,
     selected: bool,
@@ -582,6 +584,7 @@ impl SessionRow {
             label,
             fallback,
             age: app.activity_age(view),
+            root_changed: view.root_changes.is_some(),
             helper,
             selected,
         }
@@ -592,12 +595,14 @@ impl SessionRow {
         SESSION_INDENT + if self.helper { HELPER_INDENT } else { 0 }
     }
 
-    /// The width of the left part: the indent and the status glyph.
+    /// The width of the left part: the indent, the status glyph and the
+    /// marker of a changed project root.
     fn left(&self) -> usize {
-        self.indent() + 2
+        self.indent() + 2 + usize::from(self.root_changed)
     }
 
-    /// Lays out the row: the status glyph and the label, then on the right
+    /// Lays out the row: the status glyph with the marker of a changed
+    /// project root, and the label, then on the right
     /// the status and the age in their columns, as the update column of a
     /// bead row. An age column of 0 hides the age. A long label loses its
     /// end. The right part ends at the panel edge, so the columns of a
@@ -625,13 +630,16 @@ impl SessionRow {
         };
         let mut spans = vec![
             Span::raw(" ".repeat(self.indent())),
-            Span::styled(
-                format!("{} ", self.status.glyph()),
-                theme::agent(self.status),
-            ),
+            Span::styled(self.status.glyph().to_string(), theme::agent(self.status)),
+        ];
+        if self.root_changed {
+            spans.push(Span::styled(theme::WORK_GLYPH.to_string(), theme::work()));
+        }
+        spans.extend([
+            Span::raw(" "),
             Span::styled(label, label_style),
             Span::raw(" ".repeat(gap)),
-        ];
+        ]);
         spans.extend(right);
         Line::from(spans)
     }

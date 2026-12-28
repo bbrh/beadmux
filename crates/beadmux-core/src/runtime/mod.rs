@@ -105,6 +105,7 @@ use crate::paths::{canonical_path, workspace_hash};
 use crate::promote::SessionPromotion;
 use crate::promoter::{self, BeadFacts, Evaluator, Place, Release, Report, Work};
 use crate::pull_request::{PullRequestError, SystemRunner};
+use crate::root_changes::{self, RootChanges, RootStart};
 use crate::session::model::{BranchReview, Review};
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
@@ -457,6 +458,11 @@ pub struct SessionView {
     /// The git state of the worktree of the session. `None` when the session
     /// has no worktree, or before the first check.
     pub worktree_state: Option<WorktreeState>,
+    /// The changes of the project root since the start of the current run
+    /// ([`AgentSession::root_start`]). `None` for no change, for a session
+    /// that is not a live project session, and before the first check. The
+    /// check does not know who made the changes.
+    pub root_changes: Option<RootChanges>,
     /// The title that the agent set for its pane, without control
     /// characters and without the status glyph of the agent. `None` when
     /// the tmux session is missing, or when the agent set no title, an empty
@@ -539,9 +545,9 @@ struct Inner {
     /// file orders the starts of all processes, but the order of its waiters
     /// is not known.
     git: Mutex<()>,
-    /// The result of the last worktree check of each session, by session
-    /// name. A plain mutex: no lock holder waits for git or tmux.
-    worktree_states: std::sync::Mutex<HashMap<String, monitor::CheckedWorktree>>,
+    /// The results of the last git checks. A plain mutex: no lock holder
+    /// waits for git or tmux.
+    checks: std::sync::Mutex<monitor::Checks>,
     /// Starts a worktree check of the monitor before its next interval.
     worktree_wake: Notify,
     /// The git state of the project root from the last check.
@@ -555,10 +561,8 @@ struct Inner {
 }
 
 impl Inner {
-    fn worktree_states(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<String, monitor::CheckedWorktree>> {
-        self.worktree_states
+    fn checks(&self) -> std::sync::MutexGuard<'_, monitor::Checks> {
+        self.checks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -651,7 +655,7 @@ impl Runtime {
                 terminals,
                 state: Mutex::new(State::default()),
                 git: Mutex::new(()),
-                worktree_states: std::sync::Mutex::new(HashMap::new()),
+                checks: std::sync::Mutex::new(monitor::Checks::default()),
                 worktree_wake: Notify::new(),
                 root_state,
                 gh,
@@ -1101,6 +1105,12 @@ impl Runtime {
         if sandboxed && mode == WorktreeMode::Off {
             git_dirs = worktree::git_dirs(&inner.options.project_root, None).await?;
         }
+        // git runs before the state lock, so the monitor does not wait for it.
+        let root_start = if bead_id.is_empty() && review.is_none() {
+            self.root_start().await
+        } else {
+            None
+        };
         let size = options.size;
         let mut state = inner.state.lock().await;
         let dir = self.starts_dir();
@@ -1264,6 +1274,7 @@ impl Runtime {
             promotion,
             paths,
             start_commit,
+            root_start,
         };
         self.new_session(&record, plan, size).await?;
         let stored = record.clone();
@@ -1284,6 +1295,20 @@ impl Runtime {
             .view(&name)
             .ok_or_else(|| CoreError::UnknownSession(name.clone()))?;
         Ok(Started { view, warning })
+    }
+
+    /// The start state of a project session: the git state of the project
+    /// root now. `None` when git cannot read it, for example outside a git
+    /// repository. The session starts also without it.
+    async fn root_start(&self) -> Option<RootStart> {
+        let (root, points) = (&self.inner.options.project_root, self.root_mount_points());
+        match root_changes::read_start(root, &points).await {
+            Ok(start) => Some(start),
+            Err(err) => {
+                tracing::debug!(%err, "no start state of the project root");
+                None
+            }
+        }
     }
 
     /// Starts an exited session again with the `resume_args` of its agent,
@@ -1307,6 +1332,12 @@ impl Runtime {
                     .map(|tree| tree.path.as_path());
                 Some(worktree::git_dirs(&self.inner.options.project_root, tree).await?)
             }
+            _ => None,
+        };
+        // The project root can change while the session is exited, so each
+        // run has its own start state.
+        let root_start = match self.view(name) {
+            Some(view) if view.session.is_project() => self.root_start().await,
             _ => None,
         };
         let mut state = self.inner.state.lock().await;
@@ -1430,6 +1461,7 @@ impl Runtime {
         record.exit_code = None;
         record.wrapper = Some(wrapper);
         record.sandbox = Some(rules.is_some());
+        record.root_start = root_start;
         self.new_session(&record, plan, size).await?;
         let resumed = record.clone();
         inner
@@ -1440,6 +1472,7 @@ impl Runtime {
                         stored.resumed_at = resumed.resumed_at;
                         stored.wrapper.clone_from(&resumed.wrapper);
                         stored.sandbox = resumed.sandbox;
+                        stored.root_start.clone_from(&resumed.root_start);
                         stored.ended_at = None;
                         stored.exit_code = None;
                     }
@@ -2577,6 +2610,7 @@ mod tests {
             promotion: None,
             paths: None,
             start_commit: None,
+            root_start: None,
         }
     }
 
@@ -2655,6 +2689,7 @@ mod tests {
                 status: AgentStatus::Unknown,
                 attached: false,
                 worktree_state: checked,
+                root_changes: None,
                 pane_title: None,
             }
             .path_state()
@@ -2713,6 +2748,7 @@ mod tests {
                 status: AgentStatus::Unknown,
                 attached: false,
                 worktree_state: None,
+                root_changes: None,
                 pane_title: None,
             }
         };

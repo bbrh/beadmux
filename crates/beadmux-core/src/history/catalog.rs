@@ -564,6 +564,7 @@ pub(crate) mod tests {
             promotion: None,
             paths: None,
             start_commit: None,
+            root_start: None,
         }
     }
 

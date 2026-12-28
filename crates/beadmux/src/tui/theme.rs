@@ -77,13 +77,15 @@ pub fn code() -> Style {
     Style::new().fg(TEAL)
 }
 
-/// The marker and the counts of a worktree with work that is not merged.
+/// The marker and the counts of a worktree with work that is not merged,
+/// and of a project root that changed during a project session.
 pub fn work() -> Style {
     Style::new().fg(AMBER)
 }
 
 /// The tree marker of a bead with a worktree that has changes that are not
-/// committed, or commits that are not in the base branch.
+/// committed, or commits that are not in the base branch. On a project
+/// session row: the project root changed since the start of the session.
 pub const WORK_GLYPH: char = '±';
 
 /// The tree marker of a bead while `bdm` pushes its branch and opens its

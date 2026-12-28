@@ -86,6 +86,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             spans.push(sep());
         }
     }
+    if let Some(changes) = &view.root_changes {
+        spans.push(Span::styled(format!("root: {changes}"), theme::work()));
+        spans.push(sep());
+    }
     spans.push(Span::styled(session.name.clone(), theme::dim()));
     if let Some(owner) = &session.owner {
         spans.push(sep());
