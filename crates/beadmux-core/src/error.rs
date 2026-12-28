@@ -461,6 +461,16 @@ pub enum CoreError {
          only the operator can accept it"
     )]
     AcceptCaller(String),
+    /// An agent session asked to release the holds of a promotion
+    /// (ARCHITECTURE 8.27). Only the operator can release them.
+    #[error(
+        "the agent session {0} cannot release the hold of a promotion: only the operator can \
+         release it"
+    )]
+    ReleaseCaller(String),
+    /// The session has no branch of a bead, so it has no work to promote.
+    #[error("the agent session {0} has no session branch of a bead, so bdm cannot promote it")]
+    NoPromotion(String),
     /// The record of the session has no expected paths.
     #[error("the agent session {0} has no expected paths")]
     NoExpectedPaths(String),

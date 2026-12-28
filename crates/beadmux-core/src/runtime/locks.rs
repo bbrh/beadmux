@@ -62,12 +62,12 @@ pub(super) enum Purpose {
 
 /// An exclusive lock on a file. Drop releases the lock.
 #[derive(Debug)]
-pub(super) struct FileLock {
+pub(crate) struct FileLock {
     _file: File,
 }
 
 /// Waits for an exclusive lock on `path`. Makes the file and its directory.
-pub(super) fn lock(path: &Path) -> Result<FileLock> {
+pub(crate) fn lock(path: &Path) -> Result<FileLock> {
     let file = open_lock_file(path)?;
     loop {
         match file.lock() {

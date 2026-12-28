@@ -263,8 +263,8 @@ commit gives `±` again. A red `!` tells that an agent changed a file outside
 ## The promotion of a bead
 
 The promotion tells how far the finished work of a bead goes before you must
-decide. At this time, `bdm` uses it for the start of an agent. It does not
-merge the work, and it opens no pull request without your command.
+decide. The start of an agent uses it, and `bdm promote` moves the finished
+work.
 
 Set the field `Promote to` in the bead form (`+` or `e`), or use `bdm set`:
 
@@ -302,6 +302,46 @@ The start of an agent in a worktree uses these values:
   feature branch and the stages. With the feature branch `feature/a`, `bdm`
   refuses `feature/x`, because the sandbox would let the agent write
   `feature/a`.
+
+### Move the finished work
+
+`bdm promote <bead|session>` checks the work of an agent and moves it one
+stage. Run it again for the next stage.
+
+- A stage with `via = "merge"`: `bdm` merges the work into the local branch.
+  It does not push this branch.
+- A stage with `via = "pr"`: `bdm` opens a pull request. You merge it on GitHub:
+  `bdm promote` never does.
+
+`bdm` pushes only the source branch, because GitHub must run the checks of the
+commit. Your confirmation at the start of the agent permits this push. The first
+run thus often says that the work waits for the checks. Run the command again
+when they are done.
+
+The work moves only when the agent stopped, the bead is closed, all changes are
+committed, the checks passed, the merge has no conflict, and each bead in the
+source branch permits the stage. Else `bdm` holds the work and shows all
+reasons. On a terminal, `bdm` asks you to release these holds:
+
+| Hold | Why `bdm` asks |
+| --- | --- |
+| The bead has no expected paths | `bdm` cannot find a change in the wrong place |
+| No check ran on GitHub | You must check the work by hand |
+| `bdm` does not know the bead of a commit | For example a commit of your own, or a merge that `bdm promote` did not do |
+| Another bead does not permit the stage | A pull request between stages has the work of all its beads |
+| A change below `.github` | The commit can change its own checks |
+| A git hook would run | It runs on your computer, outside the sandbox |
+| The pull request was closed | Somebody refused the work |
+| The target of a pull request is checked out | For example `main` in the project root |
+
+You cannot release the other holds: correct the cause. For example, switch the
+project root to another branch when it has the target of a merge. A release
+applies only to the commit and the holds that you saw. An agent can run
+the command, but it cannot release a hold.
+
+With `promote.on_finish = true` in the global [configuration](configuration.md),
+the TUI runs the promotion when an agent stops and its bead is closed. The status
+bar shows the result. The TUI releases no hold.
 
 ## The expected paths of a bead
 
@@ -377,10 +417,13 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   end. It puts the sessions into groups: work that is not committed,
   committed work that is not merged, work in an open pull request, and
   merged work. Then it does the next step for each group: it confirms and
-  commits the work, it proposes a merge train (one branch and one pull
-  request for the commits of some sessions), it merges an open pull
-  request when the checks pass, and it purges the merged sessions. The
-  agent asks you before each commit, push, merge and purge.
+  commits the work, it runs `bdm promote` for the sessions with a
+  [confirmed stage](#move-the-finished-work), it proposes a merge train (one
+  branch and one pull request for the commits of some sessions) for the
+  others, it merges an open pull request when the checks pass, and it purges
+  the merged sessions. The agent asks you before each commit, push, merge and
+  purge, but not before `bdm promote`: you confirmed the stage at the start.
+  It reports the holds and never releases one.
   `/bdm:harvest --report` only prints the groups. The skill uses `bd`,
   `git`, `jq` and `gh`. A bead session, a review session, a helper session
   and a session of Codex or OpenCode do not get the skill.
@@ -1106,6 +1149,8 @@ bdm set <bead-id>               # Show how far the finished work of a bead goes
 bdm set <bead-id> --promote main --feature-branch feature/login  # Change it (--promote inherit and --no-feature-branch remove the values)
 bdm set <bead-id> --path crates/login --path docs  # Set the folders that the work of a bead changes (--no-paths removes them)
 bdm paths <bead-id|session>     # Show the expected paths of an agent and its changes outside them (--accept asks you to accept the changes)
+bdm promote <bead-id|session>   # Check the finished work of an agent and move it one stage (asks you before it releases a hold)
+bdm promote <bead-id|session> --json  # The same without a question, with the result as one JSON object
 bdm prs                         # List your open pull requests with their checks, review, bead and agents (at most 50)
 bdm prs --all --json            # List the open pull requests of all authors as JSON, for an agent
 bdm decisions                   # List the decision records that wait for the operator, and the sessions that show a dialog

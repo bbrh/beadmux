@@ -56,16 +56,25 @@ pub async fn open<R: Runner>(
 ) -> anyhow::Result<Done> {
     let request = request(beads, project_root, target).await?;
     let opened = pull_request::open(runner, &request).await?;
-    let text = comment_text(&opened.url);
-    let comment = if has_comment(beads, &target.bead, &text).await {
-        CommentOutcome::Present
-    } else {
-        match bd.add_comment(&target.bead, &text).await {
-            Ok(()) => CommentOutcome::Added,
-            Err(err) => CommentOutcome::Failed(err.to_string()),
-        }
-    };
+    let comment = comment(beads, bd, &target.bead, &opened.url).await;
     Ok(Done { opened, comment })
+}
+
+/// Adds the comment `PR: <url>` to the bead when the bead does not have it.
+pub async fn comment(
+    beads: &dyn BeadsClient,
+    bd: &BdCli,
+    bead: &BeadId,
+    url: &str,
+) -> CommentOutcome {
+    let text = comment_text(url);
+    if has_comment(beads, bead, &text).await {
+        return CommentOutcome::Present;
+    }
+    match bd.add_comment(bead, &text).await {
+        Ok(()) => CommentOutcome::Added,
+        Err(err) => CommentOutcome::Failed(err.to_string()),
+    }
 }
 
 /// The inputs of the core steps, with the title and the description of the

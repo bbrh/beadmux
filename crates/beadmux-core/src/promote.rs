@@ -56,6 +56,9 @@ pub struct PromoteConfig {
     /// file replaces the whole list. The runtime reads the file in the
     /// project root, never the file in the worktree of an agent.
     pub always_permitted: Vec<String>,
+    /// The TUI runs the promotion when an agent stops ([`crate::promoter`]).
+    /// A project file can only turn it off.
+    pub on_finish: bool,
 }
 
 /// One stage of [`PromoteConfig::stages`].
@@ -92,7 +95,7 @@ impl fmt::Display for Via {
 
 impl PromoteConfig {
     /// The keys of the section.
-    pub(crate) const KEYS: &'static [&'static str] = &["stages", "always_permitted"];
+    pub(crate) const KEYS: &'static [&'static str] = &["stages", "always_permitted", "on_finish"];
     /// The keys of one stage.
     pub(crate) const STAGE_KEYS: &'static [&'static str] = &["name", "branch", "via"];
 
@@ -497,7 +500,7 @@ mod tests {
                 stage("development", "develop", Via::Merge),
                 stage("main", "main", Via::Pr),
             ],
-            always_permitted: Vec::new(),
+            ..PromoteConfig::default()
         }
     }
 

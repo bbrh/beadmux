@@ -177,6 +177,7 @@ beadmux/
 │   │       ├── terminal.rs     # the terminals in the project root and the worktrees (8.14)
 │   │       ├── promote.rs      # the stages and the promotion of a bead (8.25)
 │   │       ├── expected.rs     # the expected paths of a bead and the state of the changes (8.26)
+│   │       ├── promoter/       # the move of finished work to the next stage (8.27): the checks and the step (mod.rs), the git calls (repo.rs), the checks and the pull requests on GitHub (host.rs), the owners of the commits (ledger.rs)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
@@ -194,13 +195,14 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, prs, decisions, history, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, doctor, hook, agent-exec
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
+│           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
-│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
+│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), promote.rs (the promotion at the end of an agent, 8.27), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── editor.rs   # the editor of Ctrl-g: the command, the temporary file, the run
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
@@ -2360,8 +2362,10 @@ The rules of the system prompt:
 **The plugin.** `bdm` ships the Claude Code plugin `bdm` with the skill
 `harvest`. The command of the skill is `/bdm:harvest`. The skill checks the
 finished work of the agent sessions and brings it to the end: it commits
-confirmed work, proposes a merge train, merges an open pull request and
-purges the merged sessions. The source is in
+confirmed work, runs `bdm promote --json` for a session with a stage (8.27),
+proposes a merge train for the others, merges an open pull request and
+purges the merged sessions. It reports the holds of a promotion and never
+releases one. The source is in
 `crates/beadmux-core/plugins/bdm/`: `.claude-plugin/plugin.json`,
 `skills/harvest/SKILL.md` and `skills/harvest/scripts/classify.sh`. The
 files are in the binary (`crates/beadmux-core/src/agent/plugin.rs`). The
@@ -2466,7 +2470,8 @@ JSON output has the fields `changed_files`, `untracked_files`,
 `unmerged_commits` and `base`. They are `null` for a session without a
 worktree and for an unknown state. `bdm ls` runs the worktree check before
 it prints. The column PATHS and the fields `paths` and `paths_outside` are
-in 8.26.
+in 8.26. The field `promote` is the confirmed stage of the session or
+`none`, and `null` without a promotion (8.25).
 
 ### 8.13 The sandbox of a bead agent
 
@@ -5382,8 +5387,8 @@ Limits:
 
 The promotion tells how far the finished work of a bead goes without a
 question to the operator. The start of a session uses the values, and the
-session record keeps them. The expected paths of the bead are in 8.26. In this version, `bdm` does not merge the work and
-opens no pull request because of a stage.
+session record keeps them. The expected paths of the bead are in 8.26. The move of the work through the
+stages is in 8.27.
 
 **The stages.** `promote.stages` is an ordered list. Each stage has a
 `name`, a `branch` and a way in, `via`: `pr` (the default) or `merge`. The
@@ -5598,6 +5603,127 @@ paths <bead|session> --accept`.
 session: the expected paths, the paths of the setting, and the hold. The
 agent makes a change outside only when the work needs it, gives the reason,
 and does not change `bdm_paths`.
+
+### 8.27 The move of finished work to the next stage
+
+`bdm promote <bead|session>` checks the finished work of a session with fixed
+rules, without an LLM, and moves it one stage of its route (8.25). The
+module is `crate::promoter`. `Runtime::promote` runs it for the CLI, the TUI
+and the skill `/bdm:harvest`.
+
+**The permission.** The confirmed stage in the session record gives the
+permission, never the metadata of the bead. The stage `none` moves nothing.
+The confirmation at the start covers the push of the source branch and the
+open of the pull request, when all checks pass. `bdm` pushes only the source
+branch, never a target branch and never with force. It never merges a pull
+request.
+
+**The result.** One run moves at most one stage:
+
+| Result | Meaning | Exit status |
+| --- | --- | --- |
+| `moved` | The work is in the local target branch, or a pull request is open now. | 0 |
+| `finished` | The work is in the last branch of the route. | 0 |
+| `waits` | The checks did not finish, or the pull request is not merged. Run the command again later. | 2 |
+| `held` | The work did not move. The result has all reasons that `bdm` found. | 3 |
+
+An error gives the exit status 1. `--json` writes one object with `session`,
+`bead_id`, `outcome`, `source`, `target`, `commit`, `merged`,
+`pull_request`, `waits_for` and `holds`. Each hold has `kind`, `text` and
+`releasable`.
+
+**The order of the checks.** `bdm` first runs `Runtime::refresh_worktrees`.
+All steps then use the commit `WorktreeCounts::head`:
+
+1. The facts of the session: a confirmed stage, an agent that is idle or
+   exited, a closed bead, a known head commit, no change that is not
+   committed, and the expected paths (8.26).
+2. The heads on `origin` (`git ls-remote`, then `git fetch` without a change
+   of a ref).
+3. The present stage: the last branch of the route with the work. The
+   work is in a branch when its commit is an ancestor of the head, or when a
+   merged pull request on GitHub had the commit. The text of the bead does not count.
+4. The target branch: it exists, it has no diverged branch on `origin`, and
+   no worktree has it checked out.
+5. The owners of the commits that the target does not have (see below).
+6. A change of a file below `.github/` in one of these commits, also when a
+   later commit takes it back.
+7. The merge, with `git merge-tree`. It needs no checkout. A merge driver of the git
+   configuration does not run: its file counts as a conflict.
+8. The hooks that git would run on the host: `pre-push` and
+   `reference-transaction`, from the hook directory and from the git
+   configuration. `bdm` does not use `--no-verify`.
+9. A pull request that somebody closed without a merge.
+10. The checks on GitHub for the exact commit.
+
+When everything else is good and the commit is not on `origin`, `bdm` pushes
+this commit to the source branch, and the result is `waits`. The next run
+reads its checks. After the last check, `promoter::run` has one place for a
+check that can only hold the work back. Then the move comes.
+
+**The checks on GitHub.** `bdm` runs no check command, because the code of an
+agent must not run on the host outside a sandbox. It reads
+`statusCheckRollup` of the commit with `gh api graphql`:
+
+| Checks | Result |
+| --- | --- |
+| At least one passed, and no other one failed or runs | The work moves. |
+| One failed, or is stale | `checks_failed`. |
+| One runs or waits | `waits`. |
+| None, or all were skipped or neutral | `no_checks`. The operator can confirm by hand. |
+| `gh` fails, or there are more than 100 checks | `checks_unreadable`. |
+
+**The move.** The way in of the stage gives the step:
+
+- `merge`: a fast-forward when it is possible, else a merge commit from `git
+  commit-tree`. `git update-ref` moves the local branch, with the expected
+  old commit. `bdm` does not push the target. The merge commit gets
+  its checks at the next stage.
+- `pr`: `gh pr create`, and the bead comment `PR: <url>` (8.15). A pull request
+  between two stages has the title `Promote <source> to <target>` and names
+  the beads.
+
+**The owners of the commits.** A step between two stages moves all commits of
+the source branch. Thus each bead in it must permit the target. The ledger
+`promotions.json` keeps the owners on the host (10.1): for each commit that a
+promotion moved, the bead, the confirmed stage and its route. It stays when
+the session is removed. A commit message is no proof.
+
+- A commit without an owner gives `unknown_commits`. Examples are a commit that the
+  operator made, and the work of a pull request that `bdm pr` or a merge
+  train opened.
+- An owner whose route does not have the target gives `beads_refuse`.
+- A squash merge or a rebase merge makes new commits on GitHub. They get the
+  owners of the pull request when a promotion opened it, and GitHub names the
+  merge commit. For a rebase merge, the other commits must have the same
+  changes as a commit of the pull request.
+- A new confirmation for the same bead replaces its old entry of a commit.
+
+**The holds.** The operator can release these holds: `paths_not_set`,
+`unknown_commits`, `beads_refuse`, `workflows`, `hooks`,
+`pull_request_closed`, `no_checks`, and `checked_out` for a pull request, because
+it does not change the local branch. No one can release the others:
+`no_stage`, `agent_works`, `bead_open`, `head_unknown`, `not_committed`,
+`paths_outside` (accept the paths, 8.26), `paths_unknown`, `no_remote`,
+`no_branch`, `diverged`, `checked_out` for a merge, `nothing_to_move`,
+`conflict`, `checks_failed`, `checks_unreadable` and
+`pull_requests_unreadable`.
+
+- `bdm promote` on a terminal shows the holds and asks, when the operator can
+  release all of them. There is no option that releases without the question.
+- A release applies to one run, one step, one commit and the holds that the
+  operator saw. A new commit or a new hold needs a new question.
+- A caller with `BDM_SESSION` can run the command, but it gets no question, and
+  the runtime refuses its release (`CoreError::ReleaseCaller`). `--json` never asks.
+- A session without a sandbox can run as the operator, so this is not a
+  security limit for it.
+
+**The end of an agent.** With `promote.on_finish = true`, the TUI runs the
+promotion when the status of a session with a stage changes from running or
+waiting to idle or exited. The default is `false`, and a project file cannot turn it on
+(11). When the bead is not closed, the agent only ended a turn, and nothing
+happens. The status bar shows the result. The TUI releases no hold: it names
+the command `bdm promote <session>`.
 
 ## 9. TUI
 
@@ -7286,6 +7412,7 @@ not change the panel.
 | `<project root>/.bdm.toml` | Project settings. | The user. |
 | `<data>/projects/<hash>/sessions.json` | Agent session records of one workspace. `<hash>` is a hash of the workspace path. | `bdm`, `bdm start`, `bdm stop`, `bdm resume`, `bdm remove`. |
 | `<data>/projects/<hash>/worktree.lock` | A lock file. A worktree start holds it while it selects the branch and runs `git worktree add`. A worktree removal holds it while git removes the worktree and the branch (8.9). | `bdm`, `bdm start`, `bdm remove`. |
+| `<data>/projects/<hash>/promotions.json` | The ledger of the promotions (8.27): for each commit that `bdm promote` moved, the beads and their confirmed stage, and the pull requests that it opened. It stays after the removal of the sessions. `promotions.lock` lets one promotion run at a time. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm promote`, `bdm`. |
 | `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdm`, `bdm start`, `bdm resume`, `bdm remove`. |
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
 | `<data>/projects/<hash>/map.json` | The scale and the position of each bead on the map of the beads (9.13). | `bdm`. |
@@ -7431,6 +7558,7 @@ max_attempts = 2               # the limit of starts and retries of one bead in 
 
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
+on_finish = false              # true: the TUI runs `bdm promote` when an agent stops (8.27); only the global file sets true
 
 [[promote.stages]]             # the stages of the finished work, in order (8.25); the default is no stage
 name = "main"                  # the name in the beads
@@ -7482,6 +7610,10 @@ delegated run more authority. A value of `delegate.max_workers` that is
 not from 1 to 8, or of `delegate.max_attempts` that is not from 1 to 5,
 is an error.
 
+`bdm` ignores each value of `promote.on_finish` in `.bdm.toml` that is not
+`false`, with a warning: with `true`, the TUI pushes branches and opens pull
+requests with the login of the operator, without a command (8.27).
+
 The key `ui.deployments` also follows this rule. `.bdm.toml` can set
 `ui.deployments = "off"`. `bdm` ignores each other value of
 `ui.deployments` in `.bdm.toml`, with a warning. This applies to `auto`
@@ -7531,6 +7663,7 @@ escape applies to the system prompt of a project session.
 | Contract | The events journal and `bd serve`. | The JSON of `bd events tail`, the follow, the start after a saved record, `bd list --id`, and a quiet watcher during the follow. The `bd serve` test makes a server-mode workspace in a temporary git repository, starts `bd serve` on port 0, compares all `HttpClient` operations with the CLI, and stops `bd serve` and its Dolt server at the end. It runs only when `BDM_CONTRACT_TESTS=1`. |
 | Unit | Sandbox rules, sandbox settings, refused settings, the plan file of `bdm agent-exec` and the environment filter. | Fixed paths, a settings snapshot, and plan files in a temporary directory. |
 | Unit | The heads of the merged pull requests and the commit count with them: a squash merge, a rebase merge, a commit after the merge, a missing head, no `gh` and `ui.pull_requests = "off"`. | A fake runner, a fake `gh` script and temporary git repositories. The tests never call GitHub. |
+| Unit | The promotion of finished work (8.27): each hold, the release, the merge, the pull request, the wait, and the owners of the commits after a squash merge and a rebase merge. | Temporary git repositories with a local bare `origin`, and a fake `gh` script. The tests use no network. |
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |

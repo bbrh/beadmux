@@ -48,6 +48,7 @@ max_attempts = 2        # the limit of starts and retries of one bead in a deleg
 
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
+on_finish = false       # true: the TUI runs `bdm promote` when an agent stops; a .bdm.toml can set false, but not true
 
 [[promote.stages]]      # the branches that finished work goes through, in order; there is no default stage
 name = "main"           # the name that you select on a bead
@@ -195,6 +196,11 @@ project root. The branch must exist.
 
 A `.bdm.toml` with stages replaces all stages of the global file. See
 [The promotion of a bead](guide.md#the-promotion-of-a-bead).
+
+With `promote.on_finish = true`, the TUI
+[moves the finished work](guide.md#move-the-finished-work) of an agent to the
+next stage when the agent stops and its bead is closed. `bdm` then pushes the
+branch of the agent without a command. Thus only the global file can turn it on.
 
 `promote.always_permitted` lists files and folders that each agent can change
 without an alert, also when its bead has

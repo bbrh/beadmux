@@ -275,6 +275,7 @@ mod tests {
                     success,
                     stdout: stdout.to_owned(),
                     stderr: stderr.to_owned(),
+                    ..Finished::default()
                 }),
                 calls: Mutex::new(Vec::new()),
             }

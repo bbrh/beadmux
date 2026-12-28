@@ -1,6 +1,6 @@
 ---
 name: harvest
-description: Check the finished work of the bdm agent sessions and bring it to the end. Group the sessions - committed work that is not merged (propose a merge train), work that is not committed (confirm that it is complete, ask, then commit), work in an open pull request (wait for the checks, ask, then merge), merged work (purge the session, the worktree and the branch). Use for "harvest", "check the done work", "what is ready to merge", "start a merge train", "finish the open pull requests", "purge the merged sessions" or "clean up the finished beads" in a project with bdm.
+description: Check the finished work of the bdm agent sessions and bring it to the end. Group the sessions - committed work that is not merged (run bdm promote for a session with a stage, else propose a merge train), work that is not committed (confirm that it is complete, ask, then commit), work in an open pull request (wait for the checks, ask, then merge), merged work (purge the session, the worktree and the branch). Use for "harvest", "check the done work", "what is ready to merge", "start a merge train", "finish the open pull requests", "purge the merged sessions" or "clean up the finished beads" in a project with bdm.
 argument-hint: [--report]
 ---
 
@@ -19,6 +19,8 @@ Terms in this skill:
 - **Record line**: one line in the body of the pull request of a merge train. The line
   names each session of the merge train with the head of its branch at the time of the
   push.
+- **Stage**: a branch that finished work goes through. The operator confirms the stage of
+  a session at its start, and `bdm promote` moves the work with fixed checks.
 - **Purge**: stop the agent, then remove the worktree, the record and the branch.
 
 `$ARGUMENTS` can contain `--report`. Then do steps 1 and 2 only, and ask nothing.
@@ -46,7 +48,8 @@ JSON object with these groups. Do not group the sessions in a different way.
 | `other`       | A project session, a review session, or a session without a worktree.     | None              |
 
 Each entry has `session`, `bead`, `bead_status`, `bead_type`, `title`, `open_children`,
-`agent_status`, `branch`, `base`, `worktree`, `changed`, `unmerged` and `pull_request`.
+`agent_status`, `branch`, `base`, `worktree`, `changed`, `unmerged`, `promote` and
+`pull_request`. `promote` is the confirmed stage of the session, or `null`.
 `open_children` lists the children of an epic that are not closed. `pull_request` names
 the open pull request of the session branch, else the merge train whose record line
 names the session. It has `number`, `url`, `draft` and `type`.
@@ -249,7 +252,9 @@ step 5.
 
 Do this only with a `yes` of the operator for the pull request.
 
-- Type `session`: push the session branch (`git push origin <branch>`).
+- Type `session`: push the session branch (`git push origin <branch>`). For a session
+  whose `promote` is not `null`, run `bdm promote` (5.1): it checks the new commits and
+  pushes them.
 - Type `merge_train`: `git fetch origin`. Make a worktree for the head branch outside
   `.bdm/worktrees/` (`git worktree add <dir> <head>`). Cherry-pick the commits of the
   session branch after its recorded head
@@ -280,7 +285,35 @@ For each pull request that the operator selected:
    branch on the remote (`git push origin --delete <head>`).
 7. The sessions of the merged pull request now go to step 6.
 
-## 5. `unmerged`: propose a merge train
+## 5. `unmerged`: promote, or propose a merge train
+
+### 5.1 Sessions with a stage
+
+Do this for each session of the groups `unmerged` and `merged` whose `promote` is not
+`null`. The operator confirmed the stage at the start of the session, so ask no question
+for the run. Run the sessions one after the other:
+
+```bash
+bdm promote <session> --json
+```
+
+The command checks the work and moves it at most one stage. Its `outcome` says what to
+do. The exit status is not 0 for `waits` and `held`: read the JSON object also then.
+
+| Outcome    | Next step                                                                    |
+| ---------- | ---------------------------------------------------------------------------- |
+| `moved`    | Run the command again for the next stage, until the outcome is not `moved`.  |
+| `waits`    | Report `waits_for` and the `pull_request`. A later run continues.            |
+| `held`     | Report the `text` of each entry of `holds`, and if it is `releasable`.       |
+| `finished` | The work is at its last stage. The session can go to step 6.                 |
+
+- Never release a hold, and never go around it: no merge, no push and no pull request of
+  your own for this session. For a hold that is `releasable`, tell the operator to run
+  `bdm promote <session>` in a terminal, where the command asks.
+- An error without a JSON object is not a hold. Report its text.
+- A session with a stage stays out of the merge train.
+
+### 5.2 The other sessions
 
 1. For each session, list the commits to merge:
 
@@ -290,7 +323,8 @@ For each pull request that the operator selected:
 
 2. Keep a session out of the merge train when its entry has a `pull_request`: step 4
    brings that pull request to the end. Keep a session out when its bead is not closed,
-   unless the operator says that the work is complete.
+   unless the operator says that the work is complete. Keep a session with a stage out
+   (5.1).
 3. Ask the operator one question: start a merge train for these sessions? Say that the
    merge train pushes one branch, opens one pull request, and merges it when the checks
    pass. The answer `yes` permits these three actions for this merge train only. Offer
@@ -352,7 +386,9 @@ The purge list has the sessions of the group `merged`, the sessions that the mer
 train of this run merged, the sessions of the pull requests that step 4 merged in this
 run, and the confirmation sessions of this run that ended their work. A confirmation
 session has no worktree and no branch, so its purge stops the agent and removes only the
-record. No other session is in the purge list.
+record. No other session is in the purge list. A session with a stage is in the list only
+when `bdm promote` gave `finished` in this run: else its work did not go through all
+stages.
 
 1. Ask the operator one question: purge these sessions? List the sessions. Say that the
    purge stops the agent and removes the worktree, the record and the branch. For a
@@ -388,6 +424,7 @@ record. No other session is in the purge list.
 - Each pull request of step 4, with its URL, its state, and what the run did with it.
 - The pull request of the merge train, with its URL and its state.
 - The purged sessions.
+- Each session with a stage: the outcome of `bdm promote`, the target and all holds.
 - Each session that the run kept out, and each branch that stays, with the reason.
 - The sessions that wait for the operator.
 
@@ -399,6 +436,7 @@ record. No other session is in the purge list.
 - Start a confirmation session only with a `yes` of the operator in this run.
 - Do not suggest a commit for work that is not confirmed complete.
 - Do not answer the dialog of a session with the status `waiting`.
+- Never release a hold of `bdm promote`. Only the operator does this.
 - Do not merge with a failed check. Do not push to the base branch directly.
 - Merge a pull request only with a `yes` of the operator in this run. A `yes` of an
   earlier run does not apply.

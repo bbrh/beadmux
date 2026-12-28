@@ -18,6 +18,7 @@ mod logging;
 mod ls;
 mod paths;
 mod pr;
+mod promote;
 mod prs;
 pub(crate) mod result;
 mod review;
@@ -359,6 +360,23 @@ enum Command {
         #[arg(long)]
         accept: bool,
     },
+    /// Check the finished work of an agent session and move it one stage.
+    ///
+    /// The work goes only to a stage that you confirmed at the start of the
+    /// agent. A stage with `via = "merge"` gets a merge into the local
+    /// branch, and a stage with `via = "pr"` gets a pull request. bdm never
+    /// merges a pull request. It pushes only the source branch. On a terminal,
+    /// bdm asks you before it releases a hold. An agent session cannot release
+    /// a hold. The exit status is 0 when the work moved or is at its last
+    /// stage, 2 when it waits, 3 when it is held and 1 for an error.
+    Promote {
+        /// A session name, or a bead id with one agent session with a
+        /// worktree.
+        target: String,
+        /// Write the result as one JSON object, and ask nothing.
+        #[arg(long)]
+        json: bool,
+    },
     /// List the open pull requests of the repository with their beads and
     /// agent sessions. bdm runs gh pr list at each run and lists at most 50
     /// pull requests, the newest change first.
@@ -606,6 +624,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Paths { target, accept } => {
             let ctx = AppContext::load(&options).await?;
             paths::run(&ctx, &target, accept).await
+        }
+        Command::Promote { target, json } => {
+            let ctx = AppContext::load(&options).await?;
+            promote::run(&ctx, &target, json).await
         }
         Command::Prs { json, all } => {
             let ctx = AppContext::load(&options).await?;

@@ -696,6 +696,51 @@ fn next_and_previous_waiting_agent() {
     assert_eq!(flash_text(&app), "No agent waits for input.");
 }
 
+#[test]
+fn a_finished_agent_with_a_stage_starts_one_promotion_when_the_setting_is_on() {
+    let list = |status, to: &str| {
+        let mut view = session("bdtest-hkd.2", status);
+        view.session.promotion = Some(SessionPromotion {
+            base: "develop".to_owned(),
+            to: to.to_owned(),
+            route: Vec::new(),
+        });
+        Msg::Sessions(Arc::new(vec![view]))
+    };
+    let promotes = |app: &mut App, msg| {
+        let cmds = update(app, msg);
+        cmds.iter().filter(|c| matches!(c, Cmd::Promote(_))).count()
+    };
+    let running = || list(AgentStatus::Running, "main");
+    let idle = || list(AgentStatus::Idle, "main");
+    let mut off = App::new(testutil::init(120, 30));
+    update(&mut off, running());
+    assert_eq!(promotes(&mut off, idle()), 0);
+
+    let mut init = testutil::init(120, 30);
+    init.project.promote.on_finish = true;
+    let mut app = App::new(init);
+    assert_eq!(promotes(&mut app, idle()), 0, "it was idle at the start");
+    assert_eq!(promotes(&mut app, running()), 0);
+    assert_eq!(promotes(&mut app, idle()), 1);
+    assert_eq!(promotes(&mut app, idle()), 0);
+    // The first promotion did not end.
+    update(&mut app, running());
+    assert_eq!(promotes(&mut app, idle()), 0);
+    let name = session("bdtest-hkd.2", AgentStatus::Idle).session.name;
+    let done = |result| Msg::PromotionDone {
+        name: name.clone(),
+        result,
+    };
+    update(&mut app, done(Some(Err("held".to_owned()))));
+    assert_eq!(flash_text(&app), "held");
+    update(&mut app, running());
+    assert_eq!(promotes(&mut app, idle()), 1);
+    update(&mut app, done(None));
+    update(&mut app, list(AgentStatus::Running, "none"));
+    assert_eq!(promotes(&mut app, list(AgentStatus::Idle, "none")), 0);
+}
+
 fn sessions_without_waiting() -> Arc<Vec<SessionView>> {
     Arc::new(vec![session("bdtest-hkd.2", AgentStatus::Running)])
 }

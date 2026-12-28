@@ -197,6 +197,12 @@ impl Paths {
         self.project_dir(workspace).join("worktree.lock")
     }
 
+    /// `<data>/projects/<hash>/promotions.json`, the beads whose work got to a
+    /// stage ([`crate::promoter`]).
+    pub fn promotions_file(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("promotions.json")
+    }
+
     /// `<data>/projects/<hash>/starts/`: one lock file for each session name
     /// that a start holds.
     pub fn starts_dir(&self, workspace: &Path) -> PathBuf {
