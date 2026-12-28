@@ -19,6 +19,7 @@ use beadmux_core::pr_list;
 use beadmux_core::promote::StartValues;
 use beadmux_core::promoter::RUN_TIMEOUT;
 use beadmux_core::pull_request::SystemRunner;
+use beadmux_core::root_pull::RootPullFiles;
 use beadmux_core::runtime::{
     CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
@@ -73,6 +74,10 @@ const FILTER_LIMIT: usize = 512 * 1024;
 /// The time limit of all steps of a pull request. Each git and `gh` call
 /// also has its own limit.
 const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The time between two checks for a request of an agent for a pull of the
+/// project root.
+const ROOT_PULL_INTERVAL: Duration = Duration::from_secs(1);
 
 mod delegate;
 
@@ -220,6 +225,10 @@ impl Executor {
             )));
             tasks.push(tokio::spawn(forward_root_state(
                 runtime.root_state(),
+                tx.clone(),
+            )));
+            tasks.push(tokio::spawn(root_pull_requests(
+                runtime.root_pull(),
                 tx.clone(),
             )));
             let stream = StreamConfig {
@@ -411,6 +420,7 @@ impl Executor {
                 agent,
                 model,
                 effort,
+                unlock,
             } => {
                 if self.runtime.is_none() {
                     let _ = self.tx.send(Msg::AgentFailed {
@@ -436,6 +446,7 @@ impl Executor {
                     promotion: None,
                     stage_confirmed: false,
                     paths: None,
+                    unlock,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -508,6 +519,41 @@ impl Executor {
                             warnings: Vec::new(),
                         },
                         Err(e) => Msg::ActionFailed(format!("Cannot resume {name}: {e}")),
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::UnlockSession { name, size } => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let caller = session_caller();
+                    let msg = match rt.unlock_session(&name, size, caller.as_deref()).await {
+                        Ok(view) => Msg::AgentStarted {
+                            view: Box::new(view),
+                            warnings: Vec::new(),
+                        },
+                        Err(e) => Msg::ActionFailed(format!("Cannot unlock {name}: {e}")),
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::ApproveRootPull(offer) => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let caller = session_caller();
+                    let msg = match rt.root_pull().approve(&offer, caller.as_deref()).await {
+                        Ok(output) => {
+                            let last = output.lines().last().unwrap_or("no output").trim();
+                            Msg::ActionDone(format!("Pulled the project root: {last}"))
+                        }
+                        Err(e) => Msg::ActionFailed(e.to_string()),
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
+            Cmd::RefuseRootPull(offer) => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let msg = match rt.root_pull().refuse(offer.request.id).await {
+                        Ok(()) => Msg::ActionDone("Refused the pull of the project root.".into()),
+                        Err(e) => Msg::ActionFailed(e.to_string()),
                     };
                     let _ = tx.send(msg);
                 });
@@ -1422,6 +1468,40 @@ async fn forward_root_state(mut state: watch::Receiver<Option<RootState>>, tx: M
     }
 }
 
+/// Tells the agents that this TUI runs, and sends each change of the
+/// request for a pull of the project root (ARCHITECTURE 8.29).
+async fn root_pull_requests(files: RootPullFiles, tx: MsgSender) {
+    let mut presence = None;
+    let mut last = None;
+    let mut timer = tokio::time::interval(ROOT_PULL_INTERVAL);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        timer.tick().await;
+        if presence.is_none() {
+            let files = files.clone();
+            let lock = tokio::task::spawn_blocking(move || files.announce_tui()).await;
+            match lock {
+                Ok(Ok(lock)) => presence = lock,
+                Ok(Err(err)) => tracing::warn!(%err, "cannot show the agents that a TUI runs"),
+                Err(err) => tracing::warn!(%err, "the lock of the TUI failed"),
+            }
+        }
+        let offer = match files.offer().await {
+            Ok(offer) => offer,
+            Err(err) => {
+                tracing::warn!(%err, "cannot read the request for a pull");
+                None
+            }
+        };
+        if offer != last {
+            if tx.send(Msg::RootPull(offer.clone())).is_err() {
+                return;
+            }
+            last = offer;
+        }
+    }
+}
+
 /// The settings of the pane stream.
 #[derive(Debug, Clone, Copy)]
 struct StreamConfig {
@@ -1741,7 +1821,7 @@ mod tests {
     use super::*;
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
     use beadmux_beads::{BdCliConfig, BeadEdit, BeadStatus, HttpClient, HttpConfig};
-    use beadmux_core::{EffortChoice, ModelChoice, ReviewBrief};
+    use beadmux_core::{EffortChoice, LockProgram, ModelChoice, ReviewBrief};
 
     #[test]
     fn only_a_metadata_write_leaves_the_serve_backend() {
@@ -1844,6 +1924,7 @@ mod tests {
             workspace: workspace.clone(),
             monitor_interval: Duration::from_secs(1),
             gh: base.join("no-gh"),
+            lock_program: Some(LockProgram::Bubblewrap(beadmux_testutil::fake_bwrap(&base))),
         };
         let paths = beadmux_core::Paths::new(base.join("config"), base.join("data"));
         let agents = beadmux_core::AgentRegistry::builtin().unwrap();
@@ -1871,6 +1952,7 @@ mod tests {
             promotion: None,
             stage_confirmed: false,
             paths: None,
+            unlock: false,
         };
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
@@ -1906,6 +1988,7 @@ mod tests {
             agent: Some("codex".to_owned()),
             model: None,
             effort: None,
+            unlock: false,
         });
         assert_eq!(
             next_failure(&mut rx).await,
@@ -2030,6 +2113,7 @@ mod tests {
             workspace: workspace.clone(),
             monitor_interval: Duration::from_secs(1),
             gh: base.join("no-gh"),
+            lock_program: Some(LockProgram::Bubblewrap(beadmux_testutil::fake_bwrap(&base))),
         };
         let paths = beadmux_core::Paths::new(base.join("config"), base.join("data"));
         let agents = beadmux_core::AgentRegistry::builtin().unwrap();
@@ -2060,6 +2144,7 @@ mod tests {
                 promotion: None,
                 stage_confirmed: false,
                 paths: None,
+                unlock: false,
             },
         };
 
@@ -2098,6 +2183,7 @@ mod tests {
             agent: None,
             model: None,
             effort,
+            unlock: false,
         };
         for (cmd, row) in [
             (unknown_effort, "x-1"),

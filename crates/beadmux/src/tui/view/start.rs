@@ -44,6 +44,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
         StartField::Branch,
         StartField::Promote,
         StartField::Prompt,
+        StartField::Files,
     ]
     .iter()
     .map(|f| text::width(f.label()))
@@ -100,6 +101,17 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                 };
                 let names = [first, "Empty"].map(str::to_owned).into_iter();
                 radio(names, |i| (i == 0) == form.prompt, field)
+            }
+            StartField::Files => {
+                let names = ["Locked", "Unlocked"].map(str::to_owned).into_iter();
+                let mut rows = radio(names, |i| (i == 1) == form.unlock, field);
+                let text = if form.unlock {
+                    "the agent can change the files in the project root"
+                } else {
+                    "read-only, except .beads, .git and .bdm"
+                };
+                rows.push(note(text, theme::dim(), field));
+                rows
             }
         };
         for (i, value) in values.into_iter().enumerate() {

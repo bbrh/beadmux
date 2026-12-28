@@ -68,6 +68,7 @@ use crate::fsutil::blocking;
 use crate::merged::Merged;
 use crate::paths::canonical_path;
 use crate::project_git::GitStatus;
+use crate::root_pull::RootPullState;
 use crate::session::model::{BranchReview, Worktree};
 
 /// The default of the setting `agent.worktree_dir`, relative to the git top
@@ -751,7 +752,7 @@ fn is_git_dir(part: std::path::Component<'_>) -> bool {
 /// Makes the worktree directory. When `bdm` makes it inside the repository,
 /// `bdm` also writes `.gitignore` in it. A directory that exists can be a
 /// directory of the user, so `bdm` adds no file to it. It blocks the thread.
-fn make_worktrees_root(root: &Path, toplevel: &Path) -> Result<()> {
+pub(crate) fn make_worktrees_root(root: &Path, toplevel: &Path) -> Result<()> {
     let new = root.symlink_metadata().is_err();
     std::fs::create_dir_all(root).map_err(io_err("create directory", root))?;
     if !new || !canonical_path(root).starts_with(canonical_path(toplevel)) {
@@ -1725,6 +1726,38 @@ pub(crate) fn parse_worktree_list(text: &str) -> Vec<Listed> {
 /// returns its stdout.
 async fn git(dir: &Path, args: &[OsString]) -> Result<String> {
     run_git(dir, args, GIT_TIMEOUT).await
+}
+
+/// The state of the project root for `git pull --ff-only`. A detached
+/// `HEAD` and a branch without an upstream give [`CoreError::RootPull`].
+pub(crate) async fn pull_state(root: &Path) -> Result<RootPullState> {
+    let read = async |args: &[&str]| {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        git(root, &args).await.map(|text| text.trim().to_owned())
+    };
+    let head = read(&["rev-parse", "--verify", "HEAD"]).await?;
+    let branch = read(&["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(|_| CoreError::RootPull("the project root has no branch checked out".into()))?;
+    let upstream = read(&[
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{upstream}",
+    ])
+    .await
+    .map_err(|_| CoreError::RootPull(format!("the branch {branch} has no upstream")))?;
+    Ok(RootPullState {
+        branch,
+        head,
+        upstream,
+    })
+}
+
+/// Runs `git pull --ff-only` in the project root and returns its output.
+pub(crate) async fn pull_ff_only(root: &Path, timeout: Duration) -> Result<String> {
+    let args = ["pull", "--ff-only"].map(OsString::from);
+    run_git_with(root, &args, timeout, NO_PROMPT).await
 }
 
 /// The environment of a git command that can ask for credentials: git

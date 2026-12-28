@@ -44,6 +44,7 @@ const BUILTIN: &[(&str, &str)] = &[
 /// plugin_dir_args = ["--plugin-dir", "{path}"]               # optional
 /// permission_mode_args = ["--permission-mode", "{mode}"]     # optional
 /// project_permission_mode = "default"                        # optional
+/// locked_permission_mode = "danger-full-access"              # optional, for a locked session
 /// model_args = ["--model", "{model}"]                        # optional
 /// model_flags = ["--model", "-m"]                            # optional, needs model_args
 /// effort_args = ["--effort", "{effort}"]                     # optional
@@ -60,6 +61,8 @@ const BUILTIN: &[(&str, &str)] = &[
 /// matcher = "Bash"                  # optional, given to the agent as is
 /// status = "running"                # running, waiting, idle or exited
 /// waiting_tools = ["AskUserQuestion"]   # optional: "waiting" for these tools
+/// edit_tools = ["Edit", "Write"]    # optional: a locked session refuses them in locked paths
+/// locked_only = false               # optional: only for a locked session
 ///
 /// [sandbox]                         # optional: the sandbox of a bead session
 /// refused_permission_modes = ["bypassPermissions"]
@@ -639,6 +642,11 @@ pub struct LaunchDef {
     /// gives no flag: the agent uses its own settings.
     #[serde(default)]
     pub project_permission_mode: Option<String>,
+    /// The permission mode of a locked project session (ARCHITECTURE 8.29),
+    /// for an agent whose own sandbox cannot start inside the outer sandbox.
+    /// `None`: `project_permission_mode`.
+    #[serde(default)]
+    pub locked_permission_mode: Option<String>,
     /// Arguments that give the model, with `{model}`. Empty means that the
     /// agent has no model choice.
     #[serde(default)]
@@ -767,6 +775,13 @@ pub struct HookDef {
     /// Tools that give `waiting` instead of `status`.
     #[serde(default)]
     pub waiting_tools: Vec<String>,
+    /// The tools that change a file. In a locked project session
+    /// (ARCHITECTURE 8.29), the hook refuses them for a read-only path.
+    #[serde(default)]
+    pub edit_tools: Vec<String>,
+    /// Only a locked project session gets this hook.
+    #[serde(default)]
+    pub locked_only: bool,
 }
 
 impl HookDef {
@@ -919,16 +934,19 @@ impl AgentDef {
         if launch.session_list_args.iter().any(String::is_empty) {
             return fail("launch.session_list_args has an empty element".to_string());
         }
-        match &launch.project_permission_mode {
-            Some(mode) if mode.trim().is_empty() => {
-                return fail("launch.project_permission_mode is empty".to_string());
+        for (key, mode) in [
+            ("project_permission_mode", &launch.project_permission_mode),
+            ("locked_permission_mode", &launch.locked_permission_mode),
+        ] {
+            match mode {
+                Some(mode) if mode.trim().is_empty() => {
+                    return fail(format!("launch.{key} is empty"));
+                }
+                Some(_) if launch.permission_mode_args.is_empty() => {
+                    return fail(format!("launch.{key} needs launch.permission_mode_args"));
+                }
+                _ => {}
             }
-            Some(_) if launch.permission_mode_args.is_empty() => {
-                return fail(
-                    "launch.project_permission_mode needs launch.permission_mode_args".to_string(),
-                );
-            }
-            _ => {}
         }
         if !launch.takes_model() && (!launch.model_flags.is_empty() || self.models.is_some()) {
             return fail("launch.model_flags and models need launch.model_args".to_string());
@@ -963,6 +981,9 @@ impl AgentDef {
             }
             if hook.waiting_tools.iter().any(|t| t.is_empty()) {
                 return fail(format!("hook {} has an empty waiting tool", hook.event));
+            }
+            if hook.edit_tools.iter().any(|t| t.is_empty()) {
+                return fail(format!("hook {} has an empty edit tool", hook.event));
             }
         }
         if self.pane.last_lines == 0 {
@@ -1153,6 +1174,7 @@ mod tests {
                 "UserPromptSubmit",
                 "PreToolUse",
                 "PostToolUse",
+                "PostToolUseFailure",
                 "Stop",
                 "StopFailure",
                 "SessionEnd",
@@ -1189,6 +1211,10 @@ mod tests {
         assert!(codex.launch.can_resume());
         assert!(!codex.launch.resume_needs_session_id());
         assert_eq!(codex.launch.resume_args, vec!["resume", "--last"]);
+        assert_eq!(
+            codex.launch.locked_permission_mode.as_deref(),
+            Some("danger-full-access")
+        );
         assert_eq!(
             codex.launch.project_permission_mode.as_deref(),
             Some("workspace-write")

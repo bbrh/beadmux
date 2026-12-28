@@ -104,7 +104,7 @@ mod tests {
     use std::time::Duration;
 
     use beadmux_core::runtime::{CaptureRequest, Runtime, RuntimeOptions};
-    use beadmux_core::{AgentConfig, AgentRegistry, Config, Paths};
+    use beadmux_core::{AgentConfig, AgentRegistry, Config, LockProgram, Paths};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -195,6 +195,7 @@ sleep 30
             workspace,
             monitor_interval: Duration::from_secs(1),
             gh: base.join("no-gh"),
+            lock_program: Some(LockProgram::Bubblewrap(beadmux_testutil::fake_bwrap(&base))),
         };
         let paths = Paths::new(base.join("config"), base.join("data"));
         let agents = AgentRegistry::builtin().expect("agents");

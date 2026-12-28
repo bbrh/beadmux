@@ -641,7 +641,7 @@ fn the_wheel_scrolls_the_help_and_clicks_do_nothing() {
     assert_eq!(help_scroll(&app), 3);
     assert!(click(&mut app, (60, 10)).is_empty());
     assert_eq!(help_scroll(&app), 3);
-    for _ in 0..30 {
+    for _ in 0..40 {
         wheel(&mut app, false, (60, 10));
     }
     assert_eq!(help_scroll(&app), help::max_scroll(&app));

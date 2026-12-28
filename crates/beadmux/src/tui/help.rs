@@ -234,6 +234,8 @@ fn usable(app: &App, when: When) -> bool {
             tmux && (app.selected_terminal().is_some() || session.is_some_and(|s| s.is_live()))
         }
         When::Exited => tmux && session.is_some_and(|s| !s.is_live()),
+        When::Unlock => tmux && app.can_unlock(),
+        When::RootPull => app.root_pull.is_some(),
         When::PullRequest => session
             .and_then(|s| s.session.worktree.as_ref())
             .is_some_and(|tree| !app.pushing(&tree.branch)),

@@ -47,6 +47,9 @@ pub struct StartChoice {
     /// The operator saw the stage of the promotion in the window and
     /// confirmed it.
     pub stage_confirmed: bool,
+    /// Start a project session without the lock of the project root
+    /// (ARCHITECTURE 8.29).
+    pub unlock: bool,
 }
 
 /// A field of the start window.
@@ -68,6 +71,8 @@ pub enum StartField {
     Promote,
     /// The first prompt of an agent, or no prompt.
     Prompt,
+    /// If a project session can change the files in the project root.
+    Files,
 }
 
 impl StartField {
@@ -80,6 +85,7 @@ impl StartField {
             Self::Branch => "Branch",
             Self::Promote => "Promote",
             Self::Prompt => "Prompt",
+            Self::Files => "Files",
         }
     }
 }
@@ -185,6 +191,9 @@ pub struct StartForm {
     pub promote: bool,
     /// The agent gets its first prompt.
     pub prompt: bool,
+    /// A project session starts without the lock of the project root. Each
+    /// window opens with the lock.
+    pub unlock: bool,
 }
 
 impl StartForm {
@@ -241,9 +250,10 @@ impl StartForm {
                 fields.push(StartField::Promote);
             }
         }
-        if self.row() != StartRow::Project {
-            fields.push(StartField::Prompt);
-        }
+        fields.push(match self.row() {
+            StartRow::Project => StartField::Files,
+            _ => StartField::Prompt,
+        });
         fields
     }
 
@@ -390,6 +400,7 @@ impl StartForm {
             }
             StartField::Promote => self.promote = !self.promote,
             StartField::Prompt => self.prompt = !self.prompt,
+            StartField::Files => self.unlock = !self.unlock,
             StartField::Directory | StartField::Branch => {}
         }
     }
@@ -507,6 +518,7 @@ impl StartForm {
             effort: self.effort_choice(),
             stage_confirmed: self.promote && values.promotion.is_some(),
             values,
+            unlock: self.unlock,
         }
     }
 }
@@ -639,6 +651,7 @@ impl App {
             values,
             promote: false,
             prompt: true,
+            unlock: false,
         });
         form.select_start(start);
         self.load_models(&mut form, cmds);

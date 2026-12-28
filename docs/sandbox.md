@@ -96,7 +96,9 @@ Codex.
 - OpenCode has no sandbox in `bdm`. A bead start of OpenCode fails before
   the claim, with a message. Start it with `--no-sandbox`, or set
   `agent.sandbox = false`.
-- A project session never has a sandbox. It always asks for permissions.
+- A project session does not have this sandbox. It has only
+  [a lock of the project files](#the-lock-of-a-project-session), and it
+  always asks for permissions.
   An agent in the project root runs as you, and can use each login of
   your computer. To keep these logins out of reach, run all of `bdm` for
   the project in an isolated OrbStack machine. See
@@ -407,6 +409,40 @@ conversation of the agent continues.
     `bd` of the agent cannot read `~/.config/beads/credentials`. The agent
     can then read the password, for example the root password of the
     server.
+
+## The lock of a project session
+
+A project session starts in an outer sandbox: bubblewrap on Linux and Seatbelt
+(`sandbox-exec`) on macOS. The whole agent process runs in it. The project
+root is read-only, except `.beads`, `.git` and `.bdm`. All else stays as
+usual: the network, your home directory, your logins and the tmux server.
+
+- The lock stops mistakes, not an agent that tries to get around it.
+- Only you can unlock a session: `U` in the TUI, the field `Files` of the start
+  window, `bdm start --project --unlock` or `bdm resume <session> --unlock`.
+  The unlock is for one run. `bdm` refuses these commands from an agent
+  session, and from each process that cannot write in the project root.
+- When the program is missing or does not work, the start stops with an error.
+  `bdm doctor` shows the state in the line `project files`. On Linux, install
+  `bubblewrap`. On Ubuntu 24.04, bwrap can need an AppArmor profile.
+- The own sandbox of Codex cannot start in the outer sandbox. In a locked
+  session, `bdm` starts Codex with `danger-full-access`, so only the lock
+  applies: Codex has no network limit there. An unlocked Codex session has
+  `workspace-write`.
+- OpenCode also starts in the lock. Nobody tested this.
+- On 2026-12-28, the lock worked on Linux with Claude Code 2.1.358 and with the
+  shell of Codex 0.180.0. Nobody checked macOS yet.
+
+Limits:
+
+- An agent can leave the lock, for example with a command to the tmux server.
+- `.git` is writable, so a commit or a branch change can work. `±` shows a
+  branch change. The agent can also change the git hooks and the git
+  configuration, and the approved pull uses them.
+- `sudo` and other setuid programs do not work on Linux.
+- Claude Code cannot save `.claude/settings.local.json` in the project root.
+- A build that writes into the project root fails. Run it in a worktree.
+- On macOS, a program that uses Seatbelt itself cannot start in the lock.
 
 ## The sandbox of Codex
 

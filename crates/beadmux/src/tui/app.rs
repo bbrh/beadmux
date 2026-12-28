@@ -20,6 +20,7 @@ use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::merged::host_branch;
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
 use beadmux_core::promote::{PromoteConfig, StartValues};
+use beadmux_core::root_pull::RootPullOffer;
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
@@ -197,6 +198,9 @@ pub enum Msg {
     Sessions(Arc<Vec<SessionView>>),
     /// The git state of the project root. `None` when it is not known.
     RootState(Option<RootState>),
+    /// The request for a pull of the project root that waits for the
+    /// operator (ARCHITECTURE 8.29). `None`: no request waits.
+    RootPull(Option<RootPullOffer>),
     /// The git data of the project summary, or the error text.
     SummaryLoaded(Result<Arc<ProjectGit>, String>),
     /// A start or a resume is complete. `warnings` are the problems that did
@@ -394,11 +398,22 @@ pub enum Cmd {
         model: Option<ModelChoice>,
         /// `None`: the setting `agents.<id>.effort`.
         effort: Option<EffortChoice>,
+        /// Without the lock of the project root (ARCHITECTURE 8.29).
+        unlock: bool,
     },
     ResumeAgent {
         name: String,
         size: (u16, u16),
     },
+    /// Stops a project session when it runs, and resumes it without the lock
+    /// of the project root.
+    UnlockSession {
+        name: String,
+        size: (u16, u16),
+    },
+    /// Runs `git pull --ff-only` in the project root for this request.
+    ApproveRootPull(Box<RootPullOffer>),
+    RefuseRootPull(Box<RootPullOffer>),
     StopAgent(String),
     /// Removes the worktree and the record of an exited session. With
     /// `delete_branch`, `git branch -d` also deletes its branch.
@@ -1005,6 +1020,15 @@ pub enum Overlay {
         bead: BeadId,
         name: String,
     },
+    /// Asks before `U` resumes a project session without the lock of the
+    /// project root. A `live` session stops first.
+    ConfirmUnlock {
+        name: String,
+        live: bool,
+    },
+    /// The request of an agent for a pull of the project root (`F`). The
+    /// pull runs only in the git state that the dialog shows.
+    ConfirmRootPull(Box<RootPullOffer>),
     /// Asks before `x` stops a terminal. `label` is the text of its row.
     ConfirmStopTerminal {
         name: String,
@@ -1260,6 +1284,8 @@ pub struct App {
     pub prs_open: bool,
     /// The git state of the project root, for the project section.
     pub root_state: Option<RootState>,
+    /// The request for a pull of the project root that waits.
+    pub root_pull: Option<RootPullOffer>,
     /// The git data of the project summary.
     pub summary: SummaryEntry,
     /// The right panel showed the project summary at the last sync.
@@ -1399,6 +1425,7 @@ impl App {
             prs: PrEntry::new(pr_scope),
             prs_open: true,
             root_state: None,
+            root_pull: None,
             summary: SummaryEntry::default(),
             summary_open: false,
             sessions_seen: false,
@@ -3328,6 +3355,8 @@ impl App {
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
                 _ => Some(Overlay::ConfirmStop { bead, name }),
             },
+            Overlay::ConfirmUnlock { name, live } => self.on_unlock_key(name, live, key.code, cmds),
+            Overlay::ConfirmRootPull(offer) => self.on_root_pull_key(offer, key.code, cmds),
             Overlay::ConfirmStopTerminal { name, label } => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                     self.flash(Level::Info, format!("Stopping the terminal {name}…"));
@@ -3488,6 +3517,8 @@ impl App {
             KeyCode::Char('u') => self.load_pr_bases(cmds),
             KeyCode::Char('d') => self.toggle_diff(),
             KeyCode::Char('r') => self.resume(cmds),
+            KeyCode::Char('U') => self.confirm_unlock(),
+            KeyCode::Char('F') => self.open_root_pull(),
             KeyCode::Char('R') => {
                 for entry in self.details.values_mut() {
                     entry.key = None;
@@ -3913,6 +3944,7 @@ impl App {
             promotion: choice.values.promotion,
             stage_confirmed: choice.stage_confirmed,
             paths: choice.values.paths,
+            unlock: choice.unlock,
         }
     }
 
@@ -3984,6 +4016,7 @@ impl App {
                 agent: options.agent,
                 model: options.model,
                 effort: options.effort,
+                unlock: options.unlock,
             });
         } else {
             cmds.push(Cmd::StartAgent {
@@ -4698,13 +4731,17 @@ impl App {
         Some(format!("Project root: {changes} during {during}."))
     }
 
-    /// The desktop notification for agents that changed to `Waiting`.
-    fn waiting_notification(&self, beads: &[String]) -> Cmd {
-        let title = if self.workspace.is_empty() {
+    fn notification_title(&self) -> String {
+        if self.workspace.is_empty() {
             "bdm".to_owned()
         } else {
             format!("bdm · {}", self.workspace)
-        };
+        }
+    }
+
+    /// The desktop notification for agents that changed to `Waiting`.
+    fn waiting_notification(&self, beads: &[String]) -> Cmd {
+        let title = self.notification_title();
         let ids: Vec<BeadId> = beads.iter().map(|id| BeadId::new(id.clone())).collect();
         let body = match ids.as_slice() {
             [id] => match self.tree.as_ref().and_then(|t| t.bead(id)) {
@@ -5059,6 +5096,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             app.prune_diffs();
         }
         Msg::RootState(state) => app.root_state = state,
+        Msg::RootPull(offer) => app.on_root_pull(offer, &mut cmds),
         Msg::SummaryLoaded(result) => app.on_summary(result),
         Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
         Msg::ModelsLoaded { agent, result } => app.on_models(&agent, result),
@@ -5176,6 +5214,7 @@ mod promote;
 mod prs;
 mod recent;
 mod rename;
+mod root_lock;
 mod start;
 mod terminals;
 

@@ -46,6 +46,11 @@ pub enum When {
     Pane,
     /// tmux runs, and the selected row has an exited agent.
     Exited,
+    /// tmux runs, and the selected row has a locked or an exited project
+    /// session.
+    Unlock,
+    /// An agent asks for a pull of the project root.
+    RootPull,
     /// The selected row has an agent with a worktree, and no pull request
     /// job of its branch runs.
     PullRequest,
@@ -281,6 +286,16 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("f", "Attach full screen (detach: ^b d)", When::Pane),
             ("x", "Stop the agent or the terminal", When::Pane),
             ("r", "Resume the exited agent", When::Exited),
+            (
+                "U",
+                "Unlock the project files for the project session",
+                When::Unlock,
+            ),
+            (
+                "F",
+                "Show the request of an agent to pull the project root",
+                When::RootPull,
+            ),
             ("E", "Rename the agent or the terminal", When::Rename),
             (
                 "D",
@@ -718,6 +733,16 @@ pub const CONFIRM_PR_HINTS: &[(&str, &str)] =
 
 /// The hints while the stop confirmation is open.
 pub const CONFIRM_STOP_HINTS: &[(&str, &str)] = &[("y", "stop the agent"), ("n", "cancel")];
+
+/// The hints while the unlock confirmation of a project session is open.
+pub const CONFIRM_UNLOCK_HINTS: &[(&str, &str)] = &[("y", "unlock"), ("n", "cancel")];
+
+/// The hints while the request for a pull of the project root is open.
+pub const CONFIRM_ROOT_PULL_HINTS: &[(&str, &str)] =
+    &[("y", "run the pull"), ("n", "refuse"), ("esc", "later")];
+
+/// The hint of a locked or an exited project session.
+pub const UNLOCK_HINT: (&str, &str) = ("U", "unlock");
 
 /// The hints while the stop confirmation of a terminal is open.
 pub const CONFIRM_STOP_TERMINAL_HINTS: &[(&str, &str)] =

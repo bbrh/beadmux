@@ -12,15 +12,19 @@
   agent of one start.
 - Codex gets the system prompt of `bdm` as `developer_instructions`. The
   setting `agents.codex.permission_mode` is the Codex sandbox mode
-  (`read-only`, `workspace-write` or `danger-full-access`). A project session
-  of Codex gets `workspace-write`. A sandboxed bead session refuses each
+  (`read-only`, `workspace-write` or `danger-full-access`). An unlocked
+  project session of Codex gets `workspace-write`. A locked one gets
+  `danger-full-access` in the outer sandbox of `bdm`, because the sandbox of
+  Codex cannot start there (see
+  [sandbox.md](sandbox.md#the-lock-of-a-project-session)). A sandboxed bead session refuses each
   mode, because the sandbox of `bdm` replaces it.
 - A project session of Claude Code or Codex gets a different system prompt:
   the `bdm` commands that start and control helper sessions, for example
   `bdm review <number> --agent codex --json`. The text also tells the agent
   to start an agent on a bead with `bdm start <bead id>`, and not to change
   the files of the project itself. A helper session in the
-  project root gets no system prompt. The setting
+  project root does not get this text. A locked session gets a note about the
+  lock at the end of the system prompt, also a helper session. The setting
   `agents.<id>.project_system_prompt` replaces the text, and `""` gives no
   text. See [configuration.md](configuration.md).
 - A project session of Claude Code gets the plugin `bdm` with the skill

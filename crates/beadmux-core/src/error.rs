@@ -478,6 +478,33 @@ pub enum CoreError {
     /// from another.
     #[error("bdm cannot accept {0}: the name is not UTF-8. Rename the file")]
     AcceptPath(String),
+    /// The outer sandbox of a locked project session does not work
+    /// (ARCHITECTURE 8.29). `bdm` never starts the session without it by
+    /// itself.
+    #[error(
+        "cannot lock the files of the project for this session: {reason}. Repair the cause, or \
+         start without the lock: bdm start --project --unlock, bdm resume <session> --unlock, or \
+         \"Files: unlocked\" in the start window of the TUI"
+    )]
+    RootLock {
+        /// What does not work.
+        reason: String,
+    },
+    /// Only the operator can do this (ARCHITECTURE 8.29).
+    #[error("only the operator can {action}: {reason}. Ask the operator to do it in bdm")]
+    OperatorOnly {
+        /// The operation, for example "unlock a project session".
+        action: &'static str,
+        /// Why the caller is not the operator.
+        reason: String,
+    },
+    /// The project root cannot be pulled, or nobody can approve the request
+    /// (ARCHITECTURE 8.29).
+    #[error("cannot pull the project root: {0}")]
+    RootPull(String),
+    /// The unlock applies only to a project session (ARCHITECTURE 8.29).
+    #[error("the agent session {0} is not a project session, so it has no lock")]
+    NoRootLock(String),
 }
 
 /// The owner of the sessions of `bead_id` in a message: `bead <id>`, or

@@ -20,6 +20,7 @@ mod paths;
 mod pr;
 mod promote;
 mod prs;
+mod pull_root;
 pub(crate) mod result;
 mod review;
 mod send;
@@ -91,6 +92,11 @@ enum Command {
             conflicts_with_all = ["bead", "next"]
         )]
         prompt_file: Option<PathBuf>,
+        /// Start a project session without the lock of the project files:
+        /// the agent can change all files in the project root. Only the
+        /// operator can do this, so an agent session gets an error.
+        #[arg(long, requires = "project", conflicts_with_all = ["bead", "next"])]
+        unlock: bool,
         /// Run the agent in a new git worktree. Overrides `agent.worktree`.
         /// Outside git, the start fails.
         #[arg(long, overrides_with = "no_worktree")]
@@ -277,10 +283,16 @@ enum Command {
         /// A session name, or a bead id with one live agent session.
         target: String,
     },
-    /// Start an exited agent session again, with its conversation.
+    /// Start an exited agent session again, with its conversation. A project
+    /// session is locked again: the agent cannot change the project files.
     Resume {
         /// A session name, or a bead id with one exited agent session.
         target: String,
+        /// Resume a project session without the lock of the project files,
+        /// for this run. A session that runs stops first. Only the operator
+        /// can do this, so an agent session gets an error.
+        #[arg(long)]
+        unlock: bool,
         /// The pane size, COLUMNSxROWS. The default is the terminal size.
         #[arg(long, value_name = "COLSxROWS")]
         size: Option<PaneSize>,
@@ -389,6 +401,23 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Ask the operator for `git pull --ff-only` in the project root.
+    ///
+    /// The agent of a locked project session cannot run the command itself.
+    /// The TUI shows the request (F), and the operator approves or refuses
+    /// it. bdm then runs only this command, one time. The exit status is 0
+    /// after the pull, 2 at the time limit, and 1 for an error, a refusal
+    /// or when no TUI runs.
+    PullRoot {
+        /// The time limit for the answer in seconds.
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = wait::DEFAULT_TIMEOUT_SECS,
+            value_parser = clap::value_parser!(u64).range(1..=86400)
+        )]
+        timeout: u64,
+    },
     /// The decision inbox: the questions that need the judgment of the
     /// operator. Without a subcommand, bdm lists the records.
     Decisions {
@@ -492,6 +521,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             branch,
             no_prompt,
             prompt_file,
+            unlock,
             json,
         } => {
             let target = start_target(bead, next, project)?;
@@ -513,6 +543,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 branch,
                 no_prompt,
                 prompt_file,
+                unlock,
                 json,
             };
             agent::start(&ctx, &args).await
@@ -587,9 +618,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let ctx = AppContext::load(&options).await?;
             agent::stop(&ctx, &target).await
         }
-        Command::Resume { target, size } => {
+        Command::Resume {
+            target,
+            unlock,
+            size,
+        } => {
             let ctx = AppContext::load(&options).await?;
-            agent::resume(&ctx, &target, size).await
+            agent::resume(&ctx, &target, unlock, size).await
         }
         Command::Remove {
             target,
@@ -632,6 +667,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Prs { json, all } => {
             let ctx = AppContext::load(&options).await?;
             prs::run(&ctx, json, all).await
+        }
+        Command::PullRoot { timeout } => {
+            let ctx = AppContext::load(&options).await?;
+            pull_root::run(&ctx, Duration::from_secs(timeout)).await
         }
         Command::Decisions { command } => {
             let ctx = AppContext::load(&options).await?;
@@ -706,6 +745,7 @@ mod tests {
                 branch,
                 no_prompt,
                 prompt_file,
+                unlock,
                 json,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
@@ -714,7 +754,7 @@ mod tests {
                 assert_eq!(effort, None);
                 assert_eq!(branch, None);
                 assert_eq!(prompt_file, None);
-                assert!(!no_wrapper && !no_prompt && !json);
+                assert!(!no_wrapper && !no_prompt && !json && !unlock);
                 assert!(!project);
                 assert_eq!(
                     size,
@@ -828,6 +868,31 @@ mod tests {
             assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
         }
         assert!(start_target(None, false, false).is_err());
+    }
+
+    #[test]
+    fn only_a_project_start_and_a_resume_take_unlock() {
+        let cli = Cli::parse_from(["bdm", "start", "--project", "--unlock"]);
+        let unlocked = matches!(cli.command, Some(Command::Start { unlock: true, .. }));
+        assert!(unlocked);
+        let cli = Cli::parse_from(["bdm", "resume", "bdm-root-x", "--unlock"]);
+        let unlocked = matches!(cli.command, Some(Command::Resume { unlock: true, .. }));
+        assert!(unlocked);
+        for bad in [&["x", "--unlock"][..], &["--next", "--unlock"]] {
+            let args = ["bdm", "start"].iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn pull_root_takes_only_a_time_limit() {
+        let cli = Cli::parse_from(["bdm", "pull-root"]);
+        let default = matches!(cli.command, Some(Command::PullRoot { timeout: 1800 }));
+        assert!(default);
+        for bad in [&["main"][..], &["--timeout", "0"], &["--", "--rebase"]] {
+            let args = ["bdm", "pull-root"].iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

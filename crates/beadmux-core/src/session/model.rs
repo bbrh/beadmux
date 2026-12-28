@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::expected::SessionPaths;
 use crate::promote::SessionPromotion;
 
+use crate::agent::root_lock::LockState;
 use crate::root_changes::RootStart;
 
 /// The prefix of all tmux session names that `bdm` makes.
@@ -136,6 +137,11 @@ pub struct AgentSession {
     /// record. The session then gets no mark for changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_start: Option<RootStart>,
+    /// The lock of the project root for the current run of a project session
+    /// (ARCHITECTURE 8.29). `None`: another session, an adopted session or a
+    /// run of an older `bdm`. Nothing limits such a project session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_lock: Option<LockState>,
 }
 
 /// The pull request of a review session.
@@ -486,6 +492,19 @@ mod tests {
         session.custom_name = Some("Web server".to_owned());
         let text = serde_json::to_string(&session).unwrap();
         assert!(text.contains(r#""custom_name":"Web server""#), "{text}");
+        let back: AgentSession = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
+    }
+
+    #[test]
+    fn the_record_keeps_the_lock_and_an_old_record_has_no_limit() {
+        let old = r#"{"name":"bdm-root-app","bead_id":"","agent":"codex","workdir":"/repo","created_at":"2026-12-04T10:00:00Z"}"#;
+        let mut session: AgentSession = serde_json::from_str(old).unwrap();
+        assert_eq!(LockState::label(session.root_lock), "no limit");
+        assert!(!serde_json::to_string(&session).unwrap().contains("lock"));
+        session.root_lock = Some(LockState::Locked);
+        let text = serde_json::to_string(&session).unwrap();
+        assert!(text.contains(r#""root_lock":"locked""#), "{text}");
         let back: AgentSession = serde_json::from_str(&text).unwrap();
         assert_eq!(back, session);
     }

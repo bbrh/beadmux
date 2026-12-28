@@ -8,6 +8,7 @@ pub mod launch;
 pub mod models;
 pub mod plugin;
 pub mod prompt;
+pub mod root_lock;
 pub mod sandbox;
 pub mod session_list;
 pub mod status;

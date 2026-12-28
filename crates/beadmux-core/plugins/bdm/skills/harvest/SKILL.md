@@ -279,11 +279,26 @@ For each pull request that the operator selected:
    operator as in 4.2.
 4. Record the `recorded_head` of each session. Step 6 needs it.
 5. Merge with `gh pr merge <number> --rebase`.
-6. In the main worktree, run `git pull --ff-only` when it is on the base branch. For
-   the type `merge_train`, remove the worktree of the head branch when one exists
+6. When the main worktree is on the base branch, pull it as in 4.5. For the type
+   `merge_train`, remove the worktree of the head branch when one exists
    (`git worktree remove <dir>`), the local head branch (`git branch -d`) and the
    branch on the remote (`git push origin --delete <head>`).
 7. The sessions of the merged pull request now go to step 6.
+
+### 4.5 Pull the main worktree
+
+The main worktree is read-only for a locked project session, so `git pull` fails there.
+Run `bdm pull-root`: it asks the operator, and `bdm` then runs `git pull --ff-only` in
+the project root. The command waits for the answer (30 minutes, `--timeout <seconds>`),
+so run it in the background and continue with the next step.
+
+- Exit status 0: the pull is complete.
+- Exit status 2: the operator did not answer.
+- Exit status 1: the operator refused, the pull failed, or no TUI of `bdm` runs. The
+  error text says which.
+
+Without the pull, do not try another way and do not ask again. Tell the operator in the
+report that `git pull --ff-only` in the project root remains.
 
 ## 5. `unmerged`: promote, or propose a merge train
 
@@ -377,8 +392,8 @@ below.
    bead, and `bdm` then sees a commit without a conflict resolution as merged. A commit
    with a conflict resolution stays in the count of `bdm`: the recorded head is its
    proof in step 6.
-9. In the main worktree, run `git pull --ff-only` when it is on the base branch. Remove
-   the integration worktree (`git worktree remove <dir>`), the local integration branch
+9. When the main worktree is on the base branch, pull it as in 4.5. Remove the
+   integration worktree (`git worktree remove <dir>`), the local integration branch
    (`git branch -d`) and the branch on the remote (`git push origin --delete <branch>`).
 10. The sessions of the merge train now go to step 6, together with the group `merged`.
 

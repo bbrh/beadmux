@@ -2,7 +2,8 @@
 //! hook records, status detection, the session store, the TUI state, the
 //! map of the beads, the activity digest, the
 //! last events journal record, the git data of the project summary, the
-//! changes of the project root during a project session, the
+//! changes of the project root during a project session, the request for a
+//! pull of the project root, the
 //! terminals in the project root and the worktrees, the pull requests of
 //! the session branches, the list of the open pull requests, the heads of
 //! the merged pull requests, the delegated runs, the deployment model and
@@ -33,6 +34,7 @@ pub mod promote;
 pub mod promoter;
 pub mod pull_request;
 pub mod root_changes;
+pub mod root_pull;
 pub mod runtime;
 pub mod session;
 pub mod terminal;
@@ -43,11 +45,12 @@ pub mod worktree;
 
 pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};
 pub use agent::hook::{
-    HookArgs, HookInput, HookOutcome, HookRecord, HookStatus, SkipReason, run_hook,
+    HookArgs, HookInput, HookOutcome, HookRecord, HookStatus, SkipReason, hook_answer, run_hook,
 };
 pub use agent::launch::{EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice};
 pub use agent::models::{ModelEntry, ModelFormat};
 pub use agent::prompt::{BeadBrief, BeadContent, ReviewBrief, ReviewTarget};
+pub use agent::root_lock::{LockProgram, LockState};
 pub use agent::status::{
     Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
 };

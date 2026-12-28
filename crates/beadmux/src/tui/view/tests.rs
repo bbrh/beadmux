@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadId, Comment};
-use beadmux_core::AgentStatus;
 use beadmux_core::config::PrScope;
 use beadmux_core::expected::SessionPaths;
 use beadmux_core::promote::{Stage, Via};
 use beadmux_core::runtime::PaneCursor;
+use beadmux_core::{AgentStatus, LockState};
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ratatui::Terminal;
@@ -1087,6 +1087,26 @@ fn remove_dialog_and_hints_of_an_exited_project_session() {
     // The status bar is the line above the bottom border.
     let status = hints.lines().rev().nth(1).unwrap_or_default().to_owned();
     assert_snapshot!(format!("{status}\n{dialog}"));
+}
+
+#[test]
+fn the_dialogs_of_the_lock_and_the_state_of_a_locked_session() {
+    let mut app = loaded(110, 14);
+    let mut view = session("", AgentStatus::Idle);
+    view.session.name = "bdm-root-demo".to_owned();
+    view.session.root_lock = Some(LockState::Locked);
+    update(&mut app, Msg::Sessions(Arc::new(vec![view])));
+    press(&mut app, 'g');
+    press(&mut app, 'j');
+    press(&mut app, 'U');
+    let unlock = draw(&app);
+    press(&mut app, 'n');
+    let offer = testutil::root_pull(testutil::pull_state());
+    update(&mut app, Msg::RootPull(Some(offer)));
+    let note = draw(&app);
+    press(&mut app, 'F');
+    let pull = draw(&app);
+    assert_snapshot!(format!("{unlock}\n{note}\n{pull}"));
 }
 
 #[test]

@@ -3,8 +3,31 @@
 
 pub mod history;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The content of [`fake_bwrap`]: it drops the arguments of the outer sandbox of a locked project session. The test command of the lock
+/// (`/bin/sh -c`) succeeds, and each other command runs without a sandbox.
+const FAKE_BWRAP: &str = r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --dev-bind | --ro-bind | --bind) shift 3 ;;
+  --die-with-parent) shift ;;
+  *) break ;;
+  esac
+done
+if [ "$1" = /bin/sh ] && [ "$2" = -c ]; then exit 0; fi
+exec "$@"
+"#;
+
+/// Writes a script `bwrap` in the directory `dir` and returns its path. It
+/// replaces the outer sandbox of a locked project session in a test, because
+/// the real program does not work on each test system.
+pub fn fake_bwrap(dir: &Path) -> PathBuf {
+    let path = dir.join("bwrap");
+    write_executable(&path, FAKE_BWRAP);
+    path
+}
 
 /// Writes the executable file `path` with `content` and mode 755. A test
 /// can then start the file immediately.

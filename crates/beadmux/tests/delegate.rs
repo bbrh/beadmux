@@ -135,6 +135,8 @@ impl Fixture {
         let bd = FAKE_BD.replace("@WS@", &workspace.display().to_string());
         beadmux_testutil::write_executable(base.join("bd"), &bd);
         beadmux_testutil::write_executable(base.join("agent.sh"), FAKE_AGENT);
+        std::fs::create_dir_all(base.join("bin")).expect("bin dir");
+        beadmux_testutil::fake_bwrap(&base.join("bin"));
         std::fs::create_dir_all(base.join("config")).expect("config dir");
         let agent = base.join("agent.sh");
         let config: String = ["claude", "codex", "opencode"]
@@ -181,8 +183,12 @@ impl Fixture {
 
     /// `bdm` with `args` as the operator: without `BDM_SESSION`.
     fn command(&self, args: &[&str]) -> Command {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![self.base.join("bin")];
+        paths.extend(std::env::split_paths(&path));
         let mut command = Command::new(BDM);
         command
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
             .arg("--bd")
             .arg(self.base.join("bd"))
             .args(["--socket", &self.socket, "-C"])

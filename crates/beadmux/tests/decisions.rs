@@ -394,6 +394,7 @@ impl Fixture {
         beadmux_testutil::write_executable(base.join("agent.sh"), FAKE_AGENT);
         std::fs::create_dir_all(base.join("bin")).expect("bin dir");
         beadmux_testutil::write_executable(base.join("bin/gh"), FAKE_GH);
+        beadmux_testutil::fake_bwrap(&base.join("bin"));
         std::fs::create_dir_all(base.join("config")).expect("config dir");
         let agent = base.join("agent.sh");
         let config: String = ["claude", "codex", "opencode"]

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use beadmux_core::expected::PathState;
 use beadmux_core::project_git::{DiffStat, GitStatus, ListedWorktree};
 use beadmux_core::runtime::SessionView;
-use beadmux_core::{AgentStatus, ProjectGit, WorktreeState};
+use beadmux_core::{AgentStatus, LockState, ProjectGit, WorktreeState};
 use ratatui::style::Style;
 use ratatui::text::Span;
 
@@ -416,9 +416,9 @@ fn sandboxes(out: &mut Vec<DocLine>, app: &App) {
             Span::raw(text::pad(&row_label(view), label_width + 2)),
             Span::styled(text::pad(&session.agent, agent_width + 2), theme::dim()),
             match session.sandbox {
+                // Not the sandbox of a bead session, but the lock (8.29).
+                _ if session.is_project() => lock_state(session.root_lock),
                 Some(true) => Span::raw("sandbox"),
-                // A project session never has a sandbox.
-                Some(false) if session.is_project() => Span::styled("no sandbox", theme::dim()),
                 Some(false) => Span::styled("no sandbox", theme::work()),
                 None => Span::styled("sandbox unknown", theme::faint()),
             },
@@ -436,6 +436,16 @@ fn sandboxes(out: &mut Vec<DocLine>, app: &App) {
         }
         out.push(DocLine::new(spans).indented(label_width + agent_width + 4));
     }
+}
+
+/// The lock of the project root of a project session (ARCHITECTURE 8.29):
+/// `locked`, `unlocked`, or `no limit` for a session without this record.
+pub fn lock_state(state: Option<LockState>) -> Span<'static> {
+    let style = match state {
+        Some(LockState::Locked) => theme::dim(),
+        Some(LockState::Unlocked) | None => theme::work(),
+    };
+    Span::styled(LockState::label(state), style)
 }
 
 /// The row of a session in the Agents section: the custom name, else the
@@ -718,7 +728,7 @@ mod tests {
                 "env       ANTHROPIC_API_KEY",
                 "ports     all local ports",
                 "wrapper   limactl shell 'my vm' -- · bdm /opt/bdm/bin/bdm",
-                "project root  claude  no sandbox",
+                "project root  claude  no limit",
                 "bdtest-q7d    claude  sandbox unknown · wrapper unknown",
                 "bdtest-hkd.1  claude  no sandbox · wrapper env A=1",
             ]

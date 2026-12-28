@@ -21,6 +21,11 @@ system_prompt_args = ["-c", "developer_instructions={text_toml}"]
 # sandboxed bead session refuses each mode (see [sandbox]).
 permission_mode_args = ["--sandbox", "{mode}"]
 project_permission_mode = "workspace-write"
+# The sandbox of Codex cannot start inside the outer sandbox of a locked
+# project session (ARCHITECTURE 8.29): with codex-cli 0.180.0 on Linux it
+# fails with "error building bubblewrap command: Read-only file system". bdm
+# gives this mode only together with the outer sandbox.
+locked_permission_mode = "danger-full-access"
 # Codex refuses two models ("cannot be used multiple times").
 model_args = ["--model", "{model}"]
 model_flags = ["--model", "-m"]

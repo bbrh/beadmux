@@ -1,5 +1,6 @@
 //! Test data: a small bead graph, hand-made sessions and a fixed clock.
 
+use beadmux_core::root_pull::{RootPullOffer, RootPullState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,6 +36,28 @@ fn child(id: &str, title: &str, parent: &str) -> Bead {
 }
 
 /// The time `minutes` before [`clock`].
+/// The request of an agent for a pull of the project root.
+pub fn root_pull(state: Result<RootPullState, String>) -> RootPullOffer {
+    RootPullOffer {
+        request: serde_json::from_value(serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000007",
+            "session": "bdm-root-demo",
+            "until": clock(),
+        }))
+        .expect("a request"),
+        state,
+    }
+}
+
+/// A state of the project root that git can pull.
+pub fn pull_state() -> Result<RootPullState, String> {
+    Ok(RootPullState {
+        branch: "main".to_owned(),
+        head: "1234567890abcdef".to_owned(),
+        upstream: "origin/main".to_owned(),
+    })
+}
+
 fn ago(minutes: i64) -> DateTime<Utc> {
     clock() - chrono::TimeDelta::minutes(minutes)
 }
@@ -161,6 +184,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             paths: None,
             start_commit: None,
             root_start: None,
+            root_lock: None,
         },
         status,
         attached: false,
