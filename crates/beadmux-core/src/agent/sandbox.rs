@@ -56,7 +56,8 @@
 //! The Codex profile cannot deny the home directory itself, so it gets a
 //! list of entries ([`SandboxRules::add_deny_read_entries`]). On Linux, a
 //! read path below a denied directory does not open, so the list there has
-//! no directory above a read path.
+//! no directory above a read path. It also has no symbolic link, but the
+//! real path of the link.
 //!
 //! In the `bd` server mode ([`BdServer`]), `bd` connects to its Dolt
 //! server. The repository supplies `metadata.json`, so the server of this
@@ -235,6 +236,11 @@ pub const CREDENTIAL_PATHS: [&str; 12] = [
     ".config/gcloud",
     ".azure",
 ];
+
+/// The directories of the kernel. Each command needs them, so the target of
+/// a symbolic link in them is not denied
+/// ([`SandboxRules::add_deny_read_entries`]).
+const SYSTEM_DIRS: [&str; 2] = ["/dev", "/proc"];
 
 /// The names that Codex 0.180 keeps read-only below each write path
 /// ([`SandboxRules::add_write_file_entries`]).
@@ -666,10 +672,13 @@ impl SandboxRules {
     /// with the denied path. Thus the walk and the credential paths compare
     /// each entry in two forms ([`entry_forms`]).
     ///
-    /// A symbolic link is denied at its own path. A link whose real path
-    /// is, contains or is below the working directory, a read path or a
-    /// write path is not denied: bubblewrap also hides the target of a
-    /// denied link. The rules of the real path still apply to the target.
+    /// With `nested_read`, a symbolic link is denied at its own path.
+    /// Without it, no link is in the list, because bubblewrap cannot mount
+    /// on a link and then no command runs. The list has the real path of the
+    /// link in its place ([`deny_link_targets`]). A link whose real path is,
+    /// contains or is below the working directory, a read path or a write
+    /// path adds no entry. The rules of the real path still apply to the
+    /// target.
     ///
     /// The list is a snapshot, so an entry made after the start is not
     /// denied. Thus each path of [`CREDENTIAL_PATHS`] in `home` is also
@@ -750,6 +759,9 @@ impl SandboxRules {
                     push_unique(&mut entries, text(&path)?);
                 }
             }
+        }
+        if !nested_read {
+            entries = deny_link_targets(entries, leads_to_rule)?;
         }
         self.deny_read_entries = entries;
         Ok(())
@@ -884,6 +896,46 @@ fn push_unique(list: &mut Vec<String>, value: String) {
     if !list.contains(&value) {
         list.push(value);
     }
+}
+
+/// `entries` without the symbolic links, and with the real path of each link
+/// at the end. These links add no real path:
+///
+/// - A link that `leads_to_rule`: the agent needs the target.
+/// - A link to a path at or below another denied path, which hides it.
+/// - A link to a missing path: there is nothing to read, and bubblewrap
+///   possibly cannot make the mount point.
+/// - A link into [`SYSTEM_DIRS`], for example `~/.bash_history` to
+///   `/dev/null`.
+///
+/// It blocks the thread.
+fn deny_link_targets(
+    entries: Vec<String>,
+    leads_to_rule: impl Fn(&Path) -> bool,
+) -> Result<Vec<String>> {
+    let (links, mut entries): (Vec<String>, Vec<String>) = entries
+        .into_iter()
+        .partition(|entry| Path::new(entry).is_symlink());
+    let mut denied: Vec<PathBuf> = entries
+        .iter()
+        .map(|entry| resolve_path(Path::new(entry)))
+        .collect();
+    let mut targets: Vec<PathBuf> = links
+        .iter()
+        .map(Path::new)
+        .filter(|link| link.exists() && !leads_to_rule(link))
+        .map(resolve_path)
+        .filter(|real| !SYSTEM_DIRS.iter().any(|dir| real.starts_with(dir)))
+        .collect();
+    // A directory comes before the paths below it.
+    targets.sort();
+    for real in targets {
+        if !denied.iter().any(|path| real.starts_with(path)) {
+            add(&mut entries, &real)?;
+            denied.push(real);
+        }
+    }
+    Ok(entries)
 }
 
 /// `path`, and its name below the real path ([`resolve_path`]) of its
@@ -2066,9 +2118,7 @@ mod tests {
             path(".zshrc"),
             path("Documents"),
         ];
-        if cfg!(unix) {
-            expected.push(path("link"));
-        }
+        // Not `link`: its target `.ssh` is denied.
         expected.extend([
             path(".config/gh"),
             // Only a write path is below `share`, and a write path below a
@@ -2215,10 +2265,56 @@ mod tests {
             for open in ["project", "dev", "trees", "rust"] {
                 assert!(!denied(open), "{open} with {nested_read}");
             }
-            for closed in ["link", "docs", "broken", "Documents", ".ssh"] {
+            for closed in ["Documents", ".ssh"] {
                 assert!(denied(closed), "{closed} with {nested_read}");
             }
+            for link in ["link", "docs", "broken"] {
+                assert_eq!(denied(link), nested_read, "{link}");
+            }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_nested_read_the_real_path_of_a_symbolic_link_is_denied() {
+        use std::os::unix::fs::symlink;
+        let (dir, home, mut rules) = scratch_home_with_bd();
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        for sub in ["data/photos", "secrets"] {
+            std::fs::create_dir_all(real.join(sub)).unwrap();
+        }
+        // The layout of the native installer of Claude Code.
+        let version = home.join(".local/share/claude/versions/2.1.358");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::write(&version, "x").unwrap();
+        symlink(&version, home.join(".local/bin/claude")).unwrap();
+        // Outside the home directory: two links to one directory, one of
+        // them through a second link, and a link to a path below it.
+        symlink(real.join("data"), home.join("data")).unwrap();
+        symlink("data", home.join("again")).unwrap();
+        symlink(real.join("data/photos"), home.join("a-photos")).unwrap();
+        // A credential path, a missing target and a device.
+        symlink(real.join("secrets"), home.join(".aws")).unwrap();
+        symlink(real.join("absent"), home.join("broken")).unwrap();
+        symlink("/dev/null", home.join(".bash_history")).unwrap();
+        // A credential path that leads to a read path.
+        symlink(".cargo", home.join(".docker")).unwrap();
+        rules.add_deny_read_entries(Some(&home), false).unwrap();
+
+        for entry in &rules.deny_read_entries {
+            assert!(!Path::new(entry).is_symlink(), "{entry}");
+        }
+        let share = home.join(".local/share").to_str().unwrap().to_owned();
+        assert!(rules.deny_read_entries.contains(&share));
+        // The targets are at the end. `.local/share` hides the target of
+        // `claude`.
+        let count = rules.deny_read_entries.len();
+        let expected = ["data", "secrets"].map(|rel| real.join(rel).to_str().unwrap().to_owned());
+        assert_eq!(rules.deny_read_entries[count - 2..], expected);
+        let outside = |entry: &&String| {
+            !Path::new(entry).starts_with(&home) && entry.as_str() != "/elsewhere"
+        };
+        assert_eq!(rules.deny_read_entries.iter().filter(outside).count(), 2);
     }
 
     #[test]

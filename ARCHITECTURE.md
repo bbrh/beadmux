@@ -3155,10 +3155,10 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   `SandboxRules::add_deny_read_entries` replaces a denied path that is the
   working directory or an ancestor of it. For each directory on the path
   down to the working directory, it denies each entry (also hidden files
-  and symbolic links, at the link path) except the next directory on the
-  path. The walk stops at a directory that is a read or write path, for
-  example the project root. An entry that is a read or write path is not
-  denied. In Seatbelt, an entry that contains a read or write path
+  and symbolic links, in Seatbelt at the link path) except the next
+  directory on the path. The walk stops at a directory that is a read or
+  write path, for example the project root. An entry that is a read or
+  write path is not denied. In Seatbelt, an entry that contains a read or write path
   (`~/.config`, `~/Library`) is denied, and the narrower path wins. The
   rule for bubblewrap is below. `bdm` lists the
   directories at each start and resume. A listing error stops the start.
@@ -3216,17 +3216,30 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   are visible, and an entry that is made there after the start is not
   denied. A user definition without `nested_read_systems` gets the walk on
   each system.
-- For bubblewrap, Codex also masks the real path of each denied path
-  (`physical_denials` in `bwrap.rs`, `resolve_denied_path` in
-  `protocol/src/permissions/protected_targets.rs`), so a denied symbolic
-  link also hides its target. A link in a listed directory can go
-  to a path that the agent needs, for example `~/project` to the project
-  root. Thus `add_deny_read_entries` does not deny a symbolic link whose
-  real path is, contains or is below the working directory, a read path
-  or a write path. The rule applies on each system. The rules of the real
-  path apply to the target of the link. Nobody checked the two rules of
-  the source in a real session: the write path below a denied directory,
-  and the hidden target of a denied link.
+- bubblewrap cannot mount on a symbolic link. In a check with Codex 0.180.0
+  and bubblewrap 0.12.0, a `deny` entry for a link stopped each command:
+  `bwrap: Can't mount on symlink destination <link>`. Thus without
+  `nested_read` the list has no symbolic link. `deny_link_targets` removes
+  each link, also a credential path that is a link, and adds its real path.
+  It adds no real path in these cases: a denied path contains it (for
+  example `~/.local/share` above the target of `~/.local/bin/claude`), it
+  does not exist (there is nothing to read, and bubblewrap possibly cannot
+  make the mount point), or it is in `/dev` or `/proc` (`SYSTEM_DIRS`),
+  because each command needs these directories and `~/.bash_history` is
+  frequently a link to `/dev/null`. The text of a link stays readable. With
+  `nested_read`, the list has the link path.
+- A link in a listed directory can go to a path that the agent needs, for
+  example `~/project` to the project root. Thus `add_deny_read_entries`
+  adds no entry for a symbolic link whose real path is, contains or is
+  below the working directory, a read path or a write path. This rule
+  applies on each system. The rules of the real path apply to the target
+  of the link.
+- A real path outside the home directory is also denied, so a link
+  `~/.local/bin/python` hides `/usr/bin/python3`. `agent.sandbox_read` with
+  the link prevents this. `bdm doctor` does not name the links: most
+  targets are below a denied directory and need no action, and
+  docs/sandbox.md gives the limit. Nobody checked the rule of the source
+  for a write path below a denied directory in a real session.
 - On Linux, the sandbox helper of Codex runs bubblewrap, and the command
   in bubblewrap is the Codex program again (`std::env::current_exe()` in
   `linux-sandbox/src/linux_run_main.rs`). This inner program sets the
