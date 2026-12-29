@@ -27,6 +27,9 @@ pub enum ResultState {
     /// The entry is not a regular file with one hard link, for example a
     /// symbolic link. `bdm result` refuses such an entry.
     Unsafe,
+    /// The result file is the file of before the fix that the worker got
+    /// ([`deliver`](super::deliver)).
+    Old,
     /// The result file has text.
     Present,
 }
@@ -106,6 +109,8 @@ pub enum WorkerOutcome {
     EmptyResult,
     /// The entry at the place of the result file is not a regular file.
     UnsafeResult,
+    /// The worker wrote no new result file after it got a fix.
+    OldResult,
     /// The worker did not close its bead.
     BeadNotClosed {
         /// The status of the bead in `bd`.
@@ -146,6 +151,7 @@ impl WorkerOutcome {
             Self::MissingResult => "missing_result",
             Self::EmptyResult => "empty_result",
             Self::UnsafeResult => "unsafe_result",
+            Self::OldResult => "old_result",
             Self::BeadNotClosed { .. } => "bead_not_closed",
             Self::UnknownWorktree => "unknown_worktree",
             Self::Uncommitted { .. } => "uncommitted",
@@ -171,6 +177,7 @@ impl fmt::Display for WorkerOutcome {
             Self::MissingResult => write!(f, "the worker wrote no result file"),
             Self::EmptyResult => write!(f, "the result file of the worker is empty"),
             Self::UnsafeResult => write!(f, "the result file of the worker is not a regular file"),
+            Self::OldResult => write!(f, "the worker wrote no new result file after the fix"),
             Self::BeadNotClosed { status } => write!(
                 f,
                 "the worker did not close the bead (status {})",
@@ -207,6 +214,7 @@ pub fn classify(facts: &WorkerFacts) -> WorkerOutcome {
         ResultState::Missing => return WorkerOutcome::MissingResult,
         ResultState::Empty => return WorkerOutcome::EmptyResult,
         ResultState::Unsafe => return WorkerOutcome::UnsafeResult,
+        ResultState::Old => return WorkerOutcome::OldResult,
         ResultState::Present => {}
     }
     if facts.bead_status != BeadStatus::Closed {
@@ -304,6 +312,7 @@ mod tests {
             (ResultState::Missing, WorkerOutcome::MissingResult),
             (ResultState::Empty, WorkerOutcome::EmptyResult),
             (ResultState::Unsafe, WorkerOutcome::UnsafeResult),
+            (ResultState::Old, WorkerOutcome::OldResult),
         ] {
             let facts = WorkerFacts { result, ..good() };
             let outcome = classify(&facts);
@@ -387,6 +396,7 @@ mod tests {
             WorkerOutcome::MissingResult,
             WorkerOutcome::EmptyResult,
             WorkerOutcome::UnsafeResult,
+            WorkerOutcome::OldResult,
             WorkerOutcome::BeadNotClosed {
                 status: BeadStatus::InProgress,
             },

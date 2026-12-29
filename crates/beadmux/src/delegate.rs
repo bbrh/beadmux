@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, bd_actor};
+use beadmux_core::delegate::deliver::{DeliverHost, ReviewRequest, ReviewSession, SessionResult};
 use beadmux_core::delegate::{
     ApplyPlan, ApplyReport, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
     ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore,
@@ -24,6 +25,7 @@ use beadmux_core::delegate::{
 };
 use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::runtime::{Runtime, StartOptions};
+use beadmux_core::worktree::review_base;
 use beadmux_core::{
     BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, WorktreeState,
 };
@@ -31,7 +33,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::cli::result::{ResultError, read_result};
+use crate::cli::result::{ResultError, read_result, read_result_file};
 use crate::context::{AgentCli, AppContext, check_agent_start};
 use crate::promotion::read_for_session;
 
@@ -1040,6 +1042,92 @@ impl WorkerHost for RuntimeHost<'_> {
             .send_prompt(session, text)
             .await
             .map_err(|error| error.to_string())
+    }
+}
+
+/// Starts and reads the review sessions of a deliver run. The session of a
+/// worker of the source run is still a helper session of the coordinator of
+/// that run. `bdm` finds, reads and prompts a session by its name, so the
+/// owner makes no difference here.
+impl DeliverHost for RuntimeHost<'_> {
+    async fn start_review(&self, request: ReviewRequest<'_>) -> Result<ReviewSession, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        // Only a helper session gets a result file.
+        let Some(owner) = self.owner.clone() else {
+            return Err("the deliver run has no coordinator session".to_owned());
+        };
+        let review = runtime
+            .branch_review(request.branch, Some(request.base))
+            .await
+            .map_err(|error| error.to_string())?;
+        if review.head_oid != request.commit {
+            return Err(format!(
+                "the branch {} is at the commit {}, not at the commit {}",
+                request.branch, review.head_oid, request.commit
+            ));
+        }
+        let mut options = worker_options(
+            request.agent,
+            self.size,
+            Some(owner),
+            StartValues::default(),
+        );
+        // A review session always gets its own detached worktree.
+        options.worktree = None;
+        // The proposal can have more than one bead, so the session gets none.
+        let started = runtime
+            .start_branch_review("", &review, options)
+            .await
+            .map_err(|error| error.to_string())?;
+        let name = started.view.session.name;
+        if let Some(status) = exited_at_once(runtime, &name).await {
+            return Err(format!("the agent in {name} exited at once: {status}"));
+        }
+        let found = self.review_session(&name).await;
+        found.ok_or_else(|| format!("bdm does not find the session {name} after its start"))
+    }
+
+    async fn review_session(&self, session: &str) -> Option<ReviewSession> {
+        let runtime = self.runtime?;
+        self.refresh(runtime).await;
+        let record = runtime.find_session(session)?.session;
+        if record.name != session {
+            return None;
+        }
+        let (pull_request, base, commit) = match (record.branch_review, record.review) {
+            (Some(review), _) => {
+                let base = review_base(self.project_root, &review.base, &review.head_oid).await;
+                let base = base.inspect_err(|error| {
+                    tracing::warn!(session, %error, "cannot read the base of a review");
+                });
+                (None, Some(base.ok()?), review.head_oid)
+            }
+            (None, Some(review)) => (Some(review.number), None, review.head_oid),
+            (None, None) => return None,
+        };
+        Some(ReviewSession {
+            session: record.name,
+            agent: record.agent,
+            model: record.model,
+            pull_request,
+            base,
+            commit,
+        })
+    }
+
+    async fn result(&self, session: &str) -> SessionResult {
+        let path = self.paths.session_result_file(session);
+        let dir = self.paths.session_result_dir(session);
+        let read = tokio::task::spawn_blocking(move || read_result_file(&dir)).await;
+        let (text, modified) = match read {
+            Ok(Ok((text, modified))) => (Some(text), Some(modified.into())),
+            Ok(Err(_)) | Err(_) => (None, None),
+        };
+        SessionResult {
+            path,
+            modified,
+            text,
+        }
     }
 }
 

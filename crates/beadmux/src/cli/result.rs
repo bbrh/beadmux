@@ -15,6 +15,7 @@ use std::io::{self, Read as _, Write};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use anyhow::Context as _;
 use beadmux_core::paths::RESULT_FILE_NAME;
@@ -95,6 +96,11 @@ impl std::error::Error for ResultError {}
 /// Reads the result file in the result directory `dir`. Bytes that are not
 /// UTF-8 become U+FFFD.
 pub(crate) fn read_result(dir: &Path) -> Result<String, ResultError> {
+    read_result_file(dir).map(|(text, _)| text)
+}
+
+/// The text of [`read_result`] and the time of the last change of the file.
+pub(crate) fn read_result_file(dir: &Path) -> Result<(String, SystemTime), ResultError> {
     let path = dir.join(RESULT_FILE_NAME);
     // `O_NOFOLLOW` refuses a symbolic link only in the last component of a
     // path, so the directory and the file open one at a time.
@@ -126,7 +132,8 @@ pub(crate) fn read_result(dir: &Path) -> Result<String, ResultError> {
     if bytes.len() > RESULT_LIMIT {
         return Err(ResultError::TooLarge(path));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let modified = meta.modified().map_err(io_error(&path))?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), modified))
 }
 
 /// The error of the open of `path`, the result directory (`dir`) or the
@@ -186,6 +193,9 @@ mod tests {
         // A new result replaces the file.
         std::fs::write(&file, "No findings.\n").unwrap();
         assert_eq!(read_result(&dir).unwrap(), "No findings.\n");
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let expected = ("No findings.\n".to_owned(), time);
+        assert_eq!(read_result_file(&dir).unwrap(), expected);
         // A file of exactly the limit is not too large.
         std::fs::write(&file, "x".repeat(RESULT_LIMIT)).unwrap();
         assert_eq!(read_result(&dir).unwrap().len(), RESULT_LIMIT);

@@ -24,6 +24,7 @@ use std::path::Path;
 use beadmux_beads::Bead;
 use chrono::{DateTime, Utc};
 
+use super::check_active;
 use super::record::{
     BaseRevision, Hold, HoldKind, NewProposal, PendingMove, ProposalBead, ProposalRecord,
     ProposalStore,
@@ -186,6 +187,7 @@ fn verified(run: &RunRecord, id: &str) -> Option<ProposalBead> {
         verified: commit.to_ascii_lowercase(),
         integrated: None,
         commits: Vec::new(),
+        fix: None,
     })
 }
 
@@ -346,18 +348,6 @@ pub async fn integrate<R: Runner>(
         })
         .await?;
     Ok(IntegrationReport { proposal, result })
-}
-
-fn check_active(run: &RunRecord) -> Result<()> {
-    let id = run.id.clone();
-    if run.mode != RunMode::Deliver {
-        return Err(DelegateError::NotDeliverRun { id });
-    }
-    match run.state {
-        RunState::Active => Ok(()),
-        RunState::Paused => Err(DelegateError::RunPaused { id }),
-        RunState::HandedOff => Err(DelegateError::RunEnded { id }),
-    }
 }
 
 /// Writes the record of a step that stopped after the move of the branch.

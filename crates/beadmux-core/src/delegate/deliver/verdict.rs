@@ -80,6 +80,11 @@ pub enum NotReadyReason {
         /// The commit of the branch. `None`: the branch does not exist.
         found: Option<String>,
     },
+    /// The worker of a bead got a fix, and no verify passed after it.
+    FixNotVerified {
+        /// The bead id.
+        bead: String,
+    },
     /// The proposal has a hold.
     Hold {
         /// The kind of the hold.
@@ -168,6 +173,7 @@ impl NotReadyReason {
             Self::NoBead => "no_bead",
             Self::BeadNotIntegrated { .. } => "bead_not_integrated",
             Self::BranchMoved { .. } => "branch_moved",
+            Self::FixNotVerified { .. } => "fix_not_verified",
             Self::Hold { .. } => "hold",
             Self::ReviewMissing => "review_missing",
             Self::ReviewStale { .. } => "review_stale",
@@ -208,6 +214,9 @@ impl fmt::Display for NotReadyReason {
             Self::BranchMoved {
                 bead, found: None, ..
             } => write!(f, "the session branch of the bead {bead} does not exist"),
+            Self::FixNotVerified { bead } => {
+                write!(f, "the fix of the bead {bead} is not verified")
+            }
             Self::Hold { kind, detail } => write!(f, "hold ({}): {detail}", kind.as_str()),
             Self::ReviewMissing => write!(f, "the proposal has no review"),
             Self::ReviewStale { session, commit } => write!(
@@ -341,7 +350,23 @@ fn bead_reasons(input: &VerdictInput<'_>, reasons: &mut Vec<NotReadyReason>) {
                 found: found.cloned(),
             });
         }
+        if entry.fix_open() {
+            reasons.push(NotReadyReason::FixNotVerified {
+                bead: entry.bead.clone(),
+            });
+        }
     }
+}
+
+/// The last review of the present head whose session is not in `authors`.
+/// This review decides.
+pub(super) fn current_review<'a>(
+    proposal: &'a ProposalRecord,
+    authors: &BTreeSet<&str>,
+) -> Option<&'a ReviewEvidence> {
+    proposal.reviews.iter().rev().find(|review| {
+        proposal.is_head(&review.commit) && !authors.contains(review.session.as_str())
+    })
 }
 
 fn review_reason(input: &VerdictInput<'_>) -> Option<NotReadyReason> {
@@ -361,11 +386,7 @@ fn review_reason(input: &VerdictInput<'_>) -> Option<NotReadyReason> {
         });
     };
     let authors = participants(&[input.source, input.run]);
-    let independent = current
-        .iter()
-        .rev()
-        .find(|review| !authors.contains(review.session.as_str()));
-    let Some(review) = independent else {
+    let Some(review) = current_review(proposal, &authors) else {
         return Some(NotReadyReason::ReviewNotIndependent {
             session: last_current.session.clone(),
         });
@@ -421,8 +442,8 @@ mod tests {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::super::record::{
-        BaseRevision, Finding, Hold, PROPOSAL_VERSION, ProposalBead, Publication, Severity,
-        proposal_branch,
+        BaseRevision, BeadFix, Finding, Hold, PROPOSAL_VERSION, ProposalBead, Publication,
+        Severity, proposal_branch,
     };
     use super::*;
     use crate::delegate::run::{
@@ -535,6 +556,7 @@ mod tests {
             verified: oid(commit),
             integrated: Some(oid(commit)),
             commits: vec![oid(commit)],
+            fix: None,
         };
         let mut source = run("run-0000000a", RunMode::Implement, "bdm-root-a");
         source
@@ -688,6 +710,19 @@ mod tests {
                     w.branch_heads.remove("x.2");
                 },
                 &["branch_moved"],
+            ),
+            (
+                "a fix without a verify",
+                |w| {
+                    w.proposal.beads[0].fix = Some(BeadFix {
+                        findings: vec![1],
+                        checks: Vec::new(),
+                        old_result: None,
+                        sent_at: now(),
+                        verified: false,
+                    });
+                },
+                &["fix_not_verified"],
             ),
             (
                 "a hold",
