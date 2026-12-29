@@ -706,11 +706,18 @@ pub struct ApplyReport {
     pub run: RunRecord,
 }
 
+/// Only a plan run has a proposal of new beads.
+pub fn check_plan_mode(run: &RunRecord) -> Result<()> {
+    match run.mode {
+        RunMode::Plan => Ok(()),
+        RunMode::Implement => Err(DelegateError::NotPlanRun { id: run.id.clone() }),
+        RunMode::Deliver => Err(DelegateError::DeliverRun { id: run.id.clone() }),
+    }
+}
+
 /// A proposal needs a plan run that is not ended.
 fn check_plan_run(run: &RunRecord) -> Result<()> {
-    if run.mode != RunMode::Plan {
-        return Err(DelegateError::NotPlanRun { id: run.id.clone() });
-    }
+    check_plan_mode(run)?;
     match run.state {
         RunState::HandedOff => Err(DelegateError::RunEnded { id: run.id.clone() }),
         RunState::Active | RunState::Paused => Ok(()),
@@ -774,9 +781,7 @@ pub async fn preview(
     text: &str,
 ) -> Result<ApplyPlan> {
     let run = store.load_async(id).await?;
-    if run.mode != RunMode::Plan {
-        return Err(DelegateError::NotPlanRun { id: run.id });
-    }
+    check_plan_mode(&run)?;
     plan(&Proposal::parse(text)?, &run, &beads.list_all().await?)
 }
 
@@ -932,6 +937,7 @@ mod tests {
             let store = RunStore::new(dir.path().join("runs"));
             let new = NewRun {
                 mode,
+                source_run: None,
                 goal: "Plan the epic.".to_owned(),
                 scope,
                 limits: RunLimits {
@@ -1636,6 +1642,26 @@ text = "  "
             .unwrap();
         let problem = one_problem(world.plan("[[bead]]\nkey = \"a\"\ntitle = \"T\"\n").await);
         assert!(problem.contains("bd does not have this bead"), "{problem}");
+    }
+
+    #[tokio::test]
+    async fn a_deliver_run_takes_no_proposal_of_beads() {
+        let text = "[[bead]]\nkey = \"a\"\ntitle = \"T\"\n";
+        let world = World::new(RunMode::Deliver, epic_scope());
+        let count = world.all().await.len();
+        let (store, beads, run) = (&world.store, &world.beads, world.run.as_str());
+        for result in [
+            world.apply(text).await.map(|_| ()),
+            propose(store, beads, run, text).await.map(|_| ()),
+            preview(store, beads, run, text).await.map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(DelegateError::DeliverRun { ref id }) if id == run),
+                "{result:?}"
+            );
+        }
+        assert_eq!(world.all().await.len(), count);
+        assert_eq!(read_proposal(store, run).await.unwrap(), None);
     }
 
     #[tokio::test]

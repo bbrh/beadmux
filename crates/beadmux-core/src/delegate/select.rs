@@ -149,6 +149,8 @@ pub enum HoldReason {
     },
     /// The run is a plan run.
     PlanMode,
+    /// The run is a deliver run, and a deliver run starts no bead.
+    DeliverMode,
     /// The operator paused the run.
     RunPaused,
     /// The run is ended.
@@ -188,6 +190,7 @@ impl HoldReason {
             Self::NotReady => "not_ready",
             Self::AttemptsSpent { .. } => "attempts_spent",
             Self::PlanMode => "plan_mode",
+            Self::DeliverMode => "deliver_mode",
             Self::RunPaused => "run_paused",
             Self::RunEnded => "run_ended",
             Self::Overlap { .. } => "overlap",
@@ -237,6 +240,7 @@ impl fmt::Display for HoldReason {
                 write!(f, "the bead had all {attempts} attempts of the run")
             }
             Self::PlanMode => write!(f, "a plan run starts no worker"),
+            Self::DeliverMode => write!(f, "a deliver run starts no work on a bead"),
             Self::RunPaused => write!(f, "the run is paused"),
             Self::RunEnded => write!(f, "the run is ended"),
             Self::Overlap { with, area } => {
@@ -331,6 +335,7 @@ pub fn select(input: &SelectInput<'_>) -> Selection {
     let stop = match (run.mode, run.state) {
         (_, RunState::HandedOff) => Some(HoldReason::RunEnded),
         (RunMode::Plan, _) => Some(HoldReason::PlanMode),
+        (RunMode::Deliver, _) => Some(HoldReason::DeliverMode),
         (_, RunState::Paused) => Some(HoldReason::RunPaused),
         (RunMode::Implement, RunState::Active) => None,
     };
@@ -515,6 +520,7 @@ mod tests {
             version: RUN_VERSION,
             id: "run-0123abcd".to_owned(),
             mode: RunMode::Implement,
+            source_run: None,
             state: RunState::Active,
             goal: "Do the epic.".to_owned(),
             scope: RunScope {
@@ -808,6 +814,7 @@ mod tests {
             (RunMode::Plan, RunState::Active, HoldReason::PlanMode),
             (RunMode::Plan, RunState::Paused, HoldReason::PlanMode),
             (RunMode::Plan, RunState::HandedOff, HoldReason::RunEnded),
+            (RunMode::Deliver, RunState::Active, HoldReason::DeliverMode),
         ] {
             let mut run = run(8, 2);
             (run.mode, run.state) = (mode, state);
@@ -987,6 +994,7 @@ mod tests {
             HoldReason::NotReady,
             HoldReason::AttemptsSpent { attempts: 2 },
             HoldReason::PlanMode,
+            HoldReason::DeliverMode,
             HoldReason::RunPaused,
             HoldReason::RunEnded,
             HoldReason::Overlap {

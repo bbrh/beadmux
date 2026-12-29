@@ -143,6 +143,7 @@ mod tests {
         let store = RunStore::for_workspace(&env.paths, &env.workspace);
         let new = NewRun {
             mode,
+            source_run: None,
             goal: "Make the list command.".to_owned(),
             scope: RunScope {
                 epic: Some("t-e".to_owned()),
