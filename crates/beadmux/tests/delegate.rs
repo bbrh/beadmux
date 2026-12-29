@@ -3,6 +3,7 @@
 //! a run. The tests never start a real agent CLI.
 
 use std::io::Write;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,6 +25,7 @@ const ACTOR: &str = "Operator";
 const COORDINATOR: &str = "bdm-root-project";
 
 static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
+static NEXT_CALL: AtomicUsize = AtomicUsize::new(0);
 
 /// Answers `where`, `version`, `list`, `ready`, `show`, `update`, `dep` and
 /// `create` like `bd`. `@WS@` is the workspace. The file `bead-<id>.json`
@@ -76,7 +78,8 @@ esac
 "#;
 
 /// Answers `--version`, and `session list` with an empty list. Else writes
-/// its arguments, and echoes input lines.
+/// its arguments, and echoes input lines. The line `run <file>` runs the
+/// script `<file>` as a child of the agent.
 const FAKE_AGENT: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
 if [ "$1" = "session" ]; then exit 0; fi
@@ -85,7 +88,10 @@ mkdir -p "$dir"
 for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDM_SESSION.tmp"
 mv "$dir/$BDM_SESSION.tmp" "$dir/$BDM_SESSION"
 echo "fake agent ready"
-while IFS= read -r line; do echo "got: $line"; done
+while IFS= read -r line; do
+  case "$line" in "run "*) sh "${line#run }" ;; esac
+  echo "got: $line"
+done
 "#;
 
 /// Says that no tmux server runs. Without a tmux that answers, `bdm` takes
@@ -241,6 +247,65 @@ impl Fixture {
         stdin.write_all(input.as_bytes()).expect("write stdin");
         drop(stdin);
         child.wait_with_output().expect("wait for bdm")
+    }
+
+    /// `bdm` with `args` as a child of the agent in the pane of `session`,
+    /// with the value `caller` of `BDM_SESSION`. `None` removes the variable.
+    fn bdm_in_pane(&self, session: &str, caller: Option<&str>, args: &[&str]) -> Output {
+        let quote = |text: &std::ffi::OsStr| {
+            let text = text.to_str().expect("utf-8");
+            format!("'{}'", text.replace('\'', r"'\''"))
+        };
+        let command = self.command(args);
+        let mut script = String::new();
+        for (name, value) in command.get_envs() {
+            let name = name.to_str().expect("utf-8");
+            script += &match value {
+                Some(value) => format!("export {name}={}\n", quote(value)),
+                None => format!("unset {name}\n"),
+            };
+        }
+        if let Some(caller) = caller {
+            script += &format!("export BDM_SESSION='{caller}'\n");
+        }
+        script += &quote(command.get_program());
+        for arg in command.get_args() {
+            script += &format!(" {}", quote(arg));
+        }
+        let n = NEXT_CALL.fetch_add(1, Ordering::SeqCst);
+        let file = |name: &str| self.base.join(format!("call-{n}.{name}"));
+        let path = |name: &str| quote(file(name).as_os_str());
+        script += &format!(
+            " > {} 2> {} < /dev/null\necho $? > {}\nmv {} {}\n",
+            path("out"),
+            path("err"),
+            path("tmp"),
+            path("tmp"),
+            path("status"),
+        );
+        std::fs::write(file("sh"), script).expect("script");
+        let line = format!("run {}", file("sh").display());
+        let target = format!("={session}:");
+        for keys in [&["-l", &line][..], &["Enter"]] {
+            let status = tmux(&self.socket)
+                .args(["send-keys", "-t", &target])
+                .args(keys)
+                .status()
+                .expect("send keys");
+            assert!(status.success());
+        }
+        let deadline = Instant::now() + 4 * WAIT;
+        while !file("status").exists() {
+            assert!(Instant::now() < deadline, "no result of {args:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let code = std::fs::read_to_string(file("status")).expect("status");
+        let code: i32 = code.trim().parse().expect("exit status");
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: std::fs::read(file("out")).expect("stdout"),
+            stderr: std::fs::read(file("err")).expect("stderr"),
+        }
     }
 
     fn bdm_ok(&self, args: &[&str]) -> String {
@@ -1111,4 +1176,66 @@ fn a_project_can_turn_the_delegated_runs_off() {
     );
     stdout_of(&output, &["start", "t-e.1"]);
     assert_eq!(fx.session("bdm-t-e_1")["owner"], COORDINATOR);
+}
+
+#[test]
+fn a_caller_with_an_unknown_session_name_is_not_the_operator() {
+    let fx = Fixture::new();
+    let unknown = "BDM_SESSION has the name \"bdm-nope\"";
+    let implement = [
+        "delegate",
+        "implement",
+        "--epic",
+        "t-e",
+        "--yes",
+        "--size",
+        SIZE,
+    ];
+    assert_refused(&fx.bdm_from("bdm-nope", &implement), unknown);
+    assert!(fx.sessions().is_empty());
+    assert_eq!(fx.bdm_ok(&["delegate", "status", "--json"]), "null\n");
+
+    run_record(&fx, RunMode::Plan);
+    let propose = ["delegate", "propose", "--file", "-"];
+    let output = fx.bdm_from_with_input("bdm-nope", &propose, PROPOSAL);
+    assert_refused(&output, unknown);
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
+    stdout_of(&output, &propose);
+    let output = fx.bdm_from("bdm-nope", &["delegate", "apply", "--yes"]);
+    assert_refused(&output, unknown);
+    assert!(fx.writes().is_empty());
+}
+
+#[test]
+fn an_agent_that_changes_bdm_session_is_not_the_operator() {
+    let fx = Fixture::new();
+    fx.bdm_ok(&["start", "t-9", "--no-worktree", "--size", SIZE]);
+    let worker = "bdm-t-9";
+    fx.argv(worker);
+    let implement = ["delegate", "implement", "--epic", "t-e", "--yes"];
+    let output = fx.bdm_in_pane(worker, None, &implement);
+    assert_refused(&output, "This command runs in the agent session bdm-t-9");
+    assert_eq!(fx.bdm_ok(&["delegate", "status", "--json"]), "null\n");
+
+    let plan = ["delegate", "plan", "--epic", "t-e", "--yes", "--size", SIZE];
+    fx.bdm_ok(&plan);
+    fx.argv(COORDINATOR);
+    let file = fx.base.join("proposal.toml");
+    std::fs::write(&file, PROPOSAL).expect("proposal file");
+    let file = file.display().to_string();
+    let propose = ["delegate", "propose", "--file", &file];
+    let apply = ["delegate", "apply", "--yes"];
+    let writes = fx.writes();
+
+    // The worker is not the coordinator, also with its name.
+    let output = fx.bdm_in_pane(worker, Some(COORDINATOR), &propose);
+    assert_refused(&output, "This command runs in the agent session bdm-t-9");
+    // The coordinator without its name is still the coordinator.
+    let output = fx.bdm_in_pane(COORDINATOR, None, &propose);
+    stdout_of(&output, &propose);
+    let output = fx.bdm_in_pane(COORDINATOR, None, &apply);
+    assert_refused(&output, "This command runs in the coordinator session");
+    let output = fx.bdm_in_pane(worker, None, &apply);
+    assert_refused(&output, "This command runs in the agent session bdm-t-9");
+    assert_eq!(fx.writes(), writes);
 }

@@ -6,9 +6,10 @@
 //! `verify`, `retry`, `escalate` and `handoff`. The operator starts a deliver
 //! run with `deliver` and refuses its proposal with `reject`. Its coordinator
 //! runs `integrate`, `review`, `findings`, `fix`, `check`, `summary` and
-//! `publish`, and also `verify`, `escalate` and `handoff`. `BDM_SESSION` of this
-//! process gives the caller. An agent session cannot run a command of the
-//! operator, and only the coordinator of the run can run its steps.
+//! `publish`, and also `verify`, `escalate` and `handoff`. The agent pane that
+//! runs this process gives the caller. Without an agent pane, `BDM_SESSION`
+//! gives it. An agent session cannot run a command of the operator, and only
+//! the coordinator of the run can run its steps.
 //!
 //! Text for an agent comes from a file or from stdin, never from an
 //! argument, as for `bdm send`.
@@ -575,7 +576,9 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         DelegateCommand::Propose { file } => {
             let text = read_proposal_file(&file).await?;
             let (store, run) = delegation.open_run().await?;
-            delegation.require_coordinator(&run, "give a proposal")?;
+            delegation
+                .require_coordinator(&run, "give a proposal")
+                .await?;
             let plan = propose(&store, delegation.beads, &run.id, &text).await?;
             println!("bdm has the proposal. It wrote no bead.");
             print_untrusted(&plan.summary())?;
@@ -584,7 +587,9 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Dispatch { beads, size, json } => {
             let (store, run) = delegation.open_run().await?;
-            delegation.require_coordinator(&run, "start workers")?;
+            delegation
+                .require_coordinator(&run, "start workers")
+                .await?;
             let size = size.unwrap_or_else(PaneSize::of_terminal);
             let host = delegation.host(&run, (size.cols, size.rows));
             let steps = steps(&delegation, &store, &host);
@@ -1284,7 +1289,7 @@ async fn verify(
 /// `bdm delegate retry`.
 async fn retry(delegation: &Delegation<'_>, bead: &str, text: &str) -> anyhow::Result<ExitCode> {
     let (store, run) = delegation.open_run().await?;
-    delegation.require_coordinator(&run, "send a retry")?;
+    delegation.require_coordinator(&run, "send a retry").await?;
     let host = delegation.host(&run, (0, 0));
     let steps = steps(delegation, &store, &host);
     match steps.retry(&run.id, bead, text, Utc::now()).await? {
