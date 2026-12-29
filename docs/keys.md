@@ -16,11 +16,10 @@ Press `?` in `bdm` to see and search these keys.
 | `s` | Select the next sort mode of the beads: `default`, `priority`, `updated`, `created`, then `default` again. `bdm` keeps the sort mode for the next start of the workspace. A change of the setting `beads.sort` replaces the kept sort mode. See [The sort modes](#the-sort-modes) |
 | `M` | Show your pull requests or those of all authors in the section `Pull requests` and in the Activity panel |
 | `n` `N` | Go to the next or previous agent that waits for input |
-| `Alt-Tab` | Go to the agent, the terminal, the [map of the beads](guide.md#the-map-of-the-beads), the [Activity panel](#the-activity-panel) or the [Deployments panel](#the-deployments-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
+| `Alt-Tab` | Go to the agent, the terminal, the [Activity panel](#the-activity-panel) or the [Deployments panel](#the-deployments-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `d` | Show the diff in the right panel: of the selected pull request (`gh pr diff`), or of the branch of the selected agent with a worktree (`git diff <base>...HEAD`). In the diff view: `j` `k` scroll one line, `g` `G` go to the start or the end, `]` `[` go to the next or previous file, `d` or `Esc` closes the view. The view also closes when the selection changes |
-| `Enter` on `◇ Map of the beads` | Give the focus to the map of the beads in the right panel. In the focus: `h` `j` `k` `l` or the arrows go to the nearest bead in a direction, `Enter` selects the highlighted bead in the tree (then `Alt-Tab` goes back to the map), `r` makes a new layout of all beads, `Esc` or the exit key (`Ctrl-q`) ends the focus. A click on a bead of the map highlights it. `t` starts or ends the time mode, which shows the beads of one day with events. In the time mode: `[` `]` go one day with events back or forward, `Home` `End` go to the first or the last day with events, the arrows go only to the beads that the day shows, `Esc` or the exit key ends the time mode, and `r` does nothing. See [The map of the beads](guide.md#the-map-of-the-beads) |
 | `Enter` on `◷ Activity` | Give the focus to the [Activity panel](#the-activity-panel) |
 | `Enter` on `▲ Deployments` | Give the focus to the [Deployments panel](#the-deployments-panel). The row shows only in a project with a link to a Vercel project |
 | `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
@@ -298,23 +297,24 @@ digit, for example `keybind = cmd+1=esc:1` in Ghostty or
 
 ## The last pane
 
-`Alt-Tab` goes to the agent, the terminal, the map of the beads, the
+`Alt-Tab` goes to the agent, the terminal, the
 Activity panel or the Deployments panel that you used before the current
 one. `Alt-Tab` on a desktop goes to the last window in the same way. A
 second `Alt-Tab` goes back. Thus `Alt-Tab` changes between two of them, for
-example two agents, an agent and a terminal, or an agent and the map.
+example two agents, an agent and a terminal, or an agent and the
+Activity panel.
 
-- An agent, a terminal, the map, the Activity panel or the Deployments
+- An agent, a terminal, the Activity panel or the Deployments
   panel counts as used in two cases. You select its row with a key that
   does not move the selection by rows. Or you press such a key on its row.
   Examples are `Enter`, `Tab`, `n`, `g` and a click. The rows that `j` `k`,
   the arrows and the wheel only pass do not count. A mouse event that does
   nothing, for example a right click, does not count.
 - For an agent or a terminal, `Alt-Tab` selects the row and shows the
-  Agent view. It expands the parents of a collapsed bead. For the map,
+  Agent view. It expands the parents of a collapsed bead. For
   the Activity panel or the Deployments panel, `Alt-Tab` selects its row
   and shows it in the right panel.
-- When an agent, a terminal, the map, the Activity panel or the
+- When an agent, a terminal, the Activity panel or the
   Deployments panel has the focus, the focus goes with the selection. The
   agent does not get the key.
 - `Alt-Tab` skips an agent that exited, a terminal that ended, and a row
@@ -338,12 +338,12 @@ A second `Ctrl-z` shows the two panels again.
 
 - The right panel is the active panel while it has the keys: during the
   focus on an agent or a terminal, in the diff view, and during the focus
-  on the map of the beads, the Activity panel or the Deployments panel. In
+  on the Activity panel or the Deployments panel. In
   all other conditions, the tree panel is the active panel.
 - In the full-screen mode, the keys work as on a screen of less than 100
   columns. `Tab` shows the other panel on the full screen. In the right
   panel, `Tab` changes the view first, and `Esc` goes back to the tree
-  panel. On the map of the beads, in the Activity panel or in the
+  panel. In the Activity panel or in the
   Deployments panel, `Tab` ends the focus and shows the tree panel. `Enter`
   on an agent shows the right panel and gives the focus to the agent. The
   mode stays on until the next `Ctrl-z`.
@@ -369,7 +369,7 @@ mode, the panel stays in `bdm`, with its status bar and its keys.
 
 | Mouse | Action |
 | --- | --- |
-| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal, the map, `◷ Activity`, `▲ Deployments` or a pull request. A click never starts an agent |
+| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal, `◷ Activity`, `▲ Deployments` or a pull request. A click never starts an agent |
 | Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |

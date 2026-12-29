@@ -102,8 +102,7 @@ fn navigation_keys_move_collapse_and_expand() {
         "the start row"
     );
     press(&mut app, 'j');
-    assert!(app.map_selected(), "the row of the map");
-    press(&mut app, 'j');
+    assert!(app.activity_selected(), "the row of Activity");
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'h');
@@ -176,8 +175,8 @@ fn shift_up_and_down_move_13_rows() {
     press(&mut app, 'J');
     assert_eq!(
         selected(&app),
-        rows[9],
-        "the title, start, map and Activity rows are above the beads"
+        rows[10],
+        "the title, start and Activity rows are above the beads"
     );
     press(&mut app, 'K');
     assert!(app.title_selected());
@@ -1872,9 +1871,9 @@ fn space_picks_the_bead_and_selects_the_next_bead() {
 fn space_on_a_row_that_is_not_a_bead_row_picks_nothing() {
     let mut app = loaded(120, 30);
     update(&mut app, Msg::Sessions(two_sessions(AgentStatus::Waiting)));
-    // The title row, the start row, the map and Activity.
+    // The title row, the start row and Activity.
     press(&mut app, 'g');
-    for _ in 0..4 {
+    for _ in 0..3 {
         assert!(!app.bead_row_selected());
         assert!(press(&mut app, ' ').is_empty());
         press(&mut app, 'j');
@@ -3781,8 +3780,7 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     update(&mut app, Msg::Sessions(with_project(AgentStatus::Running)));
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'k');
-    press(&mut app, 'k');
-    assert!(app.map_selected(), "the map is above Activity");
+    assert!(app.activity_selected(), "Activity is above the beads");
     assert_eq!(app.selected_id(), None);
     press(&mut app, 'k');
     assert_eq!(selected_name(&app), "bdm-root-demo");
@@ -3796,8 +3794,7 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdm-root-demo");
     press(&mut app, 'j');
-    assert!(app.map_selected());
-    press(&mut app, 'j');
+    assert!(app.activity_selected());
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'G');
@@ -3901,7 +3898,6 @@ fn the_project_section_is_above_the_beads_and_takes_the_agent_keys() {
     assert!(app.overlay.is_none());
     press(&mut app, 'j');
     press(&mut app, 'j');
-    press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
 }
 
@@ -3910,8 +3906,7 @@ fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
     let mut app = loaded(120, 30);
     assert_eq!(app.project_window(), 0..1, "the start row");
     press(&mut app, 'k');
-    press(&mut app, 'k');
-    assert!(app.map_selected() && !app.project_selected());
+    assert!(app.activity_selected() && !app.project_selected());
     press(&mut app, 'k');
     assert!(app.project_selected() && !app.title_selected());
     assert!(app.selected_session().is_none());
@@ -3927,10 +3922,9 @@ fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
     );
     press(&mut app, 'j');
     assert!(
-        app.map_selected(),
-        "j on the start row selects the row of the map"
+        app.activity_selected(),
+        "j on the start row selects Activity"
     );
-    press(&mut app, 'j');
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
 
@@ -3938,7 +3932,6 @@ fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
     list.push(project_session(AgentStatus::Waiting, 2));
     update(&mut app, Msg::Sessions(Arc::new(list)));
     assert_eq!(app.project_window(), 0..2);
-    press(&mut app, 'k');
     press(&mut app, 'k');
     press(&mut app, 'k');
     assert_eq!(
@@ -3965,8 +3958,7 @@ fn the_project_section_has_a_title_row_and_a_row_for_each_project_session() {
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdm-root-demo-2");
     press(&mut app, 'j');
-    assert!(app.map_selected());
-    press(&mut app, 'j');
+    assert!(app.activity_selected());
     press(&mut app, 'j');
     assert_eq!(selected(&app), "bdtest-hkd");
     press(&mut app, 'g');
@@ -3986,13 +3978,13 @@ fn the_project_section_keeps_room_for_the_beads() {
     update(&mut app, Msg::Sessions(Arc::new(list)));
     assert_eq!(
         app.project_window(),
-        7..15,
+        6..15,
         "the newest session is the current one, and its row shows"
     );
     press(&mut app, 'g');
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdm-root-demo");
-    assert_eq!(app.project_window(), 0..8);
+    assert_eq!(app.project_window(), 0..9);
     assert_eq!(app.tree_height(), 24 - 12);
 }
 
@@ -4185,7 +4177,7 @@ fn j_and_k_go_through_the_helper_rows_below_their_owner() {
         "j selects the rows in the drawn order"
     );
     press(&mut app, 'j');
-    assert!(app.map_selected());
+    assert!(app.activity_selected());
     let mut up = Vec::new();
     for _ in 0..4 {
         press(&mut app, 'k');
@@ -4345,7 +4337,7 @@ fn a_branch_review_has_a_row_in_the_project_section_and_takes_the_live_focus() {
 
 #[test]
 fn the_project_window_contains_a_selected_helper_row() {
-    // The tree panel has 24 lines: the section shows 8 session rows.
+    // The tree panel has 24 lines: the section shows 9 session rows.
     let mut app = loaded(120, 28);
     let mut list = sessions().as_ref().clone();
     list.extend((0..11).map(|i| project_session(AgentStatus::Idle, i)));
@@ -4359,14 +4351,14 @@ fn the_project_window_contains_a_selected_helper_row() {
     press(&mut app, 'j');
     assert_eq!(selected_name(&app), "bdm-root-demo-11");
     assert_eq!(app.project_index(), Some(1));
-    assert_eq!(app.project_window(), 0..8);
+    assert_eq!(app.project_window(), 0..9);
     // The last row is the newest session without an owner.
     for _ in 0..10 {
         press(&mut app, 'j');
     }
     assert_eq!(selected_name(&app), "bdm-root-demo-10");
     assert_eq!(app.project_index(), Some(11));
-    assert_eq!(app.project_window(), 4..12);
+    assert_eq!(app.project_window(), 3..12);
 }
 
 #[test]

@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind, TreeSort};
-use beadmux_core::bead_map::{BeadMap, MapPoint};
 use beadmux_core::config::{AgentSection, DelegateConfig, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::promote::PromoteConfig;
@@ -475,77 +474,5 @@ pub fn with_prs(width: u16, height: u16) -> App {
             result: Ok(open_prs()),
         },
     );
-    app
-}
-
-/// A map of [`beads`] with fixed positions: `bdtest-hkd.2` is in the
-/// centre, and one bead is straight in each direction from it.
-pub fn bead_map() -> Arc<BeadMap> {
-    let point = |id: &str, x: f64, y: f64, near: &[(&str, f64)]| MapPoint {
-        id: BeadId::from(id),
-        x,
-        y,
-        near: near.iter().map(|&(id, c)| (BeadId::from(id), c)).collect(),
-    };
-    Arc::new(BeadMap {
-        points: vec![
-            point("bdtest-hkd", 0.1, 0.5, &[]),
-            point(
-                "bdtest-hkd.2",
-                0.5,
-                0.5,
-                &[("bdtest-hkd.1", 0.61), ("bdtest-a91", 0.25)],
-            ),
-            point("bdtest-hkd.1", 0.9, 0.5, &[("bdtest-hkd.2", 0.61)]),
-            point("bdtest-hkd.3", 0.5, 0.9, &[]),
-            point("bdtest-k2m", 0.1, 0.9, &[]),
-            point("bdtest-k2m.1", 0.5, 0.1, &[]),
-            point("bdtest-a91", 0.9, 0.9, &[]),
-            point("bdtest-q7d", 0.9, 0.1, &[]),
-        ],
-    })
-}
-
-/// The beads of [`beads`] with a history of 4 days with events:
-/// 2026-03-01 (2 new), 2026-03-03 (2 new), 2026-03-05 (2 new, 1 closed)
-/// and 2026-03-08 (2 new).
-pub fn history_beads() -> Vec<Bead> {
-    let day = |day: u32| Utc.with_ymd_and_hms(2026, 3, day, 12, 0, 0).unwrap();
-    let created = [
-        ("bdtest-hkd", 1),
-        ("bdtest-hkd.1", 1),
-        ("bdtest-hkd.2", 3),
-        ("bdtest-a91", 3),
-        ("bdtest-k2m", 5),
-        ("bdtest-k2m.1", 5),
-        ("bdtest-hkd.3", 8),
-        ("bdtest-q7d", 8),
-    ];
-    let mut beads = beads();
-    for bead in &mut beads {
-        let at = created.iter().find(|(id, _)| *id == bead.id.as_str());
-        bead.created_at = day(at.expect("a bead of the history").1);
-        if bead.status == BeadStatus::Closed {
-            bead.closed_at = Some(day(5));
-        }
-    }
-    beads
-}
-
-/// An app as [`with_map`], with the beads of [`history_beads`].
-pub fn with_history(width: u16, height: u16) -> App {
-    let mut app = with_map(width, height);
-    update(&mut app, Msg::BeadsLoaded(Ok(history_beads())));
-    update(&mut app, Msg::MapReady(bead_map()));
-    app
-}
-
-/// An app with the row of the map selected and the map of [`bead_map`].
-pub fn with_map(width: u16, height: u16) -> App {
-    let mut app = loaded(width, height);
-    press(&mut app, 'k');
-    press(&mut app, 'k');
-    assert!(app.map_selected());
-    update(&mut app, Msg::MapReady(bead_map()));
     app
 }

@@ -12,7 +12,7 @@ shows the tree of beads. A bead with an agent has a status marker. The right
 panel shows the description of the selected bead, or the live terminal
 output of its agent. The panel that gets the keys has a border in the
 accent color: the tree panel, or the right panel during the focus on an
-agent, a terminal, the map, the Activity panel or the Deployments panel,
+agent, a terminal, the Activity panel or the Deployments panel,
 and in the diff view.
 
 ```
@@ -121,10 +121,10 @@ session, `±` tells that the project root changed during the session. `▌` at t
   keeps the name of an agent session in its record in the session store,
   and the name of a terminal in an option of its tmux session. The name of
   a terminal ends with the terminal. See ARCHITECTURE 9.5.
-- Go back to the last agent, terminal, map of the beads, Activity panel or
-  Deployments panel with `Alt-Tab`. A second `Alt-Tab` goes back again, so
+- Go back to the last agent, terminal, Activity panel or Deployments
+  panel with `Alt-Tab`. A second `Alt-Tab` goes back again, so
   the key changes between two of them, for example two agents, or an agent
-  and the map. During the focus, the focus goes with the selection. The
+  and the Activity panel. During the focus, the focus goes with the selection. The
   rows that `j` `k` only pass do not count. See
   [keys.md](keys.md#the-last-pane).
 - Start an agent on the next ready bead (`S`, or `bdm start --next`). `bdm`
@@ -642,75 +642,9 @@ The end of a run stops no agent and removes no worktree. With
 `delegate.enabled = false` in `.bdm.toml`, a project starts no run. See
 [delegation.md](delegation.md).
 
-## The map of the beads
-
-The row `◇ Map of the beads` is above `◷ Activity` in the section
-`⌂ Project root`. Select the row to see the beads on a map in the right
-panel. Beads with similar text are near each other.
-
-```text
-        ○                       ◌
-○                ◐                       ○
-
-○                ⊘                       ✓
-
-◐ bdtest-hkd.2 · Session store
-  0.61 ○ bdtest-hkd.1 · Login form
-  0.25 ✓ bdtest-a91 · Fix typo in footer
-```
-
-- Each bead shows the status glyph of its tree row. A closed bead is
-  faint.
-- `Enter` on the row gives the focus to the map. Then `h` `j` `k` `l` or
-  the arrows go to the nearest bead in a direction.
-- The lines below the map show the highlighted bead and its nearest beads
-  by text, with a similarity from 0 to 1. The map shows these beads in the
-  accent color.
-- `Enter` in the focus selects the highlighted bead in the tree.
-  `Alt-Tab` goes back from the bead to the map. See
-  [keys.md](keys.md#the-last-pane).
-- `Esc` or the exit key (`Ctrl-q`) ends the focus.
-- `bdm` compares the title, the description, the design and the
-  acceptance criteria of the beads. It uses no network service and no
-  language model.
-- Use the map to find the area of a bead. Two beads that are near on the
-  map are not always similar: read the list below the map for that.
-- `bdm` keeps the positions for the next start. A new bead goes near its
-  most similar beads, and the other beads do not move. `r` in the focus
-  makes a new layout of all beads.
-- When the panel has more beads than free cells, some closed beads are not
-  on the map. The title of the panel shows their number.
-
-### The time mode
-
-The time mode shows how the map developed. `t` in the focus starts the
-time mode, and `t`, `Esc` or the exit key ends it. A second `Esc` or
-exit key ends the focus. The end of the focus also ends the time mode, for
-example when you go to another row with `Alt-Tab`.
-
-- One step is one local calendar day with one event or more. An event is
-  the creation or the close of a bead. The time mode has no step for a day
-  without events.
-- The time mode starts at the last step. `[` and `]` go one step back and
-  forward. `Home` and `End` go to the first and the last step.
-- The title of the panel shows the step, for example
-  `2026-03-05 · step 3/4 · 2 new, 1 closed`.
-- A bead keeps its position in all steps. The map does not show a bead
-  before the day of its creation.
-- A bead shows its status at the end of the day: `○` open or `✓` closed.
-  A bead with an event in the day is bold. The other beads are faint.
-- The arrows go only to the beads that the step shows. When the step does
-  not show the highlighted bead, the highlight goes to the nearest bead
-  that the step shows.
-- `r` makes no new layout in the time mode.
-- A bead has only the time of its creation and the time of its last
-  close. Thus the time mode does not show the other status changes, for
-  example `in_progress`. A bead that is open again shows as open in all
-  steps.
-
 ## The Activity panel
 
-Select `◷ Activity` below `◇ Map of the beads` in `⌂ Project root`.
+Select `◷ Activity` in `⌂ Project root`.
 The right panel shows the work of the current local day (`Today`).
 The tree filter has no effect on the list.
 

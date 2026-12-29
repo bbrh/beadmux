@@ -11,7 +11,6 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher, bd_actor,
 };
-use beadmux_core::bead_map::{self, BeadMapFile};
 use beadmux_core::decisions::Decisions;
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
@@ -88,7 +87,6 @@ pub type MsgSender = mpsc::UnboundedSender<Msg>;
 pub struct StateFiles {
     pub ui_state: UiStateFile,
     pub journal_mark: JournalMarkFile,
-    pub bead_map: BeadMapFile,
     /// The directories of `bdm`, for the delegated runs of the workspace.
     pub paths: Paths,
     /// `<data>/vercel` ([`Paths::vercel_dir`]).
@@ -100,7 +98,6 @@ impl StateFiles {
         Self {
             ui_state: UiStateFile::for_workspace(paths, workspace),
             journal_mark: JournalMarkFile::for_workspace(paths, workspace),
-            bead_map: BeadMapFile::for_workspace(paths, workspace),
             paths: paths.clone(),
             vercel_dir: paths.vercel_dir(),
         }
@@ -112,7 +109,6 @@ pub struct Executor {
     beads: Arc<dyn BeadsClient>,
     runtime: Option<Runtime>,
     ui_state: UiStateFile,
-    bead_map: BeadMapFile,
     /// The directory of `bdm` for the private directories of the Vercel
     /// CLI.
     vercel_dir: PathBuf,
@@ -166,7 +162,6 @@ impl Executor {
         let StateFiles {
             ui_state,
             journal_mark,
-            bead_map,
             paths,
             vercel_dir,
         } = files;
@@ -252,7 +247,6 @@ impl Executor {
             beads,
             runtime,
             ui_state,
-            bead_map,
             vercel_dir,
             tx,
             reload,
@@ -788,21 +782,6 @@ impl Executor {
                         .await
                         .map_err(DeploymentsError::from);
                     let _ = tx.send(Msg::Deployments(result));
-                });
-            }
-            Cmd::LayoutMap { docs, fresh } => {
-                let (file, tx) = (self.bead_map.clone(), self.tx.clone());
-                tokio::task::spawn_blocking(move || {
-                    let old = file.load();
-                    let (stored, map) = bead_map::layout(&docs, old.as_ref(), fresh);
-                    if old.as_ref() != Some(&stored)
-                        && let Err(err) = file.save(&stored)
-                    {
-                        tracing::warn!(%err, "cannot save the map of the beads");
-                        let text = format!("Cannot save the map of the beads: {err}");
-                        let _ = tx.send(Msg::ActionFailed(text));
-                    }
-                    let _ = tx.send(Msg::MapReady(Arc::new(map)));
                 });
             }
             Cmd::LoadDiff {

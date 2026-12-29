@@ -92,14 +92,14 @@ fn the_keys_of_the_narrow_layout_change_the_panel_in_the_mode() {
 }
 
 #[test]
-fn the_diff_view_and_the_map_focus_make_the_right_panel_active() {
-    let mut app = testutil::with_map(120, 30);
+fn the_activity_focus_makes_the_right_panel_active() {
+    let mut app = loaded(120, 30);
     press(&mut app, 'g');
     press(&mut app, 'j');
     press(&mut app, 'j');
-    assert!(app.map_selected());
+    assert!(app.activity_selected());
     update(&mut app, key(KeyCode::Enter));
-    assert!(app.map.focus);
+    assert!(app.activity.focus);
     update(&mut app, ctrl('z'));
     assert_eq!(app.panel, Panel::Right);
     assert!(app.areas().tree.is_none());

@@ -1113,7 +1113,7 @@ mod tests {
         assert_eq!(app.tree_height() + 1, without.tree_height());
         press(&mut app, 'g');
         let mut path = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..4 {
             press(&mut app, 'j');
             path.push(app.project_row());
         }
@@ -1121,7 +1121,6 @@ mod tests {
             path,
             [
                 Some(ProjectRow::Session),
-                Some(ProjectRow::Map),
                 Some(ProjectRow::Activity),
                 Some(ProjectRow::Deployments),
                 None
@@ -1143,7 +1142,7 @@ mod tests {
         press(&mut app, 'k');
         assert!(app.activity_selected());
         press(&mut app, 'k');
-        assert!(app.map_selected());
+        assert!(app.project_selected());
     }
 
     #[test]
@@ -1160,20 +1159,19 @@ mod tests {
         update(&mut app, prs);
         let lines = hit::tree_lines(&app, &app.rows());
         assert_eq!(
-            lines[..7],
+            lines[..6],
             [
                 TreeLine::ProjectTitle,
                 TreeLine::ProjectStart,
-                TreeLine::Map,
                 TreeLine::Activity,
                 TreeLine::Deployments,
                 TreeLine::PrTitle,
                 TreeLine::PrRow(0),
             ]
         );
-        assert_eq!(lines[10], TreeLine::ProjectRule);
+        assert_eq!(lines[9], TreeLine::ProjectRule);
         press(&mut app, 'g');
-        for _ in 0..4 {
+        for _ in 0..3 {
             press(&mut app, 'j');
         }
         assert!(app.deployments_selected());
@@ -1196,7 +1194,7 @@ mod tests {
         };
         let tree = app.areas().tree.unwrap();
         let click = MouseEventKind::Down(MouseButton::Left);
-        update(&mut app, mouse(click, tree.x + 2, tree.y + 4));
+        update(&mut app, mouse(click, tree.x + 2, tree.y + 3));
         assert!(app.deployments_selected());
         let right = app.areas().right.unwrap();
         app.take_dirty();

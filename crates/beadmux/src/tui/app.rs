@@ -10,7 +10,6 @@ use beadmux_beads::{
     Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
     Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeSort, TreeState,
 };
-use beadmux_core::bead_map::{BeadMap, MapDoc};
 use beadmux_core::config::{
     AgentSection, DelegateConfig, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
@@ -91,9 +90,9 @@ const UI_STATE_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 pub static PROJECT_ID: BeadId = BeadId(String::new());
 
 /// The lines of the project section other than its rows: the title, the
-/// map, Activity and the rule below the rows. The Deployments row is one
+/// Activity row and the rule below the rows. The Deployments row is one
 /// more line when the section shows it.
-pub const PROJECT_CHROME: usize = 4;
+pub const PROJECT_CHROME: usize = 3;
 
 /// The name of the project section in a message.
 const PROJECT_LABEL: &str = "the project root";
@@ -315,8 +314,6 @@ pub enum Msg {
     /// The deployments of the project of `Cmd::LoadDeployments`, or the
     /// error.
     Deployments(Result<Vec<Deployment>, DeploymentsError>),
-    /// The map of the beads of `Cmd::LayoutMap` (ARCHITECTURE 9.13).
-    MapReady(Arc<BeadMap>),
     /// The files of the diff of `target` at the head commit `head`
     /// (ARCHITECTURE 8.19), or the error text.
     DiffLoaded {
@@ -516,13 +513,6 @@ pub enum Cmd {
     },
     /// Lists the deployments of the project that the project root links.
     LoadDeployments,
-    /// Makes the map of the beads from their texts and the stored
-    /// positions, and stores the new positions (ARCHITECTURE 9.13). `fresh`
-    /// ignores the stored positions.
-    LayoutMap {
-        docs: Vec<MapDoc>,
-        fresh: bool,
-    },
     /// Reads the diff of `target` at the head commit `head` from `source`.
     LoadDiff {
         target: DiffTarget,
@@ -869,9 +859,7 @@ pub enum ProjectRow {
     Session,
     /// A terminal row of the project section: [`App::selected_terminal`].
     Terminal,
-    /// The row `Map of the beads`, below the other rows of the project
-    /// section. The right panel shows the map.
-    Map,
+    /// The row `Activity`, below the session rows and the terminal rows.
     Activity,
     /// The row `Deployments`, below Activity. The section shows it only
     /// when the project root has a link to its deployments. The right
@@ -1327,9 +1315,8 @@ pub struct App {
     alt_held: bool,
     /// The user holds AltGr, in the full kitty keyboard protocol.
     alt_gr_held: bool,
-    /// The panes, the map, the Activity panel and the Deployments panel
-    /// that the user used, the most recent first. `Alt-Tab` goes back to
-    /// them (9.12).
+    /// The panes, the Activity panel and the Deployments panel that the
+    /// user used, the most recent first. `Alt-Tab` goes back to them (9.12).
     recent: Vec<RecentEntry>,
     /// The history entry of the selected row at the last sync.
     selected_entry: Option<RecentEntry>,
@@ -1369,8 +1356,6 @@ pub struct App {
     diffs: HashMap<DiffTarget, DiffEntry>,
     /// The program of `ui.diff_filter` is not on the `PATH`.
     filter_missing: bool,
-    /// The map of the beads.
-    pub map: MapState,
     pub activity: ActivityState,
     /// The deployments of the project, for the Deployments row, and the
     /// focus on the Deployments panel.
@@ -1470,7 +1455,6 @@ impl App {
             diff_view: None,
             diffs: HashMap::new(),
             filter_missing: false,
-            map: MapState::default(),
             activity: ActivityState::default(),
             deployments: DeploymentsState::new(init.deployments),
             stream: None,
@@ -1541,7 +1525,6 @@ impl App {
     pub fn right_has_keys(&self) -> bool {
         self.focus.is_some()
             || self.diff_view.is_some()
-            || self.map.focus
             || self.activity.focus
             || self.deployments.focus
     }
@@ -1549,7 +1532,7 @@ impl App {
     /// The full-screen key: gives the screen to the active panel, or shows
     /// the two panels again. The right panel is the active panel while it
     /// has the keys: in the live focus, in the diff view and in the focus
-    /// on the map, Activity or Deployments. A narrow screen has no
+    /// on Activity or Deployments. A narrow screen has no
     /// full-screen mode.
     fn toggle_full_screen(&mut self) {
         if self.is_narrow() && !self.full_screen {
@@ -1585,10 +1568,10 @@ impl App {
 
     /// The selected row: [`PROJECT_ID`] for a row of the project section,
     /// else the selected bead. `None` for a row of the pull request section
-    /// and for the map, Activity and Deployments rows.
+    /// and for the Activity and Deployments rows.
     pub fn selected_id(&self) -> Option<&BeadId> {
         match self.project_row {
-            Some(ProjectRow::Map | ProjectRow::Activity | ProjectRow::Deployments) => None,
+            Some(ProjectRow::Activity | ProjectRow::Deployments) => None,
             Some(row) if row.in_pr_section() => None,
             Some(_) => Some(&PROJECT_ID),
             None => self.tree_state.selected(),
@@ -2152,8 +2135,7 @@ impl App {
                     self.choose_project(last);
                 }
             }
-            Some(ProjectRow::Map) => self.select_last_project_row(),
-            Some(ProjectRow::Activity) => self.select_map(),
+            Some(ProjectRow::Activity) => self.select_last_project_row(),
             Some(ProjectRow::Deployments) => self.select_activity(),
             Some(ProjectRow::PrTitle) => self.select_above_prs(),
             Some(ProjectRow::Pr) => {
@@ -2222,9 +2204,9 @@ impl App {
 
     /// Selects the row below. The first session row, or the start row,
     /// is below the title row, the terminal rows of the project section
-    /// follow, then the map, Activity, the Deployments row, the pull request
-    /// section and the first bead. The
-    /// terminal rows and the pull request rows of a bead are below the bead.
+    /// follow, then Activity, the Deployments row, the pull request section
+    /// and the first bead. The terminal rows and the pull request rows of a
+    /// bead are below the bead.
     fn select_down(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {
@@ -2243,15 +2225,14 @@ impl App {
                     self.project_row = Some(ProjectRow::Terminal);
                     self.select_sub(Some(SubRow::Terminal(name)));
                 } else {
-                    self.select_map();
+                    self.select_activity();
                 }
             }
             Some(ProjectRow::Terminal) => {
                 if !self.sub_down() {
-                    self.select_map();
+                    self.select_activity();
                 }
             }
-            Some(ProjectRow::Map) => self.select_activity(),
             Some(ProjectRow::Activity) if self.deployments_shown() => self.select_deployments(),
             Some(ProjectRow::Activity | ProjectRow::Deployments) => self.select_after_project(),
             Some(ProjectRow::PrTitle | ProjectRow::Pr) => {
@@ -2382,7 +2363,7 @@ impl App {
         }
     }
 
-    /// The map, Activity and Deployments show beads that the tree can hide.
+    /// Activity and Deployments show beads that the tree can hide.
     fn show_bead(&mut self, id: &BeadId) -> bool {
         let Some(bead) = self.tree.as_ref().and_then(|tree| tree.bead(id)) else {
             self.flash(Level::Info, format!("The tree has no bead {id}."));
@@ -2629,7 +2610,7 @@ impl App {
             return hints;
         };
         // The exit key wins, also when it is an `Alt` digit.
-        let panel_focus = self.map.focus || self.activity.focus || self.deployments.focus;
+        let panel_focus = self.activity.focus || self.deployments.focus;
         let exits = (self.focus.is_some() || panel_focus)
             && self.overlay.is_none()
             && self.exit_key.matches(&key);
@@ -2689,10 +2670,6 @@ impl App {
             return;
         }
         if self.overlay.is_none() && self.exit_key.matches(&key) {
-            if self.map.focus {
-                self.on_map_exit_key();
-                return;
-            }
             if self.activity.focus {
                 self.end_activity_focus();
                 return;
@@ -2753,11 +2730,10 @@ impl App {
         // A selection that did not get its release goes away.
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
-            // The wheel does nothing on the map, and on Activity and
-            // Deployments without their focus.
+            // The wheel does nothing on Activity and Deployments without
+            // their focus.
             (Some(_), Some(Panel::Right))
-                if self.map_selected()
-                    || (self.activity_selected() && !self.activity.focus)
+                if (self.activity_selected() && !self.activity.focus)
                     || (self.deployments_selected() && !self.deployments.focus) =>
             {
                 false
@@ -2778,11 +2754,6 @@ impl App {
             (None, Some(Panel::Right)) if self.deployments_selected() => {
                 self.highlight_deployment(Some(mouse.row));
                 true
-            }
-            (None, Some(Panel::Right))
-                if self.map_selected() && target == Target::Panel(Panel::Right) =>
-            {
-                self.click_map(mouse.column, mouse.row) || cleared
             }
             _ if self.focus.is_some() => cleared,
             (Some(up), Some(Panel::Tree)) => {
@@ -3084,7 +3055,6 @@ impl App {
                 self.project_row = Some(ProjectRow::Session);
                 self.sub_row = None;
             }
-            Target::Map => self.select_map(),
             Target::Activity => self.select_activity(),
             Target::Deployments => self.select_deployments(),
             Target::Session { bead, name } => self.click_session(bead, name),
@@ -3420,9 +3390,6 @@ impl App {
         if self.deployments_selected() && self.on_deployments_key(key.code, cmds) {
             return;
         }
-        if self.map.focus && self.on_map_key(key) {
-            return;
-        }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Char('q') => self.overlay = Some(Overlay::ConfirmQuit),
@@ -3483,7 +3450,6 @@ impl App {
             // one with the default values.
             KeyCode::Char('w') if self.selected_pr().is_some() => self.start_review(cmds),
             KeyCode::Char('w') if self.project_selected() => self.start_project(cmds),
-            KeyCode::Enter if self.map_selected() => self.focus_map(),
             KeyCode::Enter
                 if self.project_row == Some(ProjectRow::Session)
                     && self.selected_session().is_none() =>
@@ -4614,7 +4580,6 @@ impl App {
                     }
                 }
                 self.tree = Some(tree);
-                self.map_beads_changed();
                 self.relink_prs();
                 self.select_created();
                 if self.beads_error.take().is_some() {
@@ -4857,7 +4822,6 @@ impl App {
         self.sync_summary(cmds);
         self.sync_prs(cmds);
         self.sync_diff(cmds);
-        self.sync_map(cmds);
         self.sync_activity(cmds);
         self.sync_decisions(cmds);
         self.sync_deployments(cmds);
@@ -5179,7 +5143,6 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
                 app.notice(Level::Error, text);
             }
         }
-        Msg::MapReady(map) => app.on_map_ready(map),
         Msg::DiffLoaded {
             target,
             head,
@@ -5208,7 +5171,6 @@ mod deployments;
 mod diff;
 mod form;
 mod history;
-mod map;
 mod paths;
 mod promote;
 mod prs;
@@ -5224,7 +5186,6 @@ pub use delegate::{
 };
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};
-pub use map::MapState;
 pub use paths::{Check, FolderPicker, PathsWindow};
 pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text};
@@ -5242,8 +5203,6 @@ mod deployments_tests;
 mod diff_tests;
 #[cfg(test)]
 mod full_screen_tests;
-#[cfg(test)]
-mod map_tests;
 #[cfg(test)]
 mod mouse_tests;
 #[cfg(test)]

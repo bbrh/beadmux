@@ -71,8 +71,8 @@ pub enum When {
     /// A pull request row is selected, tmux is available, and no bead is
     /// picked.
     Review,
-    /// `Alt-Tab` can go back to a live agent, a terminal, the map,
-    /// Activity or Deployments.
+    /// `Alt-Tab` can go back to a live agent, a terminal, Activity
+    /// or Deployments.
     LastPane,
     /// tmux runs, and the selected row is a terminal or has an agent.
     Rename,
@@ -83,14 +83,6 @@ pub enum When {
     Diff,
     /// The diff view is open.
     DiffOpen,
-    /// The row of the map of the beads is selected, without the map focus.
-    MapRow,
-    /// The map of the beads has the focus.
-    MapFocus,
-    /// The map of the beads has the focus, without the time mode.
-    MapLayout,
-    /// The map of the beads is in the time mode.
-    MapTime,
     Activity,
     ActivityRow,
     ActivityFocus,
@@ -127,7 +119,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
             (
                 "⌥tab",
-                "Go back to the last agent, terminal, map, Activity or Deployments",
+                "Go back to the last agent, terminal, Activity or Deployments",
                 When::LastPane,
             ),
         ],
@@ -179,34 +171,6 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             ("[ ]", "Previous or next file", When::DiffOpen),
             ("d  esc", "Close the diff", When::DiffOpen),
-        ],
-    ),
-    (
-        "Map of the beads",
-        &[
-            ("⏎", "Give the focus to the map", When::MapRow),
-            (
-                "← ↓ ↑ →",
-                "Go to the next bead in a direction",
-                When::MapFocus,
-            ),
-            ("⏎", "Select the bead in the tree", When::MapFocus),
-            ("r", "Make a new layout of all beads", When::MapLayout),
-            ("t", "Start or end the time mode", When::MapFocus),
-            (
-                "[ ]",
-                "Go one day with events back or forward",
-                When::MapTime,
-            ),
-            (
-                "home end",
-                "Go to the first or the last day with events",
-                When::MapTime,
-            ),
-            ("esc", "End the time mode", When::MapTime),
-            (EXIT_KEY, "End the time mode", When::MapTime),
-            ("esc", "Go back to the tree", When::MapLayout),
-            (EXIT_KEY, "Go back to the tree", When::MapLayout),
         ],
     ),
     (
@@ -527,31 +491,6 @@ pub const DEPLOYMENTS_HINTS: &[(&str, &str)] = &[
     ("⏎", "select in the tree"),
     ("y", "copy URL"),
     ("esc", "back"),
-];
-
-/// The hints for the row of the map of the beads.
-pub const MAP_ROW_HINTS: &[(&str, &str)] = &[
-    ("⏎", "move on the map"),
-    ("/", "filter"),
-    ("?", "help"),
-    ("q", "quit"),
-];
-
-/// The hints while the map of the beads has the focus.
-pub const MAP_HINTS: &[(&str, &str)] = &[
-    ("← ↓ ↑ →", "move"),
-    ("⏎", "select in the tree"),
-    ("t", "time mode"),
-    ("r", "new layout"),
-    ("esc", "back"),
-];
-
-/// The hints while the map of the beads is in the time mode.
-pub const MAP_TIME_HINTS: &[(&str, &str)] = &[
-    ("[ ]", "day"),
-    ("home end", "first, last"),
-    ("← ↓ ↑ →", "move"),
-    ("t esc", "end the time mode"),
 ];
 
 /// The hints while the diff view is open.

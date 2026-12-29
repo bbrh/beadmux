@@ -3,10 +3,9 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use beadmux_beads::Bead;
+use beadmux_beads::{Bead, BeadStatus};
 use chrono::{DateTime, Days, FixedOffset, NaiveDate, Utc};
 
-use crate::map_time::BeadTimes;
 use crate::pr_list::{self, MergedPullRequest, OpenPullRequest};
 use crate::runtime::SessionView;
 
@@ -106,9 +105,10 @@ pub fn digest<'a>(
             ids.insert(bead.id.as_str());
         }
         let subject = Subject::Bead(bead);
-        let times = BeadTimes::from(bead);
-        let created = local(times.created_at);
-        let closed = times.closed_at.and_then(local);
+        let created = local(bead.created_at);
+        let closed = (bead.status == BeadStatus::Closed)
+            .then(|| bead.closed_at.unwrap_or(bead.updated_at))
+            .and_then(local);
         if let Some(at) = closed {
             result.closed.push(Item { at, subject });
         }

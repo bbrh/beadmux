@@ -1,7 +1,7 @@
 //! The last pane (ARCHITECTURE 9.12): `Alt-Tab` selects the agent, the
-//! terminal, the map of the beads, the Activity panel or the Deployments
-//! panel that the user used before the current one. A row that the
-//! selection only passes with a move by rows does not count.
+//! terminal, the Activity panel or the Deployments panel that the user used
+//! before the current one. A row that the selection only passes with a move
+//! by rows does not count.
 
 use beadmux_beads::BeadId;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -22,8 +22,6 @@ pub(super) fn is_last_pane_key(key: &KeyEvent) -> bool {
 pub enum RecentEntry {
     /// The pane of an agent session or of a terminal, by its name.
     Pane(String),
-    /// The map of the beads (9.13).
-    Map,
     /// The Activity panel (9.15).
     Activity,
     /// The Deployments panel.
@@ -34,7 +32,6 @@ pub enum RecentEntry {
 enum EntryRow {
     Session { key: BeadId, name: String },
     Terminal { key: BeadId, name: String },
-    Map,
     Activity,
     Deployments,
 }
@@ -63,11 +60,10 @@ impl App {
         self.entry_passing = stepped || !input;
     }
 
-    /// The entry of the selected row: the map, the Activity panel, the
-    /// Deployments panel, or the live pane of the row.
+    /// The entry of the selected row: the Activity panel, the Deployments
+    /// panel, or the live pane of the row.
     fn current_entry(&self) -> Option<RecentEntry> {
         match self.project_row {
-            Some(ProjectRow::Map) => Some(RecentEntry::Map),
             Some(ProjectRow::Activity) => Some(RecentEntry::Activity),
             Some(ProjectRow::Deployments) => Some(RecentEntry::Deployments),
             _ => {
@@ -93,13 +89,12 @@ impl App {
             .find_map(|entry| Some((entry, self.entry_row(entry)?)))
     }
 
-    /// The row of `entry`, if the screen has it. The rows of the map and of
-    /// the Activity panel are always on the screen. A project that has the
+    /// The row of `entry`, if the screen has it. The row of the
+    /// Activity panel is always on the screen. A project that has the
     /// Deployments row has it at all times.
     fn entry_row(&self, entry: &RecentEntry) -> Option<EntryRow> {
         match entry {
             RecentEntry::Pane(name) => self.pane_row(name),
-            RecentEntry::Map => Some(EntryRow::Map),
             RecentEntry::Activity => Some(EntryRow::Activity),
             RecentEntry::Deployments => Some(EntryRow::Deployments),
         }
@@ -137,23 +132,20 @@ impl App {
     }
 
     /// `Alt-Tab`: selects the row of [`Self::last_pane`] and shows the Agent
-    /// view, the map, the Activity panel or the Deployments panel. When one
-    /// of them has the focus, the focus goes with the selection.
+    /// view, the Activity panel or the Deployments panel. When one of them
+    /// has the focus, the focus goes with the selection.
     pub(super) fn go_to_last_pane(&mut self, cmds: &mut Vec<Cmd>) {
         let Some(row) = self.last_pane_row().map(|(_, row)| row) else {
             // The message names Deployments only when the project has the row.
             let text = if self.deployments_shown() {
-                "No agent, terminal, map, Activity or Deployments to go back to."
+                "No agent, terminal, Activity or Deployments to go back to."
             } else {
-                "No agent, terminal, map or Activity to go back to."
+                "No agent, terminal or Activity to go back to."
             };
             self.flash(Level::Info, text);
             return;
         };
-        let focused = self.focus.take().is_some()
-            || self.map.focus
-            || self.activity.focus
-            || self.deployments.focus;
+        let focused = self.focus.take().is_some() || self.activity.focus || self.deployments.focus;
         match row {
             EntryRow::Terminal { key, name } => {
                 self.select_row(&key);
@@ -170,11 +162,6 @@ impl App {
                 if focused {
                     self.focus_session(key, name, cmds);
                 }
-            }
-            EntryRow::Map => {
-                self.select_map();
-                self.show_right_panel();
-                self.map.focus = focused;
             }
             EntryRow::Activity => {
                 self.select_activity();

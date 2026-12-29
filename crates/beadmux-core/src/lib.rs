@@ -1,19 +1,17 @@
 //! The core of `bdm`: configuration, paths, agent definitions, launch plans,
 //! hook records, status detection, the session store, the TUI state, the
-//! map of the beads, the activity digest, the
-//! last events journal record, the git data of the project summary, the
-//! changes of the project root during a project session, the request for a
-//! pull of the project root, the
-//! terminals in the project root and the worktrees, the pull requests of
-//! the session branches, the list of the open pull requests, the heads of
-//! the merged pull requests, the delegated runs, the deployment model and
-//! the Vercel source of the deployments.
+//! activity digest, the last events journal record, the git data of the
+//! project summary, the changes of the project root during a project
+//! session, the request for a pull of the project root, the terminals in the
+//! project root and the worktrees, the pull requests of the session
+//! branches, the list of the open pull requests, the heads of the merged
+//! pull requests, the delegated runs, the deployment model and the Vercel
+//! source of the deployments.
 //!
 //! This crate has no terminal UI dependency.
 
 pub mod activity;
 pub mod agent;
-pub mod bead_map;
 pub mod config;
 pub mod decisions;
 pub mod delegate;
@@ -24,7 +22,6 @@ pub mod expected;
 mod fsutil;
 pub mod history;
 pub mod journal_mark;
-pub mod map_time;
 pub mod merged;
 pub mod notify;
 pub mod paths;

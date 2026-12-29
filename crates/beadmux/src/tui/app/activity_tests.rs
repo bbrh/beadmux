@@ -169,7 +169,7 @@ fn a_merge_without_a_pr_row_uses_its_bead_when_it_has_one() {
 fn clicks_use_the_scrolled_rows_and_skip_the_headings() {
     let mut app = loaded(120, 12);
     let tree = app.areas().tree.unwrap();
-    click(&mut app, tree.x + 2, tree.y + 3);
+    click(&mut app, tree.x + 2, tree.y + 2);
     assert!(app.activity_selected() && !app.activity.focus);
     let right = app.areas().right.unwrap();
     click(&mut app, right.x, right.y);

@@ -9,7 +9,7 @@ use super::*;
 use crate::tui::testutil::{self, beads, clock, ctrl, key, open_prs, press, select, sessions};
 
 const LOGIN: &str = "bdm-bdtest-hkd_1";
-const NO_LAST_PANE: &str = "No agent, terminal, map, Activity or Deployments to go back to.";
+const NO_LAST_PANE: &str = "No agent, terminal, Activity or Deployments to go back to.";
 
 /// An app with a link, the beads and the sessions. `prs`: the pull request
 /// section shows the pull requests of [`open_prs`].
@@ -234,7 +234,7 @@ fn a_click_in_the_panel_gives_the_focus_and_a_click_on_an_item_highlights_it() {
     let mut app = linked(120, 30, false);
     load(&mut app, list());
     let tree = app.areas().tree.unwrap();
-    click(&mut app, tree.x + 2, tree.y + 4);
+    click(&mut app, tree.x + 2, tree.y + 3);
     assert!(app.deployments_selected() && !app.deployments.focus);
     assert!(band(&app).is_empty());
     let right = app.areas().right.unwrap();
@@ -766,7 +766,7 @@ fn the_help_shows_the_keys_of_the_focus() {
         "j k  ↓ ↑    Go to the next or previous deployment",
         "⏎           Select the bead or the pull request of the deployment",
         "y           Copy the URL of the deployment",
-        "⌥tab        Go back to the last agent, terminal, map, Activity or",
+        "⌥tab        Go back to the last agent, terminal, Activity or",
     ] {
         assert!(frame.contains(text), "{text}\n{frame}");
     }
