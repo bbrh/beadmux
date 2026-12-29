@@ -35,6 +35,7 @@ use std::path::PathBuf;
 use beadmux_beads::BeadsError;
 
 use crate::error::CoreError;
+use crate::pull_request::PullRequestError;
 
 pub use dispatch::{
     Checks, DispatchReport, Launched, NotStarted, RetryReport, RunStatus, Started, Steps,
@@ -118,6 +119,84 @@ pub enum DelegateError {
         /// The run id.
         id: String,
     },
+    /// Only an implement run can be the source of a deliver run.
+    #[error("the delegated run {id} is not an implement run, so it has no beads to deliver")]
+    SourceNotImplement {
+        /// The run id.
+        id: String,
+    },
+    /// The source of a deliver run must be ended.
+    #[error(
+        "the delegated run {id} is not ended. End it with `bdm delegate handoff`, then deliver \
+         its beads"
+    )]
+    SourceOpen {
+        /// The run id.
+        id: String,
+    },
+    /// The source run has no verified bead.
+    #[error("the delegated run {id} has no verified bead")]
+    NothingVerified {
+        /// The run id.
+        id: String,
+    },
+    /// The source run has no verified commit for a bead of the scope.
+    #[error("the delegated run {run} has no verified commit for the bead {bead}")]
+    NotVerified {
+        /// The id of the source run.
+        run: String,
+        /// The bead id.
+        bead: String,
+    },
+    /// `bd` does not have a bead of the scope.
+    #[error("bd has no bead {bead}")]
+    UnknownBead {
+        /// The bead id.
+        bead: String,
+    },
+    /// The source run worked on a blocker that the proposal does not get.
+    #[error(
+        "the bead {bead} needs its blocker {blocker}, but the blocker is not in the scope and \
+         its verified commit is not in the base branch {base}"
+    )]
+    BlockerLeftOut {
+        /// The bead id.
+        bead: String,
+        /// The id of the blocker.
+        blocker: String,
+        /// The base branch.
+        base: String,
+    },
+    /// The proposal branch is not at the commit of the record.
+    #[error(
+        "the proposal branch {branch} is at {}, not at {}. bdm did not move it and does not \
+         overwrite it. Examine the branch, then set it back",
+        commit_text(found.as_deref()), commit_text(expected.as_deref())
+    )]
+    ProposalMoved {
+        /// The proposal branch.
+        branch: String,
+        /// The commit of the record. `None`: the branch must not exist.
+        expected: Option<String>,
+        /// The commit of the branch. `None`: the branch does not exist.
+        found: Option<String>,
+    },
+    /// A worktree has the proposal branch checked out, so a move of the
+    /// branch would change the state of that worktree.
+    #[error(
+        "the proposal branch {branch} is checked out in {}. Select another branch there, or \
+         detach it",
+        path.display()
+    )]
+    ProposalCheckedOut {
+        /// The proposal branch.
+        branch: String,
+        /// The worktree.
+        path: PathBuf,
+    },
+    /// A git command of a deliver run failed.
+    #[error(transparent)]
+    Git(#[from] PullRequestError),
     /// The step needs an active run, and the operator paused the run.
     #[error(
         "the delegated run {id} is paused. The operator continues it with `bdm delegate resume`"
@@ -226,6 +305,13 @@ pub enum DelegateError {
         /// The newest version that this program reads.
         supported: u32,
     },
+}
+
+fn commit_text(commit: Option<&str>) -> String {
+    match commit {
+        Some(commit) => format!("the commit {commit}"),
+        None => "no commit (no such branch)".to_owned(),
+    }
 }
 
 /// The problems of a proposal, each on a line of its own.

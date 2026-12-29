@@ -1,11 +1,12 @@
-//! The git calls of a promotion. All of them run in the project root on the
+//! The git calls of a promotion and of the integration of a deliver run
+//! ([`crate::delegate::deliver`]). All of them run in the project root on the
 //! host, with full commit ids where a branch can move.
 //!
 //! The agents can write objects of the repository and the branches below
 //! `bead/`. So git reads no replace object and no commit graph file, and
 //! never uses the git directory of a worktree.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::pull_request::{Call, Finished, PUSH_TIMEOUT, Program, PullRequestError, Runner};
@@ -13,6 +14,15 @@ use crate::worktree::{BRANCH_PREFIX, REMOTE, is_commit_id, list_for_state};
 
 /// The arguments before each git command.
 const SAFE: [&str; 3] = ["--no-replace-objects", "-c", "core.commitGraph=false"];
+/// The options of a list of changed files. No setting changes the list.
+const NAMES: [&str; 6] = [
+    "--name-only",
+    "-z",
+    "--no-renames",
+    "--no-relative",
+    "--no-ext-diff",
+    "--ignore-submodules=none",
+];
 /// The hooks that a push runs: git also writes the remote branch
 /// `refs/remotes/origin/<branch>`.
 pub(super) const PUSH_HOOKS: [&str; 2] = ["pre-push", "reference-transaction"];
@@ -23,7 +33,7 @@ type Result<T> = std::result::Result<T, PullRequestError>;
 
 /// The heads of one branch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Heads {
+pub(crate) struct Heads {
     pub local: Option<String>,
     /// The head on `origin` now, not the last fetched head.
     pub remote: Option<String>,
@@ -31,7 +41,7 @@ pub(super) struct Heads {
 
 /// How the two heads of a branch agree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Newest {
+pub(crate) enum Newest {
     /// One head contains the other one.
     Commit(String),
     Missing,
@@ -40,14 +50,23 @@ pub(super) enum Newest {
 
 /// The programs of the git configuration that a promotion can start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Programs {
+pub(crate) struct Programs {
     /// The names of `merge.<name>.driver`.
     drivers: Vec<String>,
     /// The keys `hook.<name>.command`.
     hooks: Vec<String>,
 }
 
-pub(super) struct Repo<'a, R> {
+/// The result of [`Repo::merge_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Merged {
+    /// The tree of the merge.
+    Tree(String),
+    /// These files do not merge. The list can be empty.
+    Conflict(Vec<String>),
+}
+
+pub(crate) struct Repo<'a, R> {
     pub runner: &'a R,
     pub root: &'a Path,
 }
@@ -342,25 +361,50 @@ impl<R: Runner> Repo<'_, R> {
         head: &str,
         programs: &Programs,
     ) -> Result<Option<String>> {
+        Ok(match self.merge_files(base, head, programs).await? {
+            Merged::Tree(tree) => Some(tree),
+            Merged::Conflict(_) => None,
+        })
+    }
+
+    /// [`Repo::merge`], with the files of a conflict.
+    pub async fn merge_files(&self, base: &str, head: &str, programs: &Programs) -> Result<Merged> {
         let mut args = Vec::new();
         for name in &programs.drivers {
             if name.contains(['=', '\n']) {
-                return Ok(None);
+                return Ok(Merged::Conflict(Vec::new()));
             }
             args.push("-c".to_owned());
             args.push(format!("merge.{name}.driver=false"));
         }
-        let command = ["merge-tree", "--write-tree", "--no-messages", base, head];
+        let command = [
+            // With this setting, the merge runs the filters of the files.
+            "-c",
+            "merge.renormalize=false",
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            "--name-only",
+            "-z",
+            base,
+            head,
+        ];
         args.extend(command.map(str::to_owned));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let Some(text) = self.answer(&args).await? else {
-            return Ok(None);
-        };
-        let tree = text.trim();
-        if is_commit_id(tree) {
-            Ok(Some(tree.to_owned()))
+        let call = self.call(&args);
+        let finished = self.runner.run(&call).await?;
+        // The tree, then the files of a conflict.
+        let mut fields = finished.stdout.split('\0');
+        let tree = fields.next().unwrap_or_default();
+        if !finished.success && finished.code != Some(1) {
+            Err(call.failed(&finished))
+        } else if !is_commit_id(tree) {
+            Err(call.unexpected("no tree id in the output"))
+        } else if finished.success {
+            Ok(Merged::Tree(tree.to_owned()))
         } else {
-            Err(self.call(&args).unexpected("no tree id in the output"))
+            let files = fields.filter(|file| !file.is_empty());
+            Ok(Merged::Conflict(files.map(str::to_owned).collect()))
         }
     }
 
@@ -382,6 +426,80 @@ impl<R: Runner> Repo<'_, R> {
         self.text(&["update-ref", "-m", "bdm promote", &name, new, old])
             .await?;
         Ok(())
+    }
+
+    /// Moves the local branch from `old` to `new` as [`Repo::update`], and
+    /// runs no hook. `None` for `old`: the branch must not exist.
+    pub async fn update_without_hooks(
+        &self,
+        branch: &str,
+        old: Option<&str>,
+        new: &str,
+        programs: &Programs,
+    ) -> Result<()> {
+        let name = format!("refs/heads/{branch}");
+        let mut args = vec!["-c".to_owned(), "core.hooksPath=/dev/null".to_owned()];
+        for key in &programs.hooks {
+            let hook = key.strip_suffix(".command").unwrap_or(key);
+            if hook.contains(['=', '\n']) {
+                let reason = format!("bdm cannot turn off the configured hook {hook:?}");
+                return Err(self.call(&["update-ref", &name]).unexpected(reason));
+            }
+            args.extend(["-c".to_owned(), format!("{hook}.enabled=false")]);
+        }
+        let command = [
+            "update-ref",
+            "--no-deref",
+            "-m",
+            "bdm deliver",
+            &name,
+            new,
+            old.unwrap_or_default(),
+        ];
+        args.extend(command.map(str::to_owned));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.text(&args).await?;
+        Ok(())
+    }
+
+    /// The files that each of `commits` changes. A merge commit changes only
+    /// the files that are different from all its parents. A rename gives the
+    /// old and the new path.
+    pub async fn changed_files(&self, commits: &[String]) -> Result<BTreeSet<String>> {
+        if commits.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut args = vec!["log", "--no-walk=unsorted", "--no-show-signature", "-c"];
+        args.extend(NAMES);
+        args.push("--format=");
+        args.extend(commits.iter().map(String::as_str));
+        args.push("--");
+        Ok(names(&self.text(&args).await?))
+    }
+
+    /// The files that differ between two commits.
+    pub async fn different_files(&self, old: &str, new: &str) -> Result<BTreeSet<String>> {
+        let mut args = vec!["diff-tree", "-r"];
+        args.extend(NAMES);
+        args.extend([old, new, "--"]);
+        Ok(names(&self.text(&args).await?))
+    }
+
+    /// The parents of `commits` that are not in `commits`.
+    pub async fn parents_outside(&self, commits: &[String]) -> Result<BTreeSet<String>> {
+        if commits.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut args = vec!["rev-list", "--no-walk=unsorted", "--parents"];
+        args.extend(commits.iter().map(String::as_str));
+        args.push("--");
+        let text = self.text(&args).await?;
+        let parents = text.lines().flat_map(|line| line.split(' ').skip(1));
+        let mut parents: BTreeSet<String> = parents.map(str::to_owned).collect();
+        for commit in commits {
+            parents.remove(commit);
+        }
+        Ok(parents)
     }
 
     /// Pushes the commit to the branch on `origin`, and nothing else.
@@ -410,6 +528,11 @@ impl<R: Runner> Repo<'_, R> {
             .find(|tree| tree.branch.as_deref() == Some(branch));
         Ok(found.map(|tree| tree.path))
     }
+}
+
+fn names(text: &str) -> BTreeSet<String> {
+    let names = text.split('\0').filter(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
 }
 
 /// The lines `<oid> <name>` of `for-each-ref` and `ls-remote`. The name has no

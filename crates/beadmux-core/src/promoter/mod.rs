@@ -17,8 +17,8 @@
 mod evaluator;
 mod host;
 mod ledger;
-mod origin;
-mod repo;
+pub(crate) mod origin;
+pub(crate) mod repo;
 
 use std::fmt;
 use std::path::PathBuf;

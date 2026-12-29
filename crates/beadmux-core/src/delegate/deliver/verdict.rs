@@ -556,6 +556,7 @@ mod tests {
                 },
                 branch: proposal_branch(&deliver.id),
                 head: Some(oid('c')),
+                pending: None,
                 beads: vec![bead("x.1", '1'), bead("x.2", '2')],
                 reviews: vec![review("bdm-review", 'c', ReviewState::Completed)],
                 findings: Vec::new(),
