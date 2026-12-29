@@ -36,12 +36,12 @@ Regular work:
   bdm-machine repos <machine>          Select repositories of GitHub, log in, clone them.
   bdm-machine sync <machine>|--all     Copy the skills and the global CLAUDE.md again.
                                        Apply the settings packages, shell and setup.
-  bdm-machine backup <machine>|--all   Save the beads data of the machine on the Mac.
+  bdm-machine backup <machine>|--all   Save the beads data of each project on the Mac.
   bdm-machine check <machine>          Check the isolation of the machine.
   bdm-machine list                     Show the machines and their settings.
 
 Settings: $conf_dir/<machine>.conf and defaults.conf
-Backups:  $backup_dir/<machine>/
+Backups:  $backup_dir/<machine>/<repository>/
 Details:  $here/README.md
 EOF
 }
@@ -80,6 +80,22 @@ conf_set() {
   [ -f "$f" ] || : > "$f"
   { grep -v "^$2=" "$f" || true; echo "$2=$3"; } > "$f.new"
   mv "$f.new" "$f"
+}
+# The names of the recorded clones in ~/src of the machine, one on each line.
+# An older version recorded only the last clone, as project=src/<repository>.
+projects_of() {
+  local r
+  for r in $(conf_get "$1" projects) $(conf_get "$1" project); do
+    echo "${r#src/}"
+  done | awk '!seen[$0]++'
+}
+add_project() {
+  local name="$1" list
+  list="$({ projects_of "$name"; echo "$2"; } | awk '!seen[$0]++' | tr '\n' ' ')"
+  conf_set "$name" projects "${list% }"
+  # The list now has the value of the older version.
+  sed '/^project=/d' "$conf_dir/$name.conf" > "$conf_dir/$name.conf.new"
+  mv "$conf_dir/$name.conf.new" "$conf_dir/$name.conf"
 }
 # The value for a machine, then the default of the user, then the built-in default.
 setting() {
@@ -413,46 +429,61 @@ cmd_check() {
   sh "$here/check-isolation.sh" "$1"
 }
 
-backup_one() {
-  local name="$1" project out n
-  need_machine "$name"
-  project="$(conf_get "$name" project)"
-  [ -n "$project" ] || die "no project is recorded for $name. Run: bdm-machine project $name <git url>"
-  tmpdir
-  mkdir -p "$backup_dir/$name"
-  chmod 700 "$backup_dir"
-  out="$backup_dir/$name/beads-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
-  if ! orb run -m "$name" bash -lc "cd ~/$project && bd export --all" </dev/null > "$out.part" 2> "$work/export.err"; then
+# Save the beads data of one clone. The caller continues after a failure, so
+# each step must return its own error: set -e has no effect here.
+backup_project() {
+  local name="$1" repo="$2" dir="$backup_dir/$1/$2" out n
+  mkdir -p "$dir" && chmod 700 "$backup_dir" || return 1
+  out="$dir/beads-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
+  if ! orb run -m "$name" bash -lc "cd ~/src/$repo && bd export --all" </dev/null > "$out.part" 2> "$work/export.err"; then
     cat "$work/export.err" >&2
     rm -f "$out.part"
-    die "the export from $name failed"
+    echo "FAIL  $name: the export of $repo failed" >&2
+    return 1
   fi
   # The file comes from the machine. Keep it only if each line is a JSON object.
   if ! jq -e -s 'length > 0 and all(.[]; type == "object")' "$out.part" >/dev/null 2>&1; then
     rm -f "$out.part"
-    die "the export from $name is empty or is not a list of JSON objects"
+    echo "FAIL  $name: the export of $repo is empty or is not a list of JSON objects" >&2
+    return 1
   fi
   n="$(wc -l < "$out.part" | tr -d ' ')"
-  mv "$out.part" "$out"
-  echo "ok    $name: $n records in $out"
+  mv "$out.part" "$out" || return 1
+  echo "ok    $name: $repo: $n records in $out"
+}
+
+backup_one() {
+  local name="$1" projects r failed=""
+  need_machine "$name"
+  projects="$(projects_of "$name")"
+  [ -n "$projects" ] || die "no project is recorded for $name. Run: bdm-machine project $name <git url>"
+  for r in $projects; do
+    valid_repo "$r" || die "bad project name in $conf_dir/$name.conf: $r"
+  done
+  tmpdir
+  for r in $projects; do
+    backup_project "$name" "$r" || failed="$failed $r"
+  done
+  [ -z "$failed" ] || die "no backup of these projects of $name:$failed"
 }
 
 cmd_list() {
-  local f name last
+  local f name last r
   for f in "$conf_dir"/*.conf; do
     [ -f "$f" ] || continue
     name="$(basename "$f" .conf)"
     [ "$name" = defaults ] && continue
-    last="$(ls -1 "$backup_dir/$name" 2>/dev/null | tail -1 || true)"
     echo "$name"
     echo "  machine:   $(machine_exists "$name" && echo exists || echo "no machine with this name")"
-    echo "  project:   $(conf_get "$name" project)"
     echo "  skills:    $(setting "$name" skills bdm-harvest)"
     echo "  CLAUDE.md: $(setting "$name" claude_md yes)"
     echo "  packages:  $(setting "$name" packages "$default_packages")"
     echo "  shell:     $(setting "$name" shell zsh)"
     echo "  setup:     $(setting "$name" setup none)"
-    echo "  backup:    ${last:-none}"
+    for r in $(projects_of "$name"); do
+      last="$(ls -1 "$backup_dir/$name/$r" 2>/dev/null | grep '\.jsonl$' | tail -1 || true)"
+      echo "  project:   $r (backup: ${last:-none})"
+    done
   done
 }
 
@@ -523,7 +554,7 @@ cmd_project() {
   elif ! in_machine "$name" "mkdir -p ~/src && git clone '$url' ~/src/$repo"; then
     die "the clone failed. For a private repository, log in first: orb -m $name, then gh auth login and gh auth setup-git"
   fi
-  conf_set "$name" project "src/$repo"
+  add_project "$name" "$repo"
 
   if [ -n "$macdir" ]; then
     move_beads "$name" "$repo" "$macdir"

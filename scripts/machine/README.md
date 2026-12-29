@@ -164,16 +164,25 @@ become old.
 | --- | --- |
 | `bdm-machine repos <machine>` | Select repositories of GitHub, log in and clone them. |
 | `bdm-machine sync <machine>` | Copy the skills and the global `CLAUDE.md` again. Apply the settings of "Your tools". |
-| `bdm-machine backup <machine>` | Save the beads data of the machine on the Mac. |
+| `bdm-machine backup <machine>` | Save the beads data of each project of the machine on the Mac. |
 | `bdm-machine check <machine>` | Check the isolation. |
-| `bdm-machine list` | Show the machines, their settings and the last backup. |
+| `bdm-machine list` | Show the machines, their settings, their projects and the last backup of each project. |
 
 `sync` and `backup` accept `--all` in place of the machine name.
 
 The beads data is only in the machine. Run `bdm-machine backup --all` at
-regular intervals. A backup file is
-`~/.local/share/bdm-machine/backups/<machine>/beads-<time>.jsonl`. To restore
-it, make a new beads database with `bd init` and run `bd import <file>`.
+regular intervals. The command makes one file for each project that
+`bdm-machine project` recorded:
+`~/.local/share/bdm-machine/backups/<machine>/<repository>/beads-<time>.jsonl`.
+If the export of one project fails, the command saves the other projects of
+the machine and then stops with an error. To restore a file, make a new beads
+database with `bd init` and run `bd import <file>`.
+
+An older version recorded only the last project of a machine and put its
+backup files directly in `backups/<machine>/`. These files stay there, and
+`list` does not show them. To record the other projects, run
+`bdm-machine project <machine> <git url>` for each one. A clone that exists
+does not change.
 
 ## Skills
 
@@ -195,7 +204,10 @@ claude_md=yes
   Built-in default: `bdm-harvest`.
 - `claude_md`: `yes` copies `~/.claude/CLAUDE.md` of the Mac to the machine.
   Built-in default: `yes`.
-- `project`: the clone in the machine. `bdm-machine project` writes it.
+- `projects`: the names of the clones in `~/src` that `backup` saves.
+  `bdm-machine project` adds a name. To stop the backup of a project, remove
+  its name. An older version wrote one value `project`. `bdm-machine` still
+  reads it.
 - `repo_owner`, `repos`: the GitHub owner and the names of the selected
   repositories. `--repos` and `bdm-machine repos` write them.
 
@@ -345,6 +357,11 @@ Tested on 2026-12-26 on Linux, with substitutes for `orb`, `sudo` and
 `dpkg-query`: `sync` and `list` with the settings `packages`, `shell` and
 `setup`, a bad package name and a bad shell name. The `~/.zshenv` and the
 `~/.zshrc` of `tools.sh` were read by zsh 5.9 with `zoxide`.
+
+Tested on 2026-12-29 on Linux, with substitutes for `orb` and for the `bd` of
+the machine: `project`, `backup` and `list` with four projects in one machine,
+a settings file of the older version, an export that fails and a bad project
+name.
 
 Not tested: the install of the packages with apt, the change of the login
 shell, the copy of the terminal definition, `fzf` in zsh, and `bdm` with
