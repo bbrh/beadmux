@@ -12,7 +12,9 @@ use super::*;
 use crate::config::CheckConfig;
 use crate::decisions::memory::MemoryBackend;
 use crate::delegate::dispatch::{Checks, Launched, Steps, WorkerHost, WorkerRequest};
+use crate::delegate::git_facts::{GitFacts, GitQuery};
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerOutcome};
+use crate::delegate::reconcile::SeenSession;
 use crate::delegate::run::{BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunScope, RunStore};
 use crate::delegate::select::Prerequisite;
 use crate::delegate::start_point::{StartPoint, StartPointError};
@@ -113,6 +115,14 @@ impl WorkerHost for FakeHost {
     async fn facts(&self, session: &str) -> SessionFacts {
         self.change(|state| state.facts.get(session).cloned())
             .unwrap_or_else(SessionFacts::unknown)
+    }
+
+    async fn sessions(&self) -> Option<Vec<SeenSession>> {
+        panic!("a deliver run has no recovery");
+    }
+
+    async fn git_facts(&self, _: &[GitQuery]) -> Vec<GitFacts> {
+        panic!("a deliver run has no recovery");
     }
 
     async fn send(&self, session: &str, text: &str) -> HostResult<()> {
@@ -701,6 +711,7 @@ async fn a_review_of_an_old_commit_or_of_another_scope_is_refused() {
             result: ResultState::Present,
             worktree: None,
             identity: None,
+            result_at: None,
         };
         state.facts.insert("bdm-pr7".to_owned(), facts);
     });

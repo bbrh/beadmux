@@ -22,7 +22,7 @@
 //! calls the `_async` functions.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -876,6 +876,23 @@ impl RunStore {
         Ok(StepLock { _file: file })
     }
 
+    /// Returns true when a process holds the step lock of the run `id`
+    /// ([`RunStore::lock_steps`]). The test makes no file and does not
+    /// wait. The holder of the lock also gets `true`.
+    pub fn is_step_active(&self, id: &str) -> Result<bool> {
+        let path = self.run_dir(id)?.join(STEP_LOCK);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(io_err("open", &path)(err).into()),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(err)) => Err(io_err("lock", &path)(err).into()),
+        }
+    }
+
     fn write(&self, record: &RunRecord) -> Result<()> {
         write_record(&self.record_file(&record.id)?, record)
     }
@@ -938,6 +955,12 @@ impl RunStore {
         let (run, session) = (run.map(str::to_owned), session.map(str::to_owned));
         off_thread(move || store.refer_decision(run.as_deref(), session.as_deref(), question, now))
             .await
+    }
+
+    /// [`RunStore::is_step_active`] on a blocking thread.
+    pub async fn is_step_active_async(&self, id: &str) -> Result<bool> {
+        let (store, id) = (self.clone(), id.to_owned());
+        off_thread(move || store.is_step_active(&id)).await
     }
 
     /// [`RunStore::lock_steps`] on a blocking thread.

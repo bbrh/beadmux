@@ -28,14 +28,15 @@ use beadmux_core::delegate::deliver::{
     proposal_branch, publish_hooks, publish_remotes, reject, verified_beads,
 };
 use beadmux_core::delegate::{
-    ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun,
-    Prerequisite, ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus,
-    RunStore, SessionFacts, SessionIdentity, StartPoint, StartPointError, Steps, VerifyReport,
-    WorkerHost, WorkerOutcome, WorkerRequest, apply, check_goal, check_plan_mode,
-    check_worker_start, default_goal, first_prompt, handoff, one_line, pause, prepare_start_point,
-    preview, read_proposal, resume, scope_beads, scope_text, write_brief,
+    ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, GitFacts, GitQuery, Launched,
+    MAX_SCOPE_BEADS, NewRun, Prerequisite, ResultState, RunAgent, RunLimits, RunMode, RunRecord,
+    RunScope, RunStatus, RunStore, SeenSession, SessionFacts, SessionIdentity, StartPoint,
+    StartPointError, Steps, VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, apply,
+    check_goal, check_plan_mode, check_worker_start, default_goal, first_prompt, handoff, one_line,
+    pause, prepare_start_point, preview, read_git_facts, read_proposal, resume, scope_beads,
+    scope_text, write_brief,
 };
-use beadmux_core::paths::CHECK_REPORT_FILE_NAME;
+use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
 use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{Runtime, SessionView, StartOptions};
@@ -43,7 +44,7 @@ use beadmux_core::worktree::{base_branch, review_base};
 use beadmux_core::{
     AgentSession, BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, WorktreeState,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
@@ -1679,6 +1680,13 @@ fn result_state(dir: &Path) -> ResultState {
     }
 }
 
+/// The time of the last write of the result file in the result directory
+/// `dir`. It blocks the thread.
+fn result_time(dir: &Path) -> Option<DateTime<Utc>> {
+    let meta = std::fs::symlink_metadata(dir.join(RESULT_FILE_NAME)).ok()?;
+    meta.modified().ok().map(DateTime::from)
+}
+
 /// The machine behind the steps of a run: the agent runtime, git and the
 /// result files ([`WorkerHost`]).
 pub struct RuntimeHost<'a> {
@@ -1689,21 +1697,26 @@ pub struct RuntimeHost<'a> {
     promote: &'a PromoteConfig,
     owner: Option<String>,
     size: (u16, u16),
-    refreshed: OnceCell<()>,
+    /// The result of the refresh: false when it failed.
+    refreshed: OnceCell<bool>,
 }
 
 impl RuntimeHost<'_> {
     /// Reads the sessions and the git state of their worktrees again, one
-    /// time for each host. A host lives for one step.
-    async fn refresh(&self, runtime: &Runtime) {
-        self.refreshed
+    /// time for each host. A host lives for one step. Returns false when
+    /// `bdm` cannot read the sessions.
+    async fn refresh(&self, runtime: &Runtime) -> bool {
+        *self
+            .refreshed
             .get_or_init(|| async {
-                if let Err(error) = runtime.refresh().await {
+                let refreshed = runtime.refresh().await;
+                if let Err(error) = &refreshed {
                     tracing::warn!(%error, "cannot refresh the sessions");
                 }
                 runtime.refresh_worktrees().await;
+                refreshed.is_ok()
             })
-            .await;
+            .await
     }
 
     /// The promotion and the expected paths of a worker on `bead` (8.25, 8.26).
@@ -1812,18 +1825,46 @@ impl WorkerHost for RuntimeHost<'_> {
             return SessionFacts::unknown();
         };
         let dir = self.paths.session_result_dir(session);
-        let result = tokio::task::spawn_blocking(move || result_state(&dir))
+        let read = move || (result_state(&dir), result_time(&dir));
+        let (result, result_at) = tokio::task::spawn_blocking(read)
             .await
-            .unwrap_or(ResultState::Unsafe);
+            .unwrap_or((ResultState::Unsafe, None));
         SessionFacts {
             identity: Some(SessionIdentity::of(&view.session)),
             status: Some(view.status),
             result,
+            result_at,
             worktree: match view.worktree_state {
                 Some(WorktreeState::Known(counts)) => Some(counts),
                 Some(WorktreeState::Unknown) | None => None,
             },
         }
+    }
+
+    async fn sessions(&self) -> Option<Vec<SeenSession>> {
+        let runtime = self.runtime?;
+        if !self.refresh(runtime).await {
+            return None;
+        }
+        let in_tmux = runtime.tmux_sessions().await;
+        let views = runtime.sessions().borrow().clone();
+        let seen = views.iter().map(|view| {
+            let session = &view.session;
+            SeenSession {
+                identity: SessionIdentity::of(session),
+                bead: session.bead_id.clone(),
+                owner: session.owner.clone(),
+                status: view.status,
+                in_tmux: in_tmux.contains(&session.name),
+                ended_at: session.ended_at,
+                worktree: session.worktree.clone(),
+            }
+        });
+        Some(seen.collect())
+    }
+
+    async fn git_facts(&self, queries: &[GitQuery]) -> Vec<GitFacts> {
+        read_git_facts(self.project_root, queries).await
     }
 
     async fn send(&self, session: &str, text: &str) -> Result<(), String> {

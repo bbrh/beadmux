@@ -21,10 +21,12 @@
 
 pub mod deliver;
 pub mod dispatch;
+pub mod git_facts;
 pub mod handoff;
 pub mod outcome;
 pub mod prompt;
 pub mod proposal;
+pub mod reconcile;
 pub mod run;
 pub mod select;
 pub mod start_point;
@@ -43,6 +45,7 @@ pub use dispatch::{
     Checks, DispatchReport, Launched, NotStarted, RetryReport, RunStatus, Started, Steps,
     VerifyReport, WorkerHost, WorkerRequest, WorkerStatus, handoff, pause, resume,
 };
+pub use git_facts::{BranchFact, GitFacts, GitQuery, Relation, TreeFact, read_git_facts};
 pub use handoff::{one_line, report};
 pub use outcome::{ResultState, SessionFacts, WorkerFacts, WorkerOutcome, classify};
 pub use prompt::{
@@ -53,6 +56,12 @@ pub use proposal::{
     ApplyPlan, ApplyReport, DepTarget, MAX_PROPOSAL_BYTES, PROPOSAL_EXAMPLE, PlanAction, PlanItem,
     PlannedDep, Proposal, ProposedBead, Question, Reused, apply, check_plan_mode, plan, preview,
     propose, read_proposal,
+};
+pub use reconcile::{
+    Action, BeadFact, BeadInput, BeadReport, Blocker, BranchChange, Change, ChangeKind,
+    CoordinatorFinding, CoordinatorReport, Finding, InterruptedWorker, PendingQuestion,
+    QuestionState, Reconciliation, RunSummary, SeenSession, UnknownFact, VerifiedChange,
+    classify_bead, classify_coordinator, summarize,
 };
 pub use run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BRIEF_FILE, BeadEntry, BeadState,
@@ -101,6 +110,16 @@ pub enum DelegateError {
          status` shows its next steps"
     )]
     DeliverRun {
+        /// The run id.
+        id: String,
+    },
+    /// The run is a deliver run, which has no recovery for now (bdd-qqlz).
+    #[error(
+        "the delegated run {id} is a deliver run, and bdm cannot recover a deliver run for now. \
+         Nothing changed. `bdm delegate status` shows the run, and you can take a bead over, \
+         reject the proposal, or end the run with `bdm delegate handoff`"
+    )]
+    DeliverRecovery {
         /// The run id.
         id: String,
     },
