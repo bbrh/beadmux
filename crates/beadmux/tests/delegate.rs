@@ -3,6 +3,7 @@
 //! a run. The tests never start a real agent CLI.
 
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -10,10 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use beadmux_core::delegate::{
-    BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode, RunScope, RunStore,
+    Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode,
+    RunRecord, RunScope, RunStore, SessionIdentity,
 };
 use beadmux_core::{AgentSession, Paths, SessionStore};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 
 const BDM: &str = env!("CARGO_BIN_EXE_bdm");
@@ -344,6 +346,50 @@ impl Fixture {
         }
     }
 
+    /// The records of the runs.
+    fn runs(&self) -> RunStore {
+        let paths = Paths::new(self.base.join("config"), self.base.join("data"));
+        RunStore::for_workspace(&paths, &self.project.join(".beads"))
+    }
+
+    /// The run that is not ended.
+    fn run(&self) -> RunRecord {
+        let run = self.runs().open_run().expect("runs");
+        run.expect("a run that is not ended")
+    }
+
+    /// Changes the record of the run that is not ended, as a crash does.
+    fn change_run(&self, change: impl FnOnce(&mut RunRecord)) {
+        let id = self.run().id;
+        let update = |run: &mut RunRecord| {
+            change(run);
+            Ok(())
+        };
+        self.runs()
+            .update(&id, Utc::now(), update)
+            .expect("run record");
+    }
+
+    /// Gives the claimant of the run the bead `id`: the fake `bd` only logs
+    /// a claim.
+    fn claim(&self, id: &str) {
+        let claimed = bead(id, "task", Some("t-e"), Some(ACTOR));
+        std::fs::write(
+            self.base.join(format!("bead-{id}.json")),
+            claimed.to_string(),
+        )
+        .expect("bead file");
+    }
+
+    /// Ends the tmux session of `session`, as a crash does.
+    fn kill(&self, session: &str) {
+        let status = tmux(&self.socket)
+            .args(["kill-session", "-t", &format!("={session}")])
+            .status()
+            .expect("run tmux");
+        assert!(status.success(), "no tmux session {session}");
+    }
+
     /// The writes that `bdm` asked `bd` for, one line for each.
     fn writes(&self) -> Vec<String> {
         let text = std::fs::read_to_string(self.base.join("bd-writes.log")).unwrap_or_default();
@@ -501,6 +547,407 @@ fn coordinator_record(fx: &Fixture) {
     store
         .update(|sessions| sessions.push(session))
         .expect("session store");
+}
+
+/// Writes the record of an exited session `name` on `bead` that started at
+/// `created_at`.
+fn session_record(fx: &Fixture, name: &str, bead: &str, created_at: DateTime<Utc>) {
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store = SessionStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let record = json!({
+        "name": name,
+        "bead_id": bead,
+        "agent": "claude",
+        "workdir": fx.project,
+        "agent_session_id": null,
+        "created_at": created_at,
+        "ended_at": Utc::now(),
+    });
+    let session: AgentSession = serde_json::from_value(record).expect("session record");
+    store
+        .update(|sessions| sessions.push(session))
+        .expect("session store");
+}
+
+/// The finding of `bead` in the summary `value`.
+fn finding<'a>(value: &'a Value, bead: &str) -> &'a Value {
+    let rows = value["beads"].as_array().expect("beads");
+    let row = rows.iter().find(|row| row["bead"] == bead);
+    row.unwrap_or_else(|| panic!("no bead {bead}: {value}"))
+}
+
+/// Each recovery action, without its question.
+const ACTIONS: [&[&str]; 4] = [
+    &["delegate", "replace-coordinator", "--yes", "--size", SIZE],
+    &["delegate", "restart", "t-e.1", "--yes", "--size", SIZE],
+    &["delegate", "adopt", "t-e.1", "--yes"],
+    &["delegate", "settle", "t-e.1", "--yes"],
+];
+
+/// A run after a reboot, without a tmux server. The worker of `t-e.1` left a
+/// commit and changes in its worktree. Another session has the name of the
+/// worker of `t-e.2`. The operator took `t-e.3` over. Returns the worktree of
+/// `t-e.1`.
+fn run_after_a_reboot(fx: &Fixture) -> PathBuf {
+    beadmux_testutil::write_executable(fx.base.join("bin/tmux"), NO_TMUX);
+    let started_at = Utc::now() - TimeDelta::hours(2);
+    let tree = fx.project.join(".bdm/worktrees/bdm-t-e_1");
+    let path = tree.display().to_string();
+    let base = git(&fx.project, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(
+        &fx.project,
+        &["worktree", "add", "-q", "-b", "bead/t-e.1", &path, "main"],
+    );
+    std::fs::write(tree.join("done.txt"), "done\n").expect("file");
+    git(&tree, &["add", "done.txt"]);
+    git(&tree, &["commit", "-q", "-m", "work"]);
+    std::fs::write(tree.join("README.md"), "edit\n").expect("file");
+    fx.claim("t-e.1");
+    fx.claim("t-e.2");
+
+    run_record(fx, RunMode::Implement);
+    session_record(fx, COORDINATOR, "", started_at);
+    session_record(fx, "bdm-t-e_1", "t-e.1", started_at);
+    session_record(fx, "bdm-t-e_2", "t-9", Utc::now());
+    let identity = |name: &str| SessionIdentity {
+        started_at: Some(started_at),
+        ..SessionIdentity::unknown(name)
+    };
+    fx.change_run(|run| {
+        run.set_coordinator(identity(COORDINATOR));
+        for (id, session) in [("t-e.1", "bdm-t-e_1"), ("t-e.2", "bdm-t-e_2")] {
+            let mut entry = BeadEntry::new(BeadState::Running, started_at);
+            entry.attempts = 1;
+            entry.session = Some(session.to_owned());
+            entry.sessions = vec![session.to_owned()];
+            entry.worktree = Some(tree.with_file_name(session));
+            entry.branch = Some(format!("bead/{id}"));
+            entry.history = vec![Attempt {
+                session: Some(identity(session)),
+                worktree: entry.worktree.clone(),
+                branch: entry.branch.clone(),
+                base_commit: Some(base.clone()),
+                ..Attempt::new(1, AttemptKind::Start, AttemptPhase::Launched, started_at)
+            }];
+            run.beads.insert(id.to_owned(), entry);
+        }
+    });
+    fx.bdm_ok(&["delegate", "takeover", "t-e.3"]);
+    tree
+}
+
+#[test]
+fn a_project_without_a_run_has_nothing_to_recover() {
+    let fx = Fixture::without_server();
+    let expected = "This project has no delegated run that is not ended, so there is nothing to \
+                    recover.\n`bdm delegate status` shows the newest run.\n";
+    assert_eq!(fx.bdm_ok(&["delegate", "recover"]), expected);
+    assert_eq!(fx.bdm_ok(&["delegate", "recover", "--json"]), "null\n");
+    for args in ACTIONS {
+        let error = "this project has no delegated run that is not ended";
+        assert_refused(&fx.bdm(args), error);
+    }
+    assert!(fx.runs().list().expect("runs").is_empty());
+    assert!(fx.writes().is_empty());
+}
+
+#[test]
+fn the_summary_after_a_reboot_shows_the_work_that_is_left_and_changes_nothing() {
+    let fx = Fixture::without_server();
+    let tree = run_after_a_reboot(&fx);
+    let before = fx.run();
+
+    // Only the operator who reads the text makes a visit.
+    let value = fx.json(&["delegate", "recover", "--json"]);
+    let recover = ["delegate", "recover"];
+    stdout_of(&fx.bdm_from(COORDINATOR, &recover), &recover);
+    assert_eq!(fx.run(), before);
+
+    assert_eq!(value["needs_attention"], true, "{value}");
+    assert_eq!(value["coordinator"]["finding"], "gone", "{value}");
+    let lost = finding(&value, "t-e.1");
+    assert_eq!(lost["finding"], "worker_gone", "{value}");
+    assert_eq!(lost["uncommitted_files"], 1);
+    assert_eq!(lost["commits"], 1);
+    assert_eq!(lost["worktree"], tree.display().to_string());
+    assert_eq!(lost["actions"][0]["command"], "bdm delegate restart t-e.1");
+    assert_eq!(finding(&value, "t-e.2")["finding"], "reused_name");
+    assert_eq!(finding(&value, "t-e.3")["finding"], "manual");
+    assert_eq!(value["manual"], json!(["t-e.3"]));
+    // The last change of these beads in bd is older than the run.
+    let changes = value["changes"].to_string();
+    assert!(!changes.contains("bead_updated"), "{changes}");
+
+    let text = fx.bdm_ok(&recover);
+    for part in [
+        "      the coordinator is gone\n      > give the run a new coordinator: bdm delegate replace-coordinator\n",
+        "  t-e.1  running  attempts 1  Title of t-e.1\n      the worker is gone, and its worktree or its branch has work\n",
+        "(1 files with changes that are not committed)\n",
+        "another session has the name bdm-t-e_2 now, and it is not the worker\n",
+        "Taken over:        t-e.3\n",
+        "  t-e.3: you took the bead over\n",
+        "\nChanges of the run: ",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // The second look shows no old change as new.
+    let mut after = fx.run();
+    assert!(after.last_visit.is_some());
+    let text = fx.bdm_ok(&recover);
+    assert!(text.contains("\nChanges since your last visit ("), "{text}");
+    assert!(text.ends_with(" UTC): 0\n"), "{text}");
+
+    // The visit is the only change of the record.
+    after.last_visit = None;
+    after.updated_at = before.updated_at;
+    assert_eq!(after, before);
+    assert!(fx.writes().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(tree.join("README.md")).expect("file"),
+        "edit\n"
+    );
+}
+
+#[test]
+fn an_agent_session_and_a_wrong_state_get_no_recovery_action() {
+    let fx = Fixture::without_server();
+    run_after_a_reboot(&fx);
+    let before = fx.run();
+    for caller in [COORDINATOR, "bdm-t-e_1"] {
+        for args in ACTIONS {
+            let output = fx.bdm_from(caller, args);
+            assert_refused(&output, "only the operator can recover a delegated run");
+        }
+    }
+    for args in ACTIONS {
+        let output = fx.bdm_from("bdm-nope", args);
+        assert_refused(&output, "BDM_SESSION has the name \"bdm-nope\"");
+    }
+    // A process that cannot write in the project root is not the operator.
+    // Its read is not a visit.
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&fx.project, mode).expect("mode of the project root");
+    };
+    mode(0o555);
+    // The user root can write in each directory.
+    let is_writable = std::fs::write(fx.project.join("probe"), "").is_ok();
+    let refused = ACTIONS.map(|args| fx.bdm(args));
+    let read = fx.bdm(&["delegate", "recover"]);
+    mode(0o755);
+    for output in refused.iter().filter(|_| !is_writable) {
+        assert_refused(output, "only the operator can recover a delegated run");
+    }
+    stdout_of(&read, &["delegate", "recover"]);
+    if is_writable {
+        return;
+    }
+    assert_eq!(fx.run(), before);
+    // Without a terminal, an action needs --yes. It shows what it does.
+    let settle = ["delegate", "settle", "t-e.2"];
+    fx.change_run(|run| {
+        let entry = run.beads.get_mut("t-e.2").expect("bead");
+        entry.session = None;
+        entry.sessions.clear();
+        entry.history = vec![Attempt::new(
+            1,
+            AttemptKind::Start,
+            AttemptPhase::Claiming,
+            Utc::now(),
+        )];
+    });
+    let open = fx.run();
+    let output = fx.bdm(&settle);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("a step stopped in the phase claiming"),
+        "{text}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Give --yes"));
+    assert_eq!(fx.run(), open);
+
+    // The action does what the summary names, and no more. The claim is not
+    // proven, so it stays.
+    let done = fx.bdm_ok(&["delegate", "settle", "t-e.2", "--yes"]);
+    assert!(
+        done.contains("The bead t-e.2 has the state escalated in the delegated run now.\n"),
+        "{done}"
+    );
+    let run = fx.run();
+    assert_eq!(run.beads["t-e.2"].state, BeadState::Escalated);
+    assert_eq!(run.beads["t-e.1"], before.beads["t-e.1"]);
+    assert!(fx.writes().is_empty());
+    let output = fx.bdm(&["delegate", "restart", "t-e.3", "--yes"]);
+    assert_refused(&output, "the operator took the bead over");
+
+    // An action that starts a session has the checks of a start.
+    let settings = fx.project.join(".bdm.toml");
+    std::fs::write(&settings, "[delegate]\nenabled = false\n").expect("project settings");
+    for args in &ACTIONS[..2] {
+        assert_refused(&fx.bdm(args), "delegated runs are off for this project");
+    }
+    std::fs::remove_file(settings).expect("project settings");
+    std::fs::remove_file(fx.base.join("agent.sh")).expect("agent");
+    for args in &ACTIONS[..2] {
+        assert_refused(&fx.bdm(args), "cannot start");
+    }
+    assert_eq!(fx.run(), run);
+}
+
+/// Starts an implement run with one worker on `t-e.1`.
+fn run_with_a_worker(fx: &Fixture) {
+    let implement = [
+        "delegate",
+        "implement",
+        "--epic",
+        "t-e",
+        "--yes",
+        "--size",
+        SIZE,
+    ];
+    fx.bdm_ok(&implement);
+    fx.argv(COORDINATOR);
+    let dispatch = ["delegate", "dispatch", "t-e.1", "--size", SIZE];
+    stdout_of(&fx.bdm_from(COORDINATOR, &dispatch), &dispatch);
+    fx.argv("bdm-t-e_1");
+    fx.claim("t-e.1");
+}
+
+#[test]
+fn the_operator_restarts_a_lost_worker_and_replaces_a_lost_coordinator() {
+    let fx = Fixture::new();
+    run_with_a_worker(&fx);
+    let tree = fx.project.join(".bdm/worktrees/bdm-t-e_1");
+    let recover = ["delegate", "recover", "--json"];
+    let value = fx.json(&recover);
+    assert_eq!(value["active"], json!(["t-e.1"]), "{value}");
+    assert_ne!(finding(&value, "t-e.1")["status"], "gone", "{value}");
+    assert_ne!(value["coordinator"]["status"], "gone", "{value}");
+    // A coordinator and a worker that live get no second session.
+    assert_refused(&fx.bdm(ACTIONS[0]), "the coordinator lives");
+    assert_refused(&fx.bdm(ACTIONS[1]), "cannot restart the bead t-e.1: ");
+    assert_eq!(fx.sessions().len(), 2);
+
+    std::fs::write(tree.join("done.txt"), "done\n").expect("file");
+    git(&tree, &["add", "done.txt"]);
+    git(&tree, &["commit", "-q", "-m", "work"]);
+    std::fs::write(tree.join("README.md"), "edit\n").expect("file");
+    std::fs::write(tree.join("new.txt"), "new\n").expect("file");
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    let first = fx.run().beads["t-e.1"].identity().expect("worker");
+    fx.kill("bdm-t-e_1");
+    let value = fx.json(&recover);
+    let lost = finding(&value, "t-e.1");
+    assert_eq!(lost["finding"], "worker_gone", "{value}");
+    assert_eq!(lost["status"], "gone");
+    assert_eq!(lost["uncommitted_files"], 2);
+    assert_eq!(lost["commits"], 1);
+    assert_eq!(value["active"], json!([]));
+
+    // The start goes on in the same worktree, with all changes.
+    std::fs::remove_file(fx.base.join("data/argv/bdm-t-e_1")).expect("argv file");
+    let restarted = fx.bdm_ok(ACTIONS[1]);
+    assert!(
+        restarted.contains("This is attempt 2 of 2.\n"),
+        "{restarted}"
+    );
+    let run = fx.run();
+    let entry = &run.beads["t-e.1"];
+    assert_eq!((entry.state, entry.attempts), (BeadState::Running, 2));
+    assert_eq!(entry.worktree.as_deref(), Some(tree.as_path()));
+    let second = entry.identity().expect("worker");
+    assert!(second.is_known() && !second.is_same(&first), "{second:?}");
+    assert_eq!(fx.session(&second.name)["owner"], COORDINATOR);
+    let argv = fx.argv(&second.name);
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.contains("An earlier agent session worked on this bead in this worktree"),
+        "{prompt}"
+    );
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    let status = git(&tree, &["status", "--porcelain"]);
+    assert!(status.contains(" M README.md\n"), "{status}");
+    assert!(status.contains("?? new.txt\n"), "{status}");
+    assert_eq!(fx.json(&recover)["active"], json!(["t-e.1"]));
+
+    // The run gets a new coordinator, and the worker continues.
+    fx.kill(COORDINATOR);
+    assert_eq!(fx.json(&recover)["coordinator"]["finding"], "gone");
+    let replaced = fx.bdm_ok(ACTIONS[0]);
+    let run = fx.run();
+    let new = run.coordinator_session.clone().expect("coordinator");
+    assert_ne!(new, COORDINATOR);
+    assert!(
+        replaced.contains(&format!("Attach with: bdm attach {new}\n")),
+        "{replaced}"
+    );
+    assert_eq!(run.replaced.len(), 1);
+    assert_eq!(run.beads["t-e.1"].identity(), Some(second));
+    let argv = fx.argv(&new);
+    let prompt = argv.last().expect("prompt");
+    assert!(
+        prompt.contains("you replace an earlier coordinator"),
+        "{prompt}"
+    );
+    let brief = fx.runs().brief_file(&run.id).expect("brief");
+    let brief = std::fs::read_to_string(brief).expect("brief");
+    assert!(brief.contains("- t-e.1 (running)\n"), "{brief}");
+
+    // Only the new coordinator does steps.
+    let dispatch = ["delegate", "dispatch", "t-e.3", "--size", SIZE];
+    let output = fx.bdm_from(COORDINATOR, &dispatch);
+    assert_refused(&output, "has a new coordinator");
+    stdout_of(&fx.bdm_from(&new, &dispatch), &dispatch);
+    assert_refused(&fx.bdm(ACTIONS[0]), "the coordinator lives");
+}
+
+#[test]
+fn the_operator_adopts_the_worker_of_an_interrupted_launch() {
+    let fx = Fixture::new();
+    run_with_a_worker(&fx);
+    // The launch started the session, and bdm stopped before its write.
+    let complete = fx.run().beads["t-e.1"].clone();
+    let worker = complete.identity().expect("worker");
+    let before = worker.started_at.expect("start time") - TimeDelta::seconds(1);
+    fx.change_run(|run| {
+        let mut entry = BeadEntry::new(BeadState::Running, before);
+        entry.attempts = 1;
+        entry.history = vec![Attempt::new(
+            1,
+            AttemptKind::Start,
+            AttemptPhase::Launching,
+            before,
+        )];
+        run.beads.insert("t-e.1".to_owned(), entry);
+    });
+    let value = fx.json(&["delegate", "recover", "--json"]);
+    let row = finding(&value, "t-e.1");
+    assert_eq!(row["finding"], "interrupted", "{value}");
+    let commands: Vec<&Value> = row["actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .map(|action| &action["action"])
+        .collect();
+    assert_eq!(commands, ["attach", "adopt", "takeover"], "{value}");
+    assert_refused(&fx.bdm(ACTIONS[3]), "its worker is the session bdm-t-e_1");
+
+    let adopted = fx.bdm_ok(ACTIONS[2]);
+    assert!(
+        adopted.contains("The session bdm-t-e_1 is now the recorded worker of the bead t-e.1.\n"),
+        "{adopted}"
+    );
+    let entry = fx.run().beads["t-e.1"].clone();
+    assert!(entry.identity().expect("worker").is_same(&worker));
+    assert_eq!(entry.worktree, complete.worktree);
+    assert_eq!(entry.branch, complete.branch);
+    assert_eq!(
+        entry.history[0].base_commit,
+        complete.history[0].base_commit
+    );
+    assert_eq!(entry.history[0].phase, AttemptPhase::Launched);
+    assert_eq!(fx.sessions().len(), 2);
 }
 
 #[test]
@@ -1308,5 +1755,11 @@ fn an_agent_that_changes_bdm_session_is_not_the_operator() {
     assert_refused(&output, "This command runs in the coordinator session");
     let output = fx.bdm_in_pane(worker, None, &apply);
     assert_refused(&output, "This command runs in the agent session bdm-t-9");
+    for args in ACTIONS {
+        let output = fx.bdm_in_pane(COORDINATOR, None, args);
+        assert_refused(&output, "This command runs in the coordinator session");
+        let output = fx.bdm_in_pane(worker, None, args);
+        assert_refused(&output, "This command runs in the agent session bdm-t-9");
+    }
     assert_eq!(fx.writes(), writes);
 }

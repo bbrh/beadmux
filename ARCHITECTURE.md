@@ -4623,6 +4623,10 @@ The binary has these parts:
   step (`step_caller`). `RuntimeHost` implements `WorkerHost` with the
   runtime. A host reads the sessions one time, so each step needs a new host.
   `guard_start` and `guard_send` are the guards of the manual commands.
+- `crates/beadmux/src/delegate/recovery.rs`: the recovery for the CLI and the
+  TUI. `Delegation` has `recovery`, `record_visit`, `plan_recovery` and
+  `recover`. `recovery_text` and `recovery_json` make the summary, and
+  `bead_steps` and `coordinator_steps` give the commands for each finding.
 - `crates/beadmux/src/cli/delegate.rs`: the command group `bdm delegate`
   (`DelegateCommand`, `run`).
 - `crates/beadmux/src/cli/run_checks.rs`: the hidden command
@@ -4751,8 +4755,9 @@ examines the record: an answered record is not pending. The sandbox of a
 worker can refuse the write. Then only the decision record has the question,
 with the session in `Data::session`.
 
-**The last visit.** `RunStore::record_visit` stores the time. No step calls
-it: `status` changes nothing.
+**The last visit.** `RunStore::record_visit` stores the time. Only
+`Delegation::record_visit` calls it, after the operator saw the recovery
+summary. `status` changes nothing.
 
 **The versions.** `RUN_VERSION` is 2. A record of version 1 loads, and the
 next write stores it as version 2. Its session identities are unknown and
@@ -4786,7 +4791,12 @@ step writes `coordinator_intent`, writes `brief.md` and starts the coordinator
 with `Runtime::start_project_session_with` (`allow_more`, no caller). The
 first prompt (`first_prompt`) has the run, the goal, the bead ids of the scope
 and the path of `brief.md`. It has no text of a bead, and it stays below the
-prompt limit of a project session (8.12). The step records the identity and
+prompt limit of a project session (8.12). A coordinator that replaces an earlier
+one gets one more part in the brief: it reads the status first, and it does no
+completed work again. The part has the ids of the verified beads with their
+commits, of the manual beads and of the other beads of the run. `?` replaces
+each character that is not of a name, so an id cannot add an instruction. The
+step records the identity and
 releases the step lock before it checks that the agent runs, so the first
 command of the coordinator waits only a short time. When the coordinator does
 not start, `start` ends the run with a note.
@@ -5062,7 +5072,7 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 **The reconcile step.** `Steps::reconcile` (`delegate/reconcile.rs`) compares
 the run record with `bd`, the sessions, the worktrees and git. It gives a
 `Reconciliation`: one `Finding` for each bead of the record, one
-`CoordinatorFinding`, and the `RunSummary`. No command calls it at this time.
+`CoordinatorFinding`, and the `RunSummary`. `bdm delegate recover` shows it.
 
 - It takes no lock and writes nothing: not the record, `bd`, tmux or git.
   `classify_bead`, `classify_coordinator` and `summarize` do no I/O.
@@ -5129,12 +5139,13 @@ session in the data of the decision record, because a worker in a sandbox
 cannot always write its reference. The changes come from the times in the
 record, `bd` and the sessions. A change after `Reconciliation::read_at` is not
 in the list. Thus a caller gives `read_at` to `RunStore::record_visit`, and the
-next summary has each change one time.
+next summary has each change one time. A change in `bd` before the start of the run
+is not in the list.
 
 **The recovery actions.** After a crash or a reboot, the operator continues a
 run with the actions of `delegate/recover.rs`. No action runs by itself, and a
-read or a resume of a run starts no worker. No command calls the actions at
-this time, except `start_coordinator`.
+read or a resume of a run starts no worker. `start_coordinator` is a part of
+the start of a run.
 
 Each action takes the step lock and calls `Steps::reconcile_locked`. The caller
 gives the finding that the operator saw. When the finding is not the same now,
@@ -5184,6 +5195,35 @@ A session that lives and that is possibly a worker or a coordinator always
 stops an action. The operator examines it, stops it or takes the bead over. One
 limit stays: a process that still runs with the `BDM_SESSION` name of the
 current coordinator looks like the current coordinator.
+
+**The recovery commands.**
+
+| Command | Operation |
+| --- | --- |
+| `bdm delegate recover [<run>] [--json]` | Shows the reconciliation. Without an id: the run that is not ended. |
+| `bdm delegate replace-coordinator` | `replace_coordinator` |
+| `bdm delegate restart <bead>` | `restart` |
+| `bdm delegate adopt <bead>` | `adopt` |
+| `bdm delegate settle <bead>` | `settle` |
+
+- `retry` is the prompt to an idle worker, and `resume` continues a paused run.
+  The two start no session.
+- `recover` shows the lists of `RunSummary`, the coordinator and each bead with
+  its facts and the possible commands. The beads that need the operator come
+  first (`needs_attention`). For `Action::Inspect` there is no command: the text
+  tells what to examine. Without an open run, it reads only the run records.
+- The text is a visit of the operator, after the print and with `read_at`. The
+  JSON and a call of an agent session are not a visit.
+- `plan_recovery` checks the caller, reconciles and gives a `RecoveryPlan` with
+  the text and the question. `recover` does the action with the finding of the
+  plan and a new host. Thus a change during the question gives `StateChanged`.
+- `replace-coordinator` and `restart` start a session, so they have checks of
+  the start of a run: `delegate.enabled`, the runtime, the agent CLIs and
+  `agents.<id>.actor` of the workers. `adopt` and `settle` start nothing and do
+  not have these checks.
+- An assignee, a title, a note and an error can have untrusted text. `shown`
+  removes the hidden characters and keeps each value on one line.
+  `recover --json` escapes these characters.
 
 **The operator control.**
 
@@ -5404,7 +5444,8 @@ limit of workers, pause and handoff. Three tests stop a step after its
 external action, as a crash does. The tests of `recover.rs` use a git
 repository with a worktree that has commits and edits, and compare it before
 and after each action. `crates/beadmux/tests/delegate.rs`
-runs the binary with a fake `bd`, a fake agent and a private tmux server.
+runs the binary with a fake `bd`, a fake agent and a private tmux server. The
+tests of the state after a reboot use a fake `tmux` without a server.
 The tests of the Delegate window give keys and messages to `update` and
 compare snapshots. One test compares the commands of `t`, `Enter`, `w`,
 `P` and `S` with and without a run. `crates/beadmux/tests/deliver.rs` runs

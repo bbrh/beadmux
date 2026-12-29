@@ -356,8 +356,8 @@ state `failed`.
 
 `bdm` writes to the run record before and after each claim, launch and
 prompt. After a crash, the record shows the action that was possibly done.
-Such a bead keeps the state `running`, and it is not a success. Examine the
-bead and its session, then take the bead over.
+Such a bead keeps the state `running`, and it is not a success.
+`bdm delegate recover` shows the bead and the commands that are possible.
 
 ### Worktrees, dependencies and overlap
 
@@ -927,11 +927,11 @@ rules, in this order:
 
 | Command | Who can run it |
 | --- | --- |
-| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject` | The operator |
+| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject`, `replace-coordinator`, `restart`, `adopt`, `settle` | The operator |
 | `verify` of a bead that the operator took over in a deliver run | The operator |
 | `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff` | The coordinator of the run, or the operator |
 | `integrate`, `review`, `findings`, `fix`, `check`, `summary`, `publish` | The coordinator of the run, or the operator |
-| `status`, `proposal` | Each caller |
+| `status`, `recover`, `proposal` | Each caller |
 
 `bdm start` and `bdm review` also have a guard for the coordinator of a
 run that is not ended. The coordinator of a plan run starts no session.
