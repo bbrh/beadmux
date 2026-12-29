@@ -1203,7 +1203,8 @@ name, for example `bdm attach bdm-root-myapp`.
 a review agent on its head commit, as `w` in the TUI. The exit status is 1
 when `gh` is not installed, when the repository has no remote on a GitHub
 host, when the pull request is closed or merged, and when no pull request
-has the number. Then `bdm` makes no worktree and no session. Without
+has the number. Then `bdm` makes no worktree and no session. When a start
+fails later, `bdm` removes the worktree that it made. Without
 `--json`, the output gives the session, the worktree and the head commit:
 
 ```text

@@ -4248,6 +4248,61 @@ async fn a_review_runs_in_a_detached_worktree_and_each_review_gets_its_own() {
     assert!(!tree.path.exists());
 }
 
+#[tokio::test]
+async fn a_review_that_tmux_does_not_start_leaves_no_worktree() {
+    let mut env = TestEnv::new(AGENT);
+    env.git_init();
+    // `new-session` fails: before the session exists with the file `before`,
+    // and after it with the file `after`.
+    let script = env.agent.with_file_name("fake-tmux.sh");
+    beadmux_testutil::write_executable(
+        &script,
+        r#"#!/bin/sh
+dir="$(dirname "$0")"
+case " $* " in
+  *" new-session "*)
+    if [ -f "$dir/before" ]; then echo "fake failure" >&2; exit 1; fi
+    if [ -f "$dir/after" ]; then tmux "$@"; echo "fake failure" >&2; exit 1; fi
+    ;;
+esac
+exec tmux "$@"
+"#,
+    );
+    let (before, after) = (
+        script.with_file_name("before"),
+        script.with_file_name("after"),
+    );
+    env.tmux = env.tmux.clone().with_binary(&script);
+    let runtime = env.open().await;
+    let review = ReviewBrief {
+        number: 7,
+        title: "One".to_owned(),
+        url: "https://example.test/pull/7".to_owned(),
+        head: "feature".to_owned(),
+        base: "main".to_owned(),
+        head_oid: git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned(),
+    };
+    let start = || runtime.start_review("", &review, options(None, false));
+    let trees = env.root.join(".bdm/worktrees");
+
+    std::fs::write(&before, "").expect("before");
+    for _ in 0..2 {
+        let err = start().await.map(|_| ()).expect_err("no session");
+        assert!(err.to_string().contains("fake failure"), "{err}");
+        assert!(!trees.join("bdm-pr7-project").exists());
+    }
+    std::fs::remove_file(&before).expect("remove before");
+    let view = start().await.expect("retry").view;
+    assert_eq!(view.session.name, "bdm-pr7-project");
+
+    // The agent runs in the worktree, so the worktree stays.
+    std::fs::write(&after, "").expect("after");
+    let err = start().await.map(|_| ()).expect_err("a late failure");
+    assert!(err.to_string().contains("fake failure"), "{err}");
+    assert!(trees.join("bdm-pr7-project-2").is_dir());
+    assert!(trees.join("bdm-pr7-project").is_dir());
+}
+
 /// A fake wrapper: writes its path and its arguments like [`AGENT`], then
 /// echoes input lines. It does not run the command after it.
 const WRAPPER: &str = r#"
