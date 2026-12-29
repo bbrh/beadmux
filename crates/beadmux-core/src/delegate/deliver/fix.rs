@@ -679,7 +679,8 @@ fn present_hold<'p>(
             answer.id, proposal.run
         ));
     }
-    if answer.at < hold.created_at {
+    // A decision record keeps whole seconds.
+    if answer.at.timestamp() < hold.created_at.timestamp() {
         return refused(format!(
             "the answer of the decision {} is older than the hold. Ask the operator about the \
              present hold",

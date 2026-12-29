@@ -411,6 +411,115 @@ mod tests {
         assert_eq!(options(env).await, Some(expected));
     }
 
+    /// Stops the private tmux server at the end of a test, also after a
+    /// failure.
+    struct Server(String);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("tmux")
+                .args(["-L", &self.0, "kill-server"])
+                .env_remove("TMUX")
+                .output();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deliver_run_of_the_window_starts_its_coordinator_in_tmux() {
+        let mut fx = fixture();
+        let base = std::fs::canonicalize(fx._dir.path()).unwrap();
+        let root = base.join("project");
+        let workspace = root.join(".beads");
+        git(&root, &["init", "-q", "-b", "trunk"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&root, &["branch", "bead/t-e.1"]);
+        let commit = git(&root, &["rev-parse", "HEAD"]);
+        let agent = base.join("agent.sh");
+        let script = "#!/bin/sh\n[ \"$1\" = --version ] && echo 9.9.9 && exit 0\nexec sleep 600\n";
+        beadmux_testutil::write_executable(&agent, script);
+        let mut config = Config::default();
+        config
+            .agents
+            .entry("claude".to_owned())
+            .or_default()
+            .command = Some(agent.display().to_string());
+        // The status reads the decision records of the run with `bd`.
+        let bd = base.join("bd.sh");
+        beadmux_testutil::write_executable(&bd, "#!/bin/sh\necho '[]'\n");
+        config.beads.bd_path = bd.display().to_string();
+        let server = Server(format!("bdm-test-{}-window", std::process::id()));
+        let options = beadmux_core::runtime::RuntimeOptions {
+            tmux_socket: server.0.clone(),
+            bdm_exe: "/usr/local/bin/bdm".into(),
+            project_root: root.clone(),
+            workspace: workspace.clone(),
+            monitor_interval: std::time::Duration::from_secs(1),
+            gh: base.join("no-gh"),
+            lock_program: Some(beadmux_core::LockProgram::Bubblewrap(
+                beadmux_testutil::fake_bwrap(&base),
+            )),
+        };
+        let tmux =
+            beadmux_tmux::Tmux::new(server.0.clone()).with_config_file(Path::new("/dev/null"));
+        let agents = beadmux_core::AgentRegistry::builtin().unwrap();
+        let paths = fx.env.paths.clone();
+        let opened = beadmux_core::runtime::Runtime::open_with_tmux(
+            paths,
+            config.clone(),
+            agents,
+            options,
+            tmux.clone(),
+        );
+        let runtime = opened.await.unwrap();
+        fx.env.config = Arc::new(config);
+        fx.env.project_root = root;
+        fx.env.workspace = workspace;
+        fx.env.runtime = Some(runtime.clone());
+        let env = &fx.env;
+
+        let source = run_record(env, RunMode::Implement);
+        let store = RunStore::for_workspace(&env.paths, &env.workspace);
+        let ended = store.update(&source, Utc::now(), |run| {
+            let mut entry = BeadEntry::new(BeadState::Verified, Utc::now());
+            entry.branch = Some("bead/t-e.1".to_owned());
+            entry.commit = Some(commit);
+            run.beads.insert("t-e.1".to_owned(), entry);
+            run.state = RunState::HandedOff;
+            Ok(())
+        });
+        ended.unwrap();
+
+        // The window shows the plan first. That starts nothing.
+        let request = crate::delegate::StartRequest {
+            source: Some(source.clone()),
+            ..crate::delegate::StartRequest::new(RunMode::Deliver)
+        };
+        let planned = step(env, DelegateCmd::Plan(Box::new(request))).await;
+        let Ok(DelegateMsg::Planned(plan)) = planned else {
+            panic!("{planned:?}");
+        };
+        assert!(!plan.publishes());
+        assert!(runtime.sessions().borrow().is_empty());
+
+        let start = DelegateCmd::StartPlan {
+            plan,
+            size: (80, 24),
+        };
+        let (text, run) = done(env, start).await;
+        assert_eq!(run.run.mode, RunMode::Deliver);
+        assert_eq!(run.run.source_run, Some(source));
+        assert_eq!(run.run.state, RunState::Active);
+        let session = run.run.coordinator_session.clone().unwrap();
+        assert!(text.contains(&session), "{text}");
+        assert!(tmux.has_session(&session).await.unwrap());
+        // The deliver run has its proposal record.
+        assert!(matches!(&run.deliver, Some(Ok(_))), "{:?}", run.deliver);
+
+        // The end of the run stops no session.
+        done(env, DelegateCmd::Handoff).await;
+        assert!(tmux.has_session(&session).await.unwrap());
+    }
+
     #[tokio::test]
     async fn a_rejection_ends_only_the_deliver_run_that_the_operator_saw() {
         let mut fx = fixture();
