@@ -747,7 +747,7 @@ async fn the_verdict_counts_again_just_before_the_push() {
 }
 
 #[tokio::test]
-async fn a_bead_that_waits_for_the_operator_gives_no_remote_call() {
+async fn a_bead_that_is_not_verified_gives_no_remote_call() {
     let w = World::new().await;
     let set = |state| {
         w.edit_run(|run| {
@@ -762,6 +762,7 @@ async fn a_bead_that_waits_for_the_operator_gives_no_remote_call() {
         err => panic!("{err}"),
     };
     for (state, name) in [
+        (BeadState::Failed, "bead_failed"),
         (BeadState::Escalated, "bead_escalated"),
         (BeadState::Manual, "bead_manual"),
     ] {

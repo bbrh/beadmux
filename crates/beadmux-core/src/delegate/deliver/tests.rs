@@ -1734,3 +1734,32 @@ async fn the_operator_gives_a_bead_back_with_a_verify() {
     // The new commit needs an integration.
     assert!(reasons.contains(&"bead_not_integrated"));
 }
+
+#[tokio::test]
+async fn a_failed_check_without_a_fix_prevents_ready_until_a_verify_or_a_verified_fix() {
+    let world = World::new();
+    world.with_finding().await;
+    let has = |name: &str| world.reasons().contains(&name);
+    world.verify("x.1", Checks::Failed).await.unwrap();
+    assert!(has("bead_failed") && !has("fix_not_verified"));
+
+    // The failed check opened the bead again, so a pass needs a new close.
+    let open = world.verify("x.1", passed('1')).await;
+    assert!(matches!(open, Err(DelegateError::NotReady { .. })));
+    world.close("x.1").await;
+    world.verify("x.1", passed('1')).await.unwrap();
+    assert!(!has("bead_failed"));
+
+    world.verify("x.1", Checks::Failed).await.unwrap();
+    world.fix("x.1", &[1]).await.unwrap();
+    assert!(!has("bead_failed") && has("fix_not_verified"));
+    world.host.write("bdm-x.1", "The fix.", at(7));
+    world.host.commit("bdm-x.1", &oid('3'));
+    world.close("x.1").await;
+    world.verify("x.1", passed('3')).await.unwrap();
+    assert!(!has("bead_failed") && !has("fix_not_verified"));
+
+    // A later failed check of the verified fix.
+    world.verify("x.1", Checks::Failed).await.unwrap();
+    assert!(has("bead_failed") && !has("fix_not_verified"));
+}

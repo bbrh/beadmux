@@ -22,7 +22,7 @@ The operator has the bead bdtest-hkd.1, and the proposal waits for it. When the 
 ---
 The bead bdtest-hkd.1 needs the operator. Its session is bdm-bdtest-hkd_1. When only this session stopped, continue it with `bdm resume bdm-bdtest-hkd_1` and send the fix again. After the branch has the right commit, record it with `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`, or take the bead over with `bdm delegate takeover bdtest-hkd.1`.
 ---
-The check of the fix of the bead bdtest-hkd.1 failed. Send the problem again with `bdm delegate fix bdtest-hkd.1` and its `--finding`, `--check` or `--hold`, or give the bead to the operator with `bdm delegate escalate bdtest-hkd.1 --file <file>`.
+The last check of the bead bdtest-hkd.1 failed. Send the problem with `bdm delegate fix bdtest-hkd.1` and its `--finding`, `--check` or `--hold`, then verify the new commit. Or give the bead to the operator with `bdm delegate escalate bdtest-hkd.1 --file <file>`. When the present commit is right, the operator closes the bead again, then run `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`.
 ---
 The worker bdm-bdtest-hkd_1 has a fix for the bead bdtest-hkd.1. Wait with `bdm wait bdm-bdtest-hkd_1 --json`, examine the new commit, then run `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`.
 ---
