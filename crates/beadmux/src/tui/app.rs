@@ -1747,7 +1747,7 @@ impl App {
         };
         let (reviews, projects): (Vec<&SessionView>, Vec<&SessionView>) = list
             .iter()
-            .partition(|view| view.session.is_branch_review());
+            .partition(|view| view.session.is_branch_review() || view.session.is_validation());
         let mut rows = Vec::with_capacity(list.len());
         for &view in projects.iter().chain(&reviews) {
             if list.iter().any(|owner| owns(owner, view)) {
@@ -1901,9 +1901,10 @@ impl App {
     /// session is on the project section, but it is not a project session,
     /// so it does not count for `P`.
     fn has_live_session(&self, id: &BeadId) -> bool {
-        self.sessions
-            .iter()
-            .any(|s| has_row_key(&s.session, id) && !s.session.is_branch_review() && s.is_live())
+        self.sessions.iter().any(|s| {
+            let own = !s.session.is_branch_review() && !s.session.is_validation();
+            has_row_key(&s.session, id) && own && s.is_live()
+        })
     }
 
     /// True when a start on the picked beads (`t`) skips the bead: it has a

@@ -19,7 +19,7 @@ use beadmux_beads::{BeadId, BeadStatus};
 use chrono::{DateTime, Utc};
 
 use super::record::{BeadFix, CheckEvidence, CheckResult, Finding, ProposalBead, ProposalRecord};
-use super::review::{DeliverHost, FINDING_LIMIT, checked_text};
+use super::review::{DeliverHost, checked_text, tail};
 use super::{check_active, check_open};
 use crate::agent::prompt::check_send_prompt;
 use crate::agent::status::strip_ansi;
@@ -521,13 +521,4 @@ fn quoted(text: &str) -> String {
         .lines()
         .map(|line| format!("| {line}\n"))
         .collect()
-}
-
-/// The last [`FINDING_LIMIT`] bytes of `text`, from the start of a character.
-fn tail(text: &str) -> &str {
-    let mut start = text.len().saturating_sub(FINDING_LIMIT);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    &text[start..]
 }

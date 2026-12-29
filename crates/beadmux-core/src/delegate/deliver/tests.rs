@@ -9,6 +9,7 @@ use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, TimeZone, Utc};
 
 use super::*;
+use crate::config::CheckConfig;
 use crate::delegate::dispatch::{Checks, Launched, Steps, WorkerHost, WorkerRequest};
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerOutcome};
 use crate::delegate::run::{BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunScope, RunStore};
@@ -37,6 +38,13 @@ struct HostState {
     /// The name of the next review session, else `bdm-review-<n>`.
     next_name: Option<String>,
     fail_start: bool,
+    validations: BTreeMap<String, ValidationSession>,
+    /// The sandbox of the next validation session.
+    no_sandbox: bool,
+    /// The check lists that the validation sessions got.
+    requests: Vec<Vec<CheckConfig>>,
+    reports: BTreeMap<String, HostResult<Option<String>>>,
+    trees: BTreeMap<String, HostResult<TreeState>>,
     fail_send: bool,
     /// The prompts: session and text.
     sent: Vec<(String, String)>,
@@ -158,6 +166,56 @@ impl DeliverHost for FakeHost {
     }
 }
 
+impl ValidationHost for FakeHost {
+    async fn start_validation(
+        &self,
+        request: ValidationRequest<'_>,
+    ) -> HostResult<ValidationSession> {
+        self.change(|state| {
+            if state.fail_start {
+                return Err("the agent exited at once".to_owned());
+            }
+            state.requests.push(request.brief.checks.clone());
+            let number = state.validations.len() + 1;
+            let name = state.next_name.take();
+            let commit = state.other_commit.take();
+            let session = ValidationSession {
+                session: name.unwrap_or_else(|| format!("bdm-checks-{number}")),
+                agent: "claude".to_owned(),
+                run: request.run.id.clone(),
+                commit: commit.unwrap_or_else(|| request.brief.head_oid.clone()),
+                sandbox: (!state.no_sandbox).then(|| "bubblewrap".to_owned()),
+            };
+            let facts = SessionFacts {
+                status: Some(AgentStatus::Running),
+                ..SessionFacts::unknown()
+            };
+            let name = session.session.clone();
+            let tree = TreeState {
+                head: session.commit.clone(),
+                changed: 0,
+            };
+            state.facts.insert(name.clone(), facts);
+            state.trees.insert(name.clone(), Ok(tree));
+            state.validations.insert(name, session.clone());
+            Ok(session)
+        })
+    }
+
+    async fn validation_session(&self, session: &str) -> Option<ValidationSession> {
+        self.change(|state| state.validations.get(session).cloned())
+    }
+
+    async fn check_report(&self, session: &str) -> HostResult<Option<String>> {
+        self.change(|state| state.reports.get(session).cloned())
+            .unwrap_or(Ok(None))
+    }
+
+    async fn validation_tree(&self, session: &str) -> HostResult<TreeState> {
+        self.change(|state| state.trees[session].clone())
+    }
+}
+
 /// A deliver run on the beads `x.1` and `x.2` with the base `a` and the
 /// head `c`. The commits of the workers are `1` and `2`.
 struct World {
@@ -167,6 +225,8 @@ struct World {
     host: FakeHost,
     source: RunRecord,
     run: String,
+    /// The checks of the operator.
+    config: Vec<CheckConfig>,
 }
 
 impl World {
@@ -255,6 +315,7 @@ impl World {
             host,
             source,
             run: run.id,
+            config: Vec::new(),
         };
         world.head('c');
         world
@@ -314,8 +375,8 @@ impl World {
             .unwrap();
     }
 
-    /// The names of the reasons against the proposal. No check is required
-    /// here, so each list ends with `no_required_check`.
+    /// The names of the reasons against the proposal. Without a check in
+    /// `config`, each list ends with `no_required_check`.
     fn reasons(&self) -> Vec<&'static str> {
         let proposal = self.proposal();
         let session = |bead: &ProposalBead| {
@@ -333,7 +394,7 @@ impl World {
             run: &self.runs.load(&self.run).unwrap(),
             source: &self.source,
             branch_heads: &branch_heads,
-            required_checks: &[],
+            checks: &self.config,
             answered_decisions: &BTreeSet::new(),
         });
         verdict.reasons().iter().map(NotReadyReason::name).collect()
@@ -1000,4 +1061,406 @@ async fn only_an_active_deliver_run_starts_a_review_or_a_fix() {
     world.edit(|record| record.head = None);
     let result = world.start().await;
     assert!(matches!(result, Err(DelegateError::NoHead { .. })));
+}
+
+/// A check of the operator. Its command would make a file on the host.
+fn configured(name: &str, required: bool) -> CheckConfig {
+    let command = ["touch", "/nonexistent/bdm-check", name];
+    CheckConfig {
+        name: name.to_owned(),
+        command: command.map(str::to_owned).to_vec(),
+        required,
+        timeout_secs: 60,
+        project: None,
+    }
+}
+
+fn entry(name: &str, exit: CheckExit) -> CheckEntry {
+    CheckEntry {
+        name: name.to_owned(),
+        command: configured(name, true).command,
+        exit,
+        changed_tree: None,
+        duration_ms: Some(1200),
+        output: Some("\u{1b}[31mdone\u{1b}[0m\u{202e}\n".to_owned()),
+    }
+}
+
+const PASS: CheckExit = CheckExit::Code { code: 0 };
+
+impl World {
+    /// A world with a complete review, the check `test` that is required and
+    /// the check `lint` that is optional.
+    async fn with_checks() -> Self {
+        let mut world = Self::new();
+        world.config = vec![configured("test", true), configured("lint", false)];
+        world.review("No findings.").await;
+        assert_eq!(world.reasons(), ["check_missing"]);
+        world
+    }
+
+    async fn validate(&self) -> Result<ValidationRun> {
+        let (agent, checks) = (RunAgent::default(), self.config.clone());
+        let steps = self.steps();
+        steps
+            .start_validation(&self.run, &agent, checks, at(4))
+            .await
+    }
+
+    async fn record(&self, session: &str) -> ValidationReport {
+        self.steps()
+            .complete_validation(&self.run, session, at(5))
+            .await
+            .unwrap()
+    }
+
+    fn report(&self, checks: Vec<CheckEntry>) -> CheckReport {
+        CheckReport {
+            version: 1,
+            run: self.run.clone(),
+            commit: oid('c'),
+            complete: true,
+            checks,
+        }
+    }
+
+    /// The session ends its work with the results file `text`.
+    fn end(&self, session: &str, text: HostResult<Option<String>>) {
+        self.host.status(session, Some(AgentStatus::Idle));
+        self.host
+            .change(|state| state.reports.insert(session.to_owned(), text));
+    }
+
+    /// A validation with the results file `report`.
+    async fn checked(&self, report: &CheckReport) -> ValidationReport {
+        let started = self.validate().await.unwrap();
+        let text = serde_json::to_string(report).unwrap();
+        self.end(&started.session, Ok(Some(text)));
+        let report = self.record(&started.session).await;
+        assert_eq!(report.outcome, ValidationOutcome::Recorded);
+        report
+    }
+}
+
+/// The name and the reason of a result.
+fn result(check: &CheckEvidence) -> (&'static str, &str) {
+    match &check.result {
+        CheckResult::Passed => ("passed", ""),
+        CheckResult::Failed { reason } => ("failed", reason),
+        CheckResult::CouldNotRun { reason } => ("could_not_run", reason),
+    }
+}
+
+#[tokio::test]
+async fn checks_that_pass_in_the_session_make_the_proposal_ready() {
+    let world = World::with_checks().await;
+    let started = world.validate().await.unwrap();
+    assert_eq!(started.session, "bdm-checks-1");
+    assert_eq!((&started.commit, started.ended_at), (&oid('c'), None));
+    assert_eq!(
+        world.host.change(|s| s.requests.clone()),
+        std::slice::from_ref(&world.config)
+    );
+
+    // Nothing is recorded before the session ends its work.
+    let report = world.record("bdm-checks-1").await;
+    assert_eq!(report.outcome, ValidationOutcome::Working);
+    let mut file = world.report(vec![entry("test", PASS), entry("lint", PASS)]);
+    file.complete = false;
+    let part = serde_json::to_string(&file).unwrap();
+    for text in [None, Some(part)] {
+        world.end("bdm-checks-1", Ok(text));
+        let report = world.record("bdm-checks-1").await;
+        assert_eq!(report.outcome, ValidationOutcome::NoResult);
+    }
+    assert!(world.proposal().checks.is_empty());
+
+    file.complete = true;
+    let text = serde_json::to_string(&file).unwrap();
+    world.end("bdm-checks-1", Ok(Some(text)));
+    let report = world.record("bdm-checks-1").await;
+    let expected = CheckEvidence {
+        name: "test".to_owned(),
+        command: world.config[0].command.clone(),
+        required: true,
+        commit: oid('c'),
+        session: "bdm-checks-1".to_owned(),
+        sandbox: "bubblewrap".to_owned(),
+        result: CheckResult::Passed,
+        duration_ms: Some(1200),
+        output: Some("done".to_owned()),
+        recorded_at: at(5),
+    };
+    assert_eq!(report.checks[0], expected);
+    assert!(!report.checks[1].required && !report.stale);
+    let line = expected.to_string();
+    assert!(
+        line.contains("reported by the sandboxed session bdm-checks-1, sandbox bubblewrap"),
+        "{line}"
+    );
+    assert_eq!(world.proposal().checks, report.checks);
+    assert!(world.reasons().is_empty());
+
+    // A second call changes nothing, also without the session.
+    let before = world.proposal();
+    world.host.change(|state| state.validations.clear());
+    assert_eq!(world.record("bdm-checks-1").await, report);
+    assert_eq!(world.proposal(), before);
+}
+
+#[tokio::test]
+async fn each_result_that_is_not_a_pass_prevents_ready() {
+    let not_started = CheckExit::NotStarted {
+        error: "No such file\n\u{1b}[2Jor directory".to_owned(),
+    };
+    let not_run = CheckExit::NotRun {
+        reason: "the worktree changed".to_owned(),
+    };
+    let code = CheckExit::Code { code: 1 };
+    let changed = CheckEntry {
+        changed_tree: Some("1 tracked files".to_owned()),
+        ..entry("test", PASS)
+    };
+    let refused = CheckEntry {
+        output: Some("open: Operation not permitted (os error 1)".to_owned()),
+        ..entry("test", code.clone())
+    };
+    let command = CheckEntry {
+        command: vec!["true".to_owned()],
+        ..entry("test", PASS)
+    };
+    let table: Vec<(Vec<CheckEntry>, &str, &str)> = vec![
+        (vec![entry("test", code)], "failed", "exit code 1"),
+        (
+            vec![entry("test", CheckExit::Signal { signal: 9 })],
+            "failed",
+            "signal 9",
+        ),
+        (
+            vec![entry("test", not_started)],
+            "could_not_run",
+            "did not start: No such file",
+        ),
+        (
+            vec![entry("test", CheckExit::TimedOut)],
+            "could_not_run",
+            "time limit of 60 seconds",
+        ),
+        (vec![entry("test", not_run)], "could_not_run", "did not run"),
+        (vec![refused], "could_not_run", "restriction of the sandbox"),
+        (vec![changed], "could_not_run", "worktree changed"),
+        (vec![command], "could_not_run", "another command"),
+        (vec![], "could_not_run", "no entry"),
+        (
+            vec![entry("test", PASS), entry("test", PASS)],
+            "could_not_run",
+            "more than one entry",
+        ),
+    ];
+    for (mut entries, name, text) in table {
+        let world = World::with_checks().await;
+        entries.push(entry("lint", PASS));
+        let report = world.checked(&world.report(entries)).await;
+        let (found, reason) = result(&report.checks[0]);
+        assert_eq!(found, name, "{text}: {reason}");
+        assert!(reason.contains(text), "{text}: {reason}");
+        assert!(!reason.contains(char::is_control), "{reason:?}");
+        // The other check keeps its own result.
+        assert_eq!(result(&report.checks[1]).0, "passed");
+        assert_eq!(world.reasons(), [format!("check_{name}")]);
+    }
+}
+
+#[tokio::test]
+async fn a_results_file_that_is_not_right_gives_no_pass() {
+    let world = World::with_checks().await;
+    let good = world.report(vec![entry("test", PASS), entry("lint", PASS)]);
+    let json = |report: &CheckReport| Ok(Some(serde_json::to_string(report).unwrap()));
+    let commit = CheckReport {
+        commit: oid('b'),
+        ..good.clone()
+    };
+    let run = CheckReport {
+        run: "run-0000000f".to_owned(),
+        ..good.clone()
+    };
+    let version = CheckReport {
+        version: 9,
+        ..good.clone()
+    };
+    let table = [
+        (Ok(Some("{\"version\": 1".to_owned())), "not valid"),
+        (Ok(Some("[]".to_owned())), "not valid"),
+        (Err("x is not a regular file".to_owned()), "regular file"),
+        (json(&commit), "another commit"),
+        (json(&run), "another run"),
+        (json(&version), "version 9"),
+    ];
+    for (text, reason) in table {
+        let started = world.validate().await.unwrap();
+        world.end(&started.session, text);
+        let report = world.record(&started.session).await;
+        assert_eq!(report.checks.len(), 2);
+        for check in &report.checks {
+            let (name, found) = result(check);
+            assert_eq!(name, "could_not_run");
+            assert!(found.contains(reason), "{reason}: {found}");
+        }
+        assert_eq!(world.reasons(), ["check_could_not_run"]);
+    }
+    // A later validation with a good file makes the proposal ready.
+    world.checked(&good).await;
+    assert!(world.reasons().is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_worktree_or_a_session_that_is_gone_gives_no_pass() {
+    let world = World::with_checks().await;
+    let good = world.report(vec![entry("test", PASS), entry("lint", PASS)]);
+    let text = serde_json::to_string(&good).unwrap();
+    let tree = |head, changed| {
+        Ok(TreeState {
+            head: oid(head),
+            changed,
+        })
+    };
+    for (tree, reason) in [
+        (tree('d', 0), "not at the commit"),
+        (tree('c', 2), "2 tracked files"),
+        (Err("git failed".to_owned()), "git failed"),
+    ] {
+        let session = world.validate().await.unwrap().session;
+        world.end(&session, Ok(Some(text.clone())));
+        world
+            .host
+            .change(|state| state.trees.insert(session.clone(), tree));
+        let report = world.record(&session).await;
+        let (name, found) = result(&report.checks[0]);
+        assert_eq!(name, "could_not_run");
+        assert!(found.contains(reason), "{found}");
+        assert_eq!(world.reasons(), ["check_could_not_run"]);
+    }
+    // An agent that exited without a file.
+    let session = world.validate().await.unwrap().session;
+    let exited = AgentStatus::Exited { code: Some(1) };
+    world.host.status(&session, Some(exited));
+    let report = world.record(&session).await;
+    assert!(
+        result(&report.checks[0])
+            .1
+            .contains("wrote no results file")
+    );
+    // The session is gone, or another session has its name.
+    for sandbox in [None, Some("other".to_owned())] {
+        let session = world.validate().await.unwrap().session;
+        world.end(&session, Ok(Some(text.clone())));
+        world.host.change(|state| {
+            state.validations.get_mut(&session).unwrap().sandbox = sandbox;
+        });
+        let report = world.record(&session).await;
+        assert!(result(&report.checks[0]).1.contains("does not exist"));
+    }
+    assert_eq!(world.reasons(), ["check_could_not_run"]);
+}
+
+#[tokio::test]
+async fn a_new_head_or_a_new_command_makes_the_results_old() {
+    let mut world = World::with_checks().await;
+    let good = world.report(vec![entry("test", PASS), entry("lint", PASS)]);
+    // The head moves while the checks run.
+    let session = world.validate().await.unwrap().session;
+    let text = serde_json::to_string(&good).unwrap();
+    world.end(&session, Ok(Some(text)));
+    world.head('d');
+    let report = world.record(&session).await;
+    assert!(report.stale);
+    assert_eq!(report.checks[0].commit, oid('c'));
+    assert_eq!(world.reasons(), ["review_stale", "check_stale"]);
+    world.head('c');
+    assert!(world.reasons().is_empty());
+
+    // A pass of the old command does not count.
+    world.config[0].command.push("--all".to_owned());
+    assert_eq!(world.reasons(), ["check_command_changed"]);
+}
+
+#[tokio::test]
+async fn an_optional_check_shows_and_does_not_prevent_ready() {
+    let mut world = World::with_checks().await;
+    let failed = entry("lint", CheckExit::Code { code: 2 });
+    let report = world.report(vec![entry("test", PASS), failed]);
+    let report = world.checked(&report).await;
+    assert_eq!(result(&report.checks[1]), ("failed", "exit code 2"));
+    assert!(
+        report.checks[1]
+            .to_string()
+            .starts_with("lint (optional): failed")
+    );
+    assert_eq!(world.proposal().checks.len(), 2);
+    assert!(world.reasons().is_empty());
+    // Without a required check, the proposal is not ready.
+    world.config.remove(0);
+    assert_eq!(world.reasons(), ["no_required_check"]);
+}
+
+#[tokio::test]
+async fn a_validation_without_a_sandbox_a_check_or_the_right_session_is_refused() {
+    let mut world = World::with_checks().await;
+    let refused = |result: Result<ValidationRun>, text: &str| {
+        let error = result.unwrap_err();
+        assert!(matches!(error, DelegateError::ValidationStart(_)));
+        assert!(error.to_string().contains(text), "{error}");
+    };
+    world.host.change(|state| state.no_sandbox = true);
+    refused(world.validate().await, "no enforced sandbox");
+    world.host.change(|state| state.no_sandbox = false);
+    world
+        .host
+        .change(|state| state.other_commit = Some(oid('b')));
+    refused(world.validate().await, "present head");
+    // A worker, a coordinator and a reviewer cannot be the session.
+    for name in ["bdm-x.1", "bdm-root-b"] {
+        world
+            .host
+            .change(|state| state.next_name = Some(name.to_owned()));
+        let result = world.validate().await;
+        assert!(matches!(result, Err(DelegateError::NotIndependent(_))));
+    }
+    let reviewer = Some("bdm-review-1".to_owned());
+    world.host.change(|state| state.next_name = reviewer);
+    refused(world.validate().await, "reviewer");
+    world.host.change(|state| state.fail_start = true);
+    refused(world.validate().await, "exited at once");
+    world.host.change(|state| state.fail_start = false);
+
+    assert!(world.proposal().validations.is_empty());
+    let unknown = world
+        .steps()
+        .complete_validation(&world.run, "bdm-checks-1", at(5))
+        .await;
+    assert!(matches!(unknown, Err(DelegateError::UnknownValidation(_))));
+    world.limit(|run| run.state = RunState::Paused);
+    let paused = world.validate().await;
+    assert!(matches!(paused, Err(DelegateError::RunPaused { .. })));
+    world.limit(|run| run.state = RunState::Active);
+    world.config.clear();
+    let none = world.validate().await;
+    assert!(matches!(none, Err(DelegateError::NoChecks)));
+}
+
+#[tokio::test]
+async fn no_step_runs_the_command_of_a_check_on_the_host() {
+    let mut world = World::with_checks().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("made");
+    world.config[0].command = vec!["touch".to_owned(), mark.display().to_string()];
+    let mut test = entry("test", PASS);
+    test.command = world.config[0].command.clone();
+    let report = world.report(vec![test, entry("lint", PASS)]);
+    world.checked(&report).await;
+    assert!(world.reasons().is_empty());
+    // The session got the command, and the host did not run it.
+    let requests = world.host.change(|state| state.requests.clone());
+    assert_eq!(requests, std::slice::from_ref(&world.config));
+    assert!(!mark.exists());
 }

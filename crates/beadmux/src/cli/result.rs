@@ -101,7 +101,16 @@ pub(crate) fn read_result(dir: &Path) -> Result<String, ResultError> {
 
 /// The text of [`read_result`] and the time of the last change of the file.
 pub(crate) fn read_result_file(dir: &Path) -> Result<(String, SystemTime), ResultError> {
-    let path = dir.join(RESULT_FILE_NAME);
+    read_untrusted_file(dir, RESULT_FILE_NAME)
+}
+
+/// Reads the file `name` in the result directory `dir`, with the rules of
+/// `bdm result`: a session in a sandbox wrote the file.
+pub(crate) fn read_untrusted_file(
+    dir: &Path,
+    name: &str,
+) -> Result<(String, SystemTime), ResultError> {
+    let path = dir.join(name);
     // `O_NOFOLLOW` refuses a symbolic link only in the last component of a
     // path, so the directory and the file open one at a time.
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
@@ -109,7 +118,7 @@ pub(crate) fn read_result_file(dir: &Path) -> Result<(String, SystemTime), Resul
         .map_err(|errno| open_error(dir, &path, errno, true))?;
     // With `O_NONBLOCK`, the open of a FIFO does not wait for a writer.
     let flags = flags | OFlags::NONBLOCK;
-    let file_fd = rustix::fs::openat(&dir_fd, RESULT_FILE_NAME, flags, Mode::empty())
+    let file_fd = rustix::fs::openat(&dir_fd, name, flags, Mode::empty())
         .map_err(|errno| open_error(&path, &path, errno, false))?;
     let file = File::from(file_fd);
     let meta = file.metadata().map_err(io_error(&path))?;

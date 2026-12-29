@@ -554,6 +554,7 @@ pub(crate) mod tests {
             exit_code: None,
             review: None,
             branch_review: None,
+            validation: None,
             worktree: None,
             wrapper: None,
             sandbox: None,

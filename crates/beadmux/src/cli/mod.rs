@@ -23,6 +23,7 @@ mod prs;
 mod pull_root;
 pub(crate) mod result;
 mod review;
+mod run_checks;
 mod send;
 mod set;
 mod wait;
@@ -453,6 +454,10 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         plan: PathBuf,
     },
+    /// Run the checks of a deliver run in the sandbox of a validation
+    /// session, and write the results file of the session.
+    #[command(hide = true)]
+    RunChecks,
 }
 
 /// Parses the command line and runs the command, or the TUI when there is
@@ -466,6 +471,7 @@ pub fn main() -> ExitCode {
     match &cli.command {
         Some(Command::Hook { args }) => return hook::run(args),
         Some(Command::AgentExec { plan }) => return agent_exec::run(plan),
+        Some(Command::RunChecks) => return run_checks::run(),
         _ => {}
     }
     let _log_guard = logging::init();
@@ -683,6 +689,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
+        Command::RunChecks => Ok(run_checks::run()),
     }
 }
 
@@ -1335,5 +1342,19 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(Cli::try_parse_from(["bdm", "agent-exec"]).is_err());
+    }
+
+    #[test]
+    fn run_checks_is_hidden_and_takes_no_command() {
+        let name = beadmux_core::agent::launch::RUN_CHECKS_COMMAND;
+        let cli = Cli::parse_from(["bdm", name]);
+        assert!(matches!(cli.command, Some(Command::RunChecks)));
+        assert!(Cli::try_parse_from(["bdm", name, "true"]).is_err());
+        let command = <Cli as clap::CommandFactory>::command();
+        assert!(
+            command
+                .find_subcommand(name)
+                .is_some_and(clap::Command::is_hide_set)
+        );
     }
 }

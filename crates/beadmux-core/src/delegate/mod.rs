@@ -241,6 +241,17 @@ pub enum DelegateError {
     /// The record has the review already.
     #[error("the proposal has the review {0} already")]
     ReviewExists(String),
+    /// The operator configured no check for the project.
+    #[error(
+        "the global configuration has no check for this project. Add [[delegate.checks]] to it"
+    )]
+    NoChecks,
+    /// A validation session did not start, or it is not safe.
+    #[error("the checks of the proposal did not start: {0}")]
+    ValidationStart(String),
+    /// The proposal has no validation of this session.
+    #[error("the proposal has no validation session {0}")]
+    UnknownValidation(String),
     /// The proposal has no review of this session.
     #[error("the proposal has no review {0}")]
     UnknownReview(String),

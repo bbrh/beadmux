@@ -208,8 +208,8 @@ fn work_of_beads(app: &App) -> HashMap<&str, Work> {
         .sessions
         .iter()
         // The commits of a review worktree are the commits of the pull
-        // request, not work of the bead.
-        .filter(|view| !view.session.is_review())
+        // request, not work of the bead. A validation session does no work.
+        .filter(|view| !view.session.is_review() && !view.session.is_validation())
         .filter(|view| view.worktree_state.as_ref().is_some_and(|s| s.has_work()));
     for view in sessions {
         let this = if app.work_sent(view) {
@@ -558,7 +558,8 @@ fn terminal_line(
 struct SessionRow {
     status: AgentStatus,
     /// The custom name, else the pane title, else `review <branch>` for a
-    /// branch review session, else the agent and the start time.
+    /// branch review session or `checks <run>` for a validation session,
+    /// else the agent and the start time.
     label: String,
     /// The label is the agent and the start time.
     fallback: bool,
@@ -576,10 +577,13 @@ impl SessionRow {
         let (label, fallback) = match (view.title(), &view.session.branch_review) {
             (Some(title), _) => (title.to_owned(), false),
             (None, Some(review)) => (format!("review {}", review.branch), false),
-            (None, None) => {
-                let started = app.started_text(view);
-                (format!("{} · {started}", view.session.agent), true)
-            }
+            (None, None) => match &view.session.validation {
+                Some(validation) => (format!("checks {}", validation.run), false),
+                None => {
+                    let started = app.started_text(view);
+                    (format!("{} · {started}", view.session.agent), true)
+                }
+            },
         };
         Self {
             status: view.status,

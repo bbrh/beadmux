@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::config::CheckConfig;
 use crate::delegate::run::{
     RunMode, RunRecord, RunStore, lock, off_thread, read_record, write_record,
 };
@@ -250,6 +251,28 @@ pub enum CheckResult {
     },
 }
 
+/// One validation session of the proposal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationRun {
+    /// The validation session.
+    pub session: String,
+    /// The agent definition of the session.
+    pub agent: String,
+    /// The sandbox of the session.
+    pub sandbox: String,
+    /// The full commit id that the session checks.
+    pub commit: String,
+    /// The checks of the operator at the start. The session cannot change
+    /// this copy.
+    pub checks: Vec<CheckConfig>,
+    /// The time of the start.
+    pub started_at: DateTime<Utc>,
+    /// The time when the results went into the record. `None`: the record
+    /// has no results of this session.
+    #[serde(default)]
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
 /// One run of one check. A sandboxed session reports the result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckEvidence {
@@ -409,6 +432,9 @@ pub struct ProposalRecord {
     /// The findings of all reviews.
     #[serde(default)]
     pub findings: Vec<Finding>,
+    /// All validation sessions, the oldest first.
+    #[serde(default)]
+    pub validations: Vec<ValidationRun>,
     /// The results of all check runs, the oldest first.
     #[serde(default)]
     pub checks: Vec<CheckEvidence>,
@@ -446,6 +472,12 @@ impl ProposalRecord {
     pub fn review(&self, session: &str) -> Option<&ReviewEvidence> {
         let mut reviews = self.reviews.iter().rev();
         reviews.find(|review| review.session == session)
+    }
+
+    /// The last validation of the session `session`.
+    pub fn validation(&self, session: &str) -> Option<&ValidationRun> {
+        let mut validations = self.validations.iter().rev();
+        validations.find(|validation| validation.session == session)
     }
 
     /// The finding with the number `id`.
@@ -508,6 +540,7 @@ impl ProposalStore {
             beads: new.beads,
             reviews: Vec::new(),
             findings: Vec::new(),
+            validations: Vec::new(),
             checks: Vec::new(),
             holds: Vec::new(),
             decisions: Vec::new(),

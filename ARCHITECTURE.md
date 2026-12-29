@@ -196,7 +196,7 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, doctor, hook, agent-exec
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, doctor, hook, agent-exec, run-checks
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
@@ -4835,7 +4835,43 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 
 **The settings.** The section `[delegate]` has `enabled`, `max_workers`
 (1 to 8) and `max_attempts` (1 to 5) (`DelegateConfig`, 11). A project
-file can only restrict a run (`restrict_delegate`).
+file can only restrict a run (`restrict_delegate`). Only the global file
+sets the checks `[[delegate.checks]]` (`CheckConfig`).
+
+**The checks of a deliver run** (`deliver/checks.rs`). The code of the
+proposal comes from agents, so `bdm` runs no check on the host.
+
+1. `Steps::start_validation` starts a validation session at the present
+   head (`Runtime::start_validation`, `AgentSession::validation`). It is an
+   agent session with its own detached worktree. It is not a worker, a
+   reviewer or a coordinator.
+2. The start needs an enforced sandbox. `check_validation` refuses
+   `agent.sandbox = false` and an agent without a sandbox that `bdm` can
+   judge, before the session takes a name. `LaunchPlan::enforced_sandbox`
+   examines the real plan at each start and each resume. Else the error is
+   `CoreError::ValidationSandbox`.
+3. `bdm` writes the check list to the result directory of the session
+   (`checks-request.json`). The proposal record keeps its own copy
+   (`ValidationRun`), which the session cannot change.
+4. The agent runs the hidden command `bdm run-checks` in its sandbox. The
+   command refuses to run when it can open the plan file of the session for
+   a write, because then it is not in a sandbox. It runs each command as
+   argv elements in its own process group, with the time limit, and writes
+   `checks.json` with the exit, the time and the last 8 KiB of the output.
+   A change of a tracked file or of `HEAD` stops the later checks.
+5. `Steps::complete_validation` reads `checks.json` with the rules of
+   `bdm result` (8.20). A file that is not valid, or that is for another
+   run or commit, gives `could_not_run` for each check. The same applies to
+   one check without an entry or with another command. A missing program, a
+   time limit and a restriction of the sandbox also give `could_not_run`.
+   `bdm` reads the state of the worktree with git (`worktree::tree_state`):
+   with a change, no check passed.
+
+The results are reported by a sandboxed session. They are not a proof: the
+code under test runs in the same sandbox and can write the file. The
+evidence (`CheckEvidence`) names the commit, the session and the sandbox,
+and its text says who reported it. The verdict counts only a result of the
+present head and of the present command of the check.
 
 **The Delegate window.** `O` calls `App::open_delegate`. With
 `delegate.enabled = false`, the key shows a message and opens no window.
@@ -7922,6 +7958,12 @@ providers = ["claude", "codex", "opencode"] # the providers that bdm reads; an u
 enabled = true                 # false: no delegated run starts in this project
 max_workers = 2                # the limit of workers of a run at the same time (1 to 8); a run can only make it lower
 max_attempts = 2               # the limit of starts and retries of one bead in a run (1 to 5); a run can only make it lower
+# [[delegate.checks]]          # a check of a deliver run (8.21); no default; only the global file sets checks
+# name = "test"
+# command = ["cargo", "test"]  # argv elements, no shell
+# required = true
+# timeout_secs = 1800          # 1 to 14400
+# project = "/src/app"         # the project root; without it, the check is for all projects
 
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
@@ -7985,6 +8027,11 @@ a higher limit in `.bdm.toml`, with a warning, because they give a
 delegated run more authority. A value of `delegate.max_workers` that is
 not from 1 to 8, or of `delegate.max_attempts` that is not from 1 to 5,
 is an error.
+
+`bdm` ignores `delegate.checks` in `.bdm.toml`, with a warning: the checks
+decide if the work of agents is ready, and an agent can change the project
+file. No section of the global file is for one project, so a check has the
+key `project` (`DelegateConfig::checks_for`).
 
 `bdm` ignores each value of `promote.on_finish` in `.bdm.toml` that is not
 `false`, with a warning: with `true`, the TUI pushes branches and opens pull

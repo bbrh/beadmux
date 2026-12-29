@@ -450,7 +450,8 @@ pub fn lock_state(state: Option<LockState>) -> Span<'static> {
 
 /// The row of a session in the Agents section: the custom name, else the
 /// bead id, `project root`, `review #7` for a review session of a pull
-/// request, or `review <branch>` for a branch review session.
+/// request, `review <branch>` for a branch review session, or
+/// `checks <run>` for a validation session.
 fn row_label(view: &SessionView) -> String {
     let session = &view.session;
     if let Some(name) = &session.custom_name {
@@ -460,7 +461,10 @@ fn row_label(view: &SessionView) -> String {
         (Some(review), _) => format!("review #{}", review.number),
         (None, Some(review)) => format!("review {}", review.branch),
         (None, None) if session.is_project() => "project root".to_owned(),
-        (None, None) => session.bead_id.clone(),
+        (None, None) => match &session.validation {
+            Some(validation) => format!("checks {}", validation.run),
+            None => session.bead_id.clone(),
+        },
     }
 }
 

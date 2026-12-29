@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use super::{DelegateError, Result};
 use crate::error::{CoreError, io_err};
-use crate::fsutil::{atomic_write, read_optional};
+use crate::fsutil::{read_optional, write_json};
 use crate::paths::Paths;
 
 /// The version of the run record that this program writes.
@@ -599,13 +599,7 @@ pub(super) fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>>
 
 /// Writes the JSON record `path` with a temporary file and a rename.
 pub(super) fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<()> {
-    let mut bytes = serde_json::to_vec_pretty(record).map_err(|source| CoreError::Json {
-        path: path.to_owned(),
-        source,
-    })?;
-    bytes.push(b'\n');
-    atomic_write(path, &bytes)?;
-    Ok(())
+    Ok(write_json(path, record)?)
 }
 
 /// Waits for an exclusive lock on the file `path`. Makes the file and its
@@ -850,7 +844,7 @@ mod tests {
         ] {
             let text = old_record(id, name, rest);
             let path = store.record_file(id).unwrap();
-            atomic_write(&path, text.as_bytes()).unwrap();
+            crate::fsutil::atomic_write(&path, text.as_bytes()).unwrap();
             let run = store.load(id).unwrap();
             assert_eq!((run.mode, &run.source_run), (mode, &None));
             store.write(&run).unwrap();

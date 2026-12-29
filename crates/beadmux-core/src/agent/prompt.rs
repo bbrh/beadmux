@@ -61,6 +61,7 @@
 use std::fmt;
 
 use crate::agent::launch::{expand_placeholders, shell_quote};
+use crate::config::CheckConfig;
 use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
 use crate::hidden::{is_hidden, is_line_separator};
@@ -218,13 +219,27 @@ impl BeadBrief {
 /// The bead type of an epic.
 pub const EPIC_TYPE: &str = "epic";
 
-/// What a review session reviews (ARCHITECTURE 8.17).
+/// What a session without a bead of its own examines: a review session
+/// (ARCHITECTURE 8.17) or a validation session (ARCHITECTURE 8.21).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewTarget<'a> {
     /// An open pull request: `bdm review <number>`, `w` and `t`.
     PullRequest(&'a ReviewBrief),
     /// A local branch without a pull request: `bdm review --branch`.
     Branch(&'a BranchReview),
+    /// The proposal of a deliver run, for its checks. This is not a review.
+    Checks(&'a ChecksBrief),
+}
+
+/// The checks that a validation session runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecksBrief {
+    /// The id of the deliver run.
+    pub run: String,
+    /// The full commit id of the proposal.
+    pub head_oid: String,
+    /// The checks from the settings of the operator. Empty for a resume.
+    pub checks: Vec<CheckConfig>,
 }
 
 /// The pull request data for the first prompt of a review session. The

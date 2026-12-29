@@ -26,6 +26,12 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
         .clone()
         .ok_or_else(|| CoreError::NoWorktree(name.clone()))?;
     if tree.branch.is_empty() {
+        if view.session.is_validation() {
+            anyhow::bail!(
+                "the agent session {name} runs the checks of a deliver run in a worktree without \
+                 a branch, so it has no branch for a pull request"
+            );
+        }
         let review = match &view.session.branch_review {
             Some(review) => format!("the branch {}", review.branch),
             None => "a pull request".to_owned(),
@@ -134,6 +140,7 @@ mod tests {
                 exit_code: None,
                 review: None,
                 branch_review: None,
+                validation: None,
                 worktree: worktree.then(|| Worktree {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: format!("bead/{name}"),
