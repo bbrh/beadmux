@@ -31,6 +31,7 @@ pub mod verdict;
 
 use chrono::{DateTime, Utc};
 
+use crate::delegate::caller::StepCaller;
 use crate::delegate::dispatch::handoff;
 use crate::delegate::run::{RunMode, RunRecord, RunState, RunStore};
 use crate::delegate::{DelegateError, Result};
@@ -97,7 +98,8 @@ pub async fn reject(
         Some(reason) => format!("The operator rejected the proposal: {reason}"),
         None => "The operator rejected the proposal.".to_owned(),
     };
-    handoff(store, id, Some(note), now).await
+    // `Delegation::reject` checks that the caller is the operator.
+    handoff(store, &StepCaller::Operator, id, Some(note), now).await
 }
 
 #[cfg(test)]

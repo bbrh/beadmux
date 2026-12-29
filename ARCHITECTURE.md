@@ -4587,12 +4587,14 @@ the description for the operator.
 | File in `crates/beadmux-core/src/delegate/` | Content |
 | --- | --- |
 | `mod.rs` | `DelegateError`, with the text of each refusal. |
+| `caller.rs` | The caller of a step: `StepCaller`, `check_operator`, `check_coordinator`. |
 | `run.rs` | `RunRecord`, `RunMode`, `RunState`, `BeadState`, `BeadEntry`, `Attempt`, `AttemptPhase`, `SessionIdentity`, `DecisionRef` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`, `record_visit`, `refer_decision`). |
 | `select.rs` | The dispatch selection: `select`, `scope_beads`, `Selection`, `HoldReason`. No I/O. |
 | `outcome.rs` | The outcome of a worker from facts: `classify`, `WorkerFacts`, `WorkerOutcome`. No I/O. |
-| `start_point.rs` | The start commit of a worker: `prepare_start_point`, `check_worker_start`, `StartPoint`. |
+| `start_point.rs` | The start commit of a worker: `prepare_start_point`, `check_worker_start`, `check_adopted_start`, `StartPoint`. |
 | `git_facts.rs` | The git facts of the reconcile step: `read_git_facts`, `GitQuery`, `GitFacts`. |
 | `reconcile.rs` | The comparison of the record with the machine: `Steps::reconcile`, `classify_bead`, `classify_coordinator`, `summarize`. |
+| `recover.rs` | The recovery actions: `Steps::start_coordinator`, `replace_coordinator`, `restart`, `adopt`, `settle`. |
 | `dispatch.rs` | The steps: `Steps::dispatch`, `verify`, `retry`, `escalate`, `takeover`, `status`, and `pause`, `resume`, `handoff`. The trait `WorkerHost` is the machine: git, tmux and the agent sessions. |
 | `proposal.rs` | The proposal of a plan run: `Proposal::parse`, `plan`, `propose`, `read_proposal`, `preview`, `apply`. |
 | `text.rs` | The text of a proposal without hidden characters: `clean_line`, `clean_block`, `printable`. |
@@ -4617,9 +4619,10 @@ The binary has these parts:
   `plan_start`, `start`, `status`, `pause`, `resume`, `takeover`,
   `handoff`, `proposal`, `proposal_to_accept` and `accept`, one method for
   each step of a deliver run (for example `integrate`, `fix` and `publish`),
-  and the caller checks `require_operator` and `require_coordinator`. `RuntimeHost`
-  implements `WorkerHost` with the runtime. `guard_start` and `guard_send`
-  are the guards of the manual commands.
+  and the caller check `require_operator`. `caller_of` gives the caller of a
+  step (`step_caller`). `RuntimeHost` implements `WorkerHost` with the
+  runtime. A host reads the sessions one time, so each step needs a new host.
+  `guard_start` and `guard_send` are the guards of the manual commands.
 - `crates/beadmux/src/cli/delegate.rs`: the command group `bdm delegate`
   (`DelegateCommand`, `run`).
 - `crates/beadmux/src/cli/run_checks.rs`: the hidden command
@@ -4630,8 +4633,8 @@ The binary has these parts:
   (`Executor::run_delegate`). The window uses `Delegation` through
   `DelegateEnv`, so the TUI and the CLI have the same checks.
 
-`BeadsClient` has two methods for a run: `claim_unassigned` and
-`add_dependency`.
+`BeadsClient` has three methods for a run: `claim_unassigned`,
+`release_claim` and `add_dependency`.
 
 **The run record.** Each run has the directory
 `<data>/projects/<hash>/runs/<run id>/` (`Paths::runs_dir`). The run id is
@@ -4653,7 +4656,8 @@ The binary has these parts:
   and renames it. The session store does the same (10.1).
 - A step with more than one write also holds `step.lock` from its start
   to its end (`RunStore::lock_steps`). Thus two processes never dispatch
-  the same run at the same time.
+  the same run at the same time. The drop of the lock unlocks the file: a
+  child process can have a copy of the descriptor for a short time.
 
 The fields of `RunRecord`:
 
@@ -4669,6 +4673,8 @@ The fields of `RunRecord`:
 | `coordinator`, `worker` | The agent choice of each: an agent id, a model and an effort level. In a deliver run, `worker` is the choice for the reviews and the checks. |
 | `coordinator_session` | The session name of the coordinator. |
 | `coordinator_start` | The identity of the coordinator session. |
+| `coordinator_intent` | The time of a start of a coordinator that is not complete, else `null`. |
+| `replaced` | The identities of the earlier coordinators. They stay the owners of the workers that they started. |
 | `claimant` | The `bd` actor that claims the beads. |
 | `project_root` | The project root at the start. |
 | `created_at`, `updated_at`, `ended_at` | The times. |
@@ -4687,28 +4693,32 @@ A `BeadEntry` has `state` (`running`, `verified`, `failed`, `escalated` or
 name, `started_at` and `resume_id`:
 
 - `started_at` is `created_at` of the session record. A resume keeps it. A
-  later session with the same name has another value. Two identities are the
-  same (`is_same`) when the name and `started_at` are the same.
-- `resume_id` is the agent session id, when `bdm` knows it. It is not a part
-  of the comparison, because some agents give it later. A retry and a verify
+  later session with the same name has another value.
+- `resume_id` is the agent session id, when `bdm` knows it. Some agents give it
+  later, so a missing or different id proves nothing. A retry and a verify
   store the value of that time.
+- Two identities are the same (`is_same`) when the name is the same, and
+  `started_at` or `resume_id` is the same.
 - An identity without `started_at` is unknown. It is the same as no session.
-- When `bdm` loses `sessions.json`, it adopts the session with the time of
-  tmux (10.2). Then the identity does not agree with the run record, and the
-  session is not a session of the run.
+- When `bdm` loses `sessions.json`, it adopts a live session with the time of
+  tmux (10.2) and the agent session id of `@bdm_agent_session`. With this id,
+  it is still the session of the run. Without the id, it is not.
 
 `WorkerHost::facts` gives the identity of the session that has the name now.
 The steps do not use the facts of a session whose identity is not the
 recorded one: `verify` and `retry` refuse, and `status` shows no session. A
 recorded identity that is unknown cannot tell the two apart, so the steps
-then use the name only. The caller checks compare the name only.
+then use the name only. The caller checks compare the identity (see "The
+callers").
 
 **The attempts.** `history` has one `Attempt` for each start and each retry:
 `number`, `kind` (`start` or `retry`), `phase` with its time `phase_at`,
 `session`, `worktree`, `branch`, `base_commit`, `result_commit` and `check`
 (`passed` or `failed`, with its time).
 
-- `base_commit` is the head of the worktree at the start or at the prompt.
+- `base_commit` is the head of the worktree at the start or at the prompt. A
+  restart keeps the base commit of the first start. In the phase `launching`,
+  it is the commit of the start point, or `null` for `StartPoint::Base`.
   `result_commit` is the head at the check. An unknown commit is `null`.
 - The run writes an intent before each external action, and the completion
   after it. After a crash, the intent shows an action that was possibly
@@ -4719,6 +4729,7 @@ then use the name only. The caller checks compare the name only.
 | The claim | `claiming` | `claimed` |
 | The launch | `launching` | `launched` |
 | The prompt of a retry | `prompting` | `prompted` |
+| The start of a coordinator | `coordinator_intent` | `coordinator_start` |
 
 - The phase `failed` is the end of an attempt whose worker got no work.
 - `BeadEntry::open_attempt` gives the last attempt when its step did not
@@ -4753,8 +4764,8 @@ ended, the beads and the claimant, and calls `check_start`. `check_start`
 does no I/O and refuses a request in these conditions:
 
 - `delegate.enabled` is `false`.
-- The caller is not the operator (`Caller::Coordinator`, `Caller::Agent`,
-  `Caller::Unknown`).
+- The caller is not the operator (`StepCaller::Session`,
+  `StepCaller::Unknown`).
 - The project has a run that is not ended.
 - The scope is empty, or names more than `MAX_SCOPE_BEADS` (50) beads.
 - `bd` does not have a bead of the scope, or a bead of the scope is
@@ -4770,26 +4781,39 @@ does no I/O and refuses a request in these conditions:
   is not the assignee, so each worker must use the claimant.
 
 `plan_start` then checks the agent programs. `Delegation::start` makes the
-run record (`RunStore::create`), writes `brief.md` and starts the
-coordinator with `Runtime::start_project_session_with` (`allow_more`, no
-caller). The first prompt (`first_prompt`) has the run, the goal, the bead
-ids of the scope and the path of `brief.md`. It has no text of a bead, and
-it stays below the prompt limit of a project session (8.12). `start` writes
-`coordinator_session` before it checks that the agent runs. When the
-coordinator does not start, `start` ends the run with a note.
+run record (`RunStore::create`) and calls `Steps::start_coordinator`. This
+step writes `coordinator_intent`, writes `brief.md` and starts the coordinator
+with `Runtime::start_project_session_with` (`allow_more`, no caller). The
+first prompt (`first_prompt`) has the run, the goal, the bead ids of the scope
+and the path of `brief.md`. It has no text of a bead, and it stays below the
+prompt limit of a project session (8.12). The step records the identity and
+releases the step lock before it checks that the agent runs, so the first
+command of the coordinator waits only a short time. When the coordinator does
+not start, `start` ends the run with a note.
 
 The start of a deliver run is described in "The deliver run" below.
 
-**The callers.** `caller_kind` gives the caller from the agent pane, from
-`BDM_SESSION` and from the run:
+**The callers.** `step_caller` gives the caller from the agent pane, from
+`BDM_SESSION` and from the run. `StepCaller::Session` has the identity of the
+agent session:
 
 | Agent pane | `BDM_SESSION` | Caller |
 | --- | --- | --- |
-| A session | Each value, or not set | The session of the pane: `Caller::Coordinator` or `Caller::Agent`. |
-| None | The coordinator of the run | `Caller::Coordinator` |
-| None | An agent session of the workspace | `Caller::Agent` |
-| None | Another name | `Caller::Unknown`. Each check refuses it. |
-| None | Not set | `Caller::Operator` |
+| A session | Each value, or not set | `StepCaller::Session`: the session of the pane. |
+| None | An agent session of the workspace | `StepCaller::Session` |
+| None | Another name that the run knows | `StepCaller::Session` with an unknown identity |
+| None | Another name | `StepCaller::Unknown`. Each check refuses it. |
+| None | Not set | `StepCaller::Operator` |
+
+When tmux does not work, there is no agent pane, and the session records give
+the identity. A name without a record is then a session with an unknown
+identity. When `bdm` cannot read the records, a command with a caller check
+stops with this error. Only the coordinator of a deliver run continues,
+because its name is sufficient.
+
+A coordinator can run its first command before the process that started it
+stored its session record and its identity. `caller_of` then waits for the step
+lock of the start and reads the identity again.
 
 `Runtime::session_of_this_process` gives the agent pane: the live agent pane
 of the workspace with a `pane_pid` that is an ancestor of `bdm`
@@ -4807,9 +4831,24 @@ of the workspace with a `pane_pid` that is an ancestor of `bdm`
 
 | Commands | Check |
 | --- | --- |
-| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject`, and `verify` of a bead in the state `manual` | `require_operator`: only the operator. `check_operator` (8.29) also refuses a process that cannot write in the project root. `plan_start` does the same for `plan`, `implement` and `deliver`. |
-| `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff`, `integrate`, `review`, `findings`, `fix`, `check`, `summary`, `publish` | `require_coordinator`: the coordinator of the run, or the operator. |
+| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject`, `verify` of a bead in the state `manual`, and each recovery action | `require_operator`: only the operator. `check_operator` (8.29) also refuses a process that cannot write in the project root. `plan_start` does the same for `plan`, `implement` and `deliver`. |
+| `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff`, `integrate`, `review`, `findings`, `fix`, `check`, `summary`, `publish` | `check_coordinator`: the coordinator of the run, or the operator. |
 | `status`, `proposal` | No check. The commands only read. |
+
+A step of a plan or implement run does `check_coordinator` while it holds the
+step lock, against the record of that time. Thus a replacement cannot occur
+between the check and the step. The rules (`RunRecord::is_coordinator`):
+
+- The identity of the caller must be the recorded identity. A session with an
+  unknown identity can do no step.
+- A record of version 1 has only the name. The session with this name is then
+  the coordinator when it started after the run. Its first step records its
+  identity, so a later session with the name is refused.
+- A replaced coordinator gets `DelegateError::ReplacedCoordinator`, which tells
+  it to stop.
+- A deliver run has no recovery for now (bdd-qqlz), so its coordinator does not
+  change. The check compares the session name only, and the steps of a deliver
+  run do it before they take the step lock.
 
 As in 8.20, these checks are a guard, not a security barrier. A program that
 removes `BDM_SESSION` is the operator when it also leaves the process tree of
@@ -4831,8 +4870,13 @@ coordinator of a run that is not ended:
 | An implement run | Refused: a worker starts only with `bdm delegate dispatch`. | Refused: a worker runs only in its own worktree. | Allowed. |
 | A deliver run | Refused. | Refused. | Refused: a review starts only with `bdm delegate review`. |
 
-While the record of a run has no `coordinator_session`, `guard` refuses
-each agent caller, because the caller can be the coordinator. `bdm send`
+The guards also hold a replaced coordinator, and a caller whose identity is
+unknown and whose name is the name of a coordinator
+(`RunRecord::is_possibly_coordinator`). While the record of a run has no
+`coordinator_session`, `guard` refuses each agent caller, because the caller
+can be the coordinator. While `coordinator_intent` is set, the guards refuse a
+caller that started after it (`is_possibly_new_coordinator`). Before that, they
+wait for the step lock, so a coordinator that starts now is recorded. `bdm send`
 calls `guard_send`: `send_guard` refuses a prompt of the coordinator for a
 worker of its run (`RunRecord::bead_of_session`). The prompt must go
 through `bdm delegate retry`, so each prompt counts one attempt. In a
@@ -4927,7 +4971,9 @@ that starts, `dispatch` does these steps:
 4. Write the phase `launching` and count the attempt.
 5. Launch the worker (`WorkerHost::launch`), and write its session and the
    phase `launched`. A failure releases the claim and gives the state
-   `failed`.
+   `failed`. `BeadsClient::release_claim` changes the bead only when the
+   claimant has it in progress (`bd update --if-assignee <claimant>
+   --if-status in_progress`), so it never removes the claim of another person.
 
 `RuntimeHost::launch` starts the worker with `Runtime::start_agent_with`.
 The options ask for a worktree (`worktree: Some(true)`), so a worker never
@@ -5007,7 +5053,8 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   its attempt stays in `history` with the phase `failed`. At `max_attempts`, the
   worker gets no prompt and the bead becomes `escalated`
   (`RetryReport::Escalated`). A paused run and an ended run give an error.
-- `Steps::escalate` gives a bead to the operator with a note. The
+- `Steps::escalate` gives a bead to the operator with a note. A verified bead
+  and a manual bead give `DelegateError::WrongState`. The
   escalation uses the foreground: the coordinator tells the operator in
   its terminal, and the status shows the bead and the note. The questions of
   a deliver run are decision records (8.22).
@@ -5059,8 +5106,10 @@ The first rule that applies gives the finding:
 - The base commit is the base of the launch. The base of a retry is the head
   at the prompt, and a worker can replace its own commits.
 - The worker of an interrupted launch is certain only when it is the one
-  candidate, the coordinator owns it, it is on the bead, it has a worktree,
-  and it started after `phase_at`. `launch` possibly did not call
+  candidate, a coordinator of the run owns it, it is on the bead, it has a
+  worktree, and it started after `phase_at`. The owner in a session record is
+  only a name, so no other session can have the name of that coordinator now.
+  A review session is not a worker. `launch` possibly did not call
   `check_worker_start` for it.
 - `read_git_facts` makes at most two git calls for all beads and at most three
   for each bead. A bead that needs no git fact gets no call. Each call has
@@ -5068,6 +5117,10 @@ The first rule that applies gives the finding:
   directory from the main repository, as in 8.9.
 - `bead_actions` gives the `Action` values that are possible. The step that
   does an action must check its conditions again.
+- `classify_coordinator` gives a live coordinator first. Then an open
+  `coordinator_intent` gives `interrupted`, with the live project sessions that
+  started after it: each of them is possibly the new coordinator. A record of
+  version 1 gives `unknown_identity` while a live session has the name.
 
 `RunSummary` has the completed beads, the active workers, the manual beads, the
 blockers, the unresolved checks, the pending questions and the changes after
@@ -5077,6 +5130,60 @@ cannot always write its reference. The changes come from the times in the
 record, `bd` and the sessions. A change after `Reconciliation::read_at` is not
 in the list. Thus a caller gives `read_at` to `RunStore::record_visit`, and the
 next summary has each change one time.
+
+**The recovery actions.** After a crash or a reboot, the operator continues a
+run with the actions of `delegate/recover.rs`. No action runs by itself, and a
+read or a resume of a run starts no worker. No command calls the actions at
+this time, except `start_coordinator`.
+
+Each action takes the step lock and calls `Steps::reconcile_locked`. The caller
+gives the finding that the operator saw. When the finding is not the same now,
+the result is `DelegateError::StateChanged` with the two findings, and nothing
+changes. A manual bead and a verified bead give `WrongState`. A condition that
+does not hold gives `Refused` or `CannotReplace`.
+
+A deliver run has no recovery for now: bdd-qqlz has it. `Steps::reconcile` and
+each action give `DelegateError::DeliverRecovery` for it before a change. Only
+`start_coordinator` accepts a deliver run, because it is a part of the start.
+
+| Action | Condition | Effect |
+| --- | --- | --- |
+| `replace_coordinator` | The coordinator is `gone`, `exited`, `not_started` or `reused_name`, or its start is `interrupted` without a possible session. | Starts a new coordinator, and the old identity goes to `replaced`. The state of the run stays. |
+| `restart` | The run is active. The worker does not live, and the finding is `worker_gone`, `incomplete`, `stale_result`, `check_failed` or `manual_edit`. The claimant has the bead in progress. An attempt, a slot and the areas are free. The coordinator has a session record, because it is the owner of the worker. | Starts a worker in the worktree and on the branch of the old one, and counts one attempt. |
+| `adopt` | `interrupted` in the phase `launching` with a certain worker. | Records the session as the worker, after the checks of a launch. |
+| `settle` | `interrupted` without a certain launch, `abandoned_claim`, or `claimed_by_other` with an open attempt. | Gives a clear state. Starts and sends nothing. |
+
+- Two replacements at the same time give one coordinator: the second one waits
+  for the lock and then sees another finding.
+- `bdm` never adopts a coordinator. When a start stopped and a new project
+  session lives, `replace_coordinator` refuses. The operator stops that session
+  first. An intent also stays after a start that gave an error.
+- `restart` uses `Runtime::continue_agent_with`. `worktree::reuse` only
+  examines the worktree: it must be a worktree of the repository, not the main
+  worktree, with the recorded branch at the head of the finding. No code of a
+  restart makes, moves, cleans or resets a worktree. The sandbox settings apply
+  as for each start. The first prompt tells the worker to keep the work that is
+  there (`with_earlier_work_note`).
+- A restart does not open a closed bead. The operator or the coordinator
+  records a failed check first.
+- A restart that fails counts its attempt and gives the state `failed`. The
+  claim, the worktree and the branch stay.
+- `check_adopted_start` compares the start commit in the session record with
+  the start point, because the worker possibly made commits after the start.
+  When a check of `adopt` fails, nothing changes and no session stops.
+- `settle` releases a claim only when the record has the phase `claimed`,
+  `launching` or `failed`, no worker exists, and the bead has no change in `bd`
+  after that phase. The bead is then `failed`. The claimant is also the actor of
+  the operator. Thus, when the claim is not proven, the bead becomes
+  `escalated` and keeps its claim.
+- `settle` keeps the claim, the worktree and the branch of an interrupted
+  restart. It gives an interrupted prompt the phase `prompted` and keeps the
+  time of the intent, so an older result does not count.
+
+A session that lives and that is possibly a worker or a coordinator always
+stops an action. The operator examines it, stops it or takes the bead over. One
+limit stays: a process that still runs with the `BDM_SESSION` name of the
+current coordinator looks like the current coordinator.
 
 **The operator control.**
 
@@ -5093,8 +5200,9 @@ next summary has each change one time.
   paused run starts no session, sends no retry and no fix, and does not
   integrate or publish. The sessions continue.
 - `Steps::takeover` gives a bead the state `manual`. The run does not
-  touch it again. The session, the worktree and the claim stay. In a deliver
-  run, only the operator gives the bead back (see "The fixes").
+  touch it again: no step and no recovery action changes the entry. The
+  session, the worktree and the claim stay. In a deliver run, only the operator
+  gives the bead back (see "The fixes").
 - `handoff` gives the state `handed_off`. It stops no session, removes no
   worktree and releases no claim. The handoff itself makes no push, no pull
   request and no merge.
@@ -5293,7 +5401,9 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
 **Tests.** The unit tests of the core use a fake `WorkerHost` and the fake
 beads client: independent, overlapping, dependent and claimed beads, the
 limit of workers, pause and handoff. Three tests stop a step after its
-external action, as a crash does. `crates/beadmux/tests/delegate.rs`
+external action, as a crash does. The tests of `recover.rs` use a git
+repository with a worktree that has commits and edits, and compare it before
+and after each action. `crates/beadmux/tests/delegate.rs`
 runs the binary with a fake `bd`, a fake agent and a private tmux server.
 The tests of the Delegate window give keys and messages to `update` and
 compare snapshots. One test compares the commands of `t`, `Enter`, `w`,

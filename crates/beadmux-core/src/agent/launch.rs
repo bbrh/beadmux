@@ -100,7 +100,8 @@ use crate::agent::models::is_valid_model;
 use crate::agent::plugin;
 use crate::agent::prompt::{
     BeadBrief, ChecksBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
-    render_prompt, render_review_prompt, with_paths_note, with_promotion_note,
+    render_prompt, render_review_prompt, with_earlier_work_note, with_paths_note,
+    with_promotion_note,
 };
 use crate::agent::root_lock::RootLock;
 use crate::agent::sandbox::{BdServer, SandboxRules};
@@ -384,6 +385,10 @@ impl LaunchPlan {
                     None => default_branch(req.bead_id),
                 };
                 let prompt = render_prompt(template, req.bead_id, &branch, req.bead);
+                let prompt = match req.bead.earlier_work {
+                    true => with_earlier_work_note(&prompt),
+                    false => prompt,
+                };
                 let prompt = match req.promotion {
                     Some(promotion) => with_promotion_note(&prompt, &branch, promotion),
                     None => prompt,
@@ -3304,7 +3309,23 @@ mod tests {
                 ..BeadContent::default()
             }),
             claimed: true,
+            earlier_work: false,
         }
+    }
+
+    #[test]
+    fn a_start_in_the_worktree_of_an_earlier_session_tells_the_agent_to_keep_the_work() {
+        let (def, config) = (claude(), AgentConfig::default());
+        let mut brief = epic_brief("task");
+        let plain = start_prompt(&def, &config, &brief);
+        assert!(!plain.contains("earlier agent session"), "{plain}");
+        brief.earlier_work = true;
+        let note = start_prompt(&def, &config, &brief);
+        assert!(note.starts_with(plain.trim_end()), "{note}");
+        assert!(
+            note.contains("Do not discard, reset or stash them."),
+            "{note}"
+        );
     }
 
     fn start_prompt(def: &AgentDef, config: &AgentConfig, brief: &BeadBrief) -> String {

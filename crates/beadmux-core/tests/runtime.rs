@@ -14,8 +14,8 @@ use beadmux_core::config::{DEFAULT_PROMPT, PROJECT_SYSTEM_PROMPT};
 use beadmux_core::expected::{PathState, SessionPaths};
 use beadmux_core::promote::{RouteStep, SessionPromotion, Via};
 use beadmux_core::runtime::{
-    BranchOutcome, CaptureRequest, OPTION_AGENT_SESSION, OPTION_BRANCH, OPTION_WORKDIR,
-    OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
+    BranchOutcome, CaptureRequest, EarlierWork, OPTION_AGENT_SESSION, OPTION_BRANCH,
+    OPTION_WORKDIR, OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
 };
 use beadmux_core::terminal::{TerminalView, WindowMode};
 use beadmux_core::worktree::default_branch;
@@ -1182,6 +1182,7 @@ async fn a_start_with_the_largest_bead_content_gives_the_prompt_unchanged() {
                 comment_count: 3,
             }),
             claimed: true,
+            earlier_work: false,
         };
         let started = runtime
             .start_agent_with(id, &bead, options(None, false))
@@ -2842,6 +2843,52 @@ async fn a_start_on_a_chosen_branch_names_the_worktree_and_can_delete_the_branch
         .expect("remove");
     assert_eq!(removed.branch, BranchOutcome::Deleted);
     assert_eq!(git(&env.root, &["branch", "--list", "bug/abc-123"]), "");
+}
+
+#[tokio::test]
+async fn a_new_session_goes_on_in_the_worktree_of_an_earlier_session() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    let first = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view
+        .session;
+    env.wait_argv("bdm-t_1").await;
+    let tree = first.worktree.clone().expect("worktree");
+    let start = first.start_commit.clone().expect("start commit");
+    let earlier = EarlierWork {
+        session: first.name.clone(),
+        worktree: tree.clone(),
+        head: start.clone(),
+        start_commit: start,
+    };
+    let go_on = async |earlier: &EarlierWork| {
+        runtime
+            .continue_agent_with("t.1", &brief("One"), earlier, options(None, false))
+            .await
+    };
+    // A live session on the bead stops the start.
+    go_on(&earlier).await.expect_err("a live session");
+    runtime.stop_agent("bdm-t_1").await.expect("stop");
+    std::fs::write(tree.path.join("notes.txt"), "notes\n").expect("write");
+
+    let moved = EarlierWork {
+        head: "0".repeat(40),
+        ..earlier.clone()
+    };
+    let err = go_on(&moved).await.expect_err("another head");
+    assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err:?}");
+
+    let next = go_on(&earlier).await.expect("start").view.session;
+    assert_eq!(next.name, first.name);
+    assert!(next.created_at > first.created_at);
+    assert_eq!(next.worktree, first.worktree);
+    assert_eq!(next.start_commit, first.start_commit);
+    let notes = std::fs::read_to_string(tree.path.join("notes.txt")).expect("read");
+    assert_eq!(notes, "notes\n");
 }
 
 #[tokio::test]

@@ -564,6 +564,19 @@ async fn real_bd_claim_unassigned_takes_only_a_free_bead() {
         (BeadStatus::InProgress, some("-u alice"))
     );
 
+    // A release removes only the claim of the given assignee.
+    assert_eq!(client.release_claim(&free, "carol").await, Ok(false));
+    assert_eq!(client.release_claim(&held, "alice").await, Ok(false));
+    assert_eq!(client.release_claim(&assigned, "bob").await, Ok(false));
+    assert_eq!(client.release_claim(&closed, "alice").await, Ok(false));
+    assert_eq!(state(&held).await, (BeadStatus::InProgress, some("other")));
+    assert_eq!(state(&free).await, (BeadStatus::InProgress, some("alice")));
+    assert_eq!(client.release_claim(&dash, "-u alice").await, Ok(true));
+    let (status, assignee) = state(&dash).await;
+    assert_eq!(status, BeadStatus::Open);
+    assert!(assignee.is_none_or(|assignee| assignee.is_empty()));
+    assert_eq!(client.claim_unassigned(&dash, "alice").await, Ok(true));
+
     let missing = BeadId::from("zz-missing");
     assert_eq!(
         client.claim_unassigned(&missing, "alice").await,

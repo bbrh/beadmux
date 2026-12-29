@@ -483,6 +483,26 @@ fn run_record(fx: &Fixture, mode: RunMode) -> String {
     run.id
 }
 
+/// Writes the session record of [`COORDINATOR`]: it started now, and its
+/// agent exited.
+fn coordinator_record(fx: &Fixture) {
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store = SessionStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let record = json!({
+        "name": COORDINATOR,
+        "bead_id": "",
+        "agent": "claude",
+        "workdir": fx.project,
+        "agent_session_id": null,
+        "created_at": Utc::now(),
+        "ended_at": Utc::now(),
+    });
+    let session: AgentSession = serde_json::from_value(record).expect("session record");
+    store
+        .update(|sessions| sessions.push(session))
+        .expect("session store");
+}
+
 #[test]
 fn the_operator_reads_and_accepts_a_proposal_of_a_plan_run() {
     let fx = Fixture::without_server();
@@ -514,6 +534,11 @@ fn the_operator_reads_and_accepts_a_proposal_of_a_plan_run() {
     assert_refused(&output, &format!("the delegated run {id} is a plan run"));
     let output = fx.bdm(&["delegate", "takeover", "t-e.1"]);
     assert_refused(&output, &format!("the delegated run {id} is a plan run"));
+
+    // A name without a session record is not the coordinator.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "handoff"]);
+    assert_refused(&output, "only the coordinator of the delegated run");
+    coordinator_record(&fx);
 
     // Before the proposal, the operator has nothing to accept.
     let output = fx.bdm(&["delegate", "apply", "--yes"]);
@@ -646,17 +671,6 @@ fn the_operator_takes_a_bead_over_and_ends_an_implement_run() {
     let fx = Fixture::without_server();
     let id = run_record(&fx, RunMode::Implement);
 
-    // An implement run has no proposal.
-    let output = fx.bdm_from_with_input(
-        COORDINATOR,
-        &["delegate", "propose", "--file", "-"],
-        PROPOSAL,
-    );
-    assert_refused(
-        &output,
-        &format!("the delegated run {id} is an implement run"),
-    );
-
     let status = fx.json(&["delegate", "status", "--json"]);
     assert_eq!(status["id"], id.as_str());
     assert_eq!(status["state"], "active");
@@ -675,6 +689,18 @@ fn the_operator_takes_a_bead_over_and_ends_an_implement_run() {
     assert_eq!(
         held(&status, "t-e.3")["text"],
         "the bead has the assignee alice"
+    );
+
+    coordinator_record(&fx);
+    // An implement run has no proposal.
+    let output = fx.bdm_from_with_input(
+        COORDINATOR,
+        &["delegate", "propose", "--file", "-"],
+        PROPOSAL,
+    );
+    assert_refused(
+        &output,
+        &format!("the delegated run {id} is an implement run"),
     );
 
     // Only the operator takes a bead over, and only a bead of the scope.
@@ -1193,6 +1219,32 @@ fn a_project_can_turn_the_delegated_runs_off() {
     assert_eq!(fx.session("bdm-t-e_1")["owner"], COORDINATOR);
 }
 
+/// `bdm` cannot prove who the caller is, so it refuses the coordinator too.
+/// The error names the cause, and the operator can go on.
+#[test]
+fn a_command_of_the_coordinator_names_session_records_that_bdm_cannot_read() {
+    let fx = Fixture::without_server();
+    beadmux_testutil::write_executable(fx.base.join("bin/tmux"), NO_TMUX);
+    run_record(&fx, RunMode::Plan);
+    coordinator_record(&fx);
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let file = paths.sessions_file(&fx.project.join(".beads"));
+    let records = std::fs::read(&file).expect("session records");
+    std::fs::write(&file, "{").expect("session records");
+    let propose = ["delegate", "propose", "--file", "-"];
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
+    assert_refused(&output, "cannot find the session record of the caller");
+    assert_refused(&output, &file.display().to_string());
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "apply", "--yes"]);
+    assert_refused(&output, "cannot find the session record of the caller");
+    fx.bdm_ok(&["delegate", "pause"]);
+    fx.bdm_ok(&["delegate", "resume"]);
+
+    std::fs::write(&file, records).expect("session records");
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
+    stdout_of(&output, &propose);
+}
+
 #[test]
 fn a_caller_with_an_unknown_session_name_is_not_the_operator() {
     let fx = Fixture::new();
@@ -1214,6 +1266,10 @@ fn a_caller_with_an_unknown_session_name_is_not_the_operator() {
     let propose = ["delegate", "propose", "--file", "-"];
     let output = fx.bdm_from_with_input("bdm-nope", &propose, PROPOSAL);
     assert_refused(&output, unknown);
+    // The name of the coordinator without a session is not the coordinator.
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
+    assert_refused(&output, "only the coordinator of the delegated run");
+    coordinator_record(&fx);
     let output = fx.bdm_from_with_input(COORDINATOR, &propose, PROPOSAL);
     stdout_of(&output, &propose);
     let output = fx.bdm_from("bdm-nope", &["delegate", "apply", "--yes"]);

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 
-use crate::client::{BeadsClient, checked_assignee, is_free};
+use crate::client::{BeadsClient, checked_assignee, is_claimed_by, is_free};
 use crate::error::BeadsError;
 use crate::journal::{Journal, JournalEvent, JournalRecord};
 use crate::model::{
@@ -47,6 +47,8 @@ pub enum FakeOp {
     Edit,
     /// [`BeadsClient::claim_unassigned`].
     ClaimUnassigned,
+    /// [`BeadsClient::release_claim`].
+    ReleaseClaim,
     /// [`BeadsClient::add_dependency`].
     AddDependency,
 }
@@ -106,6 +108,10 @@ struct State {
 /// the bead has no assignee. The status becomes `in_progress`, the assignee
 /// becomes the given assignee, and the result is `true`. For a bead that is
 /// not free, the result is `false`, and nothing changes.
+///
+/// `release_claim` makes a bead free only when it has the status
+/// `in_progress` and the given assignee. Else the result is `false`, and
+/// nothing changes.
 ///
 /// `add_dependency` adds one `blocks` dependency to the list bead, and to
 /// the stored details of the two beads. A second call with the same beads
@@ -504,6 +510,29 @@ impl BeadsClient for FakeBeadsClient {
         for fields in bead.into_iter().chain(detail) {
             *fields.status = BeadStatus::InProgress;
             *fields.assignee = Some(assignee.to_owned());
+        }
+        Ok(true)
+    }
+
+    async fn release_claim(&self, id: &BeadId, assignee: &str) -> Result<bool, BeadsError> {
+        let mut guard = self.begin(FakeOp::ReleaseClaim)?;
+        let state = &mut *guard;
+        let assignee = checked_assignee(assignee)?;
+        let bead = state
+            .beads
+            .iter_mut()
+            .find(|b| &b.id == id)
+            .map(Fields::of_bead);
+        let detail = state.details.get_mut(id).map(Fields::of_detail);
+        let Some(fields) = bead.as_ref().or(detail.as_ref()) else {
+            return Err(BeadsError::NotFound(id.clone()));
+        };
+        if !is_claimed_by(*fields.status, fields.assignee.as_deref(), assignee) {
+            return Ok(false);
+        }
+        for fields in bead.into_iter().chain(detail) {
+            *fields.status = BeadStatus::Open;
+            *fields.assignee = None;
         }
         Ok(true)
     }

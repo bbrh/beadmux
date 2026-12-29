@@ -26,7 +26,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound as _, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -211,8 +211,8 @@ pub struct SessionIdentity {
     /// is unknown, for example in a run record of version 1.
     #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
-    /// The session id of the agent for a resume, when `bdm` knows it. It is
-    /// not a part of the comparison: some agents give it later.
+    /// The session id of the agent for a resume, when `bdm` knows it. Some
+    /// agents give it later, so a missing or different id proves nothing.
     #[serde(default)]
     pub resume_id: Option<String>,
 }
@@ -241,10 +241,17 @@ impl SessionIdentity {
         self.started_at.is_some()
     }
 
-    /// Returns true when the two are certainly the same session. An unknown
-    /// identity is the same as no session.
+    /// Returns true when the two are certainly the same session: the name is
+    /// the same, and the start time or the agent session id is the same. When
+    /// a live session lost its record, `bdm` makes a new record with the start
+    /// time of tmux, and only the id is the same. An unknown identity is the
+    /// same as no session.
     pub fn is_same(&self, other: &Self) -> bool {
-        self.is_known() && self.name == other.name && self.started_at == other.started_at
+        self.is_known()
+            && other.is_known()
+            && self.name == other.name
+            && (self.started_at == other.started_at
+                || (self.resume_id.is_some() && self.resume_id == other.resume_id))
     }
 }
 
@@ -349,8 +356,11 @@ pub struct Attempt {
     /// The branch of the worker.
     #[serde(default)]
     pub branch: Option<String>,
-    /// The head of the worktree at the start of the attempt. `None`: not
-    /// known.
+    /// The head of the worktree at the start of the attempt. An attempt that
+    /// starts a worker again in its worktree has the commit where the work on
+    /// the bead started. In the phase [`AttemptPhase::Launching`], it is the
+    /// commit of the start point. `None`: not known, or, in that phase, a
+    /// start at the base.
     #[serde(default)]
     pub base_commit: Option<String>,
     /// The head of the worktree at the check. `None`: no check, or not
@@ -524,6 +534,14 @@ pub struct RunRecord {
     /// The identity of the coordinator session. `None`: unknown.
     #[serde(default)]
     pub coordinator_start: Option<SessionIdentity>,
+    /// Intent: a start of a coordinator began at this time, and the record
+    /// does not have its session. `None`: no start is open.
+    #[serde(default)]
+    pub coordinator_intent: Option<DateTime<Utc>>,
+    /// The coordinators before the current one, the oldest first. They are
+    /// the owners of the workers that they started.
+    #[serde(default)]
+    pub replaced: Vec<SessionIdentity>,
     /// The agent choice of the workers.
     #[serde(default)]
     pub worker: RunAgent,
@@ -581,8 +599,16 @@ impl RunRecord {
             .map(|(bead, _)| bead.as_str())
     }
 
-    /// Records the coordinator session.
+    /// Records the coordinator session. The coordinator before it goes to
+    /// [`RunRecord::replaced`].
     pub fn set_coordinator(&mut self, identity: SessionIdentity) {
+        self.replaced.extend(self.coordinator_identity());
+        self.pin_coordinator(identity);
+        self.coordinator_intent = None;
+    }
+
+    /// Records the identity of the session that is the coordinator already.
+    pub(super) fn pin_coordinator(&mut self, identity: SessionIdentity) {
         self.coordinator_session = Some(identity.name.clone());
         self.coordinator_start = Some(identity);
     }
@@ -600,6 +626,60 @@ impl RunRecord {
         )
     }
 
+    /// All coordinators of the run: the current one, then the replaced ones.
+    pub fn coordinators(&self) -> impl Iterator<Item = SessionIdentity> {
+        self.coordinator_identity()
+            .into_iter()
+            .chain(self.replaced.iter().cloned())
+    }
+
+    /// Returns true when `session` is the coordinator of the run.
+    ///
+    /// The identity must be the recorded one. A record of version 1 has only
+    /// the name. Then the session with this name is the coordinator when it
+    /// started after the run. No replacement occurred in such a run, because
+    /// a replacement records the identity.
+    ///
+    /// A deliver run has no recovery for now (bdd-qqlz), so its coordinator
+    /// does not change. Then the session name is sufficient.
+    pub fn is_coordinator(&self, session: &SessionIdentity) -> bool {
+        self.coordinator_identity().is_some_and(|recorded| {
+            if self.mode == RunMode::Deliver {
+                recorded.name == session.name
+            } else if recorded.is_known() {
+                recorded.is_same(session)
+            } else {
+                recorded.name == session.name && session.started_at >= Some(self.created_at)
+            }
+        })
+    }
+
+    /// Returns true when `session` is possibly the coordinator of the run or
+    /// a replaced one: the names are the same, and the identities are the
+    /// same or one is unknown. It is for a refusal, never for a permission.
+    pub fn is_possibly_coordinator(&self, session: &SessionIdentity) -> bool {
+        self.is_coordinator(session)
+            || self.coordinators().any(|known| {
+                known.name == session.name
+                    && (!known.is_known() || !session.is_known() || known.is_same(session))
+            })
+    }
+
+    /// Returns true when the start of a coordinator is open, and `session` is
+    /// possibly the session that it made. An unknown identity possibly is.
+    pub fn is_possibly_new_coordinator(&self, session: &SessionIdentity) -> bool {
+        let first = self
+            .coordinator_session
+            .is_none()
+            .then_some(self.created_at);
+        self.coordinator_intent.or(first).is_some_and(|began_at| {
+            // `bdm` adopts a session without a record with the time of tmux,
+            // which has full seconds.
+            let began_at = began_at.trunc_subsecs(0);
+            session.started_at.is_none_or(|at| at >= began_at)
+        })
+    }
+
     /// The beads that wait for the operator after an escalation, by bead id.
     pub fn escalations(&self) -> impl Iterator<Item = Escalation<'_>> {
         self.beads
@@ -615,12 +695,12 @@ impl RunRecord {
 
     /// Returns true when a question with the run reference `run` from the
     /// agent session `session` is a question of this run. Without a run
-    /// reference, the session must be the coordinator or a worker.
+    /// reference, the session must be a coordinator or a worker.
     pub fn asks(&self, run: Option<&str>, session: Option<&str>) -> bool {
         match (run, session) {
             (Some(run), _) => run == self.id,
             (None, Some(session)) => {
-                self.coordinator_session.as_deref() == Some(session)
+                self.coordinators().any(|known| known.name == session)
                     || self.bead_of_session(session).is_some()
             }
             (None, None) => false,
@@ -661,7 +741,18 @@ pub struct NewRun {
 /// An exclusive lock on the steps of one run. Drop releases the lock.
 #[derive(Debug)]
 pub struct StepLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for StepLock {
+    fn drop(&mut self) {
+        // A child process that this process starts now has a copy of the
+        // descriptor until its exec, so the close alone releases the lock too
+        // late.
+        if let Err(error) = self.file.unlock() {
+            tracing::warn!(%error, "cannot unlock the steps of a run");
+        }
+    }
 }
 
 /// The run records of one workspace.
@@ -798,6 +889,8 @@ impl RunStore {
             coordinator: new.coordinator,
             coordinator_session: None,
             coordinator_start: None,
+            coordinator_intent: None,
+            replaced: Vec::new(),
             worker: new.worker,
             claimant: new.claimant,
             project_root: new.project_root,
@@ -873,7 +966,7 @@ impl RunStore {
     /// can call it.
     pub fn lock_steps(&self, id: &str) -> Result<StepLock> {
         let file = lock(&self.run_dir(id)?.join(STEP_LOCK))?;
-        Ok(StepLock { _file: file })
+        Ok(StepLock { file })
     }
 
     /// Returns true when a process holds the step lock of the run `id`
@@ -1547,12 +1640,28 @@ mod tests {
         assert_eq!(sessions, [&first, &second]);
         assert!(!first.is_same(&second));
         assert_eq!(entry.identity(), Some(second.clone()));
-        // The resume id is not a part of the comparison.
+        // Some agents give the resume id later.
         let later = SessionIdentity {
             resume_id: None,
             ..second.clone()
         };
         assert!(second.is_same(&later));
+        // A live session that lost its record has the start time of tmux.
+        let adopted = SessionIdentity {
+            started_at: Some(at(9)),
+            ..second.clone()
+        };
+        assert!(second.is_same(&adopted) && adopted.is_same(&second));
+        let other = SessionIdentity {
+            started_at: Some(at(9)),
+            ..later.clone()
+        };
+        assert!(!second.is_same(&other) && !later.is_same(&other));
+        let unknown = SessionIdentity {
+            started_at: None,
+            ..second.clone()
+        };
+        assert!(!second.is_same(&unknown) && !unknown.is_same(&second));
         let coordinator = loaded.coordinator_identity().unwrap();
         assert_eq!(coordinator, identity("bdm-root-repo", 0));
 

@@ -28,7 +28,7 @@ use beadmux_core::delegate::deliver::{
 };
 use beadmux_core::delegate::{
     ApplyReport, BeadState, Checks, DispatchReport, GOAL_LIMIT, MAX_PROPOSAL_BYTES, RetryReport,
-    RunAgent, RunMode, RunStore, Steps, one_line, propose, report,
+    RunAgent, RunMode, RunStore, StepCaller, Steps, one_line, propose, report,
 };
 use chrono::Utc;
 use clap::{Args, Subcommand, ValueEnum};
@@ -576,10 +576,16 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         DelegateCommand::Propose { file } => {
             let text = read_proposal_file(&file).await?;
             let (store, run) = delegation.open_run().await?;
-            delegation
-                .require_coordinator(&run, "give a proposal")
-                .await?;
-            let plan = propose(&store, delegation.beads, &run.id, &text).await?;
+            let caller = delegation.caller_of(Some(&run)).await?;
+            let plan = propose(
+                &store,
+                delegation.beads,
+                &caller,
+                &run.id,
+                &text,
+                Utc::now(),
+            )
+            .await?;
             println!("bdm has the proposal. It wrote no bead.");
             print_untrusted(&plan.summary())?;
             println!("The operator accepts the proposal with `bdm delegate apply`.");
@@ -587,12 +593,10 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Dispatch { beads, size, json } => {
             let (store, run) = delegation.open_run().await?;
-            delegation
-                .require_coordinator(&run, "start workers")
-                .await?;
             let size = size.unwrap_or_else(PaneSize::of_terminal);
-            let host = delegation.host(&run, (size.cols, size.rows));
-            let steps = steps(&delegation, &store, &host);
+            let host = delegation.host((size.cols, size.rows));
+            let caller = delegation.caller_of(Some(&run)).await?;
+            let steps = steps(&delegation, &store, &host, &caller);
             let report = steps.dispatch(&run.id, &beads, Utc::now()).await?;
             if json {
                 println!("{}", serde_json::to_string(&dispatch_json(&report))?);
@@ -1094,11 +1098,13 @@ fn steps<'s>(
     delegation: &Delegation<'s>,
     store: &'s RunStore,
     host: &'s RuntimeHost<'s>,
+    caller: &'s StepCaller,
 ) -> Steps<'s, RuntimeHost<'s>> {
     Steps {
         store,
         beads: delegation.beads,
         host,
+        caller,
     }
 }
 
@@ -1289,9 +1295,9 @@ async fn verify(
 /// `bdm delegate retry`.
 async fn retry(delegation: &Delegation<'_>, bead: &str, text: &str) -> anyhow::Result<ExitCode> {
     let (store, run) = delegation.open_run().await?;
-    delegation.require_coordinator(&run, "send a retry").await?;
-    let host = delegation.host(&run, (0, 0));
-    let steps = steps(delegation, &store, &host);
+    let host = delegation.host((0, 0));
+    let caller = delegation.caller_of(Some(&run)).await?;
+    let steps = steps(delegation, &store, &host, &caller);
     match steps.retry(&run.id, bead, text, Utc::now()).await? {
         RetryReport::Sent { session, attempt } => println!(
             "Sent the prompt to the worker session {session}. This is attempt {attempt} of {}.\n\
@@ -1951,6 +1957,8 @@ mod tests {
             coordinator: RunAgent::default(),
             coordinator_session: Some("bdm-root-repo".to_owned()),
             coordinator_start: None,
+            coordinator_intent: None,
+            replaced: Vec::new(),
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),

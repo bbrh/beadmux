@@ -396,14 +396,22 @@ impl BeadsClient for BdCli {
             "in_progress",
         ]);
         let done = Done::ClaimedBy(assignee.to_owned());
-        match self.write(std::slice::from_ref(id), args, done).await {
-            Ok(()) => Ok(true),
-            Err(BeadsError::Failed {
-                code: Some(CONDITION_FAILED_CODE),
-                ..
-            }) => Ok(false),
-            Err(error) => Err(error),
-        }
+        condition_result(self.write(std::slice::from_ref(id), args, done).await)
+    }
+
+    async fn release_claim(&self, id: &BeadId, assignee: &str) -> Result<bool, BeadsError> {
+        let assignee = checked_assignee(assignee)?;
+        let args = vec![
+            "update".to_owned(),
+            format!("--if-assignee={assignee}"),
+            "--if-status=in_progress".to_owned(),
+            "--assignee=".to_owned(),
+            "--status=open".to_owned(),
+        ];
+        condition_result(
+            self.write(std::slice::from_ref(id), args, Done::Released)
+                .await,
+        )
     }
 
     async fn add_dependency(&self, bead: &BeadId, blocker: &BeadId) -> Result<(), BeadsError> {
@@ -418,6 +426,19 @@ impl BeadsClient for BdCli {
             .map_err(|e| not_found(e, bead));
         let done = Done::DependsOn(blocker.clone());
         check_write(self, std::slice::from_ref(bead), result, &done).await
+    }
+}
+
+/// The result of a write with conditions: `false` when a condition did not
+/// hold, and `bd` wrote nothing.
+fn condition_result(result: Result<(), BeadsError>) -> Result<bool, BeadsError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(BeadsError::Failed {
+            code: Some(CONDITION_FAILED_CODE),
+            ..
+        }) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

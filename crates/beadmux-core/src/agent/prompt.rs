@@ -199,6 +199,10 @@ pub struct BeadBrief {
     /// True when `bdm` claimed the bead before the start. False: the prompt
     /// tells the agent to claim the bead.
     pub claimed: bool,
+    /// True when the session goes on in the worktree of an earlier session on
+    /// the bead. The prompt then tells the agent to keep the work that is
+    /// there ([`with_earlier_work_note`]).
+    pub earlier_work: bool,
 }
 
 impl BeadBrief {
@@ -292,6 +296,17 @@ pub fn render_prompt(template: &str, bead_id: &str, branch: &str, brief: &BeadBr
     ];
     let prompt = expand_placeholders(template, &vars);
     not_an_option(prompt.trim_end())
+}
+
+/// `prompt` with the note about earlier work at its end, after an empty line.
+pub fn with_earlier_work_note(prompt: &str) -> String {
+    format!(
+        "{}\n\nAn earlier agent session worked on this bead in this worktree, and it stopped. Its \
+         commits and its changes that are not committed are still here. Examine them first, for \
+         example with `git status`, `git diff` and `git log`. Keep them and continue the work. Do \
+         not discard, reset or stash them.",
+        prompt.trim_end()
+    )
 }
 
 /// `prompt` with the promotion note at its end, after an empty line.
@@ -606,6 +621,7 @@ mod tests {
             issue_type: "task".to_owned(),
             content,
             claimed,
+            earlier_work: false,
         }
     }
 

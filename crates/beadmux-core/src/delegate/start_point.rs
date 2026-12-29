@@ -203,20 +203,63 @@ pub async fn check_worker_start(
     point: &StartPoint,
     base_branch: Option<&str>,
 ) -> Result<String, StartPointError> {
-    let base = base_of(project_root, base_branch).await?;
+    let head = head_of(worktree).await?;
+    check_known_commit(project_root, &head, point, base_branch).await?;
+    Ok(head)
+}
+
+/// Does the check of [`check_worker_start`] for a worker that started before
+/// a crash, and that possibly made commits after it. `start` is the commit in
+/// the record of the worker session: the head of its worktree at the start.
+/// The worktree must have this commit now.
+pub async fn check_adopted_start(
+    project_root: &Path,
+    worktree: &Path,
+    start: &str,
+    point: &StartPoint,
+    base_branch: Option<&str>,
+) -> Result<(), StartPointError> {
+    if !is_commit_id(start) {
+        let text = "the session record has no commit id for the start".to_owned();
+        return Err(StartPointError::Hold(text));
+    }
+    check_known_commit(project_root, start, point, base_branch).await?;
+    let head = head_of(worktree).await?;
+    if is_ancestor(project_root, start, &head).await? {
+        return Ok(());
+    }
+    Err(StartPointError::Hold(format!(
+        "the worktree is at the commit {head}, and it does not have the commit {start} where the \
+         session started. {OPERATOR_STEPS}"
+    )))
+}
+
+/// The head commit of the worktree `worktree`.
+async fn head_of(worktree: &Path) -> Result<String, CoreError> {
     let args: Vec<OsString> = vec![
         "rev-parse".into(),
         "--verify".into(),
         "HEAD^{commit}".into(),
     ];
     let stdout = run_git(worktree, &args, STATE_TIMEOUT).await?;
-    let head = stdout.trim();
+    Ok(stdout.trim().to_owned())
+}
+
+/// Checks that a worker with the start point `point` can start at the commit
+/// `head` ([`check_worker_start`]).
+async fn check_known_commit(
+    project_root: &Path,
+    head: &str,
+    point: &StartPoint,
+    base_branch: Option<&str>,
+) -> Result<(), StartPointError> {
+    let base = base_of(project_root, base_branch).await?;
     let known = match point {
         StartPoint::Base => is_ancestor(project_root, head, &base.revision).await?,
         StartPoint::Branch { commit, .. } => head.eq_ignore_ascii_case(commit),
     };
     if known {
-        return Ok(head.to_owned());
+        return Ok(());
     }
     let expected = match point {
         StartPoint::Base => format!("a commit of {}", base.text),
@@ -500,6 +543,30 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let result = check_worker_start(&root, other.path(), &StartPoint::Base, None).await;
         assert!(matches!(result, Err(StartPointError::Git(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn an_adopted_worker_needs_a_known_start_and_can_have_commits() {
+        let (dir, root) = repo();
+        let tree = add_worktree(dir.path(), &root, "bead/x.1");
+        let start = git(&root, &["rev-parse", "HEAD"]);
+        let point = StartPoint::Base;
+        let made = commit(&tree, "work.txt");
+        check_adopted_start(&root, &tree, &start, &point, None)
+            .await
+            .unwrap();
+        // The session started at a commit that the run does not know.
+        let text = hold(check_adopted_start(&root, &tree, &made, &point, None).await);
+        assert!(text.contains("not at a commit of HEAD"), "{text}");
+        let text = hold(check_adopted_start(&root, &tree, "", &point, None).await);
+        assert!(text.contains("no commit id"), "{text}");
+        // The start is known, and the worktree does not have it now.
+        let later = commit(&root, "later.txt");
+        let text = hold(check_adopted_start(&root, &tree, &later, &point, None).await);
+        assert!(
+            text.contains(&format!("does not have the commit {later}")),
+            "{text}"
+        );
     }
 
     #[tokio::test]

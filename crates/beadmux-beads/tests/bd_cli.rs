@@ -919,6 +919,29 @@ async fn claim_unassigned_is_false_only_for_the_exit_code_13() {
     );
 }
 
+#[tokio::test]
+async fn release_claim_passes_the_conditions_and_is_false_for_the_exit_code_13() {
+    let bd = FakeBd::new(&write_script());
+    let id = BeadId::from("t-1");
+    assert_eq!(bd.client().release_claim(&id, " -u bob ").await, Ok(true));
+    assert_eq!(
+        argv_log(&bd),
+        [
+            "[update][--if-assignee=-u bob][--if-status=in_progress][--assignee=][--status=open][--][t-1]"
+        ]
+    );
+
+    let bd = FakeBd::new("exit 13");
+    assert_eq!(bd.client().release_claim(&id, "alice").await, Ok(false));
+    let bd = FakeBd::new("exit 1");
+    assert!(bd.client().release_claim(&id, "alice").await.is_err());
+    let blank = bd.client().release_claim(&id, " ").await;
+    assert!(
+        matches!(blank, Err(BeadsError::InvalidEdit(_))),
+        "{blank:?}"
+    );
+}
+
 /// Answers `show` with `show-<id>.json` and accepts `bd dep add`. Each run
 /// also writes its argv elements, as [`write_script`] does.
 const DEPENDENCY_SCRIPT: &str = r#"for a in "$@"; do printf '[%s]' "$a"; done >> "$D/argv.log"
