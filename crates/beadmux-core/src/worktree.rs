@@ -830,7 +830,9 @@ pub fn is_valid_branch_name(name: &str) -> bool {
 /// follows the rules of `git check-ref-format --branch`, with one more rule
 /// for the characters. The check does not call git:
 ///
-/// - The name is not empty, is not `@` and does not start with `-`.
+/// - The name is not empty, is not `@` or `HEAD` and does not start with
+///   `-`. `refs/remotes/origin/HEAD` is the default branch of origin, not a
+///   branch with the name `HEAD`.
 /// - The name has no ASCII control character, no space and none of
 ///   `~ ^ : ? * [ \`.
 /// - The name has no other control character, no line separator and no
@@ -854,7 +856,7 @@ pub fn is_valid_review_branch_name(name: &str) -> bool {
         .all(|part| !part.starts_with('.') && !part.ends_with(".lock"));
     !name.is_empty()
         && name.len() <= BRANCH_MAX
-        && name != "@"
+        && !matches!(name, "@" | "HEAD")
         && !name.starts_with(['-', '/'])
         && !name.ends_with(['/', '.'])
         && !name.contains(bad_char)
@@ -2554,12 +2556,12 @@ prunable gitdir file points to non-existent location
         let err = branch_review(&root, "main", None).await.unwrap_err();
         assert!(matches!(err, CoreError::BranchIsBase { .. }), "{err}");
 
-        // A name that starts with `-` gives the error before git runs: git
+        // A name that is not valid gives the error before git runs: git
         // fails for a directory that does not exist.
         let missing = dir.path().join("missing");
         let err = branch_review(&missing, "main", None).await.unwrap_err();
         assert!(!matches!(err, CoreError::InvalidBranch { .. }), "{err}");
-        for bad in ["-x", "--all", "-a/x"] {
+        for bad in ["-x", "--all", "-a/x", "HEAD"] {
             let err = branch_review(&missing, bad, None).await.unwrap_err();
             assert!(
                 matches!(&err, CoreError::InvalidBranch { name, rule: BranchRule::Review }
@@ -2944,6 +2946,7 @@ prunable gitdir file points to non-existent location
             "v1.2/x_y",
             "a.b",
             "a/b.lock.x",
+            "a/HEAD",
             "ветка/x",
             "分支/修复",
             longest.as_str(),
@@ -2955,6 +2958,7 @@ prunable gitdir file points to non-existent location
         let bad = [
             "",
             "@",
+            "HEAD",
             "-x",
             "--all",
             "-a/x",
