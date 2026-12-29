@@ -88,6 +88,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 pub use wait::{IDLE_SETTLE, WaitEnd, WaitState};
 
+use crate::agent::ancestry::ancestors_of_this_process;
 use crate::agent::def::WRITE_FILE_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{
@@ -946,6 +947,23 @@ impl Runtime {
             Some(view) => owner_of_caller(&view.session),
             None => Ok(None),
         }
+    }
+
+    /// The agent session of this workspace that runs this process, from the
+    /// ancestors of the process and the panes of the last monitor tick. It
+    /// does not read `BDM_SESSION`, which an agent can remove or change.
+    /// `None`: no ancestor is the program in the pane of an agent session.
+    pub async fn session_of_this_process(&self) -> Result<Option<String>> {
+        let ancestors = ancestors_of_this_process().await?;
+        let state = self.inner.state.lock().await;
+        let sessions = self.current();
+        Ok(ancestors.iter().find_map(|pid| {
+            sessions
+                .iter()
+                .filter_map(|view| self.own_pane(&state, &view.session.name))
+                .find(|pane| !pane.pane_dead && pane.pane_pid == Some(*pid))
+                .map(|pane| pane.session_name.clone())
+        }))
     }
 
     /// Checks that the sandbox of `def` can reach the Dolt server of the

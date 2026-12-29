@@ -15,6 +15,7 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, bd_actor};
 use beadmux_core::agent::launch::check_validation;
+use beadmux_core::agent::root_lock::check_operator;
 use beadmux_core::config::CheckConfig;
 use beadmux_core::decisions::printable;
 use beadmux_core::delegate::deliver::{
@@ -53,6 +54,8 @@ use crate::promotion::read_for_session;
 /// The wait after a start before the check for an agent that exited at once.
 const START_CHECK_DELAY: Duration = Duration::from_millis(500);
 
+/// The action of `bdm delegate plan` and `bdm delegate implement`.
+const START_RUN: &str = "start a delegated run";
 /// The longest title of a bead in the start question, in characters.
 const TITLE_CHARS: usize = 100;
 
@@ -70,27 +73,40 @@ pub enum Caller {
     Coordinator,
     /// Another agent session, with its name.
     Agent(String),
+    /// A process with a name in `BDM_SESSION` that is not an agent session
+    /// of this workspace. It is not the operator.
+    Unknown(String),
 }
 
-/// Gives the caller from the value of `BDM_SESSION` (`caller`). `is_agent`
-/// tells if a name is an agent session of this workspace. `run` is the run
-/// of the command. A name that is not an agent session of this workspace is
-/// the operator, as for `bdm start` (ARCHITECTURE 8.20).
+/// Gives the caller of a command of `run`. `pane` is the agent session whose
+/// pane runs this process. It comes before `caller`, the value of
+/// `BDM_SESSION`, which an agent can remove or change. `is_agent` tells if a
+/// name is an agent session of this workspace.
 pub fn caller_kind(
+    pane: Option<&str>,
     caller: Option<&str>,
     is_agent: impl Fn(&str) -> bool,
     run: Option<&RunRecord>,
 ) -> Caller {
-    let Some(name) = caller else {
+    let Some(name) = pane.or(caller) else {
         return Caller::Operator;
     };
     if run.and_then(|run| run.coordinator_session.as_deref()) == Some(name) {
         Caller::Coordinator
-    } else if is_agent(name) {
+    } else if pane.is_some() || is_agent(name) {
         Caller::Agent(name.to_owned())
     } else {
-        Caller::Operator
+        Caller::Unknown(name.to_owned())
     }
+}
+
+/// The refusal of a caller with the unknown session `name` in `BDM_SESSION`.
+/// `who` can do `what`.
+fn unknown_caller(who: &str, what: &str, name: &str) -> String {
+    format!(
+        "only {who} can {what}. BDM_SESSION has the name {name:?}, and bdm knows no agent \
+         session with this name in this workspace"
+    )
 }
 
 /// What a start command starts, for [`guard`].
@@ -533,6 +549,9 @@ fn check_permitted(
                 "only the operator can start a delegated run. This command runs in the agent session {name}"
             ));
         }
+        Caller::Unknown(name) => {
+            return Err(unknown_caller("the operator", START_RUN, name));
+        }
     }
     match open {
         Some(run) => Err(DelegateError::RunOpen { id: run.id.clone() }.to_string()),
@@ -849,40 +868,61 @@ impl<'a> Delegation<'a> {
     /// Who runs this process, for a command of `run`. Without the runtime,
     /// `bdm` cannot tell an agent session from another name, so each name
     /// is an agent session.
-    pub fn caller_of(&self, run: Option<&RunRecord>) -> Caller {
+    pub async fn caller_of(&self, run: Option<&RunRecord>) -> anyhow::Result<Caller> {
+        let pane = match self.runtime {
+            Some(runtime) => runtime
+                .session_of_this_process()
+                .await
+                .context("cannot find the caller of this command")?,
+            None => None,
+        };
         let is_agent = |name: &str| match self.runtime {
             Some(runtime) => runtime
                 .find_session(name)
                 .is_some_and(|view| view.session.name == name),
             None => true,
         };
-        caller_kind(self.caller.as_deref(), is_agent, run)
+        let caller = self.caller.as_deref();
+        Ok(caller_kind(pane.as_deref(), caller, is_agent, run))
     }
 
     /// Refuses a caller that is not the operator. `what` names the command,
-    /// for example `pause a delegated run`.
-    pub fn require_operator(&self, run: &RunRecord, what: &str) -> anyhow::Result<()> {
-        match self.caller_of(Some(run)) {
-            Caller::Operator => Ok(()),
+    /// for example `pause a delegated run`. A process that cannot write in the
+    /// project root is not the operator ([`check_operator`]).
+    pub async fn require_operator(
+        &self,
+        run: &RunRecord,
+        what: &'static str,
+    ) -> anyhow::Result<()> {
+        match self.caller_of(Some(run)).await? {
+            Caller::Operator => Ok(check_operator(self.project_root, None, what).await?),
             Caller::Coordinator => {
                 bail!("only the operator can {what}. This command runs in the coordinator session")
             }
             Caller::Agent(name) => {
                 bail!("only the operator can {what}. This command runs in the agent session {name}")
             }
+            Caller::Unknown(name) => bail!(unknown_caller("the operator", what, &name)),
         }
     }
 
     /// Refuses a caller that is not the operator and not the coordinator of
     /// `run`.
-    pub fn require_coordinator(&self, run: &RunRecord, what: &str) -> anyhow::Result<()> {
-        match self.caller_of(Some(run)) {
+    pub async fn require_coordinator(&self, run: &RunRecord, what: &str) -> anyhow::Result<()> {
+        match self.caller_of(Some(run)).await? {
             Caller::Operator | Caller::Coordinator => Ok(()),
             Caller::Agent(name) => bail!(
                 "only the coordinator of the delegated run {} or the operator can {what}. \
                  This command runs in the agent session {name}",
                 run.id
             ),
+            Caller::Unknown(name) => {
+                let who = format!(
+                    "the coordinator of the delegated run {} or the operator",
+                    run.id
+                );
+                bail!(unknown_caller(&who, what, &name))
+            }
         }
     }
 
@@ -891,6 +931,10 @@ impl<'a> Delegation<'a> {
     /// starts nothing and writes nothing.
     pub async fn plan_start(&self, request: &StartRequest) -> anyhow::Result<StartPlan> {
         let runtime = self.require_runtime()?;
+        let caller = self.caller_of(None).await?;
+        if caller == Caller::Operator {
+            check_operator(self.project_root, None, START_RUN).await?;
+        }
         let store = self.store();
         let open = store.open_run_async().await?;
         let beads = self
@@ -898,7 +942,6 @@ impl<'a> Delegation<'a> {
             .list_all()
             .await
             .context("cannot read the beads")?;
-        let caller = self.caller_of(None);
         let deliver = if request.mode == RunMode::Deliver {
             // Nothing reads the source or the remote for another caller.
             check_permitted(self.config, &caller, open.as_ref()).map_err(anyhow::Error::msg)?;
@@ -1125,7 +1168,7 @@ impl<'a> Delegation<'a> {
     /// retry. Only the operator can do this.
     pub async fn pause(&self) -> anyhow::Result<RunRecord> {
         let (store, run) = self.open_run().await?;
-        self.require_operator(&run, "pause a delegated run")?;
+        self.require_operator(&run, "pause a delegated run").await?;
         Ok(pause(&store, &run.id, Utc::now()).await?)
     }
 
@@ -1133,7 +1176,8 @@ impl<'a> Delegation<'a> {
     /// this.
     pub async fn resume(&self) -> anyhow::Result<RunRecord> {
         let (store, run) = self.open_run().await?;
-        self.require_operator(&run, "continue a delegated run")?;
+        self.require_operator(&run, "continue a delegated run")
+            .await?;
         Ok(resume(&store, &run.id, Utc::now()).await?)
     }
 
@@ -1141,7 +1185,7 @@ impl<'a> Delegation<'a> {
     /// run does not touch it again. Only the operator can do this.
     pub async fn takeover(&self, bead: &str) -> anyhow::Result<RunRecord> {
         let (store, run) = self.open_run().await?;
-        self.require_operator(&run, "take a bead over")?;
+        self.require_operator(&run, "take a bead over").await?;
         let host = self.host(&run, (0, 0));
         let steps = Steps {
             store: &store,
@@ -1180,7 +1224,8 @@ impl<'a> Delegation<'a> {
             .is_some_and(|entry| entry.state == BeadState::Manual);
         let report = match run.mode {
             RunMode::Deliver if manual => {
-                self.require_operator(&run, "verify a bead that the operator took over")?;
+                self.require_operator(&run, "verify a bead that the operator took over")
+                    .await?;
                 let Checks::Passed { commit } = checks else {
                     bail!(
                         "the bead {bead} is yours, so a failed check has no effect. Correct the \
@@ -1203,7 +1248,7 @@ impl<'a> Delegation<'a> {
     /// coordinator or of the operator. `what` names the step.
     async fn coordinated(&self, what: &str) -> anyhow::Result<(RunStore, RunRecord)> {
         let (store, run) = self.open_run().await?;
-        self.require_coordinator(&run, what)?;
+        self.require_coordinator(&run, what).await?;
         Ok((store, run))
     }
 
@@ -1344,7 +1389,7 @@ impl<'a> Delegation<'a> {
     pub async fn summary(&self, id: Option<&str>) -> anyhow::Result<SummaryReport> {
         let store = self.store();
         let run = store.resolve_async(id).await?;
-        self.require_coordinator(&run, "write the summary")?;
+        self.require_coordinator(&run, "write the summary").await?;
         let (sessions, checks) = (self.sessions().await?, self.checks());
         let input = PublishInput {
             checks: &checks,
@@ -1381,7 +1426,7 @@ impl<'a> Delegation<'a> {
     /// project, and gives this run for the question.
     pub async fn run_to_reject(&self) -> anyhow::Result<RunRecord> {
         let (_, run) = self.open_run().await?;
-        self.require_operator(&run, "reject a proposal")?;
+        self.require_operator(&run, "reject a proposal").await?;
         if run.mode != RunMode::Deliver {
             return Err(DelegateError::NotDeliverRun { id: run.id }.into());
         }
@@ -1394,7 +1439,7 @@ impl<'a> Delegation<'a> {
     pub async fn reject(&self, id: &str, reason: Option<&str>) -> anyhow::Result<RunRecord> {
         let store = self.store();
         let run = store.load_async(id).await?;
-        self.require_operator(&run, "reject a proposal")?;
+        self.require_operator(&run, "reject a proposal").await?;
         Ok(reject(&store, &run.id, reason, Utc::now()).await?)
     }
 
@@ -1403,7 +1448,7 @@ impl<'a> Delegation<'a> {
     /// `bd` or git.
     pub async fn handoff(&self) -> anyhow::Result<RunRecord> {
         let (store, run) = self.open_run().await?;
-        self.require_coordinator(&run, "end the run")?;
+        self.require_coordinator(&run, "end the run").await?;
         Ok(handoff(&store, &run.id, None, Utc::now()).await?)
     }
 
@@ -1430,7 +1475,7 @@ impl<'a> Delegation<'a> {
     /// ([`Delegation::proposal`]). Only the operator can do this.
     pub async fn proposal_to_accept(&self) -> anyhow::Result<(String, ApplyPlan)> {
         let (store, run) = self.open_run().await?;
-        self.require_operator(&run, "accept a proposal")?;
+        self.require_operator(&run, "accept a proposal").await?;
         self.proposal(&store, &run).await
     }
 
@@ -1440,7 +1485,7 @@ impl<'a> Delegation<'a> {
     /// has no effect. Only the operator can do this.
     pub async fn accept(&self, text: &str) -> anyhow::Result<ApplyReport> {
         let (store, run) = self.open_run().await?;
-        self.require_operator(&run, "accept a proposal")?;
+        self.require_operator(&run, "accept a proposal").await?;
         Ok(apply(&store, self.beads, &run.id, text, Utc::now()).await?)
     }
 
@@ -2695,6 +2740,7 @@ A plan run starts no worker.
                 "the agent session bdm-x_1",
             ),
             (Caller::Coordinator, "the coordinator session"),
+            (Caller::Unknown("other".to_owned()), "BDM_SESSION"),
         ] {
             let mut facts = Facts::new();
             facts.caller = caller;
@@ -2801,25 +2847,35 @@ A plan run starts no worker.
         let implement = run(RunMode::Implement, Some("bdm-root-repo"));
         let is_agent = |name: &str| name.starts_with("bdm-");
         assert_eq!(
-            caller_kind(None, is_agent, Some(&implement)),
+            caller_kind(None, None, is_agent, Some(&implement)),
             Caller::Operator
         );
         assert_eq!(
-            caller_kind(Some("bdm-root-repo"), is_agent, Some(&implement)),
+            caller_kind(None, Some("bdm-root-repo"), is_agent, Some(&implement)),
             Caller::Coordinator
         );
         assert_eq!(
-            caller_kind(Some("bdm-x_1"), is_agent, Some(&implement)),
+            caller_kind(None, Some("bdm-x_1"), is_agent, Some(&implement)),
             Caller::Agent("bdm-x_1".to_owned())
         );
-        // The session of another workspace is the operator, as for bdm start.
         assert_eq!(
-            caller_kind(Some("other"), is_agent, Some(&implement)),
-            Caller::Operator
+            caller_kind(None, Some("other"), is_agent, Some(&implement)),
+            Caller::Unknown("other".to_owned())
+        );
+        // The pane gives the caller, not BDM_SESSION.
+        for caller in [None, Some("bdm-root-repo"), Some("other")] {
+            assert_eq!(
+                caller_kind(Some("bdm-x_1"), caller, is_agent, Some(&implement)),
+                Caller::Agent("bdm-x_1".to_owned())
+            );
+        }
+        assert_eq!(
+            caller_kind(Some("bdm-root-repo"), None, is_agent, Some(&implement)),
+            Caller::Coordinator
         );
         // Without a run, a project session is only an agent.
         assert_eq!(
-            caller_kind(Some("bdm-root-repo"), is_agent, None),
+            caller_kind(None, Some("bdm-root-repo"), is_agent, None),
             Caller::Agent("bdm-root-repo".to_owned())
         );
     }

@@ -901,8 +901,20 @@ checks of a deliver run are in `[[delegate.checks]]`. See
 - The scope does not change after the start. A bead that is not in the
   scope never starts.
 
-**The caller checks.** `bdm` sets `BDM_SESSION` in the environment of each
-agent. A `bdm delegate` command reads this variable to know its caller:
+**The caller checks.** A `bdm delegate` command finds its caller with these
+rules, in this order:
+
+1. The command runs below the program in the pane of an agent session: this
+   session is the caller. `bdm` compares the parent processes of the command
+   with the panes. Thus an agent that removes or changes `BDM_SESSION` does
+   not become a different caller.
+2. `BDM_SESSION` has a name: this session is the caller. `bdm` sets the
+   variable in the environment of each agent. A name that is not the
+   coordinator of the run and not an agent session of this workspace is an
+   unknown caller. It can run only `status` and `proposal`.
+3. The caller is the operator. For the commands that only the operator can
+   run, the command must also be able to write in the project root. An agent
+   in a sandbox with a read-only project root cannot do this.
 
 | Command | Who can run it |
 | --- | --- |
@@ -921,8 +933,13 @@ The coordinator of a deliver run starts sessions only with
 `bdm review` from it. A manual start of the operator has no such check.
 
 These checks are a guard against an error of an agent. They are not a
-security barrier: a program that removes `BDM_SESSION` from its
-environment is the operator for `bdm`.
+security barrier. An agent that removes `BDM_SESSION` is the operator for
+`bdm` when it also starts the command outside its process tree, for example
+through tmux. It is also the operator when its sandbox hides tmux or the
+process ids of the host, and lets it write in the project root.
+
+The other commands, for example `bdm start` and `bdm send`, do not look at
+the parent processes.
 
 **The sandbox.** The coordinator is a project session: the project files are
 read-only for it (see

@@ -4629,7 +4629,8 @@ ended, the beads and the claimant, and calls `check_start`. `check_start`
 does no I/O and refuses a request in these conditions:
 
 - `delegate.enabled` is `false`.
-- The caller is an agent session (`Caller::Coordinator`, `Caller::Agent`).
+- The caller is not the operator (`Caller::Coordinator`, `Caller::Agent`,
+  `Caller::Unknown`).
 - The project has a run that is not ended.
 - The scope is empty, or names more than `MAX_SCOPE_BEADS` (50) beads.
 - `bd` does not have a bead of the scope, or a bead of the scope is
@@ -4655,18 +4656,37 @@ coordinator does not start, `start` ends the run with a note.
 
 The start of a deliver run is described in "The deliver run" below.
 
-**The callers.** `caller_kind` gives the caller from `BDM_SESSION` and the
-run: `Caller::Operator`, `Caller::Coordinator` or `Caller::Agent`. A name
-that is not an agent session of the workspace is the operator, as in 8.20.
+**The callers.** `caller_kind` gives the caller from the agent pane, from
+`BDM_SESSION` and from the run:
+
+| Agent pane | `BDM_SESSION` | Caller |
+| --- | --- | --- |
+| A session | Each value, or not set | The session of the pane: `Caller::Coordinator` or `Caller::Agent`. |
+| None | The coordinator of the run | `Caller::Coordinator` |
+| None | An agent session of the workspace | `Caller::Agent` |
+| None | Another name | `Caller::Unknown`. Each check refuses it. |
+| None | Not set | `Caller::Operator` |
+
+`Runtime::session_of_this_process` gives the agent pane. It compares the
+process ids of the ancestors of `bdm` (`agent/ancestry.rs`: `/proc` on
+Linux, `/bin/ps` on macOS) with the `pane_pid` of each live agent pane of
+the workspace. The nearest ancestor wins.
 
 | Commands | Check |
 | --- | --- |
-| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject`, and `verify` of a bead in the state `manual` | `require_operator`: only the operator. |
+| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject`, and `verify` of a bead in the state `manual` | `require_operator`: only the operator. `check_operator` (8.29) also refuses a process that cannot write in the project root. `plan_start` does the same for `plan`, `implement` and `deliver`. |
 | `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff`, `integrate`, `review`, `findings`, `fix`, `check`, `summary`, `publish` | `require_coordinator`: the coordinator of the run, or the operator. |
 | `status`, `proposal` | No check. The commands only read. |
 
-As in 8.20, these checks are a guard, not a security barrier: a program
-that removes `BDM_SESSION` is the operator.
+As in 8.20, these checks are a guard, not a security barrier. A program that
+removes `BDM_SESSION` is the operator when it also leaves the process tree of
+its pane, for example with `tmux run-shell`. It is also the operator when its
+sandbox hides tmux or the process ids of the host, and it can write in the
+project root.
+
+The scope of this rule is `bdm delegate`. The other commands with a caller
+check do not look at the agent pane. For the commands of 8.20, an unknown
+name gives no owner.
 
 **The guards of the manual commands.** `bdm start` and `bdm review` call
 `guard_start` after `Runtime::check_caller`. `guard` refuses only the
@@ -8291,7 +8311,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm history` with the binary: off by default, the project file, an agent as the caller, the read of one project without a write, and a dry run of a share. | Temporary directories for `HOME`, the configuration, the data and each provider, and a fake `bd` script. No tmux. |
 | Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
 | Unit | The Delegate window (8.21): the keys of the start form and of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
-| Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff and `delegate.enabled = false`. | The binary with a fake `bd` script, the fake agent and a private tmux server. |
+| Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. |
 | Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
 

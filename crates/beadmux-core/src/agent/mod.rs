@@ -1,6 +1,7 @@
 //! Agents: definitions, launch plans, sandbox rules, prompts, hook records,
 //! session lists, model lists, the plugin, status detection and pane titles.
 
+pub(crate) mod ancestry;
 pub mod def;
 pub mod exec;
 pub mod hook;
