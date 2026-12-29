@@ -240,6 +240,16 @@ pub const CREDENTIAL_PATHS: [&str; 12] = [
 /// ([`SandboxRules::add_write_file_entries`]).
 pub const CODEX_PROTECTED_NAMES: [&str; 4] = [".git", ".agents", ".codex", ".aws"];
 
+/// The lock of git for `packed-refs` in the common git directory.
+const PACKED_REFS_LOCK: &str = "packed-refs.lock";
+
+/// The end of the system prompt of a session that cannot make
+/// [`PACKED_REFS_LOCK`] ([`SandboxRules::packed_refs_note`]).
+const PACKED_REFS_NOTE: &str = "\
+In this sandbox, `git commit` and `git reset` can print \"error: Unable to create '.../packed-refs.lock': Read-only file system\". \
+With the exit status 0, the command was successful: do not do it again. \
+You cannot delete or rename a branch or run `git pack-refs` or `git gc` here. Ask the operator to do this.";
+
 /// The home directory of the user, for the `~/` paths of the settings.
 pub fn home_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
@@ -485,7 +495,7 @@ impl SandboxRules {
                     add(&mut rules.write, &common.join("refs/heads").join(dir))?;
                     add(&mut rules.write, &common.join("logs/refs/heads").join(dir))?;
                 }
-                rules.add_write_lock(&common.join("packed-refs.lock"))?;
+                rules.add_write_lock(&common.join(PACKED_REFS_LOCK))?;
                 add(&mut rules.write, admin)?;
                 for name in ["commondir", "gitdir", "config.worktree", "modules"] {
                     add(&mut rules.deny_write, &admin.join(name))?;
@@ -769,6 +779,17 @@ impl SandboxRules {
             }
         }
         self.write_file_entries = entries;
+    }
+
+    /// The note for the agent about the lock of `packed-refs`. The Linux
+    /// sandbox of Codex, which is the only one with
+    /// [`Self::write_file_entries`], ignores a write rule for a path that
+    /// does not exist. Thus git in a worktree cannot make the lock, and prints
+    /// an error also for a successful commit. `None`: no note.
+    pub fn packed_refs_note(&self) -> Option<&'static str> {
+        let has_lock = |path: &String| Path::new(path).ends_with(PACKED_REFS_LOCK);
+        (!self.write_file_entries.is_empty() && self.write_locks.iter().any(has_lock))
+            .then_some(PACKED_REFS_NOTE)
     }
 
     /// Adds the rules that need the file system of the host, for the
@@ -1924,6 +1945,22 @@ mod tests {
             Some(expected.as_slice())
         );
         assert_eq!(rules.write, write);
+    }
+
+    #[test]
+    fn only_a_worktree_session_with_write_file_entries_gets_the_packed_refs_note() {
+        let with_lock = |lock: &str| SandboxRules {
+            write: vec![lock.to_owned()],
+            write_locks: vec![lock.to_owned()],
+            ..SandboxRules::default()
+        };
+        let mut worktree = with_lock("/r/.git/packed-refs.lock");
+        assert_eq!(worktree.packed_refs_note(), None);
+        worktree.add_write_file_entries();
+        assert_eq!(worktree.packed_refs_note(), Some(PACKED_REFS_NOTE));
+        let mut root = with_lock("/r/.beads.gate.lock");
+        root.add_write_file_entries();
+        assert_eq!(root.packed_refs_note(), None);
     }
 
     #[test]

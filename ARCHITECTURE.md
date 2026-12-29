@@ -3100,6 +3100,23 @@ and `-c projects={...}`. These rules of Codex 0.170 make the profile work:
   The source is `register_mounts` in `linux-sandbox/src/linux_run_main.rs`
   and `protected_metadata_names_for_writable_root` in
   `protocol/src/permissions.rs` of codex-cli 0.180.0.
+- On Linux, the write entry for `<common>/packed-refs.lock` has no effect,
+  because the file does not exist at the start of a command. git takes this
+  lock for each delete of a ref. `git commit` moves its branch first, then
+  deletes the pseudo ref `AUTO_MERGE`. That delete fails and prints "error:
+  Unable to create '<common>/packed-refs.lock': Read-only file system", but
+  the commit is there and the exit status is 0. No rule prevents this:
+  - An empty lock file that `bdm` makes in advance is a lock that another
+    git process holds. git then fails with "File exists", also on the host.
+  - A write entry for `<common>` lets the agent write `packed-refs` and
+    `refs/heads`, and thus move `main`.
+
+  A change of `packed-refs` also needs `packed-refs.new` and a rename in
+  `<common>`. No write path of a worktree session permits this, so the
+  delete of a packed branch and `git pack-refs` fail also with the lock.
+  Thus the system prompt of a sandboxed Codex session in a worktree on Linux
+  ends with a note (`SandboxRules::packed_refs_note`), also at a resume: the
+  line is not a failed commit.
 - The commands and the file edits of Codex run in Seatbelt (macOS) or
   bubblewrap (Linux). `network.enabled = false` gives the commands no
   network. Codex itself reaches its API. Codex has a network proxy for

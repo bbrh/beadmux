@@ -593,6 +593,16 @@ Claude Code. These are the differences:
     not occur there.
   - This explanation comes from the source of Codex 0.180.0. Nobody measured
     a start without `.agents/skills` or a start on macOS yet.
+- On Linux, git cannot make the lock `packed-refs.lock` in the git directory
+  when the session has a worktree. The sandbox opens a write path only when
+  the path exists at the start of the command, and git must make this file
+  itself. No safe rule prevents this. The results:
+  - `git commit` and `git reset` print `error: Unable to create
+    '<project root>/.git/packed-refs.lock': Read-only file system`. The
+    command is successful, and the exit status is 0. The system prompt of
+    `bdm` tells this to the agent.
+  - The delete or the rename of a branch (`git branch -d`, `git branch -m`),
+    `git pack-refs` and `git gc` fail. Run them on the host.
 - `bdm` always denies these credential paths, also when they do not exist
   at the start: `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`,
   `~/.gnupg`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`,
