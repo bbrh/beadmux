@@ -1499,7 +1499,7 @@ fn conflict() -> Hold {
         files: vec!["shared".to_owned()],
         commit: Some(oid('2')),
         detail: "the bead x.2 does not merge with the work of x.1".to_owned(),
-        created_at: at(5),
+        created_at: at(5) + chrono::TimeDelta::milliseconds(500),
     }
 }
 
@@ -1533,7 +1533,8 @@ async fn a_hold_goes_to_a_worker_only_with_the_answer_of_the_operator() {
 
     decision(&beads, "old", answer(run, 4, "option"));
     decision(&beads, "other", answer("run-0000000f", 6, "option"));
-    decision(&beads, "good", answer(run, 6, "option"));
+    // The answer has whole seconds, and it is from the second of the hold.
+    decision(&beads, "good", answer(run, 5, "option"));
     let steps = world.steps();
     let send = async |bead: &str, kind: HoldKind, id: &str| {
         let answer = HoldAnswer::load(&beads, id).await.unwrap();
