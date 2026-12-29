@@ -3970,12 +3970,13 @@ steps (`cli/review.rs`):
    (`worktree::branch_review`). It does not run `git fetch`.
    - The name must be valid (`worktree::is_valid_review_branch_name`). The
      rules are the rules of `git check-ref-format --branch`, and the check
-     does not call git. The name is not empty, is not `@` and does not
-     start with `-`. It has no ASCII control character, no space and none
-     of `~ ^ : ? * [ \`. One rule is stricter than git: the name has no
-     other control character, no line separator and no hidden character
-     (`hidden.rs`), because the name goes into a prompt. It does
-     not contain `..`, `//` or `@{`. It does not start or end with `/`, and it does not end with `.`. No part
+     does not call git. The name is not empty, is not `@` or `HEAD` and
+     does not start with `-`. It has no ASCII control character, no space
+     and none of `~ ^ : ? * [ \`. One rule is stricter than git: the name has
+     no other control character, no line separator and no hidden character
+     (`hidden.rs`), because the name goes into a prompt. It does not contain
+     `..`, `//` or `@{`. It does not start or end with `/`, and it does not
+     end with `.`. No part
      between two `/` starts with `.` or ends with `.lock`. The name has
      `BRANCH_MAX` (100) bytes or fewer. Thus `main`, `fix-login` and
      `feature/a/b` are valid. Else the result is `CoreError::InvalidBranch`.
