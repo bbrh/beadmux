@@ -715,10 +715,27 @@ fn worktree_choice(worktree: bool, no_worktree: bool) -> Option<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use clap::CommandFactory;
     use std::path::Path;
+
+    /// Checks that the command `text` of a message exists with each option
+    /// that the text gives. A value such as `<bead>` stands for a real one,
+    /// and the text can leave a required argument out.
+    pub fn assert_command(text: &str) {
+        let words = text.split_whitespace().map(|word| match word {
+            "<number>" => "1",
+            "<level>" => "low",
+            word if word.starts_with('<') => "x",
+            word => word,
+        });
+        if let Err(error) = Cli::try_parse_from(words) {
+            let kind = error.kind();
+            let missing = clap::error::ErrorKind::MissingRequiredArgument;
+            assert_eq!(kind, missing, "{text}: {error}");
+        }
+    }
 
     #[test]
     fn the_command_line_definition_is_valid() {

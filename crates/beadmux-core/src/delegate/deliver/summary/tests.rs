@@ -188,6 +188,7 @@ fn facts() -> ProposalFacts {
             id: "d-1".to_owned(),
             title: Some("Old question".to_owned()),
             state: Some(State::Answered),
+            disputed: false,
         }],
     }
 }

@@ -10,6 +10,7 @@ use chrono::{DateTime, TimeZone, Utc};
 
 use super::*;
 use crate::config::CheckConfig;
+use crate::decisions::memory::MemoryBackend;
 use crate::delegate::dispatch::{Checks, Launched, Steps, WorkerHost, WorkerRequest};
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerOutcome};
 use crate::delegate::run::{BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunScope, RunStore};
@@ -1003,6 +1004,7 @@ async fn the_prompt_of_a_fix_quotes_the_problems_and_asks_for_a_new_commit() {
     let request = FixRequest {
         findings: vec![2, 1, 1],
         checks: vec!["test".to_owned()],
+        hold: None,
         note: Some("Start with the test.".to_owned()),
     };
     let steps = world.steps();
@@ -1463,4 +1465,184 @@ async fn no_step_runs_the_command_of_a_check_on_the_host() {
     let requests = world.host.change(|state| state.requests.clone());
     assert_eq!(requests, std::slice::from_ref(&world.config));
     assert!(!mark.exists());
+}
+
+/// A decision record `id` with the data `data`. An answered or closed record
+/// has the status `closed`.
+fn decision(beads: &MemoryBackend, id: &str, data: serde_json::Value) {
+    let closed = data.get("answer").is_some() || data.get("closure").is_some();
+    let id = beads.add_task(id, "Which side stays?");
+    beads.change(&id, |meta| {
+        meta.bead.issue_type = "decision".to_owned();
+        meta.bead.labels = vec!["bdm-decision".to_owned()];
+        if closed {
+            meta.bead.status = BeadStatus::Closed;
+        }
+        meta.metadata = Some(serde_json::json!({"bdm_decision": data}));
+    });
+}
+
+fn answer(run: &str, minute: u32, resolution: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1, "run": run, "options": [{"id": "both", "label": "Keep both"}],
+        "answer": {
+            "resolution": resolution, "option": "both", "at": at(minute),
+            "reason": "Ship\u{202e} it.\n- now",
+        },
+    })
+}
+
+fn conflict() -> Hold {
+    Hold {
+        kind: HoldKind::Conflict,
+        beads: vec!["x.2".to_owned(), "x.1".to_owned()],
+        files: vec!["shared".to_owned()],
+        commit: Some(oid('2')),
+        detail: "the bead x.2 does not merge with the work of x.1".to_owned(),
+        created_at: at(5),
+    }
+}
+
+#[tokio::test]
+async fn a_hold_goes_to_a_worker_only_with_the_answer_of_the_operator() {
+    let world = World::new();
+    world.edit(|record| record.holds.push(conflict()));
+    let beads = MemoryBackend::new();
+    let run = world.run.as_str();
+    decision(&beads, "open", serde_json::json!({"v": 1, "run": run}));
+    let closure = serde_json::json!({"outcome": "withdrawn", "at": at(6)});
+    let withdrawn = serde_json::json!({"v": 1, "run": run, "closure": closure});
+    decision(&beads, "withdrawn", withdrawn);
+    decision(&beads, "rejected", answer(run, 6, "rejected"));
+    decision(&beads, "mine", answer(run, 6, "taken_over"));
+    for (id, part) in [
+        ("open", "did not answer it yet"),
+        ("withdrawn", "Ask the operator again"),
+        ("rejected", "rejected its proposal"),
+        ("mine", "does this work"),
+    ] {
+        let error = HoldAnswer::load(&beads, id).await.unwrap_err();
+        assert!(matches!(&error, DelegateError::NoAnswer { .. }), "{id}");
+        assert!(error.to_string().contains(part), "{error}");
+    }
+    beads.add_task("task", "No decision");
+    for id in ["task", "nope", ""] {
+        let error = HoldAnswer::load(&beads, id).await;
+        assert!(matches!(error, Err(DelegateError::NotDecision(_))), "{id}");
+    }
+
+    decision(&beads, "old", answer(run, 4, "option"));
+    decision(&beads, "other", answer("run-0000000f", 6, "option"));
+    decision(&beads, "good", answer(run, 6, "option"));
+    let steps = world.steps();
+    let send = async |bead: &str, kind: HoldKind, id: &str| {
+        let answer = HoldAnswer::load(&beads, id).await.unwrap();
+        let request = FixRequest {
+            hold: Some(HoldFix { kind, answer }),
+            ..FixRequest::default()
+        };
+        steps.fix(run, bead, &request, at(7)).await
+    };
+    for (kind, id, part) in [
+        (HoldKind::Conflict, "old", "older than the hold"),
+        (HoldKind::Conflict, "other", "not about the delegated run"),
+        (HoldKind::UnexpectedFile, "good", "has no hold"),
+        (HoldKind::UnknownCommit, "good", "cannot solve a hold"),
+    ] {
+        let error = send("x.2", kind, id).await.unwrap_err();
+        assert!(matches!(&error, DelegateError::InvalidFix(_)), "{error}");
+        assert!(error.to_string().contains(part), "{error}");
+    }
+    assert!(world.host.sent().is_empty());
+    assert_eq!(world.entry("x.2"), None);
+
+    let sent = send("x.2", HoldKind::Conflict, "good").await.unwrap();
+    assert!(matches!(sent, FixReport::Sent { attempt: 1, .. }));
+    assert_eq!(world.entry("x.2").unwrap().attempts, 1);
+    let proposal = world.proposal();
+    let fix = proposal.bead("x.2").unwrap().fix.clone().unwrap();
+    assert_eq!(fix.decision.as_deref(), Some("good"));
+    // The hold stays until the next integration.
+    assert_eq!(proposal.holds, [conflict()]);
+    let (session, prompt) = world.host.sent().remove(0);
+    assert_eq!(session, "bdm-x.2");
+    for part in [
+        "The combined change stopped (conflict):\n| the bead x.2 does not merge",
+        "| Question: Which side stays?\n| Answer: option both: Keep both\n| Ship it.\n| - now\n",
+        &format!(
+            "merge these commits into your branch as the decision tells: {}\n",
+            oid('1')
+        ),
+    ] {
+        assert!(prompt.contains(part), "{part:?} in {prompt}");
+    }
+}
+
+#[tokio::test]
+async fn the_operator_takes_a_verified_bead_over_and_the_coordinator_escalates_one() {
+    let world = World::new();
+    let steps = world.steps();
+    let (run, note) = (world.run.as_str(), "Not clear.".to_owned());
+    steps
+        .escalate(run, "x.2", note.clone(), at(5))
+        .await
+        .unwrap();
+    let entry = world.entry("x.2").unwrap();
+    assert_eq!((entry.state, entry.attempts), (BeadState::Escalated, 0));
+    assert_eq!(entry.note.as_ref(), Some(&note));
+    // The guard of the prompts finds the worker of the source run.
+    assert_eq!(entry.sessions, ["bdm-x.2"]);
+    steps.takeover(run, "x.1", at(5)).await.unwrap();
+    assert_eq!(world.entry("x.1").unwrap().state, BeadState::Manual);
+
+    // A bead of the operator does not come back to the run.
+    let back = steps.escalate(run, "x.1", note, at(6)).await;
+    assert!(matches!(back, Err(DelegateError::WrongState { .. })));
+    let (review, _) = world.with_finding().await;
+    let fix = world.fix("x.1", &[1]).await;
+    assert!(matches!(fix, Err(DelegateError::WrongState { .. })));
+    let other = steps.takeover(run, "x.9", at(6)).await;
+    assert!(matches!(other, Err(DelegateError::OutOfScope { .. })));
+    assert_eq!(world.proposal().review(&review.session), Some(&review));
+
+    let status = steps.deliver_status(run).await.unwrap();
+    let states: Vec<_> = status.workers.iter().map(|w| w.entry.state).collect();
+    assert_eq!(states, [BeadState::Manual, BeadState::Escalated]);
+    assert_eq!(status.workers[0].title, "One");
+    let ready = WorkerOutcome::ReadyForCheck { commit: oid('1') };
+    assert_eq!(status.workers[0].outcome, Some(ready));
+
+    world.limit(|run| run.state = RunState::HandedOff);
+    let ended = steps.takeover(run, "x.2", at(7)).await;
+    assert!(matches!(ended, Err(DelegateError::RunEnded { .. })));
+}
+
+#[tokio::test]
+async fn the_status_uses_the_outcome_after_a_fix() {
+    let world = World::new();
+    world.with_finding().await;
+    world.fix("x.1", &[1]).await.unwrap();
+    world.close("x.1").await;
+    let status = world.steps().deliver_status(&world.run).await.unwrap();
+    assert_eq!(status.workers[0].outcome, Some(WorkerOutcome::OldResult));
+    // A bead without a fix has the entry of the source run.
+    assert_eq!(status.workers[1].entry.state, BeadState::Verified);
+    assert_eq!(status.workers[1].entry.attempts, 0);
+}
+
+#[tokio::test]
+async fn a_rejection_ends_the_run_and_keeps_the_records() {
+    let world = World::new();
+    let before = world.proposal();
+    let runs = &world.runs;
+    let run = reject(runs, &world.run, Some("Too large."), at(9)).await;
+    let run = run.unwrap();
+    assert_eq!(run.state, RunState::HandedOff);
+    let note = "The operator rejected the proposal: Too large.";
+    assert_eq!(run.note.as_deref(), Some(note));
+    assert_eq!(world.proposal(), before);
+    let again = reject(runs, &world.run, None, at(9)).await;
+    assert!(matches!(again, Err(DelegateError::RunEnded { .. })));
+    let source = reject(runs, &world.source.id, None, at(9)).await;
+    assert!(matches!(source, Err(DelegateError::NotDeliverRun { .. })));
 }

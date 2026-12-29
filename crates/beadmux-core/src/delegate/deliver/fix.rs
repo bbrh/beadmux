@@ -7,6 +7,10 @@
 //! the bead is escalated and no prompt goes out. A worker that shows a
 //! dialog waits for the operator and gets no input.
 //!
+//! A conflict and an unexpected file need a decision of the operator first.
+//! [`HoldAnswer::load`] reads its answer, and [`Steps::fix`] sends the hold
+//! with this answer.
+//!
 //! [`Steps::verify_fix`] records the check of the coordinator with the facts
 //! of [`outcome`](crate::delegate::outcome). The result file of before the
 //! fix does not count. The new commit then needs a new integration, review
@@ -18,26 +22,98 @@ use std::fmt::Write as _;
 use beadmux_beads::{BeadId, BeadStatus};
 use chrono::{DateTime, Utc};
 
-use super::record::{BeadFix, CheckEvidence, CheckResult, Finding, ProposalBead, ProposalRecord};
+use super::record::{
+    BeadFix, CheckEvidence, CheckResult, Finding, Hold, HoldKind, ProposalBead, ProposalRecord,
+};
 use super::review::{DeliverHost, checked_text, tail};
 use super::{check_active, check_open};
 use crate::agent::prompt::check_send_prompt;
 use crate::agent::status::strip_ansi;
-use crate::delegate::dispatch::{ATTEMPTS_SPENT, Checks, Steps, VerifyReport, checked_commit};
+use crate::decisions::{Backend, Record, Resolution, State};
+use crate::delegate::dispatch::{
+    ATTEMPTS_SPENT, Checks, RunStatus, Steps, VerifyReport, WorkerStatus, checked_commit,
+};
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use crate::delegate::run::{BeadEntry, BeadState, RunRecord};
-use crate::delegate::text::{clean_block, printable};
+use crate::delegate::text::{clean_block, clean_line, printable};
 use crate::delegate::{DelegateError, Result};
 use crate::session::model::AgentStatus;
 use crate::worktree::is_commit_id;
 
-/// The problems of a fix. It has at least one finding or one check.
+/// The answer of the operator to a question about a hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldAnswer {
+    /// The id of the decision record.
+    id: String,
+    /// The run that the record names.
+    run: Option<String>,
+    /// The time of the answer.
+    at: DateTime<Utc>,
+    /// The question and the answer. An agent wrote the question.
+    text: String,
+}
+
+impl HoldAnswer {
+    /// Reads the answer of the decision record `id`. A record without an
+    /// answer, a rejection and a takeover give an error: the operator did
+    /// not tell the worker to change something.
+    pub async fn load<B: Backend>(beads: &B, id: &str) -> Result<Self> {
+        let id = clean_line(id);
+        let found = beads.beads(&[BeadId::new(&id)]).await?;
+        let record = found.iter().find_map(Record::from_meta);
+        let record = record.ok_or_else(|| DelegateError::NotDecision(id.clone()))?;
+        let refused = |reason: &str| {
+            Err(DelegateError::NoAnswer {
+                id: id.clone(),
+                reason: reason.to_owned(),
+            })
+        };
+        let Some(answer) = record.answer() else {
+            return refused(match record.state() {
+                State::Closed => "it was closed without an answer. Ask the operator again",
+                _ => "the operator did not answer it yet",
+            });
+        };
+        match answer.resolution {
+            Resolution::Option | Resolution::Text | Resolution::External => {}
+            Resolution::Rejected => return refused("the operator rejected its proposal"),
+            Resolution::TakenOver => return refused("the operator does this work"),
+            Resolution::Other => return refused("this bdm does not know the kind of its answer"),
+        }
+        let mut text = format!("Question: {}\n", record.title);
+        let _ = writeln!(text, "Answer: {}", answer.summary(&record.data.options));
+        for part in [&answer.text, &answer.reason].into_iter().flatten() {
+            let _ = writeln!(text, "{part}");
+        }
+        Ok(Self {
+            id,
+            run: record.data.run.clone(),
+            at: answer.at,
+            text,
+        })
+    }
+}
+
+/// A hold for the worker of one of its beads, with the answer of the
+/// operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldFix {
+    /// [`HoldKind::Conflict`] or [`HoldKind::UnexpectedFile`].
+    pub kind: HoldKind,
+    /// The answer of the operator.
+    pub answer: HoldAnswer,
+}
+
+/// The problems of a fix. It has at least one finding, one check or a hold.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FixRequest {
     /// The numbers of open findings of the bead, or of the combination.
     pub findings: Vec<u32>,
     /// The names of checks that did not pass at the present head.
     pub checks: Vec<String>,
+    /// A present hold of the bead. The operator answered the question about
+    /// it.
+    pub hold: Option<HoldFix>,
     /// A note of the coordinator for the worker.
     pub note: Option<String>,
 }
@@ -65,6 +141,49 @@ pub enum FixReport {
         /// The cause.
         reason: String,
     },
+}
+
+impl<H> Steps<'_, H> {
+    /// The entry of the bead `bead` of the deliver run `run` before an
+    /// escalation or a takeover. A bead of the operator stays with the
+    /// operator, so it gives an error.
+    pub(in crate::delegate) async fn entry_to_mark(
+        &self,
+        run: &RunRecord,
+        bead: &str,
+        step: &'static str,
+        now: DateTime<Utc>,
+    ) -> Result<BeadEntry> {
+        let proposal = self.proposals().load_async(&run.id).await?;
+        let target = target(&proposal, bead)?;
+        match run.beads.get(bead) {
+            Some(entry) if entry.state == BeadState::Manual => {
+                Err(wrong_state(bead, entry.state, step))
+            }
+            Some(entry) => Ok(entry.clone()),
+            None => self.new_entry(run, target, now).await,
+        }
+    }
+
+    /// The first entry of a bead in the deliver run: the worker of the
+    /// source run, without an attempt.
+    pub(super) async fn new_entry(
+        &self,
+        run: &RunRecord,
+        target: &ProposalBead,
+        now: DateTime<Utc>,
+    ) -> Result<BeadEntry> {
+        let source = self.source(run).await?;
+        let old = source.as_ref().and_then(|run| run.beads.get(&target.bead));
+        Ok(BeadEntry {
+            session: target.session.clone(),
+            sessions: target.session.clone().into_iter().collect(),
+            worktree: old.and_then(|entry| entry.worktree.clone()),
+            branch: Some(target.branch.clone()),
+            commit: Some(target.verified.clone()),
+            ..BeadEntry::new(BeadState::Verified, now)
+        })
+    }
 }
 
 impl<H: DeliverHost> Steps<'_, H> {
@@ -141,6 +260,7 @@ impl<H: DeliverHost> Steps<'_, H> {
         let fix = BeadFix {
             findings: request.findings.clone(),
             checks: request.checks.clone(),
+            decision: request.hold.as_ref().map(|hold| hold.answer.id.clone()),
             old_result: result.modified,
             sent_at: now,
             verified: false,
@@ -253,6 +373,50 @@ impl<H: DeliverHost> Steps<'_, H> {
         Ok(self.fixed_outcome(target, status).await)
     }
 
+    /// The run `id` like [`Steps::status`], with one entry for each bead of
+    /// the proposal and the outcomes of [`Steps::fix_outcome`]. The caller
+    /// adds [`RunStatus::deliver`]. A run without a proposal record keeps
+    /// the entries of its record.
+    pub async fn deliver_status(&self, id: &str) -> Result<RunStatus> {
+        let mut status = self.status(id).await?;
+        let proposal = match self.proposals().load_async(id).await {
+            Ok(proposal) => proposal,
+            Err(DelegateError::NoProposal { .. }) => return Ok(status),
+            Err(error) => return Err(error),
+        };
+        let beads = self.beads.list_all().await?;
+        let mut workers = Vec::new();
+        for target in &proposal.beads {
+            let entry = match status.run.beads.get(&target.bead) {
+                Some(entry) => entry.clone(),
+                None => {
+                    self.new_entry(&status.run, target, proposal.created_at)
+                        .await?
+                }
+            };
+            let bead = beads.iter().find(|bead| bead.id.as_str() == target.bead);
+            let agent = match &target.session {
+                Some(session) => self.host.facts(session).await.status,
+                None => None,
+            };
+            let outcome = match bead {
+                Some(bead) if target.session.is_some() => {
+                    Some(self.fixed_outcome(target, bead.status).await)
+                }
+                _ => None,
+            };
+            workers.push(WorkerStatus {
+                bead: target.bead.clone(),
+                title: bead.map(|bead| bead.title.clone()).unwrap_or_default(),
+                entry,
+                status: agent,
+                outcome,
+            });
+        }
+        status.workers = workers;
+        Ok(status)
+    }
+
     async fn fixed_outcome(&self, target: &ProposalBead, status: BeadStatus) -> WorkerOutcome {
         let facts = match &target.session {
             Some(session) => Some(self.fixed_facts(target, session).await),
@@ -278,7 +442,7 @@ impl<H: DeliverHost> Steps<'_, H> {
         &self,
         proposal: &'p ProposalRecord,
         bead: &str,
-        request: &FixRequest,
+        request: &'p FixRequest,
     ) -> Result<Problems<'p>> {
         let mut findings = Vec::new();
         for id in request.findings.iter().collect::<BTreeSet<_>>() {
@@ -301,9 +465,13 @@ impl<H: DeliverHost> Steps<'_, H> {
                 ))
             })?);
         }
-        if findings.is_empty() && checks.is_empty() {
+        let hold = match &request.hold {
+            Some(fix) => Some(present_hold(proposal, bead, fix)?),
+            None => None,
+        };
+        if findings.is_empty() && checks.is_empty() && hold.is_none() {
             return Err(DelegateError::InvalidFix(format!(
-                "a fix of the bead {bead} needs a finding or a failed check"
+                "a fix of the bead {bead} needs a finding, a failed check or a hold"
             )));
         }
         let note = match &request.note {
@@ -313,27 +481,8 @@ impl<H: DeliverHost> Steps<'_, H> {
         Ok(Problems {
             findings,
             checks,
+            hold,
             note,
-        })
-    }
-
-    /// The first entry of a bead in the deliver run: the worker of the
-    /// source run, without an attempt.
-    async fn new_entry(
-        &self,
-        run: &RunRecord,
-        target: &ProposalBead,
-        now: DateTime<Utc>,
-    ) -> Result<BeadEntry> {
-        let source = self.source(run).await?;
-        let old = source.as_ref().and_then(|run| run.beads.get(&target.bead));
-        Ok(BeadEntry {
-            session: target.session.clone(),
-            sessions: target.session.clone().into_iter().collect(),
-            worktree: old.and_then(|entry| entry.worktree.clone()),
-            branch: Some(target.branch.clone()),
-            commit: Some(target.verified.clone()),
-            ..BeadEntry::new(BeadState::Verified, now)
         })
     }
 
@@ -430,6 +579,55 @@ fn target<'p>(proposal: &'p ProposalRecord, bead: &str) -> Result<&'p ProposalBe
         })
 }
 
+/// The hold of `fix` for the bead `bead` with the commits that solve a
+/// conflict. The answer must be about this run and not older than the hold.
+fn present_hold<'p>(
+    proposal: &'p ProposalRecord,
+    bead: &str,
+    fix: &'p HoldFix,
+) -> Result<HoldProblem<'p>> {
+    let kind = fix.kind.as_str();
+    let refused = |reason: String| Err(DelegateError::InvalidFix(reason));
+    if !matches!(fix.kind, HoldKind::Conflict | HoldKind::UnexpectedFile) {
+        return refused(format!("a worker cannot solve a hold of the kind {kind}"));
+    }
+    let of_bead = |hold: &&Hold| hold.kind == fix.kind && hold.beads.iter().any(|b| b == bead);
+    let Some(hold) = proposal.holds.iter().find(of_bead) else {
+        return refused(format!("the bead {bead} has no hold of the kind {kind}"));
+    };
+    let answer = &fix.answer;
+    if answer.run.as_ref() != Some(&proposal.run) {
+        return refused(format!(
+            "the decision {} is not about the delegated run {}. Ask the question with `--run`",
+            answer.id, proposal.run
+        ));
+    }
+    if answer.at < hold.created_at {
+        return refused(format!(
+            "the answer of the decision {} is older than the hold. Ask the operator about the \
+             present hold",
+            answer.id
+        ));
+    }
+    let others = hold.beads.iter().filter(|other| *other != bead);
+    let mut merge: Vec<&str> = others
+        .filter_map(|other| Some(proposal.bead(other)?.verified.as_str()))
+        .collect();
+    if merge.is_empty() {
+        // The other side can be the work of a bead that the hold does not
+        // name, for example after a rename.
+        merge.push(proposal.head.as_ref().unwrap_or(&proposal.base.commit));
+    }
+    if fix.kind != HoldKind::Conflict {
+        merge.clear();
+    }
+    Ok(HoldProblem {
+        hold,
+        answer: &answer.text,
+        merge,
+    })
+}
+
 fn wrong_state(bead: &str, state: BeadState, step: &'static str) -> DelegateError {
     DelegateError::WrongState {
         bead: bead.to_owned(),
@@ -442,7 +640,16 @@ fn wrong_state(bead: &str, state: BeadState, step: &'static str) -> DelegateErro
 struct Problems<'p> {
     findings: Vec<&'p Finding>,
     checks: Vec<&'p CheckEvidence>,
+    hold: Option<HoldProblem<'p>>,
     note: Option<String>,
+}
+
+/// A hold in the prompt of a fix.
+struct HoldProblem<'p> {
+    hold: &'p Hold,
+    answer: &'p str,
+    /// The commits of the other side of a conflict.
+    merge: Vec<&'p str>,
 }
 
 /// The other parts of the prompt of a fix.
@@ -462,8 +669,8 @@ impl Problems<'_> {
         let result = printable(parts.result);
         let (attempt, max) = (parts.attempt, parts.max);
         let mut text = format!(
-            "Your work on the bead {bead} is now a part of a combined change. The review or the \
-             checks of this change found problems. This is fix {attempt} of at most {max}.\n"
+            "Your work on the bead {bead} is now a part of a combined change. The review, the \
+             checks or the merge of this change found problems. This is fix {attempt} of at most {max}.\n"
         );
         for finding in &self.findings {
             let (id, severity) = (finding.id, finding.severity.as_str());
@@ -490,6 +697,23 @@ impl Problems<'_> {
             );
             if let Some(output) = &check.output {
                 text.push_str(&quoted(tail(output)));
+            }
+        }
+        if let Some(problem) = &self.hold {
+            let _ = write!(
+                text,
+                "\nThe combined change stopped ({}):\n{}The decision of the operator about it:\n{}",
+                problem.hold.kind.as_str(),
+                quoted(&problem.hold.detail),
+                quoted(problem.answer)
+            );
+            if !problem.merge.is_empty() {
+                let _ = writeln!(
+                    text,
+                    "To solve the conflict, merge these commits into your branch as the decision \
+                     tells: {}",
+                    printable(&problem.merge.join(", "))
+                );
             }
         }
         if let Some(note) = &self.note {

@@ -42,6 +42,14 @@ pub fn report(status: &RunStatus) -> String {
         "Coordinator: {}, {session}",
         agent_text(&run.coordinator)
     );
+    if run.mode == RunMode::Deliver {
+        let _ = writeln!(
+            text,
+            "Limit: {} fixes for each bead",
+            run.limits.max_attempts
+        );
+        let _ = writeln!(text, "Reviews and checks: {}", agent_text(&run.worker));
+    }
     if run.mode == RunMode::Implement {
         let _ = writeln!(text, "Workers: {}", agent_text(&run.worker));
         let _ = writeln!(text, "Claimant: {}", one_line(&run.claimant, NOTE_CHARS));
@@ -75,7 +83,8 @@ pull request, and stop each session that you do not need.
 /// The text for the operator after the handoff of a deliver run.
 const DELIVER_HANDED_OFF: &str = "\
 The run is ended. bdm made no merge.
-The sessions, the worktrees and the branches stay.
+The sessions, the worktrees, the branches and the records of the run stay.
+A pull request of the proposal stays as it is. The operator merges it or closes it.
 ";
 
 fn state_text(state: RunState) -> &'static str {
@@ -129,8 +138,17 @@ fn plan_part(text: &mut String, run: &RunRecord) {
 fn deliver_part(text: &mut String, status: &RunStatus) {
     let source = status.run.source_run.as_deref().unwrap_or("not known");
     let _ = writeln!(text, "\nSource run: {source}");
+    let _ = writeln!(text, "Beads of the run: {}", status.workers.len());
     for worker in &status.workers {
         worker_part(text, worker);
+    }
+    match &status.deliver {
+        Some(Ok(deliver)) => deliver.write(text),
+        Some(Err(error)) => {
+            let error = one_line(error, NOTE_CHARS);
+            let _ = writeln!(text, "\nbdm cannot read the proposal: {error}");
+        }
+        None => {}
     }
 }
 
@@ -308,6 +326,7 @@ mod tests {
             coordinator: None,
             workers: vec![worker("x.1", BeadState::Escalated, None)],
             selection: Selection::default(),
+            deliver: None,
         });
         assert!(text.contains("Source run: run-0000000a\n"), "{text}");
         assert!(text.contains("  x.1  escalated  attempts 1"), "{text}");
@@ -374,6 +393,7 @@ mod tests {
                     ),
                 ],
             },
+            deliver: None,
         }
     }
 
@@ -458,6 +478,7 @@ Beads that need the operator: x.2, x.4
             coordinator: None,
             workers: Vec::new(),
             selection: Selection::default(),
+            deliver: None,
         };
         let expected = "\
 Delegated run run-0123abcd (plan): paused

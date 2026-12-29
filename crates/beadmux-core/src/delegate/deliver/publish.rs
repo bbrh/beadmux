@@ -170,6 +170,15 @@ pub async fn authorize<R: Runner>(
     })
 }
 
+/// The hooks that a push of the project `root` would run on this computer.
+/// [`Publisher::publish`] stops when the list is not empty, so the operator
+/// must know them before the start of the run. It makes no remote call.
+pub async fn publish_hooks<R: Runner>(runner: &R, root: &Path) -> Result<Vec<String>> {
+    let repo = Repo { runner, root };
+    let programs = repo.programs().await?;
+    Ok(repo.hooks(&PUSH_HOOKS, &programs).await?)
+}
+
 const REWRITTEN: &str = "a remote with the name of its push URL, or a setting insteadOf or \
                          pushInsteadOf, changes this URL again";
 

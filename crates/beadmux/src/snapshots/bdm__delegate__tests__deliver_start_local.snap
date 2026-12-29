@@ -1,0 +1,22 @@
+---
+source: crates/beadmux/src/delegate.rs
+expression: local.summary
+---
+Delegated run (deliver)
+  Project:     /repo
+  Goal:        Deliver the beads bdtest-hkd.1, bdtest-hkd.2 as one reviewed proposal.
+  Scope:       the beads bdtest-hkd.1, bdtest-hkd.2
+  Coordinator: agent claude, model of the settings, effort of the settings. A project session in the project root.
+  Reviews:     agent claude, model of the settings, effort of the settings. Also for the checks. Each session in a new git worktree.
+  Limit:       2 fixes for each bead
+  Source run:  run-0000000a
+  Base:        main at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  Beads:       2, in this order
+    bdtest-hkd.1  1111111111111111111111111111111111111111  Login[31m form
+    bdtest-hkd.2  2222222222222222222222222222222222222222  Store
+  Checks:      2, in a sandboxed session
+    test (required): cargo test
+    lint (optional): cargo lint
+  Publishing:  off. The proposal stays on this computer. bdm makes no push and no pull request.
+bdm never merges the proposal and never pushes to the target branch. You merge it.
+You can pause the run, take a bead over, reject the proposal, or end the run at each moment.

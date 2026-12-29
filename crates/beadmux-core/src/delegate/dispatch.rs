@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use beadmux_beads::{BeadDetail, BeadEdit, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, Utc};
 
+use super::deliver::DeliverPart;
 use super::handoff::one_line;
 use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use super::run::{BeadEntry, BeadState, RunMode, RunRecord, RunState, RunStore};
@@ -209,8 +210,11 @@ pub struct RunStatus {
     /// The beads that the run touched.
     pub workers: Vec<WorkerStatus>,
     /// What a dispatch can start now, and the reason for each other bead of
-    /// the scope. Empty for a plan run.
+    /// the scope. Empty for a plan run and for a deliver run.
     pub selection: Selection,
+    /// The proposal of a deliver run. The caller of [`Steps::status`] adds
+    /// it. `None`: another mode, or nobody read the proposal.
+    pub deliver: Option<DeliverPart>,
 }
 
 /// The steps of a run that need `bd` and the machine.
@@ -448,6 +452,7 @@ impl<H: WorkerHost> Steps<'_, H> {
             coordinator,
             workers,
             selection,
+            deliver: None,
         })
     }
 
@@ -669,6 +674,21 @@ impl<H: WorkerHost> Steps<'_, H> {
     ) -> Result<RunRecord> {
         let _steps = self.store.lock_steps_async(id).await?;
         let run = self.store.load_async(id).await?;
+        if run.mode == RunMode::Deliver {
+            check_not_ended(&run)?;
+            // Each bead of a deliver run is verified at the start, so the
+            // state does not prevent the step.
+            let entry = self.entry_to_mark(&run, bead, step, now).await?;
+            self.change_entry(id, bead, now, move |stored| {
+                *stored = BeadEntry {
+                    state,
+                    note,
+                    ..entry
+                };
+            })
+            .await?;
+            return self.store.load_async(id).await;
+        }
         check_implement(&run)?;
         check_not_ended(&run)?;
         let beads = self.beads.list_all().await?;
@@ -1664,13 +1684,19 @@ mod tests {
             steps.dispatch(run, &[], now).await.map(|_| ()),
             steps.retry(run, "x.1", "Go.", now).await.map(|_| ()),
             world.verify("x.1", passed("0123abc")).await.map(|_| ()),
-            steps.takeover(run, "x.1", now).await.map(|_| ()),
-            steps.escalate(run, "x.1", note, now).await.map(|_| ()),
         ] {
             assert!(
                 matches!(result, Err(DelegateError::DeliverRun { ref id }) if id == run),
                 "{result:?}"
             );
+        }
+        // The takeover and the escalation use the beads of the proposal
+        // record, which this run does not have.
+        for result in [
+            steps.takeover(run, "x.1", now).await,
+            steps.escalate(run, "x.1", note, now).await,
+        ] {
+            assert!(matches!(result, Err(DelegateError::NoProposal { .. })));
         }
         assert!(world.host.launched().is_empty());
         assert_eq!(world.bead("x.1").await.status, BeadStatus::Open);

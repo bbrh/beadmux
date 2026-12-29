@@ -13,6 +13,7 @@
 //! - [`record`]: the proposal record and its store.
 //! - [`verdict`]: the ready verdict. No I/O.
 //! - [`facts`]: the present facts for the verdict.
+//! - [`status`]: the state of the run with the next steps.
 //! - [`summary`]: the text for the operator and for the pull request.
 //! - [`publish`]: the push of the proposal branch and its pull request.
 
@@ -24,10 +25,14 @@ mod public;
 pub mod publish;
 pub mod record;
 pub mod review;
+pub mod status;
 pub mod summary;
 pub mod verdict;
 
-use crate::delegate::run::{RunMode, RunRecord, RunState};
+use chrono::{DateTime, Utc};
+
+use crate::delegate::dispatch::handoff;
+use crate::delegate::run::{RunMode, RunRecord, RunState, RunStore};
 use crate::delegate::{DelegateError, Result};
 
 pub use checks::{
@@ -35,9 +40,11 @@ pub use checks::{
     ValidationReport, ValidationRequest, ValidationSession,
 };
 pub use facts::{ProposalDecision, ProposalFacts};
-pub use fix::{FixReport, FixRequest};
+pub use fix::{FixReport, FixRequest, HoldAnswer, HoldFix};
 pub use integrate::{Integration, IntegrationInput, IntegrationReport, integrate, prepare};
-pub use publish::{PublishInput, PublishReport, Published, Publisher, SummaryReport, authorize};
+pub use publish::{
+    PublishInput, PublishReport, Published, Publisher, SummaryReport, authorize, publish_hooks,
+};
 pub use record::{
     BaseRevision, BeadFix, CheckEvidence, CheckResult, Finding, FindingState, Hold, HoldKind,
     NewProposal, PROPOSAL_VERSION, PendingMove, ProposalBead, ProposalRecord, ProposalStore,
@@ -48,6 +55,7 @@ pub use review::{
     DeliverHost, FINDING_LIMIT, FindingChange, NewFinding, ReviewOutcome, ReviewReport,
     ReviewRequest, ReviewSession, SessionResult,
 };
+pub use status::{DeliverPart, DeliverStatus, EvidenceKind, EvidenceSession};
 pub use summary::{SUMMARY_FILE, Summary};
 pub use verdict::{NotReadyReason, Verdict, VerdictInput, participants, verdict};
 
@@ -70,6 +78,23 @@ fn check_active(run: &RunRecord) -> Result<()> {
         RunState::Paused => Err(DelegateError::RunPaused { id: run.id.clone() }),
         RunState::Active | RunState::HandedOff => Ok(()),
     }
+}
+
+/// Ends the open deliver run `id` because the operator refused its proposal.
+/// `reason` goes to the note of the run. All branches, worktrees, sessions
+/// and records stay, and `bdm` does not close a pull request.
+pub async fn reject(
+    store: &RunStore,
+    id: &str,
+    reason: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<RunRecord> {
+    check_open(&store.load_async(id).await?)?;
+    let note = match reason {
+        Some(reason) => format!("The operator rejected the proposal: {reason}"),
+        None => "The operator rejected the proposal.".to_owned(),
+    };
+    handoff(store, id, Some(note), now).await
 }
 
 #[cfg(test)]

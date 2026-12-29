@@ -92,6 +92,9 @@ pub struct BeadFix {
     /// The names of the checks in the prompt.
     #[serde(default)]
     pub checks: Vec<String>,
+    /// The decision record about the hold in the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
     /// The time of the last change of the result file before the prompt. A
     /// result file with this time is not the result of the fix. `None`: the
     /// session had no result file.
@@ -749,6 +752,7 @@ mod tests {
                 record.beads[0].fix = Some(BeadFix {
                     findings: vec![1],
                     checks: vec!["test".to_owned()],
+                    decision: Some("d-2".to_owned()),
                     old_result: Some(at(1)),
                     sent_at: at(3),
                     verified: false,

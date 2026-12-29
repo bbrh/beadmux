@@ -1,0 +1,29 @@
+---
+source: crates/beadmux/src/delegate.rs
+expression: "steps.join(\"\\n---\\n\")"
+---
+The operator continues the paused run with `bdm delegate resume`.
+Hold (conflict) of the bead bdtest-hkd.1: Ask the operator with `bdm decisions ask --run run-0123abcd`. After the answer, send the hold to the worker with `bdm delegate fix bdtest-hkd.1 --hold conflict --decision <id>`.
+Hold (unexpected_file) of the bead bdtest-hkd.1: Ask the operator with `bdm decisions ask --run run-0123abcd`. After the answer, send the hold to the worker with `bdm delegate fix bdtest-hkd.1 --hold unexpected-file --decision <id>`. Or the operator accepts the files with `bdm paths bdm-bdtest-hkd_1 --accept`, then run `bdm delegate integrate`.
+Hold (unknown_commit) of the bead bdtest-hkd.1: bdm has no command that releases it. The operator examines the commits. When a branch below bead/ without a session record has them, rename or delete that branch. When they are the work of another verified bead, end this run with `bdm delegate reject` and start a deliver run that has this bead too. Else remove the commits from the session branch and record its new commit with `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`. Then run `bdm delegate integrate`.
+Hold (branch_moved) of the bead bdtest-hkd.1: examine the present commits of its branch and record them with `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`. A branch without the integrated commit needs the operator. Then run `bdm delegate integrate`.
+Hold (missing_commit) of the bead bdtest-hkd.1: the operator restores the commit and runs `bdm delegate integrate`, or ends the run with `bdm delegate reject`.
+Hold (pull_request_closed): somebody closed or merged the pull request. The operator opens it again and runs `bdm delegate publish`, or ends the run with `bdm delegate handoff`.
+---
+Make the combined revision with `bdm delegate integrate`.
+---
+Start a review of the present head with `bdm delegate review`.
+Send the check test to the worker of the responsible bead with `bdm delegate fix <bead> --check test`.
+---
+Start a review of the present head with `bdm delegate review`.
+Run the checks of the present head with `bdm delegate check`.
+---
+The operator has the bead bdtest-hkd.1, and the run does not take new work from it. End the run with `bdm delegate reject`.
+---
+The bead bdtest-hkd.1 needs the operator. Its session is bdm-bdtest-hkd_1. When only this session stopped, continue it with `bdm resume bdm-bdtest-hkd_1` and send the fix again. After the branch has the right commit, record it with `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`, or take the bead over with `bdm delegate takeover bdtest-hkd.1`.
+---
+The check of the fix of the bead bdtest-hkd.1 failed. Send the problem again with `bdm delegate fix bdtest-hkd.1` and its `--finding`, `--check` or `--hold`, or give the bead to the operator with `bdm delegate escalate bdtest-hkd.1 --file <file>`.
+---
+The worker bdm-bdtest-hkd_1 has a fix for the bead bdtest-hkd.1. Wait with `bdm wait bdm-bdtest-hkd_1 --json`, examine the new commit, then run `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`.
+---
+The branch of the bead bdtest-hkd.1 is not at the verified commit. Examine its present commit, then run `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`.

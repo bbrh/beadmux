@@ -755,6 +755,7 @@ mod tests {
                     w.proposal.beads[0].fix = Some(BeadFix {
                         findings: vec![1],
                         checks: Vec::new(),
+                        decision: None,
                         old_result: None,
                         sent_at: now(),
                         verified: false,
