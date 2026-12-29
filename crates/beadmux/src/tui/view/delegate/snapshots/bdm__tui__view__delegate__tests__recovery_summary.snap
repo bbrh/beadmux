@@ -37,7 +37,7 @@ expression: draw(&app)
 "│    │       the worker is gone, and its worktree or its branch has work                                          │    │"
 "│    │       Session:  bdm-bdtest-hkd_3 (its tmux session is gone)                                                │    │"
 "│    │       Worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_3 (2 files with changes that are not committed)        │    │"
-"│    │       Branch:   bead/bdtest-hkd.3 at 4567def (1 commits after the start of the work)                       │    │"
+"│    │       Branch:   bead/bdtest-hkd.3 at 4567def (1 commit after the start of the work)                        │    │"
 "│    │       > start a worker again in the same worktree: bdm delegate restart bdtest-hkd.3                       │    │"
 "│    │       > take the bead over: bdm delegate takeover bdtest-hkd.3                                             │    │"
 "│    │   bdtest-hkd.4  running  attempts 1  Password reset                                                        │    │"

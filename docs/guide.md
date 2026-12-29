@@ -643,6 +643,10 @@ it, take a bead over, accept or reject a proposal, or end the run. The
 commands are `bdm delegate plan`, `bdm delegate implement`, `bdm delegate
 deliver` and `bdm delegate status` (see [Commands](#commands)).
 
+After a crash or a reboot, `O` or `bdm delegate recover` shows what is left of
+the run and what you can do. `bdm` starts no coordinator and no worker again by
+itself. See [Recover a run](delegation.md#recover-a-run).
+
 The other keys and commands do not change, and a project without settings
 has no run. In a plan run and an implement run, `bdm` makes no push, no pull
 request and no merge. `bdm` never merges the proposal of a deliver run.
@@ -1199,13 +1203,19 @@ bdm delegate pause              # Pause the run (bdm delegate resume continues i
 bdm delegate takeover <bead-id> # Take a bead of the run over
 bdm delegate summary            # Deliver run: write and print the summary of the proposal
 bdm delegate reject             # Deliver run: refuse the proposal and end the run
+bdm delegate recover            # Show what is left of the run after a crash or a reboot, and what you can do (--json)
+bdm delegate replace-coordinator  # Give the run a new coordinator when the earlier one is gone
+bdm delegate restart <bead-id>  # Start a worker again in the worktree of the worker that is gone
+bdm delegate adopt <bead-id>    # Record the session of an interrupted start as the worker of its bead
+bdm delegate settle <bead-id>   # Give an interrupted step or an abandoned claim a clear state
 bdm delegate handoff            # End the run and print its report
 ```
 
 `bdm delegate` is the opt-in workflow of a delegated run. Its other
-commands are for the coordinator of a run: `propose`, `dispatch`,
-`verify`, `retry` and `escalate`, and in a deliver run also `integrate`,
-`review`, `findings`, `fix`, `check` and `publish`. See
+commands are for the coordinator of a run, and you can use them too:
+`propose`, `dispatch`, `verify`, `retry` and `escalate`, and in a deliver run
+also `integrate`, `review`, `findings`, `fix`, `check` and `publish`. The
+recovery commands do not support a deliver run for now. See
 [delegation.md](delegation.md).
 
 When a bead has more than one live agent, give the session name. `bdm ls`

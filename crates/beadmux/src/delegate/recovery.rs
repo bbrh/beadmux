@@ -471,7 +471,8 @@ fn facts(run: &RunRecord, report: &BeadReport) -> Vec<String> {
             Some(BranchFact::Missing) => " (missing)".to_owned(),
             Some(BranchFact::Head { commit, base, .. }) => match base {
                 Relation::Has { ahead } => {
-                    format!(" at {commit} ({ahead} commits after the start of the work)")
+                    let noun = if *ahead == 1 { "commit" } else { "commits" };
+                    format!(" at {commit} ({ahead} {noun} after the start of the work)")
                 }
                 _ => format!(" at {commit}"),
             },
