@@ -336,12 +336,18 @@ impl LaunchPlan {
                 .trim()
                 .to_string(),
         };
-        if root_lock.is_some() {
-            let note = RootLock::note(&shell_quote(utf8(req.bdm_exe)?), req.owner.is_some());
+        let mut add_note = |note: &str| {
             if !system_prompt.is_empty() {
                 system_prompt.push_str("\n\n");
             }
-            system_prompt.push_str(&note);
+            system_prompt.push_str(note);
+        };
+        if root_lock.is_some() {
+            let bdm = shell_quote(utf8(req.bdm_exe)?);
+            add_note(&RootLock::note(&bdm, req.owner.is_some()));
+        }
+        if let Some(note) = sandbox.and_then(|(_, rules)| rules.packed_refs_note()) {
+            add_note(note);
         }
         let prompt = match (req.mode, req.review) {
             _ if req.no_prompt => None,
@@ -2708,6 +2714,28 @@ mod tests {
             assert!(table.insert(key.to_owned(), parsed["x"].clone()).is_none());
         }
         table
+    }
+
+    #[test]
+    fn the_packed_refs_note_ends_the_system_prompt_at_a_start_and_a_resume() {
+        let def = AgentDef::builtin("codex").unwrap().unwrap();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("T");
+        let mut rules = rules();
+        rules.write_locks = vec!["/repo/.git/packed-refs.lock".to_owned()];
+        rules.write_file_entries = vec!["/repo/.git/packed-refs.lock/.git".to_owned()];
+        let note = rules.packed_refs_note().unwrap();
+        for mode in [LaunchMode::Start, LaunchMode::Resume] {
+            let mut req = request(&def, &config, &paths, &brief, mode);
+            req.sandbox = Some(&rules);
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert_eq!(plan.system_prompt, format!("{}\n\n{note}", system_prompt()));
+            // Without the sandbox, git can make the lock.
+            req.sandbox = None;
+            let plan = LaunchPlan::build(&req).unwrap();
+            assert_eq!(plan.system_prompt, system_prompt());
+        }
     }
 
     #[test]

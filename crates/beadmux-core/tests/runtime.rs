@@ -4029,6 +4029,14 @@ async fn a_sandboxed_codex_worktree_session_gets_the_permission_profile() {
             assert_eq!(access(&lock.join(name)), expected, "{}", lock.display());
         }
     }
+    // Codex on Linux cannot open the lock when it does not exist, and the
+    // system prompt tells this to the agent.
+    let instructions = config["developer_instructions"].as_str().expect("text");
+    assert_eq!(
+        instructions.contains("packed-refs.lock"),
+        cfg!(target_os = "linux"),
+        "{instructions}"
+    );
     // `git commit` writes the admin directory, but the files that tell git
     // where its configuration is stay read-only.
     for path in [
