@@ -6,6 +6,8 @@
 //! - `run.json`: the run record ([`RunRecord`]).
 //! - `brief.md`: the instructions that the coordinator reads.
 //! - `proposal.toml`: the proposal of a plan run.
+//! - `deliver.json` and `deliver.lock`: the proposal of a deliver run
+//!   ([`deliver`](super::deliver)).
 //! - `run.lock` and `step.lock`: lock files.
 //!
 //! The record is in the data directory of `bdm`, not in the project. Thus a
@@ -25,6 +27,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -75,6 +78,9 @@ pub enum RunMode {
     Plan,
     /// The coordinator supervises workers on the beads of the scope.
     Implement,
+    /// The coordinator makes one reviewed proposal from the verified beads
+    /// of an implement run that ended ([`deliver`](super::deliver)).
+    Deliver,
 }
 
 impl RunMode {
@@ -83,6 +89,7 @@ impl RunMode {
         match self {
             Self::Plan => "plan",
             Self::Implement => "implement",
+            Self::Deliver => "deliver",
         }
     }
 }
@@ -247,6 +254,11 @@ pub struct RunRecord {
     pub id: String,
     /// What the coordinator does.
     pub mode: RunMode,
+    /// The id of the implement run whose beads a deliver run delivers.
+    /// `None` in the other modes. Then the file does not have the field, so
+    /// a record of an older `bdm` does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_run: Option<String>,
     /// The state of the run.
     pub state: RunState,
     /// The outcome that the operator wants, in the words of the operator.
@@ -317,6 +329,9 @@ impl RunRecord {
 pub struct NewRun {
     /// What the coordinator does.
     pub mode: RunMode,
+    /// The implement run whose beads a deliver run delivers. `None` in the
+    /// other modes.
+    pub source_run: Option<String>,
     /// The outcome that the operator wants.
     pub goal: String,
     /// The beads that the run can work on.
@@ -392,14 +407,9 @@ impl RunStore {
     /// rename makes each write atomic.
     pub fn load(&self, id: &str) -> Result<RunRecord> {
         let path = self.record_file(id)?;
-        let Some(bytes) = read_optional(&path)? else {
+        let Some(record) = read_record::<RunRecord>(&path)? else {
             return Err(DelegateError::UnknownRun(id.to_owned()));
         };
-        let record: RunRecord =
-            serde_json::from_slice(&bytes).map_err(|source| CoreError::Json {
-                path: path.clone(),
-                source,
-            })?;
         if record.version > RUN_VERSION {
             return Err(DelegateError::UnsupportedVersion {
                 path,
@@ -473,6 +483,7 @@ impl RunStore {
             version: RUN_VERSION,
             id,
             mode: new.mode,
+            source_run: new.source_run,
             state: RunState::Active,
             goal: new.goal,
             scope: new.scope,
@@ -524,14 +535,7 @@ impl RunStore {
     }
 
     fn write(&self, record: &RunRecord) -> Result<()> {
-        let path = self.record_file(&record.id)?;
-        let mut bytes = serde_json::to_vec_pretty(record).map_err(|source| CoreError::Json {
-            path: path.clone(),
-            source,
-        })?;
-        bytes.push(b'\n');
-        atomic_write(&path, &bytes)?;
-        Ok(())
+        write_record(&self.record_file(&record.id)?, record)
     }
 
     /// [`RunStore::load`] on a blocking thread.
@@ -581,9 +585,32 @@ impl RunStore {
     }
 }
 
+/// Reads the JSON record `path`. A missing file gives `None`.
+pub(super) fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let Some(bytes) = read_optional(path)? else {
+        return Ok(None);
+    };
+    let record = serde_json::from_slice(&bytes).map_err(|source| CoreError::Json {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(Some(record))
+}
+
+/// Writes the JSON record `path` with a temporary file and a rename.
+pub(super) fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(record).map_err(|source| CoreError::Json {
+        path: path.to_owned(),
+        source,
+    })?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes)?;
+    Ok(())
+}
+
 /// Waits for an exclusive lock on the file `path`. Makes the file and its
 /// directory. Close of the file releases the lock.
-fn lock(path: &Path) -> Result<File> {
+pub(super) fn lock(path: &Path) -> Result<File> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(io_err("create directory", dir))?;
     }
@@ -603,7 +630,7 @@ fn lock(path: &Path) -> Result<File> {
 }
 
 /// Runs blocking store work on the blocking threads of tokio.
-async fn off_thread<T, F>(work: F) -> Result<T>
+pub(super) async fn off_thread<T, F>(work: F) -> Result<T>
 where
     F: FnOnce() -> Result<T> + Send + 'static,
     T: Send + 'static,
@@ -626,6 +653,7 @@ mod tests {
     fn new_run(mode: RunMode) -> NewRun {
         NewRun {
             mode,
+            source_run: None,
             goal: "Make the parser faster.".to_owned(),
             scope: RunScope {
                 epic: Some("x-1".to_owned()),
@@ -751,6 +779,96 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part} in {text}");
         }
+    }
+
+    /// The bytes that `bdm` wrote for a run before the mode `deliver`.
+    fn old_record(id: &str, mode: &str, rest: &str) -> String {
+        format!(
+            r#"{{
+  "version": 1,
+  "id": "{id}",
+  "mode": "{mode}",
+  "state": "handed_off",
+  "goal": "Do the epic.",
+  "scope": {{
+    "epic": "x",
+    "beads": []
+  }},
+  "limits": {{
+    "max_workers": 2,
+    "max_attempts": 3
+  }},
+  "coordinator": {{
+    "agent": "claude",
+    "model": null,
+    "effort": null
+  }},
+  "coordinator_session": "bdm-root-repo",
+  "worker": {{
+    "agent": null,
+    "model": null,
+    "effort": null
+  }},
+  "claimant": "Operator",
+  "project_root": "/repo",
+  "created_at": "2026-12-20T10:00:00Z",
+  "updated_at": "2026-12-20T10:05:00Z",
+  "ended_at": "2026-12-20T10:05:00Z",
+  "note": null,
+{rest}
+}}
+"#
+        )
+    }
+
+    #[test]
+    fn an_old_record_loads_and_saves_without_a_change() {
+        let (_dir, store) = store();
+        let plan = r#"  "beads": {},
+  "applied": {
+    "parser": "x.4"
+  }"#;
+        let implement = r#"  "beads": {
+    "x.1": {
+      "state": "verified",
+      "attempts": 1,
+      "session": "bdm-x_1",
+      "sessions": [
+        "bdm-x_1"
+      ],
+      "worktree": "/repo/.bdm/worktrees/bdm-x_1",
+      "branch": "bead/x.1",
+      "commit": "0123abc",
+      "note": "The tests pass.",
+      "updated_at": "2026-12-20T10:04:00Z"
+    }
+  },
+  "applied": {}"#;
+        for (id, name, rest, mode) in [
+            ("run-0000000a", "plan", plan, RunMode::Plan),
+            ("run-0000000b", "implement", implement, RunMode::Implement),
+        ] {
+            let text = old_record(id, name, rest);
+            let path = store.record_file(id).unwrap();
+            atomic_write(&path, text.as_bytes()).unwrap();
+            let run = store.load(id).unwrap();
+            assert_eq!((run.mode, &run.source_run), (mode, &None));
+            store.write(&run).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_deliver_run_keeps_its_source_run() {
+        let (_dir, store) = store();
+        let source = Some("run-0123abcd".to_owned());
+        let new = NewRun {
+            source_run: source.clone(),
+            ..new_run(RunMode::Deliver)
+        };
+        let run = store.create(new, at(0)).unwrap();
+        let loaded = store.load(&run.id).unwrap();
+        assert_eq!((loaded.mode, loaded.source_run), (RunMode::Deliver, source));
     }
 
     #[test]
@@ -929,6 +1047,7 @@ mod tests {
         assert_eq!(store.dir(), paths.project_dir(workspace).join("runs"));
         assert_eq!(RunMode::Plan.as_str(), "plan");
         assert_eq!(RunMode::Implement.as_str(), "implement");
+        assert_eq!(RunMode::Deliver.as_str(), "deliver");
         assert_eq!(RunState::HandedOff.as_str(), "handed_off");
         assert!(RunState::Active.is_open() && RunState::Paused.is_open());
         assert!(!RunState::HandedOff.is_open());

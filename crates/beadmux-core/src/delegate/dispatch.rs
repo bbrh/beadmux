@@ -431,7 +431,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let run = self.store.load_async(id).await?;
         let beads = self.beads.list_all().await?;
         let selection = match run.mode {
-            RunMode::Plan => Selection::default(),
+            RunMode::Plan | RunMode::Deliver => Selection::default(),
             RunMode::Implement => self.select_in(&run, &beads, &[]).await?,
         };
         let coordinator = match &run.coordinator_session {
@@ -772,11 +772,12 @@ pub async fn handoff(
     store.load_async(id).await
 }
 
-/// A plan run starts no worker.
+/// Only an implement run has the steps of this module on a bead.
 fn check_implement(run: &RunRecord) -> Result<()> {
     match run.mode {
         RunMode::Implement => Ok(()),
         RunMode::Plan => Err(DelegateError::PlanRun { id: run.id.clone() }),
+        RunMode::Deliver => Err(DelegateError::DeliverRun { id: run.id.clone() }),
     }
 }
 
@@ -1020,6 +1021,7 @@ mod tests {
             let store = RunStore::new(dir.path().join("runs"));
             let new = NewRun {
                 mode,
+                source_run: None,
                 goal: "Do the epic.".to_owned(),
                 scope: RunScope {
                     epic: Some("x".to_owned()),
@@ -1633,6 +1635,35 @@ mod tests {
         let ended = handoff(&world.store, &world.run, None, at(3))
             .await
             .unwrap();
+        assert_eq!(ended.state, RunState::HandedOff);
+    }
+
+    #[tokio::test]
+    async fn a_deliver_run_refuses_the_steps_of_an_implement_run() {
+        let world = World::with_mode(RunMode::Deliver, 2, 2);
+        let steps = world.steps();
+        let (run, now) = (world.run.as_str(), at(1));
+        let note = "A question.".to_owned();
+        for result in [
+            steps.dispatch(run, &[], now).await.map(|_| ()),
+            steps.retry(run, "x.1", "Go.", now).await.map(|_| ()),
+            world.verify("x.1", passed("0123abc")).await.map(|_| ()),
+            steps.takeover(run, "x.1", now).await.map(|_| ()),
+            steps.escalate(run, "x.1", note, now).await.map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(DelegateError::DeliverRun { ref id }) if id == run),
+                "{result:?}"
+            );
+        }
+        assert!(world.host.launched().is_empty());
+        assert_eq!(world.bead("x.1").await.status, BeadStatus::Open);
+        let status = steps.status(run).await.unwrap();
+        assert_eq!(status.selection, Selection::default());
+        // A deliver run can pause, continue and end.
+        pause(&world.store, run, at(2)).await.unwrap();
+        resume(&world.store, run, at(3)).await.unwrap();
+        let ended = handoff(&world.store, run, None, at(4)).await.unwrap();
         assert_eq!(ended.state, RunState::HandedOff);
     }
 

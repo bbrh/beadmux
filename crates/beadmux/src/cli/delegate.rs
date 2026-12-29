@@ -957,6 +957,7 @@ mod tests {
             version: RUN_VERSION,
             id: "run-0123abcd".to_owned(),
             mode: RunMode::Implement,
+            source_run: None,
             state: RunState::Active,
             goal: "Do the epic.".to_owned(),
             scope: RunScope {

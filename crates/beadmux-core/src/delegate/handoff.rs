@@ -52,10 +52,14 @@ pub fn report(status: &RunStatus) -> String {
     match run.mode {
         RunMode::Plan => plan_part(&mut text, run),
         RunMode::Implement => implement_part(&mut text, status),
+        RunMode::Deliver => deliver_part(&mut text, status),
     }
     if run.state == RunState::HandedOff {
         text.push('\n');
-        text.push_str(HANDED_OFF);
+        text.push_str(match run.mode {
+            RunMode::Plan | RunMode::Implement => HANDED_OFF,
+            RunMode::Deliver => DELIVER_HANDED_OFF,
+        });
     }
     text
 }
@@ -66,6 +70,12 @@ The run is ended. bdm made no push, no pull request and no merge.
 The sessions, the worktrees, the branches and the claims of the beads stay.
 The manual workflow continues: examine each branch, then merge it or open a
 pull request, and stop each session that you do not need.
+";
+
+/// The text for the operator after the handoff of a deliver run.
+const DELIVER_HANDED_OFF: &str = "\
+The run is ended. bdm made no merge.
+The sessions, the worktrees and the branches stay.
 ";
 
 fn state_text(state: RunState) -> &'static str {
@@ -113,6 +123,14 @@ fn plan_part(text: &mut String, run: &RunRecord) {
     );
     for (key, id) in &run.applied {
         let _ = writeln!(text, "  {id} (key {key})");
+    }
+}
+
+fn deliver_part(text: &mut String, status: &RunStatus) {
+    let source = status.run.source_run.as_deref().unwrap_or("not known");
+    let _ = writeln!(text, "\nSource run: {source}");
+    for worker in &status.workers {
+        worker_part(text, worker);
     }
 }
 
@@ -251,6 +269,7 @@ mod tests {
             version: RUN_VERSION,
             id: "run-0123abcd".to_owned(),
             mode,
+            source_run: None,
             state: RunState::Active,
             goal: "Do the epic.".to_owned(),
             scope: RunScope {
@@ -277,6 +296,23 @@ mod tests {
             beads: BTreeMap::new(),
             applied: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_deliver_run_shows_its_source_and_does_not_deny_a_push() {
+        let mut run = run(RunMode::Deliver);
+        run.source_run = Some("run-0000000a".to_owned());
+        run.state = RunState::HandedOff;
+        let text = report(&RunStatus {
+            run,
+            coordinator: None,
+            workers: vec![worker("x.1", BeadState::Escalated, None)],
+            selection: Selection::default(),
+        });
+        assert!(text.contains("Source run: run-0000000a\n"), "{text}");
+        assert!(text.contains("  x.1  escalated  attempts 1"), "{text}");
+        assert!(text.contains("bdm made no merge."), "{text}");
+        assert!(!text.contains("no push"), "{text}");
     }
 
     fn worker(bead: &str, state: BeadState, status: Option<AgentStatus>) -> WorkerStatus {

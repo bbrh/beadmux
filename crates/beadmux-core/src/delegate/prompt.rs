@@ -47,6 +47,7 @@ pub fn default_goal(mode: RunMode, scope: &RunScope) -> String {
     match mode {
         RunMode::Plan => format!("Propose the beads that are necessary to complete {scope}."),
         RunMode::Implement => format!("Implement {scope}."),
+        RunMode::Deliver => format!("Deliver {scope} as one reviewed proposal."),
     }
 }
 
@@ -109,6 +110,7 @@ pub fn brief(run: &RunRecord) -> String {
     match run.mode {
         RunMode::Plan => plan_brief(run),
         RunMode::Implement => implement_brief(run),
+        RunMode::Deliver => deliver_brief(run),
     }
 }
 
@@ -118,6 +120,27 @@ pub async fn write_brief(store: &RunStore, run: &RunRecord) -> Result<PathBuf> {
     let (file, text) = (path.clone(), brief(run));
     blocking(move || atomic_write(&file, text.as_bytes())).await?;
     Ok(path)
+}
+
+fn deliver_brief(run: &RunRecord) -> String {
+    format!(
+        "\
+# Instructions for the coordinator of the delegated run {id} (deliver)
+
+## Your task
+
+Arrange the review and the checks of one proposal from beads that a run verified.
+You change no file, and you start no session yourself.
+
+Scope: {scope}.
+
+## The end
+
+You make no push, no pull request and no merge. The operator merges and releases.
+",
+        id = run.id,
+        scope = scope_text(&run.scope),
+    )
 }
 
 fn plan_brief(run: &RunRecord) -> String {
@@ -280,6 +303,7 @@ mod tests {
             version: RUN_VERSION,
             id: "run-0123abcd".to_owned(),
             mode,
+            source_run: None,
             state: RunState::Active,
             goal: goal.to_owned(),
             scope: RunScope {
@@ -302,6 +326,14 @@ mod tests {
             beads: BTreeMap::new(),
             applied: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn the_brief_of_a_deliver_run_gives_its_limits() {
+        let text = brief(&run(RunMode::Deliver, "Deliver the epic."));
+        assert!(text.contains("run-0123abcd (deliver)"), "{text}");
+        assert!(text.contains("Scope: the epic x and the beads y.1, y.2."));
+        assert!(text.contains("You change no file"));
     }
 
     #[test]
@@ -390,6 +422,10 @@ Read the full file now, before other work. Follow it for the full run.";
             "Implement the epic x."
         );
         assert_eq!(
+            default_goal(RunMode::Deliver, &scope(None, &["a"])),
+            "Deliver the bead a as one reviewed proposal."
+        );
+        assert_eq!(
             default_goal(RunMode::Plan, &scope(None, &["a"])),
             "Propose the beads that are necessary to complete the bead a."
         );
@@ -451,6 +487,7 @@ Read the full file now, before other work. Follow it for the full run.";
         let record = run(RunMode::Plan, "Plan the epic.");
         let new = NewRun {
             mode: record.mode,
+            source_run: None,
             goal: record.goal.clone(),
             scope: record.scope.clone(),
             limits: record.limits,

@@ -89,6 +89,10 @@ fn note(mode: RunMode) -> &'static str {
             "The coordinator is a project session. It starts each worker in a new git worktree \
              and checks each result. bdm makes no push, no pull request and no merge."
         }
+        RunMode::Deliver => {
+            "The coordinator is a project session. It makes one proposal from verified beads. bdm \
+             makes no merge."
+        }
     }
 }
 

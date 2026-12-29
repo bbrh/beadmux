@@ -199,7 +199,7 @@ impl DelegateForm {
             DelegateField::Mode => {
                 self.mode = match self.mode {
                     RunMode::Plan => RunMode::Implement,
-                    RunMode::Implement => RunMode::Plan,
+                    RunMode::Implement | RunMode::Deliver => RunMode::Plan,
                 };
             }
             DelegateField::Coordinator => {

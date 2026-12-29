@@ -383,6 +383,7 @@ fn run_record(fx: &Fixture, mode: RunMode) -> String {
     let store = RunStore::for_workspace(&paths, &fx.project.join(".beads"));
     let new = NewRun {
         mode,
+        source_run: None,
         goal: "Make the list command.".to_owned(),
         scope: RunScope {
             epic: Some("t-e".to_owned()),

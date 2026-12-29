@@ -18,8 +18,9 @@ use beadmux_core::delegate::{
     ApplyPlan, ApplyReport, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
     ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore,
     SessionFacts, StartPoint, StartPointError, Steps, WorkerHost, WorkerOutcome, WorkerRequest,
-    apply, check_goal, check_worker_start, default_goal, first_prompt, handoff, pause,
-    prepare_start_point, preview, read_proposal, resume, scope_beads, scope_text, write_brief,
+    apply, check_goal, check_plan_mode, check_worker_start, default_goal, first_prompt, handoff,
+    pause, prepare_start_point, preview, read_proposal, resume, scope_beads, scope_text,
+    write_brief,
 };
 use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::runtime::{Runtime, StartOptions};
@@ -105,6 +106,12 @@ pub fn guard(open: Option<&RunRecord>, caller: &str, kind: StartKind) -> Result<
         Some(_) => match (run.mode, kind) {
             (RunMode::Plan, _) => Err(format!(
                 "the delegated run {id} is a plan run. Its coordinator starts no session"
+            )),
+            // The other sessions of a deliver run are evidence, so the
+            // coordinator cannot start one with a manual command.
+            (RunMode::Deliver, _) => Err(format!(
+                "the delegated run {id} is a deliver run. Its coordinator starts no session \
+                 with a manual command"
             )),
             (RunMode::Implement, StartKind::Review) => Ok(()),
             (RunMode::Implement, StartKind::Bead) => Err(format!(
@@ -282,6 +289,13 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
         return Err(DelegateError::RunOpen { id: run.id.clone() }.to_string());
     }
     let mode = request.mode;
+    if mode == RunMode::Deliver {
+        return Err(
+            "a deliver run needs an implement run that ended as its source. This start has no \
+             source run"
+                .to_owned(),
+        );
+    }
     let scope = checked_scope(facts.beads, mode, request)?;
     let limit = |given: Option<u8>, setting: u8, key: &str| match given {
         None => Ok(setting),
@@ -313,6 +327,7 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
     };
     let new = NewRun {
         mode,
+        source_run: None,
         goal,
         scope,
         limits,
@@ -425,6 +440,9 @@ fn summary(new: &NewRun, beads: &[Bead], default_agent: &str) -> String {
                 "The coordinator proposes beads. bdm writes a bead only after you accept the proposal.\n\
                  A plan run starts no worker.\n",
             );
+        }
+        RunMode::Deliver => {
+            text.push_str("The coordinator makes one proposal. bdm makes no merge.\n");
         }
         RunMode::Implement => {
             let scope = scope_beads(&new.scope, beads);
@@ -698,9 +716,7 @@ impl<'a> Delegation<'a> {
         store: &RunStore,
         run: &RunRecord,
     ) -> anyhow::Result<(String, ApplyPlan)> {
-        if run.mode != RunMode::Plan {
-            return Err(DelegateError::NotPlanRun { id: run.id.clone() }.into());
-        }
+        check_plan_mode(run)?;
         let text = read_proposal(store, &run.id).await?.with_context(|| {
             format!(
                 "the delegated run {} has no proposal. Its coordinator gives one with \
@@ -1126,6 +1142,7 @@ pub mod fixtures {
             version: RUN_VERSION,
             id: "run-0123abcd".to_owned(),
             mode,
+            source_run: None,
             state: RunState::Active,
             goal: "Do the epic.".to_owned(),
             scope: RunScope {
@@ -1364,6 +1381,8 @@ You can pause the run, take a bead over, or end the run at each moment.
 
     #[test]
     fn the_summary_of_a_plan_run_says_that_no_worker_starts() {
+        let error = Facts::new().check(&request(RunMode::Deliver)).unwrap_err();
+        assert!(error.contains("has no source run"), "{error}");
         let plan = Facts::new().check(&request(RunMode::Plan)).unwrap();
         let expected = "\
 Delegated run (plan)
@@ -1534,6 +1553,12 @@ A plan run starts no worker.
         for kind in kinds {
             let error = guard(Some(&plan), coordinator, kind).unwrap_err();
             assert!(error.contains("is a plan run"), "{error}");
+        }
+        // A deliver coordinator starts no session with a manual command.
+        let deliver = run(RunMode::Deliver, Some(coordinator));
+        for kind in kinds {
+            let error = guard(Some(&deliver), coordinator, kind).unwrap_err();
+            assert!(error.contains("is a deliver run"), "{error}");
         }
         // An implement coordinator starts a worker only with the dispatch.
         let implement = run(RunMode::Implement, Some(coordinator));

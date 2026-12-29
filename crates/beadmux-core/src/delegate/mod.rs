@@ -19,6 +19,7 @@
 //! There is no daemon. Each step reads the run record, `bd`, tmux and git,
 //! does its work and ends.
 
+pub mod deliver;
 pub mod dispatch;
 pub mod handoff;
 pub mod outcome;
@@ -47,8 +48,8 @@ pub use prompt::{
 };
 pub use proposal::{
     ApplyPlan, ApplyReport, DepTarget, MAX_PROPOSAL_BYTES, PROPOSAL_EXAMPLE, PlanAction, PlanItem,
-    PlannedDep, Proposal, ProposedBead, Question, Reused, apply, plan, preview, propose,
-    read_proposal,
+    PlannedDep, Proposal, ProposedBead, Question, Reused, apply, check_plan_mode, plan, preview,
+    propose, read_proposal,
 };
 pub use run::{
     BRIEF_FILE, BeadEntry, BeadState, NewRun, PROPOSAL_FILE, RUN_VERSION, RunAgent, RunLimits,
@@ -87,6 +88,33 @@ pub enum DelegateError {
     /// The step needs an implement run, and the run is a plan run.
     #[error("the delegated run {id} is a plan run. A plan run starts no worker")]
     PlanRun {
+        /// The run id.
+        id: String,
+    },
+    /// The step needs a plan run or an implement run.
+    #[error(
+        "the delegated run {id} is a deliver run. It delivers verified beads, so this step does \
+         not apply to it"
+    )]
+    DeliverRun {
+        /// The run id.
+        id: String,
+    },
+    /// The step needs a deliver run.
+    #[error("the delegated run {id} is not a deliver run")]
+    NotDeliverRun {
+        /// The run id.
+        id: String,
+    },
+    /// The deliver run has no proposal record.
+    #[error("the delegated run {id} has no proposal record")]
+    NoProposal {
+        /// The run id.
+        id: String,
+    },
+    /// The deliver run has a proposal record already.
+    #[error("the delegated run {id} has a proposal record already")]
+    ProposalExists {
         /// The run id.
         id: String,
     },
@@ -185,9 +213,9 @@ pub enum DelegateError {
         /// The problems, one text for each.
         problems: Vec<String>,
     },
-    /// A newer `bdm` wrote the run record.
+    /// A newer `bdm` wrote the record of a run or of a proposal.
     #[error(
-        "{}: the run record has the version {found}, but this bdm supports the versions to {supported}",
+        "{}: the record has the version {found}, but this bdm supports the versions to {supported}",
         path.display()
     )]
     UnsupportedVersion {
