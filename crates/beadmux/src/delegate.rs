@@ -54,8 +54,9 @@ use crate::promotion::read_for_session;
 /// The wait after a start before the check for an agent that exited at once.
 const START_CHECK_DELAY: Duration = Duration::from_millis(500);
 
-/// The action of `bdm delegate plan` and `bdm delegate implement`.
+/// The action of `bdm delegate plan`, `implement` and `deliver`.
 const START_RUN: &str = "start a delegated run";
+
 /// The longest title of a bead in the start question, in characters.
 const TITLE_CHARS: usize = 100;
 

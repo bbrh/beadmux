@@ -4667,10 +4667,19 @@ The start of a deliver run is described in "The deliver run" below.
 | None | Another name | `Caller::Unknown`. Each check refuses it. |
 | None | Not set | `Caller::Operator` |
 
-`Runtime::session_of_this_process` gives the agent pane. It compares the
-process ids of the ancestors of `bdm` (`agent/ancestry.rs`: `/proc` on
-Linux, `/bin/ps` on macOS) with the `pane_pid` of each live agent pane of
-the workspace. The nearest ancestor wins.
+`Runtime::session_of_this_process` gives the agent pane: the live agent pane
+of the workspace with a `pane_pid` that is an ancestor of `bdm`
+(`agent/ancestry.rs`):
+
+- On Linux, the search goes up from `bdm` with `/proc/<pid>/stat`.
+- On macOS, the search goes down from the panes with
+  `/usr/bin/pgrep -a -P <pids>`, one call for each level. `/bin/ps` is not
+  usable: it is setuid, and Seatbelt does not start a setuid program in the
+  lock of a project session (8.29). `pgrep` is not setuid: it asks a system
+  service for the process list, and the lock permits this.
+- A search that fails is an error, and the command stops. It never makes the
+  caller the operator. `pgrep` must also list `bdm` itself: a list without it
+  is not complete.
 
 | Commands | Check |
 | --- | --- |
