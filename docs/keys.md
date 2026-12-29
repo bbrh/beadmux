@@ -280,12 +280,19 @@ see [The approval points](delegation.md#the-approval-points).
 
 ### The run view
 
-The run view shows the report of `bdm delegate status`. The report has
-the run, its coordinator and the beads of the run with their sessions. It
-also has the beads that a dispatch can start, and the beads that do not
-start now with the reason. For a deliver run, it has the proposal, the
-verdict and the next steps. The view does not change with time. Press `r`
-to read the run again.
+For a plan run or an implement run that is not ended, the run view shows the
+recovery summary of
+`bdm delegate recover`: the completed work, the active workers, the blockers,
+the unresolved checks, the pending questions and the changes since your last
+visit. A bead that needs you comes first. When the window shows the summary, it
+counts as your visit.
+
+`Tab` shows the report of `bdm delegate status` in place of the summary. An
+ended run and a deliver run have only the report. The report has the run, its
+coordinator and the beads of the run with their sessions. It also has the
+beads that a dispatch can start, and the beads that do not start now with the
+reason. For a deliver run, it has the proposal, the verdict and the next
+steps. The view does not change with time. Press `r` to read the run again.
 
 | Key | Action |
 | --- | --- |
@@ -293,17 +300,42 @@ to read the run again.
 | `PgUp` `PgDn` | Scroll 10 lines |
 | `g` `G` or `Home` `End` | Go to the first or last line |
 | `r` | Read the run again |
+| `Tab` | Show the report, or the summary again |
 | `p` | Pause the run, or continue a paused run. A paused run starts no session. The sessions that run continue |
 | `a` | Plan run: show what the accept of the proposal writes. `y` then writes the beads and dependencies, `n` writes nothing |
 | `m` | Implement run or deliver run: take over the bead of the selected tree row. `y` confirms. The run does not touch the bead again. The proposal of a deliver run waits until you give the bead back |
 | `X` | Deliver run: reject the proposal and end the run. `y` confirms, `n` cancels. All branches, worktrees and sessions stay, and a pull request stays open |
 | `H` | End the run. `y` confirms. `bdm` stops no session and removes no worktree |
+| `c` | Give the run a new coordinator when the earlier one is gone (`bdm delegate replace-coordinator`) |
+| `t` | Implement run: start a worker again on the bead of the selected tree row, in the worktree of the worker that is gone (`bdm delegate restart`) |
+| `w` | Implement run: record the session of a start that stopped before its end as the worker of the bead (`bdm delegate adopt`) |
+| `s` | Implement run: give a stopped step or an abandoned claim of the bead a clear state (`bdm delegate settle`) |
 | `n` | Ended run: show the start form for a new run |
 | `Esc` or `q` | Close the window. The run continues |
+
+The keys `c`, `t`, `w` and `s` do the recovery actions. Below the summary, the
+window shows the actions that are possible now. Each key first reads the state
+again. When the action is not possible, the status bar tells you why. Else the
+window shows what the action does and asks: `y` or `Enter` confirms, `n` or
+`Esc` cancels. When the state changes during the question, nothing happens: the
+status bar shows the error, and the summary loads again. For another bead, close
+the window, select the bead in the tree and press `O`.
+
+A deliver run has no recovery for now. The window shows its report, and the keys
+`c`, `t`, `w` and `s` only tell you this.
 
 The window has no key to publish, verify, integrate, review, check or fix.
 Use the [commands](delegation.md#the-workflow) in a shell. To give a reason
 for a reject, use `bdm delegate reject --reason-file <file>`.
+
+### The notice after the start
+
+When you start `bdm` and the open run needs you, the status bar shows a short
+message, for example
+`Press O: the delegated run run-0123abcd needs you.` The message starts nothing
+and opens no window. `bdm` does not show it for a run that needs nothing from
+you, for an ended run, for a deliver run, without tmux or with
+`delegate.enabled = false`.
 
 ## The number keys
 

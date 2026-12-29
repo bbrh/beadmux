@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/view/delegate/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────────────────────────────────────────╮"
+"│ ⌂ Project root                                                               │"
+"│ ╭ Delegated run run-0123abcd ──────────────────────────────────────────────╮ │"
+"│ │ Delegated run run-0123abcd (implement): active                           │ │"
+"│ │ Goal: Do the epic.                                                       │ │"
+"│ │ This run needs you. bdm starts nothing by itself.                        │ │"
+"│ │                                                                          │ │"
+"│ │ Completed work:    bdtest-hkd.1                                          │ │"
+"│ │ Active workers:    bdtest-hkd.2                                          │ │"
+"│ │ Blockers:          bdtest-hkd.3, bdtest-hkd.4                            │ │"
+"│ │ Unresolved checks: none                                                  │ │"
+"│ │ Taken over:        bdtest-hkd.5                                          │ │"
+"│ │ Pending questions: 1                                                     │ │"
+"│ │                                                                          │ │"
+"│ │ Coordinator: bdm-root-demo                                               │ │"
+"│ │       the coordinator is gone                                            │ │"
+"│ │ … 51 more lines                                                          │ │"
+"│ │                                                                          │ │"
+"│ │ c  give the run a new coordinator                                        │ │"
+"│ │ To recover another bead: close the window, select the bead in the tree   │ │"
+"│ │ and press O.                                                             │ │"
+"├─╰──────────────────────────────────────────────────────────────────────────╯─┤"
+"│ j k scroll  r reload  tab report  p pause  esc close            bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────╯"

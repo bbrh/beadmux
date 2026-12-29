@@ -10,9 +10,11 @@ use ratatui::backend::TestBackend;
 
 use crate::delegate::DeliverOptions;
 use crate::delegate::fixtures::{
-    check_result, deliver_options, deliver_plan, deliver_status, implement_status, oid, plan_status,
+    check_result, deliver_options, deliver_plan, deliver_status, implement_status, oid,
+    plan_status, reconciliation, recovery_plan,
 };
-use crate::tui::app::{App, DelegateMsg, Msg, update};
+use crate::delegate::recovery::RecoveryRequest;
+use crate::tui::app::{App, DelegateMsg, Msg, RunData, update};
 use crate::tui::testutil::{key, loaded, press, select, type_text};
 use crate::tui::view::render;
 
@@ -27,22 +29,44 @@ fn draw(app: &App) -> String {
 fn open(app: &mut App, id: &str, run: Option<RunStatus>) {
     select(app, id);
     press(app, 'O');
+    let run = run.map(|status| RunData {
+        status,
+        found: None,
+    });
+    answer(app, 1, run);
+}
+
+/// The executor answers the command `request`, a read of the run.
+fn answer(app: &mut App, request: u64, run: Option<RunData>) {
+    answer_with(app, request, run, Some(deliver_options()));
+}
+
+fn answer_with(app: &mut App, request: u64, run: Option<RunData>, deliver: Option<DeliverOptions>) {
     let msg = DelegateMsg::Opened {
         run: run.map(Box::new),
         claimant: "Operator".to_owned(),
-        deliver: Some(deliver_options()),
-    };
-    update(app, Msg::Delegate(msg));
-}
-
-/// The executor answers `Open` again with the choices `deliver`.
-fn offer(app: &mut App, deliver: Option<DeliverOptions>) {
-    let msg = DelegateMsg::Opened {
-        run: None,
-        claimant: "Operator".to_owned(),
         deliver,
     };
-    update(app, Msg::Delegate(msg));
+    update(app, Msg::Delegate(request, msg));
+}
+
+/// The operator opens the window again, and the executor answers with the
+/// choices `deliver`.
+fn offer(app: &mut App, deliver: Option<DeliverOptions>) {
+    update(app, key(KeyCode::Esc));
+    press(app, 'O');
+    answer_with(app, 2, None, deliver);
+}
+
+/// `O` on the bead `id` of the run after a reboot.
+fn open_recovery(app: &mut App, id: &str) {
+    select(app, id);
+    press(app, 'O');
+    let found = reconciliation();
+    let mut status = implement_status();
+    status.run = found.run.clone();
+    let found = Some(found);
+    answer(app, 1, Some(RunData { status, found }));
 }
 
 #[test]
@@ -104,7 +128,7 @@ fn a_plan_run_with_the_accept_question() {
         text: "[[bead]]\n".to_owned(),
         summary: "Beads: 2 (2 to make)\n  parser [make] P2 task: Parse the list\n      parent: bdtest-hkd\n  docs [make] P2 chore: Document the list\n      parent: bdtest-hkd\n      after: parser\nQuestions: 1\n  1. Which format?\n".to_owned(),
     };
-    update(&mut app, Msg::Delegate(preview));
+    update(&mut app, Msg::Delegate(2, preview));
     assert_snapshot!("plan_run_accept_question", draw(&app));
 }
 
@@ -144,7 +168,7 @@ fn confirm(app: &mut App, authorized: bool) {
             facts.hooks = vec!["pre-push".to_owned()];
         }
     });
-    update(app, Msg::Delegate(DelegateMsg::Planned(Box::new(plan))));
+    update(app, Msg::Delegate(2, DelegateMsg::Planned(Box::new(plan))));
 }
 
 #[test]
@@ -287,4 +311,55 @@ fn a_deliver_run_with_a_failed_publication() {
             draw(&app)
         );
     }
+}
+
+#[test]
+fn the_recovery_summary_of_a_run_after_a_reboot() {
+    let mut app = loaded(120, 90);
+    open_recovery(&mut app, "bdtest-hkd.3");
+    assert_snapshot!("recovery_summary", draw(&app));
+}
+
+#[test]
+fn the_question_of_a_recovery_action() {
+    let mut app = loaded(120, 30);
+    for (c, name, request) in [
+        (
+            't',
+            "recovery_question_restart",
+            RecoveryRequest::Restart("bdtest-hkd.3".to_owned()),
+        ),
+        (
+            'c',
+            "recovery_question_coordinator",
+            RecoveryRequest::ReplaceCoordinator,
+        ),
+    ] {
+        open_recovery(&mut app, "bdtest-hkd.3");
+        press(&mut app, c);
+        let plan = Box::new(recovery_plan(&reconciliation(), request));
+        update(
+            &mut app,
+            Msg::Delegate(2, DelegateMsg::RecoveryPlanned(plan)),
+        );
+        assert_snapshot!(name, draw(&app));
+        app = loaded(120, 30);
+    }
+}
+
+#[test]
+fn a_small_screen_wraps_the_summary_and_keeps_the_close_hint() {
+    let mut app = loaded(80, 24);
+    open_recovery(&mut app, "bdtest-hkd");
+    assert_snapshot!("recovery_summary_small", draw(&app));
+}
+
+#[test]
+fn the_notice_of_a_run_that_needs_the_operator() {
+    let mut app = loaded(80, 24);
+    let run = "run-0123abcd".to_owned();
+    update(&mut app, Msg::RunNeedsAttention(run));
+    let screen = draw(&app);
+    let expected = "! Press O: the delegated run run-0123abcd needs you.";
+    assert!(screen.contains(expected), "{screen}");
 }

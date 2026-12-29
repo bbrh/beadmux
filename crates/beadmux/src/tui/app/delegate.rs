@@ -9,12 +9,21 @@
 //! The form offers a deliver run when an implement run that is ended has
 //! verified beads. Its start needs one more step: the window shows the start
 //! text of `bdm delegate deliver`, and `y` starts exactly this plan.
+//!
+//! For a run that is not ended, the window shows the recovery summary. The
+//! recovery actions read the state again and ask before they act. A deliver
+//! run has no recovery for now (bdd-qqlz): the window shows its report.
+//!
+//! Each command has a number, and the window waits for the answer with the
+//! number of its last command. Thus a late answer does not change another
+//! window.
 
 use beadmux_beads::{Bead, BeadStatus};
 use beadmux_core::decisions::printable;
 use beadmux_core::delegate::deliver::PublishRemote;
 use beadmux_core::delegate::{
-    RunAgent, RunMode, RunScope, RunState, RunStatus, default_goal, report, scope_beads,
+    Action, Reconciliation, RunAgent, RunMode, RunScope, RunState, RunStatus, default_goal,
+    scope_beads,
 };
 use beadmux_core::merged::host_branch;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -23,6 +32,9 @@ use ratatui::text::{Line, Span};
 use tui_input::Input;
 
 use super::{App, Cmd, Level, Overlay};
+use crate::delegate::recovery::{
+    NextStep, RecoveryPlan, RecoveryRequest, bead_steps, coordinator_steps, recovery_text, shown,
+};
 use crate::delegate::{DeliverOptions, DeliverSource, PublishChoice, StartPlan, StartRequest};
 use crate::tui::text::{self, DocLine};
 use crate::tui::textarea;
@@ -47,6 +59,12 @@ pub const DELEGATE_OFF: &str =
 /// The message of `O` without a run and without a bead.
 pub const NO_SCOPE: &str =
     "This project has no delegated run. Select an epic or a bead, or pick beads, then press O.";
+
+/// The message of a recovery key for a bead when no bead is selected.
+pub const NO_BEAD: &str = "Select a bead of the run in the tree, then press O.";
+/// The message of a recovery key in a deliver run.
+pub const NO_RECOVERY: &str =
+    "bdm cannot recover a deliver run for now. Nothing changed. Use m, X or H.";
 
 /// A command of the Delegate window. Each command other than `Open` and
 /// `Start` applies to the run of the project that is not ended.
@@ -83,6 +101,24 @@ pub enum DelegateCmd {
     /// Ends the deliver run with this id, because the operator refuses its
     /// proposal. It removes nothing.
     Reject(String),
+    /// Reads the state again and checks this recovery action. It changes
+    /// nothing.
+    PlanRecovery(RecoveryRequest),
+    /// Does the recovery action that the operator confirmed. A new session
+    /// gets the pane size `size`.
+    Recover {
+        plan: Box<RecoveryPlan>,
+        size: (u16, u16),
+    },
+}
+
+/// A run for the run view.
+#[derive(Debug, Clone)]
+pub struct RunData {
+    pub status: RunStatus,
+    /// The comparison with the machine. `None`: the run is ended, or it is a
+    /// deliver run.
+    pub found: Option<Reconciliation>,
 }
 
 /// The result of a [`DelegateCmd`].
@@ -92,7 +128,7 @@ pub enum DelegateMsg {
     /// newest run. `claimant` is the `bd` actor of the operator. `deliver`
     /// has the choices for a deliver run, when one can start.
     Opened {
-        run: Option<Box<RunStatus>>,
+        run: Option<Box<RunData>>,
         claimant: String,
         deliver: Option<DeliverOptions>,
     },
@@ -102,14 +138,21 @@ pub enum DelegateMsg {
     /// after the command. `deliver` is as in `Opened`.
     Done {
         text: String,
-        run: Option<Box<RunStatus>>,
+        run: Option<Box<RunData>>,
         deliver: Option<DeliverOptions>,
     },
     /// The answer to `Preview`: the proposal text, and what an accept of
     /// this text writes.
     Preview { text: String, summary: String },
+    /// The answer to `PlanRecovery`: the action is possible.
+    RecoveryPlanned(Box<RecoveryPlan>),
+    /// A command that only reads the run failed.
+    ReadFailed(String),
     /// A command failed.
     Failed(String),
+    /// A confirmed recovery action failed, for example because the state
+    /// changed after the question.
+    RecoverFailed(String),
 }
 
 /// A field of the start form.
@@ -501,6 +544,33 @@ pub enum Ask {
     Accept { text: String, summary: Vec<String> },
     /// End the deliver run and refuse its proposal.
     Reject,
+    /// Do the recovery action `plan`. `summary` is the text of the plan.
+    Recover {
+        plan: Box<RecoveryPlan>,
+        summary: Vec<String>,
+    },
+}
+
+/// A recovery action that is possible now, for the hints and the lines below
+/// the summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryKey {
+    pub key: &'static str,
+    /// The hint of the status bar.
+    pub hint: &'static str,
+    /// What the action does.
+    pub text: String,
+}
+
+/// The key and the hint of a recovery action.
+fn recovery_key(action: Action) -> Option<(&'static str, &'static str)> {
+    match action {
+        Action::ReplaceCoordinator => Some(("c", "new coordinator")),
+        Action::Restart => Some(("t", "start again")),
+        Action::Adopt => Some(("w", "record the worker")),
+        Action::Settle => Some(("s", "settle")),
+        _ => None,
+    }
 }
 
 /// The start text of a deliver run with its question. `y` starts exactly the
@@ -567,8 +637,17 @@ fn wrapped(lines: &[String], screen: Rect) -> Vec<Line<'static>> {
 #[derive(Debug, Clone)]
 pub struct RunView {
     pub status: RunStatus,
+    /// The comparison with the machine. `None`: the run is ended, or it is a
+    /// deliver run.
+    pub found: Option<Reconciliation>,
+    /// The lines of the recovery summary.
+    summary: Vec<String>,
     /// The lines of the report of the run.
     pub lines: Vec<String>,
+    /// `Tab` selected the report in place of the summary.
+    pub report: bool,
+    /// The visit of the operator for this summary is recorded.
+    visited: bool,
     /// The first visible row of the wrapped lines.
     pub scroll: usize,
     /// The question that waits for `y` or `n`.
@@ -578,9 +657,16 @@ pub struct RunView {
 }
 
 impl RunView {
-    fn new(status: RunStatus) -> Self {
+    /// The view of `data`. `report`: the operator selected the report.
+    fn new(data: RunData, report: bool) -> Self {
+        let RunData { status, found } = data;
+        let summary = found.as_ref().map(recovery_text).unwrap_or_default();
         Self {
-            lines: clean_lines(&report(&status)),
+            summary: clean_lines(&summary),
+            found,
+            lines: clean_lines(&beadmux_core::delegate::report(&status)),
+            report,
+            visited: false,
             status,
             scroll: 0,
             ask: None,
@@ -588,13 +674,21 @@ impl RunView {
         }
     }
 
-    /// The lines that the window shows: what the accept writes while the
-    /// accept question is open, else the report.
+    /// The lines that the window shows: what the accept or the recovery
+    /// action does while its question is open, else the recovery summary or
+    /// the report.
     pub fn shown(&self) -> &[String] {
         match &self.ask {
-            Some(Ask::Accept { summary, .. }) => summary,
+            Some(Ask::Accept { summary, .. } | Ask::Recover { summary, .. }) => summary,
+            _ if self.shows_summary() => &self.summary,
             _ => &self.lines,
         }
+    }
+
+    /// True while the window shows the recovery summary.
+    fn shows_summary(&self) -> bool {
+        let hidden = matches!(&self.ask, Some(Ask::Accept { .. } | Ask::Recover { .. }));
+        self.found.is_some() && !self.report && !hidden
     }
 
     /// The rows of [`RunView::shown`] on the screen `screen`.
@@ -644,6 +738,8 @@ pub struct DelegateWindow {
     pub view: DelegateView,
     /// The `bd` actor of the operator: the claimant of a new run.
     pub claimant: String,
+    /// The number of the command whose answer the window waits for.
+    waits: Option<u64>,
 }
 
 impl DelegateWindow {
@@ -656,6 +752,72 @@ impl DelegateWindow {
         let bead = self.bead.as_deref()?;
         let works = view.status.run.mode != RunMode::Plan;
         (view.is_open() && works && view.has_bead(bead)).then_some(bead)
+    }
+
+    /// The recovery actions that the summary permits for the run and for the
+    /// bead of the selected row.
+    pub fn recovery_keys(&self) -> Vec<RecoveryKey> {
+        let DelegateView::Run(view) = &self.view else {
+            return Vec::new();
+        };
+        let Some(found) = view.found.as_ref().filter(|_| view.is_open()) else {
+            return Vec::new();
+        };
+        let of = |step: NextStep, prefix: &str| {
+            let (key, hint) = recovery_key(step.action)?;
+            let text = format!("{prefix}{}", step.text);
+            Some(RecoveryKey { key, hint, text })
+        };
+        let run = coordinator_steps(found);
+        let mut keys: Vec<RecoveryKey> = run.into_iter().filter_map(|s| of(s, "")).collect();
+        let bead = self.bead.as_deref();
+        if let Some(report) = found.beads.iter().find(|r| Some(r.bead.as_str()) == bead) {
+            let prefix = format!("{}: ", shown(&report.bead));
+            let steps = bead_steps(report).into_iter();
+            keys.extend(steps.filter_map(|step| of(step, &prefix)));
+        }
+        keys
+    }
+
+    /// True when the window has the comparison for the recovery of its run.
+    pub fn has_recovery(&self) -> bool {
+        matches!(&self.view, DelegateView::Run(view) if view.found.is_some())
+    }
+
+    /// True when a recovery action is possible on a bead of the run that is
+    /// not the bead of the selected row.
+    pub fn other_bead_recovers(&self) -> bool {
+        let DelegateView::Run(view) = &self.view else {
+            return false;
+        };
+        view.is_open()
+            && view.found.as_ref().is_some_and(|found| {
+                found.beads.iter().any(|report| {
+                    Some(report.bead.as_str()) != self.bead.as_deref()
+                        && report.actions.iter().any(|a| recovery_key(*a).is_some())
+                })
+            })
+    }
+
+    /// Shows the run `data`. A reload keeps the selection of `Tab`.
+    fn show_run(&mut self, data: RunData) {
+        let report = matches!(&self.view, DelegateView::Run(view) if view.report);
+        self.view = DelegateView::Run(Box::new(RunView::new(data, report)));
+    }
+
+    /// Shows the question `ask` in the run view.
+    fn ask(&mut self, ask: Ask) {
+        if let DelegateView::Run(view) = &mut self.view {
+            view.scroll = 0;
+            view.ask = Some(ask);
+        }
+    }
+
+    /// Sends `cmd` with a new number, and waits for its answer.
+    fn send(&mut self, cmd: DelegateCmd, requests: &mut u64, cmds: &mut Vec<Cmd>) {
+        *requests += 1;
+        self.waits = Some(*requests);
+        cmds.push(Cmd::Delegate(*requests, cmd));
     }
 
     /// The text input that takes the keys.
@@ -706,10 +868,16 @@ impl DelegateWindow {
             Some(Ask::Accept { .. }) => {
                 return vec![("y", "write the beads"), ("j k", "scroll"), ("n", "cancel")];
             }
+            Some(Ask::Recover { .. }) => {
+                return vec![("y", "confirm"), ("j k", "scroll"), ("n", "cancel")];
+            }
             Some(Ask::Reject) => return vec![("y", "reject the proposal"), ("n", "cancel")],
             None => {}
         }
         let mut hints = vec![("j k", "scroll"), ("r", "reload")];
+        if view.found.is_some() {
+            hints.push(("tab", if view.report { "summary" } else { "report" }));
+        }
         if view.is_open() {
             let run = &view.status.run;
             hints.push(match run.state {
@@ -726,6 +894,9 @@ impl DelegateWindow {
                 hints.push(("X", "reject"));
             }
             hints.push(("H", "end the run"));
+            // The window shows these actions too, so they can come last.
+            let recovery = self.recovery_keys().into_iter();
+            hints.extend(recovery.map(|action| (action.key, action.hint)));
         } else if self.form.is_some() {
             hints.push(("n", "new run"));
         }
@@ -762,14 +933,51 @@ impl App {
         if !self.require_tmux() {
             return;
         }
-        let window = DelegateWindow {
+        let mut window = DelegateWindow {
             form: self.delegate_form(),
             bead: self.selected_bead().map(|bead| bead.id.as_str().to_owned()),
             view: DelegateView::Loading,
             claimant: String::new(),
+            waits: None,
         };
+        window.send(DelegateCmd::Open, &mut self.delegate_requests, cmds);
         self.overlay = Some(Overlay::Delegate(Box::new(window)));
-        cmds.push(Cmd::Delegate(DelegateCmd::Open));
+    }
+
+    /// Looks for a run that needs the operator, one time after the start.
+    /// The check comes after the first load of the beads, so its `bd` calls
+    /// do not delay the tree. Without `O`, the notice has no use.
+    pub(super) fn check_run(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.run_checked {
+            return;
+        }
+        self.run_checked = true;
+        if self.project.delegate.enabled && self.tmux.is_ok() {
+            cmds.push(Cmd::CheckRun);
+        }
+    }
+
+    /// The notice of a run that needs the operator. An open Delegate window
+    /// shows the run already.
+    pub(super) fn on_run_needs_attention(&mut self, run: &str) {
+        if !matches!(self.overlay, Some(Overlay::Delegate(_))) {
+            let text = format!("Press O: the delegated run {run} needs you.");
+            self.notice(Level::Warn, text);
+        }
+    }
+
+    /// Records the visit of the operator when the window shows a summary
+    /// that has no recorded visit.
+    pub(super) fn record_run_visit(&mut self, cmds: &mut Vec<Cmd>) {
+        if let Some(Overlay::Delegate(window)) = &mut self.overlay
+            && let DelegateView::Run(view) = &mut window.view
+            && view.shows_summary()
+            && !view.visited
+            && let Some(found) = &view.found
+        {
+            view.visited = true;
+            cmds.push(Cmd::RecordVisit(Box::new(found.clone())));
+        }
     }
 
     /// The scope of a new run: the picked beads, else the selected bead.
@@ -844,18 +1052,33 @@ impl App {
         })
     }
 
-    /// The result of a command of the Delegate window. A message shows
-    /// also when the window is closed.
-    pub(super) fn on_delegate_msg(&mut self, msg: DelegateMsg) {
+    /// The answer to the command `request`. The result of an action shows
+    /// also when the window is closed. An answer that the window does not
+    /// wait for changes nothing in it.
+    pub(super) fn on_delegate_msg(&mut self, request: u64, msg: DelegateMsg, cmds: &mut Vec<Cmd>) {
+        match &msg {
+            DelegateMsg::Done { text, .. } => self.flash(Level::Info, text.as_str()),
+            DelegateMsg::Failed(text) | DelegateMsg::RecoverFailed(text) => {
+                self.flash(Level::Error, text.as_str());
+            }
+            _ => {}
+        }
+        let Some(Overlay::Delegate(window)) = &mut self.overlay else {
+            return;
+        };
+        if window.waits != Some(request) {
+            return;
+        }
+        window.waits = None;
+        if let DelegateView::Run(view) = &mut window.view {
+            view.busy = false;
+        }
         match msg {
             DelegateMsg::Opened {
                 run,
                 claimant,
                 deliver,
             } => {
-                let Some(Overlay::Delegate(window)) = &mut self.overlay else {
-                    return;
-                };
                 window.claimant = claimant;
                 if let Some(form) = &mut window.form {
                     form.offer_deliver(deliver);
@@ -863,9 +1086,10 @@ impl App {
                 // An ended run does not hide the form of a new run. A
                 // reload of the run view shows the run again.
                 let reload = matches!(window.view, DelegateView::Run(_));
-                let shown = run.filter(|run| reload || run.run.is_open() || window.form.is_none());
+                let shown =
+                    run.filter(|run| reload || run.status.run.is_open() || window.form.is_none());
                 match shown {
-                    Some(run) => window.view = DelegateView::Run(Box::new(RunView::new(*run))),
+                    Some(run) => window.show_run(*run),
                     None if window.form.is_some() => window.view = DelegateView::Form,
                     None => {
                         self.overlay = None;
@@ -875,52 +1099,42 @@ impl App {
             }
             DelegateMsg::Planned(plan) => {
                 // Without this state, the operator does not wait for a plan.
-                if let Some(Overlay::Delegate(window)) = &mut self.overlay
-                    && matches!(window.view, DelegateView::Checking)
-                {
+                if matches!(window.view, DelegateView::Checking) {
                     window.view = DelegateView::Confirm(Box::new(StartQuestion::new(plan)));
                 }
             }
-            DelegateMsg::Done { text, run, deliver } => {
-                self.flash(Level::Info, text);
-                let Some(Overlay::Delegate(window)) = &mut self.overlay else {
-                    return;
-                };
+            DelegateMsg::Done { run, deliver, .. } => {
                 if let Some(form) = &mut window.form {
                     form.offer_deliver(deliver);
                 }
-                match (run, &mut window.view) {
-                    (Some(run), _) => {
-                        window.view = DelegateView::Run(Box::new(RunView::new(*run)));
-                    }
-                    (None, DelegateView::Run(view)) => view.busy = false,
-                    (None, _) => {}
+                if let Some(run) = run {
+                    window.show_run(*run);
                 }
             }
             DelegateMsg::Preview { text, summary } => {
-                if let Some(Overlay::Delegate(window)) = &mut self.overlay
-                    && let DelegateView::Run(view) = &mut window.view
-                {
-                    view.busy = false;
-                    view.scroll = 0;
-                    view.ask = Some(Ask::Accept {
-                        text,
-                        summary: clean_lines(&summary),
-                    });
+                let summary = clean_lines(&summary);
+                window.ask(Ask::Accept { text, summary });
+            }
+            DelegateMsg::RecoveryPlanned(plan) => {
+                let summary = clean_lines(&plan.summary);
+                window.ask(Ask::Recover { plan, summary });
+            }
+            DelegateMsg::RecoverFailed(_) => {
+                // The summary is possibly not the state of the run now.
+                if let DelegateView::Run(view) = &mut window.view {
+                    view.busy = true;
+                    window.send(DelegateCmd::Open, &mut self.delegate_requests, cmds);
                 }
             }
-            DelegateMsg::Failed(text) => {
+            DelegateMsg::ReadFailed(text) => {
+                if matches!(window.view, DelegateView::Loading) {
+                    self.overlay = None;
+                }
                 self.flash(Level::Error, text);
-                let Some(Overlay::Delegate(window)) = &mut self.overlay else {
-                    return;
-                };
-                match &mut window.view {
-                    DelegateView::Loading => self.overlay = None,
-                    DelegateView::Checking | DelegateView::Starting => {
-                        window.view = DelegateView::Form;
-                    }
-                    DelegateView::Run(view) => view.busy = false,
-                    DelegateView::Form | DelegateView::Confirm(_) => {}
+            }
+            DelegateMsg::Failed(_) => {
+                if matches!(window.view, DelegateView::Checking | DelegateView::Starting) {
+                    window.view = DelegateView::Form;
                 }
             }
         }
@@ -942,7 +1156,12 @@ impl App {
     /// In the run view, `j` `k` scroll, `r` reads the run again, `p` pauses
     /// or continues the run, `a` reads the proposal for an accept, `m`
     /// takes the bead of the selected row over, `X` rejects the proposal of
-    /// a deliver run, and `H` ends the run. `a`, `m`, `X` and `H` ask first.
+    /// a deliver run, and `H` ends the run. `Tab` changes between the recovery
+    /// summary and the report. `c` gives the run a new coordinator. `t` starts
+    /// a worker again on the bead of the selected row, `w` records its worker
+    /// and `s` settles its stopped step. `a`, `m`, `X`, `H` and each recovery
+    /// action ask first. In a deliver run, the recovery keys only tell that
+    /// `bdm` cannot recover it.
     pub(super) fn on_delegate_key(
         &mut self,
         mut window: Box<DelegateWindow>,
@@ -952,6 +1171,8 @@ impl App {
         let takeover = window.takeover_bead().map(str::to_owned);
         let has_form = window.form.is_some();
         let screen = self.screen;
+        let bead = window.bead.clone();
+        let mut send = None;
         match &mut window.view {
             DelegateView::Loading | DelegateView::Checking | DelegateView::Starting => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
@@ -964,14 +1185,14 @@ impl App {
                     KeyCode::Esc => return None,
                     KeyCode::Enter if form.delivers().is_some() => {
                         let request = Box::new(form.request());
-                        cmds.push(Cmd::Delegate(DelegateCmd::Plan(request)));
+                        send = Some(DelegateCmd::Plan(request));
                         window.view = DelegateView::Checking;
                     }
                     KeyCode::Enter => {
-                        cmds.push(Cmd::Delegate(DelegateCmd::Start {
+                        send = Some(DelegateCmd::Start {
                             request: Box::new(form.request()),
                             size: self.pane_size(),
-                        }));
+                        });
                         window.view = DelegateView::Starting;
                     }
                     KeyCode::Tab | KeyCode::Down => form.step(true),
@@ -993,10 +1214,10 @@ impl App {
             }
             DelegateView::Confirm(question) => match key.code {
                 KeyCode::Char('y' | 'Y') if question.at_end(screen) => {
-                    cmds.push(Cmd::Delegate(DelegateCmd::StartPlan {
+                    send = Some(DelegateCmd::StartPlan {
                         plan: question.plan.clone(),
                         size: self.pane_size(),
-                    }));
+                    });
                     window.view = DelegateView::Starting;
                 }
                 KeyCode::Char('y' | 'Y') => self.flash(Level::Info, READ_FIRST),
@@ -1007,18 +1228,29 @@ impl App {
                 }
             },
             DelegateView::Run(view) => {
-                if let Some(cmd) = run_key(view, key.code, takeover, screen) {
+                let keys = RunKeys {
+                    bead,
+                    takeover,
+                    size: self.pane_size(),
+                    screen,
+                };
+                if let Some(cmd) = run_key(view, key.code, keys) {
                     match cmd {
                         RunKey::Close => return None,
                         RunKey::NewRun if has_form => window.view = DelegateView::Form,
                         RunKey::NewRun => {}
+                        RunKey::NoBead => self.flash(Level::Info, NO_BEAD),
+                        RunKey::NoRecovery => self.flash(Level::Info, NO_RECOVERY),
                         RunKey::Cmd(cmd) => {
                             view.busy = true;
-                            cmds.push(Cmd::Delegate(cmd));
+                            send = Some(cmd);
                         }
                     }
                 }
             }
+        }
+        if let Some(cmd) = send {
+            window.send(cmd, &mut self.delegate_requests, cmds);
         }
         Some(Overlay::Delegate(window))
     }
@@ -1030,16 +1262,26 @@ enum RunKey {
     Close,
     /// Shows the start form in place of an ended run.
     NewRun,
+    /// The key needs a bead, and no bead is selected.
+    NoBead,
+    /// The run is a deliver run, which has no recovery.
+    NoRecovery,
     Cmd(DelegateCmd),
 }
 
-/// The keys of the run view. `takeover` is the bead that `m` takes over.
-fn run_key(
-    view: &mut RunView,
-    code: KeyCode,
+/// The values that the keys of the run view use.
+struct RunKeys {
+    /// The bead of the selected row.
+    bead: Option<String>,
+    /// The bead that `m` takes over.
     takeover: Option<String>,
+    /// The pane size of a new session.
+    size: (u16, u16),
     screen: Rect,
-) -> Option<RunKey> {
+}
+
+/// The keys of the run view.
+fn run_key(view: &mut RunView, code: KeyCode, keys: RunKeys) -> Option<RunKey> {
     if let Some(ask) = view.ask.take() {
         return match code {
             KeyCode::Char('y' | 'Y') | KeyCode::Enter => Some(RunKey::Cmd(match ask {
@@ -1047,6 +1289,10 @@ fn run_key(
                 Ask::Takeover(bead) => DelegateCmd::Takeover(bead),
                 Ask::Accept { text, .. } => DelegateCmd::Apply(text),
                 Ask::Reject => DelegateCmd::Reject(view.status.run.id.clone()),
+                Ask::Recover { plan, .. } => DelegateCmd::Recover {
+                    plan,
+                    size: keys.size,
+                },
             })),
             KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
                 view.scroll = 0;
@@ -1054,7 +1300,7 @@ fn run_key(
             }
             _ => {
                 view.ask = Some(ask);
-                scroll_key(view, code, screen);
+                scroll_key(view, code, keys.screen);
                 None
             }
         };
@@ -1078,8 +1324,30 @@ fn run_key(
             view.ask = Some(Ask::Reject);
         }
         KeyCode::Char('H') if open => view.ask = Some(Ask::Handoff),
-        KeyCode::Char('m') if open => view.ask = takeover.map(Ask::Takeover),
-        _ => scroll_key(view, code, screen),
+        KeyCode::Char('m') if open => view.ask = keys.takeover.map(Ask::Takeover),
+        KeyCode::Char('c' | 't' | 'w' | 's') if open && run.mode == RunMode::Deliver => {
+            return Some(RunKey::NoRecovery);
+        }
+        KeyCode::Tab if view.found.is_some() => {
+            view.report = !view.report;
+            view.scroll = 0;
+        }
+        KeyCode::Char('c') if open => {
+            let request = RecoveryRequest::ReplaceCoordinator;
+            return Some(RunKey::Cmd(DelegateCmd::PlanRecovery(request)));
+        }
+        KeyCode::Char(c @ ('t' | 'w' | 's')) if open && run.mode == RunMode::Implement => {
+            let request = match c {
+                't' => RecoveryRequest::Restart,
+                'w' => RecoveryRequest::Adopt,
+                _ => RecoveryRequest::Settle,
+            };
+            return Some(match keys.bead {
+                Some(bead) => RunKey::Cmd(DelegateCmd::PlanRecovery(request(bead))),
+                None => RunKey::NoBead,
+            });
+        }
+        _ => scroll_key(view, code, keys.screen),
     }
     None
 }

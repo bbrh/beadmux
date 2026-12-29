@@ -293,7 +293,9 @@ impl Executor {
             Cmd::LoadDetail(id) => {
                 let _ = self.detail.send(id);
             }
-            Cmd::Delegate(cmd) => self.run_delegate(cmd),
+            Cmd::Delegate(request, cmd) => self.run_delegate(request, cmd),
+            Cmd::RecordVisit(seen) => self.record_visit(seen),
+            Cmd::CheckRun => self.check_run(),
             Cmd::LoadSummary => {
                 // A full channel already holds a request.
                 let _ = self.summary.try_send(());

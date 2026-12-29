@@ -114,10 +114,15 @@ fn hint_set(app: &App) -> Hints {
         }
         Some(Overlay::StartForm(_)) => keymap::START_CHOICE_HINTS,
         Some(Overlay::Delegate(ref window)) => {
-            return Hints {
-                set: window.hints(app.screen),
-                last: None,
+            // With the recovery keys, the hints are long. The last hint tells
+            // how to leave the window or the question.
+            let mut set = window.hints(app.screen);
+            let last = if window.has_recovery() {
+                set.pop()
+            } else {
+                None
             };
+            return Hints { set, last };
         }
         Some(Overlay::TerminalMenu { .. }) => {
             let mut set = keymap::TERMINAL_MENU_HINTS.to_vec();

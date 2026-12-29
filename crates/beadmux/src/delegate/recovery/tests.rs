@@ -1,6 +1,6 @@
 use beadmux_core::AgentStatus;
 
-use super::super::fixtures::reconciliation;
+use super::super::fixtures::{healthy_reconciliation, reconciliation};
 use super::*;
 
 const LOST: &str = "bdtest-hkd.3";
@@ -119,6 +119,12 @@ fn the_json_has_the_facts_and_the_commands() {
     assert_eq!(value["questions"][0]["state"], "open");
     assert_eq!(value["changes"].as_array().map(Vec::len), Some(3));
     assert_eq!(value["changes"][0]["change"], "launched");
+}
+
+#[test]
+fn a_healthy_run_needs_no_attention() {
+    assert!(!needs_attention(&healthy_reconciliation()));
+    assert!(needs_attention(&reconciliation()));
 }
 
 #[test]

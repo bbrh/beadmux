@@ -14,6 +14,7 @@ use beadmux_core::config::{
     AgentSection, DelegateConfig, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
 use beadmux_core::decisions::Inspection;
+use beadmux_core::delegate::Reconciliation;
 use beadmux_core::deployments::Deployment;
 use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::merged::host_branch;
@@ -229,8 +230,11 @@ pub enum Msg {
     /// `bd create` is complete: the id of the new bead, or the error text.
     BeadCreated(NewBead, Result<BeadId, String>),
     /// An agent action (stop, resume, attach) is complete.
-    /// The result of a command of the Delegate window.
-    Delegate(DelegateMsg),
+    /// The result of the command of the Delegate window with this number.
+    Delegate(u64, DelegateMsg),
+    /// The delegated run with this id needs the operator: the answer to
+    /// [`Cmd::CheckRun`].
+    RunNeedsAttention(String),
     ActionDone(String),
     ActionFailed(String),
     /// The editor of `Cmd::OpenEditor` closed.
@@ -360,8 +364,15 @@ pub enum Cmd {
     /// Asks the CLI of the agent with this id for its models, for the start
     /// window.
     LoadModels(String),
-    /// A command of the Delegate window (ARCHITECTURE 8.21).
-    Delegate(DelegateCmd),
+    /// A command of the Delegate window (ARCHITECTURE 8.21), with the number
+    /// of its answer.
+    Delegate(u64, DelegateCmd),
+    /// Records that the operator saw this recovery summary.
+    RecordVisit(Box<Reconciliation>),
+    /// Looks one time after the start for a delegated run that needs the
+    /// operator. A project without an open run gets only the read of the run
+    /// records.
+    CheckRun,
     StartAgent {
         bead: BeadId,
         title: String,
@@ -1289,6 +1300,10 @@ pub struct App {
     pub overlay: Option<Overlay>,
     /// The setting of the conversation history ([`App::set_history`]).
     history: crate::tui::history::Setting,
+    /// The number of the last command of a Delegate window.
+    delegate_requests: u64,
+    /// The check for a run that needs the operator started.
+    run_checked: bool,
     pub flash: Option<Flash>,
     notices: VecDeque<(Level, String)>,
     pub detail_scroll: usize,
@@ -1419,6 +1434,8 @@ impl App {
             details: HashMap::new(),
             overlay: None,
             history: crate::tui::history::Setting::default(),
+            delegate_requests: 0,
+            run_checked: false,
             flash: None,
             notices: VecDeque::new(),
             detail_scroll: 0,
@@ -5014,6 +5031,11 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     // paste is an input only when its handler changes something.
     let mut input = matches!(&msg, Msg::Key(key)
         if key.kind != KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_)));
+    // The main loop draws before it waits for a key or a tick, so the open
+    // summary was on the screen.
+    if matches!(&msg, Msg::Key(_) | Msg::Tick(_)) {
+        app.record_run_visit(&mut cmds);
+    }
     match msg {
         Msg::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => changed = app.on_modifier(key),
         Msg::Key(key) => changed = app.on_key(key, &mut cmds),
@@ -5052,7 +5074,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             let expired = app.expire_flash();
             changed = new_day || expired || ages(app) != before;
         }
-        Msg::BeadsLoaded(result) => app.on_beads(result),
+        Msg::BeadsLoaded(result) => {
+            app.on_beads(result);
+            app.check_run(&mut cmds);
+        }
         Msg::BeadsChanged(changes) => app.on_bead_changes(changes),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),
         Msg::Sessions(list) => {
@@ -5070,7 +5095,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
         Msg::BeadActionDone(action, result) => app.on_bead_action(&action, result, &mut cmds),
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
-        Msg::Delegate(msg) => app.on_delegate_msg(msg),
+        Msg::Delegate(request, msg) => app.on_delegate_msg(request, msg, &mut cmds),
+        Msg::RunNeedsAttention(run) => app.on_run_needs_attention(&run),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
         Msg::EditorClosed { target, result } => app.on_editor_closed(target, result),
@@ -5182,7 +5208,7 @@ mod terminals;
 
 pub use delegate::{
     Ask, DelegateCmd, DelegateField, DelegateForm, DelegateMsg, DelegateView, DelegateWindow,
-    DeliverForm, RunView, StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
+    DeliverForm, RunData, RunView, StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
 };
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};

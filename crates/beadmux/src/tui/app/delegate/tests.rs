@@ -1,12 +1,16 @@
-use beadmux_core::delegate::{RunAgent, RunMode, RunScope, RunState, RunStatus, default_goal};
+use beadmux_core::delegate::{
+    Action, RunAgent, RunMode, RunScope, RunState, RunStatus, default_goal,
+};
+use chrono::TimeDelta;
 use crossterm::event::KeyCode;
 
 use super::*;
 use crate::delegate::fixtures::{
-    deliver_options, deliver_plan, deliver_status, implement_status, plan_status,
+    deliver_options, deliver_plan, deliver_status, healthy_reconciliation, implement_status,
+    plan_status, reconciliation, recovery_plan,
 };
 use crate::tui::app::{Msg, update};
-use crate::tui::testutil::{key, loaded, press, select, type_text};
+use crate::tui::testutil::{beads, init, key, loaded, press, select, sessions, type_text};
 
 const EPIC: &str = "bdtest-hkd";
 
@@ -33,7 +37,27 @@ fn flash(app: &App) -> Option<(Level, &str)> {
 }
 
 fn delegate(app: &mut App, msg: DelegateMsg) -> Vec<Cmd> {
-    update(app, Msg::Delegate(msg))
+    let request = match &app.overlay {
+        Some(Overlay::Delegate(window)) => window.waits.unwrap_or_default(),
+        _ => 0,
+    };
+    update(app, Msg::Delegate(request, msg))
+}
+
+/// The one command of the window in `cmds`.
+fn sent(mut cmds: Vec<Cmd>) -> DelegateCmd {
+    match (cmds.pop(), cmds.is_empty()) {
+        (Some(Cmd::Delegate(_, cmd)), true) => cmd,
+        other => panic!("not one command of the window: {other:?}"),
+    }
+}
+
+/// The run for the window, without a comparison.
+fn data(status: RunStatus) -> Box<RunData> {
+    Box::new(RunData {
+        status,
+        found: None,
+    })
 }
 
 /// The executor answers `Open`.
@@ -43,7 +67,7 @@ fn opened(app: &mut App, run: Option<RunStatus>) -> Vec<Cmd> {
 
 fn opened_with(app: &mut App, run: Option<RunStatus>, deliver: Option<DeliverOptions>) -> Vec<Cmd> {
     let msg = DelegateMsg::Opened {
-        run: run.map(Box::new),
+        run: run.map(data),
         claimant: "Operator".to_owned(),
         deliver,
     };
@@ -54,7 +78,7 @@ fn opened_with(app: &mut App, run: Option<RunStatus>, deliver: Option<DeliverOpt
 fn done(app: &mut App, text: &str, run: Option<RunStatus>) -> Vec<Cmd> {
     let msg = DelegateMsg::Done {
         text: text.to_owned(),
-        run: run.map(Box::new),
+        run: run.map(data),
         deliver: None,
     };
     delegate(app, msg)
@@ -63,7 +87,7 @@ fn done(app: &mut App, text: &str, run: Option<RunStatus>) -> Vec<Cmd> {
 /// `O` on the bead `id`, then the answer of the executor: `run`.
 fn open(app: &mut App, id: &str, run: Option<RunStatus>) {
     select(app, id);
-    assert_eq!(press(app, 'O'), [Cmd::Delegate(DelegateCmd::Open)]);
+    assert_eq!(sent(press(app, 'O')), DelegateCmd::Open);
     assert!(matches!(window(app).view, DelegateView::Loading));
     assert!(opened(app, run).is_empty());
 }
@@ -122,7 +146,7 @@ fn o_opens_the_form_with_the_defaults_of_the_settings() {
         request: Box::new(request),
         size: app.pane_size(),
     };
-    assert_eq!(cmds, [Cmd::Delegate(start)]);
+    assert_eq!(sent(cmds), start);
     assert!(matches!(self::window(&app).view, DelegateView::Starting));
     // The start continues when the window closes.
     assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
@@ -194,7 +218,7 @@ fn the_fields_change_with_the_keys_and_enter_starts_with_the_selected_values() {
     let size = app.pane_size();
     let cmds = update(&mut app, key(KeyCode::Enter));
     let request = Box::new(request);
-    assert_eq!(cmds, [Cmd::Delegate(DelegateCmd::Start { request, size })]);
+    assert_eq!(sent(cmds), DelegateCmd::Start { request, size });
 
     // A start that fails shows the form again, with its values.
     delegate(
@@ -240,7 +264,7 @@ fn a_plan_form_gives_no_worker_values() {
     };
     let size = app.pane_size();
     let request = Box::new(request);
-    assert_eq!(cmds, [Cmd::Delegate(DelegateCmd::Start { request, size })]);
+    assert_eq!(sent(cmds), DelegateCmd::Start { request, size });
 }
 
 #[test]
@@ -331,8 +355,8 @@ fn the_scope_is_the_picked_beads_or_the_selected_bead() {
     // The child of the epic and the two picked beads.
     assert_eq!(form(&app).counts, (3, 3));
     let cmds = update(&mut app, key(KeyCode::Enter));
-    let [Cmd::Delegate(DelegateCmd::Start { request, .. })] = cmds.as_slice() else {
-        panic!("{cmds:?}");
+    let DelegateCmd::Start { request, .. } = sent(cmds) else {
+        panic!("no start");
     };
     assert_eq!(request.epic.as_deref(), Some("bdtest-k2m"));
     assert_eq!(request.beads, form(&app).scope.beads);
@@ -343,7 +367,7 @@ fn without_a_bead_the_window_shows_only_a_run() {
     let mut app = loaded(110, 30);
     press(&mut app, 'g');
     assert!(app.selected_bead().is_none());
-    assert_eq!(press(&mut app, 'O'), [Cmd::Delegate(DelegateCmd::Open)]);
+    assert_eq!(sent(press(&mut app, 'O')), DelegateCmd::Open);
     assert!(window(&app).form.is_none());
     assert!(opened(&mut app, None).is_empty());
     assert!(app.overlay.is_none());
@@ -379,7 +403,7 @@ fn a_run_that_is_not_ended_comes_before_the_form() {
 
     // A reload of the run view shows the run, also when it is ended.
     open(&mut app, EPIC, Some(implement_status()));
-    assert_eq!(press(&mut app, 'r'), [Cmd::Delegate(DelegateCmd::Open)]);
+    assert_eq!(sent(press(&mut app, 'r')), DelegateCmd::Open);
     assert!(run_view(&app).busy);
     assert!(press(&mut app, 'r').is_empty());
     opened(&mut app, Some(ended));
@@ -404,7 +428,7 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
     assert_eq!(keys(&app), ["j k", "r", "p", "m", "H", "esc"]);
 
     // `p` pauses. A second key waits for the result.
-    assert_eq!(press(&mut app, 'p'), [Cmd::Delegate(DelegateCmd::Pause)]);
+    assert_eq!(sent(press(&mut app, 'p')), DelegateCmd::Pause);
     assert!(run_view(&app).busy);
     for c in ['p', 'H', 'm', 'a'] {
         assert!(press(&mut app, c).is_empty(), "{c}");
@@ -418,7 +442,7 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
             .hints(app.screen)
             .contains(&("p", "continue the run"))
     );
-    assert_eq!(press(&mut app, 'p'), [Cmd::Delegate(DelegateCmd::Resume)]);
+    assert_eq!(sent(press(&mut app, 'p')), DelegateCmd::Resume);
     done(
         &mut app,
         "The run is active again.",
@@ -434,7 +458,7 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
     assert_eq!(run_view(&app).ask, None);
     press(&mut app, 'm');
     let takeover = DelegateCmd::Takeover(bead);
-    assert_eq!(press(&mut app, 'y'), [Cmd::Delegate(takeover)]);
+    assert_eq!(sent(press(&mut app, 'y')), takeover);
     // A command that fails keeps the run view.
     delegate(&mut app, DelegateMsg::Failed("cannot write".to_owned()));
     assert_eq!(flash(&app), Some((Level::Error, "cannot write")));
@@ -450,7 +474,7 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
     assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
     assert_eq!(run_view(&app).ask, None);
     press(&mut app, 'H');
-    assert_eq!(press(&mut app, 'y'), [Cmd::Delegate(DelegateCmd::Handoff)]);
+    assert_eq!(sent(press(&mut app, 'y')), DelegateCmd::Handoff);
     let ended = in_state(implement_status(), RunState::HandedOff);
     done(&mut app, "The run is ended.", Some(ended));
     // An ended run takes no command.
@@ -493,7 +517,7 @@ fn the_accept_of_a_proposal_shows_what_it_writes_and_asks_first() {
         .map(|hint| hint.0)
         .collect();
     assert_eq!(keys, ["j k", "r", "p", "a", "H", "esc"]);
-    assert_eq!(press(&mut app, 'a'), [Cmd::Delegate(DelegateCmd::Preview)]);
+    assert_eq!(sent(press(&mut app, 'a')), DelegateCmd::Preview);
     assert!(run_view(&app).busy);
     let text = "[[bead]]\nkey = \"parser\"\ntitle = \"Parse\"\n".to_owned();
     let preview = DelegateMsg::Preview {
@@ -534,7 +558,7 @@ fn the_accept_of_a_proposal_shows_what_it_writes_and_asks_first() {
     };
     delegate(&mut app, preview);
     let apply = DelegateCmd::Apply(text);
-    assert_eq!(press(&mut app, 'y'), [Cmd::Delegate(apply)]);
+    assert_eq!(sent(press(&mut app, 'y')), apply);
     done(&mut app, "The accept made 1 beads.", Some(plan_status()));
     assert_eq!(run_view(&app).ask, None);
     assert!(!run_view(&app).busy);
@@ -643,11 +667,11 @@ fn go_to(app: &mut App, field: DelegateField) {
 /// `Enter` in the form of a deliver run: the request that the window checks.
 fn planned_request(app: &mut App) -> StartRequest {
     let cmds = update(app, key(KeyCode::Enter));
-    let [Cmd::Delegate(DelegateCmd::Plan(request))] = cmds.as_slice() else {
-        panic!("{cmds:?}");
+    let DelegateCmd::Plan(request) = sent(cmds) else {
+        panic!("no request");
     };
     assert!(matches!(window(app).view, DelegateView::Checking));
-    (**request).clone()
+    *request
 }
 
 fn question(app: &App) -> &StartQuestion {
@@ -728,6 +752,8 @@ fn the_operator_chooses_the_remote_and_the_target_of_the_publishing() {
     // Also a new answer of the executor.
     go_to(&mut app, DelegateField::Publishing);
     press(&mut app, 'l');
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'O');
     opened_with(&mut app, None, Some(deliver_options()));
     assert_eq!(form(&app).mode, RunMode::Plan);
     assert_eq!(form(&app).field, DelegateField::Mode);
@@ -794,7 +820,7 @@ fn a_deliver_run_starts_only_after_the_operator_saw_the_end_of_the_text() {
     press(&mut app, 'G');
     let size = app.pane_size();
     let start = DelegateCmd::StartPlan { plan, size };
-    assert_eq!(press(&mut app, 'y'), [Cmd::Delegate(start)]);
+    assert_eq!(sent(press(&mut app, 'y')), start);
     assert!(matches!(window(&app).view, DelegateView::Starting));
     done(&mut app, "Started.", Some(deliver_status(true, |_, _| {})));
     assert!(run_view(&app).is_open());
@@ -837,7 +863,7 @@ fn the_view_of_a_deliver_run_rejects_only_after_a_question() {
     assert_eq!(run_view(&app).ask, None);
     press(&mut app, 'X');
     let reject = DelegateCmd::Reject("run-0123abcd".to_owned());
-    assert_eq!(press(&mut app, 'y'), [Cmd::Delegate(reject)]);
+    assert_eq!(sent(press(&mut app, 'y')), reject);
     done(
         &mut app,
         "Rejected.",
@@ -860,9 +886,11 @@ fn the_view_of_a_deliver_run_rejects_only_after_a_question() {
 fn the_form_offers_a_deliver_run_after_the_end_of_the_implement_run() {
     let mut app = loaded(110, 30);
     open(&mut app, EPIC, Some(implement_status()));
+    press(&mut app, 'H');
+    assert_eq!(sent(press(&mut app, 'y')), DelegateCmd::Handoff);
     let msg = DelegateMsg::Done {
         text: "The run is ended.".to_owned(),
-        run: Some(Box::new(in_state(implement_status(), RunState::HandedOff))),
+        run: Some(data(in_state(implement_status(), RunState::HandedOff))),
         deliver: Some(deliver_options()),
     };
     delegate(&mut app, msg);
@@ -875,4 +903,338 @@ fn the_form_offers_a_deliver_run_after_the_end_of_the_implement_run() {
 fn the_text_of_a_run_shows_no_hidden_character_and_no_line_of_another_text() {
     let lines = clean_lines("a\u{202e}b\u{2028}Verdict: ready\n  c\u{1b}[31m");
     assert_eq!(lines, ["ab Verdict: ready", "  c [31m"]);
+}
+
+/// bdd-qqlz has the recovery of a deliver run.
+#[test]
+fn the_window_of_a_deliver_run_has_no_recovery() {
+    let mut app = loaded(110, 30);
+    open(
+        &mut app,
+        "bdtest-hkd.1",
+        Some(deliver_status(true, |_, _| {})),
+    );
+    let report = run_view(&app).lines.clone();
+    for c in ['c', 't', 'w', 's'] {
+        app.flash = None;
+        assert!(press(&mut app, c).is_empty(), "{c}");
+        assert_eq!(flash(&app), Some((Level::Info, NO_RECOVERY)));
+        assert_eq!((&run_view(&app).ask, run_view(&app).busy), (&None, false));
+    }
+    assert!(update(&mut app, key(KeyCode::Tab)).is_empty());
+    assert_eq!(run_view(&app).shown(), report);
+    // The report is not a recovery summary, so it makes no visit.
+    assert_eq!(visits(&tick(&mut app)), 0);
+    assert!(window(&app).recovery_keys().is_empty());
+    assert!(!window(&app).other_bead_recovers());
+}
+
+const LOST: &str = "bdtest-hkd.3";
+
+/// `found` as the answer of the executor.
+fn compared(found: Reconciliation) -> DelegateMsg {
+    let mut status = implement_status();
+    status.run = found.run.clone();
+    DelegateMsg::Opened {
+        run: Some(Box::new(RunData {
+            status,
+            found: Some(found),
+        })),
+        claimant: "Operator".to_owned(),
+        deliver: None,
+    }
+}
+
+/// `O` on the bead `id`, then the comparison `found`.
+fn open_recovery(app: &mut App, id: &str, found: Reconciliation) {
+    select(app, id);
+    assert_eq!(sent(press(app, 'O')), DelegateCmd::Open);
+    assert!(delegate(app, compared(found)).is_empty());
+}
+
+fn tick(app: &mut App) -> Vec<Cmd> {
+    let now = app.clock + TimeDelta::seconds(1);
+    update(app, Msg::Tick(now))
+}
+
+fn visits(cmds: &[Cmd]) -> usize {
+    let visit = |cmd: &&Cmd| matches!(cmd, Cmd::RecordVisit(_));
+    cmds.iter().filter(visit).count()
+}
+
+fn hint_keys(app: &App) -> Vec<&'static str> {
+    window(app)
+        .hints(app.screen)
+        .iter()
+        .map(|hint| hint.0)
+        .collect()
+}
+
+#[test]
+fn an_open_run_shows_the_summary_and_counts_one_visit() {
+    let mut app = loaded(110, 30);
+    open_recovery(&mut app, LOST, reconciliation());
+    assert_eq!(run_view(&app).shown()[2], NEEDS_YOU);
+    // The visit counts after the draw, one time.
+    let cmds = tick(&mut app);
+    let seen = Cmd::RecordVisit(Box::new(reconciliation()));
+    assert!(cmds.contains(&seen), "{cmds:?}");
+    assert_eq!(visits(&tick(&mut app)), 0);
+    assert_eq!(visits(&press(&mut app, 'j')), 0);
+
+    // `Tab` shows the report. A reload behind it is not a visit.
+    update(&mut app, key(KeyCode::Tab));
+    assert_eq!(run_view(&app).shown(), run_view(&app).lines);
+    assert_eq!(sent(press(&mut app, 'r')), DelegateCmd::Open);
+    delegate(&mut app, compared(reconciliation()));
+    assert!(run_view(&app).report);
+    assert_eq!(visits(&tick(&mut app)), 0);
+    assert_eq!(visits(&update(&mut app, key(KeyCode::Tab))), 0);
+    assert_eq!(visits(&tick(&mut app)), 1);
+
+    // An operator who closes the window at once saw the summary.
+    update(&mut app, key(KeyCode::Esc));
+    open_recovery(&mut app, LOST, reconciliation());
+    assert_eq!(visits(&update(&mut app, key(KeyCode::Esc))), 1);
+    assert_eq!(visits(&tick(&mut app)), 0);
+}
+
+const NEEDS_YOU: &str = "This run needs you. bdm starts nothing by itself.";
+
+#[test]
+fn a_recovery_action_acts_on_the_plan_that_its_question_showed() {
+    let mut app = loaded(110, 30);
+    open_recovery(&mut app, LOST, reconciliation());
+    tick(&mut app);
+    let keys = ["j k", "r", "tab", "p", "m", "H", "c", "t", "esc"];
+    assert_eq!(hint_keys(&app), keys);
+
+    let restart = RecoveryRequest::Restart(LOST.to_owned());
+    assert_eq!(
+        sent(press(&mut app, 't')),
+        DelegateCmd::PlanRecovery(restart.clone())
+    );
+    // The window stays usable, and a second action waits.
+    assert!(press(&mut app, 'j').is_empty());
+    assert_eq!(run_view(&app).scroll, 1);
+    for c in ['t', 'c', 'y', 'H'] {
+        assert!(press(&mut app, c).is_empty(), "{c}");
+    }
+    let plan = Box::new(recovery_plan(&reconciliation(), restart.clone()));
+    assert!(delegate(&mut app, DelegateMsg::RecoveryPlanned(plan.clone())).is_empty());
+    let first = plan.summary.lines().next().unwrap();
+    assert_eq!(run_view(&app).shown()[0], first);
+    assert_eq!(hint_keys(&app), ["y", "j k", "n"]);
+    // `n` does nothing and shows the summary again.
+    assert!(press(&mut app, 'n').is_empty());
+    assert_eq!(run_view(&app).shown()[2], NEEDS_YOU);
+
+    press(&mut app, 't');
+    delegate(&mut app, DelegateMsg::RecoveryPlanned(plan.clone()));
+    let size = app.pane_size();
+    let recover = DelegateCmd::Recover { plan, size };
+    assert_eq!(sent(press(&mut app, 'y')), recover);
+    // The state changed: the error shows, and the summary loads again.
+    let failed = DelegateMsg::RecoverFailed("the state changed".to_owned());
+    assert_eq!(sent(delegate(&mut app, failed)), DelegateCmd::Open);
+    assert_eq!(flash(&app), Some((Level::Error, "the state changed")));
+    assert!(run_view(&app).busy);
+    delegate(&mut app, compared(healthy_reconciliation()));
+    assert!(!run_view(&app).busy);
+    assert_eq!(
+        run_view(&app).shown()[2],
+        "The run needs nothing from you now."
+    );
+    // A healthy run offers no recovery action.
+    assert_eq!(hint_keys(&app), ["j k", "r", "tab", "p", "m", "H", "esc"]);
+}
+
+#[test]
+fn each_recovery_key_reads_the_state_before_its_question() {
+    let mut app = loaded(110, 30);
+    let bead = || LOST.to_owned();
+    let mut found = reconciliation();
+    found.beads[2].actions = vec![Action::Adopt, Action::Settle];
+    open_recovery(&mut app, LOST, found);
+    tick(&mut app);
+    let keys = ["j k", "r", "tab", "p", "m", "H", "c", "w", "s", "esc"];
+    assert_eq!(hint_keys(&app), keys);
+    for (c, request) in [
+        ('c', RecoveryRequest::ReplaceCoordinator),
+        ('t', RecoveryRequest::Restart(bead())),
+        ('w', RecoveryRequest::Adopt(bead())),
+        ('s', RecoveryRequest::Settle(bead())),
+    ] {
+        assert_eq!(sent(press(&mut app, c)), DelegateCmd::PlanRecovery(request));
+        // A refusal shows its reason and keeps the summary.
+        let refused = DelegateMsg::ReadFailed("not possible".to_owned());
+        assert!(delegate(&mut app, refused).is_empty());
+        assert_eq!(flash(&app), Some((Level::Error, "not possible")));
+        assert_eq!(run_view(&app).ask, None);
+        assert!(!run_view(&app).busy);
+    }
+
+    // Without a selected bead, only the coordinator key works.
+    update(&mut app, key(KeyCode::Esc));
+    press(&mut app, 'g');
+    press(&mut app, 'O');
+    delegate(&mut app, compared(reconciliation()));
+    tick(&mut app);
+    assert!(window(&app).other_bead_recovers());
+    for c in ['t', 'w', 's'] {
+        assert!(press(&mut app, c).is_empty(), "{c}");
+        assert_eq!(flash(&app), Some((Level::Info, NO_BEAD)));
+    }
+    let replace = DelegateCmd::PlanRecovery(RecoveryRequest::ReplaceCoordinator);
+    assert_eq!(sent(press(&mut app, 'c')), replace);
+}
+
+#[test]
+fn a_late_answer_does_not_change_another_window() {
+    let request = |cmds: &[Cmd]| match cmds {
+        [Cmd::Delegate(request, _)] => *request,
+        other => panic!("{other:?}"),
+    };
+    let mut app = loaded(110, 30);
+    open_recovery(&mut app, LOST, reconciliation());
+    tick(&mut app);
+    let late = request(&press(&mut app, 't'));
+    update(&mut app, key(KeyCode::Esc));
+    let restart = RecoveryRequest::Restart(LOST.to_owned());
+    let plan = Box::new(recovery_plan(&reconciliation(), restart));
+    let reads = || {
+        [
+            DelegateMsg::RecoveryPlanned(plan.clone()),
+            DelegateMsg::ReadFailed("late".to_owned()),
+            compared(reconciliation()),
+        ]
+    };
+    // The window is closed.
+    for msg in reads() {
+        assert!(update(&mut app, Msg::Delegate(late, msg)).is_empty());
+        assert!(app.overlay.is_none());
+        assert_eq!(app.flash, None);
+    }
+    // Another window is open. It waits for its own answer.
+    select(&mut app, EPIC);
+    let own = request(&press(&mut app, 'O'));
+    assert_ne!(own, late);
+    for msg in reads() {
+        assert!(update(&mut app, Msg::Delegate(late, msg)).is_empty());
+        assert!(matches!(window(&app).view, DelegateView::Loading));
+        assert_eq!(app.flash, None);
+    }
+    // The result of an action shows, but does not change the window.
+    let failed = DelegateMsg::RecoverFailed("late".to_owned());
+    assert!(update(&mut app, Msg::Delegate(late, failed)).is_empty());
+    assert_eq!(flash(&app), Some((Level::Error, "late")));
+    let done = DelegateMsg::Done {
+        text: "Started.".to_owned(),
+        run: Some(data(implement_status())),
+        deliver: None,
+    };
+    assert!(update(&mut app, Msg::Delegate(late, done)).is_empty());
+    assert_eq!(flash(&app), Some((Level::Info, "Started.")));
+    assert!(matches!(window(&app).view, DelegateView::Loading));
+    update(
+        &mut app,
+        Msg::Delegate(own, compared(healthy_reconciliation())),
+    );
+    assert!(run_view(&app).found.is_some());
+}
+
+/// A new TUI: its state, and the commands of the first messages.
+fn start_tui(enabled: bool) -> (App, Vec<Cmd>) {
+    let mut init = init(110, 30);
+    init.project.delegate.enabled = enabled;
+    let mut app = App::new(init);
+    let mut cmds = Vec::new();
+    for msg in [
+        Msg::Resize(110, 30),
+        Msg::BeadsLoaded(Ok(beads())),
+        Msg::Sessions(sessions()),
+        Msg::BeadsLoaded(Ok(beads())),
+    ] {
+        cmds.extend(update(&mut app, msg));
+    }
+    (app, cmds)
+}
+
+#[test]
+fn a_tui_that_opens_again_starts_no_session_of_the_run() {
+    let mut all = Vec::new();
+    // The sessions have live workers. The operator closes and opens the TUI.
+    for found in [healthy_reconciliation(), reconciliation()] {
+        let (mut app, cmds) = start_tui(true);
+        assert!(app.sessions.iter().any(|session| session.is_live()));
+        all.extend(cmds);
+        all.extend(update(&mut app, Msg::RunNeedsAttention("run-1".into())));
+        select(&mut app, LOST);
+        // No `y` and no `Enter`: each action stops at its question.
+        for c in "ctwspamHnjkgGrx".chars() {
+            all.extend(press(&mut app, 'O'));
+            delegate(&mut app, compared(found.clone()));
+            all.extend(tick(&mut app));
+            all.extend(press(&mut app, c));
+            let request = RecoveryRequest::ReplaceCoordinator;
+            let plan = Box::new(recovery_plan(&reconciliation(), request));
+            all.extend(delegate(&mut app, DelegateMsg::RecoveryPlanned(plan)));
+            all.extend(press(&mut app, 'n'));
+            app.overlay = None;
+        }
+        all.extend(press(&mut app, 'q'));
+    }
+    for cmd in &all {
+        let starts = matches!(
+            cmd,
+            Cmd::StartAgent { .. }
+                | Cmd::StartAgents { .. }
+                | Cmd::StartProject { .. }
+                | Cmd::StartReview { .. }
+                | Cmd::ResumeAgent { .. }
+                | Cmd::Delegate(
+                    _,
+                    DelegateCmd::Start { .. } | DelegateCmd::Recover { .. } | DelegateCmd::Resume
+                )
+        );
+        assert!(!starts, "{cmd:?}");
+    }
+    let plans = all
+        .iter()
+        .filter(|cmd| matches!(cmd, Cmd::Delegate(_, DelegateCmd::PlanRecovery(_))));
+    assert_eq!(plans.count(), 8, "each recovery key asks for its plan");
+}
+
+#[test]
+fn a_project_without_a_run_keeps_its_startup_commands() {
+    let (off, expected) = start_tui(false);
+    let (on, mut cmds) = start_tui(true);
+    // The check for a run record is the only difference. It runs one time.
+    let checks = cmds.iter().filter(|cmd| **cmd == Cmd::CheckRun).count();
+    assert_eq!(checks, 1);
+    cmds.retain(|cmd| *cmd != Cmd::CheckRun);
+    assert_eq!(cmds, expected);
+    assert_eq!((on.flash, off.flash), (None, None));
+
+    // Without tmux, `O` opens no window, so there is no check.
+    let mut init = init(110, 30);
+    init.tmux = Err("tmux is not installed.".to_owned());
+    let mut app = App::new(init);
+    let cmds = update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert!(!cmds.contains(&Cmd::CheckRun));
+}
+
+#[test]
+fn the_notice_names_the_key_and_opens_nothing() {
+    let run = || Msg::RunNeedsAttention("run-0123abcd".to_owned());
+    let mut app = loaded(110, 30);
+    assert!(update(&mut app, run()).is_empty());
+    let text = "Press O: the delegated run run-0123abcd needs you.";
+    assert_eq!(flash(&app), Some((Level::Warn, text)));
+    assert!(app.overlay.is_none());
+    // An open Delegate window shows the run already.
+    let mut app = loaded(110, 30);
+    press(&mut app, 'O');
+    update(&mut app, run());
+    assert_eq!(app.flash, None);
 }

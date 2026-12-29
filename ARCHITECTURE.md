@@ -5430,12 +5430,31 @@ pushes the target branch and never merges the pull request.
 `delegate.enabled = false`, the key shows a message and opens no window.
 Else the window opens and the executor reads the run (`DelegateCmd::Open`).
 
-- With a run that is not ended, the window shows the report of the run
-  (`RunView`). `r` reads the run again. `p` pauses or continues, `a`
-  shows what an accept writes, `m` takes the bead of the selected row
-  over, `H` ends the run, and `X` rejects the proposal of a deliver run.
-  `a`, `m`, `H` and `X` ask first. The window has no key for the coordinator
-  steps of a deliver run.
+- With a run that is not ended, the window shows the recovery summary
+  (`RunView`, `recovery_text`). `Tab` changes between the summary and the
+  report. `r` reads the run again. `p` pauses or continues, `a` shows what an
+  accept writes, `m` takes the bead of the selected row over, `H` ends the run,
+  and `X` rejects the proposal of a deliver run. `a`, `m`, `H` and `X` ask
+  first. The window has no key for the coordinator steps of a deliver run.
+- A deliver run has no recovery for now (bdd-qqlz). The window shows its
+  report, the recovery keys only show a message, and `Cmd::CheckRun` gives no
+  notice (`Delegation::open_recovery`).
+- `c` is `replace_coordinator`. On the bead of the selected row, `t` is
+  `restart`, `w` is `adopt` and `s` is `settle`. Below the summary, the window
+  shows the actions that the finding permits (`recovery_keys`). A prompt to an
+  idle worker has no key: it needs a text.
+- A recovery key gives `DelegateCmd::PlanRecovery`, which only reads. A
+  refusal shows its reason. Else the window shows the text and the question of
+  the `RecoveryPlan`. `y` gives `DelegateCmd::Recover` with this plan, not with a
+  new one. After an error, the window shows the error and loads the summary
+  again.
+- Each command has a number, and the window takes only the answer to its last
+  command (`DelegateWindow::waits`). Thus a late answer does not change a
+  window that the operator opened later. The result of an action still shows in
+  the status bar.
+- The visit (`Cmd::RecordVisit`) comes with the first key or tick after the
+  draw of the summary (`App::record_run_visit`). The report, a question with its
+  own text and the notice are not a visit.
 - Without such a run, the window shows the start form (`DelegateForm`)
   for the picked beads, else for the selected bead. The form shows each
   value of the run, and `Enter` gives `DelegateCmd::Start`. The default
@@ -5450,6 +5469,14 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
   when the end of the text is visible. Thus the operator can see the
   authorized remote and target. A reload and a change of the mode set the
   publishing to off, and a reload also sets the mode to `Plan`.
+
+**The notice after the start.** After the first load of the beads, the TUI
+sends `Cmd::CheckRun` one time. The executor calls `Delegation::recovery`. When
+`needs_attention` is true, the status bar shows a message with the run id and
+the key `O`. The notice opens no window and starts nothing. A project without an
+open run gets only the read of the run records: no `bd`, tmux or git call. There
+is no check without tmux or with `delegate.enabled = false`, because `O` then
+opens no window. The TUI writes an error of the check only to the log.
 
 **Tests.** The unit tests of the core use a fake `WorkerHost` and the fake
 beads client: independent, overlapping, dependent and claimed beads, the

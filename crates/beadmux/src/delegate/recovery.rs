@@ -32,13 +32,13 @@ const VALUE_CHARS: usize = 300;
 
 /// `text` for one line of an output: without control characters and without
 /// hidden characters.
-fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     one_line(&printable(text), VALUE_CHARS)
 }
 
 /// The text of an error of a recovery on one line. The error can have a
 /// value from `bd`.
-fn shown_error(error: impl std::fmt::Display) -> anyhow::Error {
+pub fn shown_error(error: impl std::fmt::Display) -> anyhow::Error {
     anyhow::Error::msg(one_line(&printable(&error.to_string()), 4 * VALUE_CHARS))
 }
 
@@ -102,6 +102,17 @@ impl Delegation<'_> {
             },
         };
         Ok(Some(self.reconcile(&run).await?))
+    }
+
+    /// [`Delegation::recovery`] of the run that is not ended, for a screen
+    /// that shows each run. `None` also for a deliver run, which has no
+    /// recovery for now (bdd-qqlz).
+    pub async fn open_recovery(&self) -> anyhow::Result<Option<Reconciliation>> {
+        let open = self.store().open_run_async().await?;
+        match open.filter(|run| run.mode != RunMode::Deliver) {
+            Some(run) => Ok(Some(self.reconcile(&run).await?)),
+            None => Ok(None),
+        }
     }
 
     async fn reconcile(&self, run: &RunRecord) -> anyhow::Result<Reconciliation> {
@@ -221,7 +232,10 @@ impl Delegation<'_> {
 
 /// Checks `request` against the state `found` and makes the plan. `Err`
 /// gives the reason of the refusal. The function does no I/O.
-fn plan(found: &Reconciliation, request: RecoveryRequest) -> Result<RecoveryPlan, DelegateError> {
+pub(super) fn plan(
+    found: &Reconciliation,
+    request: RecoveryRequest,
+) -> Result<RecoveryPlan, DelegateError> {
     let run = &found.run;
     let (bead, action, step) = match &request {
         RecoveryRequest::ReplaceCoordinator => return plan_replacement(found),
