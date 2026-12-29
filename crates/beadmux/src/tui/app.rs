@@ -3188,11 +3188,10 @@ impl App {
                 insert(&mut form.filter);
                 form.follow_filter();
             }
-            Some(Overlay::Delegate(window)) if window.types_goal() => {
-                if let Some(form) = &mut window.form {
-                    insert(&mut form.goal);
-                }
-            }
+            Some(Overlay::Delegate(window)) => match window.text_input() {
+                Some(input) => insert(input),
+                None => return false,
+            },
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
                 self.follow_help_match();
@@ -5183,7 +5182,7 @@ mod terminals;
 
 pub use delegate::{
     Ask, DelegateCmd, DelegateField, DelegateForm, DelegateMsg, DelegateView, DelegateWindow,
-    RunView,
+    DeliverForm, RunView, StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
 };
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField};

@@ -115,7 +115,7 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::StartForm(_)) => keymap::START_CHOICE_HINTS,
         Some(Overlay::Delegate(ref window)) => {
             return Hints {
-                set: window.hints(),
+                set: window.hints(app.screen),
                 last: None,
             };
         }

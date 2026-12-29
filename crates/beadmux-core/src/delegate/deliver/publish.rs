@@ -149,11 +149,19 @@ pub async fn authorize<R: Runner>(
         }
         .into());
     }
+    Ok(PublishAuthority {
+        remote: remote.to_owned(),
+        url: publish_url(&Repo { runner, root }, remote).await?,
+        target: target.to_owned(),
+    })
+}
+
+/// The push URL of the remote `remote`, when `bdm` can publish to it.
+async fn publish_url<R: Runner>(repo: &Repo<'_, R>, remote: &str) -> Result<String> {
     let refused = |reason: &str| DelegateError::PublishTarget {
         remote: remote.to_owned(),
         reason: reason.to_owned(),
     };
-    let repo = Repo { runner, root };
     let urls = repo.push_urls(remote).await?;
     let urls = urls.ok_or_else(|| refused("the project has no such remote"))?;
     let [url] = urls.as_slice() else {
@@ -163,11 +171,32 @@ pub async fn authorize<R: Runner>(
     if !repo.is_final_url(url).await? {
         return Err(refused(REWRITTEN));
     }
-    Ok(PublishAuthority {
-        remote: remote.to_owned(),
-        url: url.clone(),
-        target: target.to_owned(),
-    })
+    Ok(url.clone())
+}
+
+/// A remote of the project that the operator can choose for the publishing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishRemote {
+    /// The name of the remote.
+    pub name: String,
+    /// The push URL. `Err`: the reason why [`authorize`] refuses the remote.
+    pub url: std::result::Result<String, String>,
+}
+
+/// The remotes of the project `root` with the rules of [`authorize`]. It
+/// makes no remote call.
+pub async fn publish_remotes<R: Runner>(runner: &R, root: &Path) -> Result<Vec<PublishRemote>> {
+    let repo = Repo { runner, root };
+    let mut remotes = Vec::new();
+    for name in repo.remotes().await? {
+        let url = match publish_url(&repo, &name).await {
+            Ok(url) => Ok(url),
+            Err(error @ DelegateError::PublishTarget { .. }) => Err(error.to_string()),
+            Err(error) => return Err(error),
+        };
+        remotes.push(PublishRemote { name, url });
+    }
+    Ok(remotes)
 }
 
 /// The hooks that a push of the project `root` would run on this computer.

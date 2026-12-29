@@ -38,7 +38,8 @@ use super::result::write_result;
 use super::send;
 use crate::context::AppContext;
 use crate::delegate::{
-    Delegation, FixChoice, PublishChoice, RuntimeHost, StartRequest, held_json, status_json,
+    Delegation, FixChoice, PublishChoice, REJECT_QUESTION, RuntimeHost, StartRequest, held_json,
+    reject_text, status_json, takeover_text,
 };
 
 /// The largest note of a check and the largest reason of an escalation,
@@ -551,16 +552,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Takeover { bead } => {
             let run = delegation.takeover(&bead).await?;
-            match run.mode {
-                RunMode::Deliver => println!(
-                    "The bead {bead} is now yours, and the proposal is not ready without it. When \
-                     your work is committed and the bead is closed, give it back with: bdm \
-                     delegate verify {bead} --checks passed --commit <id>"
-                ),
-                RunMode::Plan | RunMode::Implement => {
-                    println!("The bead {bead} is now yours. The run does not touch it again.");
-                }
-            }
+            println!("{}", takeover_text(run.mode, &bead));
             match run
                 .beads
                 .get(&bead)
@@ -805,12 +797,8 @@ async fn reject(
     yes: bool,
 ) -> anyhow::Result<ExitCode> {
     let run = delegation.run_to_reject().await?;
-    println!(
-        "This ends the delegated run {}. All branches, worktrees and sessions stay, and bdm does \
-         not close a pull request.",
-        run.id
-    );
-    if !yes && !confirm("Reject this proposal?").await? {
+    println!("{}", reject_text(&run.id));
+    if !yes && !confirm(REJECT_QUESTION).await? {
         println!("Nothing changed.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -1162,16 +1150,7 @@ async fn start(
     if !args.json {
         print_untrusted(&plan.summary)?;
     }
-    let publishes = plan
-        .proposal
-        .as_ref()
-        .is_some_and(|proposal| proposal.authority.is_some());
-    let question = if publishes {
-        "Start this run and authorize this publishing?"
-    } else {
-        "Start this run?"
-    };
-    if !args.yes && !confirm(question).await? {
+    if !args.yes && !confirm(plan.question()).await? {
         println!("Nothing changed.");
         return Ok(ExitCode::SUCCESS);
     }

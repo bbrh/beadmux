@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/view/delegate/tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────────────────────────────────────────╮"
+"│ ⌂ Project root                                                               │"
+"│ ╭ Start a deliver run ─────────────────────────────────────────────────────╮ │"
+"│ │     Pushed branch: bdm-deliver/<run id>                                  │ │"
+"│ │     Target branch: main (only the target of the pull request)            │ │"
+"│ │     bdm pushes the proposal branch and opens or changes one pull         │ │"
+"│ │       request, without a new question.                                   │ │"
+"│ │     This also covers later commits of this proposal that you did not     │ │"
+"│ │       see.                                                               │ │"
+"│ │     Each publish overwrites the title and the text of the pull request.  │ │"
+"│ │     bdm publishes only a proposal that is ready, and never with force.   │ │"
+"│ │     WARNING: these git hooks will stop each publish: pre-push.           │ │"
+"│ │     bdm does not run them on this computer. The refusal then gives you   │ │"
+"│ │       the git push command.                                              │ │"
+"│ │ bdm never merges the proposal and never pushes to the target branch. You │ │"
+"│ │   merge it.                                                              │ │"
+"│ │ You can pause the run, take a bead over, reject the proposal, or end the │ │"
+"│ │   run at each moment.                                                    │ │"
+"│ │                                                                          │ │"
+"│ │ Start this run and authorize this publishing? y/n                        │ │"
+"│ ╰──────────────────────────────────────────────────────────────────────────╯ │"
+"├──────────────────────────────────────────────────────────────────────────────┤"
+"│ y start and authorize  j k scroll  n back to the form           bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────╯"
