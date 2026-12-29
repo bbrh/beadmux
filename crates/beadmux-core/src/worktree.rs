@@ -309,6 +309,54 @@ pub(crate) async fn prepare(
     Ok(Prepared { reused, ..prepared })
 }
 
+/// Checks the worktree `tree` of an earlier session, so that a new session
+/// goes on in it. The function makes, moves and changes no worktree and no
+/// branch. The directory must be a worktree of this repository, not its main
+/// worktree, with the branch of `tree` checked out, and the branch must be at
+/// the commit `head`. Else the result is [`CoreError::WorktreeConflict`].
+pub(crate) async fn reuse(project_root: &Path, tree: &Worktree, head: &str) -> Result<Prepared> {
+    let toplevel = toplevel(project_root).await?;
+    let (path, branch) = (tree.path.clone(), tree.branch.clone());
+    if let Ok(relative) = path.strip_prefix(&toplevel) {
+        let (toplevel, relative) = (toplevel.clone(), relative.to_path_buf());
+        blocking(move || check_links(&toplevel, &relative)).await?;
+    }
+    let listed = list(project_root).await?;
+    let (found, is_main) = {
+        let path = path.clone();
+        blocking(move || {
+            // git lists the main worktree first.
+            let main = listed.first().map(|entry| canonical_path(&entry.path));
+            let is_main = main == Some(canonical_path(&path));
+            Ok((existing_at(&path, &listed), is_main))
+        })
+        .await?
+    };
+    let reason = match found {
+        _ if is_main => "it is the main worktree of the repository".to_owned(),
+        Existing::Missing => "the worktree does not exist".to_owned(),
+        Existing::Other => "the directory is not a worktree of this repository".to_owned(),
+        Existing::Worktree(None) => "the worktree has no branch checked out".to_owned(),
+        Existing::Worktree(Some(found)) if found != branch => {
+            format!("the worktree has the branch {found}, not {branch}")
+        }
+        Existing::Worktree(Some(_)) => match local_head(project_root, &branch).await? {
+            Some(now) if now.eq_ignore_ascii_case(head) => {
+                let (root, chosen) = (project_root.to_path_buf(), tree.chosen);
+                let made = move || workdir_in(&root, &toplevel, path, branch, chosen);
+                let prepared = blocking(made).await?;
+                return Ok(Prepared {
+                    reused: true,
+                    ..prepared
+                });
+            }
+            Some(now) => format!("the branch {branch} is at the commit {now}, not at {head}"),
+            None => format!("the branch {branch} does not exist"),
+        },
+    };
+    Err(conflict(&tree.path, &reason))
+}
+
 /// The head commit of the local branch `branch`.
 pub(crate) async fn local_head(project_root: &Path, branch: &str) -> Result<Option<String>> {
     let found = find_branch(project_root, branch).await?;
@@ -2218,6 +2266,63 @@ prunable gitdir file points to non-existent location
         let main = base_head(&root, "main").await.unwrap().commit;
         assert_eq!(head, Some(main));
         assert_eq!(local_head(&root, "bead/none").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_reused_worktree_keeps_its_work_and_must_agree_with_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let made = prepare(&root, default_dir(), "bdm-x", "x", None, None)
+            .await
+            .unwrap();
+        let tree = made.worktree.clone();
+        std::fs::write(tree.path.join("work.txt"), "work\n").unwrap();
+        run(&tree.path, &["add", "work.txt"]);
+        run(&tree.path, &["commit", "-q", "-m", "work"]);
+        std::fs::write(tree.path.join("work.txt"), "edit\n").unwrap();
+        std::fs::write(tree.path.join("new.txt"), "new\n").unwrap();
+        let head = local_head(&root, &tree.branch).await.unwrap().unwrap();
+        let reused = reuse(&root, &tree, &head).await.unwrap();
+        assert!(reused.reused);
+        assert_eq!(reused.worktree, tree);
+        assert_eq!(reused.workdir, made.workdir);
+
+        let main = base_head(&root, "main").await.unwrap().commit;
+        let with = |path: &Path, branch: &str| Worktree {
+            path: path.to_path_buf(),
+            branch: branch.to_owned(),
+            chosen: false,
+        };
+        let table = [
+            (tree.clone(), &main, "not at"),
+            (with(&tree.path, "bead/y"), &head, "not bead/y"),
+            (with(&root, "main"), &main, "main worktree"),
+            (
+                with(&tree.path.with_file_name("bdm-y"), &tree.branch),
+                &head,
+                "does not exist",
+            ),
+            (
+                with(&root.join(".git"), &tree.branch),
+                &head,
+                "not a worktree",
+            ),
+        ];
+        for (tree, head, part) in table {
+            let error = reuse(&root, &tree, head).await.unwrap_err();
+            assert!(
+                matches!(&error, CoreError::WorktreeConflict { .. }),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains(part), "{part}: {error}");
+        }
+        let read = |name: &str| std::fs::read_to_string(tree.path.join(name)).unwrap();
+        assert_eq!(
+            (read("work.txt"), read("new.txt")),
+            ("edit\n".into(), "new\n".into())
+        );
+        assert_eq!(local_head(&root, &tree.branch).await.unwrap(), Some(head));
+        assert!(!tree.path.with_file_name("bdm-y").exists());
     }
 
     #[tokio::test]

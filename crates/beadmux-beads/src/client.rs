@@ -249,6 +249,34 @@ pub trait BeadsClient: Send + Sync {
         Ok(true)
     }
 
+    /// Releases the claim of `assignee` on the bead. `Ok(true)`: the status
+    /// is now `open`, and the bead has no assignee. `Ok(false)`: the bead did
+    /// not have the status `in_progress` and the assignee `assignee`, and
+    /// nothing changed. Thus a release never removes the claim of another
+    /// actor.
+    ///
+    /// The checks of `assignee`, the atomic write of `BdCli` and the default
+    /// implementation are as for [`BeadsClient::claim_unassigned`]. `BdCli`
+    /// runs `bd update --if-assignee=<assignee> --if-status=in_progress
+    /// --assignee= --status=open -- <id>`.
+    ///
+    /// The write check of `BdCli` (see [`BeadsClient::claim`]): the status is
+    /// `open`, and the bead has no assignee.
+    async fn release_claim(&self, id: &BeadId, assignee: &str) -> Result<bool, BeadsError> {
+        let assignee = checked_assignee(assignee)?;
+        let detail = self.show(id).await?;
+        if !is_claimed_by(detail.status, detail.assignee.as_deref(), assignee) {
+            return Ok(false);
+        }
+        let edit = BeadEdit {
+            status: Some(BeadStatus::Open),
+            assignee: Some(String::new()),
+            ..BeadEdit::default()
+        };
+        self.edit(id, &edit).await?;
+        Ok(true)
+    }
+
     /// Adds a `blocks` dependency: `bead` depends on `blocker`. `bd ready`
     /// does not give `bead` until `blocker` is closed. A second call with
     /// the same beads succeeds and adds no second dependency.
@@ -271,7 +299,8 @@ pub trait BeadsClient: Send + Sync {
     }
 }
 
-/// Returns `assignee` for [`BeadsClient::claim_unassigned`], without the
+/// Returns `assignee` for [`BeadsClient::claim_unassigned`] and
+/// [`BeadsClient::release_claim`], without the
 /// spaces at the start and at the end. A blank `assignee` gives
 /// [`BeadsError::InvalidEdit`].
 pub(crate) fn checked_assignee(assignee: &str) -> Result<&str, BeadsError> {
@@ -289,6 +318,11 @@ pub(crate) fn is_free(status: BeadStatus, assignee: Option<&str>) -> bool {
     status == BeadStatus::Open && assignee.is_none_or(str::is_empty)
 }
 
+/// Returns true when `claimant` has the bead: the status is `in_progress`.
+pub(crate) fn is_claimed_by(status: BeadStatus, assignee: Option<&str>, claimant: &str) -> bool {
+    status == BeadStatus::InProgress && assignee == Some(claimant)
+}
+
 /// The state of a bead after a write, for the write check after a timeout
 /// (ARCHITECTURE 7.2).
 #[derive(Debug, Clone)]
@@ -296,6 +330,8 @@ pub(crate) enum Done {
     Claimed,
     /// A claim for this assignee.
     ClaimedBy(String),
+    /// No claim: the bead is free.
+    Released,
     Status(BeadStatus),
     Closed,
     Reopened,
@@ -315,6 +351,7 @@ impl Done {
                 detail.status == BeadStatus::InProgress
                     && detail.assignee.as_deref() == Some(assignee.as_str())
             }
+            Self::Released => is_free(detail.status, detail.assignee.as_deref()),
             Self::Status(status) => detail.status == *status,
             Self::Closed => detail.status == BeadStatus::Closed,
             Self::Reopened => detail.status != BeadStatus::Closed,
@@ -462,6 +499,33 @@ mod tests {
         );
         assert_eq!(client.0.calls(FakeOp::Show), shows, "no read");
         assert_eq!(client.0.calls(FakeOp::ClaimUnassigned), 0);
+    }
+
+    #[tokio::test]
+    async fn default_release_claim_changes_only_a_claim_of_the_assignee() {
+        let claimed = |id: &str, assignee: &str| {
+            let mut bead = bead(id, id);
+            bead.status = BeadStatus::InProgress;
+            bead.assignee = Some(assignee.to_owned());
+            bead
+        };
+        let mut closed = claimed("x-3", "alice");
+        closed.status = BeadStatus::Closed;
+        let client = Plain(FakeBeadsClient::with_beads(vec![
+            claimed("x-1", "alice"),
+            claimed("x-2", "bob"),
+            closed,
+            bead("x-4", "Free"),
+        ]));
+        for other in ["x-2", "x-3", "x-4"] {
+            let result = client.release_claim(&BeadId::from(other), "alice").await;
+            assert_eq!(result, Ok(false), "{other}");
+        }
+        assert_eq!(client.0.calls(FakeOp::Edit), 0);
+        let id = BeadId::from("x-1");
+        assert_eq!(client.release_claim(&id, " alice ").await, Ok(true));
+        let shown = client.show(&id).await.unwrap();
+        assert!(is_free(shown.status, shown.assignee.as_deref()));
     }
 
     #[tokio::test]

@@ -543,6 +543,8 @@ mod tests {
             coordinator: RunAgent::default(),
             coordinator_session: Some(coordinator.to_owned()),
             coordinator_start: None,
+            coordinator_intent: None,
+            replaced: Vec::new(),
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),

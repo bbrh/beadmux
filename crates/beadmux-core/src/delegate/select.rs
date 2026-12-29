@@ -339,17 +339,7 @@ pub fn select(input: &SelectInput<'_>) -> Selection {
         (_, RunState::Paused) => Some(HoldReason::RunPaused),
         (RunMode::Implement, RunState::Active) => None,
     };
-    // The areas in use: the area and the bead that has it.
-    let mut in_use: BTreeMap<&str, &str> = BTreeMap::new();
-    for (id, entry) in &run.beads {
-        if entry.state == BeadState::Running
-            && let Some(bead) = by_id.get(id.as_str())
-        {
-            for area in areas(bead) {
-                in_use.entry(area).or_insert(bead.id.as_str());
-            }
-        }
-    }
+    let mut in_use = areas_in_use(run, input.beads);
     let max_workers = usize::from(run.limits.max_workers);
     let running = run.running();
     for bead in scope {
@@ -357,17 +347,9 @@ pub fn select(input: &SelectInput<'_>) -> Selection {
         if !input.wanted.is_empty() && !input.wanted.iter().any(|wanted| wanted == id) {
             continue;
         }
-        let overlap = || {
-            areas(bead).find_map(|area| {
-                in_use.get(area).map(|with| HoldReason::Overlap {
-                    with: (*with).to_owned(),
-                    area: area.to_owned(),
-                })
-            })
-        };
         let reason = own_reason(bead, input, &by_id)
             .or_else(|| stop.clone())
-            .or_else(overlap)
+            .or_else(|| overlap_in(&in_use, bead))
             .or_else(|| {
                 (running + selection.starts.len() >= max_workers).then_some(HoldReason::NoSlot {
                     max_workers: run.limits.max_workers,
@@ -393,6 +375,35 @@ pub fn select(input: &SelectInput<'_>) -> Selection {
         }
     }
     selection
+}
+
+/// The areas of the beads in the state `running`: the area and the bead that
+/// has it.
+fn areas_in_use<'a>(run: &RunRecord, beads: &'a [Bead]) -> BTreeMap<&'a str, &'a str> {
+    let mut in_use = BTreeMap::new();
+    let is_running = |id: &str| run.beads.get(id).map(|e| e.state) == Some(BeadState::Running);
+    for bead in beads.iter().filter(|bead| is_running(bead.id.as_str())) {
+        for area in areas(bead) {
+            in_use.entry(area).or_insert(bead.id.as_str());
+        }
+    }
+    in_use
+}
+
+fn overlap_in(in_use: &BTreeMap<&str, &str>, bead: &Bead) -> Option<HoldReason> {
+    areas(bead).find_map(|area| {
+        in_use.get(area).map(|with| HoldReason::Overlap {
+            with: (*with).to_owned(),
+            area: area.to_owned(),
+        })
+    })
+}
+
+/// The reason to hold the bead `id` because a bead in the state `running`
+/// works in the same area. The caller asks for a bead in another state.
+pub(super) fn overlap(run: &RunRecord, beads: &[Bead], id: &str) -> Option<HoldReason> {
+    let bead = beads.iter().find(|bead| bead.id.as_str() == id)?;
+    overlap_in(&areas_in_use(run, beads), bead)
 }
 
 fn attempts(run: &RunRecord, id: &str) -> u8 {
@@ -534,6 +545,8 @@ mod tests {
             coordinator: RunAgent::default(),
             coordinator_session: Some("bdm-root-repo".to_owned()),
             coordinator_start: None,
+            coordinator_intent: None,
+            replaced: Vec::new(),
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),

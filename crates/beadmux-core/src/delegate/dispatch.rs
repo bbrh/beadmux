@@ -25,17 +25,22 @@
 //! process that stops leaves an intent for each external action that it
 //! possibly did.
 //!
+//! The coordinator and the operator can do the steps, and only the operator
+//! does a takeover ([`StepCaller`]). The recovery after a crash is in
+//! [`super::recover`].
+//!
 //! The machine is behind the trait [`WorkerHost`]: git, tmux and the agent
 //! sessions. The binary implements it with the runtime, and the tests use
 //! a fake.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use beadmux_beads::{BeadDetail, BeadEdit, BeadId, BeadStatus, BeadsClient};
+use beadmux_beads::{BeadDetail, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, Utc};
 
+use super::caller::{StepCaller, load_for_coordinator};
 use super::deliver::DeliverPart;
 use super::git_facts::{GitFacts, GitQuery};
 use super::handoff::one_line;
@@ -43,7 +48,7 @@ use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use super::reconcile::SeenSession;
 use super::run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, CheckOutcome, RunMode,
-    RunRecord, RunState, RunStore, SessionIdentity,
+    RunRecord, RunState, RunStore, SessionIdentity, StepLock,
 };
 use super::select::{
     Held, HoldReason, Prerequisite, SelectInput, Selection, Start, scope_beads, select,
@@ -72,6 +77,47 @@ pub struct WorkerRequest<'a> {
     pub attempt: u8,
     /// Where the worktree of the worker starts.
     pub start_point: &'a StartPoint,
+}
+
+/// The inputs of the restart of one worker.
+#[derive(Debug, Clone, Copy)]
+pub struct RestartRequest<'a> {
+    /// The run. Its claimant has the bead.
+    pub run: &'a RunRecord,
+    /// The bead from `bd show`.
+    pub bead: &'a BeadDetail,
+    /// The session of the worker that is gone.
+    pub gone: &'a SessionIdentity,
+    /// The worktree of that worker.
+    pub worktree: &'a Path,
+    /// The branch of the worktree.
+    pub branch: &'a str,
+    /// The head commit of the branch. A branch at another commit must give an
+    /// error before a session starts.
+    pub head: &'a str,
+    /// The commit where the work on the bead started.
+    pub base_commit: &'a str,
+}
+
+/// A restart that did not work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartError {
+    /// The cause.
+    pub reason: String,
+    /// The new session, when one started and then ended.
+    pub session: Option<SessionIdentity>,
+}
+
+/// The inputs of the check of a worker that the run did not record.
+#[derive(Debug, Clone, Copy)]
+pub struct AdoptRequest<'a> {
+    /// The bead id.
+    pub bead: &'a str,
+    /// The session.
+    pub session: &'a SessionIdentity,
+    /// Where its worktree had to start. `None`: a restart in the worktree of
+    /// an earlier worker, which has the commits of that worker.
+    pub start_point: Option<&'a StartPoint>,
 }
 
 /// A worker that started.
@@ -114,6 +160,34 @@ pub trait WorkerHost: Sync {
         &self,
         request: WorkerRequest<'_>,
     ) -> impl Future<Output = std::result::Result<Launched, String>> + Send;
+
+    /// Starts a worker again in the worktree and on the branch of a worker
+    /// that is gone. It makes, moves and cleans no worktree, and it changes no
+    /// file, commit or branch.
+    fn restart(
+        &self,
+        request: RestartRequest<'_>,
+    ) -> impl Future<Output = std::result::Result<Launched, RestartError>> + Send;
+
+    /// Does the checks of [`WorkerHost::launch`] for a worker that started
+    /// before a crash. It changes nothing and stops no session. `Err` gives
+    /// the reason why the session cannot be a worker of the run.
+    fn check_adoption(
+        &self,
+        request: AdoptRequest<'_>,
+    ) -> impl Future<Output = std::result::Result<Launched, String>> + Send;
+
+    /// Starts a coordinator session for `run` in the project root. It does
+    /// not wait for a command of the coordinator: such a command waits for
+    /// the step lock, which the caller holds. `Err` gives the reason.
+    fn start_coordinator(
+        &self,
+        run: &RunRecord,
+    ) -> impl Future<Output = std::result::Result<SessionIdentity, String>> + Send;
+
+    /// Waits a short time after the start of the session `session`. Gives its
+    /// status when the agent exited.
+    fn exited_at_once(&self, session: &str) -> impl Future<Output = Option<String>> + Send;
 
     /// The facts of the agent session `session`.
     fn facts(&self, session: &str) -> impl Future<Output = SessionFacts> + Send;
@@ -255,6 +329,8 @@ pub struct Steps<'a, H> {
     pub beads: &'a dyn BeadsClient,
     /// The machine.
     pub host: &'a H,
+    /// Who asks for the steps.
+    pub caller: &'a StepCaller,
 }
 
 impl<H> Clone for Steps<'_, H> {
@@ -266,6 +342,32 @@ impl<H> Clone for Steps<'_, H> {
 impl<H> Copy for Steps<'_, H> {}
 
 impl<H: WorkerHost> Steps<'_, H> {
+    /// Takes the step lock of the run `id`, and reads the run for the step
+    /// `what` of the coordinator or of the operator.
+    async fn begin(
+        &self,
+        id: &str,
+        what: &'static str,
+        now: DateTime<Utc>,
+    ) -> Result<(StepLock, RunRecord)> {
+        let lock = self.store.lock_steps_async(id).await?;
+        let run = load_for_coordinator(self.store, id, &lock, self.caller, what, now).await?;
+        Ok((lock, run))
+    }
+
+    /// Takes the step lock of the run `id`, and reads the run for the step
+    /// `what` of the operator.
+    pub(super) async fn begin_operator(
+        &self,
+        id: &str,
+        what: &'static str,
+    ) -> Result<(StepLock, RunRecord)> {
+        self.caller.check_operator(what)?;
+        let lock = self.store.lock_steps_async(id).await?;
+        let run = self.store.load_async(id).await?;
+        Ok((lock, run))
+    }
+
     /// Starts workers on the beads of the run `id` that can start now. With
     /// `wanted`, only these beads start. See the order in the module docs.
     ///
@@ -277,8 +379,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         wanted: &[String],
         now: DateTime<Utc>,
     ) -> Result<DispatchReport> {
-        let _steps = self.store.lock_steps_async(id).await?;
-        let run = self.store.load_async(id).await?;
+        let (_steps, run) = self.begin(id, "start workers", now).await?;
         check_can_start(&run)?;
         let selection = self.selection(&run, wanted).await?;
         let mut report = DispatchReport {
@@ -328,8 +429,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         note: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<VerifyReport> {
-        let _steps = self.store.lock_steps_async(id).await?;
-        let run = self.store.load_async(id).await?;
+        let (_steps, run) = self.begin(id, "record a check", now).await?;
         check_implement(&run)?;
         check_not_ended(&run)?;
         let entry = entry_in(&run, bead, &[BeadState::Running], "verify")?;
@@ -404,8 +504,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         prompt: &str,
         now: DateTime<Utc>,
     ) -> Result<RetryReport> {
-        let _steps = self.store.lock_steps_async(id).await?;
-        let run = self.store.load_async(id).await?;
+        let (_steps, run) = self.begin(id, "send a retry", now).await?;
         check_can_start(&run)?;
         let states = [BeadState::Running, BeadState::Failed];
         let entry = entry_in(&run, bead, &states, "retry")?;
@@ -476,7 +575,8 @@ impl<H: WorkerHost> Steps<'_, H> {
 
     /// Gives the bead `bead` of the run `id` to the operator, with the
     /// reason `note`. The run does not start or retry the bead again. The
-    /// bead must be in the scope of the run.
+    /// bead must be in the scope of the run. A verified bead and a bead that
+    /// the operator took over give [`DelegateError::WrongState`].
     pub async fn escalate(
         &self,
         id: &str,
@@ -484,17 +584,18 @@ impl<H: WorkerHost> Steps<'_, H> {
         note: String,
         now: DateTime<Utc>,
     ) -> Result<RunRecord> {
-        let note = Some(note);
-        self.mark(id, bead, BeadState::Escalated, note, "escalate", now)
-            .await
+        let (_steps, run) = self.begin(id, "escalate a bead", now).await?;
+        let (state, note) = (BeadState::Escalated, Some(note));
+        self.mark(&run, bead, state, note, "escalate", now).await
     }
 
     /// The operator takes the bead `bead` of the run `id` over. The run
     /// does not touch the bead again. The worker session, the worktree and
     /// the claim stay as they are. The bead must be in the scope of the
-    /// run.
+    /// run. A second takeover changes nothing. Only the operator can do this.
     pub async fn takeover(&self, id: &str, bead: &str, now: DateTime<Utc>) -> Result<RunRecord> {
-        self.mark(id, bead, BeadState::Manual, None, "takeover", now)
+        let (_steps, run) = self.begin_operator(id, "take a bead over").await?;
+        self.mark(&run, bead, BeadState::Manual, None, "takeover", now)
             .await
     }
 
@@ -644,7 +745,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let point = match self.host.start_point(&start.bead, &start.after).await {
             Ok(point) => point,
             Err(StartPointError::Hold(reason)) => {
-                let note = self.with_release(&bead_id, reason).await;
+                let note = self.with_release(run, &start.bead, reason).await;
                 let (stored, at) = (Some(note.clone()), self.host.now());
                 self.change_entry(&run.id, &start.bead, now, move |entry| {
                     entry.state = BeadState::Escalated;
@@ -667,11 +768,19 @@ impl<H: WorkerHost> Steps<'_, H> {
             }
         };
         let (attempt, at) = (start.attempt, self.host.now());
+        // An adoption after a crash needs the start point.
+        let base = match &point {
+            StartPoint::Base => None,
+            StartPoint::Branch { commit, .. } => Some(commit.clone()),
+        };
         self.change_entry(&run.id, &start.bead, now, move |entry| {
             entry.attempts = attempt;
             entry.session = None;
             entry.commit = None;
             enter(entry, AttemptPhase::Launching, at);
+            if let Some(attempt) = entry.history.last_mut() {
+                attempt.base_commit = base;
+            }
         })
         .await?;
         let request = WorkerRequest {
@@ -682,21 +791,8 @@ impl<H: WorkerHost> Steps<'_, H> {
         };
         match self.host.launch(request).await {
             Ok(worker) => {
-                let (stored, at) = (worker.clone(), self.host.now());
-                self.change_entry(&run.id, &start.bead, now, move |entry| {
-                    entry.session = Some(stored.session.name.clone());
-                    entry.sessions.push(stored.session.name.clone());
-                    entry.worktree = stored.worktree.clone();
-                    entry.branch = stored.branch.clone();
-                    if let Some(attempt) = entry.history.last_mut() {
-                        attempt.enter(AttemptPhase::Launched, at);
-                        attempt.session = Some(stored.session);
-                        attempt.worktree = stored.worktree;
-                        attempt.branch = stored.branch;
-                        attempt.base_commit = stored.base_commit;
-                    }
-                })
-                .await?;
+                self.record_worker(&run.id, &start.bead, &worker, now)
+                    .await?;
                 Ok(StartResult::Started(Started {
                     bead: start.bead.clone(),
                     attempt,
@@ -710,6 +806,32 @@ impl<H: WorkerHost> Steps<'_, H> {
         }
     }
 
+    /// Records the worker of the last attempt of `bead`: the phase is
+    /// `launched`.
+    pub(super) async fn record_worker(
+        &self,
+        id: &str,
+        bead: &str,
+        worker: &Launched,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let (stored, at) = (worker.clone(), self.host.now());
+        self.change_entry(id, bead, now, move |entry| {
+            entry.session = Some(stored.session.name.clone());
+            entry.sessions.push(stored.session.name.clone());
+            entry.worktree = stored.worktree.clone();
+            entry.branch = stored.branch.clone();
+            if let Some(attempt) = entry.history.last_mut() {
+                attempt.enter(AttemptPhase::Launched, at);
+                attempt.session = Some(stored.session);
+                attempt.worktree = stored.worktree;
+                attempt.branch = stored.branch;
+                attempt.base_commit = stored.base_commit;
+            }
+        })
+        .await
+    }
+
     /// Records a failed launch: releases the claim, counts the attempt and
     /// gives the state `failed`.
     async fn fail_start(
@@ -719,7 +841,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         reason: String,
         now: DateTime<Utc>,
     ) -> Result<StartResult> {
-        let note = self.with_release(&BeadId::new(&start.bead), reason).await;
+        let note = self.with_release(run, &start.bead, reason).await;
         let (attempt, stored, at) = (start.attempt, note.clone(), self.host.now());
         self.change_entry(&run.id, &start.bead, now, move |entry| {
             entry.state = BeadState::Failed;
@@ -777,16 +899,20 @@ impl<H: WorkerHost> Steps<'_, H> {
     }
 
     /// Releases the claim of the run on `bead`: the status `open` and no
-    /// assignee. Returns `reason`, with the problem of the release when it
+    /// assignee. `bd` changes nothing when the claimant does not have the
+    /// bead now. Returns `reason`, with the problem of the release when it
     /// failed.
-    async fn with_release(&self, bead: &BeadId, reason: String) -> String {
-        let edit = BeadEdit {
-            status: Some(BeadStatus::Open),
-            assignee: Some(String::new()),
-            ..BeadEdit::default()
-        };
-        match self.beads.edit(bead, &edit).await {
-            Ok(()) => reason,
+    async fn with_release(&self, run: &RunRecord, bead: &str, reason: String) -> String {
+        let released = self
+            .beads
+            .release_claim(&BeadId::new(bead), &run.claimant)
+            .await;
+        match released {
+            Ok(true) => reason,
+            Ok(false) => format!(
+                "{reason}. The run released no claim, because the bead changed in bd after the \
+                 claim"
+            ),
             Err(error) => {
                 tracing::warn!(%bead, %error, "cannot release the claim of a run");
                 format!("{reason}. The claim of the run stays, because bd failed: {error}")
@@ -835,24 +961,22 @@ impl<H: WorkerHost> Steps<'_, H> {
     }
 
     /// Sets the state `state` for a bead of the scope: the escalation and
-    /// the takeover.
+    /// the takeover. The caller holds the step lock.
     async fn mark(
         &self,
-        id: &str,
+        run: &RunRecord,
         bead: &str,
         state: BeadState,
         note: Option<String>,
         step: &'static str,
         now: DateTime<Utc>,
     ) -> Result<RunRecord> {
-        let _steps = self.store.lock_steps_async(id).await?;
-        let run = self.store.load_async(id).await?;
         if run.mode == RunMode::Deliver {
-            check_not_ended(&run)?;
+            check_not_ended(run)?;
             // Each bead of a deliver run is verified at the start, so the
             // state does not prevent the step.
-            let entry = self.entry_to_mark(&run, bead, step, now).await?;
-            self.change_entry(id, bead, now, move |stored| {
+            let entry = self.entry_to_mark(run, bead, step, now).await?;
+            self.change_entry(&run.id, bead, now, move |stored| {
                 *stored = BeadEntry {
                     state,
                     note,
@@ -860,10 +984,10 @@ impl<H: WorkerHost> Steps<'_, H> {
                 };
             })
             .await?;
-            return self.store.load_async(id).await;
+            return self.store.load_async(&run.id).await;
         }
-        check_implement(&run)?;
-        check_not_ended(&run)?;
+        check_implement(run)?;
+        check_not_ended(run)?;
         let beads = self.beads.list_all().await?;
         let in_scope = scope_beads(&run.scope, &beads)
             .iter()
@@ -873,17 +997,19 @@ impl<H: WorkerHost> Steps<'_, H> {
                 bead: bead.to_owned(),
             });
         }
-        if let Some(entry) = run.beads.get(bead)
-            && entry.state == BeadState::Verified
-        {
-            return Err(DelegateError::WrongState {
-                bead: bead.to_owned(),
-                state: entry.state,
-                step,
-            });
+        match run.beads.get(bead).map(|entry| entry.state) {
+            Some(BeadState::Manual) if state == BeadState::Manual => return Ok(run.clone()),
+            Some(found @ (BeadState::Verified | BeadState::Manual)) => {
+                return Err(DelegateError::WrongState {
+                    bead: bead.to_owned(),
+                    state: found,
+                    step,
+                });
+            }
+            _ => {}
         }
-        self.set_entry(id, bead, now, state, note).await?;
-        self.store.load_async(id).await
+        self.set_entry(&run.id, bead, now, state, note).await?;
+        self.store.load_async(&run.id).await
     }
 }
 
@@ -895,7 +1021,7 @@ enum StartResult {
 }
 
 /// Writes the phase `phase` of the last attempt of `entry`.
-fn enter(entry: &mut BeadEntry, phase: AttemptPhase, at: DateTime<Utc>) {
+pub(super) fn enter(entry: &mut BeadEntry, phase: AttemptPhase, at: DateTime<Utc>) {
     if let Some(attempt) = entry.history.last_mut() {
         attempt.enter(phase, at);
     }
@@ -941,14 +1067,17 @@ async fn set_run_state(
 /// Ends the run `id` with a handoff to the operator. `note` gives a reason
 /// when the run ends early, for example that the coordinator did not start.
 /// The step stops no session, removes no worktree and releases no claim. A
-/// run that is ended stays as it is.
+/// run that is ended stays as it is. The coordinator of the run and the
+/// operator can do this.
 pub async fn handoff(
     store: &RunStore,
+    caller: &StepCaller,
     id: &str,
     note: Option<String>,
     now: DateTime<Utc>,
 ) -> Result<RunRecord> {
-    let _steps = store.lock_steps_async(id).await?;
+    let steps = store.lock_steps_async(id).await?;
+    load_for_coordinator(store, id, &steps, caller, "end the run", now).await?;
     store
         .update_async(id, now, move |record| {
             if record.is_open() {
@@ -965,7 +1094,7 @@ pub async fn handoff(
 }
 
 /// Only an implement run has the steps of this module on a bead.
-fn check_implement(run: &RunRecord) -> Result<()> {
+pub(super) fn check_implement(run: &RunRecord) -> Result<()> {
     match run.mode {
         RunMode::Implement => Ok(()),
         RunMode::Plan => Err(DelegateError::PlanRun { id: run.id.clone() }),
@@ -973,7 +1102,7 @@ fn check_implement(run: &RunRecord) -> Result<()> {
     }
 }
 
-fn check_not_ended(run: &RunRecord) -> Result<()> {
+pub(super) fn check_not_ended(run: &RunRecord) -> Result<()> {
     match run.state {
         RunState::HandedOff => Err(DelegateError::RunEnded { id: run.id.clone() }),
         RunState::Active | RunState::Paused => Ok(()),
@@ -981,7 +1110,7 @@ fn check_not_ended(run: &RunRecord) -> Result<()> {
 }
 
 /// A dispatch and a retry need an implement run that is active.
-fn check_can_start(run: &RunRecord) -> Result<()> {
+pub(super) fn check_can_start(run: &RunRecord) -> Result<()> {
     check_implement(run)?;
     check_not_ended(run)?;
     match run.state {
@@ -1040,7 +1169,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead, dependency};
-    use beadmux_beads::{Bead, BeadsError, Comment, DepKind, NewBead, VersionInfo, WhereInfo};
+    use beadmux_beads::{
+        Bead, BeadEdit, BeadsError, Comment, DepKind, NewBead, VersionInfo, WhereInfo,
+    };
     use chrono::{TimeDelta, TimeZone};
     use tokio::sync::Notify;
 
@@ -1063,6 +1194,8 @@ mod tests {
         live: BTreeMap<String, String>,
         /// The beads whose launch fails.
         fail_launch: BTreeSet<String>,
+        /// Another person takes each bead whose launch fails.
+        take_failed: bool,
         /// The beads whose start point needs the operator.
         hold: BTreeMap<String, String>,
         /// The facts of each session.
@@ -1262,6 +1395,13 @@ mod tests {
             // The claim comes before the launch.
             assert_eq!(request.bead.status, BeadStatus::InProgress);
             assert_eq!(request.bead.assignee.as_deref(), Some(CLAIMANT));
+            if self.change(|state| state.take_failed && state.fail_launch.contains(&bead)) {
+                let edit = BeadEdit {
+                    assignee: Some("alice".to_owned()),
+                    ..BeadEdit::default()
+                };
+                self.beads.edit(&BeadId::new(&bead), &edit).await.unwrap();
+            }
             let point = request.start_point.clone();
             let identity = self.new_session(&session_of(&bead));
             let launched = self.change(|state| {
@@ -1287,6 +1427,31 @@ mod tests {
             });
             self.stop_here().await;
             launched
+        }
+
+        async fn restart(
+            &self,
+            request: RestartRequest<'_>,
+        ) -> std::result::Result<Launched, RestartError> {
+            panic!("a restart for {}", request.bead.id)
+        }
+
+        async fn check_adoption(
+            &self,
+            request: AdoptRequest<'_>,
+        ) -> std::result::Result<Launched, String> {
+            panic!("an adoption for {}", request.bead)
+        }
+
+        async fn start_coordinator(
+            &self,
+            run: &RunRecord,
+        ) -> std::result::Result<SessionIdentity, String> {
+            panic!("a coordinator for {}", run.id)
+        }
+
+        async fn exited_at_once(&self, session: &str) -> Option<String> {
+            panic!("a check of {session}")
         }
 
         async fn facts(&self, session: &str) -> SessionFacts {
@@ -1403,6 +1568,7 @@ mod tests {
                 store: &self.store,
                 beads: self.beads.as_ref(),
                 host: &self.host,
+                caller: &StepCaller::Operator,
             }
         }
 
@@ -1572,6 +1738,40 @@ mod tests {
         assert_eq!(entry.note.as_deref(), Some(ATTEMPTS_SPENT));
         let launches = world.host.launched();
         assert_eq!(launches.iter().filter(|bead| *bead == "x.1").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_launch_does_not_release_the_claim_of_another_person() {
+        let world = World::new(1, 2);
+        world.host.change(|state| {
+            state.take_failed = true;
+            state.fail_launch.insert("x.1".to_owned());
+        });
+        let report = world.dispatch().await;
+        let reason = &report.failed[0].reason;
+        assert!(reason.contains("The run released no claim"), "{reason}");
+        let detail = world.bead("x.1").await;
+        assert_eq!(detail.status, BeadStatus::InProgress);
+        assert_eq!(detail.assignee.as_deref(), Some("alice"));
+    }
+
+    #[tokio::test]
+    async fn the_intent_of_a_launch_has_the_commit_of_the_start_point() {
+        let world = World::new(1, 2);
+        world.dispatch().await;
+        world.worker_completes("x.1", "0123abc").await;
+        world.verify("x.1", passed("0123abc")).await.unwrap();
+        world.host.change(|state| state.stop = true);
+        let (steps, wanted) = (world.steps(), ["x.5".to_owned()]);
+        crash(
+            steps.dispatch(&world.run, &wanted, at(3)),
+            &world.host.stopped,
+        )
+        .await;
+        let entry = world.entry("x.5");
+        let attempt = entry.open_attempt().unwrap();
+        assert_eq!(attempt.phase, AttemptPhase::Launching);
+        assert_eq!(attempt.base_commit.as_deref(), Some("0123abc"));
     }
 
     #[tokio::test]
@@ -1910,7 +2110,7 @@ mod tests {
     async fn a_handoff_ends_the_run_and_changes_no_session_and_no_claim() {
         let world = World::new(2, 2);
         world.dispatch().await;
-        let ended = handoff(&world.store, &world.run, None, at(5))
+        let ended = handoff(&world.store, &StepCaller::Operator, &world.run, None, at(5))
             .await
             .unwrap();
         assert_eq!(ended.state, RunState::HandedOff);
@@ -1939,7 +2139,7 @@ mod tests {
         }
         // A second handoff changes nothing.
         let note = Some("again".to_owned());
-        let again = handoff(&world.store, &world.run, note, at(7))
+        let again = handoff(&world.store, &StepCaller::Operator, &world.run, note, at(7))
             .await
             .unwrap();
         assert_eq!(again, ended);
@@ -1981,7 +2181,7 @@ mod tests {
         assert_eq!(status.selection, Selection::default());
         // A plan run can pause and end.
         pause(&world.store, &world.run, at(2)).await.unwrap();
-        let ended = handoff(&world.store, &world.run, None, at(3))
+        let ended = handoff(&world.store, &StepCaller::Operator, &world.run, None, at(3))
             .await
             .unwrap();
         assert_eq!(ended.state, RunState::HandedOff);
@@ -2018,7 +2218,9 @@ mod tests {
         // A deliver run can pause, continue and end.
         pause(&world.store, run, at(2)).await.unwrap();
         resume(&world.store, run, at(3)).await.unwrap();
-        let ended = handoff(&world.store, run, None, at(4)).await.unwrap();
+        let ended = handoff(&world.store, &StepCaller::Operator, run, None, at(4))
+            .await
+            .unwrap();
         assert_eq!(ended.state, RunState::HandedOff);
     }
 

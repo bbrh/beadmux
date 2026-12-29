@@ -11,11 +11,17 @@ use chrono::{DateTime, TimeZone, Utc};
 use super::*;
 use crate::config::CheckConfig;
 use crate::decisions::memory::MemoryBackend;
-use crate::delegate::dispatch::{Checks, Launched, Steps, WorkerHost, WorkerRequest};
+use crate::delegate::caller::StepCaller;
+use crate::delegate::dispatch::{
+    AdoptRequest, Checks, Launched, RestartError, RestartRequest, Steps, WorkerHost, WorkerRequest,
+};
 use crate::delegate::git_facts::{GitFacts, GitQuery};
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerOutcome};
 use crate::delegate::reconcile::SeenSession;
-use crate::delegate::run::{BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunScope, RunStore};
+use crate::delegate::run::{
+    BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunRecord, RunScope, RunStore,
+    SessionIdentity,
+};
 use crate::delegate::select::Prerequisite;
 use crate::delegate::start_point::{StartPoint, StartPointError};
 use crate::session::model::AgentStatus;
@@ -115,6 +121,22 @@ impl WorkerHost for FakeHost {
     async fn facts(&self, session: &str) -> SessionFacts {
         self.change(|state| state.facts.get(session).cloned())
             .unwrap_or_else(SessionFacts::unknown)
+    }
+
+    async fn restart(&self, _: RestartRequest<'_>) -> std::result::Result<Launched, RestartError> {
+        panic!("a deliver run has no recovery");
+    }
+
+    async fn check_adoption(&self, _: AdoptRequest<'_>) -> HostResult<Launched> {
+        panic!("a deliver run has no recovery");
+    }
+
+    async fn start_coordinator(&self, _: &RunRecord) -> HostResult<SessionIdentity> {
+        panic!("the run has a coordinator");
+    }
+
+    async fn exited_at_once(&self, session: &str) -> Option<String> {
+        panic!("a check of {session}");
     }
 
     async fn sessions(&self) -> Option<Vec<SeenSession>> {
@@ -337,6 +359,7 @@ impl World {
             store: &self.runs,
             beads: &self.beads,
             host: &self.host,
+            caller: &StepCaller::Operator,
         }
     }
 

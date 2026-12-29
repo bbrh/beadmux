@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, bd_actor};
+use beadmux_beads::{Bead, BeadDetail, BeadId, BeadStatus, BeadsClient, bd_actor};
 use beadmux_core::agent::launch::check_validation;
 use beadmux_core::agent::root_lock::check_operator;
 use beadmux_core::config::CheckConfig;
@@ -28,21 +28,23 @@ use beadmux_core::delegate::deliver::{
     proposal_branch, publish_hooks, publish_remotes, reject, verified_beads,
 };
 use beadmux_core::delegate::{
-    ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, GitFacts, GitQuery, Launched,
-    MAX_SCOPE_BEADS, NewRun, Prerequisite, ResultState, RunAgent, RunLimits, RunMode, RunRecord,
-    RunScope, RunStatus, RunStore, SeenSession, SessionFacts, SessionIdentity, StartPoint,
-    StartPointError, Steps, VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, apply,
-    check_goal, check_plan_mode, check_worker_start, default_goal, first_prompt, handoff, one_line,
-    pause, prepare_start_point, preview, read_git_facts, read_proposal, resume, scope_beads,
-    scope_text, write_brief,
+    AdoptRequest, ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, GitFacts, GitQuery,
+    Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite, RestartError, RestartRequest, ResultState,
+    RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore, SeenSession,
+    SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps, VerifyReport,
+    WorkerHost, WorkerOutcome, WorkerRequest, apply, check_adopted_start, check_goal,
+    check_plan_mode, check_worker_start, default_goal, first_prompt, handoff, one_line, pause,
+    prepare_start_point, preview, read_git_facts, read_proposal, resume, scope_beads, scope_text,
+    write_brief,
 };
 use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
 use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::pull_request::SystemRunner;
-use beadmux_core::runtime::{Runtime, SessionView, StartOptions};
+use beadmux_core::runtime::{EarlierWork, Runtime, SessionView, StartOptions};
 use beadmux_core::worktree::{base_branch, review_base};
 use beadmux_core::{
-    AgentSession, BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, WorktreeState,
+    AgentSession, BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, SessionStore,
+    Worktree, WorktreeState,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -66,49 +68,55 @@ const TITLE_CHARS: usize = 100;
 pub const LATER_COMMITS: &str =
     "This also covers later commits of this proposal that you did not see.";
 
-/// Who runs a command of a delegated run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Caller {
-    /// The operator: a shell or the TUI, not an agent session.
-    Operator,
-    /// The coordinator session of the run.
-    Coordinator,
-    /// Another agent session, with its name.
-    Agent(String),
-    /// A process with a name in `BDM_SESSION` that is not an agent session
-    /// of this workspace. It is not the operator.
-    Unknown(String),
-}
-
 /// Gives the caller of a command of `run`. `pane` is the agent session whose
 /// pane runs this process. It comes before `caller`, the value of
-/// `BDM_SESSION`, which an agent can remove or change. `is_agent` tells if a
-/// name is an agent session of this workspace.
-pub fn caller_kind(
+/// `BDM_SESSION`, which an agent can remove or change. `session` is the
+/// identity of the agent session of this workspace with the name.
+///
+/// A session of a pane, or a name that `run` knows, without this identity is
+/// a session with an unknown identity. Another name is
+/// [`StepCaller::Unknown`].
+pub fn step_caller(
     pane: Option<&str>,
     caller: Option<&str>,
-    is_agent: impl Fn(&str) -> bool,
+    session: Option<SessionIdentity>,
     run: Option<&RunRecord>,
-) -> Caller {
+) -> StepCaller {
     let Some(name) = pane.or(caller) else {
-        return Caller::Operator;
+        return StepCaller::Operator;
     };
-    if run.and_then(|run| run.coordinator_session.as_deref()) == Some(name) {
-        Caller::Coordinator
-    } else if pane.is_some() || is_agent(name) {
-        Caller::Agent(name.to_owned())
-    } else {
-        Caller::Unknown(name.to_owned())
+    // Without a run reference, `asks` tells if the session is of the run.
+    let is_of_run = || run.is_some_and(|run| run.asks(None, Some(name)));
+    match session {
+        Some(identity) => StepCaller::Session(identity),
+        None if pane.is_some() || is_of_run() => {
+            StepCaller::Session(SessionIdentity::unknown(name))
+        }
+        None => StepCaller::Unknown(name.to_owned()),
     }
 }
 
-/// The refusal of a caller with the unknown session `name` in `BDM_SESSION`.
-/// `who` can do `what`.
-fn unknown_caller(who: &str, what: &str, name: &str) -> String {
-    format!(
-        "only {who} can {what}. BDM_SESSION has the name {name:?}, and bdm knows no agent \
-         session with this name in this workspace"
-    )
+/// The identity of the agent session `name` of this workspace. Without the
+/// runtime, the session records in `sessions` give the identity. `bdm` then
+/// cannot tell an agent session from another name, so a name without a record
+/// is a session with an unknown identity. Records that `bdm` cannot read are
+/// an error.
+async fn session_identity(
+    runtime: Option<&Runtime>,
+    sessions: &SessionStore,
+    name: &str,
+) -> beadmux_core::Result<Option<SessionIdentity>> {
+    let Some(runtime) = runtime else {
+        let records = sessions.load_async().await?;
+        let record = records.iter().find(|record| record.name == name);
+        let identity = record.map(SessionIdentity::of);
+        return Ok(Some(
+            identity.unwrap_or_else(|| SessionIdentity::unknown(name)),
+        ));
+    };
+    let view = runtime.find_session(name);
+    let view = view.filter(|view| view.session.name == name);
+    Ok(view.map(|view| SessionIdentity::of(&view.session)))
 }
 
 /// What a start command starts, for [`guard`].
@@ -123,7 +131,9 @@ pub enum StartKind {
 }
 
 /// The guard of `bdm start` and `bdm review` for the coordinator of the
-/// run `open` that is not ended. `caller` is the value of `BDM_SESSION`.
+/// run `open` that is not ended. `caller` is the agent session of the command.
+/// A replaced coordinator, and a session that is possibly a coordinator, has
+/// the rules of the coordinator.
 ///
 /// - The coordinator of a plan run starts no session.
 /// - The coordinator of an implement run starts a worker only with
@@ -131,41 +141,48 @@ pub enum StartKind {
 /// - The coordinator of a deliver run starts a session only with `bdm
 ///   delegate review` and `bdm delegate check`.
 /// - A run whose coordinator session is not recorded holds each agent
-///   caller, because the caller can be the coordinator.
+///   caller, because the caller can be the coordinator. A run whose new
+///   coordinator is not recorded holds each caller that can be it.
 ///
 /// `Err` gives the reason of the refusal.
-pub fn guard(open: Option<&RunRecord>, caller: &str, kind: StartKind) -> Result<(), String> {
+pub fn guard(
+    open: Option<&RunRecord>,
+    caller: &SessionIdentity,
+    kind: StartKind,
+) -> Result<(), String> {
     let Some(run) = open else {
         return Ok(());
     };
     let id = &run.id;
-    match run.coordinator_session.as_deref() {
-        None => Err(format!(
-            "the delegated run {id} starts. An agent session starts no session until the \
-             coordinator of the run is known. If the start of the run stopped, the operator \
-             ends the run with `bdm delegate handoff`"
+    if run.coordinator_session.is_none() || run.is_possibly_new_coordinator(caller) {
+        return Err(format!(
+            "the delegated run {id} starts a coordinator. An agent session starts no session until \
+             the coordinator of the run is known. If the start stopped, the operator ends the run \
+             with `bdm delegate handoff`"
+        ));
+    }
+    if !run.is_possibly_coordinator(caller) {
+        return Ok(());
+    }
+    match (run.mode, kind) {
+        (RunMode::Plan, _) => Err(format!(
+            "the delegated run {id} is a plan run. Its coordinator starts no session"
         )),
-        Some(session) if session != caller => Ok(()),
-        Some(_) => match (run.mode, kind) {
-            (RunMode::Plan, _) => Err(format!(
-                "the delegated run {id} is a plan run. Its coordinator starts no session"
-            )),
-            // The other sessions of a deliver run are evidence, so the
-            // coordinator cannot start one with a manual command.
-            (RunMode::Deliver, _) => Err(format!(
-                "the delegated run {id} is a deliver run. Its coordinator starts a session only \
-                 with `bdm delegate review` and `bdm delegate check`"
-            )),
-            (RunMode::Implement, StartKind::Review) => Ok(()),
-            (RunMode::Implement, StartKind::Bead) => Err(format!(
-                "the coordinator of the delegated run {id} starts a worker only with \
-                 `bdm delegate dispatch`"
-            )),
-            (RunMode::Implement, StartKind::Project) => Err(format!(
-                "the coordinator of the delegated run {id} starts no project session. \
-                 A worker runs only in its own worktree"
-            )),
-        },
+        // The other sessions of a deliver run are evidence, so the
+        // coordinator cannot start one with a manual command.
+        (RunMode::Deliver, _) => Err(format!(
+            "the delegated run {id} is a deliver run. Its coordinator starts a session only \
+             with `bdm delegate review` and `bdm delegate check`"
+        )),
+        (RunMode::Implement, StartKind::Review) => Ok(()),
+        (RunMode::Implement, StartKind::Bead) => Err(format!(
+            "the coordinator of the delegated run {id} starts a worker only with \
+             `bdm delegate dispatch`"
+        )),
+        (RunMode::Implement, StartKind::Project) => Err(format!(
+            "the coordinator of the delegated run {id} starts no project session. \
+             A worker runs only in its own worktree"
+        )),
     }
 }
 
@@ -180,13 +197,14 @@ pub async fn guard_start(
     let Some(caller) = caller else {
         return Ok(());
     };
-    let open = open_run(ctx).await?;
-    guard(open.as_ref(), caller, kind).map_err(anyhow::Error::msg)
+    let (caller, open) = caller_and_run(ctx, caller).await?;
+    guard(open.as_ref(), &caller, kind).map_err(anyhow::Error::msg)
 }
 
 /// The guard of `bdm send` for the coordinator of the run `open` that is
-/// not ended. `caller` is the value of `BDM_SESSION`, and `target` is the
-/// session that gets the prompt.
+/// not ended. `caller` is the agent session of the command, and `target` is
+/// the session that gets the prompt. The callers that it holds are the callers
+/// of [`guard`].
 ///
 /// A prompt for a worker of the run goes through `bdm delegate retry`, so
 /// each prompt counts one attempt and the limit of attempts holds. In a
@@ -197,13 +215,13 @@ pub async fn guard_start(
 pub fn send_guard(
     open: Option<&RunRecord>,
     deliver: Option<&DeliverRecords>,
-    caller: &str,
+    caller: &SessionIdentity,
     target: &str,
 ) -> Result<(), String> {
     let Some(run) = open else {
         return Ok(());
     };
-    if run.coordinator_session.as_deref() != Some(caller) {
+    if !run.is_possibly_coordinator(caller) && !run.is_possibly_new_coordinator(caller) {
         return Ok(());
     }
     if run.mode == RunMode::Deliver {
@@ -263,7 +281,7 @@ pub async fn guard_send(
     let Some(caller) = caller else {
         return Ok(());
     };
-    let open = open_run(ctx).await?;
+    let (caller, open) = caller_and_run(ctx, caller).await?;
     let mut records = DeliverRecords::default();
     if let Some(run) = open.as_ref().filter(|run| run.mode == RunMode::Deliver) {
         let store = RunStore::for_workspace(&ctx.paths, &ctx.workspace.path);
@@ -276,15 +294,43 @@ pub async fn guard_send(
             Err(error) => return Err(error.into()),
         };
     }
-    send_guard(open.as_ref(), Some(&records), caller, target).map_err(anyhow::Error::msg)
+    send_guard(open.as_ref(), Some(&records), &caller, target).map_err(anyhow::Error::msg)
 }
 
-/// The run of the workspace of `ctx` that is not ended.
-async fn open_run(ctx: &AppContext) -> anyhow::Result<Option<RunRecord>> {
-    RunStore::for_workspace(&ctx.paths, &ctx.workspace.path)
-        .open_run_async()
+/// The identity of the agent session `caller`, and the run of the workspace of
+/// `ctx` that is not ended.
+///
+/// A coordinator can run its first command before the process that started it
+/// records its identity. That process holds the step lock, so the function
+/// waits for the lock and then reads the run again.
+async fn caller_and_run(
+    ctx: &AppContext,
+    caller: &str,
+) -> anyhow::Result<(SessionIdentity, Option<RunRecord>)> {
+    let sessions = SessionStore::for_workspace(&ctx.paths, &ctx.workspace.path);
+    let caller = session_identity(ctx.runtime.as_ref(), &sessions, caller)
         .await
-        .context("cannot read the delegated runs")
+        .unwrap_or_else(|error| {
+            // The guards hold an unknown identity, so this permits nothing.
+            tracing::warn!(%error, "cannot read the session records");
+            None
+        })
+        .unwrap_or_else(|| SessionIdentity::unknown(caller));
+    let store = RunStore::for_workspace(&ctx.paths, &ctx.workspace.path);
+    let read = async || {
+        let open = store.open_run_async().await;
+        open.context("cannot read the delegated runs")
+    };
+    let open = read().await?;
+    match &open {
+        Some(run) if run.is_possibly_new_coordinator(&caller) => {
+            if let Err(error) = store.lock_steps_async(&run.id).await {
+                tracing::warn!(%error, "cannot wait for the start of a coordinator");
+            }
+            Ok((caller, read().await?))
+        }
+        _ => Ok((caller, open)),
+    }
 }
 
 /// What the operator asks for at the start of a run.
@@ -434,7 +480,7 @@ pub struct StartFacts<'a> {
     /// The run of the project that is not ended.
     pub open_run: Option<&'a RunRecord>,
     /// Who asks for the start.
-    pub caller: &'a Caller,
+    pub caller: &'a StepCaller,
     /// The `bd` actor of the operator.
     pub claimant: &'a str,
     /// Tells if an agent definition has this id.
@@ -529,7 +575,7 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
 /// new run. `open` is the run that is not ended.
 fn check_permitted(
     config: &Config,
-    caller: &Caller,
+    caller: &StepCaller,
     open: Option<&RunRecord>,
 ) -> Result<(), String> {
     if !config.delegate.enabled {
@@ -539,22 +585,8 @@ fn check_permitted(
                 .to_owned(),
         );
     }
-    match caller {
-        Caller::Operator => {}
-        Caller::Coordinator => {
-            return Err("only the operator can start a delegated run. \
-                 This command runs in the coordinator session of a run"
-                .to_owned());
-        }
-        Caller::Agent(name) => {
-            return Err(format!(
-                "only the operator can start a delegated run. This command runs in the agent session {name}"
-            ));
-        }
-        Caller::Unknown(name) => {
-            return Err(unknown_caller("the operator", START_RUN, name));
-        }
-    }
+    let operator = caller.check_operator(START_RUN);
+    operator.map_err(|error| error.to_string())?;
     match open {
         Some(run) => Err(DelegateError::RunOpen { id: run.id.clone() }.to_string()),
         None => Ok(()),
@@ -867,10 +899,16 @@ impl<'a> Delegation<'a> {
         RunStore::for_workspace(self.paths, self.workspace)
     }
 
-    /// Who runs this process, for a command of `run`. Without the runtime,
-    /// `bdm` cannot tell an agent session from another name, so each name
-    /// is an agent session.
-    pub async fn caller_of(&self, run: Option<&RunRecord>) -> anyhow::Result<Caller> {
+    /// Who runs this process, for a command of `run` ([`step_caller`]). When
+    /// `bdm` cannot find the agent pane, the caller is not known, and the
+    /// command stops. It also stops when `bdm` cannot read the session record
+    /// that proves the identity of the caller.
+    ///
+    /// A coordinator can run its first command before the process that started
+    /// it stored its session record and its identity. That process holds the
+    /// step lock, so the function waits for the lock and reads the identity
+    /// again. The caller must not hold the lock.
+    pub async fn caller_of(&self, run: Option<&RunRecord>) -> anyhow::Result<StepCaller> {
         let pane = match self.runtime {
             Some(runtime) => runtime
                 .session_of_this_process()
@@ -878,14 +916,51 @@ impl<'a> Delegation<'a> {
                 .context("cannot find the caller of this command")?,
             None => None,
         };
-        let is_agent = |name: &str| match self.runtime {
-            Some(runtime) => runtime
-                .find_session(name)
-                .is_some_and(|view| view.session.name == name),
-            None => true,
+        let sessions = SessionStore::for_workspace(self.paths, self.workspace);
+        let session = match pane.as_deref().or(self.caller.as_deref()) {
+            Some(name) => self.identity_of_caller(&sessions, name, run).await?,
+            None => None,
         };
         let caller = self.caller.as_deref();
-        Ok(caller_kind(pane.as_deref(), caller, is_agent, run))
+        Ok(step_caller(pane.as_deref(), caller, session, run))
+    }
+
+    /// The identity of the calling session `name` for [`Delegation::caller_of`].
+    async fn identity_of_caller(
+        &self,
+        sessions: &SessionStore,
+        name: &str,
+        run: Option<&RunRecord>,
+    ) -> anyhow::Result<Option<SessionIdentity>> {
+        let unknown = SessionIdentity::unknown(name);
+        let first = match session_identity(self.runtime, sessions, name).await {
+            Ok(identity) => identity,
+            // The name is sufficient for the coordinator of a deliver run.
+            Err(_) if run.is_some_and(|run| run.is_coordinator(&unknown)) => None,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("cannot find the session record of the caller {name} of this command")
+                });
+            }
+        };
+        let Some(run) = run else {
+            return Ok(first);
+        };
+        let seen = first.as_ref().unwrap_or(&unknown);
+        let starts = run.is_possibly_new_coordinator(seen);
+        let has_name = run.coordinator_session.as_deref() == Some(name);
+        if run.is_coordinator(seen) || !(starts || has_name) {
+            return Ok(first);
+        }
+        if starts {
+            drop(self.store().lock_steps_async(&run.id).await?);
+        }
+        if let Some(runtime) = self.runtime {
+            let refreshed = runtime.refresh().await;
+            refreshed.context("cannot read the agent sessions")?;
+        }
+        let again = session_identity(self.runtime, sessions, name).await;
+        again.context("cannot read the session records")
     }
 
     /// Refuses a caller that is not the operator. `what` names the command,
@@ -895,37 +970,16 @@ impl<'a> Delegation<'a> {
         &self,
         run: &RunRecord,
         what: &'static str,
-    ) -> anyhow::Result<()> {
-        match self.caller_of(Some(run)).await? {
-            Caller::Operator => Ok(check_operator(self.project_root, None, what).await?),
-            Caller::Coordinator => {
-                bail!("only the operator can {what}. This command runs in the coordinator session")
-            }
-            Caller::Agent(name) => {
-                bail!("only the operator can {what}. This command runs in the agent session {name}")
-            }
-            Caller::Unknown(name) => bail!(unknown_caller("the operator", what, &name)),
+    ) -> anyhow::Result<StepCaller> {
+        let caller = self.caller_of(Some(run)).await?;
+        if let StepCaller::Session(session) = &caller
+            && run.is_coordinator(session)
+        {
+            bail!("only the operator can {what}. This command runs in the coordinator session");
         }
-    }
-
-    /// Refuses a caller that is not the operator and not the coordinator of
-    /// `run`.
-    pub async fn require_coordinator(&self, run: &RunRecord, what: &str) -> anyhow::Result<()> {
-        match self.caller_of(Some(run)).await? {
-            Caller::Operator | Caller::Coordinator => Ok(()),
-            Caller::Agent(name) => bail!(
-                "only the coordinator of the delegated run {} or the operator can {what}. \
-                 This command runs in the agent session {name}",
-                run.id
-            ),
-            Caller::Unknown(name) => {
-                let who = format!(
-                    "the coordinator of the delegated run {} or the operator",
-                    run.id
-                );
-                bail!(unknown_caller(&who, what, &name))
-            }
-        }
+        caller.check_operator(what)?;
+        check_operator(self.project_root, None, what).await?;
+        Ok(caller)
     }
 
     /// Checks the start request `request` ([`check_start`]), and then the
@@ -934,7 +988,7 @@ impl<'a> Delegation<'a> {
     pub async fn plan_start(&self, request: &StartRequest) -> anyhow::Result<StartPlan> {
         let runtime = self.require_runtime()?;
         let caller = self.caller_of(None).await?;
-        if caller == Caller::Operator {
+        if caller == StepCaller::Operator {
             check_operator(self.project_root, None, START_RUN).await?;
         }
         let store = self.store();
@@ -1076,43 +1130,55 @@ impl<'a> Delegation<'a> {
     /// `size`. When the coordinator does not start, the run ends at once
     /// with a note, so the project has no run without a coordinator.
     pub async fn start(&self, plan: StartPlan, size: (u16, u16)) -> anyhow::Result<RunRecord> {
-        let runtime = self.require_runtime()?;
+        self.require_runtime()?;
         let store = self.store();
+        let caller = self.caller_of(None).await?;
         let now = Utc::now();
         let run = store.create_async(plan.new, now).await?;
+        let host = self.host(size);
         let started = async {
             if let Some(proposal) = plan.proposal {
                 let proposals = ProposalStore::new(&store);
                 proposals.create_async(&run, proposal, now).await?;
             }
-            start_coordinator(runtime, &store, &run, size).await
+            let steps = self.steps(&store, &host, &caller);
+            steps.start_coordinator(&run.id).await
         };
         match started.await {
             Ok(run) => Ok(run),
             Err(error) => {
-                let note = format!("The coordinator did not start: {error:#}");
-                if let Err(end) = handoff(&store, &run.id, Some(note), Utc::now()).await {
+                let note = Some(error.to_string());
+                if let Err(end) = handoff(&store, &caller, &run.id, note, Utc::now()).await {
                     tracing::warn!(run = run.id, %end, "cannot end a run without a coordinator");
                 }
-                Err(error.context(format!("the delegated run {} did not start", run.id)))
+                let text = format!("the delegated run {} did not start", run.id);
+                Err(anyhow::Error::from(error).context(text))
             }
         }
     }
 
-    /// The machine for the steps of `run`. A new worker gets the pane size
+    /// The machine for one step of a run. A new session gets the pane size
     /// `size`.
-    pub fn host(&self, run: &RunRecord, size: (u16, u16)) -> RuntimeHost<'a> {
+    pub fn host(&self, size: (u16, u16)) -> RuntimeHost<'a> {
         RuntimeHost {
             runtime: self.runtime,
             paths: self.paths,
             project_root: self.project_root,
             beads: self.beads,
             promote: &self.config.promote,
-            // A worker is a helper session of the coordinator (8.20), also
-            // when the operator runs the dispatch.
-            owner: run.coordinator_session.clone(),
+            store: self.store(),
             size,
+            owner: None,
             refreshed: OnceCell::new(),
+        }
+    }
+
+    /// [`Delegation::host`] for the review and validation sessions of `run`:
+    /// the coordinator is their owner.
+    fn host_of(&self, run: &RunRecord, size: (u16, u16)) -> RuntimeHost<'a> {
+        RuntimeHost {
+            owner: owner_of(run),
+            ..self.host(size)
         }
     }
 
@@ -1131,12 +1197,9 @@ impl<'a> Delegation<'a> {
                 },
             },
         };
-        let host = self.host(&run, (0, 0));
-        let steps = Steps {
-            store: &store,
-            beads: self.beads,
-            host: &host,
-        };
+        let host = self.host((0, 0));
+        // The status checks no caller.
+        let steps = self.steps(&store, &host, &StepCaller::Operator);
         if run.mode != RunMode::Deliver {
             return Ok(Some(steps.status(&run.id).await?));
         }
@@ -1187,22 +1250,19 @@ impl<'a> Delegation<'a> {
     /// run does not touch it again. Only the operator can do this.
     pub async fn takeover(&self, bead: &str) -> anyhow::Result<RunRecord> {
         let (store, run) = self.open_run().await?;
-        self.require_operator(&run, "take a bead over").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = Steps {
-            store: &store,
-            beads: self.beads,
-            host: &host,
-        };
+        let caller = self.require_operator(&run, "take a bead over").await?;
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         Ok(steps.takeover(&run.id, bead, Utc::now()).await?)
     }
 
     /// Gives the bead `bead` of the run of the project to the operator with
     /// the reason `reason`. The coordinator does this.
     pub async fn escalate(&self, bead: &str, reason: String) -> anyhow::Result<RunRecord> {
-        let (store, run) = self.coordinated("escalate a bead").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let (store, run) = self.open_run().await?;
+        let caller = self.caller_of(Some(&run)).await?;
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         Ok(steps.escalate(&run.id, bead, reason, Utc::now()).await?)
     }
 
@@ -1216,9 +1276,13 @@ impl<'a> Delegation<'a> {
         checks: Checks,
         note: Option<String>,
     ) -> anyhow::Result<(RunRecord, VerifyReport)> {
-        let (store, run) = self.coordinated("record a check").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let (store, run) = self.open_run().await?;
+        let caller = self.caller_of(Some(&run)).await?;
+        if run.mode == RunMode::Deliver {
+            caller.check_coordinator(&run, "record a check")?;
+        }
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         let now = Utc::now();
         let manual = run
             .beads
@@ -1246,23 +1310,30 @@ impl<'a> Delegation<'a> {
         Ok((run, report))
     }
 
-    /// The run of the project that is not ended, for a step of its
-    /// coordinator or of the operator. `what` names the step.
-    async fn coordinated(&self, what: &str) -> anyhow::Result<(RunStore, RunRecord)> {
+    /// The run of the project that is not ended and the caller, for a step
+    /// of a deliver run. The caller must be the coordinator of the run or the
+    /// operator. `what` names the step.
+    async fn coordinated(
+        &self,
+        what: &'static str,
+    ) -> anyhow::Result<(RunStore, RunRecord, StepCaller)> {
         let (store, run) = self.open_run().await?;
-        self.require_coordinator(&run, what).await?;
-        Ok((store, run))
+        let caller = self.caller_of(Some(&run)).await?;
+        caller.check_coordinator(&run, what)?;
+        Ok((store, run, caller))
     }
 
     fn steps<'s>(
         &'s self,
         store: &'s RunStore,
         host: &'s RuntimeHost<'a>,
+        caller: &'s StepCaller,
     ) -> Steps<'s, RuntimeHost<'a>> {
         Steps {
             store,
             beads: self.beads,
             host,
+            caller,
         }
     }
 
@@ -1280,7 +1351,7 @@ impl<'a> Delegation<'a> {
     /// Brings the verified commits of the deliver run of the project to its
     /// proposal branch.
     pub async fn integrate(&self) -> anyhow::Result<IntegrationReport> {
-        let (store, run) = self.coordinated("integrate the beads").await?;
+        let (store, run, _) = self.coordinated("integrate the beads").await?;
         let sessions = self.sessions().await?;
         let input = IntegrationInput {
             sessions: &sessions,
@@ -1293,34 +1364,34 @@ impl<'a> Delegation<'a> {
     /// Starts a review of the present head of the proposal with the agent
     /// that the operator chose at the start.
     pub async fn start_review(&self, size: (u16, u16)) -> anyhow::Result<ReviewEvidence> {
-        let (store, run) = self.coordinated("start a review").await?;
-        let host = self.host(&run, size);
-        let steps = self.steps(&store, &host);
+        let (store, run, caller) = self.coordinated("start a review").await?;
+        let host = self.host_of(&run, size);
+        let steps = self.steps(&store, &host, &caller);
         Ok(steps.start_review(&run.id, &run.worker, Utc::now()).await?)
     }
 
     /// Records the review session `session` that the run did not start, for
     /// example from `bdm review` of the operator.
     pub async fn record_review(&self, session: &str) -> anyhow::Result<ReviewEvidence> {
-        let (store, run) = self.coordinated("record a review").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let (store, run, caller) = self.coordinated("record a review").await?;
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         Ok(steps.record_review(&run.id, session, Utc::now()).await?)
     }
 
     /// Reads the result of the review session `session`.
     pub async fn complete_review(&self, session: &str) -> anyhow::Result<ReviewReport> {
-        let (store, run) = self.coordinated("complete a review").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let (store, run, caller) = self.coordinated("complete a review").await?;
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         Ok(steps.complete_review(&run.id, session, Utc::now()).await?)
     }
 
     /// Records a finding of the completed review `session`.
     pub async fn add_finding(&self, session: &str, new: NewFinding) -> anyhow::Result<Finding> {
-        let (store, run) = self.coordinated("record a finding").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let (store, run, caller) = self.coordinated("record a finding").await?;
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         let added = steps.record_findings(&run.id, session, vec![new], Utc::now());
         let added = added.await?.into_iter().next();
         added.context("bdm recorded no finding")
@@ -1332,9 +1403,9 @@ impl<'a> Delegation<'a> {
         finding: u32,
         change: FindingChange,
     ) -> anyhow::Result<Finding> {
-        let (store, run) = self.coordinated("answer a finding").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let (store, run, caller) = self.coordinated("answer a finding").await?;
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         let changed = steps.change_finding(&run.id, finding, change, Utc::now());
         Ok(changed.await?)
     }
@@ -1346,7 +1417,7 @@ impl<'a> Delegation<'a> {
         bead: &str,
         choice: FixChoice,
     ) -> anyhow::Result<(RunRecord, FixReport)> {
-        let (store, run) = self.coordinated("send a fix").await?;
+        let (store, run, caller) = self.coordinated("send a fix").await?;
         let hold = match choice.hold {
             Some((kind, decision)) => {
                 let bd = workspace_bd(self.config, self.workspace);
@@ -1361,26 +1432,26 @@ impl<'a> Delegation<'a> {
             hold,
             note: choice.note,
         };
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         let report = steps.fix(&run.id, bead, &request, Utc::now()).await?;
         Ok((run, report))
     }
 
     /// Starts a validation session for the present head of the proposal.
     pub async fn start_validation(&self, size: (u16, u16)) -> anyhow::Result<ValidationRun> {
-        let (store, run) = self.coordinated("start the checks").await?;
-        let host = self.host(&run, size);
-        let steps = self.steps(&store, &host);
+        let (store, run, caller) = self.coordinated("start the checks").await?;
+        let host = self.host_of(&run, size);
+        let steps = self.steps(&store, &host, &caller);
         let started = steps.start_validation(&run.id, &run.worker, self.checks(), Utc::now());
         Ok(started.await?)
     }
 
     /// Reads the results of the validation session `session`.
     pub async fn complete_validation(&self, session: &str) -> anyhow::Result<ValidationReport> {
-        let (store, run) = self.coordinated("record the checks").await?;
-        let host = self.host(&run, (0, 0));
-        let steps = self.steps(&store, &host);
+        let (store, run, caller) = self.coordinated("record the checks").await?;
+        let host = self.host((0, 0));
+        let steps = self.steps(&store, &host, &caller);
         let report = steps.complete_validation(&run.id, session, Utc::now());
         Ok(report.await?)
     }
@@ -1391,7 +1462,9 @@ impl<'a> Delegation<'a> {
     pub async fn summary(&self, id: Option<&str>) -> anyhow::Result<SummaryReport> {
         let store = self.store();
         let run = store.resolve_async(id).await?;
-        self.require_coordinator(&run, "write the summary").await?;
+        self.caller_of(Some(&run))
+            .await?
+            .check_coordinator(&run, "write the summary")?;
         let (sessions, checks) = (self.sessions().await?, self.checks());
         let input = PublishInput {
             checks: &checks,
@@ -1409,7 +1482,7 @@ impl<'a> Delegation<'a> {
     /// Publishes the ready proposal of the run of the project with the
     /// authorization of the operator from the start of the run.
     pub async fn publish(&self) -> anyhow::Result<PublishReport> {
-        let (store, run) = self.coordinated("publish the proposal").await?;
+        let (store, run, _) = self.coordinated("publish the proposal").await?;
         let (sessions, checks) = (self.sessions().await?, self.checks());
         let input = PublishInput {
             checks: &checks,
@@ -1450,8 +1523,8 @@ impl<'a> Delegation<'a> {
     /// `bd` or git.
     pub async fn handoff(&self) -> anyhow::Result<RunRecord> {
         let (store, run) = self.open_run().await?;
-        self.require_coordinator(&run, "end the run").await?;
-        Ok(handoff(&store, &run.id, None, Utc::now()).await?)
+        let caller = self.caller_of(Some(&run)).await?;
+        Ok(handoff(&store, &caller, &run.id, None, Utc::now()).await?)
     }
 
     /// The proposal of the plan run `run`: its text, and what an accept
@@ -1580,14 +1653,13 @@ impl DelegateEnv {
     }
 }
 
-/// Writes the brief file, starts the coordinator session of `run` and
-/// records its name.
+/// Writes the brief file and starts the coordinator session of `run`.
 async fn start_coordinator(
     runtime: &Runtime,
     store: &RunStore,
     run: &RunRecord,
     size: (u16, u16),
-) -> anyhow::Result<RunRecord> {
+) -> anyhow::Result<SessionIdentity> {
     let brief = write_brief(store, run).await?;
     let prompt = first_prompt(run, &brief)?;
     let agent = &run.coordinator;
@@ -1610,20 +1682,7 @@ async fn start_coordinator(
         unlock: false,
     };
     let view = runtime.start_project_session_with(options).await?;
-    let session = SessionIdentity::of(&view.session);
-    let name = view.session.name;
-    // Before the check of the agent: the guard of the start commands needs
-    // the name at once.
-    store
-        .update_async(&run.id, Utc::now(), move |record| {
-            record.set_coordinator(session);
-            Ok(())
-        })
-        .await?;
-    if let Some(status) = exited_at_once(runtime, &name).await {
-        bail!("the agent in {name} exited at once: {status}");
-    }
-    Ok(store.load_async(&run.id).await?)
+    Ok(SessionIdentity::of(&view.session))
 }
 
 /// Waits a short time. Returns the status of the session `name` when its
@@ -1637,8 +1696,27 @@ async fn exited_at_once(runtime: &Runtime, name: &str) -> Option<String> {
     (!view.is_live()).then(|| view.status.to_string())
 }
 
-/// The start options of a worker with the agent choice `worker`. No operator
-/// confirms the stage of a worker, so its record gets the stage `none`.
+/// What the first prompt of a worker shows. The run claimed the bead before.
+/// `earlier_work`: the worktree has the work of an earlier worker.
+fn worker_brief(bead: &BeadDetail, earlier_work: bool) -> BeadBrief {
+    BeadBrief {
+        title: bead.title.clone(),
+        issue_type: bead.issue_type.clone(),
+        content: Some(BeadContent {
+            description: bead.description.clone().unwrap_or_default(),
+            design: bead.design.clone().unwrap_or_default(),
+            acceptance_criteria: bead.acceptance_criteria.clone().unwrap_or_default(),
+            notes: bead.notes.clone().unwrap_or_default(),
+            comment_count: bead.comment_count,
+        }),
+        claimed: true,
+        earlier_work,
+    }
+}
+
+/// The start options of a worker with the agent choice `worker` and the owner
+/// `owner`. No operator confirms the stage of a worker, so its record gets the
+/// stage `none`.
 fn worker_options(
     worker: &RunAgent,
     size: (u16, u16),
@@ -1664,6 +1742,12 @@ fn worker_options(
         paths: values.paths,
         unlock: false,
     }
+}
+
+/// The owner of the workers of `run`. A worker is a helper session of the
+/// coordinator (8.20), also when the operator runs the step.
+fn owner_of(run: &RunRecord) -> Option<String> {
+    run.coordinator_session.clone()
 }
 
 /// The state of the result file in the result directory `dir`. It blocks
@@ -1695,8 +1779,10 @@ pub struct RuntimeHost<'a> {
     project_root: &'a Path,
     beads: &'a dyn BeadsClient,
     promote: &'a PromoteConfig,
-    owner: Option<String>,
+    store: RunStore,
     size: (u16, u16),
+    /// The owner of a review or validation session.
+    owner: Option<String>,
     /// The result of the refresh: false when it failed.
     refreshed: OnceCell<bool>,
 }
@@ -1753,22 +1839,14 @@ impl WorkerHost for RuntimeHost<'_> {
     async fn launch(&self, request: WorkerRequest<'_>) -> Result<Launched, String> {
         let runtime = self.runtime.ok_or("the agent runtime is not available")?;
         let detail = request.bead;
-        let brief = BeadBrief {
-            title: detail.title.clone(),
-            issue_type: detail.issue_type.clone(),
-            content: Some(BeadContent {
-                description: detail.description.clone().unwrap_or_default(),
-                design: detail.design.clone().unwrap_or_default(),
-                acceptance_criteria: detail.acceptance_criteria.clone().unwrap_or_default(),
-                notes: detail.notes.clone().unwrap_or_default(),
-                comment_count: detail.comment_count,
-            }),
-            // The dispatch claimed the bead before.
-            claimed: true,
-        };
+        let brief = worker_brief(detail, false);
         let values = self.start_values(&detail.id).await?;
-        let owner = self.owner.clone();
-        let options = worker_options(&request.run.worker, self.size, owner, values);
+        let options = worker_options(
+            &request.run.worker,
+            self.size,
+            owner_of(request.run),
+            values,
+        );
         let started = runtime
             .start_agent_with(detail.id.as_str(), &brief, options)
             .await
@@ -1815,6 +1893,94 @@ impl WorkerHost for RuntimeHost<'_> {
         })
     }
 
+    async fn restart(&self, request: RestartRequest<'_>) -> Result<Launched, RestartError> {
+        let failed = |reason: String| RestartError {
+            reason,
+            session: None,
+        };
+        let runtime = self.runtime;
+        let runtime =
+            runtime.ok_or_else(|| failed("the agent runtime is not available".to_owned()))?;
+        let (run, detail) = (request.run, request.bead);
+        let values = self.start_values(&detail.id).await.map_err(failed)?;
+        let options = worker_options(&run.worker, self.size, owner_of(run), values);
+        let earlier = EarlierWork {
+            session: request.gone.name.clone(),
+            worktree: Worktree {
+                path: request.worktree.to_path_buf(),
+                branch: request.branch.to_owned(),
+                chosen: false,
+            },
+            head: request.head.to_owned(),
+            start_commit: request.base_commit.to_owned(),
+        };
+        let brief = worker_brief(detail, true);
+        let started = runtime
+            .continue_agent_with(detail.id.as_str(), &brief, &earlier, options)
+            .await
+            .map_err(|error| failed(error.to_string()))?;
+        let identity = SessionIdentity::of(&started.view.session);
+        let name = identity.name.clone();
+        if let Some(status) = exited_at_once(runtime, &name).await {
+            return Err(RestartError {
+                reason: format!("the agent in {name} exited at once: {status}"),
+                session: Some(identity),
+            });
+        }
+        Ok(Launched {
+            session: identity,
+            worktree: Some(earlier.worktree.path),
+            branch: Some(earlier.worktree.branch),
+            base_commit: Some(earlier.start_commit),
+        })
+    }
+
+    async fn check_adoption(&self, request: AdoptRequest<'_>) -> Result<Launched, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        let name = &request.session.name;
+        let view = runtime.find_session(name).filter(|view| {
+            SessionIdentity::of(&view.session).is_same(request.session)
+                && view.session.bead_id == request.bead
+        });
+        let session = view
+            .ok_or_else(|| format!("the session {name} is gone"))?
+            .session;
+        let tree = session.worktree.as_ref();
+        let tree = tree.ok_or_else(|| format!("the session {name} has no worktree"))?;
+        if let Some(point) = request.start_point {
+            if let StartPoint::Branch { branch, .. } = point
+                && tree.branch != *branch
+            {
+                return Err(format!(
+                    "the session {name} has the branch {}, not the branch {branch} with the commit \
+                     of the blocker",
+                    tree.branch
+                ));
+            }
+            let start = session.start_commit.as_deref().unwrap_or_default();
+            check_adopted_start(self.project_root, &tree.path, start, point, session.base())
+                .await
+                .map_err(|error| format!("the session {name} cannot do its work: {error}"))?;
+        }
+        Ok(Launched {
+            session: request.session.clone(),
+            worktree: Some(tree.path.clone()),
+            branch: Some(tree.branch.clone()),
+            base_commit: session.start_commit.clone(),
+        })
+    }
+
+    async fn start_coordinator(&self, run: &RunRecord) -> Result<SessionIdentity, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        start_coordinator(runtime, &self.store, run, self.size)
+            .await
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    async fn exited_at_once(&self, session: &str) -> Option<String> {
+        exited_at_once(self.runtime?, session).await
+    }
+
     async fn facts(&self, session: &str) -> SessionFacts {
         let Some(runtime) = self.runtime else {
             return SessionFacts::unknown();
@@ -1858,6 +2024,7 @@ impl WorkerHost for RuntimeHost<'_> {
                 in_tmux: in_tmux.contains(&session.name),
                 ended_at: session.ended_at,
                 worktree: session.worktree.clone(),
+                is_review: session.is_review(),
             }
         });
         Some(seen.collect())
@@ -2185,8 +2352,8 @@ pub mod fixtures {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::{
-        Caller, DeliverFacts, DeliverOptions, DeliverSource, StartFacts, StartPlan, StartRequest,
-        check_start,
+        DeliverFacts, DeliverOptions, DeliverSource, StartFacts, StartPlan, StartRequest,
+        StepCaller, check_start,
     };
 
     pub fn now() -> DateTime<Utc> {
@@ -2216,6 +2383,8 @@ pub mod fixtures {
             coordinator: RunAgent::default(),
             coordinator_session: session.map(str::to_owned),
             coordinator_start: None,
+            coordinator_intent: None,
+            replaced: Vec::new(),
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),
@@ -2402,7 +2571,7 @@ pub mod fixtures {
                 bead("bdtest-hkd.2", "Session store"),
             ],
             open_run: None,
-            caller: &Caller::Operator,
+            caller: &StepCaller::Operator,
             claimant: "Operator",
             known_agent: &|_| true,
             deliver: Some(&deliver),
@@ -2617,7 +2786,7 @@ mod tests {
         config: Config,
         beads: Vec<Bead>,
         open_run: Option<RunRecord>,
-        caller: Caller,
+        caller: StepCaller,
         deliver: Option<DeliverFacts>,
     }
 
@@ -2627,7 +2796,7 @@ mod tests {
                 config: Config::default(),
                 beads: fixture(),
                 open_run: None,
-                caller: Caller::Operator,
+                caller: StepCaller::Operator,
                 deliver: None,
             }
         }
@@ -2758,7 +2927,10 @@ A plan run starts no worker.
     #[test]
     fn only_the_operator_starts_a_deliver_run_and_the_setting_turns_it_off() {
         let request = StartRequest::new(RunMode::Deliver);
-        for caller in [Caller::Coordinator, Caller::Agent("bdm-x_1".to_owned())] {
+        for caller in [
+            StepCaller::Session(session("bdm-x_1", 1)),
+            StepCaller::Unknown("other".to_owned()),
+        ] {
             let mut facts = deliver_facts(true);
             facts.caller = caller;
             let error = facts.check(&request).unwrap_err();
@@ -2787,11 +2959,10 @@ A plan run starts no worker.
 
         for (caller, part) in [
             (
-                Caller::Agent("bdm-x_1".to_owned()),
+                StepCaller::Session(session("bdm-x_1", 1)),
                 "the agent session bdm-x_1",
             ),
-            (Caller::Coordinator, "the coordinator session"),
-            (Caller::Unknown("other".to_owned()), "BDM_SESSION"),
+            (StepCaller::Unknown("other".to_owned()), "BDM_SESSION"),
         ] {
             let mut facts = Facts::new();
             facts.caller = caller;
@@ -2893,103 +3064,219 @@ A plan run starts no worker.
         assert!(error.contains("The limit is 50"), "{error}");
     }
 
+    /// The session `name` that started `minute` minutes after the run.
+    fn session(name: &str, minute: i64) -> SessionIdentity {
+        SessionIdentity {
+            name: name.to_owned(),
+            started_at: Some(now() + chrono::TimeDelta::minutes(minute)),
+            resume_id: None,
+        }
+    }
+
+    /// A run whose coordinator is [`coordinator`].
+    fn coordinated(mode: RunMode) -> RunRecord {
+        let mut run = run(mode, None);
+        run.set_coordinator(coordinator());
+        run
+    }
+
+    fn coordinator() -> SessionIdentity {
+        session("bdm-root-repo", 1)
+    }
+
     #[test]
-    fn the_caller_is_the_operator_the_coordinator_or_another_agent() {
-        let implement = run(RunMode::Implement, Some("bdm-root-repo"));
-        let is_agent = |name: &str| name.starts_with("bdm-");
+    fn the_caller_is_the_operator_or_a_session_with_its_identity() {
+        let mut implement = coordinated(RunMode::Implement);
+        implement.set_coordinator(session("bdm-root-repo-2", 5));
+        let find = |name: &str| (name == "bdm-x_1").then(|| session(name, 2));
+        let caller =
+            |name: Option<&str>| step_caller(None, name, name.and_then(find), Some(&implement));
+        assert_eq!(caller(None), StepCaller::Operator);
         assert_eq!(
-            caller_kind(None, None, is_agent, Some(&implement)),
-            Caller::Operator
+            caller(Some("bdm-x_1")),
+            StepCaller::Session(session("bdm-x_1", 2))
         );
+        // A name without an agent session is not the operator.
         assert_eq!(
-            caller_kind(None, Some("bdm-root-repo"), is_agent, Some(&implement)),
-            Caller::Coordinator
+            caller(Some("other")),
+            StepCaller::Unknown("other".to_owned())
         );
-        assert_eq!(
-            caller_kind(None, Some("bdm-x_1"), is_agent, Some(&implement)),
-            Caller::Agent("bdm-x_1".to_owned())
-        );
-        assert_eq!(
-            caller_kind(None, Some("other"), is_agent, Some(&implement)),
-            Caller::Unknown("other".to_owned())
-        );
+        // A coordinator without a session record is not the operator, also
+        // after its replacement.
+        for name in ["bdm-root-repo", "bdm-root-repo-2"] {
+            let unknown = StepCaller::Session(SessionIdentity::unknown(name));
+            assert_eq!(caller(Some(name)), unknown);
+        }
         // The pane gives the caller, not BDM_SESSION.
-        for caller in [None, Some("bdm-root-repo"), Some("other")] {
+        for env in [None, Some("bdm-root-repo-2"), Some("other")] {
             assert_eq!(
-                caller_kind(Some("bdm-x_1"), caller, is_agent, Some(&implement)),
-                Caller::Agent("bdm-x_1".to_owned())
+                step_caller(Some("bdm-x_1"), env, find("bdm-x_1"), Some(&implement)),
+                StepCaller::Session(session("bdm-x_1", 2))
             );
         }
+        let gone = step_caller(Some("bdm-gone"), None, None, Some(&implement));
         assert_eq!(
-            caller_kind(Some("bdm-root-repo"), None, is_agent, Some(&implement)),
-            Caller::Coordinator
+            gone,
+            StepCaller::Session(SessionIdentity::unknown("bdm-gone"))
         );
-        // Without a run, a project session is only an agent.
         assert_eq!(
-            caller_kind(None, Some("bdm-root-repo"), is_agent, None),
-            Caller::Agent("bdm-root-repo".to_owned())
+            step_caller(None, Some("bdm-root-repo"), None, None),
+            StepCaller::Unknown("bdm-root-repo".to_owned())
         );
+    }
+
+    /// The first command of a coordinator can come before its session record.
+    #[tokio::test]
+    async fn the_caller_waits_for_the_record_of_a_coordinator_that_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let config = Config::default();
+        let paths = Paths::new(dir.path().join("config"), dir.path().join("data"));
+        let client = beadmux_beads::fake::FakeBeadsClient::with_beads(Vec::new());
+        let workspace = root.join(".beads");
+        let delegation = Delegation {
+            config: &config,
+            paths: &paths,
+            workspace: &workspace,
+            project_root: &root,
+            beads: &client,
+            runtime: None,
+            caller: Some("bdm-root-repo".to_owned()),
+        };
+        let store = delegation.store();
+        let new = beadmux_core::delegate::NewRun {
+            mode: RunMode::Plan,
+            source_run: None,
+            goal: "Go.".to_owned(),
+            scope: RunScope {
+                epic: None,
+                beads: vec!["x.1".to_owned()],
+            },
+            limits: RunLimits {
+                max_workers: 1,
+                max_attempts: 1,
+            },
+            coordinator: RunAgent::default(),
+            worker: RunAgent::default(),
+            claimant: "Operator".to_owned(),
+            project_root: root.clone(),
+        };
+        let run = store.create(new, now()).unwrap();
+        // The process that starts the coordinator.
+        let lock = store.lock_steps_async(&run.id).await.unwrap();
+        let mut command = std::pin::pin!(delegation.caller_of(Some(&run)));
+        let short = std::time::Duration::from_millis(200);
+        let early = tokio::time::timeout(short, &mut command).await;
+        assert!(early.is_err(), "the command did not wait");
+        let record: beadmux_core::AgentSession = serde_json::from_value(serde_json::json!({
+            "name": "bdm-root-repo", "bead_id": "", "agent": "claude",
+            "agent_session_id": null, "workdir": root, "created_at": now(),
+        }))
+        .unwrap();
+        let identity = SessionIdentity::of(&record);
+        let sessions = SessionStore::for_workspace(&paths, &workspace);
+        sessions.update(|all| all.push(record)).unwrap();
+        let recorded = identity.clone();
+        let set = move |run: &mut RunRecord| {
+            run.set_coordinator(recorded);
+            Ok(())
+        };
+        store.update(&run.id, now(), set).unwrap();
+        drop(lock);
+        let caller = command.await.unwrap();
+        assert_eq!(caller, StepCaller::Session(identity));
+        let run = store.load(&run.id).unwrap();
+        caller.check_coordinator(&run, "give a proposal").unwrap();
     }
 
     #[test]
     fn the_guard_holds_only_the_coordinator_of_an_open_run() {
-        let coordinator = "bdm-root-repo";
+        let coordinator = coordinator();
         let kinds = [StartKind::Bead, StartKind::Project, StartKind::Review];
         // No run: each start passes.
         for kind in kinds {
-            assert_eq!(guard(None, coordinator, kind), Ok(()));
+            assert_eq!(guard(None, &coordinator, kind), Ok(()));
         }
         // A plan coordinator starts no session.
-        let plan = run(RunMode::Plan, Some(coordinator));
+        let plan = coordinated(RunMode::Plan);
         for kind in kinds {
-            let error = guard(Some(&plan), coordinator, kind).unwrap_err();
+            let error = guard(Some(&plan), &coordinator, kind).unwrap_err();
             assert!(error.contains("is a plan run"), "{error}");
         }
         // A deliver coordinator starts no session with a manual command.
-        let deliver = run(RunMode::Deliver, Some(coordinator));
+        let deliver = coordinated(RunMode::Deliver);
         for kind in kinds {
-            let error = guard(Some(&deliver), coordinator, kind).unwrap_err();
+            let error = guard(Some(&deliver), &coordinator, kind).unwrap_err();
             assert!(error.contains("is a deliver run"), "{error}");
             assert!(error.contains("`bdm delegate review`"), "{error}");
             assert!(error.contains("`bdm delegate check`"), "{error}");
-            assert_eq!(guard(Some(&deliver), "bdm-root-repo-2", kind), Ok(()));
+            assert_eq!(
+                guard(Some(&deliver), &session("bdm-root-repo-2", 1), kind),
+                Ok(())
+            );
         }
         // An implement coordinator starts a worker only with the dispatch.
-        let implement = run(RunMode::Implement, Some(coordinator));
-        let error = guard(Some(&implement), coordinator, StartKind::Bead).unwrap_err();
+        let implement = coordinated(RunMode::Implement);
+        let error = guard(Some(&implement), &coordinator, StartKind::Bead).unwrap_err();
         assert!(error.contains("`bdm delegate dispatch`"), "{error}");
-        let error = guard(Some(&implement), coordinator, StartKind::Project).unwrap_err();
+        let error = guard(Some(&implement), &coordinator, StartKind::Project).unwrap_err();
         assert!(error.contains("starts no project session"), "{error}");
         assert_eq!(
-            guard(Some(&implement), coordinator, StartKind::Review),
+            guard(Some(&implement), &coordinator, StartKind::Review),
             Ok(())
         );
-        // Another session, for example the project session of the
-        // operator, passes.
-        for run in [&plan, &implement] {
-            for kind in kinds {
-                assert_eq!(guard(Some(run), "bdm-root-repo-2", kind), Ok(()));
+        // Another session, for example the project session of the operator,
+        // passes, also when it has the name of an earlier coordinator.
+        for other in [session("bdm-root-repo-2", 1), session("bdm-root-repo", 9)] {
+            for run in [&plan, &implement] {
+                for kind in kinds {
+                    assert_eq!(guard(Some(run), &other, kind), Ok(()));
+                }
             }
         }
         // A run without a recorded coordinator holds each agent caller.
         let starting = run(RunMode::Implement, None);
-        let error = guard(Some(&starting), "bdm-root-repo-2", StartKind::Bead).unwrap_err();
-        assert!(
-            error.contains("until the coordinator of the run is known"),
-            "{error}"
-        );
+        for other in [
+            session("bdm-root-repo-2", 1),
+            session("bdm-root-repo-2", -9),
+        ] {
+            let error = guard(Some(&starting), &other, StartKind::Bead).unwrap_err();
+            assert!(
+                error.contains("until the coordinator of the run is known"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_guard_holds_a_replaced_coordinator_and_a_possible_new_one() {
+        let old = coordinator();
+        let mut run = coordinated(RunMode::Implement);
+        run.coordinator_intent = Some(now() + chrono::TimeDelta::minutes(5));
+        let is_held = |run: &RunRecord, caller: &SessionIdentity| {
+            guard(Some(run), caller, StartKind::Project).is_err()
+        };
+        // The start of the new coordinator is open.
+        let new = session("bdm-root-repo-2", 6);
+        assert!(is_held(&run, &new));
+        assert!(is_held(&run, &SessionIdentity::unknown("bdm-root-repo-2")));
+        assert!(!is_held(&run, &session("bdm-root-repo-3", 4)));
+        run.set_coordinator(new.clone());
+        assert!(is_held(&run, &new) && is_held(&run, &old));
+        assert!(!is_held(&run, &session("bdm-root-repo-3", 7)));
     }
 
     #[test]
     fn the_coordinator_sends_a_prompt_to_a_worker_only_with_a_retry() {
-        let coordinator = "bdm-root-repo";
-        let mut implement = run(RunMode::Implement, Some(coordinator));
+        let coordinator = coordinator();
+        let mut implement = coordinated(RunMode::Implement);
         let mut entry = BeadEntry::new(BeadState::Running, now());
         entry.session = Some("bdm-x_1".to_owned());
         entry.sessions = vec!["bdm-x_1".to_owned()];
         implement.beads.insert("x.1".to_owned(), entry);
-        assert_eq!(send_guard(None, None, coordinator, "bdm-x_1"), Ok(()));
-        let error = send_guard(Some(&implement), None, coordinator, "bdm-x_1").unwrap_err();
+        assert_eq!(send_guard(None, None, &coordinator, "bdm-x_1"), Ok(()));
+        let error = send_guard(Some(&implement), None, &coordinator, "bdm-x_1").unwrap_err();
         assert!(
             error.contains("`bdm delegate retry x.1 --file <FILE>`"),
             "{error}"
@@ -2997,15 +3284,22 @@ A plan run starts no worker.
         // A session that is not a worker of the run, for example a review
         // session, gets the prompt.
         assert_eq!(
-            send_guard(Some(&implement), None, coordinator, "bdm-pr-7"),
+            send_guard(Some(&implement), None, &coordinator, "bdm-pr-7"),
             Ok(())
         );
         // Another session is not held: the operator can take a worker over
         // from a project session of their own.
+        let other = session("bdm-root-repo-2", 1);
         assert_eq!(
-            send_guard(Some(&implement), None, "bdm-root-repo-2", "bdm-x_1"),
+            send_guard(Some(&implement), None, &other, "bdm-x_1"),
             Ok(())
         );
+        // After a replacement, the rule holds the old and the new one.
+        let new = session("bdm-root-repo-2", 5);
+        implement.set_coordinator(new.clone());
+        for caller in [&coordinator, &new] {
+            assert!(send_guard(Some(&implement), None, caller, "bdm-x_1").is_err());
+        }
     }
 
     #[test]
@@ -3017,7 +3311,9 @@ A plan run starts no worker.
             proposal: Some(facts.proposal.clone()),
         };
         let send = |caller: &str, target: &str| {
-            send_guard(Some(&facts.run), Some(&records), caller, target)
+            // The run record has only the name of its coordinator.
+            let caller = SessionIdentity::unknown(caller);
+            send_guard(Some(&facts.run), Some(&records), &caller, target)
         };
         // The run has no entry for the bead yet.
         assert!(facts.run.beads.is_empty());
@@ -3293,7 +3589,12 @@ A plan run starts no worker.
         let run = ready.run.clone();
         let mut texts = vec![
             beadmux_core::delegate::brief(&run),
-            guard(Some(&run), coordinator, StartKind::Review).unwrap_err(),
+            guard(
+                Some(&run),
+                &SessionIdentity::unknown(coordinator),
+                StartKind::Review,
+            )
+            .unwrap_err(),
             DelegateError::DeliverRun { id: run.id.clone() }.to_string(),
             DelegateError::RunPaused { id: run.id.clone() }.to_string(),
             DelegateError::RunOpen { id: run.id.clone() }.to_string(),

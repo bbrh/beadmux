@@ -48,6 +48,7 @@ use beadmux_beads::{Bead, BeadId, BeadsClient, NewBead};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::caller::{StepCaller, load_for_coordinator};
 use super::run::{RunMode, RunRecord, RunScope, RunState, RunStore};
 use super::select::AREA_PREFIX;
 use super::text::{clean_block, clean_line, printable};
@@ -726,15 +727,18 @@ fn check_plan_run(run: &RunRecord) -> Result<()> {
 
 /// Stores the proposal `text` of the coordinator for the plan run `id`.
 /// The function checks the proposal against `bd` first, so the coordinator
-/// gets the problems. It writes no bead. A paused run takes no proposal.
+/// gets the problems. It writes no bead. A paused run takes no proposal. The
+/// coordinator of the run and the operator can do this.
 pub async fn propose(
     store: &RunStore,
     beads: &dyn BeadsClient,
+    caller: &StepCaller,
     id: &str,
     text: &str,
+    now: DateTime<Utc>,
 ) -> Result<ApplyPlan> {
-    let _steps = store.lock_steps_async(id).await?;
-    let run = store.load_async(id).await?;
+    let steps = store.lock_steps_async(id).await?;
+    let run = load_for_coordinator(store, id, &steps, caller, "give a proposal", now).await?;
     check_plan_run(&run)?;
     if run.state == RunState::Paused {
         return Err(DelegateError::RunPaused { id: run.id });
@@ -899,6 +903,7 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+    use crate::delegate::run::SessionIdentity;
     use crate::delegate::run::{NewRun, RunAgent, RunLimits};
 
     fn at(minute: u32) -> DateTime<Utc> {
@@ -1446,9 +1451,16 @@ depends_on = ["config"]
     async fn a_bead_that_appears_after_the_proposal_is_found_at_the_accept() {
         let world = World::plan_run();
         let text = "[[bead]]\nkey = \"a\"\ntitle = \"Write the guide\"\n";
-        propose(&world.store, &world.beads, &world.run, text)
-            .await
-            .unwrap();
+        propose(
+            &world.store,
+            &world.beads,
+            &StepCaller::Operator,
+            &world.run,
+            text,
+            at(1),
+        )
+        .await
+        .unwrap();
         // The operator makes the same bead by hand before the accept.
         let mut by_hand = NewBead::task("Write the guide");
         by_hand.parent = Some(BeadId::new("x"));
@@ -1648,11 +1660,14 @@ text = "  "
     async fn a_deliver_run_takes_no_proposal_of_beads() {
         let text = "[[bead]]\nkey = \"a\"\ntitle = \"T\"\n";
         let world = World::new(RunMode::Deliver, epic_scope());
+        let operator = &StepCaller::Operator;
         let count = world.all().await.len();
         let (store, beads, run) = (&world.store, &world.beads, world.run.as_str());
         for result in [
             world.apply(text).await.map(|_| ()),
-            propose(store, beads, run, text).await.map(|_| ()),
+            propose(store, beads, operator, run, text, at(4))
+                .await
+                .map(|_| ()),
             preview(store, beads, run, text).await.map(|_| ()),
         ] {
             assert!(
@@ -1665,6 +1680,39 @@ text = "  "
     }
 
     #[tokio::test]
+    async fn only_the_coordinator_and_the_operator_give_a_proposal() {
+        let text = "[[bead]]\nkey = \"a\"\ntitle = \"T\"\n";
+        let world = World::plan_run();
+        let session = |minute| SessionIdentity {
+            name: "bdm-root-repo".to_owned(),
+            started_at: Some(at(minute)),
+            resume_id: None,
+        };
+        world
+            .store
+            .update(&world.run, at(3), |record| {
+                record.set_coordinator(session(1));
+                record.set_coordinator(session(3));
+                Ok(())
+            })
+            .unwrap();
+        let give = async |minute| {
+            let caller = StepCaller::Session(session(minute));
+            propose(&world.store, &world.beads, &caller, &world.run, text, at(4)).await
+        };
+        assert!(matches!(
+            give(1).await,
+            Err(DelegateError::ReplacedCoordinator { .. })
+        ));
+        assert!(matches!(
+            give(2).await,
+            Err(DelegateError::NotCoordinator { .. })
+        ));
+        assert_eq!(read_proposal(&world.store, &world.run).await.unwrap(), None);
+        give(3).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn only_an_open_plan_run_takes_a_proposal() {
         let text = "[[bead]]\nkey = \"a\"\ntitle = \"T\"\n";
         let world = World::new(RunMode::Implement, epic_scope());
@@ -1674,7 +1722,15 @@ text = "  "
             Err(DelegateError::NotPlanRun { id }) if id == world.run
         ));
         assert!(matches!(
-            propose(&world.store, &world.beads, &world.run, text).await,
+            propose(
+                &world.store,
+                &world.beads,
+                &StepCaller::Operator,
+                &world.run,
+                text,
+                at(1)
+            )
+            .await,
             Err(DelegateError::NotPlanRun { .. })
         ));
         assert!(matches!(
@@ -1687,9 +1743,16 @@ text = "  "
         // A paused plan run takes no new proposal, but the operator can
         // accept the proposal that exists.
         let world = World::plan_run();
-        propose(&world.store, &world.beads, &world.run, text)
-            .await
-            .unwrap();
+        propose(
+            &world.store,
+            &world.beads,
+            &StepCaller::Operator,
+            &world.run,
+            text,
+            at(1),
+        )
+        .await
+        .unwrap();
         world
             .store
             .update(&world.run, at(1), |record| {
@@ -1698,7 +1761,15 @@ text = "  "
             })
             .unwrap();
         assert!(matches!(
-            propose(&world.store, &world.beads, &world.run, text).await,
+            propose(
+                &world.store,
+                &world.beads,
+                &StepCaller::Operator,
+                &world.run,
+                text,
+                at(1)
+            )
+            .await,
             Err(DelegateError::RunPaused { .. })
         ));
         let plan = preview(&world.store, &world.beads, &world.run, text).await;
@@ -1719,7 +1790,15 @@ text = "  "
             Err(DelegateError::RunEnded { .. })
         ));
         assert!(matches!(
-            propose(&world.store, &world.beads, &world.run, more).await,
+            propose(
+                &world.store,
+                &world.beads,
+                &StepCaller::Operator,
+                &world.run,
+                more,
+                at(1)
+            )
+            .await,
             Err(DelegateError::RunEnded { .. })
         ));
     }
@@ -1730,13 +1809,28 @@ text = "  "
         let count = world.all().await.len();
         let bad = "[[bead]]\nkey = \"a\"\ntitle = \"T\"\ndepends_on = [\"nope\"]\n";
         assert!(
-            propose(&world.store, &world.beads, &world.run, bad)
-                .await
-                .is_err()
+            propose(
+                &world.store,
+                &world.beads,
+                &StepCaller::Operator,
+                &world.run,
+                bad,
+                at(1)
+            )
+            .await
+            .is_err()
         );
         assert_eq!(read_proposal(&world.store, &world.run).await.unwrap(), None);
 
-        let plan = propose(&world.store, &world.beads, &world.run, PROPOSAL_EXAMPLE).await;
+        let plan = propose(
+            &world.store,
+            &world.beads,
+            &StepCaller::Operator,
+            &world.run,
+            PROPOSAL_EXAMPLE,
+            at(1),
+        )
+        .await;
         assert_eq!(plan.unwrap().creates(), 2);
         let stored = read_proposal(&world.store, &world.run).await.unwrap();
         assert_eq!(stored.as_deref(), Some(PROPOSAL_EXAMPLE));

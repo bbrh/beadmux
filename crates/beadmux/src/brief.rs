@@ -45,6 +45,7 @@ pub async fn prepare_detail(beads: &dyn BeadsClient, detail: &BeadDetail) -> Pre
         issue_type: detail.issue_type.clone(),
         content: Some(content),
         claimed: false,
+        earlier_work: false,
     };
     claim(beads, &detail.id, brief).await
 }
@@ -89,6 +90,7 @@ mod tests {
                 ..BeadContent::default()
             }),
             claimed: true,
+            earlier_work: false,
         };
         assert_eq!(prepared.brief, expected);
         let detail = client.show(&id).await.expect("show");
@@ -137,6 +139,7 @@ mod tests {
                 issue_type: String::new(),
                 content: None,
                 claimed: true,
+                earlier_work: false,
             }
         );
         assert_eq!(

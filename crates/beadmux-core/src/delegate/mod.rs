@@ -19,6 +19,7 @@
 //! There is no daemon. Each step reads the run record, `bd`, tmux and git,
 //! does its work and ends.
 
+pub mod caller;
 pub mod deliver;
 pub mod dispatch;
 pub mod git_facts;
@@ -27,6 +28,7 @@ pub mod outcome;
 pub mod prompt;
 pub mod proposal;
 pub mod reconcile;
+pub mod recover;
 pub mod run;
 pub mod select;
 pub mod start_point;
@@ -41,9 +43,11 @@ use crate::pull_request::PullRequestError;
 
 use deliver::NotReadyReason;
 
+pub use caller::StepCaller;
 pub use dispatch::{
-    Checks, DispatchReport, Launched, NotStarted, RetryReport, RunStatus, Started, Steps,
-    VerifyReport, WorkerHost, WorkerRequest, WorkerStatus, handoff, pause, resume,
+    AdoptRequest, Checks, DispatchReport, Launched, NotStarted, RestartError, RestartRequest,
+    RetryReport, RunStatus, Started, Steps, VerifyReport, WorkerHost, WorkerRequest, WorkerStatus,
+    handoff, pause, resume,
 };
 pub use git_facts::{BranchFact, GitFacts, GitQuery, Relation, TreeFact, read_git_facts};
 pub use handoff::{one_line, report};
@@ -63,6 +67,7 @@ pub use reconcile::{
     QuestionState, Reconciliation, RunSummary, SeenSession, UnknownFact, VerifiedChange,
     classify_bead, classify_coordinator, summarize,
 };
+pub use recover::Settled;
 pub use run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BRIEF_FILE, BeadEntry, BeadState,
     CheckOutcome, DecisionRef, Escalation, NewRun, PROPOSAL_FILE, RUN_VERSION, RunAgent, RunLimits,
@@ -72,7 +77,9 @@ pub use run::{
 pub use select::{
     AREA_PREFIX, Held, HoldReason, Prerequisite, SelectInput, Selection, Start, scope_beads, select,
 };
-pub use start_point::{StartPoint, StartPointError, check_worker_start, prepare_start_point};
+pub use start_point::{
+    StartPoint, StartPointError, check_adopted_start, check_worker_start, prepare_start_point,
+};
 
 /// An error of a delegated run.
 #[derive(Debug, thiserror::Error)]
@@ -122,6 +129,20 @@ pub enum DelegateError {
     DeliverRecovery {
         /// The run id.
         id: String,
+    },
+    /// A process has a name in `BDM_SESSION` that no agent session of the
+    /// workspace has.
+    #[error(
+        "only {who} can {what}. BDM_SESSION has the name {name:?}, and bdm knows no agent session \
+         with this name in this workspace"
+    )]
+    UnknownCaller {
+        /// Who can do the step.
+        who: String,
+        /// The step, for example `take a bead over`.
+        what: &'static str,
+        /// The value of `BDM_SESSION`.
+        name: String,
     },
     /// The step needs a deliver run.
     #[error("the delegated run {id} is not a deliver run")]
@@ -498,6 +519,79 @@ pub enum DelegateError {
         /// The worker session.
         session: String,
         /// The cause.
+        reason: String,
+    },
+    /// Only the operator can do the step, and an agent session asked for it.
+    #[error("only the operator can {what}. This command runs in the agent session {session}")]
+    OperatorOnly {
+        /// The step, for example `take a bead over`.
+        what: &'static str,
+        /// The agent session.
+        session: String,
+    },
+    /// Only the coordinator and the operator can do the step, and another
+    /// agent session asked for it.
+    #[error(
+        "only the coordinator of the delegated run {id} or the operator can {what}. This command \
+         runs in the agent session {session}"
+    )]
+    NotCoordinator {
+        /// The run id.
+        id: String,
+        /// The step, for example `start workers`.
+        what: &'static str,
+        /// The agent session.
+        session: String,
+    },
+    /// The agent session was the coordinator, and the operator gave the run
+    /// a new one.
+    #[error(
+        "the delegated run {id} has a new coordinator, so the agent session {session} cannot \
+         {what}. Stop your work on this run"
+    )]
+    ReplacedCoordinator {
+        /// The run id.
+        id: String,
+        /// The step, for example `start workers`.
+        what: &'static str,
+        /// The agent session.
+        session: String,
+    },
+    /// The state is not the state that the operator saw. Nothing changed.
+    #[error("the state of {what} changed, so bdm did nothing. Before: {seen}. Now: {found}")]
+    StateChanged {
+        /// What changed, for example `the bead x.1`.
+        what: String,
+        /// The finding that the operator saw.
+        seen: String,
+        /// The finding now. The text can have a value from `bd`: it is
+        /// untrusted.
+        found: String,
+    },
+    /// The coordinator of the run cannot be replaced.
+    #[error("the delegated run {id} gets no new coordinator: {finding}")]
+    CannotReplace {
+        /// The run id.
+        id: String,
+        /// The finding for the coordinator.
+        finding: String,
+    },
+    /// The coordinator did not start, or its agent exited at once.
+    #[error("the coordinator of the delegated run {id} did not start: {reason}")]
+    CoordinatorStart {
+        /// The run id.
+        id: String,
+        /// The cause.
+        reason: String,
+    },
+    /// The conditions of a recovery action do not hold.
+    #[error("cannot {step} the bead {bead}: {reason}")]
+    Refused {
+        /// The bead id.
+        bead: String,
+        /// The action, for example `restart`.
+        step: &'static str,
+        /// The cause. The text can have a value from `bd`: it is untrusted.
         reason: String,
     },
     /// The goal of a run is not usable.

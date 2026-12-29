@@ -55,6 +55,8 @@ pub struct SeenSession {
     pub ended_at: Option<DateTime<Utc>>,
     /// The worktree of the session.
     pub worktree: Option<Worktree>,
+    /// A review session (8.17). It does no work on its bead.
+    pub is_review: bool,
 }
 
 impl SeenSession {
@@ -425,9 +427,19 @@ pub enum CoordinatorFinding {
     HandedOff,
     /// The record has no coordinator session.
     NotStarted,
+    /// Another process starts a coordinator now.
+    InStep,
+    /// The start of a coordinator did not come to its end. The live project
+    /// sessions with these names started after it, so each of them is
+    /// possibly that coordinator.
+    Interrupted {
+        /// The session names.
+        sessions: Vec<String>,
+    },
     /// `bdm` cannot read the sessions.
     Unknown,
-    /// The record has only the name of the coordinator session.
+    /// The record has only the name of the coordinator session, and a live
+    /// session has this name. It is possibly the coordinator.
     UnknownIdentity,
     /// Another session has the name of the coordinator session.
     ReusedName,
@@ -447,6 +459,8 @@ impl CoordinatorFinding {
         match self {
             Self::HandedOff => "handed_off",
             Self::NotStarted => "not_started",
+            Self::InStep => "in_step",
+            Self::Interrupted { .. } => "interrupted",
             Self::Unknown => "unknown",
             Self::UnknownIdentity => "unknown_identity",
             Self::ReusedName => "reused_name",
@@ -463,10 +477,18 @@ impl fmt::Display for CoordinatorFinding {
         match self {
             Self::HandedOff => write!(f, "the run ended with a handoff"),
             Self::NotStarted => write!(f, "the run has no coordinator session"),
+            Self::InStep => write!(f, "another command starts a coordinator now"),
+            Self::Interrupted { sessions } => {
+                write!(f, "the start of a coordinator stopped before its end")?;
+                match sessions.as_slice() {
+                    [] => write!(f, ", and no new session exists"),
+                    names => write!(f, ", and it possibly made one of: {}", names.join(", ")),
+                }
+            }
             Self::Unknown => write!(f, "bdm cannot read the agent sessions"),
             Self::UnknownIdentity => write!(
                 f,
-                "the run record does not have the identity of the coordinator"
+                "the run record has only the name of the coordinator, and a live session has it"
             ),
             Self::ReusedName => write!(
                 f,
@@ -746,7 +768,7 @@ fn last_work(entry: &BeadEntry) -> Option<&Attempt> {
 /// The commit where the work of the worker of `entry` started: the base of
 /// its launch. The base of a retry is only the head at the prompt, and a
 /// worker can replace its own commits.
-fn start_commit(entry: &BeadEntry) -> Option<&str> {
+pub(super) fn start_commit(entry: &BeadEntry) -> Option<&str> {
     let mut attempts = entry.history.iter().rev();
     attempts
         .find(|attempt| attempt.kind == AttemptKind::Start && attempt.phase != AttemptPhase::Failed)
@@ -761,13 +783,14 @@ fn checked_commit(entry: &BeadEntry) -> Option<&str> {
 }
 
 /// The live sessions on the bead `id` that are not in the record.
-fn unrecorded<'a>(
+pub(super) fn unrecorded<'a>(
     id: &'a str,
     entry: &'a BeadEntry,
     sessions: &'a [SeenSession],
 ) -> impl Iterator<Item = &'a SeenSession> {
     sessions.iter().filter(move |session| {
         session.bead == id
+            && !session.is_review
             && !entry
                 .history
                 .iter()
@@ -792,14 +815,23 @@ fn interrupted_worker(
             Recorded::Gone | Recorded::Reused => InterruptedWorker::None,
         };
     }
-    let coordinator = input.run.coordinator_session.as_deref();
+    // The owner in a session record is only a name. Another session that has
+    // the name now possibly started the worker.
+    let is_owned = |session: &SeenSession| {
+        input.run.coordinators().any(|coordinator| {
+            Some(&coordinator.name) == session.owner.as_ref()
+                && matches!(
+                    recorded(&coordinator, sessions),
+                    Recorded::Same(_) | Recorded::Gone
+                )
+        })
+    };
     // Only a launch of the run gives a session of the coordinator on the
     // bead, and only after the intent.
     let is_certain = |session: &SeenSession| {
         attempt.phase == AttemptPhase::Launching
             && session.identity.started_at > Some(attempt.phase_at)
-            && coordinator.is_some()
-            && session.owner.as_deref() == coordinator
+            && is_owned(session)
             && session.worktree.is_some()
     };
     let candidates: Vec<&SeenSession> = unrecorded(input.id, input.entry, sessions)
@@ -1055,44 +1087,90 @@ fn given_at(entry: &BeadEntry) -> Option<DateTime<Utc>> {
     }
 }
 
+/// The live project sessions that are possibly a coordinator that the run
+/// did not record.
+fn possible_coordinators(run: &RunRecord, sessions: &[SeenSession]) -> Vec<String> {
+    sessions
+        .iter()
+        .filter(|session| {
+            session.bead.is_empty()
+                && !session.is_review
+                && session.owner.is_none()
+                && session.is_live()
+                && run.is_possibly_new_coordinator(&session.identity)
+                && !run
+                    .coordinators()
+                    .any(|known| known.is_same(&session.identity))
+        })
+        .map(|session| session.identity.name.clone())
+        .collect()
+}
+
 /// Gives the finding for the coordinator of `run`. `sessions`: all sessions
-/// of the workspace, or `None` when `bdm` cannot read them.
+/// of the workspace, or `None` when `bdm` cannot read them. `step_active`:
+/// another process does a step of the run now.
+///
+/// A live coordinator comes first, then a start that stopped before its end.
 pub fn classify_coordinator(
     run: &RunRecord,
     sessions: Option<&[SeenSession]>,
+    step_active: bool,
 ) -> CoordinatorFinding {
     if run.state == RunState::HandedOff {
         return CoordinatorFinding::HandedOff;
     }
-    let Some(identity) = run.coordinator_identity() else {
-        return CoordinatorFinding::NotStarted;
-    };
     let Some(sessions) = sessions else {
         return CoordinatorFinding::Unknown;
     };
-    match recorded(&identity, sessions) {
-        Recorded::UnknownIdentity => CoordinatorFinding::UnknownIdentity,
-        Recorded::Reused => CoordinatorFinding::ReusedName,
-        Recorded::Gone => CoordinatorFinding::Gone,
-        Recorded::Same(session) if !session.in_tmux => CoordinatorFinding::Gone,
-        Recorded::Same(session) => match session.status {
-            AgentStatus::Exited { .. } => CoordinatorFinding::Exited,
-            AgentStatus::Waiting => CoordinatorFinding::Dialog,
-            status => CoordinatorFinding::Live(status),
+    let gone = match run.coordinator_identity() {
+        None => CoordinatorFinding::NotStarted,
+        Some(identity) => match recorded(&identity, sessions) {
+            Recorded::UnknownIdentity => {
+                let mut named = sessions.iter().filter(|s| s.identity.name == identity.name);
+                match named.find(|session| session.is_live()) {
+                    Some(session) if run.is_coordinator(&session.identity) => {
+                        return CoordinatorFinding::UnknownIdentity;
+                    }
+                    Some(_) => CoordinatorFinding::ReusedName,
+                    None => CoordinatorFinding::Gone,
+                }
+            }
+            Recorded::Reused => CoordinatorFinding::ReusedName,
+            Recorded::Gone => CoordinatorFinding::Gone,
+            Recorded::Same(session) if !session.in_tmux => CoordinatorFinding::Gone,
+            Recorded::Same(session) => match session.status {
+                AgentStatus::Exited { .. } => CoordinatorFinding::Exited,
+                AgentStatus::Waiting => return CoordinatorFinding::Dialog,
+                status => return CoordinatorFinding::Live(status),
+            },
         },
+    };
+    if run.coordinator_intent.is_none() && run.coordinator_session.is_some() {
+        return gone;
     }
+    if step_active {
+        return CoordinatorFinding::InStep;
+    }
+    let possible = possible_coordinators(run, sessions);
+    if possible.is_empty() && run.coordinator_intent.is_none() {
+        return gone;
+    }
+    CoordinatorFinding::Interrupted { sessions: possible }
 }
 
 /// The actions that are possible for the coordinator of `run`.
 fn coordinator_actions(run: &RunRecord, finding: &CoordinatorFinding) -> Vec<Action> {
     let mut actions = match finding {
         CoordinatorFinding::HandedOff => return Vec::new(),
+        CoordinatorFinding::InStep => Vec::new(),
         CoordinatorFinding::Unknown => vec![Action::Inspect],
         CoordinatorFinding::Dialog | CoordinatorFinding::Live(_) => vec![Action::Attach],
-        CoordinatorFinding::UnknownIdentity => {
-            vec![Action::Inspect, Action::ReplaceCoordinator]
+        CoordinatorFinding::UnknownIdentity => vec![Action::Attach, Action::Inspect],
+        CoordinatorFinding::Interrupted { sessions } if !sessions.is_empty() => {
+            vec![Action::Inspect]
         }
         CoordinatorFinding::NotStarted
+        | CoordinatorFinding::Interrupted { .. }
         | CoordinatorFinding::ReusedName
         | CoordinatorFinding::Gone
         | CoordinatorFinding::Exited => vec![Action::ReplaceCoordinator],
@@ -1136,12 +1214,19 @@ fn bead_actions(
         entry.state == BeadState::Running || run.running() < usize::from(run.limits.max_workers);
     let has_attempt =
         run.state == RunState::Active && entry.attempts < run.limits.max_attempts && has_slot;
-    let again = |actions: &mut Vec<Action>| {
-        if has_attempt && is_live {
-            actions.push(Action::Prompt);
-        } else if has_attempt {
-            actions.push(Action::Restart);
+    let bead_status = match input.bead {
+        BeadFact::Known(bead) => Some(bead.status),
+        BeadFact::Unreadable | BeadFact::Missing => None,
+    };
+    let again = |actions: &mut Vec<Action>| match bead_status {
+        _ if is_live => actions.extend(has_attempt.then_some(Action::Prompt)),
+        Some(BeadStatus::InProgress) => actions.extend(has_attempt.then_some(Action::Restart)),
+        // A restart does not open a closed bead. A failed check does.
+        Some(BeadStatus::Closed) if entry.state == BeadState::Running => {
+            actions.push(Action::Verify);
         }
+        _ if !actions.contains(&Action::Inspect) => actions.push(Action::Inspect),
+        _ => {}
     };
     match finding {
         Finding::Complete { .. } => actions.push(Action::Verify),
@@ -1154,9 +1239,7 @@ fn bead_actions(
             again(&mut actions);
         }
         Finding::LaunchFailed => {
-            let is_free = matches!(input.bead, BeadFact::Known(bead)
-                if bead.status == BeadStatus::Open);
-            if has_attempt && is_free {
+            if has_attempt && bead_status == Some(BeadStatus::Open) {
                 actions.push(Action::Dispatch);
             }
         }
@@ -1276,7 +1359,7 @@ fn asked_by_run(run: &RunRecord, record: &Record, sessions: Option<&[SeenSession
         .values()
         .flat_map(|entry| &entry.history)
         .filter_map(|attempt| attempt.session.clone())
-        .chain(run.coordinator_identity())
+        .chain(run.coordinators())
         .filter(|identity| identity.name == name && identity.is_known())
         .collect();
     let can_ask = |identity: &SessionIdentity| {
@@ -1400,8 +1483,9 @@ fn changes(
     };
     add(Some(run.created_at), None, ChangeKind::RunStarted);
     add(run.ended_at, None, ChangeKind::RunEnded);
-    let started_at = run.coordinator_start.as_ref().and_then(|s| s.started_at);
-    add(started_at, None, ChangeKind::CoordinatorStarted);
+    for session in run.coordinators() {
+        add(session.started_at, None, ChangeKind::CoordinatorStarted);
+    }
     let ended_at = coordinator.and_then(|session| session.ended_at);
     add(ended_at, None, ChangeKind::SessionEnded);
     let by_id: HashMap<&str, &Bead> = beads
@@ -1541,7 +1625,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                 })
             })
             .collect();
-        let finding = classify_coordinator(&run, sessions);
+        let finding = classify_coordinator(&run, sessions, step_active);
         let session =
             run.coordinator_identity()
                 .and_then(|identity| match recorded(&identity, sessions?) {
@@ -1625,7 +1709,10 @@ mod tests {
 
     use super::*;
     use crate::decisions::{ISSUE_TYPE, LABEL, METADATA_KEY};
-    use crate::delegate::dispatch::{Launched, WorkerRequest};
+    use crate::delegate::caller::StepCaller;
+    use crate::delegate::dispatch::{
+        AdoptRequest, Launched, RestartError, RestartRequest, WorkerRequest,
+    };
     use crate::delegate::git_facts::read_git_facts;
     use crate::delegate::outcome::ResultState;
     use crate::delegate::run::{
@@ -1671,6 +1758,7 @@ mod tests {
             in_tmux: true,
             ended_at: None,
             worktree: Some(tree()),
+            is_review: false,
         }
     }
 
@@ -1842,10 +1930,15 @@ mod tests {
             self.worker().in_tmux = false;
         }
 
-        /// The bead is claimed and not closed, without a session.
-        fn no_session(&mut self) {
+        /// The worker did not close its bead, or a failed check opened it.
+        fn not_closed(&mut self) {
             self.bead().status = BeadStatus::InProgress;
             self.bead().closed_at = None;
+        }
+
+        /// The bead is claimed and not closed, without a session.
+        fn no_session(&mut self) {
+            self.not_closed();
             self.sessions = Some(vec![coordinator()]);
             self.entry.session = None;
             self.entry.sessions.clear();
@@ -1865,6 +1958,9 @@ mod tests {
             attempt.check = Some(AttemptCheck { outcome, at: at(6) });
             attempt.result_commit = Some(DONE.to_owned());
             self.entry.state = BeadState::Failed;
+            if outcome == CheckOutcome::Failed {
+                self.not_closed();
+            }
             self.relations(Relation::Has { ahead: 1 }, Relation::Has { ahead: 0 });
         }
 
@@ -1914,9 +2010,19 @@ mod tests {
             ),
             (
                 "exited without a result",
-                |c| c.result(ResultState::Missing),
+                |c| {
+                    c.not_closed();
+                    c.result(ResultState::Missing);
+                },
                 Finding::Incomplete(WorkerOutcome::MissingResult),
                 vec![Restart, Takeover],
+            ),
+            // A failed check opens the bead, and a restart is then possible.
+            (
+                "exited without a result and the bead is closed",
+                |c| c.result(ResultState::Missing),
+                Finding::Incomplete(WorkerOutcome::MissingResult),
+                vec![Verify, Takeover],
             ),
             (
                 "idle without a result",
@@ -1939,6 +2045,7 @@ mod tests {
                 "gone with commits",
                 |c| {
                     c.reboot();
+                    c.not_closed();
                     c.result(ResultState::Missing);
                 },
                 Finding::WorkerGone { has_work: true },
@@ -1948,6 +2055,7 @@ mod tests {
                 "gone with edits",
                 |c| {
                     c.reboot();
+                    c.not_closed();
                     c.result(ResultState::Missing);
                     c.files(2);
                     c.relations(Relation::Has { ahead: 0 }, Relation::NotAsked);
@@ -1959,6 +2067,7 @@ mod tests {
                 "gone without work",
                 |c| {
                     c.reboot();
+                    c.not_closed();
                     c.result(ResultState::Missing);
                     c.relations(Relation::Has { ahead: 0 }, Relation::NotAsked);
                 },
@@ -1968,6 +2077,7 @@ mod tests {
             (
                 "removed",
                 |c| {
+                    c.not_closed();
                     c.sessions = Some(vec![coordinator()]);
                     c.facts = None;
                 },
@@ -1978,6 +2088,7 @@ mod tests {
                 "gone and all attempts are spent",
                 |c| {
                     c.reboot();
+                    c.not_closed();
                     c.result(ResultState::Missing);
                     c.entry.attempts = 2;
                 },
@@ -1988,6 +2099,7 @@ mod tests {
                 "gone in a paused run",
                 |c| {
                     c.reboot();
+                    c.not_closed();
                     c.result(ResultState::Missing);
                     c.run.state = RunState::Paused;
                 },
@@ -1998,6 +2110,7 @@ mod tests {
                 "gone in an ended run",
                 |c| {
                     c.reboot();
+                    c.not_closed();
                     c.result(ResultState::Missing);
                     c.run.state = RunState::HandedOff;
                 },
@@ -2142,7 +2255,7 @@ mod tests {
                     c.entry.history.push(attempt);
                 },
                 Finding::StaleResult,
-                vec![Restart, Takeover],
+                vec![Verify, Takeover],
             ),
             (
                 "missing worktree",
@@ -2157,7 +2270,7 @@ mod tests {
                     files: 2,
                     commits: 0,
                 },
-                vec![Inspect, Restart, Takeover],
+                vec![Inspect, Verify, Takeover],
             ),
             (
                 "the base is not an ancestor",
@@ -2423,10 +2536,82 @@ mod tests {
             (
                 |run, _| run.coordinator_start = None,
                 CoordinatorFinding::UnknownIdentity,
-                vec![Inspect, ReplaceCoordinator, Handoff],
+                vec![Attach, Inspect, Handoff],
             ),
             (
-                |run, _| run.coordinator_session = None,
+                |run, session| {
+                    run.coordinator_start = None;
+                    session.status = AgentStatus::Exited { code: None };
+                },
+                CoordinatorFinding::Gone,
+                vec![ReplaceCoordinator, Handoff],
+            ),
+            // The session started before the run, so it is not the
+            // coordinator of a record of version 1.
+            (
+                |run, session| {
+                    run.coordinator_start = None;
+                    session.identity.started_at = Some(at(-1));
+                },
+                CoordinatorFinding::ReusedName,
+                vec![ReplaceCoordinator, Handoff],
+            ),
+            (
+                |run, _| run.coordinator_intent = Some(at(4)),
+                CoordinatorFinding::Live(AgentStatus::Idle),
+                vec![Attach, Handoff],
+            ),
+            (
+                |run, session| {
+                    run.coordinator_intent = Some(at(4));
+                    session.in_tmux = false;
+                },
+                CoordinatorFinding::Interrupted { sessions: vec![] },
+                vec![ReplaceCoordinator, Handoff],
+            ),
+            (
+                |run, session| {
+                    run.coordinator_intent = Some(at(4));
+                    session.identity = identity("bdm-root-repo-2", 5);
+                },
+                CoordinatorFinding::Interrupted {
+                    sessions: vec!["bdm-root-repo-2".to_owned()],
+                },
+                vec![Inspect, Handoff],
+            ),
+            (
+                |run, session| {
+                    run.coordinator_session = None;
+                    session.identity = identity("bdm-root-repo-2", 5);
+                },
+                CoordinatorFinding::Interrupted {
+                    sessions: vec!["bdm-root-repo-2".to_owned()],
+                },
+                vec![Inspect, Handoff],
+            ),
+            // A worker, a review and an older session are not a coordinator.
+            (
+                |run, session| {
+                    run.coordinator_intent = Some(at(4));
+                    session.identity = identity("bdm-review", 5);
+                    session.is_review = true;
+                },
+                CoordinatorFinding::Interrupted { sessions: vec![] },
+                vec![ReplaceCoordinator, Handoff],
+            ),
+            (
+                |run, session| {
+                    run.coordinator_intent = Some(at(4));
+                    session.identity = identity("bdm-root-repo-2", 3);
+                },
+                CoordinatorFinding::Interrupted { sessions: vec![] },
+                vec![ReplaceCoordinator, Handoff],
+            ),
+            (
+                |run, session| {
+                    run.coordinator_session = None;
+                    session.identity.started_at = Some(at(-1));
+                },
                 CoordinatorFinding::NotStarted,
                 vec![ReplaceCoordinator, Handoff],
             ),
@@ -2439,12 +2624,18 @@ mod tests {
         for (row, (edit, finding, actions)) in table.into_iter().enumerate() {
             let (mut run, mut session) = (run(), coordinator());
             edit(&mut run, &mut session);
-            let found = classify_coordinator(&run, Some(&[session]));
+            let found = classify_coordinator(&run, Some(&[session]), false);
             assert_eq!(found, finding, "row {row}");
             assert_eq!(coordinator_actions(&run, &found), actions, "row {row}");
         }
-        let found = classify_coordinator(&run(), None);
+        let found = classify_coordinator(&run(), None, false);
         assert_eq!(found, CoordinatorFinding::Unknown);
+
+        let mut starting = run();
+        starting.coordinator_intent = Some(at(4));
+        let found = classify_coordinator(&starting, Some(&[]), true);
+        assert_eq!(found, CoordinatorFinding::InStep);
+        assert_eq!(coordinator_actions(&starting, &found), [Handoff]);
     }
 
     /// A machine that only gives facts. Each action is an error of the test.
@@ -2479,6 +2670,31 @@ mod tests {
             request: WorkerRequest<'_>,
         ) -> std::result::Result<Launched, String> {
             panic!("a launch for {}", request.bead.id)
+        }
+
+        async fn restart(
+            &self,
+            request: RestartRequest<'_>,
+        ) -> std::result::Result<Launched, RestartError> {
+            panic!("a restart for {}", request.bead.id)
+        }
+
+        async fn check_adoption(
+            &self,
+            request: AdoptRequest<'_>,
+        ) -> std::result::Result<Launched, String> {
+            panic!("an adoption for {}", request.bead)
+        }
+
+        async fn start_coordinator(
+            &self,
+            run: &RunRecord,
+        ) -> std::result::Result<SessionIdentity, String> {
+            panic!("a coordinator for {}", run.id)
+        }
+
+        async fn exited_at_once(&self, session: &str) -> Option<String> {
+            panic!("a check of {session}")
         }
 
         async fn facts(&self, session: &str) -> SessionFacts {
@@ -2553,6 +2769,7 @@ mod tests {
                 store: &self.store,
                 beads: &self.beads,
                 host: &self.host,
+                caller: &StepCaller::Operator,
             };
             steps.reconcile(&self.id).await.unwrap()
         }
@@ -2624,6 +2841,7 @@ mod tests {
             store: &world.store,
             beads: &world.beads,
             host: &world.host,
+            caller: &StepCaller::Operator,
         };
         let lock = world.store.lock_steps(&world.id).unwrap();
         for result in [
@@ -2695,6 +2913,7 @@ mod tests {
             store: &world.store,
             beads: &world.beads,
             host: &world.host,
+            caller: &StepCaller::Operator,
         };
         let held = steps.reconcile_locked(&world.id, &lock).await.unwrap();
         assert_eq!(held.beads[0].finding.name(), "interrupted");

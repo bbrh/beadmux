@@ -457,6 +457,24 @@ struct Target<'a> {
     review: Option<ReviewTarget<'a>>,
     /// The branch that the operator chose ([`StartOptions::branch`]).
     branch: Option<&'a str>,
+    /// The worktree of an earlier session that the session goes on in.
+    earlier: Option<&'a EarlierWork>,
+}
+
+/// The work of an earlier session on a bead, for
+/// [`Runtime::continue_agent_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierWork {
+    /// The name of the earlier session. The new session gets it when it is
+    /// free.
+    pub session: String,
+    /// The worktree with its branch.
+    pub worktree: Worktree,
+    /// The commit that the branch must have at the start.
+    pub head: String,
+    /// The commit where the work on the bead started, for the record of the
+    /// new session when the earlier session has no record.
+    pub start_commit: String,
 }
 
 /// Where a new session runs.
@@ -854,7 +872,45 @@ impl Runtime {
             bead_id,
             review: None,
             branch: branch.as_deref(),
+            earlier: None,
         };
+        self.start(target, bead, base, mode, &options).await
+    }
+
+    /// Starts an agent on a bead like [`Runtime::start_agent_with`], in the
+    /// worktree and on the branch of an earlier session. `bdm` makes no
+    /// worktree and changes no file, no commit and no branch in it. A
+    /// worktree or a branch that does not agree with `earlier` gives
+    /// [`CoreError::WorktreeConflict`], and nothing starts. The session has
+    /// the sandbox of the settings, as each start. `options.worktree` and
+    /// `options.branch` have no effect.
+    pub async fn continue_agent_with(
+        &self,
+        bead_id: &str,
+        bead: &BeadBrief,
+        earlier: &EarlierWork,
+        options: StartOptions,
+    ) -> Result<Started> {
+        if bead_id.is_empty() {
+            return Err(CoreError::EmptyBeadId);
+        }
+        // The name becomes a part of file paths.
+        if !is_valid_session_name(&earlier.session) {
+            return Err(CoreError::InvalidSessionName(earlier.session.clone()));
+        }
+        let options = StartOptions {
+            worktree: Some(true),
+            branch: None,
+            ..options
+        };
+        self.check_promotion(bead_id, &options).await?;
+        let target = Target {
+            bead_id,
+            review: None,
+            branch: None,
+            earlier: Some(earlier),
+        };
+        let (base, mode) = (earlier.session.clone(), WorktreeMode::Required);
         self.start(target, bead, base, mode, &options).await
     }
 
@@ -1040,6 +1096,7 @@ impl Runtime {
             bead_id: "",
             review: None,
             branch: None,
+            earlier: None,
         };
         let started = self
             .start(target, &brief, base, WorktreeMode::Off, &options)
@@ -1070,6 +1127,7 @@ impl Runtime {
             bead_id,
             review: Some(ReviewTarget::PullRequest(review)),
             branch: None,
+            earlier: None,
         };
         self.start(target, &brief, base, WorktreeMode::Required, &options)
             .await
@@ -1123,6 +1181,7 @@ impl Runtime {
             bead_id,
             review: Some(ReviewTarget::Branch(review)),
             branch: None,
+            earlier: None,
         };
         self.start(target, &brief, base, WorktreeMode::Required, &options)
             .await
@@ -1150,6 +1209,7 @@ impl Runtime {
             bead_id: "",
             review: Some(ReviewTarget::Checks(brief)),
             branch: None,
+            earlier: None,
         };
         let bead = BeadBrief::default();
         self.start(target, &bead, base, WorktreeMode::Required, &options)
@@ -1208,6 +1268,7 @@ impl Runtime {
             bead_id,
             review,
             branch,
+            earlier,
         } = target;
         let inner = &self.inner;
         let agent = options
@@ -1300,7 +1361,8 @@ impl Runtime {
                     self.prepare_branch_review(&name, &proposal).await
                 }
                 None => {
-                    self.prepare_worktree(&name, bead_id, branch, promotion.as_mut())
+                    let promotion = promotion.as_mut();
+                    self.prepare_worktree(&name, bead_id, branch, earlier, promotion)
                         .await
                 }
             };
@@ -1318,6 +1380,11 @@ impl Runtime {
             {
                 let old = self.view(&name).map(|view| view.session);
                 start_commit = self.start_commit(prepared, bead_id, old.as_ref()).await?;
+                if let Some(earlier) = earlier
+                    && !old.is_some_and(|old| same_worktree(&old, prepared, bead_id))
+                {
+                    start_commit = Some(earlier.start_commit.clone());
+                }
             }
             state = inner.state.lock().await;
             let prepared = match prepared {
@@ -2588,12 +2655,14 @@ impl Runtime {
     /// Makes the worktree of a new session. The worktree lock of the project
     /// stays only during the git work, not while the agent starts. A new
     /// branch starts at the base branch of `promotion`, and `promotion` gets
-    /// the git revision of that branch.
+    /// the git revision of that branch. With `earlier`, the function uses that
+    /// worktree and makes none ([`worktree::reuse`]).
     async fn prepare_worktree(
         &self,
         name: &str,
         bead_id: &str,
         branch: Option<&str>,
+        earlier: Option<&EarlierWork>,
         promotion: Option<&mut SessionPromotion>,
     ) -> Result<worktree::Prepared> {
         let inner = &self.inner;
@@ -2609,6 +2678,10 @@ impl Runtime {
             }
             None => None,
         };
+        if let Some(earlier) = earlier {
+            let root = &inner.options.project_root;
+            return worktree::reuse(root, &earlier.worktree, &earlier.head).await;
+        }
         worktree::prepare(
             &inner.options.project_root,
             &inner.config.agent.worktree_dir,
