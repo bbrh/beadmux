@@ -502,12 +502,18 @@ impl<R: Runner> Repo<'_, R> {
         Ok(parents)
     }
 
+    /// The names of the remotes. It makes no remote call.
+    pub async fn remotes(&self) -> Result<Vec<String>> {
+        let names = self.text(&["remote"]).await?;
+        Ok(names.lines().map(str::to_owned).collect())
+    }
+
     /// The URLs that a push to the remote `name` uses, with the settings
     /// `pushurl`, `insteadOf` and `pushInsteadOf`. `None`: the repository
     /// has no such remote. It makes no remote call.
     pub async fn push_urls(&self, name: &str) -> Result<Option<Vec<String>>> {
-        let names = self.text(&["remote"]).await?;
-        if name.starts_with('-') || !names.lines().any(|line| line == name) {
+        let names = self.remotes().await?;
+        if name.starts_with('-') || !names.iter().any(|known| known == name) {
             return Ok(None);
         }
         let args = ["remote", "get-url", "--push", "--all", name];

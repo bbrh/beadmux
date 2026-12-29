@@ -41,9 +41,12 @@ pub use checks::{
 };
 pub use facts::{ProposalDecision, ProposalFacts};
 pub use fix::{FixReport, FixRequest, HoldAnswer, HoldFix};
-pub use integrate::{Integration, IntegrationInput, IntegrationReport, integrate, prepare};
+pub use integrate::{
+    Integration, IntegrationInput, IntegrationReport, integrate, prepare, verified_beads,
+};
 pub use publish::{
-    PublishInput, PublishReport, Published, Publisher, SummaryReport, authorize, publish_hooks,
+    PublishInput, PublishRemote, PublishReport, Published, Publisher, SummaryReport, authorize,
+    publish_hooks, publish_remotes,
 };
 pub use record::{
     BaseRevision, BeadFix, CheckEvidence, CheckResult, Finding, FindingState, Hold, HoldKind,

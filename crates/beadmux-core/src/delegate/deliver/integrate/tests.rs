@@ -828,8 +828,16 @@ async fn the_source_run_must_be_ended_and_have_the_verified_beads() {
         error,
         DelegateError::BlockerLeftOut { bead, blocker, .. } if bead == "b" && blocker == "a"
     ));
+    assert_eq!(verified_beads(&source), ["a", "b"]);
     let mut failed = source.clone();
     failed.beads.get_mut("a").unwrap().state = BeadState::Failed;
+    assert_eq!(verified_beads(&failed), ["b"]);
+    let mut open = source.clone();
+    open.state = RunState::Active;
+    assert!(verified_beads(&open).is_empty());
+    open = source.clone();
+    open.mode = RunMode::Plan;
+    assert!(verified_beads(&open).is_empty());
     assert!(matches!(
         w.prepare(&failed, &["a"]).await,
         Err(DelegateError::NotVerified { bead, .. }) if bead == "a"

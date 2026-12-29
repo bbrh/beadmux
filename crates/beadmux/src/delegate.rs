@@ -21,10 +21,10 @@ use beadmux_core::delegate::deliver::{
     DeliverHost, DeliverPart, DeliverStatus, EvidenceKind, EvidenceSession, Finding, FindingChange,
     FixReport, FixRequest, HoldAnswer, HoldFix, HoldKind, IntegrationInput, IntegrationReport,
     NewFinding, NewProposal, ProposalFacts, ProposalRecord, ProposalStore, PublishInput,
-    PublishReport, Publisher, ReviewEvidence, ReviewReport, ReviewRequest, ReviewSession,
-    SessionResult, SummaryReport, TreeState, ValidationHost, ValidationReport, ValidationRequest,
-    ValidationRun, ValidationSession, Verdict, authorize, integrate, prepare, proposal_branch,
-    publish_hooks, reject,
+    PublishRemote, PublishReport, Publisher, ReviewEvidence, ReviewReport, ReviewRequest,
+    ReviewSession, SessionResult, SummaryReport, TreeState, ValidationHost, ValidationReport,
+    ValidationRequest, ValidationRun, ValidationSession, Verdict, authorize, integrate, prepare,
+    proposal_branch, publish_hooks, publish_remotes, reject, verified_beads,
 };
 use beadmux_core::delegate::{
     ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun,
@@ -55,6 +55,11 @@ const START_CHECK_DELAY: Duration = Duration::from_millis(500);
 
 /// The longest title of a bead in the start question, in characters.
 const TITLE_CHARS: usize = 100;
+
+/// What a publishing authorization covers after the start. The start
+/// question and the start form have this sentence.
+pub const LATER_COMMITS: &str =
+    "This also covers later commits of this proposal that you did not see.";
 
 /// Who runs a command of a delegated run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +310,27 @@ pub struct PublishChoice {
     pub target: String,
 }
 
+/// What a deliver run can start from: the choices of the start form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliverOptions {
+    /// The implement runs that are ended and have a verified bead, the
+    /// newest first. The list is not empty.
+    pub sources: Vec<DeliverSource>,
+    /// The base branch of a request without a base. `None`: git gives none.
+    pub base: Option<String>,
+    /// The remotes of the project.
+    pub remotes: Vec<PublishRemote>,
+}
+
+/// An implement run that a deliver run can start from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliverSource {
+    /// The run id.
+    pub run: String,
+    /// The verified beads.
+    pub beads: Vec<String>,
+}
+
 impl StartRequest {
     /// A request for a run of `mode` without a scope, with the goal, the
     /// limits and the agents of the settings.
@@ -335,6 +361,48 @@ pub struct StartPlan {
     pub proposal: Option<NewProposal>,
     /// The text that the operator reads before the confirmation.
     pub summary: String,
+}
+
+impl StartPlan {
+    /// True when the start authorizes the run to publish.
+    pub fn publishes(&self) -> bool {
+        let proposal = self.proposal.as_ref();
+        proposal.is_some_and(|proposal| proposal.authority.is_some())
+    }
+
+    /// The question below the summary.
+    pub fn question(&self) -> &'static str {
+        if self.publishes() {
+            "Start this run and authorize this publishing?"
+        } else {
+            "Start this run?"
+        }
+    }
+}
+
+/// The text above the question of a rejection of the run `id`.
+pub fn reject_text(id: &str) -> String {
+    format!(
+        "This ends the delegated run {id}. All branches, worktrees and sessions stay, and bdm does \
+         not close a pull request."
+    )
+}
+
+/// The question of a rejection.
+pub const REJECT_QUESTION: &str = "Reject this proposal?";
+
+/// The message after the takeover of the bead `bead` of a run of `mode`.
+pub fn takeover_text(mode: RunMode, bead: &str) -> String {
+    match mode {
+        RunMode::Deliver => format!(
+            "The bead {bead} is now yours, and the proposal is not ready without it. When your \
+             work is committed and the bead is closed, give it back with: bdm delegate verify \
+             {bead} --checks passed --commit <id>"
+        ),
+        RunMode::Plan | RunMode::Implement => {
+            format!("The bead {bead} is now yours. The run does not touch it again.")
+        }
+    }
 }
 
 /// The facts that [`check_start`] needs.
@@ -723,7 +791,7 @@ fn deliver_summary(text: &mut String, deliver: &DeliverFacts, beads: &[Bead]) {
          \x20   Target branch: {} (only the target of the pull request)\n\
          \x20   bdm pushes the proposal branch and opens or changes one pull request, without a \
          new question.\n\
-         \x20   This also covers later commits of this proposal that you did not see.\n\
+         \x20   {LATER_COMMITS}\n\
          \x20   Each publish overwrites the title and the text of the pull request.\n\
          \x20   bdm publishes only a proposal that is ready, and never with force.\n",
         printable(&authority.remote),
@@ -923,6 +991,34 @@ impl<'a> Delegation<'a> {
             checks: self.checks(),
             hooks,
         })
+    }
+
+    /// The choices for the start of a deliver run. `None`: a run is not
+    /// ended, or no ended implement run has a verified bead. It writes
+    /// nothing and makes no remote call.
+    pub async fn deliver_options(&self) -> anyhow::Result<Option<DeliverOptions>> {
+        let runs = self.store().list_async().await?;
+        if runs.iter().any(RunRecord::is_open) {
+            return Ok(None);
+        }
+        let sources: Vec<DeliverSource> = runs
+            .iter()
+            .map(|run| DeliverSource {
+                run: run.id.clone(),
+                beads: verified_beads(run),
+            })
+            .filter(|source| !source.beads.is_empty())
+            .collect();
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let setting = self.config.agent.base_branch.as_deref();
+        Ok(Some(DeliverOptions {
+            sources,
+            // Without a base, the start gives the reason.
+            base: base_branch(self.project_root, setting).await.ok(),
+            remotes: publish_remotes(&SystemRunner::default(), self.project_root).await?,
+        }))
     }
 
     /// The present checks of the operator for the project.
@@ -1979,20 +2075,26 @@ pub fn held_json(held: &[beadmux_core::delegate::Held]) -> Vec<Value> {
 #[cfg(test)]
 pub mod fixtures {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use beadmux_core::AgentStatus;
+    use beadmux_beads::fake::bead;
     use beadmux_core::config::CheckConfig;
     use beadmux_core::delegate::deliver::{
         BaseRevision, CheckEvidence, CheckResult, DeliverStatus, EvidenceSession, NewProposal,
         PROPOSAL_VERSION, ProposalBead, ProposalFacts, ProposalRecord, Publication,
-        PublishAuthority, ReviewEvidence, ReviewState, proposal_branch,
+        PublishAuthority, PublishRemote, ReviewEvidence, ReviewState, proposal_branch,
     };
     use beadmux_core::delegate::{
         BeadEntry, BeadState, Held, HoldReason, RUN_VERSION, RunAgent, RunLimits, RunMode,
         RunRecord, RunScope, RunState, RunStatus, Selection, Start, WorkerOutcome, WorkerStatus,
     };
+    use beadmux_core::{AgentStatus, Config};
     use chrono::{DateTime, TimeZone, Utc};
+
+    use super::{
+        Caller, DeliverFacts, DeliverOptions, DeliverSource, StartFacts, StartPlan, StartRequest,
+        check_start,
+    };
 
     pub fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 20, 10, 0, 0)
@@ -2157,6 +2259,59 @@ pub mod fixtures {
                 target: "main".to_owned(),
             }),
         }
+    }
+
+    /// The choices of the start form: two source runs, and the remotes
+    /// `origin` and `backup`. `bdm` cannot publish to `backup`.
+    pub fn deliver_options() -> DeliverOptions {
+        let source = |run: &str, beads: &[&str]| DeliverSource {
+            run: run.to_owned(),
+            beads: beads.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let remote = |name: &str, url| PublishRemote {
+            name: name.to_owned(),
+            url,
+        };
+        DeliverOptions {
+            sources: vec![
+                source("run-0000000a", &["bdtest-hkd.1", "bdtest-hkd.2"]),
+                source("run-0000000b", &["bdtest-hkd.3"]),
+            ],
+            base: Some("main".to_owned()),
+            remotes: vec![
+                remote("origin", Ok("git@github.test:acme/app.git".to_owned())),
+                remote(
+                    "backup",
+                    Err("bdm cannot publish to the remote backup: no GitHub URL".to_owned()),
+                ),
+            ],
+        }
+    }
+
+    /// The start of a deliver run of [`new_proposal`] after `change` of its
+    /// facts.
+    pub fn deliver_plan(authorized: bool, change: impl FnOnce(&mut DeliverFacts)) -> StartPlan {
+        let mut deliver = DeliverFacts {
+            source: "run-0000000a".to_owned(),
+            proposal: new_proposal(authorized),
+            checks: vec![check("test", true), check("lint", false)],
+            hooks: Vec::new(),
+        };
+        change(&mut deliver);
+        let facts = StartFacts {
+            config: &Config::default(),
+            project_root: Path::new("/repo"),
+            beads: &[
+                bead("bdtest-hkd.1", "Login form"),
+                bead("bdtest-hkd.2", "Session store"),
+            ],
+            open_run: None,
+            caller: &Caller::Operator,
+            claimant: "Operator",
+            known_agent: &|_| true,
+            deliver: Some(&deliver),
+        };
+        check_start(&facts, &StartRequest::new(RunMode::Deliver)).unwrap()
     }
 
     pub fn check(name: &str, required: bool) -> CheckConfig {

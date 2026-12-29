@@ -171,6 +171,19 @@ pub async fn prepare<R: Runner>(
     })
 }
 
+/// The beads of the implement run `run` that a deliver run can take: those
+/// with a verified commit. Empty for a run that is not ended and for a run of
+/// another mode.
+pub fn verified_beads(run: &RunRecord) -> Vec<String> {
+    if run.mode != RunMode::Implement || run.state != RunState::HandedOff {
+        return Vec::new();
+    }
+    let ids = run.beads.keys();
+    ids.filter(|id| verified(run, id).is_some())
+        .cloned()
+        .collect()
+}
+
 /// The bead `id` of `run` for a proposal. `None`: the run has no verified
 /// commit with a branch for it.
 fn verified(run: &RunRecord, id: &str) -> Option<ProposalBead> {

@@ -5,30 +5,29 @@
 
 use std::path::Path;
 
-use beadmux_core::delegate::{RunMode, scope_text};
+use beadmux_core::decisions::one_line;
+use beadmux_core::delegate::{RunMode, RunRecord, scope_text};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 
 use super::form::radio;
 use super::overlay::{dialog, input_span};
+use crate::delegate::{LATER_COMMITS, REJECT_QUESTION, reject_text};
 use crate::tui::app::{
-    App, Ask, DelegateField, DelegateForm, DelegateView, DelegateWindow, RunView,
+    App, Ask, DelegateField, DelegateForm, DelegateView, DelegateWindow, DeliverForm, RunView,
+    StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
 };
+use crate::tui::text::DocLine;
 use crate::tui::{summary, text, theme};
 
 /// The width of the start form, with its border.
 const FORM_WIDTH: u16 = 84;
-/// The largest width of the run view, with its border.
-const RUN_WIDTH: u16 = 110;
 /// The width of the pointer `› ` in front of a label.
 const POINTER: usize = 2;
-/// The rows of the screen that the run view does not use: the border of the
-/// window, the status bar and one row above and below the window.
-const RUN_MARGIN: u16 = 6;
 
-/// Draws the Delegate window. Returns the cursor position when the goal
-/// field is active.
+/// Draws the Delegate window. Returns the cursor position when a text field
+/// is active.
 pub fn render(
     app: &App,
     window: &DelegateWindow,
@@ -40,8 +39,19 @@ pub fn render(
             run(view, area, buf);
             None
         }
-        (DelegateView::Form, Some(form)) => self::form(app, window, form, false, area, buf),
-        (DelegateView::Starting, Some(form)) => self::form(app, window, form, true, area, buf),
+        (DelegateView::Confirm(view), _) => {
+            start_question(view, area, buf);
+            None
+        }
+        (DelegateView::Form, Some(form)) => self::form(app, window, form, None, area, buf),
+        (DelegateView::Checking, Some(form)) => {
+            let text = "Reading the start text…";
+            self::form(app, window, form, Some(text), area, buf)
+        }
+        (DelegateView::Starting, Some(form)) => {
+            let text = "Starting the run…";
+            self::form(app, window, form, Some(text), area, buf)
+        }
         _ => {
             let lines = [Line::styled("Reading the delegated runs…", theme::dim())];
             dialog(
@@ -65,7 +75,7 @@ fn facts(app: &App, window: &DelegateWindow, form: &DelegateForm) -> Vec<(&'stat
             "Project",
             summary::home_path(root, app.project.home.as_deref()),
         ),
-        ("Scope", scope_text(&form.scope)),
+        ("Scope", scope_text(&form.run_scope())),
     ];
     if form.mode == RunMode::Implement {
         let (all, open) = form.counts;
@@ -90,18 +100,40 @@ fn note(mode: RunMode) -> &'static str {
              and checks each result. bdm makes no push, no pull request and no merge."
         }
         RunMode::Deliver => {
-            "The coordinator is a project session. It makes one proposal from verified beads. bdm \
-             makes no merge."
+            "The coordinator is a project session. It makes one proposal from the verified beads. \
+             bdm makes no merge. Enter starts nothing: it shows the start text first."
         }
     }
 }
 
-/// Draws the start form. `starting`: the start of the run is in progress.
+/// The lines about the publishing of a deliver run, below the fields: the
+/// push URL of the selected remote and the sentence about later commits. The
+/// start text has the full authorization.
+fn publishing(form: &DelegateForm) -> Vec<Line<'static>> {
+    let Some(deliver) = form.delivers() else {
+        return Vec::new();
+    };
+    let Some(remote) = deliver.remote() else {
+        let text = "Publishing is off: the proposal stays on this computer.";
+        return vec![Line::default(), Line::styled(text, theme::dim())];
+    };
+    let url = match &remote.url {
+        Ok(url) => format!("The run can publish to {}", one_line(url)),
+        Err(reason) => one_line(reason),
+    };
+    vec![
+        Line::default(),
+        Line::styled(url, theme::accent_bold()),
+        Line::styled(LATER_COMMITS, theme::accent_bold()),
+    ]
+}
+
+/// Draws the start form. `busy`: the text of the step that is in progress.
 fn form(
     app: &App,
     window: &DelegateWindow,
     form: &DelegateForm,
-    starting: bool,
+    busy: Option<&'static str>,
     area: Rect,
     buf: &mut Buffer,
 ) -> Option<Position> {
@@ -128,24 +160,51 @@ fn form(
     let numbers = |max: u8| (1..=max).map(|n| n.to_string());
     let agents = || form.agents.iter().map(|agent| agent.name.clone());
     for kind in form.fields() {
-        let active = kind == form.field && !starting;
+        let active = kind == form.field && busy.is_none();
+        let deliver = form.delivers();
         let values = match kind {
             DelegateField::Mode => {
-                let names = ["Plan", "Implement"].map(str::to_owned).into_iter();
-                radio(names, |i| (i == 0) == (form.mode == RunMode::Plan), field)
+                let modes = form.modes();
+                let names = modes.iter().map(|mode| mode_name(*mode).to_owned());
+                radio(names, |i| modes[i] == form.mode, field)
             }
-            DelegateField::Goal => {
+            DelegateField::Goal | DelegateField::Base | DelegateField::Target => {
+                let Some((input, default)) = form.text(kind) else {
+                    continue;
+                };
                 if active {
-                    let column = form
-                        .goal
+                    let column = input
                         .visual_cursor()
-                        .saturating_sub(form.goal.visual_scroll(field));
+                        .saturating_sub(input.visual_scroll(field));
                     cursor = Some((lines.len(), value_x + column));
                 }
-                vec![vec![input_span(&form.goal, &form.default_goal(), field)]]
+                vec![vec![input_span(input, &one_line(&default), field)]]
+            }
+            DelegateField::Source => {
+                let source = deliver.and_then(|deliver| {
+                    let count = deliver.options.sources.len();
+                    let (number, source) = deliver.source()?;
+                    let beads = source.beads.len();
+                    Some(format!(
+                        "{} ({number} of {count}), verified beads: {beads}",
+                        source.run
+                    ))
+                });
+                let source = text::truncate(&source.unwrap_or_default(), field);
+                vec![vec![Span::styled(source, theme::accent_bold())]]
+            }
+            DelegateField::Publishing => {
+                let remotes = deliver.map_or(&[][..], |deliver| &deliver.options.remotes);
+                let selected = deliver.and_then(DeliverForm::remote);
+                let names = remotes.iter().map(|remote| one_line(&remote.name));
+                let names = std::iter::once("Off".to_owned()).chain(names);
+                let on = |i: usize| i.checked_sub(1).map(|i| &remotes[i]) == selected;
+                radio(names, on, field)
             }
             DelegateField::Coordinator => radio(agents(), |i| i == form.coordinator, field),
-            DelegateField::Workers => radio(agents(), |i| i == form.worker, field),
+            DelegateField::Workers | DelegateField::Reviews => {
+                radio(agents(), |i| i == form.worker, field)
+            }
             DelegateField::MaxWorkers => radio(
                 numbers(form.limits.0),
                 |i| i + 1 == usize::from(form.max_workers),
@@ -177,10 +236,11 @@ fn form(
     }
     // The dialog wraps the note. The note is below the fields, so the
     // cursor row stays correct.
+    lines.extend(publishing(form));
     lines.push(Line::default());
     lines.push(Line::styled(note(form.mode), theme::dim()));
-    if starting {
-        lines.push(Line::styled("Starting the run…", theme::accent_bold()));
+    if let Some(busy) = busy {
+        lines.push(Line::styled(busy, theme::accent_bold()));
     }
     let inner = dialog(
         area,
@@ -196,12 +256,46 @@ fn form(
     Some(Position::new(inner.x + column, inner.y + row))
 }
 
+/// The name of a mode in the form.
+fn mode_name(mode: RunMode) -> &'static str {
+    match mode {
+        RunMode::Plan => "Plan",
+        RunMode::Implement => "Implement",
+        RunMode::Deliver => "Deliver",
+    }
+}
+
+/// Draws the start text of a deliver run. The question shows only when the
+/// end of the text is visible, because `y` works only then.
+fn start_question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
+    let rows = view.rows(area);
+    let page = StartQuestion::page(area);
+    let first = view.scroll.min(view.last(area));
+    let hidden = rows.len().saturating_sub(first + page);
+    let mut lines: Vec<Line<'static>> = rows.into_iter().skip(first).take(page).collect();
+    if hidden > 0 {
+        let more = format!("… {hidden} more lines. Scroll to the end to start the run.");
+        lines.push(Line::styled(more, theme::accent_bold()));
+    } else {
+        lines.push(Line::default());
+        let question = format!("{} y/n", view.plan.question());
+        lines.push(Line::styled(question, theme::accent_bold()));
+    }
+    let title = " Start a deliver run ";
+    dialog(area, buf, title, theme::ACCENT_BRIGHT, TEXT_WIDTH, &lines);
+}
+
 /// The question of the run view, as lines below the report.
-fn question(ask: &Ask) -> Vec<String> {
+fn question(ask: &Ask, run: &RunRecord) -> Vec<String> {
     match ask {
         Ask::Handoff => {
             vec!["End the run? bdm stops no session and removes no worktree. y/n".to_owned()]
         }
+        Ask::Reject => vec![reject_text(&run.id), format!("{REJECT_QUESTION} y/n")],
+        Ask::Takeover(bead) if run.mode == RunMode::Deliver => vec![format!(
+            "Take the bead {bead} over? The proposal is not ready until you verify the bead. Its \
+             session, its worktree and its claim stay. y/n"
+        )],
         Ask::Takeover(bead) => vec![format!(
             "Take the bead {bead} over? The run does not touch it again. Its session, its \
              worktree and its claim stay. y/n"
@@ -215,26 +309,29 @@ fn question(ask: &Ask) -> Vec<String> {
 /// Draws the run view: the visible lines of the report, then the question
 /// or the state of a command.
 fn run(view: &RunView, area: Rect, buf: &mut Buffer) {
-    let width = RUN_WIDTH.min(area.width.saturating_sub(4));
-    let columns = usize::from(width.saturating_sub(4));
     let footer: Vec<Line<'static>> = match &view.ask {
-        Some(ask) => question(ask)
+        Some(ask) => question(ask, &view.status.run)
             .into_iter()
             .map(|line| Line::styled(line, theme::accent_bold()))
             .collect(),
         None if view.busy => vec![Line::styled("Working…", theme::dim())],
         None => Vec::new(),
     };
-    // A long question can use two rows.
-    let reserved = u16::try_from(footer.len() * 2 + 1).unwrap_or(u16::MAX);
-    let rows = area.height.saturating_sub(RUN_MARGIN + reserved).max(1);
-    let shown = view.shown();
+    // A long question uses more than one row.
+    let docs: Vec<DocLine> = footer
+        .iter()
+        .map(|line| DocLine::new(line.spans.clone()))
+        .collect();
+    let used = text::wrap(&docs, text_columns(area)).len();
+    let reserved = u16::try_from(used.max(footer.len() * 2) + 1).unwrap_or(u16::MAX);
+    let rows = area.height.saturating_sub(TEXT_MARGIN + reserved).max(1);
+    let shown = view.rows(area);
     let first = view.scroll.min(shown.len().saturating_sub(1));
     let mut lines: Vec<Line<'static>> = shown
         .iter()
         .skip(first)
         .take(usize::from(rows))
-        .map(|line| Line::raw(text::truncate(line, columns)))
+        .cloned()
         .collect();
     if first + usize::from(rows) < shown.len() {
         let more = shown.len() - first - usize::from(rows);
@@ -246,7 +343,7 @@ fn run(view: &RunView, area: Rect, buf: &mut Buffer) {
     }
     let run = &view.status.run;
     let title = format!(" Delegated run {} ", run.id);
-    dialog(area, buf, &title, theme::ACCENT_BRIGHT, width, &lines);
+    dialog(area, buf, &title, theme::ACCENT_BRIGHT, TEXT_WIDTH, &lines);
 }
 
 #[cfg(test)]

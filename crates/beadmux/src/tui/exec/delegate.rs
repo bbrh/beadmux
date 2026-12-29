@@ -2,10 +2,10 @@
 //! uses the operations of [`crate::delegate`], as `bdm delegate` does, so
 //! the TUI and the CLI have the same checks.
 
-use beadmux_core::delegate::RunStatus;
+use beadmux_core::delegate::{RunMode, RunStatus};
 
 use super::Executor;
-use crate::delegate::{DelegateEnv, Delegation};
+use crate::delegate::{DelegateEnv, Delegation, DeliverOptions, StartPlan, takeover_text};
 use crate::tui::app::{DelegateCmd, DelegateMsg, Msg};
 
 impl Executor {
@@ -30,7 +30,12 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
             return Ok(DelegateMsg::Opened {
                 run: delegation.status(None).await?.map(Box::new),
                 claimant: env.claimant().await,
+                deliver: deliver_options(&delegation).await,
             });
+        }
+        DelegateCmd::Plan(request) => {
+            let plan = delegation.plan_start(&request).await?;
+            return Ok(DelegateMsg::Planned(Box::new(plan)));
         }
         DelegateCmd::Preview => {
             let (text, plan) = delegation.proposal_to_accept().await?;
@@ -39,17 +44,17 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
         }
         DelegateCmd::Start { request, size } => {
             let plan = delegation.plan_start(&request).await?;
-            let run = delegation.start(plan, size).await?;
-            format!(
-                "Started the delegated run {} with the coordinator session {}.",
-                run.id,
-                run.coordinator_session.as_deref().unwrap_or_default()
-            )
+            start(&delegation, plan, size).await?
         }
+        DelegateCmd::StartPlan { plan, size } => start(&delegation, *plan, size).await?,
         DelegateCmd::Pause => {
             let run = delegation.pause().await?;
+            let who = match run.mode {
+                RunMode::Plan | RunMode::Implement => "workers",
+                RunMode::Deliver => "sessions",
+            };
             format!(
-                "The delegated run {} is paused. The workers that run continue.",
+                "The delegated run {} is paused. The {who} that run continue.",
                 run.id
             )
         }
@@ -65,8 +70,18 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
             )
         }
         DelegateCmd::Takeover(bead) => {
-            delegation.takeover(&bead).await?;
-            format!("The bead {bead} is now yours. The run does not touch it again.")
+            let run = delegation.takeover(&bead).await?;
+            takeover_text(run.mode, &bead)
+        }
+        DelegateCmd::Reject(id) => {
+            delegation.run_to_reject().await?;
+            // This gives an error when the run that the operator saw is
+            // ended.
+            let run = delegation.reject(&id, None).await?;
+            format!(
+                "The proposal is rejected, and the run {} is ended. bdm removed nothing.",
+                run.id
+            )
         }
         DelegateCmd::Apply(text) => {
             let report = delegation.accept(&text).await?;
@@ -80,7 +95,34 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
     Ok(DelegateMsg::Done {
         text,
         run: run_after(&delegation).await,
+        deliver: deliver_options(&delegation).await,
     })
+}
+
+/// Starts the run of `plan` and gives the message.
+async fn start(
+    delegation: &Delegation<'_>,
+    plan: StartPlan,
+    size: (u16, u16),
+) -> anyhow::Result<String> {
+    let run = delegation.start(plan, size).await?;
+    Ok(format!(
+        "Started the delegated run {} with the coordinator session {}.",
+        run.id,
+        run.coordinator_session.as_deref().unwrap_or_default()
+    ))
+}
+
+/// The choices for a deliver run. An error does not hide the other modes of
+/// the start form.
+async fn deliver_options(delegation: &Delegation<'_>) -> Option<DeliverOptions> {
+    match delegation.deliver_options().await {
+        Ok(options) => options,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the choices for a deliver run");
+            None
+        }
+    }
 }
 
 /// The run after a command that did its work. A status that `bdm` cannot
@@ -97,16 +139,20 @@ async fn run_after(delegation: &Delegation<'_>) -> Option<Box<RunStatus>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Arc;
 
     use beadmux_beads::fake::{FakeBeadsClient, bead};
+    use beadmux_core::delegate::deliver::PublishRemote;
     use beadmux_core::delegate::{
-        BeadState, NewRun, RunAgent, RunLimits, RunMode, RunScope, RunState, RunStore,
+        BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState,
+        RunStore,
     };
     use beadmux_core::{Config, Paths};
     use chrono::Utc;
 
     use super::*;
+    use crate::delegate::DeliverSource;
 
     /// A project without tmux. `bd` has the epic `t-e` with two children.
     struct Fixture {
@@ -167,6 +213,7 @@ mod tests {
             Ok(DelegateMsg::Done {
                 text,
                 run: Some(run),
+                ..
             }) => (text, *run),
             other => panic!("{cmd:?}: {other:?}"),
         }
@@ -184,7 +231,8 @@ mod tests {
         let fx = fixture();
         let env = &fx.env;
         // Without a run.
-        let Ok(DelegateMsg::Opened { run, claimant }) = step(env, DelegateCmd::Open).await else {
+        let Ok(DelegateMsg::Opened { run, claimant, .. }) = step(env, DelegateCmd::Open).await
+        else {
             panic!("no answer to Open");
         };
         assert_eq!(run, None);
@@ -285,5 +333,103 @@ mod tests {
             panic!("no answer to Open");
         };
         assert_eq!(run, None);
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=test@example.com", "-c", "user.name=test"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {args:?}: {error}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    async fn options(env: &DelegateEnv) -> Option<DeliverOptions> {
+        match step(env, DelegateCmd::Open).await {
+            Ok(DelegateMsg::Opened { deliver, .. }) => deliver,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ended_implement_run_with_a_verified_bead_gives_the_choices_of_a_deliver_run() {
+        let fx = fixture();
+        let env = &fx.env;
+        let root = &env.project_root;
+        git(root, &["init", "-q", "-b", "trunk"]);
+        git(root, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(root, &["branch", "bead/t-e.1"]);
+        let url = "git@github.test:acme/app.git";
+        git(root, &["remote", "add", "origin", url]);
+        let commit = git(root, &["rev-parse", "HEAD"]);
+        assert_eq!(options(env).await, None);
+
+        let id = run_record(env, RunMode::Implement);
+        let store = RunStore::for_workspace(&env.paths, &env.workspace);
+        let verify = |run: &mut RunRecord| {
+            let mut entry = BeadEntry::new(BeadState::Verified, Utc::now());
+            entry.branch = Some("bead/t-e.1".to_owned());
+            entry.commit = Some(commit.clone());
+            run.beads.insert("t-e.1".to_owned(), entry);
+        };
+        store
+            .update(&id, Utc::now(), |run| {
+                verify(run);
+                Ok(())
+            })
+            .unwrap();
+        // The run is not ended.
+        assert_eq!(options(env).await, None);
+        let msg = step(env, DelegateCmd::Handoff).await.unwrap();
+        let DelegateMsg::Done { deliver, .. } = msg else {
+            panic!("{msg:?}");
+        };
+        let expected = DeliverOptions {
+            sources: vec![DeliverSource {
+                run: id,
+                beads: vec!["t-e.1".to_owned()],
+            }],
+            base: Some("trunk".to_owned()),
+            remotes: vec![PublishRemote {
+                name: "origin".to_owned(),
+                url: Ok(url.to_owned()),
+            }],
+        };
+        assert_eq!(deliver.as_ref(), Some(&expected));
+        assert_eq!(options(env).await, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn a_rejection_ends_only_the_deliver_run_that_the_operator_saw() {
+        let mut fx = fixture();
+        let implement = run_record(&fx.env, RunMode::Implement);
+        let text = error(&fx.env, DelegateCmd::Reject(implement)).await;
+        assert!(text.contains("deliver"), "{text}");
+        done(&fx.env, DelegateCmd::Handoff).await;
+
+        let id = run_record(&fx.env, RunMode::Deliver);
+        let old = DelegateCmd::Reject("run-0000000a".to_owned());
+        error(&fx.env, old).await;
+        fx.env.caller = Some("bdm-t-e_1".to_owned());
+        let text = error(&fx.env, DelegateCmd::Reject(id.clone())).await;
+        assert!(text.starts_with("only the operator can"), "{text}");
+        fx.env.caller = None;
+        let (text, run) = done(&fx.env, DelegateCmd::Reject(id.clone())).await;
+        assert!(text.contains("bdm removed nothing"), "{text}");
+        assert_eq!((run.run.id, run.run.state), (id, RunState::HandedOff));
+        let note = run.run.note.unwrap_or_default();
+        assert!(note.contains("rejected the proposal"), "{note}");
     }
 }

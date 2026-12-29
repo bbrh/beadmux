@@ -1042,6 +1042,15 @@ async fn an_authorization_needs_one_usable_push_url_and_a_valid_target() {
     set("remote.login.url", "https://x:secret@github.test/acme/app");
     let err = ask("login", "main").await.unwrap_err();
     assert!(err.contains("a login") && !err.contains("secret"), "{err}");
+    // The choices of the start form have the same rules.
+    let remotes = publish_remotes(&w.fake, &w.root).await.unwrap();
+    let url = |name: &str| {
+        let remote = remotes.iter().find(|remote| remote.name == name);
+        remote.map(|remote| remote.url.clone())
+    };
+    assert_eq!(url("origin"), Some(Ok(URL.to_owned())));
+    assert_eq!(url("login"), Some(Err(err)));
+    assert_eq!(url("other"), None);
     set("remote.local.url", w.remote.to_str().unwrap());
     refused("local", "main", "GitHub repository").await;
     // A remote whose name is the URL would get the push.

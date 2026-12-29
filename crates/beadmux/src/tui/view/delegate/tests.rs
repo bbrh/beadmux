@@ -1,10 +1,17 @@
+use beadmux_core::decisions::State;
 use beadmux_core::delegate::RunStatus;
+use beadmux_core::delegate::deliver::{
+    CheckResult, Finding, FindingState, ProposalDecision, PullRequestRef, Severity,
+};
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use crate::delegate::fixtures::{implement_status, plan_status};
+use crate::delegate::DeliverOptions;
+use crate::delegate::fixtures::{
+    check_result, deliver_options, deliver_plan, deliver_status, implement_status, oid, plan_status,
+};
 use crate::tui::app::{App, DelegateMsg, Msg, update};
 use crate::tui::testutil::{key, loaded, press, select, type_text};
 use crate::tui::view::render;
@@ -23,6 +30,17 @@ fn open(app: &mut App, id: &str, run: Option<RunStatus>) {
     let msg = DelegateMsg::Opened {
         run: run.map(Box::new),
         claimant: "Operator".to_owned(),
+        deliver: Some(deliver_options()),
+    };
+    update(app, Msg::Delegate(msg));
+}
+
+/// The executor answers `Open` again with the choices `deliver`.
+fn offer(app: &mut App, deliver: Option<DeliverOptions>) {
+    let msg = DelegateMsg::Opened {
+        run: None,
+        claimant: "Operator".to_owned(),
+        deliver,
     };
     update(app, Msg::Delegate(msg));
 }
@@ -39,6 +57,7 @@ fn the_window_while_the_executor_reads_the_runs() {
 fn the_start_form_of_a_plan_run() {
     let mut app = loaded(110, 24);
     open(&mut app, "bdtest-hkd", None);
+    offer(&mut app, None);
     assert_snapshot!(draw(&app));
 }
 
@@ -46,6 +65,7 @@ fn the_start_form_of_a_plan_run() {
 fn the_start_form_of_an_implement_run_with_a_goal() {
     let mut app = loaded(110, 24);
     open(&mut app, "bdtest-hkd", None);
+    offer(&mut app, None);
     press(&mut app, 'l');
     update(&mut app, key(KeyCode::Tab));
     type_text(&mut app, "Make the login quick.");
@@ -86,4 +106,185 @@ fn a_plan_run_with_the_accept_question() {
     };
     update(&mut app, Msg::Delegate(preview));
     assert_snapshot!("plan_run_accept_question", draw(&app));
+}
+
+/// The sizes of the snapshots of a deliver run: a usual screen and a screen
+/// with 80 columns.
+const SIZES: [(&str, u16); 2] = [("", 120), ("_80", 80)];
+
+#[test]
+fn the_start_form_of_a_deliver_run() {
+    for (suffix, width) in SIZES {
+        let mut app = loaded(width, 26);
+        open(&mut app, "bdtest-hkd", None);
+        press(&mut app, 'h');
+        assert_snapshot!(format!("deliver_form_local{suffix}"), draw(&app));
+        // Publishing to the first remote.
+        update(&mut app, key(KeyCode::BackTab));
+        press(&mut app, 'l');
+        update(&mut app, key(KeyCode::Tab));
+        assert_snapshot!(format!("deliver_form_publishing{suffix}"), draw(&app));
+    }
+    // A remote that bdm cannot publish to.
+    let mut app = loaded(80, 26);
+    open(&mut app, "bdtest-hkd", None);
+    press(&mut app, 'h');
+    update(&mut app, key(KeyCode::BackTab));
+    press(&mut app, 'h');
+    assert!(draw(&app).contains("bdm cannot publish to the remote backup: no GitHub URL"));
+}
+
+/// The form asks for a plan, and the executor gives the plan of `authorized`.
+fn confirm(app: &mut App, authorized: bool) {
+    open(app, "bdtest-hkd", None);
+    press(app, 'h');
+    update(app, key(KeyCode::Enter));
+    let plan = deliver_plan(authorized, |facts| {
+        if authorized {
+            facts.hooks = vec!["pre-push".to_owned()];
+        }
+    });
+    update(app, Msg::Delegate(DelegateMsg::Planned(Box::new(plan))));
+}
+
+#[test]
+fn the_start_text_shows_the_full_publishing_authority() {
+    let mut app = loaded(120, 50);
+    confirm(&mut app, false);
+    assert_snapshot!("deliver_start_local", draw(&app));
+    let mut app = loaded(80, 50);
+    confirm(&mut app, true);
+    assert_snapshot!("deliver_start_publishing_80", draw(&app));
+
+    // On a small screen, the question shows only at the end of the text.
+    let mut app = loaded(80, 24);
+    confirm(&mut app, true);
+    assert_snapshot!("deliver_start_small_top", draw(&app));
+    press(&mut app, 'G');
+    assert_snapshot!("deliver_start_small_end", draw(&app));
+}
+
+#[test]
+fn each_part_of_the_start_text_can_be_on_a_small_screen() {
+    let mut app = loaded(80, 24);
+    confirm(&mut app, true);
+    // Without the frame, the spaces and the line breaks.
+    let mut seen = String::new();
+    for _ in 0..80 {
+        for line in draw(&app).lines() {
+            let mut cells = line.split('│');
+            // The left panel can have a frame of its own.
+            let part = cells.by_ref().max_by_key(|cell| cell.chars().count());
+            seen.push_str(
+                &part
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            seen.push(' ');
+        }
+        press(&mut app, 'j');
+    }
+    for part in [
+        "Remote: origin",
+        "URL: git@github.test:acme/app.git",
+        "Target branch: main",
+        "This also covers later commits of this proposal that you did not see.",
+        "Each publish overwrites the title and the text of the pull request.",
+        "WARNING: these git hooks will stop each publish: pre-push.",
+        "bdm does not run them on this computer.",
+    ] {
+        assert!(seen.contains(part), "{part}");
+    }
+}
+
+#[test]
+fn a_deliver_run_with_a_ready_proposal() {
+    for (suffix, width) in SIZES {
+        let mut app = loaded(width, 60);
+        open(
+            &mut app,
+            "bdtest-hkd.1",
+            Some(deliver_status(true, |_, _| {})),
+        );
+        assert_snapshot!(format!("deliver_run_ready{suffix}"), draw(&app));
+        press(&mut app, 'X');
+        assert_snapshot!(format!("deliver_run_reject{suffix}"), draw(&app));
+    }
+}
+
+#[test]
+fn a_deliver_run_that_is_not_ready_shows_each_reason() {
+    let status = || {
+        deliver_status(false, |facts, _| {
+            let proposal = &mut facts.proposal;
+            proposal.checks = vec![check_result(
+                "test",
+                true,
+                CheckResult::Failed {
+                    reason: "exit 101".to_owned(),
+                },
+            )];
+            proposal.findings.push(Finding {
+                id: 1,
+                review: "bdm-review-1".to_owned(),
+                commit: oid('c'),
+                bead: Some("bdtest-hkd.2".to_owned()),
+                severity: Severity::High,
+                text: "The store\u{202e} loses a\u{1b}[31m session".to_owned(),
+                state: FindingState::Open,
+            });
+            proposal.decisions = vec!["bdtest-dec".to_owned()];
+            facts.decisions.push(ProposalDecision {
+                id: "bdtest-dec".to_owned(),
+                title: Some("Keep the old store?".to_owned()),
+                disputed: false,
+                state: Some(State::Open),
+            });
+        })
+    };
+    for (suffix, width) in SIZES {
+        let mut app = loaded(width, 74);
+        open(&mut app, "bdtest-hkd.1", Some(status()));
+        assert_snapshot!(format!("deliver_run_not_ready{suffix}"), draw(&app));
+    }
+}
+
+#[test]
+fn a_deliver_run_with_stale_evidence() {
+    let status = || {
+        deliver_status(false, |facts, _| {
+            facts.proposal.head = Some(oid('d'));
+            facts.branch = Some(oid('d'));
+        })
+    };
+    for (suffix, width) in SIZES {
+        let mut app = loaded(width, 60);
+        open(&mut app, "bdtest-hkd.1", Some(status()));
+        assert_snapshot!(format!("deliver_run_stale{suffix}"), draw(&app));
+    }
+}
+
+#[test]
+fn a_deliver_run_with_a_failed_publication() {
+    let status = || {
+        deliver_status(true, |facts, _| {
+            let done = &mut facts.proposal.publication;
+            done.pushed = Some(oid('c'));
+            done.pull_request = Some(PullRequestRef {
+                number: 7,
+                url: "https://github.test/acme/app/pull/7".to_owned(),
+            });
+            done.error = Some("gh api: HTTP 502".to_owned());
+        })
+    };
+    for (suffix, width) in SIZES {
+        let mut app = loaded(width, 60);
+        open(&mut app, "bdtest-hkd.1", Some(status()));
+        assert_snapshot!(
+            format!("deliver_run_failed_publication{suffix}"),
+            draw(&app)
+        );
+    }
 }
