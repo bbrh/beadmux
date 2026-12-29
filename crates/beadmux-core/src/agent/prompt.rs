@@ -63,6 +63,7 @@ use std::fmt;
 use crate::agent::launch::{expand_placeholders, shell_quote};
 use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
+use crate::hidden::{is_hidden, is_line_separator};
 use crate::promote::SessionPromotion;
 use crate::session::model::BranchReview;
 
@@ -419,11 +420,14 @@ fn finish_review_prompt(template: &str, vars: &[(&str, &str)]) -> String {
     not_an_option(prompt.trim_end())
 }
 
-/// Replaces control characters in untrusted bead text with spaces. The
-/// result is one line.
+/// Makes one line of untrusted text, for example a title or a branch name.
+/// Each control character and each line separator becomes a space, and all
+/// hidden characters go ([`is_hidden`]).
 pub(crate) fn clean_line(text: &str) -> String {
+    let moves = |c: char| c.is_control() || is_line_separator(c);
     text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|&c| !is_hidden(c))
+        .map(|c| if moves(c) { ' ' } else { c })
         .collect()
 }
 
@@ -801,6 +805,27 @@ When the work is complete, commit the changes, then run `bd close x.1` with a sh
             head: "bead/x.1".to_owned(),
             base: "main".to_owned(),
             head_oid: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn a_hidden_character_of_a_branch_name_does_not_reach_the_review_prompt() {
+        for c in crate::hidden::SAMPLES {
+            let name = format!("a{c}`b");
+            let clean = if is_line_separator(c) { "a `b" } else { "a`b" };
+            assert_eq!(clean_line(&name), clean, "{c:?}");
+            let brief = ReviewBrief {
+                title: name.clone(),
+                head: name.clone(),
+                base: name,
+                ..review()
+            };
+            let prompt = render_review_prompt(DEFAULT_REVIEW_PROMPT, "x.1", &brief);
+            assert!(prompt.contains(clean), "{c:?}");
+            assert!(!prompt.contains(c), "{c:?}");
+        }
+        for text in ["ветка/x", "分支/修复", "기능/é"] {
+            assert_eq!(clean_line(text), text);
         }
     }
 

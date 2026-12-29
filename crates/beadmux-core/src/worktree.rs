@@ -65,6 +65,7 @@ use tokio::process::Command;
 use crate::error::{CoreError, Result, io_err};
 use crate::expected::{Permitted, check_path};
 use crate::fsutil::blocking;
+use crate::hidden::{is_hidden, is_line_separator};
 use crate::merged::Merged;
 use crate::paths::canonical_path;
 use crate::project_git::GitStatus;
@@ -826,12 +827,15 @@ pub fn is_valid_branch_name(name: &str) -> bool {
 /// True for the name of a branch that git only reads: the branch of a
 /// branch review and its base branch (`bdm review --branch` and `--base`,
 /// ARCHITECTURE 8.17). The name has [`BRANCH_MAX`] bytes or fewer and
-/// follows the rules of `git check-ref-format --branch`. The check does not
-/// call git:
+/// follows the rules of `git check-ref-format --branch`, with one more rule
+/// for the characters. The check does not call git:
 ///
 /// - The name is not empty, is not `@` and does not start with `-`.
 /// - The name has no ASCII control character, no space and none of
 ///   `~ ^ : ? * [ \`.
+/// - The name has no other control character, no line separator and no
+///   hidden character. This rule is stricter than git: the name goes into
+///   a prompt, and the operator must see all of it.
 /// - The name does not contain `..`, `//` or `@{`.
 /// - The name does not start or end with `/`, and does not end with `.`.
 /// - No part between two `/` starts with `.` or ends with `.lock`.
@@ -843,7 +847,8 @@ pub fn is_valid_branch_name(name: &str) -> bool {
 /// the name to git only inside a full ref name, for example
 /// `refs/heads/<name>`. Thus a valid name cannot become an option of git.
 pub fn is_valid_review_branch_name(name: &str) -> bool {
-    let bad_char = |c: char| c.is_ascii_control() || " ~^:?*[\\".contains(c);
+    let bad_char =
+        |c: char| c.is_control() || is_line_separator(c) || is_hidden(c) || " ~^:?*[\\".contains(c);
     let parts = name
         .split('/')
         .all(|part| !part.starts_with('.') && !part.ends_with(".lock"));
@@ -2940,6 +2945,7 @@ prunable gitdir file points to non-existent location
             "a.b",
             "a/b.lock.x",
             "ветка/x",
+            "分支/修复",
             longest.as_str(),
         ];
         for name in good {
@@ -2977,6 +2983,10 @@ prunable gitdir file points to non-existent location
         ];
         for name in bad {
             assert!(!is_valid_review_branch_name(name), "{name:?}");
+        }
+        for c in crate::hidden::SAMPLES.into_iter().chain(['\u{9b}']) {
+            let name = format!("a{c}b");
+            assert!(!is_valid_review_branch_name(&name), "{name:?}");
         }
         // Each name of a session branch is also a valid review branch name.
         for name in ["bug/abc-123", "v1.2/x_y", "bead/x.1-2"] {

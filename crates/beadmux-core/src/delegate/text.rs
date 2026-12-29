@@ -7,45 +7,33 @@
 //! Thus `bdm` removes these characters before it shows the text and before
 //! it writes the text ([`clean_line`], [`clean_block`]). The summary of a
 //! plan shows a hidden character that is left as an escape ([`printable`]).
-//!
-//! The filters of the decision records (`decisions/text.rs`) and of the
-//! conversation history (`history/text.rs`) have the same set of hidden
-//! characters. A later change can make one filter from the three.
 
-/// What the filter does with a hidden character that is not a part of
-/// visible text.
-#[derive(Clone, Copy, PartialEq)]
-enum Hidden {
-    /// The character goes.
-    Remove,
-    /// An escape such as `\u{202e}` replaces the character.
-    Escape,
-}
+use crate::hidden::{filter_hidden, is_line_separator};
 
 /// The text of one line, for example a title: without hidden characters
-/// ([`is_hidden`]) and without white space at the two ends. A line
-/// separator or a paragraph separator becomes a space. The control
+/// ([`crate::hidden::is_hidden`]) and without white space at the two ends.
+/// A line separator or a paragraph separator becomes a space. The control
 /// characters stay, so a check can refuse them.
 pub(super) fn clean_line(text: &str) -> String {
-    let plain = text.replace(['\u{2028}', '\u{2029}'], " ");
-    filter(&plain, Hidden::Remove).trim().to_owned()
+    let plain = text.replace(is_line_separator, " ");
+    filter_hidden(&plain, |_, _| {}).trim().to_owned()
 }
 
 /// The text of a block, for example a description: without hidden
-/// characters ([`is_hidden`]), without control characters other than the
-/// line break and the tab, and without white space at the two ends. A line
+/// characters ([`crate::hidden::is_hidden`]), without control characters
+/// other than the line break and the tab, and without white space at the two ends. A line
 /// separator or a paragraph separator becomes a line break.
 pub(super) fn clean_block(text: &str) -> String {
     let plain: String = text
         .chars()
         .filter_map(|c| match c {
-            '\u{2028}' | '\u{2029}' => Some('\n'),
+            c if is_line_separator(c) => Some('\n'),
             '\n' | '\t' => Some(c),
             c if c.is_control() => None,
             c => Some(c),
         })
         .collect();
-    filter(&plain, Hidden::Remove).trim().to_owned()
+    filter_hidden(&plain, |_, _| {}).trim().to_owned()
 }
 
 /// `text` for one line of an output. A space replaces each control
@@ -53,94 +41,12 @@ pub(super) fn clean_block(text: &str) -> String {
 /// escape such as `\u{202e}` replaces each hidden character that
 /// [`clean_line`] removes, so the operator sees the character.
 pub(super) fn printable(text: &str) -> String {
-    let moves = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let moves = |c: char| c.is_control() || is_line_separator(c);
     let plain: String = text
         .chars()
         .map(|c| if moves(c) { ' ' } else { c })
         .collect();
-    filter(&plain, Hidden::Escape)
-}
-
-/// Removes or escapes the hidden characters of `text` ([`is_hidden`]).
-///
-/// Two kinds of hidden characters stay, because visible text needs them:
-///
-/// - One joiner (U+200C or U+200D) between two visible characters: an
-///   emoji sequence, or a word of a script that uses joiners.
-/// - One presentation selector (U+FE0E or U+FE0F) after a visible
-///   character.
-fn filter(text: &str, hidden: Hidden) -> String {
-    /// What the last character of the result is.
-    #[derive(PartialEq)]
-    enum Last {
-        /// Not a visible character.
-        Other,
-        /// A visible character.
-        Visible,
-        /// A presentation selector after a visible character.
-        Selector,
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut last = Last::Other;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let stays = match c {
-            '\u{200c}' | '\u{200d}' => {
-                let next = chars.peek().is_some_and(|next| is_visible(*next));
-                last != Last::Other && next
-            }
-            '\u{fe0e}' | '\u{fe0f}' => last == Last::Visible,
-            c => !is_hidden(c),
-        };
-        if !stays {
-            if hidden == Hidden::Escape {
-                out.extend(c.escape_unicode());
-            }
-            continue;
-        }
-        out.push(c);
-        last = match c {
-            '\u{fe0e}' | '\u{fe0f}' => Last::Selector,
-            c if is_visible(c) => Last::Visible,
-            _ => Last::Other,
-        };
-    }
-    out
-}
-
-/// True for a character with a visible form.
-fn is_visible(c: char) -> bool {
-    !c.is_whitespace() && !c.is_control() && !is_hidden(c)
-}
-
-/// A character that a terminal does not show, or that changes the
-/// direction of the text: a code point with the Unicode property
-/// `Default_Ignorable_Code_Point`, or an interlinear annotation character.
-/// The list has the direction marks, the zero-width characters, the soft
-/// hyphen, the filler characters, the variation selectors and the tag
-/// characters (U+E0000 to U+E0FFF). A tag character has the form of an
-/// ASCII character for an agent, and no form on the screen.
-fn is_hidden(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}'
-            | '\u{034f}'
-            | '\u{061c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}'
-            | '\u{1bca0}'..='\u{1bca3}'
-            | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0000}'..='\u{e0fff}'
-    )
+    filter_hidden(&plain, |out, c| out.extend(c.escape_unicode()))
 }
 
 #[cfg(test)]

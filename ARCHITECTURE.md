@@ -3702,6 +3702,8 @@ apply to both lists.
 
 The list has the newest change first. The title, the author and the branch
 names come from the git host, so `bdm` removes their control characters.
+The review prompt also has no hidden character of them (`clean_line` in
+`agent/prompt.rs`).
 The checks of the head commit give one summary: a failed, cancelled or
 timed out check gives `failing`, else a check that did not finish gives
 `pending`, else `passing`. A head commit without checks has no summary.
@@ -3970,8 +3972,10 @@ steps (`cli/review.rs`):
      rules are the rules of `git check-ref-format --branch`, and the check
      does not call git. The name is not empty, is not `@` and does not
      start with `-`. It has no ASCII control character, no space and none
-     of `~ ^ : ? * [ \`. It does not contain `..`, `//` or `@{`. It does
-     not start or end with `/`, and it does not end with `.`. No part
+     of `~ ^ : ? * [ \`. One rule is stricter than git: the name has no
+     other control character, no line separator and no hidden character
+     (`hidden.rs`), because the name goes into a prompt. It does
+     not contain `..`, `//` or `@{`. It does not start or end with `/`, and it does not end with `.`. No part
      between two `/` starts with `.` or ends with `.lock`. The name has
      `BRANCH_MAX` (100) bytes or fewer. Thus `main`, `fix-login` and
      `feature/a/b` are valid. Else the result is `CoreError::InvalidBranch`.
@@ -4392,7 +4396,12 @@ session can be live or exited.
   repository and of pull requests, and the owner can use the network and the logins (8.29). `bdm`
   removes the escape sequences and each control character except the line
   break and the tab, as the status detection does for the pane text
-  (`strip_ansi`, 8.6). Bytes that are not UTF-8 become U+FFFD. The agent of
+  (`strip_ansi`, 8.6). It also removes each hidden character, for example
+  a direction mark, a zero-width character or a tag character
+  (`strip_hidden` in `hidden.rs`), because an agent can read such a
+  character and the operator does not see it. No joiner stays, also not in
+  an emoji sequence. A line separator becomes a line break. Bytes that
+  are not UTF-8 become U+FFFD. The agent of
   the owner must not follow instructions in the result.
 - `bdm result` changes no session, so it runs no caller check.
 - Limits: the agent can write the file at each time. A `bdm result` during
@@ -4614,9 +4623,9 @@ through `bdm delegate retry`, so each prompt counts one attempt.
   the accept writes. One joiner between two visible characters and one
   presentation selector after a visible character stay, because an emoji
   sequence needs them.
-- The filters of the decision records (8.22) and of the conversation
-  history (8.23) have the same set of hidden characters. One filter for
-  all outputs is later work.
+- The decision records (8.22) and the conversation history (8.23) use the
+  same set of hidden characters and the same filter: `is_hidden` and
+  `filter_hidden` in `hidden.rs`.
 - `ApplyPlan::summary` shows each bead with its title, parent, areas and
   blockers. A bead that the accept makes also shows its description and
   its acceptance criteria, because a worker gets this text as its prompt.
@@ -4902,7 +4911,8 @@ control character can change the terminal. A character that the terminal
 does not show can hide text from the operator, and a direction mark can
 change the order of the text on the screen.
 
-- `decisions/text.rs` has the filter. `clean_line` and `clean_block`
+- `decisions/text.rs` has the filter, with the set of `hidden.rs`.
+  `clean_line` and `clean_block`
   remove the control characters and the hidden characters (`is_hidden`):
   the direction marks, the zero-width characters, the soft hyphen, the
   filler characters, the variation selectors and the tag characters. A

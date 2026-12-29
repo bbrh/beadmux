@@ -20,6 +20,7 @@ pub mod diff;
 pub mod error;
 pub mod expected;
 mod fsutil;
+mod hidden;
 pub mod history;
 pub mod journal_mark;
 pub mod merged;
@@ -56,6 +57,7 @@ pub use config::{
     DelegateConfig,
 };
 pub use error::{CoreError, Result};
+pub use hidden::strip_hidden;
 pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
 pub use project_git::ProjectGit;
