@@ -474,11 +474,14 @@ Limits: {workers} workers at the same time, {attempts} attempts for each bead.
 5. Record your check:
    - `bdm delegate verify <bead> --checks passed --commit <id>`: the change does the work of the bead,
      and the tests pass. `<id>` is the full id of the commit that you examined.
-     bdm refuses this when its facts do not agree: the result file is missing, the bead is not closed,
+     bdm refuses this when its facts do not agree: the result file is missing or is older than
+     the last prompt of the worker, the bead is not closed,
      the worktree has changes that are not committed, or the branch has no new commit.
      bdm also refuses this when the branch is not at the commit `<id>`. Then examine the new commits.
    - `bdm delegate verify <bead> --checks failed --note-file <file>`: the change or the tests have a problem.
      Then send the worker what to correct: `bdm delegate retry <bead> --file <file>`.
+     Your text must tell the worker to write its result file again when it is done.
+     Without a new result file, bdm refuses the next check that passed.
      Each retry counts one attempt. After the last attempt, the bead goes to the operator.
 6. Do the steps 2 to 5 again until the dispatch starts nothing and no worker runs.
 7. Then write a summary for the operator in your terminal: each bead, its branch and its state,
@@ -681,6 +684,8 @@ Read the full file now, before other work. Follow it for the full run.";
             "gives the head commit of its branch in the field `head`",
             "`bdm delegate verify <bead> --checks failed --note-file <file>`",
             "`bdm delegate retry <bead> --file <file>`",
+            "tell the worker to write its result file again when it is done",
+            "the result file is missing or is older than",
             "`bdm delegate escalate <bead> --file <file>`",
             "`bdm delegate handoff`",
             "Do not commit, push or merge.",

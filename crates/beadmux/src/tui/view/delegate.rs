@@ -1,7 +1,8 @@
 //! The Delegate window (`O`, ARCHITECTURE 8.21). The start form shows each
 //! value that the run gets, before the operator starts it: the project,
 //! the scope, the mode, the goal, the agents, the limits and the claimant.
-//! The run view shows the report of the run, or what an accept writes.
+//! The run view shows the recovery summary or the report of the run, or
+//! what an accept or a recovery action does.
 
 use std::path::Path;
 
@@ -25,6 +26,10 @@ use crate::tui::{summary, text, theme};
 const FORM_WIDTH: u16 = 84;
 /// The width of the pointer `› ` in front of a label.
 const POINTER: usize = 2;
+/// The line below the summary when a bead that is not selected needs a
+/// recovery action.
+const OTHER_BEAD: &str =
+    "To recover another bead: close the window, select the bead in the tree and press O.";
 
 /// Draws the Delegate window. Returns the cursor position when a text field
 /// is active.
@@ -36,7 +41,7 @@ pub fn render(
 ) -> Option<Position> {
     match (&window.view, &window.form) {
         (DelegateView::Run(view), _) => {
-            run(view, area, buf);
+            run(window, view, area, buf);
             None
         }
         (DelegateView::Confirm(view), _) => {
@@ -303,28 +308,49 @@ fn question(ask: &Ask, run: &RunRecord) -> Vec<String> {
         Ask::Accept { .. } => {
             vec!["Write these beads and dependencies? The accept starts no session. y/n".to_owned()]
         }
+        Ask::Recover { plan, .. } => vec![format!("{} y/n", plan.question)],
     }
 }
 
-/// Draws the run view: the visible lines of the report, then the question
-/// or the state of a command.
-fn run(view: &RunView, area: Rect, buf: &mut Buffer) {
+/// The recovery actions that are possible now, one line for each.
+fn recovery_lines(window: &DelegateWindow) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = window
+        .recovery_keys()
+        .into_iter()
+        .map(|action| {
+            Line::from(vec![
+                Span::styled(action.key, theme::accent_bold()),
+                Span::raw(format!("  {}", action.text)),
+            ])
+        })
+        .collect();
+    if window.other_bead_recovers() {
+        lines.push(Line::from(Span::styled(OTHER_BEAD, theme::dim())));
+    }
+    lines
+}
+
+/// Draws the run view: the visible lines of the summary or the report, then
+/// the question, the state of a command or the recovery actions.
+fn run(window: &DelegateWindow, view: &RunView, area: Rect, buf: &mut Buffer) {
     let footer: Vec<Line<'static>> = match &view.ask {
         Some(ask) => question(ask, &view.status.run)
             .into_iter()
-            .map(|line| Line::styled(line, theme::accent_bold()))
+            .map(|line| Line::from(Span::styled(line, theme::accent_bold())))
             .collect(),
-        None if view.busy => vec![Line::styled("Working…", theme::dim())],
-        None => Vec::new(),
+        None if view.busy => vec![Line::from(Span::styled("Working…", theme::dim()))],
+        None => recovery_lines(window),
     };
-    // A long question uses more than one row.
-    let docs: Vec<DocLine> = footer
-        .iter()
-        .map(|line| DocLine::new(line.spans.clone()))
-        .collect();
-    let used = text::wrap(&docs, text_columns(area)).len();
-    let reserved = u16::try_from(used.max(footer.len() * 2) + 1).unwrap_or(u16::MAX);
-    let rows = area.height.saturating_sub(TEXT_MARGIN + reserved).max(1);
+    let docs: Vec<DocLine> = footer.into_iter().map(|l| DocLine::new(l.spans)).collect();
+    let footer = text::wrap(&docs, text_columns(area));
+    // The line with the number of hidden rows, and the blank line above the
+    // footer.
+    let reserved = 1 + footer.len() + usize::from(!footer.is_empty());
+    let reserved = u16::try_from(reserved).unwrap_or(u16::MAX);
+    let rows = area
+        .height
+        .saturating_sub(TEXT_MARGIN.saturating_add(reserved))
+        .max(1);
     let shown = view.rows(area);
     let first = view.scroll.min(shown.len().saturating_sub(1));
     let mut lines: Vec<Line<'static>> = shown

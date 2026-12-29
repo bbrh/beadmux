@@ -352,6 +352,28 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
         ],
     ),
     (
+        "Delegate window",
+        &[
+            (
+                "tab",
+                "Show the recovery summary or the report of the run",
+                When::Tmux,
+            ),
+            ("c", "Give the run a new coordinator", When::Tmux),
+            ("t", "Start a lost worker of the run again", When::Tmux),
+            (
+                "w",
+                "Record the worker of a start that did not end",
+                When::Tmux,
+            ),
+            (
+                "s",
+                "Settle a step that did not end, or its claim",
+                When::Tmux,
+            ),
+        ],
+    ),
+    (
         "General",
         &[
             (

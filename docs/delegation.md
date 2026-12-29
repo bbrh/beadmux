@@ -425,6 +425,10 @@ and counts one attempt. The first start also counts one attempt. When the
 bead had `max_attempts` attempts, the worker gets no prompt and the bead
 gets the state `escalated`. A bead that another person has gets no prompt.
 
+The prompt must tell the worker to write its result file again when it is
+done. `verify --checks passed` refuses a result file that is older than the
+last prompt. The instructions of the coordinator have this rule.
+
 The run record identifies a worker by its session name and its start time.
 When you remove a worker and another session gets its name, that session is
 not the worker: `verify` and `retry` refuse it.
@@ -813,7 +817,9 @@ newest run. The report has these parts:
 For a deliver run, the report has the proposal, the verdict, the reviews,
 the findings, the checks and the next steps in place of the last two parts.
 
-In the TUI, `O` shows the same report.
+In the TUI, `O` shows the recovery summary of a run that is not ended, and
+`Tab` shows the same report. For a deliver run, `O` shows the report. See
+[The Delegate window](keys.md#the-delegate-window).
 
 The sessions of a run are ordinary sessions in `bdm`. The coordinator has
 a row in the section `⌂ Project root`, and each worker has a row below its

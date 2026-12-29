@@ -38,7 +38,7 @@ expression: terminal.backend().to_string()
 "│                  │ e           Edit the bead in the form                                │                  │"
 "│                  │ y           Copy the bead id, or the ids of the picked beads         │                  │"
 "│                  │ R           Reload the beads, the pull requests and the deployments  │                  │"
-"│                  ╰────────────────────────────────────────────────────────── ↓ 21 more ─╯                  │"
+"│                  ╰────────────────────────────────────────────────────────── ↓ 28 more ─╯                  │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
 "│ Closed beads are shown.                                                           ▌ 1 picked  bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

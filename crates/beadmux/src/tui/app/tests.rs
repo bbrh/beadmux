@@ -54,7 +54,8 @@ fn snapshot_builds_the_tree_and_loads_the_first_detail() {
         ]
     );
     assert_eq!(selected(&app), "bdtest-hkd");
-    assert_eq!(cmds, [Cmd::LoadDetail(BeadId::from("bdtest-hkd"))]);
+    let detail = Cmd::LoadDetail(BeadId::from("bdtest-hkd"));
+    assert_eq!(cmds, [Cmd::CheckRun, detail]);
     assert!(app.take_dirty());
     assert!(!app.take_dirty());
 }
@@ -2791,7 +2792,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 124);
+    let mut tall = loaded(110, 131);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));

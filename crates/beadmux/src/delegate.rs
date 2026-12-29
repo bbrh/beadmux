@@ -2401,6 +2401,7 @@ pub mod fixtures {
     use beadmux_core::{AgentStatus, Config};
     use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 
+    use super::recovery::{RecoveryPlan, RecoveryRequest, plan};
     use super::{
         DeliverFacts, DeliverOptions, DeliverSource, StartFacts, StartPlan, StartRequest,
         StepCaller, check_start,
@@ -2593,6 +2594,22 @@ pub mod fixtures {
             beads: reports,
             summary,
         }
+    }
+
+    /// The plan of `request` on the run `found`.
+    pub fn recovery_plan(found: &Reconciliation, request: RecoveryRequest) -> RecoveryPlan {
+        plan(found, request).unwrap()
+    }
+
+    /// A run that needs nothing from the operator: a coordinator and one
+    /// worker live, and one bead is verified.
+    pub fn healthy_reconciliation() -> Reconciliation {
+        let mut found = reconciliation();
+        found.coordinator.finding = CoordinatorFinding::Live(AgentStatus::Idle);
+        found.coordinator.actions = vec![Action::Attach, Action::Handoff];
+        found.beads.truncate(2);
+        found.summary.blockers.clear();
+        found
     }
 
     /// An implement run on the epic `bdtest-hkd`: the bead `.1` is
