@@ -1261,13 +1261,13 @@ $ bdm wait bdm-root-myapp-2 --timeout 600 --json
 
 `bdm result` prints the result file of a helper session
 (`<data>/sessions/<name>/result/result.md`) to stdout. The session can be
-live or exited. The text comes from an agent, so `bdm` removes the escape
-sequences, the control characters other than the line break and the tab,
-and the characters that a terminal does not show, for example direction
-marks and zero-width characters. The exit status is 1 when the file does
-not exist, is a symbolic
-link, is not a regular file, has more than one hard link, or is larger than
-1 MiB.
+live or exited. A new project session does not take the name of a helper
+session, so the result file stays until `bdm remove`. The text comes from an
+agent, so `bdm` removes the escape sequences, the control characters other
+than the line break and the tab, and the characters that a terminal does not
+show, for example direction marks and zero-width characters. The exit status
+is 1 when the file does not exist, is a symbolic link, is not a regular file,
+has more than one hard link, or is larger than 1 MiB.
 
 `bdm send` gives a follow-up prompt to an agent session with the status
 `Idle`. It reads the status first. Each other status gives exit status 1

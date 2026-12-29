@@ -2610,13 +2610,24 @@ impl Runtime {
     /// A name is free when no tmux session of another workspace and no live
     /// tmux session has it, and no record of a different bead has it. The
     /// name lock files are not part of this test.
+    ///
+    /// Two more rules protect helper sessions (ARCHITECTURE 8.20). A project
+    /// session (an empty `bead_id`) does not take the name of a helper
+    /// session, because the start would remove its result file. No session
+    /// takes a name that a record has as its owner, also after the removal of
+    /// the owner, because it would become the owner.
     fn name_is_free(&self, state: &State, name: &str, bead_id: &str) -> bool {
         let tmux_taken = state.panes.iter().any(|pane| {
             pane.session_name == name
                 && (pane.project.as_deref() != Some(&self.inner.project_key) || !pane.pane_dead)
         });
         let record_taken = self.current().iter().any(|view| {
-            view.session.name == name && (view.session.bead_id != bead_id || view.is_live())
+            let session = &view.session;
+            let same_name = session.name == name
+                && (session.bead_id != bead_id
+                    || view.is_live()
+                    || (bead_id.is_empty() && session.is_helper()));
+            same_name || session.owner.as_deref() == Some(name)
         });
         !tmux_taken && !record_taken
     }
