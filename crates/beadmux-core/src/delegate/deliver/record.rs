@@ -328,6 +328,17 @@ pub struct Publication {
     pub error: Option<String>,
 }
 
+/// A move of the proposal branch that a step started. The record gets it
+/// before the branch moves, so a step that stops between the two writes
+/// loses nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMove {
+    /// The full commit id that the branch gets.
+    pub head: String,
+    /// The beads as they are after the move.
+    pub beads: Vec<ProposalBead>,
+}
+
 /// The proposal record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalRecord {
@@ -343,6 +354,9 @@ pub struct ProposalRecord {
     /// integration.
     #[serde(default)]
     pub head: Option<String>,
+    /// The move of the proposal branch that is not complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingMove>,
     /// The beads, in the order of their integration.
     pub beads: Vec<ProposalBead>,
     /// All reviews, the oldest first.
@@ -435,6 +449,7 @@ impl ProposalStore {
             base: new.base,
             branch: proposal_branch(&run.id),
             head: None,
+            pending: None,
             beads: new.beads,
             reviews: Vec::new(),
             findings: Vec::new(),
@@ -635,6 +650,10 @@ mod tests {
         let expected = store
             .update(&run.id, at(4), |record| {
                 record.head = Some(oid('c'));
+                record.pending = Some(PendingMove {
+                    head: oid('d'),
+                    beads: record.beads.clone(),
+                });
                 record.base.moved_to = Some(oid('b'));
                 record.beads[0].integrated = Some(oid('1'));
                 record.beads[0].commits = vec![oid('1')];

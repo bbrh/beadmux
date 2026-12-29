@@ -10,7 +10,7 @@
 //! The agents can write the branches below `bead/`, so a branch can add a
 //! doubt here, but a missing branch gives no permission.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::Result;
 use super::ledger::Owner;
@@ -21,7 +21,7 @@ use crate::worktree::BRANCH_PREFIX;
 
 /// The facts of one session record.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Session {
+pub(crate) struct Session {
     pub owner: Owner,
     pub branch: String,
     /// The head of the branch when the session started. `None`: `bdm` does
@@ -108,18 +108,45 @@ pub(super) async fn origins<R: Runner>(
             }
         }
     }
-    for (branch, tip) in &heads {
-        let recorded = *branch == own.branch || names.contains(&branch.as_str());
-        if recorded || !branch.starts_with(BRANCH_PREFIX) {
-            continue;
-        }
-        for commit in repo.made(tip, base, None, false).await? {
-            if let Some(origin) = found.get_mut(&commit) {
-                origin.known = false;
-            }
+    let recorded = |branch: &str| branch == own.branch || names.contains(&branch);
+    for commit in without_record(repo, &heads, recorded, base).await?.keys() {
+        if let Some(origin) = found.get_mut(commit) {
+            origin.known = false;
         }
     }
     Ok(found)
+}
+
+/// The commits that `base` does not have and that a branch below `bead/`
+/// without a session record has, each with one such branch. `heads` has the
+/// branches, and `recorded` is true for a branch with a record.
+pub(crate) async fn without_record<R: Runner>(
+    repo: &Repo<'_, R>,
+    heads: &BTreeMap<String, String>,
+    recorded: impl Fn(&str) -> bool,
+    base: &str,
+) -> Result<HashMap<String, String>> {
+    let mut found = HashMap::new();
+    for (branch, tip) in heads {
+        if recorded(branch) || !branch.starts_with(BRANCH_PREFIX) {
+            continue;
+        }
+        for commit in repo.made(tip, base, None, false).await? {
+            found.entry(commit).or_insert_with(|| branch.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// The commits that `session` made for sure and that `base` does not have.
+/// `tip` is the head of its branch.
+pub(crate) async fn sure<R: Runner>(
+    repo: &Repo<'_, R>,
+    session: &Session,
+    base: &str,
+    tip: &str,
+) -> Result<HashSet<String>> {
+    Ok(made(repo, session, base, tip, Some(tip)).await?.sure)
 }
 
 /// Adds an owner. Two sessions of one bead permit only what both permit.

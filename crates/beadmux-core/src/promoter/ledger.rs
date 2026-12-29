@@ -21,7 +21,7 @@ const VERSION: u32 = 1;
 
 /// A bead and the stage that the operator confirmed for its work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Owner {
+pub(crate) struct Owner {
     pub bead: String,
     /// The confirmed stage, for the messages.
     pub to: String,
