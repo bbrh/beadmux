@@ -497,11 +497,20 @@ Claude Code. These are the differences:
   Linux. Thus `bdm` denies a directory that contains only write paths, for
   example `~/.local/share` above the Dolt root of the session. For Linux,
   see the limits below.
-- `bdm` denies a symbolic link at the path of the link. It does not deny a
-  link that goes to the working directory, to a read path or to a write
-  path, or to a directory above or below one of them. On Linux, Codex also
-  hides the target of a denied link, and such a deny would hide a path
-  that the agent needs. The rules of the real path apply to the target.
+- On macOS, `bdm` denies a symbolic link at the path of the link. On
+  Linux, bubblewrap cannot mount on a symbolic link, and then no command
+  runs (`bwrap: Can't mount on symlink destination <link>`). Thus on Linux
+  `bdm` denies the real path of the link and not the link. When a denied
+  directory contains the real path, `bdm` adds no entry. Example:
+  `~/.local/bin/claude` is a link to a file below `~/.local/share`, and
+  `~/.local/share` is denied. The commands can see where a link goes, but
+  cannot read the target.
+- `bdm` does not deny a link, or its real path, when the link goes to the
+  working directory, to a read path or to a write path, or to a directory
+  above or below one of them. The agent needs these paths. The rules of
+  the real path apply to the target. On Linux, `bdm` also adds no entry
+  for a link to a path that does not exist or to a path in `/dev` or
+  `/proc`, for example `~/.bash_history` to `/dev/null`.
 - On Linux, Codex starts its own program again inside the sandbox. When
   the `codex` program is below the home directory, for example
   `~/.local/bin/codex`, `bdm` lets the commands read the program file and
@@ -566,14 +575,18 @@ Claude Code. These are the differences:
 - The rules for Linux come from a trial with Codex 0.180.0 and bubblewrap
   0.12.0, and from the source of Codex 0.180.0 (`linux-sandbox/src/bwrap.rs`).
   The trial showed that a read path below a denied directory does not
-  open. Nobody checked these two rules of the source in a real session: a
-  write path below a denied directory stays writable, and Codex also hides
-  the target of a denied symbolic link.
-- If Codex hides the target of a denied link on Linux, a denied symbolic
-  link in one of the listed directories also hides a file outside the
-  home directory. Example: a link `~/.local/bin/python` to
-  `/usr/bin/python3`. Then the commands of Codex cannot run that file. To
-  prevent this, add the link to `agent.sandbox_read`.
+  open, and that a denied symbolic link stops each command. Nobody checked
+  this rule of the source in a real session: a write path below a denied
+  directory stays writable.
+- On Linux, a symbolic link in one of the listed directories also hides
+  its target when the target is outside the home directory. Example: a
+  link `~/.local/bin/python` to `/usr/bin/python3`. Then the commands of
+  Codex cannot run `/usr/bin/python3`. To prevent this, add the link to
+  `agent.sandbox_read`. `bdm doctor` does not name these links.
+- On Linux, when the target of a symbolic link does not exist at the start,
+  `bdm` does not deny it. A target that appears later, for example on a
+  disk that you mount, is not denied until the next resume. This also
+  applies to a credential path that is such a link.
 - On Linux, a repository with skills in `.agents/skills` (for example the
   `beads` skill of `bd setup codex`) makes the start slow. In a trial, Codex
   submitted the start prompt after 71 seconds and started the turn 60 seconds
