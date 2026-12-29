@@ -486,6 +486,7 @@ pub async fn attach(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> 
 /// `bdm stop <bead|session>`.
 pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
+    runtime.check_caller(caller().as_deref())?;
     let view = resolve(runtime, target, Want::Live)?;
     let was_live = view.is_live();
     runtime.stop_agent(&view.session.name).await?;
@@ -512,13 +513,15 @@ pub async fn resume(
     let view = resolve(runtime, target, Want::Exited)?;
     let size = size.unwrap_or_else(PaneSize::of_terminal);
     let (name, size_of_pane) = (&view.session.name, (size.cols, size.rows));
+    let caller = caller();
     let view = if unlock {
-        let caller = caller();
         runtime
             .unlock_session(name, size_of_pane, caller.as_deref())
             .await?
     } else {
-        runtime.resume_agent(name, size_of_pane).await?
+        runtime
+            .resume_agent(name, size_of_pane, caller.as_deref())
+            .await?
     };
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
@@ -544,6 +547,7 @@ pub async fn remove(
     yes: bool,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
+    runtime.check_caller(caller().as_deref())?;
     let view = resolve(runtime, target, Want::Exited)?;
     let name = view.session.name.clone();
     if view.is_live() {

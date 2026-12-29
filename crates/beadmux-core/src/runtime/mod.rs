@@ -925,6 +925,8 @@ impl Runtime {
     /// [`Runtime::start_agent_with`], [`Runtime::start_project_session_with`]
     /// and [`Runtime::start_review`] call it with [`StartOptions::caller`].
     /// `bdm start` also calls it before the claim of the bead.
+    /// [`Runtime::resume_agent`] and the other commands of the list in
+    /// [`CoreError::HelperCaller`] call it too.
     pub fn check_caller(&self, caller: Option<&str>) -> Result<Option<String>> {
         match caller.and_then(|name| self.view(name)) {
             Some(view) => owner_of_caller(&view.session),
@@ -1417,7 +1419,17 @@ impl Runtime {
     ///
     /// A project session is locked again, also when the operator unlocked
     /// its last run (ARCHITECTURE 8.29).
-    pub async fn resume_agent(&self, name: &str, size: (u16, u16)) -> Result<SessionView> {
+    ///
+    /// `caller` is the value of `BDM_SESSION`, `None` for the operator. A
+    /// helper session gives [`CoreError::HelperCaller`]
+    /// ([`Runtime::check_caller`]).
+    pub async fn resume_agent(
+        &self,
+        name: &str,
+        size: (u16, u16),
+        caller: Option<&str>,
+    ) -> Result<SessionView> {
+        self.check_caller(caller)?;
         self.resume(name, size, false, None).await
     }
 
@@ -3096,7 +3108,8 @@ mod tests {
             assert_eq!(
                 err.to_string(),
                 "the agent session bdm-helper is a helper session of bdm-root-repo. \
-                 A helper session cannot start or control agent sessions"
+                 A helper session cannot run these bdm commands: start, review, send, stop, resume, \
+                 remove, pull-root, set (with a change)"
             );
         }
     }

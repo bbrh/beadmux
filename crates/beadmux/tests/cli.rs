@@ -1112,6 +1112,62 @@ fn bdm_from(fx: &Fixture, caller: &str, args: &[&str]) -> Output {
         .expect("run bdm")
 }
 
+/// The error of a command that the helper session `caller` of
+/// `bdm-root-project` cannot run.
+fn helper_refusal(caller: &str) -> String {
+    format!(
+        "bdm: the agent session {caller} is a helper session of bdm-root-project. \
+         A helper session cannot run these bdm commands: start, review, send, stop, resume, \
+         remove, pull-root, set (with a change)\n"
+    )
+}
+
+#[test]
+fn a_helper_session_cannot_stop_resume_or_remove() {
+    let fx = Fixture::new();
+    let owner = "bdm-root-project";
+    let helper = "bdm-root-project-2";
+    let status_of = |name: &str| {
+        let rows = fx.ls_json();
+        let row = rows
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["session"] == name)
+            .expect("row");
+        row["status"].clone()
+    };
+    fx.bdm_ok(&["start", "--project", "--size", "100x30"]);
+    fx.argv(owner);
+    let output = bdm_from(&fx, owner, &["start", "--project", "--size", "100x30"]);
+    assert!(output.status.success(), "{output:?}");
+    fx.argv(helper);
+    fx.bdm_ok(&["start", "t-1", "--size", "100x30"]);
+    fx.argv("bdm-t-1");
+    fx.bdm_ok(&["stop", "t-1"]);
+
+    for args in [
+        &["stop", owner][..],
+        &["resume", "t-1", "--size", "100x30"],
+        &["remove", "t-1", "--yes"],
+    ] {
+        assert_refused(&bdm_from(&fx, helper, args), &helper_refusal(helper));
+    }
+    assert_ne!(status_of(owner), "exited");
+    assert_eq!(status_of("bdm-t-1"), "exited");
+
+    // The owner can run the same commands.
+    for args in [
+        &["resume", "t-1", "--size", "100x30"][..],
+        &["stop", "t-1"],
+        &["remove", "t-1", "--yes"],
+        &["stop", helper],
+    ] {
+        let output = bdm_from(&fx, owner, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+}
+
 #[test]
 fn a_start_from_a_project_session_records_the_owner() {
     let fx = Fixture::new();
@@ -1187,8 +1243,7 @@ fn a_start_from_a_project_session_records_the_owner() {
 
     // The helper session cannot start sessions: bdm claims no bead and
     // starts nothing.
-    let expected = "bdm: the agent session bdm-root-project-2 is a helper session of \
-                    bdm-root-project. A helper session cannot start or control agent sessions\n";
+    let expected = helper_refusal("bdm-root-project-2");
     for args in [
         &["start", "t-1.2", "--size", "100x30"][..],
         &["start", "--project", "--another", "--size", "100x30"],
@@ -1457,8 +1512,7 @@ fn a_review_from_a_project_session_records_the_owner() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "bdm: the agent session bdm-pr7-project is a helper session of bdm-root-project. \
-         A helper session cannot start or control agent sessions\n"
+        helper_refusal("bdm-pr7-project")
     );
     assert!(output.stdout.is_empty());
     assert!(!fx.base.join("bin/gh.log").exists());
@@ -1743,8 +1797,7 @@ fn a_review_of_a_branch_from_a_project_session_records_the_owner() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "bdm: the agent session bdm-review-bead-t-5 is a helper session of bdm-root-project. \
-         A helper session cannot start or control agent sessions\n"
+        helper_refusal("bdm-review-bead-t-5")
     );
     assert!(output.stdout.is_empty());
     assert_eq!(fx.ls_json().as_array().map(Vec::len), Some(2));
@@ -2145,11 +2198,7 @@ fn send_gives_a_prompt_only_to_an_idle_session() {
 
     // A helper session cannot send a prompt, also not to itself.
     let output = bdm_from(&fx, name, &["send", name, "--file", &answer]);
-    let expected = format!(
-        "bdm: the agent session {name} is a helper session of bdm-root-project. \
-         A helper session cannot start or control agent sessions\n"
-    );
-    assert_refused(&output, &expected);
+    assert_refused(&output, &helper_refusal(name));
     std::thread::sleep(Duration::from_millis(500));
     assert!(!pane_text(&fx, name).contains(sent));
 
