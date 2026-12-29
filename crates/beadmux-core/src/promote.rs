@@ -472,7 +472,7 @@ fn is_valid_stage_name(name: &str) -> bool {
 /// Checks a branch that gets the work. An agent can write the branches
 /// below `bead/`, so such a branch is not a target.
 fn check_target(branch: &str) -> Result<(), String> {
-    if !is_valid_review_branch_name(branch) || branch.chars().any(char::is_control) {
+    if !is_valid_review_branch_name(branch) {
         return Err(format!(
             "{branch:?} is not a branch name: {}",
             BranchRule::Review

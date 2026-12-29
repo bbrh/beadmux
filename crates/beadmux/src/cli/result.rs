@@ -6,8 +6,8 @@
 //! result file without following a symbolic link, and it reads only a
 //! regular file with one link and at most [`RESULT_LIMIT`] bytes. A link to
 //! a file outside the sandbox does not reach the caller. The text is
-//! untrusted: the output has no escape sequences and no control characters
-//! other than the line break and the tab.
+//! untrusted: the output has no escape sequences, no control characters
+//! other than the line break and the tab, and no hidden characters.
 
 use std::fmt;
 use std::fs::File;
@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use anyhow::Context as _;
 use beadmux_core::paths::RESULT_FILE_NAME;
-use beadmux_core::strip_ansi;
+use beadmux_core::{strip_ansi, strip_hidden};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
@@ -157,9 +157,11 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ResultError + '_ {
 
 /// Writes the untrusted text `text` without escape sequences and without
 /// control characters other than the line break and the tab, as the status
-/// detection reads a pane (ARCHITECTURE 8.6).
+/// detection reads a pane (ARCHITECTURE 8.6). The hidden characters go too
+/// ([`strip_hidden`]): the agent of the caller can read them, and the
+/// operator does not see them.
 pub(crate) fn write_result(out: &mut impl Write, text: &str) -> io::Result<()> {
-    out.write_all(strip_ansi(text).as_bytes())
+    out.write_all(strip_hidden(&strip_ansi(text)).as_bytes())
 }
 
 #[cfg(test)]
@@ -299,5 +301,39 @@ mod tests {
                 .all(|c| !c.is_control() || c == '\n' || c == '\t'),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn a_hidden_character_in_the_result_does_not_reach_the_output() {
+        let written = |text: &str| {
+            let mut out = Vec::new();
+            write_result(&mut out, text).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        // Direction marks, zero-width characters and tag characters.
+        for c in [
+            '\u{202a}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{61c}',
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{2060}',
+            '\u{feff}',
+            '\u{e0000}',
+            '\u{e0041}',
+            '\u{e007f}',
+        ] {
+            assert_eq!(written(&format!("a{c}b\n")), "ab\n", "{c:?}");
+        }
+        // A line separator and a paragraph separator are line breaks.
+        assert_eq!(written("a\u{2028}b\u{2029}c\n"), "a\nb\nc\n");
+        // Text in other scripts does not change.
+        let text = "Готово: ошибок нет.\n\t完了。问题：无。\n한국어 é ✅\n";
+        assert_eq!(written(text), text);
     }
 }

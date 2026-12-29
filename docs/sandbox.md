@@ -376,8 +376,9 @@ conversation of the agent continues.
   reads it outside the sandbox. The agent can put a symbolic link, a FIFO
   or a hard link in its result directory. `bdm result` does not follow a
   symbolic link, and prints only a regular file with one link and at most
-  1 MiB. It removes the escape sequences and the control characters other
-  than the line break and the tab. A check on macOS in the Bash sandbox of
+  1 MiB. It removes the escape sequences, the control characters other
+  than the line break and the tab, and the characters that a terminal does
+  not show. A check on macOS in the Bash sandbox of
   Claude Code 2.1.353: the sandbox refuses a hard link in a write path to a
   file outside the write paths, also to a file that the agent can read.
   Nobody checked this for Codex and for Linux, but the link check of

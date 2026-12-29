@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::agent::status::strip_ansi;
+use crate::hidden::{filter_hidden, is_hidden, is_line_separator};
 
 /// The largest text of one entry, in bytes. A longer text is cut.
 pub const ENTRY_LIMIT: usize = 64 * 1024;
@@ -25,94 +26,11 @@ const PATH_MAX: usize = 1024;
 /// A character that a terminal does not show can hide text from the
 /// operator, and an agent can read this text. Thus the text that the
 /// operator sees in a preview is the text that the agent gets.
-///
-/// Two kinds of hidden characters stay, because visible text needs them:
-///
-/// - One joiner (U+200C or U+200D) between two visible characters: an
-///   emoji sequence, or a word of a script that uses joiners.
-/// - One presentation selector (U+FE0E or U+FE0F) after a visible
-///   character.
+/// A hidden character stays only as a part of visible text
+/// ([`filter_hidden`]).
 pub fn safe_text(text: &str) -> String {
-    /// What the last character of the clean text is.
-    #[derive(PartialEq)]
-    enum Last {
-        /// Not a visible character.
-        Other,
-        /// A visible character.
-        Visible,
-        /// A presentation selector after a visible character.
-        Selector,
-    }
-    let plain = strip_ansi(text);
-    let mut clean = String::with_capacity(plain.len());
-    let mut last = Last::Other;
-    let mut chars = plain.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{2028}' | '\u{2029}' => {
-                clean.push('\n');
-                last = Last::Other;
-            }
-            '\u{200c}' | '\u{200d}' => {
-                let next = chars.peek().is_some_and(|next| is_visible(*next));
-                if last != Last::Other && next {
-                    clean.push(c);
-                    last = Last::Other;
-                }
-            }
-            '\u{fe0e}' | '\u{fe0f}' => {
-                if last == Last::Visible {
-                    clean.push(c);
-                    last = Last::Selector;
-                }
-            }
-            c if is_hidden(c) => {}
-            c => {
-                clean.push(c);
-                last = if is_visible(c) {
-                    Last::Visible
-                } else {
-                    Last::Other
-                };
-            }
-        }
-    }
-    clean.trim().to_owned()
-}
-
-/// True for a character with a visible form.
-fn is_visible(c: char) -> bool {
-    !c.is_whitespace() && !c.is_control() && !is_hidden(c)
-}
-
-/// A character that a terminal does not show, or that changes the
-/// direction of the text: a code point with the Unicode property
-/// `Default_Ignorable_Code_Point`, or an interlinear annotation character.
-/// The list has the direction marks, the zero-width characters, the soft
-/// hyphen, the filler characters, the variation selectors and the tag
-/// characters (U+E0000 to U+E0FFF). A tag character has the form of an
-/// ASCII character for an agent, and no form on the screen.
-fn is_hidden(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}'
-            | '\u{034f}'
-            | '\u{061c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}'
-            | '\u{1bca0}'..='\u{1bca3}'
-            | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0000}'..='\u{e0fff}'
-    )
+    let plain = strip_ansi(text).replace(is_line_separator, "\n");
+    filter_hidden(&plain, |_, _| {}).trim().to_owned()
 }
 
 /// Cuts `text` to [`ENTRY_LIMIT`] bytes at a character boundary. Returns
@@ -174,8 +92,7 @@ pub fn safe_path(path: &Path) -> String {
 pub fn escape_json(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
-        let escape =
-            c != '\n' && (c.is_control() || is_hidden(c) || matches!(c, '\u{2028}' | '\u{2029}'));
+        let escape = c != '\n' && (c.is_control() || is_hidden(c) || is_line_separator(c));
         if escape {
             // A character above U+FFFF is two escapes in JSON.
             for unit in c.encode_utf16(&mut [0; 2]) {
