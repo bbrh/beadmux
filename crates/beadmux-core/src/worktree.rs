@@ -1452,6 +1452,19 @@ impl StateCheck {
         Ok(())
     }
 
+    /// The number of files with a change that is not committed in the
+    /// worktree `path`, the untracked files included, and the branch that it
+    /// has checked out. The call is the `git status` call of
+    /// [`StateCheck::run`].
+    pub(crate) async fn uncommitted(&self, path: &Path) -> Result<(u32, Option<String>)> {
+        let pinned = pinned_args(&self.admin_dirs, path).await?;
+        let status = GitStatus::parse(&pinned_status(&pinned, path).await?, &[]);
+        Ok((
+            status.changed.saturating_add(status.untracked),
+            status.branch,
+        ))
+    }
+
     /// Reads the git state of a worktree: `git status --branch` for the
     /// files with changes and the head commit, and `git rev-list --count
     /// --cherry-pick --right-only <base>...<branch> ^<head>...` for the

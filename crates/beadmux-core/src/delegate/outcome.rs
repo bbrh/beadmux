@@ -13,6 +13,7 @@
 use std::fmt;
 
 use beadmux_beads::BeadStatus;
+use chrono::{DateTime, Utc};
 
 use super::run::SessionIdentity;
 use crate::session::model::AgentStatus;
@@ -44,6 +45,9 @@ pub struct SessionFacts {
     pub status: Option<AgentStatus>,
     /// The state of the result file of the session.
     pub result: ResultState,
+    /// The time of the last write of the result file. `None`: no result
+    /// file, or not known.
+    pub result_at: Option<DateTime<Utc>>,
     /// The git state of the worktree of the session. `None`: the session
     /// has no worktree, or the check failed.
     pub worktree: Option<WorktreeCounts>,
@@ -56,6 +60,7 @@ impl SessionFacts {
             identity: None,
             status: None,
             result: ResultState::Missing,
+            result_at: None,
             worktree: None,
         }
     }
@@ -364,6 +369,7 @@ mod tests {
             identity: None,
             status: Some(AgentStatus::Idle),
             result: ResultState::Present,
+            result_at: None,
             worktree: Some(counts(0, 0, 2)),
         };
         assert_eq!(WorkerFacts::of(Some(session), BeadStatus::Closed), good());

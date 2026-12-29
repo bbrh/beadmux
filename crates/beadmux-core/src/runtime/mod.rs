@@ -739,6 +739,15 @@ impl Runtime {
         self.tick(&mut state, true).await
     }
 
+    /// The names of the tmux sessions at the last monitor tick, also of the
+    /// sessions whose agent exited. After a reboot, a session record has no
+    /// tmux session.
+    pub async fn tmux_sessions(&self) -> HashSet<String> {
+        let state = self.inner.state.lock().await;
+        let names = state.panes.iter().map(|pane| pane.session_name.clone());
+        names.collect()
+    }
+
     /// Reads the git state of the project root and of the worktree of each
     /// session now. Publishes them in [`Runtime::root_state`] and in
     /// [`SessionView::worktree_state`] (ARCHITECTURE 8.9). The commit count

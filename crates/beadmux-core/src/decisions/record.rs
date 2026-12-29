@@ -5,7 +5,7 @@ use std::fmt;
 use beadmux_beads::{Bead, BeadId, BeadStatus, MetaBead};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The label of each decision record.
 pub const LABEL: &str = "bdm-decision";
@@ -460,11 +460,22 @@ pub fn is_record(bead: &Bead) -> bool {
 impl Record {
     /// Reads a record. `None`: the bead is not a decision record.
     pub fn from_meta(meta: &MetaBead) -> Option<Self> {
-        let bead = &meta.bead;
+        Self::read(&meta.bead, meta.metadata.as_ref())
+    }
+
+    /// Reads a record from a bead of the bead list. `None`: the bead is not a
+    /// decision record.
+    pub fn from_bead(bead: &Bead) -> Option<Self> {
+        let data = bead.metadata.get(METADATA_KEY);
+        let metadata = data.map(|data| json!({ METADATA_KEY: data }));
+        Self::read(bead, metadata.as_ref())
+    }
+
+    fn read(bead: &Bead, metadata: Option<&Value>) -> Option<Self> {
         if !is_record(bead) {
             return None;
         }
-        let (data, data_error) = match read_data(meta.metadata.as_ref()) {
+        let (data, data_error) = match read_data(metadata) {
             Ok(data) => (data, None),
             Err(error) => (Data::default(), Some(error)),
         };

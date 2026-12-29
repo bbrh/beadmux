@@ -37,8 +37,10 @@ use beadmux_beads::{BeadDetail, BeadEdit, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, Utc};
 
 use super::deliver::DeliverPart;
+use super::git_facts::{GitFacts, GitQuery};
 use super::handoff::one_line;
 use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
+use super::reconcile::SeenSession;
 use super::run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, CheckOutcome, RunMode,
     RunRecord, RunState, RunStore, SessionIdentity,
@@ -115,6 +117,14 @@ pub trait WorkerHost: Sync {
 
     /// The facts of the agent session `session`.
     fn facts(&self, session: &str) -> impl Future<Output = SessionFacts> + Send;
+
+    /// All agent sessions of the workspace, also the sessions that ended and
+    /// have a record. `None`: `bdm` cannot read them.
+    fn sessions(&self) -> impl Future<Output = Option<Vec<SeenSession>>> + Send;
+
+    /// The git facts for each query, in the order of `queries`
+    /// ([`super::git_facts::read_git_facts`]). The read changes nothing.
+    fn git_facts(&self, queries: &[GitQuery]) -> impl Future<Output = Vec<GitFacts>> + Send;
 
     /// Sends the follow-up prompt `text` to the idle agent session
     /// `session`. `Err` gives the reason.
@@ -1126,6 +1136,7 @@ mod tests {
             identity: None,
             status: Some(AgentStatus::Idle),
             result: ResultState::Present,
+            result_at: None,
             worktree: Some(WorktreeCounts {
                 changed_files: 0,
                 untracked_files: 0,
@@ -1263,6 +1274,7 @@ mod tests {
                     identity: None,
                     status: Some(AgentStatus::Running),
                     result: ResultState::Missing,
+                    result_at: None,
                     worktree: None,
                 };
                 state.facts.insert(session, facts);
@@ -1285,6 +1297,14 @@ mod tests {
                     ..facts.unwrap_or_else(SessionFacts::unknown)
                 }
             })
+        }
+
+        async fn sessions(&self) -> Option<Vec<SeenSession>> {
+            None
+        }
+
+        async fn git_facts(&self, queries: &[GitQuery]) -> Vec<GitFacts> {
+            vec![GitFacts::unreadable(); queries.len()]
         }
 
         async fn send(&self, session: &str, text: &str) -> std::result::Result<(), String> {
@@ -2016,6 +2036,7 @@ mod tests {
             identity: None,
             status: Some(AgentStatus::Idle),
             result: ResultState::Missing,
+            result_at: None,
             worktree: None,
         };
         world

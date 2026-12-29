@@ -4591,6 +4591,8 @@ the description for the operator.
 | `select.rs` | The dispatch selection: `select`, `scope_beads`, `Selection`, `HoldReason`. No I/O. |
 | `outcome.rs` | The outcome of a worker from facts: `classify`, `WorkerFacts`, `WorkerOutcome`. No I/O. |
 | `start_point.rs` | The start commit of a worker: `prepare_start_point`, `check_worker_start`, `StartPoint`. |
+| `git_facts.rs` | The git facts of the reconcile step: `read_git_facts`, `GitQuery`, `GitFacts`. |
+| `reconcile.rs` | The comparison of the record with the machine: `Steps::reconcile`, `classify_bead`, `classify_coordinator`, `summarize`. |
 | `dispatch.rs` | The steps: `Steps::dispatch`, `verify`, `retry`, `escalate`, `takeover`, `status`, and `pause`, `resume`, `handoff`. The trait `WorkerHost` is the machine: git, tmux and the agent sessions. |
 | `proposal.rs` | The proposal of a plan run: `Proposal::parse`, `plan`, `propose`, `read_proposal`, `preview`, `apply`. |
 | `text.rs` | The text of a proposal without hidden characters: `clean_line`, `clean_block`, `printable`. |
@@ -5009,6 +5011,72 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   escalation uses the foreground: the coordinator tells the operator in
   its terminal, and the status shows the bead and the note. The questions of
   a deliver run are decision records (8.22).
+
+**The reconcile step.** `Steps::reconcile` (`delegate/reconcile.rs`) compares
+the run record with `bd`, the sessions, the worktrees and git. It gives a
+`Reconciliation`: one `Finding` for each bead of the record, one
+`CoordinatorFinding`, and the `RunSummary`. No command calls it at this time.
+
+- It takes no lock and writes nothing: not the record, `bd`, tmux or git.
+  `classify_bead`, `classify_coordinator` and `summarize` do no I/O.
+- A fact that `bdm` cannot read gives `Finding::Unknown` with the name of the
+  fact, never success. Only a run record that `bdm` cannot read is an error.
+- `WorkerHost::sessions` gives all sessions of the workspace. Only a session
+  with the recorded identity gives facts to the run. Another session with the
+  name gives `reused_name`, and an unknown identity gives `unknown_identity`.
+  Then `bdm` does not read the worktree. A verified bead keeps its finding
+  from `bd` and its branch.
+- `RunStore::is_step_active` tests the step lock. While another process does a
+  step, a bead in an open phase gives `in_step`, not `interrupted`.
+  `Steps::reconcile_locked` is for the holder of the lock.
+
+The first rule that applies gives the finding:
+
+| Fact | Finding |
+| --- | --- |
+| The state `manual` | `manual` |
+| `bd` does not have the bead | `missing_bead` |
+| The state `verified` | `verified`, or `verified_changed`: the bead is not closed or has a newer change in `bd`, the branch is not at the verified commit, or the worktree has edits |
+| Another person has the bead | `claimed_by_other` |
+| The last attempt has an open phase | `interrupted`, with its worker: none, certain or uncertain |
+| The state `escalated` | `escalated` |
+| No worker session in the record | `abandoned_claim` when the claimant has the bead, else `launch_failed` |
+| The identity of the worker | `unknown_identity`, `reused_name` |
+| The worker lives and is not idle | `working`, `dialog` |
+| No live worker, and a session that the run did not record works on the bead | `unrecorded_session` |
+| No worktree | `missing_worktree` |
+| The branch is missing or not checked out, or does not have the base commit or the commit of the last check | `branch_changed` |
+| After a failed check: commits after the commit of the check, or edits | `manual_edit` |
+| After a failed check: no change | `check_failed`, or `worker_gone` |
+| A complete result and edits | `manual_edit` |
+| A result that is older than the last attempt | `stale_result`, or `worker_gone` |
+| The result is not complete | `incomplete` with the outcome of the worker, or `worker_gone` |
+| All facts agree | `complete` |
+
+- A worker is gone when its tmux session does not exist, for example after a
+  reboot. `worker_gone` tells if the worktree has edits or the branch has
+  commits after the base commit. A complete result stays `complete`.
+- The base commit is the base of the launch. The base of a retry is the head
+  at the prompt, and a worker can replace its own commits.
+- The worker of an interrupted launch is certain only when it is the one
+  candidate, the coordinator owns it, it is on the bead, it has a worktree,
+  and it started after `phase_at`. `launch` possibly did not call
+  `check_worker_start` for it.
+- `read_git_facts` makes at most two git calls for all beads and at most three
+  for each bead. A bead that needs no git fact gets no call. Each call has
+  `--no-optional-locks`, and the worktree check uses the administrative
+  directory from the main repository, as in 8.9.
+- `bead_actions` gives the `Action` values that are possible. The step that
+  does an action must check its conditions again.
+
+`RunSummary` has the completed beads, the active workers, the manual beads, the
+blockers, the unresolved checks, the pending questions and the changes after
+`last_visit`. A question comes from `decisions`, or from the run or the
+session in the data of the decision record, because a worker in a sandbox
+cannot always write its reference. The changes come from the times in the
+record, `bd` and the sessions. A change after `Reconciliation::read_at` is not
+in the list. Thus a caller gives `read_at` to `RunStore::record_visit`, and the
+next summary has each change one time.
 
 **The operator control.**
 
@@ -8445,7 +8513,7 @@ escape applies to the system prompt of a project session.
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 | Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |
 | Integration | `bdm history` with the binary: off by default, the project file, an agent as the caller, the read of one project without a write, and a dry run of a share. | Temporary directories for `HOME`, the configuration, the data and each provider, and a fake `bd` script. No tmux. |
-| Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
+| Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the reconcile step, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
 | Unit | The Delegate window (8.21): the keys of the start form and of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
 | Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. |
 | Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
