@@ -268,12 +268,22 @@ impl DeliverStatus {
                  has the right commit, record it with {verify}, or take the bead over with `bdm \
                  delegate takeover {id}`."
             )),
-            Some(BeadState::Failed) => Some(format!(
-                "The check of the fix of the bead {id} failed. Send the problem again with `bdm \
-                 delegate fix {id}` and its `--finding`, `--check` or `--hold`, or give the bead to \
-                 the operator with `bdm delegate escalate \
-                 {id} --file <file>`."
-            )),
+            Some(BeadState::Failed) => {
+                let problem = format!(
+                    "The last check of the bead {id} failed. Send the problem with `bdm delegate \
+                     fix {id}` and its `--finding`, `--check` or `--hold`, then verify the new \
+                     commit. Or give the bead to the operator with `bdm delegate escalate {id} \
+                     --file <file>`."
+                );
+                Some(if bead.fix_open() {
+                    problem
+                } else {
+                    format!(
+                        "{problem} When the present commit is right, the operator closes the bead \
+                         again, then run {verify}."
+                    )
+                })
+            }
             Some(BeadState::Running) => Some(format!(
                 "The worker {session} has a fix for the bead {id}. Wait with `bdm wait {session} \
                  --json`, examine the new commit, then run {verify}."

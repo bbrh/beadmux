@@ -86,6 +86,12 @@ pub enum NotReadyReason {
         /// The bead id.
         bead: String,
     },
+    /// The last check of a bead failed, and the bead has no open fix. With
+    /// an open fix, [`Self::FixNotVerified`] is the reason.
+    BeadFailed {
+        /// The bead id.
+        bead: String,
+    },
     /// A bead waits for the operator.
     BeadEscalated {
         /// The bead id.
@@ -191,6 +197,7 @@ impl NotReadyReason {
             Self::BeadNotIntegrated { .. } => "bead_not_integrated",
             Self::BranchMoved { .. } => "branch_moved",
             Self::FixNotVerified { .. } => "fix_not_verified",
+            Self::BeadFailed { .. } => "bead_failed",
             Self::BeadEscalated { .. } => "bead_escalated",
             Self::BeadManual { .. } => "bead_manual",
             Self::Hold { .. } => "hold",
@@ -237,6 +244,7 @@ impl fmt::Display for NotReadyReason {
             Self::FixNotVerified { bead } => {
                 write!(f, "the fix of the bead {bead} is not verified")
             }
+            Self::BeadFailed { bead } => write!(f, "the last check of the bead {bead} failed"),
             Self::BeadEscalated { bead } => write!(f, "the bead {bead} needs the operator"),
             Self::BeadManual { bead } => write!(
                 f,
@@ -375,16 +383,19 @@ fn bead_reasons(input: &VerdictInput<'_>, reasons: &mut Vec<NotReadyReason>) {
                 found: found.cloned(),
             });
         }
-        if entry.fix_open() {
-            reasons.push(NotReadyReason::FixNotVerified {
-                bead: entry.bead.clone(),
-            });
-        }
         let bead = entry.bead.clone();
+        if entry.fix_open() {
+            reasons.push(NotReadyReason::FixNotVerified { bead: bead.clone() });
+        }
+        // Each state has an arm, so that a new state cannot pass here.
         match input.run.beads.get(&bead).map(|entry| entry.state) {
             Some(BeadState::Escalated) => reasons.push(NotReadyReason::BeadEscalated { bead }),
             Some(BeadState::Manual) => reasons.push(NotReadyReason::BeadManual { bead }),
-            Some(BeadState::Running | BeadState::Failed | BeadState::Verified) | None => {}
+            Some(BeadState::Failed | BeadState::Running) if entry.fix_open() => {}
+            Some(BeadState::Failed) => reasons.push(NotReadyReason::BeadFailed { bead }),
+            // Only a fix gives this state, so the record has lost its fix.
+            Some(BeadState::Running) => reasons.push(NotReadyReason::FixNotVerified { bead }),
+            Some(BeadState::Verified) | None => {}
         }
     }
 }
@@ -771,6 +782,31 @@ mod tests {
                     w.branch_heads.remove("x.2");
                 },
                 &["branch_moved"],
+            ),
+            (
+                "a failed check of a bead without a fix",
+                |w| w.run.beads.get_mut("x.2").unwrap().state = BeadState::Failed,
+                &["bead_failed"],
+            ),
+            (
+                "a failed check of a fix",
+                |w| {
+                    w.run.beads.get_mut("x.2").unwrap().state = BeadState::Failed;
+                    w.proposal.beads[1].fix = Some(BeadFix {
+                        findings: vec![1],
+                        checks: Vec::new(),
+                        decision: None,
+                        old_result: None,
+                        sent_at: now(),
+                        verified: false,
+                    });
+                },
+                &["fix_not_verified"],
+            ),
+            (
+                "a worker with a fix that the proposal does not have",
+                |w| w.run.beads.get_mut("x.2").unwrap().state = BeadState::Running,
+                &["fix_not_verified"],
             ),
             (
                 "a bead that needs the operator",

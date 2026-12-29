@@ -2910,8 +2910,13 @@ A plan run starts no worker.
     }
 
     #[test]
-    fn a_bead_that_waits_for_the_operator_shows_in_the_status_and_the_handoff() {
+    fn a_bead_that_is_not_verified_shows_in_the_status_and_the_handoff() {
         for (state, name, reason) in [
+            (
+                BeadState::Failed,
+                "bead_failed",
+                "the last check of the bead bdtest-hkd.1 failed",
+            ),
             (
                 BeadState::Escalated,
                 "bead_escalated",

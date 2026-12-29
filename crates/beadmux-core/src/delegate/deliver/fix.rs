@@ -296,7 +296,8 @@ impl<H: DeliverHost> Steps<'_, H> {
     /// [`Checks::Passed`] writes the commit to [`ProposalBead::verified`].
     /// The bead needs no fix before, because a session branch can also move
     /// without one.
-    /// A bead that the operator took over needs [`Steps::verify_takeover`].
+    /// After a failed check of a fix, the bead needs a new fix first. A bead
+    /// that the operator took over needs [`Steps::verify_takeover`].
     pub async fn verify_fix(
         &self,
         id: &str,
@@ -311,7 +312,10 @@ impl<H: DeliverHost> Steps<'_, H> {
         let proposal = self.proposals().load_async(id).await?;
         let target = target(&proposal, bead)?;
         let mut entry = match run.beads.get(bead) {
-            Some(entry) if matches!(entry.state, BeadState::Manual | BeadState::Failed) => {
+            Some(entry)
+                if entry.state == BeadState::Manual
+                    || (entry.state == BeadState::Failed && target.fix_open()) =>
+            {
                 return Err(wrong_state(bead, entry.state, "verify"));
             }
             Some(entry) => entry.clone(),
