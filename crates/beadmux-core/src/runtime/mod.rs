@@ -1658,6 +1658,9 @@ impl Runtime {
     /// When git refuses, the branch of a merged pull request goes too
     /// ([`crate::merged::MergedHeads::delete_branch`]), so `gh` can run.
     ///
+    /// The mount point files that the sandbox of the session left go first
+    /// ([`worktree::remove`]).
+    ///
     /// git refuses a worktree with changes that are not committed or with
     /// untracked files: the error has the message of git, and the worktree
     /// and the record stay. A live session gives [`CoreError::SessionLive`],
@@ -1677,6 +1680,7 @@ impl Runtime {
         self.tick(&mut state, false).await?;
         let session = self.exited_view(name)?.session;
         let base = session.base().map(str::to_owned);
+        let points = monitor::mount_points(&inner.agents, &session);
         let tree = session
             .worktree
             .ok_or_else(|| CoreError::NoWorktree(name.to_owned()))?;
@@ -1687,7 +1691,7 @@ impl Runtime {
         let given = tree.path.clone();
         let real = blocking(move || Ok(canonical_path(&given))).await?;
         let branch = self
-            .remove_tree(&tree, base.as_deref(), delete_branch)
+            .remove_tree(&tree, &points, base.as_deref(), delete_branch)
             .await?;
         let mut state = inner.state.lock().await;
         let terminals = self
@@ -2294,11 +2298,12 @@ impl Runtime {
     /// Removes the worktree `tree`, then on request its branch. The git
     /// mutex and the worktree lock order this git work with the starts, so
     /// a start cannot check out the branch of a merged pull request between
-    /// the check and the deletion. `base` is the base in the record of the
-    /// session.
+    /// the check and the deletion. `mount_points` are the mount points of the
+    /// session, and `base` is the base in its record.
     async fn remove_tree(
         &self,
         tree: &Worktree,
+        mount_points: &[PathBuf],
         base: Option<&str>,
         delete_branch: bool,
     ) -> Result<BranchOutcome> {
@@ -2307,7 +2312,7 @@ impl Runtime {
         let path = inner.worktree_lock.clone();
         let _lock = blocking(move || locks::lock(&path)).await?;
         let root = &inner.options.project_root;
-        worktree::remove(root, &tree.path).await?;
+        worktree::remove(root, &tree.path, mount_points).await?;
         // The detached worktree of a review has no branch.
         if !delete_branch || tree.branch.is_empty() {
             return Ok(BranchOutcome::Kept);

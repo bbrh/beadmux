@@ -1951,7 +1951,9 @@ these steps:
 
 1. Refuse a live session with `CoreError::SessionLive`, and a session
    without a worktree with `CoreError::NoWorktree`.
-2. Run `git worktree remove -- <path>`, never with `--force`. git refuses a
+2. Delete the mount point files that the sandbox of the session left (see
+   "The mount point files of a sandbox"). Then run
+   `git worktree remove -- <path>`, never with `--force`. git refuses a
    worktree with changes that are not committed or with untracked files, a
    locked worktree and the main worktree. Then the error has the message of
    git, and the worktree and the record stay. For a missing directory, git
@@ -2178,10 +2180,22 @@ agent, so the checks do not count them:
   of each session without a worktree. A worktree without a session record
   has none.
 
-`bdm` does not delete a mount point file. When Claude Code does not remove
-the files, for example after a kill of the agent in the middle of a
-command, they stay without a count, and `git worktree remove` refuses the
-worktree because of them.
+When Claude Code does not remove the files, for example after a kill of the
+agent in the middle of a command, they stay without a count, also after
+`bdm stop`. `git worktree remove` refuses a worktree with such files. So
+the removal of a worktree deletes them first
+(`worktree::remove_mount_point_files`):
+
+- It deletes a mount point file only when `git status` lists its path as
+  untracked. git does not list a path below a symbolic link, so a link in
+  the worktree cannot move the deletion to another directory.
+- When the worktree has another change, it deletes no file. git then
+  refuses the worktree, and the error has the message of git.
+- When the check or the deletion fails, `bdm` writes a warning to the log
+  and git decides.
+
+`bdm` deletes a mount point file only in this step, never in the project
+root and never while the session is live.
 
 Claude Code can show a folder trust dialog in a new directory. A pane rule
 gives `Waiting` for this dialog, and the user answers it in the live focus.
@@ -2587,7 +2601,7 @@ have this table, `opencode.toml` does not. The table has these keys:
 | `config_args` | The argument template of one `config` key, for example `["-c", "{key}={value}"]`. |
 | `args` | Arguments of a sandboxed start, before the `config` arguments. |
 | `ignored_files` | Files of the project, relative to the project root, that a sandboxed session does not load. `bdm doctor` names the files that exist. |
-| `mount_points` | The names of the mount point files of the sandbox, relative to the working directory of the session. A state check does not count an untracked empty file with one of these names (8.9). |
+| `mount_points` | The names of the mount point files of the sandbox, relative to the working directory of the session. A state check does not count an untracked empty file with one of these names, and the removal of the worktree deletes it (8.9). |
 | `domains` | Network domains of each sandboxed session. |
 | `env` | More variable names that pass `bdm agent-exec`. |
 | `refused_permission_modes`, `refused_args`, `refused_config` | The settings that a sandboxed start refuses. |

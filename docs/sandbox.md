@@ -349,11 +349,11 @@ conversation of the agent continues.
     runs can stage the empty files and commit them. `bdm` then counts
     them, and the diff of the branch shows them. The start prompt tells
     the agent to add only the files of its work.
-  - `bdm` does not delete these files. When the agent stops in the middle
-    of a command, for example after a kill, the files can stay. `bdm` then
-    shows no changed file, but `D` and `bdm remove` fail, because git does
-    not remove a worktree with untracked files. Delete the empty files in
-    the worktree, then remove the worktree.
+  - When the agent stops in the middle of a command, for example after a
+    kill, the files can stay. `D` and `bdm remove` delete them before they
+    remove the worktree. When the worktree has another changed or untracked
+    file, `bdm` deletes nothing and shows the message of git. `bdm` does
+    not delete the files in the project root. Delete them there by hand.
   - A later version of Claude Code can make a file with another name.
     `bdm` counts that file until the list has the name. The list is
     `sandbox.mount_points` in the agent definition

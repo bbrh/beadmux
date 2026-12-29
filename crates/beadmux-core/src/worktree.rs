@@ -920,7 +920,14 @@ fn branch_component(bead_id: &str) -> String {
 /// missing directory, git removes only the administrative files. A missing
 /// directory that git does not know is removed already. A directory that is
 /// not a worktree of the repository gives [`CoreError::WorktreeConflict`].
-pub(crate) async fn remove(project_root: &Path, path: &Path) -> Result<()> {
+///
+/// The mount point files at `mount_points` do not stop the removal: they go
+/// first ([`remove_mount_point_files`]).
+pub(crate) async fn remove(
+    project_root: &Path,
+    path: &Path,
+    mount_points: &[PathBuf],
+) -> Result<()> {
     let listed = list(project_root).await?;
     let target = path.to_path_buf();
     let (exists, known) = blocking(move || {
@@ -939,6 +946,12 @@ pub(crate) async fn remove(project_root: &Path, path: &Path) -> Result<()> {
             ));
         }
     }
+    if exists && !mount_points.is_empty() {
+        // git still decides: it refuses the worktree when a file stays.
+        if let Err(err) = remove_mount_point_files(project_root, path, mount_points).await {
+            tracing::warn!(path = %path.display(), %err, "mount point files not deleted");
+        }
+    }
     let args = [
         "worktree".into(),
         "remove".into(),
@@ -947,6 +960,49 @@ pub(crate) async fn remove(project_root: &Path, path: &Path) -> Result<()> {
     ];
     git(project_root, &args).await?;
     tracing::info!(path = %path.display(), "worktree removed");
+    Ok(())
+}
+
+/// Deletes the mount point files ([`mount_point_files`]) at `points` that git
+/// does not track in the worktree `tree`. They stay after a kill of the agent
+/// in the middle of a command. When the worktree has another change, git
+/// refuses the removal, so no file goes.
+///
+/// Only a path that git lists as untracked goes. git does not list a path
+/// below a symbolic link, so a link of the agent cannot move the deletion
+/// out of the worktree.
+async fn remove_mount_point_files(
+    project_root: &Path,
+    tree: &Path,
+    points: &[PathBuf],
+) -> Result<()> {
+    let admin_dirs = admin_dirs(project_root).await?;
+    let pinned = pinned_args(&admin_dirs, tree).await?;
+    let text = pinned_status(&pinned, tree).await?;
+    let files = mount_point_files(tree, points).await?;
+    let status = GitStatus::parse(&text, &files);
+    if status.changed + status.untracked > 0 {
+        return Ok(());
+    }
+    let untracked: HashSet<&str> = text
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("? "))
+        .collect();
+    let stale: Vec<PathBuf> = files
+        .iter()
+        .filter(|file| untracked.contains(file.as_str()))
+        .map(|file| tree.join(file))
+        .collect();
+    let count = stale.len();
+    blocking(move || {
+        stale
+            .iter()
+            .try_for_each(|file| crate::fsutil::remove_optional(file))
+    })
+    .await?;
+    if count > 0 {
+        tracing::info!(path = %tree.display(), count, "mount point files deleted");
+    }
     Ok(())
 }
 
@@ -1317,35 +1373,8 @@ impl StateCheck {
         mount_points: &[PathBuf],
         permitted: Option<Permitted<'_>>,
     ) -> Result<WorktreeCounts> {
-        let unusable = |reason: &str| CoreError::WorktreeState {
-            path: tree.path.clone(),
-            reason: reason.to_owned(),
-        };
-        let path = tree.path.clone();
-        let canonical = blocking(move || Ok(usable_dir(&path)))
-            .await?
-            .map_err(unusable)?;
-        let admin = self
-            .admin_dirs
-            .get(&canonical)
-            .ok_or_else(|| unusable("it is not a worktree of the repository of the project"))?;
-        let mut git_dir = OsString::from("--git-dir=");
-        git_dir.push(admin);
-        let mut work_tree = OsString::from("--work-tree=");
-        work_tree.push(&tree.path);
-        let pinned = [git_dir, work_tree, NO_OPTIONAL_LOCKS.into()];
-
-        let mut status = pinned.to_vec();
-        status.extend([
-            "status".into(),
-            "--porcelain=v2".into(),
-            "-z".into(),
-            "--branch".into(),
-            "--no-ahead-behind".into(),
-            "--untracked-files=all".into(),
-            "--ignore-submodules=dirty".into(),
-        ]);
-        let text = run_git(&tree.path, &status, STATE_TIMEOUT).await?;
+        let pinned = pinned_args(&self.admin_dirs, &tree.path).await?;
+        let text = pinned_status(&pinned, &tree.path).await?;
         // `--work-tree` makes the paths of git relative to `tree.path`.
         let skip = mount_point_files(&tree.path, mount_points).await?;
         let status = GitStatus::parse(&text, &skip);
@@ -1377,7 +1406,7 @@ impl StateCheck {
         let unmerged_commits = count
             .trim()
             .parse()
-            .map_err(|_| unusable(&format!("git rev-list gave {count:?}")))?;
+            .map_err(|_| unusable(&tree.path, &format!("git rev-list gave {count:?}")))?;
         Ok(WorktreeCounts {
             changed_files: status.changed,
             untracked_files: status.untracked,
@@ -1449,6 +1478,50 @@ impl StateCheck {
         let paths = text.split('\0').filter(|path| !path.is_empty());
         Ok(paths.map(str::to_owned).collect())
     }
+}
+
+fn unusable(tree: &Path, reason: &str) -> CoreError {
+    CoreError::WorktreeState {
+        path: tree.to_path_buf(),
+        reason: reason.to_owned(),
+    }
+}
+
+/// The git options that select the worktree `tree` with its administrative
+/// directory from `admin_dirs`, never with the `.git` file in the worktree,
+/// which the agent can change.
+async fn pinned_args(admin_dirs: &HashMap<PathBuf, PathBuf>, tree: &Path) -> Result<[OsString; 3]> {
+    let path = tree.to_path_buf();
+    let canonical = blocking(move || Ok(usable_dir(&path)))
+        .await?
+        .map_err(|reason| unusable(tree, reason))?;
+    let admin = admin_dirs.get(&canonical).ok_or_else(|| {
+        unusable(
+            tree,
+            "it is not a worktree of the repository of the project",
+        )
+    })?;
+    let mut git_dir = OsString::from("--git-dir=");
+    git_dir.push(admin);
+    let mut work_tree = OsString::from("--work-tree=");
+    work_tree.push(tree);
+    Ok([git_dir, work_tree, NO_OPTIONAL_LOCKS.into()])
+}
+
+/// The output of `git status` in the worktree `tree`, for [`GitStatus`].
+/// `pinned` comes from [`pinned_args`].
+async fn pinned_status(pinned: &[OsString], tree: &Path) -> Result<String> {
+    let mut status = pinned.to_vec();
+    status.extend([
+        "status".into(),
+        "--porcelain=v2".into(),
+        "-z".into(),
+        "--branch".into(),
+        "--no-ahead-behind".into(),
+        "--untracked-files=all".into(),
+        "--ignore-submodules=dirty".into(),
+    ]);
+    run_git(tree, &status, STATE_TIMEOUT).await
 }
 
 /// The mount point files at `points` now, as `git status` writes them in
@@ -2758,19 +2831,19 @@ prunable gitdir file points to non-existent location
 
         // An untracked file, then a changed file: git refuses.
         std::fs::write(tree.path.join("notes.txt"), "notes\n").unwrap();
-        let err = remove(&root, &tree.path).await.unwrap_err();
+        let err = remove(&root, &tree.path, &[]).await.unwrap_err();
         assert!(
             matches!(&err, CoreError::Git { message, .. } if message.contains("untracked")),
             "{err:?}"
         );
         std::fs::remove_file(tree.path.join("notes.txt")).unwrap();
         std::fs::write(tree.path.join("README.md"), "changed\n").unwrap();
-        assert!(remove(&root, &tree.path).await.is_err());
+        assert!(remove(&root, &tree.path, &[]).await.is_err());
         assert!(tree.path.join("README.md").is_file());
 
         // A commit that is not merged: the worktree goes, the branch stays.
         run(&tree.path, &["commit", "-q", "-a", "-m", "work"]);
-        remove(&root, &tree.path).await.unwrap();
+        remove(&root, &tree.path, &[]).await.unwrap();
         assert!(!tree.path.exists());
         let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
         assert!(
@@ -2795,7 +2868,7 @@ prunable gitdir file points to non-existent location
         );
 
         // The main worktree and branches outside `bead/` stay.
-        assert!(remove(&root, &root).await.is_err());
+        assert!(remove(&root, &root, &[]).await.is_err());
         assert!(matches!(
             delete_branch(&root, "main", false).await,
             Err(CoreError::ForeignBranch(_))
@@ -2807,15 +2880,15 @@ prunable gitdir file points to non-existent location
             .unwrap()
             .worktree;
         std::fs::remove_dir_all(&gone.path).unwrap();
-        remove(&root, &gone.path).await.unwrap();
+        remove(&root, &gone.path, &[]).await.unwrap();
         delete_branch(&root, &gone.branch, false).await.unwrap();
         // A missing directory that git does not know is removed already.
-        remove(&root, &gone.path).await.unwrap();
+        remove(&root, &gone.path, &[]).await.unwrap();
 
         // A directory that is not a worktree stays.
         let other = root.join(".bdm/worktrees/bdm-z");
         std::fs::create_dir_all(&other).unwrap();
-        let err = remove(&root, &other).await.unwrap_err();
+        let err = remove(&root, &other, &[]).await.unwrap_err();
         assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err:?}");
         assert!(other.is_dir());
     }
@@ -2965,7 +3038,7 @@ prunable gitdir file points to non-existent location
 
         // `bdm` deletes a branch outside `bead/` only when the operator
         // chose it.
-        remove(&root, &tree.path).await.unwrap();
+        remove(&root, &tree.path, &[]).await.unwrap();
         assert!(matches!(
             delete_branch(&root, &tree.branch, false).await,
             Err(CoreError::ForeignBranch(_))
@@ -3019,7 +3092,7 @@ prunable gitdir file points to non-existent location
         let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
         assert!(!is_not_merged(&err), "{err:?}");
         run(&tree.path, &["bisect", "reset"]);
-        remove(&root, &tree.path).await.unwrap();
+        remove(&root, &tree.path, &[]).await.unwrap();
         let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
         assert!(is_not_merged(&err), "{err:?}");
     }
@@ -3066,8 +3139,8 @@ prunable gitdir file points to non-existent location
                 .await
                 .unwrap()
         );
-        remove(&root, &merged.path).await.unwrap();
-        remove(&root, &later.path).await.unwrap();
+        remove(&root, &merged.path, &[]).await.unwrap();
+        remove(&root, &later.path, &[]).await.unwrap();
         for tree in [&merged, &later] {
             let err = delete_branch(&root, &tree.branch, false).await.unwrap_err();
             assert!(
@@ -3283,6 +3356,75 @@ prunable gitdir file points to non-existent location
             mount_point_files(top, &points).await.unwrap(),
             ["sub/.mcp.json"]
         );
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_the_mount_point_files_only_in_a_worktree_without_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None, None)
+            .await
+            .unwrap()
+            .worktree;
+        let top = &tree.path;
+        let names = [".mcp.json", ".bashrc", ".claude/skills", ".zshrc"];
+        let points = names.map(|name| top.join(name));
+        std::fs::create_dir(top.join(".claude")).unwrap();
+        for name in [".mcp.json", ".bashrc", ".claude/skills"] {
+            std::fs::write(top.join(name), "").unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+            std::fs::set_permissions(top.join(name), mode).unwrap();
+        }
+        let refused = async || {
+            let err = remove(&root, top, &points).await.unwrap_err();
+            assert!(
+                matches!(&err, CoreError::Git { message, .. } if message.contains("untracked")),
+                "{err:?}"
+            );
+            assert!(top.join(".mcp.json").is_file());
+        };
+
+        // Another untracked file: git refuses, and each file stays.
+        std::fs::write(top.join("notes.txt"), "").unwrap();
+        refused().await;
+        std::fs::remove_file(top.join("notes.txt")).unwrap();
+        // A file with content is work, also with a name of the sandbox.
+        std::fs::write(top.join(".zshrc"), "x\n").unwrap();
+        refused().await;
+        std::fs::remove_file(top.join(".zshrc")).unwrap();
+        // A changed file.
+        std::fs::write(top.join("README.md"), "changed\n").unwrap();
+        refused().await;
+        run(top, &["checkout", "-q", "--", "README.md"]);
+
+        // Without the mount points, git refuses the empty files.
+        assert!(remove(&root, top, &[]).await.is_err());
+        remove(&root, top, &points).await.unwrap();
+        assert!(!top.exists());
+    }
+
+    #[tokio::test]
+    async fn remove_does_not_delete_a_file_through_a_symbolic_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("skills"), "").unwrap();
+        let tree = prepare(&root, default_dir(), "bdm-x", "x", None, None)
+            .await
+            .unwrap()
+            .worktree;
+        let points = [tree.path.join(".claude/skills")];
+        std::os::unix::fs::symlink(&outside, tree.path.join(".claude")).unwrap();
+        assert!(remove(&root, &tree.path, &points).await.is_err());
+        assert!(outside.join("skills").is_file());
+
+        // Also when git tracks the link, so the worktree has no change.
+        run(&tree.path, &["add", ".claude"]);
+        run(&tree.path, &["commit", "-q", "-m", "link"]);
+        remove(&root, &tree.path, &points).await.unwrap();
+        assert!(!tree.path.exists());
+        assert!(outside.join("skills").is_file());
     }
 
     #[tokio::test]

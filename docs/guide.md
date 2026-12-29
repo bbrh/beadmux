@@ -931,8 +931,10 @@ See ARCHITECTURE 8.24 and 9.16.
   key and `bdm remove` remove the worktree and the record of an exited
   agent after a confirmation, with `git worktree remove` without `--force`.
   git keeps a worktree with changes or untracked files, and `bdm` shows the
-  message of git. The branch stays, unless you ask `bdm` to delete it with
-  `git branch -d` (never `-D`). When git refuses the branch of a squash
+  message of git. The empty files that the sandbox of Claude Code can leave
+  do not stop the removal (see
+  [the limits of the sandbox](sandbox.md#limits)). The branch stays,
+  unless you ask `bdm` to delete it with `git branch -d` (never `-D`). When git refuses the branch of a squash
   merge, `bdm` deletes the branch only when the head of a merged pull
   request has the branch head (see below). The terminals in the worktree
   stop after the removal. `bdm` never removes a worktree on its own. For an
