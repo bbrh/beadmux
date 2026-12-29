@@ -14,6 +14,7 @@ use std::fmt;
 
 use beadmux_beads::BeadStatus;
 
+use super::run::SessionIdentity;
 use crate::session::model::AgentStatus;
 use crate::worktree::WorktreeCounts;
 
@@ -37,6 +38,8 @@ pub enum ResultState {
 /// The facts of one agent session that `bdm` reads from the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionFacts {
+    /// The identity of the session. `None`: `bdm` does not know the session.
+    pub identity: Option<SessionIdentity>,
     /// The status of the session. `None`: `bdm` does not know the session.
     pub status: Option<AgentStatus>,
     /// The state of the result file of the session.
@@ -50,6 +53,7 @@ impl SessionFacts {
     /// The facts of a session that `bdm` does not know.
     pub fn unknown() -> Self {
         Self {
+            identity: None,
             status: None,
             result: ResultState::Missing,
             worktree: None,
@@ -357,6 +361,7 @@ mod tests {
     #[test]
     fn the_facts_of_a_worker_come_from_its_session_and_its_bead() {
         let session = SessionFacts {
+            identity: None,
             status: Some(AgentStatus::Idle),
             result: ResultState::Present,
             worktree: Some(counts(0, 0, 2)),

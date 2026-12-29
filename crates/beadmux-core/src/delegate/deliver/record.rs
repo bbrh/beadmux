@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::CheckConfig;
 use crate::delegate::run::{
-    RunMode, RunRecord, RunStore, lock, off_thread, read_record, write_record,
+    RunMode, RunRecord, RunStore, lock, off_thread, read_versioned, write_record,
 };
 use crate::delegate::{DelegateError, Result};
 
@@ -560,17 +560,8 @@ impl ProposalStore {
     /// gives [`DelegateError::NoProposal`].
     pub fn load(&self, id: &str) -> Result<ProposalRecord> {
         let path = self.record_file(id)?;
-        let Some(record) = read_record::<ProposalRecord>(&path)? else {
-            return Err(DelegateError::NoProposal { id: id.to_owned() });
-        };
-        if record.version > PROPOSAL_VERSION {
-            return Err(DelegateError::UnsupportedVersion {
-                path,
-                found: record.version,
-                supported: PROPOSAL_VERSION,
-            });
-        }
-        Ok(record)
+        read_versioned(&path, PROPOSAL_VERSION)?
+            .ok_or_else(|| DelegateError::NoProposal { id: id.to_owned() })
     }
 
     /// Changes the proposal record of the run `id` under an exclusive file
@@ -849,6 +840,8 @@ mod tests {
         assert_eq!(record.publication, Publication::default());
 
         let newer = text.replace("\"version\": 1", "\"version\": 2");
+        // A newer version can have other fields, so the version comes first.
+        let newer = newer.replace("\"beads\": []", "\"beads\": 7");
         fs::write(store.record_file(&run.id).unwrap(), newer).unwrap();
         assert!(matches!(
             store.load(&run.id),

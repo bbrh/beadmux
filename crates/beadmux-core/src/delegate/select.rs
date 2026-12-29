@@ -533,6 +533,7 @@ mod tests {
             },
             coordinator: RunAgent::default(),
             coordinator_session: Some("bdm-root-repo".to_owned()),
+            coordinator_start: None,
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),
@@ -542,6 +543,8 @@ mod tests {
             note: None,
             beads: BTreeMap::new(),
             applied: BTreeMap::new(),
+            decisions: Vec::new(),
+            last_visit: None,
         }
     }
 

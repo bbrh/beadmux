@@ -166,6 +166,8 @@ bdm decisions withdraw <id> --reason "The bead changed."
 - `--context-file <file>` reads the context from a file of 64 KiB or less.
 - `--session` is the session reference. The default is the agent session
   that runs the command (`BDM_SESSION`). `--run` is the run reference.
+  When a [delegated run](delegation.md) asks, its run record also gets a
+  reference to the decision record.
 - `--scope <token>` stores a token of your scope. `deliver --scope`
   compares it.
 - `--key <key>` separates two questions of the same kind for one target.

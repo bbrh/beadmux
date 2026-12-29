@@ -14,6 +14,7 @@ use beadmux_core::decisions::{
     DeliveryState, ErrorClass, Inspection, Kind, Question, Receiver, Record, Reply, Resolution,
     State, clean_block, clean_line, escape_json, one_line, printable, sessions,
 };
+use beadmux_core::delegate::{DecisionRef, RunStore};
 use beadmux_core::runtime::SessionView;
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
@@ -269,6 +270,8 @@ struct Env {
     sessions: Option<Vec<SessionView>>,
     /// The time of the command.
     now: DateTime<Utc>,
+    /// The delegated runs of the workspace (ARCHITECTURE 8.21).
+    runs: RunStore,
 }
 
 /// The texts and the exit code of a command.
@@ -344,6 +347,7 @@ pub async fn run(ctx: &AppContext, command: DecisionsCommand) -> anyhow::Result<
         caller: caller(),
         sessions,
         now: Utc::now(),
+        runs: RunStore::for_workspace(&ctx.paths, &ctx.workspace.path),
     };
     let command = match read_context_file(command).await {
         Ok(command) => command,
@@ -619,6 +623,7 @@ async fn ask<B: Backend>(
     };
     let record = &asked.record;
     let id = &record.id;
+    refer_to_run(env, record).await;
     let output = if json {
         let inspection = inspect(decisions, record).await;
         Output::json(&JsonAsked {
@@ -645,6 +650,27 @@ async fn ask<B: Backend>(
         Output::text(text)
     };
     output.with_warnings(&asked.warnings)
+}
+
+/// Adds the record to the delegated run that asked. A question of another
+/// asker changes nothing. The question is in Beads, so an error is not an
+/// error of the command: the sandbox of a worker can refuse the write.
+async fn refer_to_run(env: &Env, record: &Record) {
+    let (run, session) = (record.data.run.as_deref(), record.data.session.as_deref());
+    if run.is_none() && session.is_none() {
+        return;
+    }
+    let question = DecisionRef {
+        record: record.id.to_string(),
+        bead: record.data.target.as_ref().map(ToString::to_string),
+        asked_at: record.created_at,
+    };
+    let stored = env
+        .runs
+        .refer_decision_async(run, session, question, env.now);
+    if let Err(error) = stored.await {
+        tracing::warn!(record = %record.id, %error, "cannot add the question to its delegated run");
+    }
 }
 
 async fn answer<B: Backend>(

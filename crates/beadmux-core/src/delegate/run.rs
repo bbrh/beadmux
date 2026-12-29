@@ -35,9 +35,11 @@ use super::{DelegateError, Result};
 use crate::error::{CoreError, io_err};
 use crate::fsutil::{read_optional, write_json};
 use crate::paths::Paths;
+use crate::session::model::AgentSession;
 
-/// The version of the run record that this program writes.
-pub const RUN_VERSION: u32 = 1;
+/// The version of the run record that this program writes. Version 1 has no
+/// session identities, no attempts, no decision references and no visit.
+pub const RUN_VERSION: u32 = 2;
 /// The file name of the instructions of the coordinator in a run directory.
 pub const BRIEF_FILE: &str = "brief.md";
 /// The file name of the proposal of a plan run in a run directory.
@@ -197,20 +199,238 @@ impl BeadState {
     }
 }
 
+/// The identity of one agent session. A session name is free again after a
+/// removal (ARCHITECTURE 8.20), so a name alone does not identify a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionIdentity {
+    /// The session name.
+    pub name: String,
+    /// The time of the first start in the session record
+    /// ([`AgentSession::created_at`]). A resume keeps it, and a later
+    /// session with the same name has another value. `None`: the identity
+    /// is unknown, for example in a run record of version 1.
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    /// The session id of the agent for a resume, when `bdm` knows it. It is
+    /// not a part of the comparison: some agents give it later.
+    #[serde(default)]
+    pub resume_id: Option<String>,
+}
+
+impl SessionIdentity {
+    /// The identity of the session with the record `session`.
+    pub fn of(session: &AgentSession) -> Self {
+        Self {
+            name: session.name.clone(),
+            started_at: Some(session.created_at),
+            resume_id: session.agent_session_id.clone(),
+        }
+    }
+
+    /// The unknown identity of a session that has only a name.
+    pub fn unknown(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            started_at: None,
+            resume_id: None,
+        }
+    }
+
+    /// Returns true when the identity is known.
+    pub fn is_known(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    /// Returns true when the two are certainly the same session. An unknown
+    /// identity is the same as no session.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.is_known() && self.name == other.name && self.started_at == other.started_at
+    }
+}
+
+/// How an attempt gives work to a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptKind {
+    /// The start of a new worker session.
+    Start,
+    /// A follow-up prompt to a worker session.
+    Retry,
+}
+
+/// The last step of an attempt that the record knows. The run writes an
+/// intent before each external action, and the completion after it. After a
+/// crash, an intent shows an action that was possibly done. An intent is
+/// never success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptPhase {
+    /// Intent: the run claims the bead.
+    Claiming,
+    /// The run claimed the bead. No launch started.
+    Claimed,
+    /// Intent: the run launches the worker.
+    Launching,
+    /// The worker started.
+    Launched,
+    /// Intent: the run sends the follow-up prompt.
+    Prompting,
+    /// The worker got the follow-up prompt.
+    Prompted,
+    /// The attempt ended with an error before the worker got its work.
+    Failed,
+}
+
+impl AttemptPhase {
+    /// The name in the record and in the output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claiming => "claiming",
+            Self::Claimed => "claimed",
+            Self::Launching => "launching",
+            Self::Launched => "launched",
+            Self::Prompting => "prompting",
+            Self::Prompted => "prompted",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Returns true for an intent: the external action was possibly done.
+    pub fn is_intent(self) -> bool {
+        matches!(self, Self::Claiming | Self::Launching | Self::Prompting)
+    }
+
+    /// Returns true when the step that made the attempt did not come to its
+    /// end: an intent, or a claim without a launch.
+    pub fn is_open(self) -> bool {
+        self.is_intent() || self == Self::Claimed
+    }
+}
+
+/// The outcome of a check of the coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckOutcome {
+    /// The check passed, and the facts of `bdm` agreed.
+    Passed,
+    /// The check failed.
+    Failed,
+}
+
+/// The check of the result of one attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptCheck {
+    /// The outcome.
+    pub outcome: CheckOutcome,
+    /// The time of the check.
+    pub at: DateTime<Utc>,
+}
+
+/// One attempt of a run on a bead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    /// The number of the attempt, from 1. An attempt that did not count
+    /// ([`BeadEntry::attempts`]) gives its number to the next one.
+    pub number: u8,
+    /// How the attempt gives work to the worker.
+    pub kind: AttemptKind,
+    /// The last step that the record knows.
+    pub phase: AttemptPhase,
+    /// The time of `phase` from the clock of the machine. In the phase
+    /// [`AttemptPhase::Launching`], a worker of this attempt starts after
+    /// this time.
+    pub phase_at: DateTime<Utc>,
+    /// The worker session. `None` until the launch worked.
+    #[serde(default)]
+    pub session: Option<SessionIdentity>,
+    /// The worktree of the worker.
+    #[serde(default)]
+    pub worktree: Option<PathBuf>,
+    /// The branch of the worker.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The head of the worktree at the start of the attempt. `None`: not
+    /// known.
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    /// The head of the worktree at the check. `None`: no check, or not
+    /// known.
+    #[serde(default)]
+    pub result_commit: Option<String>,
+    /// The check of the result. `None`: no check.
+    #[serde(default)]
+    pub check: Option<AttemptCheck>,
+}
+
+impl Attempt {
+    /// An attempt without a session in the phase `phase`.
+    pub fn new(number: u8, kind: AttemptKind, phase: AttemptPhase, at: DateTime<Utc>) -> Self {
+        Self {
+            number,
+            kind,
+            phase,
+            phase_at: at,
+            session: None,
+            worktree: None,
+            branch: None,
+            base_commit: None,
+            result_commit: None,
+            check: None,
+        }
+    }
+
+    /// Goes to the phase `phase` at the time `at`.
+    pub fn enter(&mut self, phase: AttemptPhase, at: DateTime<Utc>) {
+        self.phase = phase;
+        self.phase_at = at;
+    }
+}
+
+/// A question of the run to the operator: a reference to its decision
+/// record (ARCHITECTURE 8.22). Beads keeps the text, the state and the
+/// answer. A record that is answered or closed is not pending.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionRef {
+    /// The bead id of the decision record.
+    pub record: String,
+    /// The bead that the question is about.
+    #[serde(default)]
+    pub bead: Option<String>,
+    /// The time of the question.
+    pub asked_at: DateTime<Utc>,
+}
+
+/// An open escalation of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Escalation<'a> {
+    /// The bead that needs the operator.
+    pub bead: &'a str,
+    /// The reason. The text can come from an agent: it is untrusted.
+    pub note: Option<&'a str>,
+    /// The time of the escalation.
+    pub at: DateTime<Utc>,
+}
+
 /// What a run knows about one bead that it touched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BeadEntry {
     /// The state of the bead in the run.
     pub state: BeadState,
-    /// The number of starts and retries until now.
+    /// The number of starts and retries that count for the limit of
+    /// attempts. An attempt counts from the intent of its launch or of its
+    /// prompt.
     pub attempts: u8,
-    /// The worker session of the last attempt. `None` when no launch
-    /// worked.
+    /// The name of the worker session of the last attempt. `None` when no
+    /// launch worked. [`BeadEntry::identity`] gives its identity.
     #[serde(default)]
     pub session: Option<String>,
-    /// The worker sessions of all attempts, the oldest first.
+    /// The names of the worker sessions of all attempts, the oldest first.
     #[serde(default)]
     pub sessions: Vec<String>,
+    /// The attempts, the oldest first. The attempts that a `bdm` with the
+    /// record version 1 made are not in the list.
+    #[serde(default)]
+    pub history: Vec<Attempt>,
     /// The worktree of the worker.
     #[serde(default)]
     pub worktree: Option<PathBuf>,
@@ -237,12 +457,38 @@ impl BeadEntry {
             attempts: 0,
             session: None,
             sessions: Vec::new(),
+            history: Vec::new(),
             worktree: None,
             branch: None,
             commit: None,
             note: None,
             updated_at: now,
         }
+    }
+
+    /// The identity of the worker session [`BeadEntry::session`]: unknown
+    /// when no attempt recorded it.
+    pub fn identity(&self) -> Option<SessionIdentity> {
+        let name = self.session.as_deref()?;
+        let recorded = self
+            .history
+            .iter()
+            .rev()
+            .filter_map(|attempt| attempt.session.as_ref())
+            .find(|session| session.name == name);
+        Some(
+            recorded
+                .cloned()
+                .unwrap_or_else(|| SessionIdentity::unknown(name)),
+        )
+    }
+
+    /// The last attempt when its step did not come to its end
+    /// ([`AttemptPhase::is_open`]).
+    pub fn open_attempt(&self) -> Option<&Attempt> {
+        self.history
+            .last()
+            .filter(|attempt| attempt.phase.is_open())
     }
 }
 
@@ -272,8 +518,12 @@ pub struct RunRecord {
     #[serde(default)]
     pub coordinator: RunAgent,
     /// The session name of the coordinator. `None` until its start worked.
+    /// [`RunRecord::coordinator_identity`] gives its identity.
     #[serde(default)]
     pub coordinator_session: Option<String>,
+    /// The identity of the coordinator session. `None`: unknown.
+    #[serde(default)]
+    pub coordinator_start: Option<SessionIdentity>,
     /// The agent choice of the workers.
     #[serde(default)]
     pub worker: RunAgent,
@@ -298,6 +548,13 @@ pub struct RunRecord {
     /// The beads of an applied proposal: the proposal key and the bead id.
     #[serde(default)]
     pub applied: BTreeMap<String, String>,
+    /// The questions of the run in the decision inbox, the oldest first.
+    #[serde(default)]
+    pub decisions: Vec<DecisionRef>,
+    /// The time of the last visit of the operator
+    /// ([`RunStore::record_visit`]).
+    #[serde(default)]
+    pub last_visit: Option<DateTime<Utc>>,
 }
 
 impl RunRecord {
@@ -323,6 +580,58 @@ impl RunRecord {
             .find(|(_, entry)| entry.sessions.iter().any(|name| name == session))
             .map(|(bead, _)| bead.as_str())
     }
+
+    /// Records the coordinator session.
+    pub fn set_coordinator(&mut self, identity: SessionIdentity) {
+        self.coordinator_session = Some(identity.name.clone());
+        self.coordinator_start = Some(identity);
+    }
+
+    /// The identity of the coordinator session. `None` until its start
+    /// worked.
+    pub fn coordinator_identity(&self) -> Option<SessionIdentity> {
+        let name = self.coordinator_session.as_deref()?;
+        let recorded = self.coordinator_start.as_ref();
+        Some(
+            recorded
+                .filter(|identity| identity.name == name)
+                .cloned()
+                .unwrap_or_else(|| SessionIdentity::unknown(name)),
+        )
+    }
+
+    /// The beads that wait for the operator after an escalation, by bead id.
+    pub fn escalations(&self) -> impl Iterator<Item = Escalation<'_>> {
+        self.beads
+            .iter()
+            .filter(|(_, entry)| entry.state == BeadState::Escalated)
+            // No step changes an escalated entry without a new escalation.
+            .map(|(bead, entry)| Escalation {
+                bead,
+                note: entry.note.as_deref(),
+                at: entry.updated_at,
+            })
+    }
+
+    /// Returns true when a question with the run reference `run` from the
+    /// agent session `session` is a question of this run. Without a run
+    /// reference, the session must be the coordinator or a worker.
+    pub fn asks(&self, run: Option<&str>, session: Option<&str>) -> bool {
+        match (run, session) {
+            (Some(run), _) => run == self.id,
+            (None, Some(session)) => {
+                self.coordinator_session.as_deref() == Some(session)
+                    || self.bead_of_session(session).is_some()
+            }
+            (None, None) => false,
+        }
+    }
+}
+
+/// The version of a record, before the other fields.
+#[derive(Deserialize)]
+struct RecordVersion {
+    version: u32,
 }
 
 /// The inputs of a new run.
@@ -406,18 +715,15 @@ impl RunStore {
     /// Reads the record of the run `id`. A run without a record gives
     /// [`DelegateError::UnknownRun`]. The read does not take the lock: the
     /// rename makes each write atomic.
+    ///
+    /// A record of an older version gets the current version, and the next
+    /// write stores it. What the older version does not have stays unknown.
     pub fn load(&self, id: &str) -> Result<RunRecord> {
         let path = self.record_file(id)?;
-        let Some(record) = read_record::<RunRecord>(&path)? else {
+        let Some(mut record) = read_versioned::<RunRecord>(&path, RUN_VERSION)? else {
             return Err(DelegateError::UnknownRun(id.to_owned()));
         };
-        if record.version > RUN_VERSION {
-            return Err(DelegateError::UnsupportedVersion {
-                path,
-                found: record.version,
-                supported: RUN_VERSION,
-            });
-        }
+        record.version = RUN_VERSION;
         Ok(record)
     }
 
@@ -491,6 +797,7 @@ impl RunStore {
             limits: new.limits,
             coordinator: new.coordinator,
             coordinator_session: None,
+            coordinator_start: None,
             worker: new.worker,
             claimant: new.claimant,
             project_root: new.project_root,
@@ -500,6 +807,8 @@ impl RunStore {
             note: None,
             beads: BTreeMap::new(),
             applied: BTreeMap::new(),
+            decisions: Vec::new(),
+            last_visit: None,
         };
         self.write(&record)?;
         Ok(record)
@@ -524,6 +833,38 @@ impl RunStore {
             self.write(&record)?;
         }
         Ok(value)
+    }
+
+    /// Records a visit of the operator to the run `id` at the time `now`.
+    /// An older time does not replace a newer one.
+    pub fn record_visit(&self, id: &str, now: DateTime<Utc>) -> Result<()> {
+        self.update(id, now, |record| {
+            record.last_visit = record.last_visit.max(Some(now));
+            Ok(())
+        })
+    }
+
+    /// Adds the decision record `question` to the run of the workspace that
+    /// is not ended, when the question is from this run ([`RunRecord::asks`]
+    /// with `run` and `session`). A record that the run has already changes
+    /// nothing.
+    pub fn refer_decision(
+        &self,
+        run: Option<&str>,
+        session: Option<&str>,
+        question: DecisionRef,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let Some(open) = self.open_run()?.filter(|open| open.asks(run, session)) else {
+            return Ok(());
+        };
+        self.update(&open.id, now, |record| {
+            let known = record.decisions.iter().any(|d| d.record == question.record);
+            if record.is_open() && !known {
+                record.decisions.push(question);
+            }
+            Ok(())
+        })
     }
 
     /// Waits for the step lock of the run `id`. A command that reads the
@@ -579,6 +920,26 @@ impl RunStore {
         off_thread(move || store.update(&id, now, change)).await
     }
 
+    /// [`RunStore::record_visit`] on a blocking thread.
+    pub async fn record_visit_async(&self, id: &str, now: DateTime<Utc>) -> Result<()> {
+        let (store, id) = (self.clone(), id.to_owned());
+        off_thread(move || store.record_visit(&id, now)).await
+    }
+
+    /// [`RunStore::refer_decision`] on a blocking thread.
+    pub async fn refer_decision_async(
+        &self,
+        run: Option<&str>,
+        session: Option<&str>,
+        question: DecisionRef,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let store = self.clone();
+        let (run, session) = (run.map(str::to_owned), session.map(str::to_owned));
+        off_thread(move || store.refer_decision(run.as_deref(), session.as_deref(), question, now))
+            .await
+    }
+
     /// [`RunStore::lock_steps`] on a blocking thread.
     pub async fn lock_steps_async(&self, id: &str) -> Result<StepLock> {
         let (store, id) = (self.clone(), id.to_owned());
@@ -588,14 +949,39 @@ impl RunStore {
 
 /// Reads the JSON record `path`. A missing file gives `None`.
 pub(super) fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match read_optional(path)? {
+        Some(bytes) => parse_record(path, &bytes).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Reads the JSON record `path` when its version is not newer than
+/// `supported`. A newer version can have other fields, so the version comes
+/// before the other fields.
+pub(super) fn read_versioned<T: DeserializeOwned>(
+    path: &Path,
+    supported: u32,
+) -> Result<Option<T>> {
     let Some(bytes) = read_optional(path)? else {
         return Ok(None);
     };
-    let record = serde_json::from_slice(&bytes).map_err(|source| CoreError::Json {
+    let RecordVersion { version } = parse_record(path, &bytes)?;
+    if version > supported {
+        return Err(DelegateError::UnsupportedVersion {
+            path: path.to_owned(),
+            found: version,
+            supported,
+        });
+    }
+    parse_record(path, &bytes).map(Some)
+}
+
+fn parse_record<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
+    let record = serde_json::from_slice(bytes).map_err(|source| CoreError::Json {
         path: path.to_owned(),
         source,
     })?;
-    Ok(Some(record))
+    Ok(record)
 }
 
 /// Writes the JSON record `path` with a temporary file and a rename.
@@ -816,8 +1202,19 @@ mod tests {
         )
     }
 
+    /// Returns true when `new` has each value of `old`. An object of `new` can
+    /// have more fields.
+    fn has_all(new: &serde_json::Value, old: &serde_json::Value) -> bool {
+        match (new, old) {
+            (serde_json::Value::Object(new), serde_json::Value::Object(old)) => old
+                .iter()
+                .all(|(key, old)| new.get(key).is_some_and(|new| has_all(new, old))),
+            _ => new == old,
+        }
+    }
+
     #[test]
-    fn an_old_record_loads_and_saves_without_a_change() {
+    fn an_old_record_loads_and_saves_with_all_its_values() {
         let (_dir, store) = store();
         let plan = r#"  "beads": {},
   "applied": {
@@ -849,7 +1246,13 @@ mod tests {
             let run = store.load(id).unwrap();
             assert_eq!((run.mode, &run.source_run), (mode, &None));
             store.write(&run).unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            // The write adds only the fields of the version 2.
+            let value = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+            let (mut old, new) = (value(&text), value(&fs::read_to_string(&path).unwrap()));
+            old["version"] = RUN_VERSION.into();
+            assert!(has_all(&new, &old), "{new:#} does not have all of {old:#}");
+            assert_eq!(new.get("source_run"), None);
+            assert_eq!(store.load(id).unwrap(), run);
         }
     }
 
@@ -863,7 +1266,25 @@ mod tests {
         };
         let run = store.create(new, at(0)).unwrap();
         let loaded = store.load(&run.id).unwrap();
-        assert_eq!((loaded.mode, loaded.source_run), (RunMode::Deliver, source));
+        assert_eq!(
+            (loaded.mode, &loaded.source_run),
+            (RunMode::Deliver, &source)
+        );
+        assert_eq!(loaded.version, RUN_VERSION);
+
+        // A deliver run that a `bdm` with the version 1 wrote.
+        let rest = r#"  "source_run": "run-0123abcd",
+  "beads": {},
+  "applied": {}"#;
+        let id = "run-0000000c";
+        let path = store.record_file(id).unwrap();
+        let text = old_record(id, "deliver", rest);
+        crate::fsutil::atomic_write(&path, text.as_bytes()).unwrap();
+        let old = store.load(id).unwrap();
+        assert_eq!((old.mode, &old.source_run), (RunMode::Deliver, &source));
+        assert!(old.coordinator_identity().is_some_and(|c| !c.is_known()));
+        store.write(&old).unwrap();
+        assert_eq!(store.load(id).unwrap(), old);
     }
 
     #[test]
@@ -991,21 +1412,174 @@ mod tests {
 
         let path = store.record_file(&run.id).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        let newer = text.replace("\"version\": 1", "\"version\": 2");
+        let newer = text.replace("\"version\": 2", "\"version\": 3");
         assert_ne!(newer, text);
         fs::write(&path, newer).unwrap();
         match store.load(&run.id) {
             Err(DelegateError::UnsupportedVersion {
                 found, supported, ..
-            }) => assert_eq!((found, supported), (2, RUN_VERSION)),
+            }) => assert_eq!((found, supported), (3, RUN_VERSION)),
             other => panic!("{other:?}"),
         }
         assert!(store.list().is_err());
+        // A newer version can change the type of a field.
+        fs::write(&path, r#"{"version": 3, "goal": ["other"]}"#).unwrap();
+        assert!(matches!(
+            store.load(&run.id),
+            Err(DelegateError::UnsupportedVersion { found: 3, .. })
+        ));
         fs::write(&path, "{ not json").unwrap();
         assert!(matches!(
             store.load(&run.id),
             Err(DelegateError::Core(CoreError::Json { .. }))
         ));
+    }
+
+    /// A record that a `bdm` with the record version 1 wrote.
+    const VERSION_1: &str = include_str!("../../tests/fixtures/run_v1.json");
+
+    fn identity(name: &str, minute: u32) -> SessionIdentity {
+        SessionIdentity {
+            name: name.to_owned(),
+            started_at: Some(at(minute)),
+            resume_id: Some(format!("resume-{minute}")),
+        }
+    }
+
+    #[test]
+    fn a_record_of_version_1_loads_with_unknown_identities_and_loses_nothing() {
+        let (_dir, store) = store();
+        let id = "run-0123abcd";
+        let path = store.record_file(id).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, VERSION_1).unwrap();
+
+        let run = store.load(id).unwrap();
+        let coordinator = run.coordinator_identity().unwrap();
+        assert_eq!(coordinator, SessionIdentity::unknown("bdm-root-repo"));
+        let entry = &run.beads["x.1"];
+        let worker = entry.identity().unwrap();
+        assert_eq!(worker, SessionIdentity::unknown("bdm-x_1"));
+        assert!(!worker.is_known() && !worker.is_same(&worker));
+        assert!(entry.history.is_empty());
+        assert_eq!(entry.attempts, 2);
+        assert_eq!(run.last_visit, None);
+        let escalated: Vec<_> = run.escalations().collect();
+        let expected = Escalation {
+            bead: "x.2",
+            note: Some("Which parser?"),
+            at: at(7),
+        };
+        assert_eq!(escalated, [expected]);
+
+        // A read and a change of nothing do not write.
+        store.update(id, at(20), |_| Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), VERSION_1);
+
+        store.record_visit(id, at(30)).unwrap();
+        let old: serde_json::Value = serde_json::from_str(VERSION_1).unwrap();
+        let new: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(new["version"], RUN_VERSION);
+        for (key, value) in old.as_object().unwrap() {
+            match key.as_str() {
+                "version" | "updated_at" => {}
+                "beads" => {
+                    for (bead, fields) in value.as_object().unwrap() {
+                        for (field, value) in fields.as_object().unwrap() {
+                            assert_eq!(&new["beads"][bead][field], value, "{bead} {field}");
+                        }
+                    }
+                }
+                _ => assert_eq!(&new[key], value, "{key}"),
+            }
+        }
+        let loaded = store.load(id).unwrap();
+        assert!(!loaded.coordinator_identity().unwrap().is_known());
+        assert!(!loaded.beads["x.1"].identity().unwrap().is_known());
+    }
+
+    #[test]
+    fn two_sessions_with_one_name_have_different_identities() {
+        let (_dir, store) = store();
+        let run = store.create(new_run(RunMode::Implement), at(0)).unwrap();
+        let (first, second) = (identity("bdm-x_1", 1), identity("bdm-x_1", 2));
+        store
+            .update(&run.id, at(3), |record| {
+                record.set_coordinator(identity("bdm-root-repo", 0));
+                let mut entry = BeadEntry::new(BeadState::Running, at(3));
+                entry.session = Some("bdm-x_1".to_owned());
+                for (number, session) in [(1, &first), (2, &second)] {
+                    let (kind, phase) = (AttemptKind::Start, AttemptPhase::Launched);
+                    let mut attempt = Attempt::new(number, kind, phase, at(3));
+                    attempt.session = Some(session.clone());
+                    entry.history.push(attempt);
+                }
+                record.beads.insert("x.1".to_owned(), entry);
+                Ok(())
+            })
+            .unwrap();
+        let loaded = store.load(&run.id).unwrap();
+        let entry = &loaded.beads["x.1"];
+        let sessions: Vec<_> = entry.history.iter().flat_map(|a| &a.session).collect();
+        assert_eq!(sessions, [&first, &second]);
+        assert!(!first.is_same(&second));
+        assert_eq!(entry.identity(), Some(second.clone()));
+        // The resume id is not a part of the comparison.
+        let later = SessionIdentity {
+            resume_id: None,
+            ..second.clone()
+        };
+        assert!(second.is_same(&later));
+        let coordinator = loaded.coordinator_identity().unwrap();
+        assert_eq!(coordinator, identity("bdm-root-repo", 0));
+
+        // A name without its identity is unknown.
+        let mut renamed = loaded;
+        renamed.coordinator_session = Some("bdm-root-repo-2".to_owned());
+        let coordinator = renamed.coordinator_identity().unwrap();
+        assert_eq!(coordinator, SessionIdentity::unknown("bdm-root-repo-2"));
+    }
+
+    #[test]
+    fn a_visit_and_a_question_go_to_the_record_one_time() {
+        let (_dir, store) = store();
+        let question = |record: &str| DecisionRef {
+            record: record.to_owned(),
+            bead: Some("x.1".to_owned()),
+            asked_at: at(4),
+        };
+        // Without a run, a question changes nothing.
+        store
+            .refer_decision(None, Some("bdm-root-repo"), question("d-0"), at(4))
+            .unwrap();
+        let run = store.create(new_run(RunMode::Implement), at(0)).unwrap();
+        store
+            .update(&run.id, at(1), |record| {
+                record.set_coordinator(identity("bdm-root-repo", 1));
+                Ok(())
+            })
+            .unwrap();
+        for (reference, session, record) in [
+            (None, Some("bdm-root-repo"), "d-1"),
+            (None, Some("bdm-root-repo"), "d-1"),
+            (Some(run.id.as_str()), None, "d-2"),
+            (None, Some("bdm-other"), "d-3"),
+            (Some("run-ffffffff"), Some("bdm-root-repo"), "d-4"),
+            (None, None, "d-5"),
+        ] {
+            store
+                .refer_decision(reference, session, question(record), at(5))
+                .unwrap();
+        }
+        let loaded = store.load(&run.id).unwrap();
+        assert_eq!(loaded.decisions, [question("d-1"), question("d-2")]);
+
+        assert_eq!(loaded.last_visit, None);
+        for (minute, expected) in [(6, 6), (8, 8), (7, 8)] {
+            store.record_visit(&run.id, at(minute)).unwrap();
+            let visit = store.load(&run.id).unwrap().last_visit;
+            assert_eq!(visit, Some(at(expected)));
+        }
     }
 
     #[tokio::test]

@@ -55,8 +55,9 @@ pub use proposal::{
     propose, read_proposal,
 };
 pub use run::{
-    BRIEF_FILE, BeadEntry, BeadState, NewRun, PROPOSAL_FILE, RUN_VERSION, RunAgent, RunLimits,
-    RunMode, RunRecord, RunScope, RunState, RunStore, StepLock, is_valid_run_id,
+    Attempt, AttemptCheck, AttemptKind, AttemptPhase, BRIEF_FILE, BeadEntry, BeadState,
+    CheckOutcome, DecisionRef, Escalation, NewRun, PROPOSAL_FILE, RUN_VERSION, RunAgent, RunLimits,
+    RunMode, RunRecord, RunScope, RunState, RunStore, SessionIdentity, StepLock, is_valid_run_id,
 };
 
 pub use select::{

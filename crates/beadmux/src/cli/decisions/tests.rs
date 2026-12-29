@@ -27,6 +27,7 @@ struct Fixture {
     backend: MemoryBackend,
     decisions: Decisions<MemoryBackend>,
     env: Env,
+    _dir: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -39,15 +40,18 @@ impl Fixture {
         backend.add_task("x-3", "Write the docs");
         let clock = backend.clone();
         let decisions = Decisions::new(backend.clone(), "Operator").with_clock(move || clock.now());
+        let dir = tempfile::tempdir().unwrap();
         let env = Env {
             caller: None,
             sessions: Some(Vec::new()),
             now: backend.now(),
+            runs: RunStore::new(dir.path().join("runs")),
         };
         Self {
             backend,
             decisions,
             env,
+            _dir: dir,
         }
     }
 
@@ -1077,4 +1081,48 @@ async fn the_context_can_come_from_a_file() {
     std::fs::remove_file(&file).unwrap();
     let error = read_context_file(parse(&args)).await.unwrap_err();
     assert!(error.starts_with("cannot read the file "), "{error}");
+}
+
+#[tokio::test]
+async fn a_question_of_a_delegated_run_goes_to_its_record() {
+    use beadmux_core::delegate::{NewRun, RunAgent, RunLimits, RunMode, RunScope};
+
+    let mut f = Fixture::new();
+    let new = NewRun {
+        mode: RunMode::Implement,
+        source_run: None,
+        goal: "Do the work.".to_owned(),
+        scope: RunScope::default(),
+        limits: RunLimits {
+            max_workers: 1,
+            max_attempts: 1,
+        },
+        coordinator: RunAgent::default(),
+        worker: RunAgent::default(),
+        claimant: "Operator".to_owned(),
+        project_root: PathBuf::from("/repo"),
+    };
+    let runs = f.env.runs.clone();
+    let run = runs.create(new, f.env.now).unwrap();
+    runs.update(&run.id, f.env.now, |record| {
+        record.coordinator_session = Some(SESSION.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    // A question of the operator and of another session is not of the run.
+    assert_eq!(f.run(&ASK).await.code, 0);
+    assert_eq!(f.run_as("bdm-other", &ASK).await.code, 0);
+    assert_eq!(runs.load(&run.id).unwrap().decisions, []);
+
+    // The second call has the same record.
+    for _ in 0..2 {
+        assert_eq!(f.run_as(SESSION, &ASK).await.code, 0);
+    }
+    let decisions = runs.load(&run.id).unwrap().decisions;
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].bead.as_deref(), Some("x-1"));
+    let id = BeadId::new(&decisions[0].record);
+    let record = f.decisions.get(&id).await.unwrap();
+    assert_eq!(record.data.session.as_deref(), Some(SESSION));
+    assert_eq!(decisions[0].asked_at, record.created_at);
 }
