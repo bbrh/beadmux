@@ -217,7 +217,7 @@ A change of the setting replaces the kept sort mode.
 `O` opens the Delegate window. A project has one delegated run that is not
 ended. When the project has such a run, the window shows the run. If not,
 the window shows the start form. See [Delegated runs](delegation.md) for
-the two modes and their limits.
+the three modes and their limits.
 
 `O` needs tmux. With `delegate.enabled = false`, `O` opens no window and
 the status bar tells you why.
@@ -228,28 +228,63 @@ The form shows each value of the run before the start: the project, the
 scope, the mode, the goal, the agents and the run limits. For an implement
 run, the form also shows the number of beads in the scope and the claimant.
 The scope is the picked beads. Without picked beads, the scope is the
-selected bead. An epic in the scope is the epic of the run.
+selected bead. An epic in the scope is the epic of the run. A deliver run
+has a different scope and form: see
+[The form of a deliver run](#the-form-of-a-deliver-run).
 
 | Key | Action |
 | --- | --- |
 | `Tab` `↓` or `Shift-Tab` `↑` | Go to the next or previous field |
-| `←` `→` | Change the value of the field. In a field that is not `Goal`, `h` `l` `j` `k` and `Space` also change the value |
-| Text keys in `Goal` | Write the goal. An empty goal gives the default goal that the form shows. A paste also goes into the goal |
-| `Enter` | Start the run with the values that the form shows |
-| `Esc` | Close the window. No run starts. In a field that is not `Goal`, `q` also closes the window |
+| `←` `→` | Change the value of the field. In a field that is not a text field, `h` `l` `j` `k` and `Space` also change the value |
+| Text keys in a text field | Write the text. The text fields are `Goal`, and in a deliver run also `Base branch` and `Target branch`. An empty field gives the default value that the form shows. A paste also goes into the field |
+| `Enter` | Start the run with the values that the form shows. In the mode `Deliver`, show the start text first |
+| `Esc` | Close the window. No run starts. In a field that is not a text field, `q` also closes the window |
 
-The fields `Workers`, `Max workers` and `Max attempts` are only in the
-form of an implement run. A run limit cannot be more than its setting
-(`delegate.max_workers`, `delegate.max_attempts`). The form selects the
-agents only. The model and the effort come from the settings. To set them
-for one run, use `bdm delegate plan` or `bdm delegate implement`.
+The fields `Workers` and `Max workers` are only in the form of an implement
+run. A deliver run also has the field `Max attempts`. A run limit cannot be
+more than its setting (`delegate.max_workers`, `delegate.max_attempts`). The
+form selects the agents only. The model and the effort come from the settings. To set them
+for one run, use `bdm delegate plan`, `bdm delegate implement` or
+`bdm delegate deliver`.
+
+### The form of a deliver run
+
+The field `Mode` has the value `Deliver` only when an ended implement run has
+a verified bead. The scope is the picked beads. Without picked beads, it is
+all verified beads of the source run: a bead that is only selected is not the
+scope. The form has these fields:
+
+| Field | Value |
+| --- | --- |
+| `Source run` | The ended implement run, the newest one first |
+| `Goal` | The outcome that you want |
+| `Base branch` | The base branch of the proposal |
+| `Coordinator` | The agent of the coordinator |
+| `Reviews` | The agent of the reviews and of the checks |
+| `Max attempts` | The limit of fixes for each bead |
+| `Publishing` | `Off`, or the remote that the run can publish to. For a remote that `bdm` cannot use, the form shows the reason |
+| `Target branch` | Only with a publishing: the target branch of the pull request |
+
+`Enter` starts nothing. It opens the start text of `bdm delegate deliver`:
+
+| Key | Action |
+| --- | --- |
+| `j` `k` or `↓` `↑`, `PgUp` `PgDn`, `g` `G` or `Home` `End` | Scroll the text |
+| `y` | Start the run, and authorize the publishing that the text shows. The key works only when the end of the text is visible |
+| `n`, `q` or `Esc` | Go back to the form. No run starts |
+
+After a change of the mode, and each time the window reads the project again,
+`Publishing` is `Off`. Then set it again. After such a read, the mode is also
+`Plan` again. The publishing also covers later commits that you did not see:
+see [The approval points](delegation.md#the-approval-points).
 
 ### The run view
 
 The run view shows the report of `bdm delegate status`. The report has
 the run, its coordinator and the beads of the run with their sessions. It
 also has the beads that a dispatch can start, and the beads that do not
-start now with the reason. The view does not change with time. Press `r`
+start now with the reason. For a deliver run, it has the proposal, the
+verdict and the next steps. The view does not change with time. Press `r`
 to read the run again.
 
 | Key | Action |
@@ -258,12 +293,17 @@ to read the run again.
 | `PgUp` `PgDn` | Scroll 10 lines |
 | `g` `G` or `Home` `End` | Go to the first or last line |
 | `r` | Read the run again |
-| `p` | Pause the run, or continue a paused run. A paused run starts no worker. The workers that run continue |
+| `p` | Pause the run, or continue a paused run. A paused run starts no session. The sessions that run continue |
 | `a` | Plan run: show what the accept of the proposal writes. `y` then writes the beads and dependencies, `n` writes nothing |
-| `m` | Implement run: take over the bead of the selected tree row. `y` confirms. The run does not touch the bead again |
+| `m` | Implement run or deliver run: take over the bead of the selected tree row. `y` confirms. The run does not touch the bead again. The proposal of a deliver run waits until you give the bead back |
+| `X` | Deliver run: reject the proposal and end the run. `y` confirms, `n` cancels. All branches, worktrees and sessions stay, and a pull request stays open |
 | `H` | End the run. `y` confirms. `bdm` stops no session and removes no worktree |
 | `n` | Ended run: show the start form for a new run |
 | `Esc` or `q` | Close the window. The run continues |
+
+The window has no key to publish, verify, integrate, review, check or fix.
+Use the [commands](delegation.md#the-workflow) in a shell. To give a reason
+for a reject, use `bdm delegate reject --reason-file <file>`.
 
 ## The number keys
 

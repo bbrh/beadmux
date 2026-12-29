@@ -44,7 +44,7 @@ providers = ["claude", "codex", "opencode"]  # the providers that bdm reads; onl
 [delegate]
 enabled = true          # false: no delegated run starts in this project (bdm delegate, the key O); a .bdm.toml can set false, but not true
 max_workers = 2         # the limit of workers of a delegated run at the same time (1 to 8); a .bdm.toml can only make it lower
-max_attempts = 2        # the limit of starts and retries of one bead in a delegated run (1 to 5); a .bdm.toml can only make it lower
+max_attempts = 2        # the limit of starts and retries of one bead in an implement run, and of fixes of one bead in a deliver run (1 to 5); a .bdm.toml can only make it lower
 
 # The default has no check. Only the global file sets checks.
 # [[delegate.checks]]
@@ -204,14 +204,15 @@ workflow of [delegation.md](delegation.md). Without a run, they change
 nothing. `delegate.max_workers` and `delegate.max_attempts` are the
 highest run limits. For one run, you can make a limit lower, but not
 higher: use the options `--max-workers` and `--max-attempts` of
-`bdm delegate implement`, or the start form of the Delegate window. A
+`bdm delegate implement`, the option `--max-attempts` of `bdm delegate
+deliver`, or the start form of the Delegate window. A
 `.bdm.toml` can only restrict: it can set `delegate.enabled = false` and can make a limit
 lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
 `.bdm.toml`, with a warning. To keep a project manual at all times, set
 `delegate.enabled = false`.
 
 Each `[[delegate.checks]]` is one quality gate for the combined change of a
-deliver run:
+[deliver run](delegation.md#the-checks):
 
 ```toml
 [[delegate.checks]]

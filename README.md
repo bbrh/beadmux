@@ -52,8 +52,9 @@ pull request:
 
 This manual workflow is the default. For one goal, you can opt in to a
 delegated run: a project agent proposes beads, or it starts the agents on
-the beads and checks their results. `bdm` makes no push, no pull request
-and no merge in a run. See [docs/delegation.md](docs/delegation.md).
+the beads and checks their results, or it makes one reviewed proposal from
+the finished beads. `bdm` pushes this proposal and opens a pull request only
+when you authorize it at the start. You merge it. See [docs/delegation.md](docs/delegation.md).
 
 ## Install
 
@@ -151,6 +152,7 @@ bdm prs [--json]             # list the open pull requests with their beads and 
 bdm decisions                # list the questions of agents that wait for your answer
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
+bdm delegate deliver         # opt-in: a project agent makes one reviewed proposal from the finished beads
 bdm delegate status          # show the delegated run of the project
 bdm doctor                   # check the setup
 ```
