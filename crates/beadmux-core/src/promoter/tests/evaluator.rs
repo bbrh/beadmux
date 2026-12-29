@@ -374,7 +374,11 @@ async fn the_fixed_checks_run_again_after_the_program() {
     let work = s.work();
     let during = |script: &str| std::fs::write(s.dir.join("during"), script).unwrap();
     let checks = s.p.base.join("checks");
-    during(&format!("sed -i s/SUCCESS/FAILURE/ '{}'", checks.display()));
+    // The `sed` of macOS needs a suffix for `-i`.
+    during(&format!(
+        "sed -i.bak s/SUCCESS/FAILURE/ '{}'",
+        checks.display()
+    ));
     assert_eq!(kinds(&s.run(&work, None).await), ["checks_failed"]);
 
     s.p.check_state(work.head.as_deref().unwrap(), "SUCCESS");

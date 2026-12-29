@@ -2489,7 +2489,9 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     // Stop keeps the worktree. A new start on the name uses it again.
     std::fs::write(tree.join("work.txt"), "work").expect("write");
     git(&tree, &["add", "work.txt"]);
-    git(&tree, &["commit", "-q", "-m", "work"]);
+    let identity = ["-c", "user.email=test@example.com", "-c", "user.name=test"];
+    let commit = [&identity[..], &["commit", "-q", "-m", "work"]].concat();
+    git(&tree, &commit);
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     runtime.stop_agent("bdm-t_1-2").await.expect("stop");
     assert!(tree.is_dir());
