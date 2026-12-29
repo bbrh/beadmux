@@ -26,7 +26,8 @@
 //! worktree remove` without `--force` ([`remove`]). It deletes a branch with
 //! `git branch -d`, never `-D` ([`delete_branch`]), or with `git update-ref
 //! -d` when the head of a merged pull request has the branch head in its
-//! history ([`delete_merged_branch`]).
+//! history ([`delete_merged_branch`]). One removal needs no request: a review
+//! start that fails removes the worktree that it made ([`discard`]).
 //!
 //! [`StateCheck`] reads the git state of a worktree: the files with changes
 //! that are not committed, the head commit of the branch, and the commits of
@@ -422,6 +423,9 @@ async fn detached_place(
 }
 
 /// Runs `git worktree add --detach` for the commit `head_oid` at `place`.
+/// A failure after this function made the directory removes the new
+/// worktree ([`discard`]), for example when a `post-checkout` hook fails:
+/// git keeps the worktree then.
 async fn add_detached(
     project_root: &Path,
     place: DetachedPlace,
@@ -436,6 +440,21 @@ async fn add_detached(
         let (root, toplevel) = (root.clone(), toplevel.clone());
         blocking(move || make_worktrees_root(&root, &toplevel)).await?;
     }
+    // git keeps the entry of a worktree with a missing directory. That
+    // worktree is not of this start, so a failure must not remove it.
+    if find(project_root, &path).await?.known {
+        return Err(conflict(&path, "git has a worktree at this path already"));
+    }
+    // `create_dir` fails when the directory exists, so after it the
+    // directory is of this start. git accepts an empty directory.
+    let new = path.clone();
+    blocking(move || match std::fs::create_dir(&new) {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(conflict(&new, "the directory exists already"))
+        }
+        made => made.map_err(io_err("create directory", &new)),
+    })
+    .await?;
     let args: Vec<OsString> = vec![
         "worktree".into(),
         "add".into(),
@@ -443,9 +462,49 @@ async fn add_detached(
         path.clone().into(),
         head_oid.into(),
     ];
-    git(project_root, &args).await?;
-    let project_root = project_root.to_path_buf();
-    blocking(move || workdir_in(&project_root, &toplevel, path, String::new(), false)).await
+    let added = match git(project_root, &args).await {
+        Ok(_) => {
+            let (project_root, path) = (project_root.to_path_buf(), path.clone());
+            blocking(move || workdir_in(&project_root, &toplevel, path, String::new(), false)).await
+        }
+        Err(err) => Err(err),
+    };
+    if added.is_err() {
+        discard(project_root, &path).await;
+    }
+    added
+}
+
+/// Removes the detached worktree `path` of a start that failed. The caller
+/// made this worktree, and no agent ran in it. Thus the removal uses
+/// `--force` two times: git refuses a worktree with submodules or with files
+/// of a hook without the first one, and the lock of a `git worktree add`
+/// that did not end without the second one. An error is only a warning,
+/// because the caller reports the error of the start.
+pub(crate) async fn discard(project_root: &Path, path: &Path) {
+    let removed = async {
+        let found = find(project_root, path).await?;
+        if found.known {
+            let args = [
+                "worktree".into(),
+                "remove".into(),
+                "--force".into(),
+                "--force".into(),
+                "--".into(),
+                path.as_os_str().to_owned(),
+            ];
+            git(project_root, &args).await?;
+        } else if found.exists {
+            let dir = path.to_path_buf();
+            blocking(move || std::fs::remove_dir(&dir).map_err(io_err("delete", &dir))).await?;
+        }
+        Ok::<_, CoreError>(())
+    };
+    let path = path.display();
+    match removed.await {
+        Ok(()) => tracing::info!(%path, "worktree of a failed start removed"),
+        Err(err) => tracing::warn!(%path, %err, "worktree of a failed start not removed"),
+    }
 }
 
 /// Checks the branch `branch` for a branch review and reads its head
@@ -935,14 +994,7 @@ pub(crate) async fn remove(
     path: &Path,
     mount_points: &[PathBuf],
 ) -> Result<()> {
-    let listed = list(project_root).await?;
-    let target = path.to_path_buf();
-    let (exists, known) = blocking(move || {
-        let wanted = place(&target);
-        let known = listed.iter().any(|entry| place(&entry.path) == wanted);
-        Ok((target.symlink_metadata().is_ok(), known))
-    })
-    .await?;
+    let Found { exists, known } = find(project_root, path).await?;
     match (exists, known) {
         (_, true) => {}
         (false, false) => return Ok(()),
@@ -1011,6 +1063,28 @@ async fn remove_mount_point_files(
         tracing::info!(path = %tree.display(), count, "mount point files deleted");
     }
     Ok(())
+}
+
+/// What is at the path of a worktree.
+struct Found {
+    /// The path exists.
+    exists: bool,
+    /// git has a worktree of the repository at the path.
+    known: bool,
+}
+
+/// Reads what is at `path`.
+async fn find(project_root: &Path, path: &Path) -> Result<Found> {
+    let listed = list(project_root).await?;
+    let target = path.to_path_buf();
+    blocking(move || {
+        let wanted = place(&target);
+        Ok(Found {
+            exists: target.symlink_metadata().is_ok(),
+            known: listed.iter().any(|entry| place(&entry.path) == wanted),
+        })
+    })
+    .await
 }
 
 /// The canonical parent of `path` with the last component of `path`: one
@@ -2424,6 +2498,39 @@ prunable gitdir file points to non-existent location
             );
         }
         assert!(!root.join(".bdm/worktrees/bdm-pr7-y").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_review_worktree_goes_away_and_a_foreign_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let oid = stdout(&root, &["rev-parse", "HEAD"]).await;
+        let prepare = |name: &'static str| prepare_review(&root, default_dir(), name, 7, &oid);
+        let tree = root.join(".bdm/worktrees/bdm-pr7-x");
+
+        // git keeps the worktree when the hook fails. The file of the hook
+        // makes the worktree dirty.
+        let hook = root.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        beadmux_testutil::write_executable(&hook, "#!/bin/sh\ntouch made-by-hook\nexit 1\n");
+        let err = prepare("bdm-pr7-x").await.unwrap_err();
+        assert!(matches!(err, CoreError::Git { .. }), "{err}");
+        assert!(!tree.exists());
+        assert_eq!(list(&root).await.unwrap().len(), 1);
+        std::fs::remove_file(&hook).unwrap();
+        prepare("bdm-pr7-x").await.unwrap();
+
+        // The conflict with a worktree that exists does not remove it.
+        let err = prepare("bdm-pr7-x").await.unwrap_err();
+        assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err}");
+        assert!(tree.join("README.md").is_file());
+
+        // The entry of a worktree with a missing directory stays also.
+        std::fs::rename(&tree, root.join("moved")).unwrap();
+        let err = prepare("bdm-pr7-x").await.unwrap_err();
+        assert!(matches!(err, CoreError::WorktreeConflict { .. }), "{err}");
+        assert!(!tree.exists());
+        assert_eq!(list(&root).await.unwrap().len(), 2);
     }
 
     #[tokio::test]

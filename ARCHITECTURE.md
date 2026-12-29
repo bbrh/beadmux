@@ -1944,7 +1944,8 @@ work of the agent. A resume uses the directory of the record. When that
 directory is gone, the resume fails with `CoreError::WorkdirMissing`.
 
 **The removal of a worktree.** `bdm` removes a worktree only on a request of
-the user: the key `D` (9.5) or `bdm remove <bead|session>` (alias `rm`).
+the user: the key `D` (9.5) or `bdm remove <bead|session>` (alias `rm`). The
+one exception is the new worktree of a review start that fails (8.17).
 Both ask for a confirmation first. `bdm remove --yes` does not ask. Without
 a terminal, `bdm remove` needs `--yes`. `Runtime::remove_worktree` does
 these steps:
@@ -3888,7 +3889,21 @@ checked out and no branch (`worktree::prepare_review`):
    missing (the pull request has a new head), the start fails with
    `CoreError::ReviewHead`, and `R` loads the list again.
 2. `git worktree add --detach <dir> <commit>`. A directory that exists
-   gives `CoreError::WorktreeConflict`.
+   gives `CoreError::WorktreeConflict`, also when git has only the entry
+   of a worktree at this path.
+
+A start that fails after step 2 removes the worktree that it made
+(`worktree::discard`), so the next start can use the same name. This also
+applies to a branch review. Examples are a `post-checkout` hook that fails,
+a launch plan that fails and a tmux session that does not start. The start
+makes the directory itself before `git worktree add`, so it never removes a
+worktree that existed before. No agent ran in the worktree, so `bdm` uses
+`git worktree remove --force --force`: a worktree with submodules, with
+files of a hook or with the lock of a stopped `git worktree add` also goes
+away. The start holds the session name and the worktree lock during the
+removal. When tmux can have the session, the worktree stays. When the
+removal fails, `bdm` writes a warning to the log and reports the error of
+the start.
 
 The session name is `bdm-pr<n>-<project dir>`, then `-2`, `-3`. A record
 of another session never gives its name to a review, also when it exited,

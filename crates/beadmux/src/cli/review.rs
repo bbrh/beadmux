@@ -58,7 +58,8 @@ pub struct ReviewArgs {
 /// Runs the command: the caller check, the checks of the agent (as in the
 /// TUI), `gh pr view`, the bead of the pull request, then
 /// [`beadmux_core::runtime::Runtime::start_review`]. A refused start makes no
-/// worktree and no session. With `args.json`, stdout gets only the new
+/// worktree and no session, and a start that fails later removes the
+/// worktree that it made. With `args.json`, stdout gets only the new
 /// session as one JSON object.
 ///
 /// With `--branch`, the checks of the branch

@@ -1650,6 +1650,67 @@ fn review_of_a_branch_starts_a_session_on_the_head_commit_of_the_branch() {
     );
 }
 
+/// Runs the review `args` with a start that fails in the launch plan, after
+/// `git worktree add`, then again without the cause. `name` is the session
+/// of both starts. A worktree of the operator at the same path stays.
+fn failed_review_leaves_no_worktree(fx: &Fixture, args: &[&str], name: &str) {
+    let mut args = args.to_vec();
+    args.extend(["--size", "100x30"]);
+    let tree = fx.project.join(".bdm/worktrees").join(name);
+    let worktrees = || git(&fx.project, &["worktree", "list"]).lines().count();
+
+    // The plan refuses a `bdm` in the worktree of the agent.
+    let file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&file).expect("config file");
+    let bdm = tree.join("bdm");
+    let agent = format!(
+        "[agent]\nwrapper = [\"/usr/bin/env\"]\nwrapper_bdm = \"{}\"\n",
+        bdm.display()
+    );
+    std::fs::write(&file, format!("{config}{agent}")).expect("bad config");
+    for _ in 0..2 {
+        let output = fx.bdm(&args);
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&bdm.display().to_string()), "{stderr}");
+        assert!(!tree.exists());
+        assert_eq!(worktrees(), 1);
+        assert_eq!(fx.ls_json(), serde_json::json!([]));
+    }
+
+    // The start did not make this worktree, so it stays.
+    let path = tree.display().to_string();
+    git(&fx.project, &["worktree", "add", "-q", "--detach", &path]);
+    let output = fx.bdm(&args);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("exists already"), "{stderr}");
+    assert!(tree.join("README.md").is_file());
+    assert_eq!(worktrees(), 2);
+    git(&fx.project, &["worktree", "remove", &path]);
+
+    std::fs::write(&file, config).expect("good config");
+    let stdout = fx.bdm_ok(&args);
+    let started = format!("Started agent session {name} ");
+    assert!(stdout.starts_with(&started), "{stdout}");
+    assert!(tree.join("README.md").is_file());
+}
+
+#[test]
+fn a_failed_review_of_a_pull_request_removes_its_worktree() {
+    let fx = Fixture::new();
+    review_repository(&fx);
+    failed_review_leaves_no_worktree(&fx, &["review", "7"], "bdm-pr7-project");
+}
+
+#[test]
+fn a_failed_review_of_a_branch_removes_its_worktree() {
+    let fx = Fixture::new();
+    branch_repository(&fx);
+    let args = ["review", "--branch", "bead/t-5"];
+    failed_review_leaves_no_worktree(&fx, &args, "bdm-review-bead-t-5");
+}
+
 #[test]
 fn a_review_of_a_branch_from_a_project_session_records_the_owner() {
     let fx = Fixture::new();

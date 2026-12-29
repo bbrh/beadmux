@@ -1082,6 +1082,10 @@ impl Runtime {
 
     /// Starts an agent session. An empty bead id without a review gives a
     /// project session. `base` is the first session name to try.
+    ///
+    /// A review start that fails removes the worktree that it made. It holds
+    /// the session name until then, so another start does not find the
+    /// directory. The worktree of a bead stays: the next start uses it again.
     async fn start(
         &self,
         target: Target<'_>,
@@ -1089,6 +1093,27 @@ impl Runtime {
         base: String,
         mode: WorktreeMode,
         options: &StartOptions,
+    ) -> Result<Started> {
+        let mut held = Held::default();
+        let started = self
+            .start_held(target, bead, base, mode, options, &mut held)
+            .await;
+        if let Some(path) = held.review_tree {
+            self.discard_tree(&path).await;
+        }
+        started
+    }
+
+    /// The steps of [`Runtime::start`]. `held` gets what the start must
+    /// release or remove when it fails.
+    async fn start_held(
+        &self,
+        target: Target<'_>,
+        bead: &BeadBrief,
+        base: String,
+        mode: WorktreeMode,
+        options: &StartOptions,
+        held: &mut Held,
     ) -> Result<Started> {
         let Target {
             bead_id,
@@ -1151,6 +1176,7 @@ impl Runtime {
         let reservation = self.reserve_name(&state, &base, &key).await?;
         drop(selection);
         let name = reservation.name().to_owned();
+        held.name = Some(reservation);
         let (mut promotion, mut warning) = match (review, mode) {
             (Some(_), _) | (None, WorktreeMode::Off) => (None, None),
             (None, _) => options.recorded_promotion(),
@@ -1179,6 +1205,11 @@ impl Runtime {
                         .await
                 }
             };
+            if review.is_some()
+                && let Ok(prepared) = &prepared
+            {
+                held.review_tree = Some(prepared.worktree.path.clone());
+            }
             if sandboxed && let Ok(prepared) = &prepared {
                 let tree = Some(prepared.worktree.path.as_path());
                 git_dirs = worktree::git_dirs(&inner.options.project_root, tree).await?;
@@ -1299,7 +1330,12 @@ impl Runtime {
             root_start,
             root_lock: project.then(|| lock_state(root_lock.as_ref())),
         };
-        self.new_session(&record, plan, size).await?;
+        let made = self.new_session(&record, plan, size).await;
+        if self.can_have_session(&name, &made).await {
+            // The agent can run in the worktree now.
+            held.review_tree = None;
+        }
+        made?;
         let stored = record.clone();
         inner
             .store
@@ -1309,7 +1345,9 @@ impl Runtime {
             })
             .await?;
         // The tmux session and the record hold the name now.
-        release_name(reservation).await;
+        if let Some(reservation) = held.name.take() {
+            release_name(reservation).await;
+        }
         let project = record.is_project();
         let owner = record.owner.as_deref().unwrap_or_default();
         tracing::info!(session = %name, bead = bead_id, project, owner, "agent started");
@@ -2348,6 +2386,23 @@ impl Runtime {
         Ok(BranchOutcome::NotDeleted(refusal.to_string()))
     }
 
+    /// Removes the worktree that a failed review start made, with the locks
+    /// of [`Runtime::remove_tree`].
+    async fn discard_tree(&self, path: &Path) {
+        let inner = &self.inner;
+        let _git = inner.git.lock().await;
+        let lock = inner.worktree_lock.clone();
+        let _lock = match blocking(move || locks::lock(&lock)).await {
+            Ok(lock) => lock,
+            Err(err) => {
+                let path = path.display();
+                tracing::warn!(%path, %err, "worktree of a failed start not removed");
+                return;
+            }
+        };
+        worktree::discard(&inner.options.project_root, path).await;
+    }
+
     /// Makes the detached worktree of a review session with the git lock
     /// and the worktree lock, like [`Runtime::prepare_worktree`].
     async fn prepare_review(&self, name: &str, review: &ReviewBrief) -> Result<worktree::Prepared> {
@@ -2619,6 +2674,27 @@ impl Runtime {
         self.inner.tmux.new_session(&spec).await?;
         Ok(())
     }
+
+    /// Tells whether tmux can have the session `name` of a start after the
+    /// result `made` of [`Runtime::new_session`]. A tmux call that fails, for
+    /// example at its time limit, can make the session before.
+    async fn can_have_session(&self, name: &str, made: &Result<()>) -> bool {
+        match made {
+            Ok(()) => true,
+            // The session of this name is not of this start.
+            Err(CoreError::Tmux(TmuxError::DuplicateSession(_))) => false,
+            Err(_) => !matches!(self.inner.tmux.has_session(name).await, Ok(false)),
+        }
+    }
+}
+
+/// What a start holds until its session runs.
+#[derive(Default)]
+struct Held {
+    /// The session name.
+    name: Option<locks::NameLock>,
+    /// The worktree that a review start made.
+    review_tree: Option<PathBuf>,
 }
 
 /// The paths that [`Runtime::open_with_tmux`] reads from the file system.
