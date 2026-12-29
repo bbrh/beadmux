@@ -531,7 +531,7 @@ esac
         std::fs::write(later_tree.path.join("y.txt"), "three").unwrap();
         git(&later_tree.path, &["commit", "-q", "-a", "-m", "three"]);
         for tree in [&merged_tree, &later_tree] {
-            worktree::remove(&root, &tree.path).await.unwrap();
+            worktree::remove(&root, &tree.path, &[]).await.unwrap();
             let err = worktree::delete_branch(&root, &tree.branch, false).await;
             assert!(err.is_err(), "git branch -d refuses {}", tree.branch);
         }

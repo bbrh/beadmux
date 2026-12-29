@@ -721,7 +721,7 @@ fn watch_hooks(dir: PathBuf, events: mpsc::Sender<()>) -> Option<RecommendedWatc
 /// of its agent definition, in its working directory. A session that
 /// started without a sandbox has none. A record that does not know the
 /// sandbox counts as sandboxed.
-fn mount_points(agents: &AgentRegistry, session: &AgentSession) -> Vec<PathBuf> {
+pub(super) fn mount_points(agents: &AgentRegistry, session: &AgentSession) -> Vec<PathBuf> {
     if session.sandbox == Some(false) {
         return Vec::new();
     }

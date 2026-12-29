@@ -3946,6 +3946,34 @@ async fn a_sandboxed_session_does_not_count_the_mount_point_files_of_its_sandbox
     assert_eq!(root.uncommitted, 1);
 }
 
+#[tokio::test]
+async fn remove_worktree_deletes_the_mount_point_files_that_the_sandbox_left() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let mut config = env.config();
+    config.agent.sandbox = true;
+    let runtime = open_sandboxed(&env, config).await;
+    let tree = runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("start")
+        .view
+        .session
+        .worktree
+        .expect("worktree");
+    runtime.stop_agent("bdm-t_1").await.expect("stop");
+    std::fs::create_dir(tree.path.join(".claude")).expect("directory");
+    for name in [".mcp.json", ".bashrc", ".claude/skills"] {
+        std::fs::write(tree.path.join(name), "").expect("write");
+    }
+    runtime
+        .remove_worktree("bdm-t_1", false)
+        .await
+        .expect("remove");
+    assert!(!tree.path.exists());
+    assert!(runtime.find_session("bdm-t_1").is_none());
+}
+
 /// The `-c <key>=<value>` pairs of a Codex argv, with each value parsed as
 /// TOML.
 fn codex_config(argv: &[String]) -> toml::Table {
