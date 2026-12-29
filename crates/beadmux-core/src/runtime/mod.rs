@@ -88,7 +88,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 pub use wait::{IDLE_SETTLE, WaitEnd, WaitState};
 
-use crate::agent::ancestry::ancestors_of_this_process;
+use crate::agent::ancestry::ancestor_in;
 use crate::agent::def::WRITE_FILE_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{
@@ -952,18 +952,23 @@ impl Runtime {
     /// The agent session of this workspace that runs this process, from the
     /// ancestors of the process and the panes of the last monitor tick. It
     /// does not read `BDM_SESSION`, which an agent can remove or change.
-    /// `None`: no ancestor is the program in the pane of an agent session.
+    /// `None`: no ancestor is the program in the pane of an agent session. A
+    /// search that fails is an error.
     pub async fn session_of_this_process(&self) -> Result<Option<String>> {
-        let ancestors = ancestors_of_this_process().await?;
-        let state = self.inner.state.lock().await;
-        let sessions = self.current();
-        Ok(ancestors.iter().find_map(|pid| {
-            sessions
+        let panes: Vec<(u32, String)> = {
+            let state = self.inner.state.lock().await;
+            self.current()
                 .iter()
                 .filter_map(|view| self.own_pane(&state, &view.session.name))
-                .find(|pane| !pane.pane_dead && pane.pane_pid == Some(*pid))
-                .map(|pane| pane.session_name.clone())
-        }))
+                .filter(|pane| !pane.pane_dead)
+                .filter_map(|pane| Some((pane.pane_pid?, pane.session_name.clone())))
+                .collect()
+        };
+        let found = ancestor_in(panes.iter().map(|(pid, _)| *pid).collect()).await?;
+        Ok(panes
+            .into_iter()
+            .find(|(pid, _)| Some(*pid) == found)
+            .map(|(_, name)| name))
     }
 
     /// Checks that the sandbox of `def` can reach the Dolt server of the
