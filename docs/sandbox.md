@@ -571,6 +571,28 @@ Claude Code. These are the differences:
   home directory. Example: a link `~/.local/bin/python` to
   `/usr/bin/python3`. Then the commands of Codex cannot run that file. To
   prevent this, add the link to `agent.sandbox_read`.
+- On Linux, a repository with skills in `.agents/skills` (for example the
+  `beads` skill of `bd setup codex`) makes the start slow. In a trial, Codex
+  submitted the start prompt after 71 seconds and started the turn 60 seconds
+  later. In the first of these waits, the input line is empty and `bdm` shows
+  `idle`. The prompt is not lost: do not type it again.
+  - The cause is in Codex, and not in a time limit. The profile has denied
+    paths, so Codex reads the skills of the repository through its sandbox.
+    The profile also has write paths, so on Linux Codex starts a new sandbox
+    for each read. For the name of the skills, Codex looks for three plugin
+    files in each directory from `.agents/skills` up to `/`, one after the
+    other. For a worktree at `~/src/<project>/.bdm/worktrees/<name>`, these
+    are 30 sandbox starts. One start took 2 to 3 seconds in a machine with
+    load. No setting of Codex 0.180.0 stops only this search.
+  - Without `.agents/skills` in the working directory, Codex does not do this
+    search. Codex reads the skills in `~/.agents/skills` without the sandbox.
+    Thus you can move a skill there and remove it from the repository. Then
+    add `~/.agents/skills` to `agent.sandbox_read`, because the commands of
+    Codex must read the skill file.
+  - On macOS, Codex uses one sandbox again for many reads, so this wait must
+    not occur there.
+  - This explanation comes from the source of Codex 0.180.0. Nobody measured
+    a start without `.agents/skills` or a start on macOS yet.
 - `bdm` always denies these credential paths, also when they do not exist
   at the start: `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.docker`, `~/.kube`,
   `~/.gnupg`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`,
