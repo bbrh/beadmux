@@ -1646,3 +1646,91 @@ async fn a_rejection_ends_the_run_and_keeps_the_records() {
     let source = reject(runs, &world.source.id, None, at(9)).await;
     assert!(matches!(source, Err(DelegateError::NotDeliverRun { .. })));
 }
+
+#[tokio::test]
+async fn an_escalated_bead_prevents_ready_until_a_verify_or_a_verified_fix() {
+    let mut world = World::new();
+    world.config = vec![configured("test", false)];
+    world.with_finding().await;
+    let steps = world.steps();
+    let escalate = || steps.escalate(&world.run, "x.1", "Not clear.".to_owned(), at(5));
+    let blocks = || world.reasons().contains(&"bead_escalated");
+    assert!(!blocks());
+    escalate().await.unwrap();
+    assert!(blocks());
+    // The operator says that the present commit is right.
+    world.verify("x.1", passed('1')).await.unwrap();
+    assert!(!blocks());
+
+    escalate().await.unwrap();
+    let sent = world.fix("x.1", &[1]).await.unwrap();
+    assert!(matches!(sent, FixReport::Sent { .. }));
+    assert!(world.reasons().contains(&"fix_not_verified"));
+    world.host.write("bdm-x.1", "The fix.", at(7));
+    world.host.commit("bdm-x.1", &oid('3'));
+    world.close("x.1").await;
+    world.verify("x.1", passed('3')).await.unwrap();
+    assert!(!blocks());
+    assert!(!world.reasons().contains(&"fix_not_verified"));
+}
+
+impl World {
+    /// The operator verifies the bead `x.1`.
+    async fn give_back(&self, commit: char) -> Result<crate::delegate::VerifyReport> {
+        self.steps()
+            .verify_takeover(&self.run, "x.1", &oid(commit), None, at(8))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn the_operator_gives_a_bead_back_with_a_verify() {
+    let world = World::new();
+    world.with_finding().await;
+    world.fix("x.1", &[1]).await.unwrap();
+    let steps = world.steps();
+    let (source, commit) = (world.source.id.as_str(), oid('1'));
+    let implement = steps.verify_takeover(source, "x.1", &commit, None, at(8));
+    let implement = implement.await;
+    assert!(matches!(
+        implement,
+        Err(DelegateError::NotDeliverRun { .. })
+    ));
+    // Only a bead that the operator took over.
+    let early = world.give_back('1').await;
+    assert!(matches!(early, Err(DelegateError::WrongState { .. })));
+    steps.takeover(&world.run, "x.1", at(7)).await.unwrap();
+    assert!(world.reasons().contains(&"bead_manual"));
+
+    // The bead is open, then the worktree has changes.
+    let open = world.give_back('1').await;
+    assert!(matches!(open, Err(DelegateError::NotReady { .. })));
+    world.close("x.1").await;
+    world.host.commit("bdm-x.1", &oid('3'));
+    let change = |files| {
+        world.host.change(|state| {
+            let facts = state.facts.get_mut("bdm-x.1").unwrap();
+            facts.worktree.as_mut().unwrap().changed_files = files;
+        });
+    };
+    change(1);
+    let dirty = world.give_back('3').await;
+    assert!(matches!(dirty, Err(DelegateError::NotReady { .. })));
+    change(0);
+    let other = world.give_back('1').await;
+    assert!(matches!(other, Err(DelegateError::CommitChanged { .. })));
+    assert!(world.reasons().contains(&"bead_manual"));
+
+    // The agent exited with an error and wrote no new result file.
+    let exited = AgentStatus::Exited { code: Some(1) };
+    world.host.status("bdm-x.1", Some(exited));
+    let report = world.give_back('3').await.unwrap();
+    assert_eq!(report.state, BeadState::Verified);
+    let entry = world.entry("x.1").unwrap();
+    assert_eq!((entry.state, entry.attempts), (BeadState::Verified, 1));
+    assert_eq!(world.proposal().bead("x.1").unwrap().verified, oid('3'));
+    let reasons = world.reasons();
+    assert!(!reasons.contains(&"bead_manual") && !reasons.contains(&"fix_not_verified"));
+    // The new commit needs an integration.
+    assert!(reasons.contains(&"bead_not_integrated"));
+}

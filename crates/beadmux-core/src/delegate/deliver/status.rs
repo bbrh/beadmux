@@ -255,9 +255,11 @@ impl DeliverStatus {
         let moved = self.facts.branch_heads.get(id) != Some(&bead.verified);
         let open = bead.fix_open() || moved;
         match state {
-            Some(BeadState::Manual) if open => Some(format!(
-                "The operator has the bead {id}, and the run does not take new work from it. End \
-                 the run with `bdm delegate reject`."
+            Some(BeadState::Manual) => Some(format!(
+                "The operator has the bead {id}, and the proposal waits for it. When the bead is \
+                 closed and its worktree is clean, the operator runs {verify}. The coordinator \
+                 cannot do this. Then run `bdm delegate integrate`. Or the operator refuses the \
+                 proposal with `bdm delegate reject`."
             )),
             Some(BeadState::Escalated) => Some(format!(
                 "The bead {id} needs the operator. Its session is {session}. When only this \

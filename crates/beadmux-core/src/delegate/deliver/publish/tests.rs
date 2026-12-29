@@ -747,6 +747,49 @@ async fn the_verdict_counts_again_just_before_the_push() {
 }
 
 #[tokio::test]
+async fn a_bead_that_waits_for_the_operator_gives_no_remote_call() {
+    let w = World::new().await;
+    let set = |state| {
+        w.edit_run(|run| {
+            run.beads
+                .insert("a".to_owned(), BeadEntry::new(state, at(2)));
+        });
+    };
+    let names = |err: DelegateError| match err {
+        DelegateError::ProposalNotReady { reasons } => {
+            reasons.iter().map(NotReadyReason::name).collect::<Vec<_>>()
+        }
+        err => panic!("{err}"),
+    };
+    for (state, name) in [
+        (BeadState::Escalated, "bead_escalated"),
+        (BeadState::Manual, "bead_manual"),
+    ] {
+        set(state);
+        assert_eq!(names(w.refused().await), [name]);
+        assert_eq!(w.remote_calls(), (0, 0));
+    }
+
+    // The bead changes after the first verdict, just before the push.
+    set(BeadState::Verified);
+    let (runs, id) = (w.runs.clone(), w.run.clone());
+    let change = move || {
+        let result = runs.update(&id, at(3), |run| {
+            run.beads.get_mut("a").unwrap().state = BeadState::Escalated;
+            Ok(())
+        });
+        result.unwrap();
+    };
+    w.github(|github| github.at_list = Some(Box::new(change)));
+    assert_eq!(names(w.refused().await), ["bead_escalated"]);
+    assert_eq!(w.remote_head(&w.proposal().branch), None);
+    assert_eq!(w.pulls(), []);
+
+    set(BeadState::Verified);
+    assert_eq!(w.done().await, (1, true, true));
+}
+
+#[tokio::test]
 async fn a_failed_push_and_a_failed_gh_call_give_one_pull_request_after_a_retry() {
     let w = World::new().await;
     let branch = w.proposal().branch;

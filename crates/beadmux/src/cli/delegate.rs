@@ -318,7 +318,8 @@ pub enum DelegateCommand {
     /// Continue the paused run.
     Resume,
     /// Take a bead of the run over. The run does not touch it again. Its
-    /// session, its worktree and its claim stay.
+    /// session, its worktree and its claim stay. In a deliver run, the
+    /// proposal is not ready until you give the bead back with `verify`.
     Takeover {
         /// The bead id.
         bead: String,
@@ -364,7 +365,9 @@ pub enum DelegateCommand {
         json: bool,
     },
     /// Coordinator: record your check of the result of a worker. `passed`
-    /// needs a complete result: bdm reads the facts itself.
+    /// needs a complete result: bdm reads the facts itself. In a deliver
+    /// run, the operator also gives back a taken-over bead with `passed`:
+    /// the bead must be closed and its worktree clean.
     Verify {
         /// The bead id.
         bead: String,
@@ -548,7 +551,16 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Takeover { bead } => {
             let run = delegation.takeover(&bead).await?;
-            println!("The bead {bead} is now yours. The run does not touch it again.");
+            match run.mode {
+                RunMode::Deliver => println!(
+                    "The bead {bead} is now yours, and the proposal is not ready without it. When \
+                     your work is committed and the bead is closed, give it back with: bdm \
+                     delegate verify {bead} --checks passed --commit <id>"
+                ),
+                RunMode::Plan | RunMode::Implement => {
+                    println!("The bead {bead} is now yours. The run does not touch it again.");
+                }
+            }
             match run
                 .beads
                 .get(&bead)

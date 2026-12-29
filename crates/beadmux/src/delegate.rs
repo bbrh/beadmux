@@ -27,12 +27,12 @@ use beadmux_core::delegate::deliver::{
     publish_hooks, reject,
 };
 use beadmux_core::delegate::{
-    ApplyPlan, ApplyReport, Checks, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
-    ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore,
-    SessionFacts, StartPoint, StartPointError, Steps, VerifyReport, WorkerHost, WorkerOutcome,
-    WorkerRequest, apply, check_goal, check_plan_mode, check_worker_start, default_goal,
-    first_prompt, handoff, one_line, pause, prepare_start_point, preview, read_proposal, resume,
-    scope_beads, scope_text, write_brief,
+    ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun,
+    Prerequisite, ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus,
+    RunStore, SessionFacts, StartPoint, StartPointError, Steps, VerifyReport, WorkerHost,
+    WorkerOutcome, WorkerRequest, apply, check_goal, check_plan_mode, check_worker_start,
+    default_goal, first_prompt, handoff, one_line, pause, prepare_start_point, preview,
+    read_proposal, resume, scope_beads, scope_text, write_brief,
 };
 use beadmux_core::paths::CHECK_REPORT_FILE_NAME;
 use beadmux_core::promote::{PromoteConfig, StartValues};
@@ -1066,7 +1066,8 @@ impl<'a> Delegation<'a> {
 
     /// Records the check of the coordinator for the bead `bead` of the run
     /// of the project. In a deliver run, this is the check of a fix. Gives
-    /// the run too.
+    /// the run too. Only the operator can verify a bead of a deliver run that
+    /// the operator took over.
     pub async fn verify(
         &self,
         bead: &str,
@@ -1077,7 +1078,23 @@ impl<'a> Delegation<'a> {
         let host = self.host(&run, (0, 0));
         let steps = self.steps(&store, &host);
         let now = Utc::now();
+        let manual = run
+            .beads
+            .get(bead)
+            .is_some_and(|entry| entry.state == BeadState::Manual);
         let report = match run.mode {
+            RunMode::Deliver if manual => {
+                self.require_operator(&run, "verify a bead that the operator took over")?;
+                let Checks::Passed { commit } = checks else {
+                    bail!(
+                        "the bead {bead} is yours, so a failed check has no effect. Correct the \
+                         work, then record it with `--checks passed --commit <id>`"
+                    );
+                };
+                steps
+                    .verify_takeover(&run.id, bead, &commit, note, now)
+                    .await?
+            }
             RunMode::Deliver => steps.verify_fix(&run.id, bead, checks, note, now).await?,
             RunMode::Plan | RunMode::Implement => {
                 steps.verify(&run.id, bead, checks, note, now).await?
@@ -2890,6 +2907,40 @@ A plan run starts no worker.
         };
         assert!(report(&broken).contains("bdm cannot read the proposal: no record"));
         assert_eq!(status_json(&broken)["deliver"]["error"], "no record");
+    }
+
+    #[test]
+    fn a_bead_that_waits_for_the_operator_shows_in_the_status_and_the_handoff() {
+        for (state, name, reason) in [
+            (
+                BeadState::Escalated,
+                "bead_escalated",
+                "the bead bdtest-hkd.1 needs the operator",
+            ),
+            (
+                BeadState::Manual,
+                "bead_manual",
+                "the operator took the bead bdtest-hkd.1 over and did not verify it",
+            ),
+        ] {
+            for run_state in [RunState::Active, RunState::HandedOff] {
+                let status = fixtures::deliver_status(true, |facts, _| {
+                    let entry = BeadEntry::new(state, now());
+                    facts.run.beads.insert("bdtest-hkd.1".to_owned(), entry);
+                    facts.run.state = run_state;
+                });
+                let (text, value) = text_and_json(&status);
+                let part = format!("Verdict: not ready\n  - {reason}\n\n");
+                assert!(text.contains(&part), "{text}");
+                let reasons = value["deliver"]["verdict"]["reasons"].to_string();
+                assert!(reasons.contains(name), "{reasons}");
+                assert!(!text.contains("`bdm delegate publish`"), "{text}");
+                // The way out, also when the branch did not move.
+                let verify = "`bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`";
+                let active = run_state == RunState::Active;
+                assert_eq!(text.contains(verify), active, "{text}");
+            }
+        }
     }
 
     /// A deliver run with each kind of hold and each state of a bead.

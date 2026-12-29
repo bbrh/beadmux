@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use beadmux_core::Paths;
-use beadmux_core::delegate::{NewRun, RunAgent, RunLimits, RunMode, RunScope, RunStore};
+use beadmux_core::delegate::{
+    BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode, RunScope, RunStore,
+};
 use chrono::Utc;
 use serde_json::{Value, json};
 
@@ -1010,6 +1012,27 @@ fn only_the_right_caller_runs_the_steps_of_a_deliver_run() {
     // The steps of an implement run do not apply.
     let output = fx.bdm_from(COORDINATOR, &["delegate", "dispatch"]);
     assert_refused(&output, &format!("the delegated run {id} is a deliver run"));
+
+    // Only the operator gives a taken-over bead back.
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store = RunStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let manual = store.update(&id, Utc::now(), |run| {
+        let entry = BeadEntry::new(BeadState::Manual, Utc::now());
+        run.beads.insert("t-e.1".to_owned(), entry);
+        Ok(())
+    });
+    manual.expect("manual bead");
+    let commit = "1".repeat(40);
+    let verify = [
+        "delegate", "verify", "t-e.1", "--checks", "passed", "--commit", &commit,
+    ];
+    let refusal = "only the operator can verify a bead that the operator took over";
+    assert_refused(&fx.bdm_from(COORDINATOR, &verify), refusal);
+    let failed = ["delegate", "verify", "t-e.1", "--checks", "failed"];
+    assert_refused(&fx.bdm_from(COORDINATOR, &failed), refusal);
+    // The operator gets past the guard. This run has no proposal record.
+    assert_refused(&fx.bdm(&verify), "proposal");
+    assert_refused(&fx.bdm(&failed), "a failed check has no effect");
 
     // The status and the end work also without a proposal record.
     let status = fx.bdm_ok(&["delegate", "status"]);

@@ -11,7 +11,7 @@ use super::record::{
     CheckEvidence, CheckResult, FindingState, HoldKind, ProposalRecord, ReviewEvidence, ReviewState,
 };
 use crate::config::CheckConfig;
-use crate::delegate::run::RunRecord;
+use crate::delegate::run::{BeadState, RunRecord};
 
 /// The inputs of [`verdict`].
 #[derive(Debug, Clone, Copy)]
@@ -83,6 +83,16 @@ pub enum NotReadyReason {
     },
     /// The worker of a bead got a fix, and no verify passed after it.
     FixNotVerified {
+        /// The bead id.
+        bead: String,
+    },
+    /// A bead waits for the operator.
+    BeadEscalated {
+        /// The bead id.
+        bead: String,
+    },
+    /// The operator took a bead over and did not verify it after that.
+    BeadManual {
         /// The bead id.
         bead: String,
     },
@@ -181,6 +191,8 @@ impl NotReadyReason {
             Self::BeadNotIntegrated { .. } => "bead_not_integrated",
             Self::BranchMoved { .. } => "branch_moved",
             Self::FixNotVerified { .. } => "fix_not_verified",
+            Self::BeadEscalated { .. } => "bead_escalated",
+            Self::BeadManual { .. } => "bead_manual",
             Self::Hold { .. } => "hold",
             Self::ReviewMissing => "review_missing",
             Self::ReviewStale { .. } => "review_stale",
@@ -225,6 +237,11 @@ impl fmt::Display for NotReadyReason {
             Self::FixNotVerified { bead } => {
                 write!(f, "the fix of the bead {bead} is not verified")
             }
+            Self::BeadEscalated { bead } => write!(f, "the bead {bead} needs the operator"),
+            Self::BeadManual { bead } => write!(
+                f,
+                "the operator took the bead {bead} over and did not verify it"
+            ),
             Self::Hold { kind, detail } => write!(f, "hold ({}): {detail}", kind.as_str()),
             Self::ReviewMissing => write!(f, "the proposal has no review"),
             Self::ReviewStale { session, commit } => write!(
@@ -362,6 +379,12 @@ fn bead_reasons(input: &VerdictInput<'_>, reasons: &mut Vec<NotReadyReason>) {
             reasons.push(NotReadyReason::FixNotVerified {
                 bead: entry.bead.clone(),
             });
+        }
+        let bead = entry.bead.clone();
+        match input.run.beads.get(&bead).map(|entry| entry.state) {
+            Some(BeadState::Escalated) => reasons.push(NotReadyReason::BeadEscalated { bead }),
+            Some(BeadState::Manual) => reasons.push(NotReadyReason::BeadManual { bead }),
+            Some(BeadState::Running | BeadState::Failed | BeadState::Verified) | None => {}
         }
     }
 }
@@ -748,6 +771,16 @@ mod tests {
                     w.branch_heads.remove("x.2");
                 },
                 &["branch_moved"],
+            ),
+            (
+                "a bead that needs the operator",
+                |w| w.run.beads.get_mut("x.2").unwrap().state = BeadState::Escalated,
+                &["bead_escalated"],
+            ),
+            (
+                "a bead that the operator took over",
+                |w| w.run.beads.get_mut("x.2").unwrap().state = BeadState::Manual,
+                &["bead_manual"],
             ),
             (
                 "a fix without a verify",

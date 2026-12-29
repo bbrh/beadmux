@@ -179,7 +179,8 @@ pub enum BeadState {
     /// The bead needs the operator: the attempts are spent, or the
     /// coordinator is not sure.
     Escalated,
-    /// The operator took the bead over. The run does not touch it again.
+    /// The operator took the bead over. The run does not touch it again, but
+    /// the operator can verify it for the proposal of a deliver run.
     Manual,
 }
 
