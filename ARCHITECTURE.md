@@ -1196,7 +1196,8 @@ error.
   session names, so `bdm` changes them to `_`. Example: `bdtest-hkd.2` gives
   `bdm-bdtest-hkd_2`. More agent sessions on the same bead get
   `bdm-bdtest-hkd_2-2`, `-3` and so on: the first name that has no live tmux
-  session and no record of a different bead. The name never tells the bead:
+  session and no record of a different bead (8.20 gives two more rules for
+  helper sessions). The name never tells the bead:
   `@bdm_bead` does. The field `Branch` of the start window (`t`, 9.5) and
   `bdm start --branch` give `StartOptions::branch`: the session name is
   then `bdm-` and the branch with `-` for each `/`
@@ -2308,7 +2309,8 @@ The start has these steps:
    `allow_more`.
 3. Select the name `bdm-root-<project directory>`, else `-2`, `-3` and so
    on. The directory name keeps the names of two projects on one tmux
-   server apart.
+   server apart. The names of helper sessions and of their owners are not
+   free (8.20).
 4. Prepare and test the lock of the project root, except for an unlocked
    start (8.29).
 5. Start the agent in the project root. A project session never has a
@@ -4255,6 +4257,24 @@ is not in the record of another session. A `sessions.json` of an older
 `bdm` has no `owner` field, and it loads without a change. tmux does not
 keep the owner: a session that `bdm` finds in tmux without a record
 (10.2) gets no owner.
+
+**The names.** The owner in a record is only a name, and each start removes
+the result directory of its session name. Thus a start does not take these
+names (`Runtime::name_is_free`):
+
+- The name of a helper session, for the start of a project session. The
+  name is free after `bdm remove` of the helper session. Until then,
+  `bdm wait` and `bdm result` with this name give the helper session, and
+  its result file stays.
+- A name that is the owner in a record. The name is free after `bdm remove`
+  of each helper session of this owner. `bdm remove` of the owner does not
+  make the name free. Thus a new project session does not become the owner
+  of older helper sessions in the TUI and in `bdm ls`.
+
+An exited project session that is not a helper session and has no helper
+sessions gives its name to the next project session. A new session on a bead
+can take the name of an exited helper session on the same bead (8.2), and
+then the old result goes away.
 
 **The caller check.** `bdm start` and `bdm review` (8.17) read `BDM_SESSION`
 of their own process and give it to the runtime as the caller

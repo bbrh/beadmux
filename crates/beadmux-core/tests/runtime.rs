@@ -2208,6 +2208,87 @@ async fn a_project_session_as_the_caller_owns_the_new_session() {
 }
 
 #[tokio::test]
+async fn a_project_session_does_not_take_the_name_of_an_exited_helper_session() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let start = |caller: Option<String>| {
+        let runtime = &runtime;
+        async move {
+            runtime
+                .start_project_session_with(from_caller(caller.as_deref(), true))
+                .await
+                .expect("start a project session")
+                .session
+                .name
+        }
+    };
+    let owner = start(None).await;
+    let helper = start(Some(owner.clone())).await;
+    assert_eq!(helper, "bdm-root-project-2");
+    let result = env.paths.session_result_file(&helper);
+    std::fs::write(&result, "The result.").expect("write the result");
+    runtime.stop_agent(&helper).await.expect("stop the helper");
+
+    // A start of the owner and a start of the operator get new names.
+    assert_eq!(start(Some(owner.clone())).await, "bdm-root-project-3");
+    assert_eq!(start(None).await, "bdm-root-project-4");
+    let text = std::fs::read_to_string(&result).expect("read the result");
+    assert_eq!(text, "The result.");
+    assert_eq!(stored_owner(&env, &helper), Some(owner));
+
+    // The removal of the helper session makes its name free.
+    runtime
+        .forget_session(&helper)
+        .await
+        .expect("remove the helper");
+    assert!(!result.exists());
+    assert_eq!(start(None).await, helper);
+}
+
+#[tokio::test]
+async fn a_project_session_does_not_take_the_name_of_an_owner() {
+    let env = TestEnv::new(AGENT);
+    let runtime = env.open().await;
+    let start = |caller: Option<String>| {
+        let runtime = &runtime;
+        async move {
+            runtime
+                .start_project_session_with(from_caller(caller.as_deref(), true))
+                .await
+                .expect("start a project session")
+                .session
+                .name
+        }
+    };
+    // An exited project session without a helper session gives its name.
+    let owner = start(None).await;
+    runtime.stop_agent(&owner).await.expect("stop");
+    assert_eq!(start(None).await, owner);
+
+    let helper = start(Some(owner.clone())).await;
+    runtime.stop_agent(&owner).await.expect("stop the owner");
+    assert_eq!(start(None).await, "bdm-root-project-3");
+
+    // The name stays taken after the removal of the owner, also when the
+    // helper session exited.
+    runtime
+        .forget_session(&owner)
+        .await
+        .expect("remove the owner");
+    assert_eq!(start(None).await, "bdm-root-project-4");
+    runtime.stop_agent(&helper).await.expect("stop the helper");
+    assert_eq!(start(None).await, "bdm-root-project-5");
+    assert_eq!(stored_owner(&env, &helper), Some(owner.clone()));
+
+    // The removal of the last helper session makes the name free.
+    runtime
+        .forget_session(&helper)
+        .await
+        .expect("remove the helper");
+    assert_eq!(start(None).await, owner);
+}
+
+#[tokio::test]
 async fn a_helper_session_as_the_caller_starts_nothing() {
     let env = TestEnv::new(AGENT);
     let runtime = env.open().await;
