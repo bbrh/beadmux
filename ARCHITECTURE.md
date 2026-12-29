@@ -184,8 +184,6 @@ beadmux/
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
-│   │       ├── bead_map.rs     # the map of the beads: TF-IDF vectors, force layout, map.json (9.13)
-│   │       ├── map_time.rs     # the time mode of the map of the beads: the steps, the state of a bead at a step (9.13)
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report (8.21)
@@ -212,7 +210,6 @@ beadmux/
 │               ├── input.rs    # keys to tmux key names for the live focus
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
-│               ├── map.rs      # the cells of the map of the beads (9.13); the state is in app/map.rs, the drawing in view/map.rs
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
 │               ├── decisions.rs # the decision inbox: rows and text (8.22); the keys are in app/decisions.rs, the drawing in view/decisions.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
@@ -6182,7 +6179,6 @@ pub enum Msg {
     PullRequests { scope: PrScope, result: Result<Vec<OpenPullRequest>, PrListError> },
     MergedPrs { scope: PrScope, result: Result<Vec<MergedPullRequest>, String> }, // Activity (9.15)
     Deployments(Result<Vec<Deployment>, DeploymentsError>), // the deployments of the project (9.16)
-    MapReady(Arc<BeadMap>),              // the map of the beads (9.13)
     DiffLoaded { target: DiffTarget, head: String, result: Result<Vec<FileDiff>, String> },
     DiffRendered { target: DiffTarget, head: String, width: u16, result: Result<RenderedFiles, String> },
     DecisionsLoaded(Result<Vec<Inspection>, String>),
@@ -6215,7 +6211,6 @@ enum Cmd {                               // extract
     StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
     StopTerminal(String),
-    LayoutMap { docs: Vec<MapDoc>, fresh: bool }, // the layout of the map of the beads (9.13)
     LoadMergedPrs { scope: PrScope, since: NaiveDate }, // Activity (9.15)
     LoadDeployments,                     // runs `vercel list` in a private directory (8.24, 9.16)
 }
@@ -6266,8 +6261,7 @@ Tests call `update` directly with messages. They do not need a terminal,
   emoji do not have a stable width.
 - The panel that gets the keys has its border in the accent color. The
   right panel gets the keys in the live focus (9.4), in the diff view
-  (8.19) and during the focus on the map (9.13), the Activity panel
-  (9.15) or the Deployments panel (9.16). `App::right_has_keys` gives
+  (8.19) and during the focus on the Activity panel (9.15) or the Deployments panel (9.16). `App::right_has_keys` gives
   this state. Else the tree panel gets the keys. In the wide layout, the
   separator belongs to both panels, so it always has the accent color. In
   a one-panel layout, the shown panel has the accent border only when it
@@ -6340,8 +6334,7 @@ terminal too.
 - While the focus is on, only three inputs change the selection. A click
   in the tree panel ends the focus first, and then selects the row (9.9).
   `Alt-0` to `Alt-9` also end the focus first, and then select the row
-  (9.11). `Alt-Tab` moves the focus to the last pane, to the map of the
-  beads, to the Activity panel or to the Deployments panel (9.12). When
+  (9.11). `Alt-Tab` moves the focus to the last pane, to the Activity panel or to the Deployments panel (9.12). When
   the exit key is an `Alt` digit, the exit key wins. An `Alt` digit
   without a row and `Alt-Tab` without another entry in its history go to
   the agent, as `M-1` or `M-Tab`.
@@ -6819,9 +6812,8 @@ terminal too.
   The section has a title, one row for each project session (8.12), the
   oldest first, with the rows of the helper sessions (8.20) below the row of
   their owner, one row for each branch review session (8.17) without an
-  owner row, the oldest first, the terminal rows of the section (8.14), the
-  row
-  `◇ Map of the beads` (9.13) and the row `◷ Activity` (9.15). When the
+  owner row, the oldest first, the terminal rows of the section (8.14), and
+  the row `◷ Activity` (9.15). When the
   project root has a link to a Vercel project and `ui.deployments` is
   `auto` (8.24), the row `▲ Deployments` (9.16) is below `◷ Activity`.
   The pull request section (8.16) and a rule come next. The sections do
@@ -6903,20 +6895,19 @@ terminal too.
   tree panel. With more project sessions and terminals than lines, the
   section shows a window of rows that contains the selected terminal row,
   else the row of the current project session, also when it is a helper
-  row. The row `▲ Deployments` is not in this window. As the map row and
+  row. The row `▲ Deployments` is not in this window. As
   `◷ Activity`, it is on the screen at all times.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `j` on
-  the last session row or terminal row selects the map. The next `j`
-  selects `◷ Activity`. When the section shows `▲ Deployments`, the next
+  the last session row or terminal row selects `◷ Activity`. When the section shows `▲ Deployments`, the next
   `j` selects that row. From the last of these rows, `j` selects the title
   row of the pull request section, or the first bead if there is no
   section. `k` goes through the rows in the opposite direction.
 - `App::project_row` is `None` in the tree,
   `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
   on a session row or the start row, `Some(ProjectRow::Terminal)` on a
-  terminal row, `Some(ProjectRow::Map)` on the map row,
+  terminal row,
   `Some(ProjectRow::Activity)` on `◷ Activity` and
   `Some(ProjectRow::Deployments)` on `▲ Deployments`.
   `App::terminal_row` names the selected terminal, in the
@@ -7036,8 +7027,7 @@ terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
-  - on `◇ Map of the beads` (9.13), `◷ Activity` (9.15) or
-    `▲ Deployments` (9.16) selects that row.
+  - on `◷ Activity` (9.15) or `▲ Deployments` (9.16) selects that row.
   - on a terminal row (8.14) or a session row (9.5) selects that row. A
     click in the tree gives no live focus.
   - on the title row of the pull request section, or on a pull request row
@@ -7294,16 +7284,15 @@ screen, so it causes no redraw.
 
 ### 9.12 The last pane
 
-`Alt-Tab` selects the pane, the map of the beads (9.13), the Activity
+`Alt-Tab` selects the pane, the Activity
 panel (9.15) or the Deployments panel (9.16) that the user used before the
 current one. `Alt-Tab` on a desktop selects the last window in the same
 way. A pane is a live agent session or a terminal (8.14). A second
 `Alt-Tab` goes back, so the key changes between two entries of a history.
 
-- An entry of the history (`RecentEntry`) is a pane by its name, the map,
-  the Activity panel or the Deployments panel. On the row
-  `◇ Map of the beads`, the entry of the selected row is the map. On the
-  row `◷ Activity`, it is the Activity panel. On the row `▲ Deployments`,
+- An entry of the history (`RecentEntry`) is a pane by its name, the
+  Activity panel or the Deployments panel. On the row `◷ Activity`, the
+  entry of the selected row is the Activity panel. On the row `▲ Deployments`,
   it is the Deployments panel. On other rows, it is the live pane of the
   row. A row without a live pane has no entry.
 - The TUI keeps the used entries, the most recent first, with at most 8
@@ -7316,7 +7305,7 @@ way. A pane is a live agent session or a terminal (8.14). A second
 - An input is a key press, or a mouse event or a paste that changes
   something. A mouse event that the TUI ignores is not an input: for
   example the horizontal wheel, a right click, a click on empty space,
-  the wheel under a dialog, or the wheel over the map. The wheel over the
+  or the wheel under a dialog. The wheel over the
   Activity panel or the Deployments panel is an input only during the
   focus on the panel. A key release, a modifier key alone, a mouse move
   and a message of a background task are not inputs.
@@ -7330,8 +7319,8 @@ way. A pane is a live agent session or a terminal (8.14). A second
 - `Alt-Tab` takes the first entry of the history that is not the entry of
   the selected row and that `bdm` can show. A pane must run, and it must
   have a row on the screen: in the project section, in the pull request
-  section, or below a bead that the filter shows. The map and the Activity
-  panel have no such check, because their rows are always on the screen.
+  section, or below a bead that the filter shows. The Activity
+  panel has no such check, because its row is always on the screen.
   The Deployments panel has no such check: a project that has the row
   `▲ Deployments` has it until the end of the TUI.
 - For a pane, `Alt-Tab` selects the row, expands the ancestors of the
@@ -7339,8 +7328,8 @@ way. A pane is a live agent session or a terminal (8.14). A second
   its session row. For another entry, `Alt-Tab` selects its row and shows
   it in the right panel, also in a one-panel layout.
 - The focus goes with the selection. During the live focus (9.4), or the
-  focus on the map, the Activity panel or the Deployments panel, `Alt-Tab`
-  ends this focus and selects the row. Then the pane, the map or the panel
+  focus on the Activity panel or the Deployments panel, `Alt-Tab`
+  ends this focus and selects the row. Then the pane or the panel
   of the row gets the focus. The agent does not get the key. Without a
   focus, the tree keeps the keys.
 - When the history has no such entry, the selection and the focus stay.
@@ -7355,150 +7344,6 @@ way. A pane is a live agent session or a terminal (8.14). A second
   the window does not send it to the terminal. Then a key binding of the
   terminal can send `ESC` and `Tab` for another key.
 
-### 9.13 The map of the beads
-
-The tree shows the beads in one dimension. The map shows all beads of the
-snapshot in two dimensions: beads with similar text are near each other.
-The map is reliable for regions, not for single neighbours. On the 131
-beads of this repository, a bead has about 45% of its 5 nearest beads by
-text among its 5 nearest beads on the map.
-
-**The row.** The project section has the row `◇ Map of the beads` below its
-session rows and terminal rows (9.7). On this row, `App::selected_id` is
-`None`, so the bead keys and the agent keys do nothing. The right panel
-shows the map, without view tabs. Its title shows the number of beads
-with a cell, and the number of beads without one.
-
-**The vectors.** `bead_map::layout` in `beadmux-core` makes the map from
-`MapDoc` values: the id, the creation time and the text of a bead. The
-text is the title three times, the description, the design and the
-acceptance criteria. A term is a word of 3 or more characters that
-starts with a letter, in lower case, without the stop words. A term must
-be in 2 or more beads and in at most half of the beads. The weight of a
-term is `(1 + ln tf) * ln(N / df)`, and each vector has the length 1. The
-similarity of two beads is the cosine of their vectors.
-
-**The layout.** Each bead has a link to its 3 nearest beads with a cosine
-above 0.05. A force layout of this graph gives the positions: all beads
-push each other away, a link pulls its two beads together with the weight
-`4 * cosine` and a force that is linear in the distance, and a weak force
-pulls each bead to the centre. A full layout starts from the first two
-principal components of the vectors and runs 400 steps, or fewer steps
-for more than about 400 beads. The layout uses no random numbers, so the
-same beads give the same map. The first try of this design used only the
-principal components: it kept 18% of the neighbours.
-
-**The stored positions.** `map.json` (10.1) keeps the position of each bead
-and the scale of the map. A full layout sets the scale: the limits of the
-positions, plus 15% on each side. A bead with a stored position keeps it.
-A new bead starts at the centre of its nearest beads with a position, and
-only the new beads move, for 100 small steps. A cold layout for each new
-bead moved the other beads 29 cells on average on a map of 76 x 24 cells,
-so `bdm` does not use it. A full layout runs in three cases: no file,
-less than half of the beads have a stored position, or the user asks for
-it with `r`. A change of the text of a bead does not move the bead. The
-nearest beads of the bead change with the text.
-
-**The loads.** `App::sync_map` sends `Cmd::LayoutMap` when the row is
-selected and the right panel is on the screen, in two cases: the TUI has
-no map, or the texts of the beads changed after the last request. The
-command has the texts in the order of the bead ids. A hash of the texts
-finds a change, so a change of a status asks for no layout. One layout
-runs at a time, on a blocking thread. The executor reads `map.json`, makes
-the map, writes the file when the positions changed, and sends
-`Msg::MapReady`. A write error shows in the status bar, and the map still
-shows. While the first layout runs, the panel shows
-`Making the map of the beads…`. A later layout keeps the old map on the
-screen until the new map comes.
-
-**The cells.** `tui::map::Grid` gives each bead one cell of the panel. The
-beads that are not closed get their cells first, then the closed beads,
-the newest change first. A bead whose cell is taken gets the nearest free
-cell at a distance of 4 columns or less. One line counts as 2 columns.
-Without a free cell, the bead is not on the map, and the title counts it.
-The TUI makes the cells again for a new map, a new size of the panel, and
-new beads.
-
-**The drawing.** A bead shows the status glyph of its tree row. A closed
-bead is faint. Below the map, the panel shows the highlighted bead and
-its nearest beads by cosine, with the cosine. The nearest beads have the
-accent color on the map. A panel of less than 12 lines shows only the
-highlighted bead.
-
-**The map focus.** `Enter` on the row gives the focus to the map
-(`MapState::focus`). In the narrow layout, it also opens the right panel.
-When `Alt-Tab` goes to the map during another focus, the map gets the
-focus (9.12). The first highlight is the bead with the newest change that
-is not closed.
-
-| Key | Action |
-| --- | --- |
-| `h` `j` `k` `l`, the arrows | Go to the nearest bead in the direction. A bead straight ahead wins over a nearer bead to the side. |
-| `Enter` | Select the highlighted bead in the tree and end the focus. For a closed bead, the tree shows the closed beads. When the filter of the tree hides the bead, a message tells it and the focus stays. |
-| `r` | Make a full layout. All beads can move. |
-| `t` | Start the time mode (see below). |
-| `Esc`, the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. The row stays selected. In the narrow layout, the tree panel shows again. |
-| `Tab` in a one-panel layout | End the focus and show the tree panel. The row stays selected. |
-
-Other keys work as in the tree view. A click on the right panel gives the
-focus to the map, and a click on a bead highlights it. After `Enter` on a
-bead, `Alt-Tab` goes back to the map (9.12). The next focus starts at the
-same bead.
-
-`App::sync_map` ends the focus when the map is not on the screen. Thus the
-focus ends when the selection changes, or when a wide screen becomes narrow
-and shows the tree panel. A hidden map never has the keys.
-
-**The time mode.** `t` in the map focus starts the time mode
-(`MapState::time`), and `t` ends it. The time mode shows the beads of one
-step of the history of the workspace. It uses the cells of the map, so a
-bead has the same cell in all steps.
-
-`map_time::steps` in `beadmux-core` makes the steps from `BeadTimes`
-values: `created_at` and `closed_at` of a bead. One step is one calendar
-day of the local time zone (`App::local_offset`) with one event or more.
-An event is the creation or the close of a bead. A day without events is
-not a step. The bead model has no time for other status changes, so the
-time mode does not show them. `closed_at` counts only for a bead that is
-closed now. A closed bead without `closed_at` has its close at
-`updated_at`. A bead that is open again has no close. The times are not
-in `MapDoc`, because a change of `MapDoc` asks for a new layout.
-
-`BeadTimes::at` gives the state of a bead at the end of the day of a
-step:
-
-| The bead | On the map |
-| --- | --- |
-| `created_at` is after the day | Not shown. |
-| The creation or the close is in the day | The glyph of the status at the end of the day, bold. |
-| All events are before the day | The glyph of the status at the end of the day, faint. |
-
-The status at the end of the day is open (`○`) or closed (`✓`). The
-nearest beads have no accent color in the time mode, and the list below
-the map shows only the nearest beads that the step shows. The title of
-the panel shows the day, the number of the step and the events of the
-step, for example `2026-03-05 · step 3/4 · 2 new, 1 closed`.
-
-| Key | Action in the time mode |
-| --- | --- |
-| `t` | End the time mode. |
-| `[` `]` | Go one step back or forward. |
-| `Home` `End` | Go to the first or the last step. |
-| `h` `j` `k` `l`, the arrows | Go to the nearest bead in the direction, of the beads that the step shows. |
-| `Esc`, the exit key | End the time mode. The map focus stays. |
-| `r` | No layout. A message tells it. |
-
-The time mode starts at the last step. When the step does not show the
-highlighted bead, the highlight goes to the bead with the nearest cell
-that the step shows. A click on a bead that the step does not show does
-nothing. The end of the map focus ends the time mode. After a reload of
-the beads, the TUI makes the steps again: the time cursor stays on the
-last step, or else on its day, or else on the last step before that day.
-
-**Not in this version.** The map has no labels for its regions. The
-filter of the tree does not change the map. The time mode makes no layout
-for a step, and it does not show the history of the status `in_progress`.
-
 ### 9.14 Full-screen mode
 
 The full-screen key gives the screen to the active panel, and the TUI hides
@@ -7512,12 +7357,12 @@ the exit key (9.4).
   true in the narrow layout and in the mode, and the keys of the narrow
   layout apply: `Tab` changes the panel, and `Esc` in the right panel goes
   back to the tree panel. Thus a change of the active panel shows the other
-  panel on the full screen. When `Tab` hides the map, the Activity panel or
+  panel on the full screen. When `Tab` hides the Activity panel or
   the Deployments panel, its focus ends. Only the full-screen key ends the
   mode.
 - At the key, the right panel is the active panel while it has the keys:
   during the live focus (9.4), in the diff view (8.19) and during the focus
-  on the map (9.13), the Activity panel (9.15) or the Deployments panel
+  on the Activity panel (9.15) or the Deployments panel
   (9.16). Else the tree panel is the active panel.
 - The key stays in `bdm` during the live focus, so the agent does not get
   it. Claude Code and a shell use `Ctrl-z` to suspend a program. An
@@ -7551,7 +7396,7 @@ the snapshot, the two pull request lists, the sessions, the period and
 the local offset. It does no I/O. It converts each time to local time and
 keeps the items in the period. Each group has the newest item first.
 
-- `Closed` and `Created` use `map_time::BeadTimes` (9.13). Only a bead
+- `Closed` uses `closed_at`, and `Created` uses `created_at`. Only a bead
   that is still closed has a close time. If `closed_at` is missing on a
   closed bead, `updated_at` gives the close time. The same bead can be
   in both groups.
@@ -7851,7 +7696,6 @@ not change the panel.
 | `<data>/projects/<hash>/evaluations.json` | The last answers of the evaluator (8.28), with the text of the beads. A run also makes the directory `evaluate-<random>` next to it and removes it at the end. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm promote`, `bdm`. |
 | `<data>/projects/<hash>/starts/` | Lock files of the session names that starts, resumes, forgets and worktree removals hold (8.10). | `bdm`, `bdm start`, `bdm resume`, `bdm remove`. |
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
-| `<data>/projects/<hash>/map.json` | The scale and the position of each bead on the map of the beads (9.13). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, and the lock files `run.lock` and `step.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |

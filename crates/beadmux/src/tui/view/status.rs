@@ -210,19 +210,6 @@ fn bead_hints(app: &App) -> Hints {
             last: Some(keymap::HELP_HINT),
         };
     }
-    if app.map_selected() {
-        let (set, last) = if app.map_time().is_some() {
-            (keymap::MAP_TIME_HINTS, Some(keymap::HELP_HINT))
-        } else if app.map.focus {
-            (keymap::MAP_HINTS, Some(keymap::HELP_HINT))
-        } else {
-            (keymap::MAP_ROW_HINTS, None)
-        };
-        return Hints {
-            set: set.to_vec(),
-            last,
-        };
-    }
     if app.picked_count() > 0 {
         let mut set = keymap::PICKED_HINTS.to_vec();
         if app.pr_section_selected() {

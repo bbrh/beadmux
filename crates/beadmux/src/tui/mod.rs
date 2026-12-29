@@ -18,7 +18,6 @@ mod input;
 mod keymap;
 mod last_update;
 mod layout;
-mod map;
 mod mark;
 mod markdown;
 mod pr_details;

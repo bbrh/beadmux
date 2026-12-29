@@ -309,7 +309,7 @@ fn a_click_outside_the_rows_has_no_effect() {
     let (_, last) = locate(&app, "bdtest-q7d", tree);
     let areas = app.areas();
     let places = [
-        (tree.x, title + 4),
+        (tree.x, title + 3),
         (tree.x, 0),
         (tree.x + 5, last + 1),
         (tree.x + 5, tree.bottom() - 1),
@@ -333,7 +333,7 @@ fn clicks_follow_a_scrolled_tree_with_gaps_and_a_project_window() {
     let list = (0..6).map(root_session).collect();
     update(&mut app, Msg::Sessions(Arc::new(list)));
     select(&mut app, "x-g");
-    assert_eq!(app.project_window(), 4..6);
+    assert_eq!(app.project_window(), 3..6);
     assert_eq!(app.tree_offset, 3, "the tree scrolled");
     let tree = tree_area(&app);
     assert!(find(&app, "x-b", tree).is_none());

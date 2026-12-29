@@ -252,15 +252,11 @@ fn usable(app: &App, when: When) -> bool {
         When::LastPane => app.last_pane().is_some(),
         When::Diff => app.diff_view.is_some() || app.diff_target().is_some(),
         When::DiffOpen => app.diff_view.is_some(),
-        When::MapRow => app.map_selected() && !app.map.focus,
         When::Activity => app.activity_selected(),
         When::ActivityRow => app.activity_selected() && !app.activity.focus,
         When::ActivityFocus => app.activity.focus,
         When::DeploymentsRow => app.deployments_selected() && !app.deployments.focus,
         When::DeploymentsFocus => app.deployments.focus,
-        When::MapFocus => app.map.focus,
-        When::MapLayout => app.map.focus && app.map_time().is_none(),
-        When::MapTime => app.map_time().is_some(),
         When::Paths => session.is_some_and(|s| s.session.paths.is_some()),
         When::Rename => tmux && (app.selected_terminal().is_some() || session.is_some()),
     }
@@ -527,27 +523,18 @@ mod tests {
     }
 
     #[test]
-    fn the_map_and_activity_give_the_last_pane_key_its_color() {
+    fn activity_gives_the_last_pane_key_its_color() {
         let color = |app: &App| key_color(app, "", "Go back to the last agent");
-        // Activity is one row above the first bead, and the map is two.
-        for rows in [1, 2] {
-            let mut app = loaded(110, 30);
-            let step = |app: &mut App, c| {
-                for _ in 0..rows {
-                    press(app, c);
-                }
-            };
-            step(&mut app, 'k');
-            let selected = (app.activity_selected(), app.map_selected());
-            assert_eq!(selected, (rows == 1, rows == 2));
-            step(&mut app, 'j');
-            assert_eq!(color(&app), Some(theme::DIM), "a move by rows");
-            step(&mut app, 'k');
-            update(&mut app, key(KeyCode::Tab));
-            assert_eq!(color(&app), Some(theme::DIM), "no other entry");
-            step(&mut app, 'j');
-            assert_eq!(color(&app), Some(theme::ACCENT));
-        }
+        let mut app = loaded(110, 30);
+        press(&mut app, 'k');
+        assert!(app.activity_selected());
+        press(&mut app, 'j');
+        assert_eq!(color(&app), Some(theme::DIM), "a move by rows");
+        press(&mut app, 'k');
+        update(&mut app, key(KeyCode::Tab));
+        assert_eq!(color(&app), Some(theme::DIM), "no other entry");
+        press(&mut app, 'j');
+        assert_eq!(color(&app), Some(theme::ACCENT));
     }
 
     #[test]

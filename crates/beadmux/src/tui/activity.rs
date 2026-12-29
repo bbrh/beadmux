@@ -500,8 +500,7 @@ mod tests {
     fn select_activity(app: &mut App) -> Vec<Cmd> {
         press(app, 'g');
         press(app, 'j');
-        press(app, 'j');
-        assert!(app.map_selected());
+        assert!(app.project_selected());
         let cmds = press(app, 'j');
         assert!(app.activity_selected());
         assert_eq!(app.selected_id(), None);
@@ -580,7 +579,7 @@ mod tests {
             );
         }
         press(&mut app, 'k');
-        assert!(app.map_selected());
+        assert!(app.project_selected());
         press(&mut app, 'j');
         assert!(app.activity_selected());
         press(&mut app, 'j');

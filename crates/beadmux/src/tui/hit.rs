@@ -34,8 +34,7 @@ pub enum TreeLine {
     /// A terminal row of the project section: the position in the
     /// terminals of the project section.
     ProjectTerminal(usize),
-    /// The row `Map of the beads` of the project section.
-    Map,
+    /// The row `Activity` of the project section.
     Activity,
     /// The row `Deployments` of the project section.
     Deployments,
@@ -71,7 +70,6 @@ impl TreeLine {
                 | Self::ProjectSession(_)
                 | Self::ProjectStart
                 | Self::ProjectTerminal(_)
-                | Self::Map
                 | Self::Activity
                 | Self::Deployments
                 | Self::PrTitle
@@ -95,7 +93,6 @@ pub fn tree_lines(app: &App, rows: &[TreeRow<AgentMark>]) -> Vec<TreeLine> {
         _ if sessions == 0 => TreeLine::ProjectStart,
         _ => TreeLine::ProjectSession(i),
     }));
-    lines.push(TreeLine::Map);
     lines.push(TreeLine::Activity);
     if app.deployments_shown() {
         lines.push(TreeLine::Deployments);
@@ -158,14 +155,6 @@ pub struct TitleTabs {
 /// `right` (the corner). During the live focus, the `LIVE` badge replaces
 /// the tabs. `None` when the panel has no title: no row is selected.
 pub fn title_tabs(app: &App, left: u16, right: u16) -> Option<TitleTabs> {
-    if app.map_selected() {
-        // The map has one view, so its title has no tabs.
-        return Some(TitleTabs {
-            x: right,
-            line: None,
-            tabs: Vec::new(),
-        });
-    }
     if app.selected_bead().is_none() && !app.project_selected() && !app.pr_section_selected() {
         return None;
     }
@@ -240,8 +229,7 @@ pub enum Target {
     /// [`App::project_sessions`].
     ProjectSession(usize),
     ProjectStart,
-    /// The row `Map of the beads`.
-    Map,
+    /// The row `Activity`.
     Activity,
     /// The row `Deployments`.
     Deployments,
@@ -289,7 +277,6 @@ impl Target {
     pub fn panel(&self) -> Option<Panel> {
         match self {
             Self::ProjectTitle
-            | Self::Map
             | Self::Activity
             | Self::Deployments
             | Self::ProjectSession(_)
@@ -348,7 +335,6 @@ fn tree_target(app: &App, area: Rect, column: u16, row: u16) -> Option<Target> {
             let name = app.terminals_of(&bead).get(j)?.name.clone();
             Target::Terminal { bead, name }
         }
-        TreeLine::Map => Target::Map,
         TreeLine::Activity => Target::Activity,
         TreeLine::Deployments => Target::Deployments,
         TreeLine::PrTitle => {

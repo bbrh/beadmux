@@ -9,8 +9,7 @@ The conversation history is off by default. It is local, it reads only the
 conversations of the current project, and it keeps no index.
 
 In this document, the *conversation history* is this feature. It is not the
-scroll history of a tmux pane, and it is not the time mode of the map of
-the beads.
+scroll history of a tmux pane.
 
 ## Turn the history on or off
 
