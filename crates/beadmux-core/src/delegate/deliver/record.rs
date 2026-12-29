@@ -69,6 +69,38 @@ pub struct ProposalBead {
     /// that more than one bead has is in one list only.
     #[serde(default)]
     pub commits: Vec<String>,
+    /// The last fix that the worker got in this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<BeadFix>,
+}
+
+impl ProposalBead {
+    /// Returns true when the worker got a fix and no verify passed after it.
+    /// Then `verified` is the commit of before the fix.
+    pub fn fix_open(&self) -> bool {
+        self.fix.as_ref().is_some_and(|fix| !fix.verified)
+    }
+}
+
+/// A fix that the worker of a bead got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeadFix {
+    /// The numbers of the findings in the prompt.
+    #[serde(default)]
+    pub findings: Vec<u32>,
+    /// The names of the checks in the prompt.
+    #[serde(default)]
+    pub checks: Vec<String>,
+    /// The time of the last change of the result file before the prompt. A
+    /// result file with this time is not the result of the fix. `None`: the
+    /// session had no result file.
+    #[serde(default)]
+    pub old_result: Option<DateTime<Utc>>,
+    /// The time of the prompt.
+    pub sent_at: DateTime<Utc>,
+    /// True after a verify that passed.
+    #[serde(default)]
+    pub verified: bool,
 }
 
 /// The state of a review.
@@ -163,6 +195,18 @@ pub enum FindingState {
         /// The id of the decision record.
         decision: String,
     },
+}
+
+impl FindingState {
+    /// The name in the record and in the output.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Fixed { .. } => "fixed",
+            Self::Dismissed { .. } => "dismissed",
+            Self::Disputed { .. } => "disputed",
+        }
+    }
 }
 
 /// One finding of a review.
@@ -397,6 +441,17 @@ impl ProposalRecord {
     pub fn bead(&self, bead: &str) -> Option<&ProposalBead> {
         self.beads.iter().find(|entry| entry.bead == bead)
     }
+
+    /// The last review of the session `session`.
+    pub fn review(&self, session: &str) -> Option<&ReviewEvidence> {
+        let mut reviews = self.reviews.iter().rev();
+        reviews.find(|review| review.session == session)
+    }
+
+    /// The finding with the number `id`.
+    pub fn finding(&self, id: u32) -> Option<&Finding> {
+        self.findings.iter().find(|finding| finding.id == id)
+    }
 }
 
 /// The inputs of a new proposal record.
@@ -586,6 +641,7 @@ mod tests {
                 verified: oid('1'),
                 integrated: None,
                 commits: Vec::new(),
+                fix: None,
             }],
             authority: Some(PublishAuthority {
                 remote: "origin".to_owned(),
@@ -657,6 +713,13 @@ mod tests {
                 record.base.moved_to = Some(oid('b'));
                 record.beads[0].integrated = Some(oid('1'));
                 record.beads[0].commits = vec![oid('1')];
+                record.beads[0].fix = Some(BeadFix {
+                    findings: vec![1],
+                    checks: vec!["test".to_owned()],
+                    old_result: Some(at(1)),
+                    sent_at: at(3),
+                    verified: false,
+                });
                 record.reviews = vec![
                     review(ReviewState::Running),
                     review(ReviewState::Failed { reason: reason() }),

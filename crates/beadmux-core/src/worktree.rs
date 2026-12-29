@@ -622,6 +622,25 @@ pub async fn base_head(project_root: &Path, branch: &str) -> Result<BaseHead> {
     }
 }
 
+/// The commit where a review of `commit` against `base` starts: their merge
+/// base, as in `git diff <base>...<commit>`. `base` is a full commit id or
+/// a base branch ([`base_head`]).
+pub async fn review_base(project_root: &Path, base: &str, commit: &str) -> Result<String> {
+    let base = if is_commit_id(base) {
+        base.to_owned()
+    } else {
+        base_head(project_root, base).await?.commit
+    };
+    let args: Vec<OsString> = vec![
+        "merge-base".into(),
+        "--end-of-options".into(),
+        base.into(),
+        commit.into(),
+    ];
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    Ok(text.trim().to_owned())
+}
+
 /// The error of the branch name `branch` of a branch review that is not
 /// valid ([`is_valid_review_branch_name`]).
 fn invalid_review_branch(branch: &str) -> CoreError {
@@ -2551,6 +2570,15 @@ prunable gitdir file points to non-existent location
             head_oid: head.clone(),
         };
         assert_eq!(review, expected);
+        // The review starts at the same commit for a branch and for its
+        // commit id, also when the base branch moves.
+        let start = base_head(&root, "main").await.unwrap().commit;
+        run(&root, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        for base in ["main", start.as_str()] {
+            assert_eq!(review_base(&root, base, &head).await.unwrap(), start);
+        }
+        assert!(review_base(&root, "main", "--all").await.is_err());
+        assert!(review_base(&root, "missing", &head).await.is_err());
         let name = "bdm-review-bead-x-1";
         let tree = prepare_branch_review(&root, default_dir(), name, &review)
             .await

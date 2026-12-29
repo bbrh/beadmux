@@ -41,7 +41,7 @@ use super::{DelegateError, Result};
 use crate::session::model::AgentStatus;
 
 /// The note of a bead that had all attempts of the run.
-const ATTEMPTS_SPENT: &str = "The attempts of the run are spent.";
+pub(super) const ATTEMPTS_SPENT: &str = "The attempts of the run are spent.";
 /// The longest commit id of a check that an error shows, in characters.
 const COMMIT_CHARS: usize = 80;
 
@@ -304,20 +304,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let outcome = self.outcome(entry, detail.status).await;
         match checks {
             Checks::Passed { commit: reviewed } => {
-                let WorkerOutcome::ReadyForCheck { commit } = &outcome else {
-                    return Err(DelegateError::NotReady {
-                        bead: bead.to_owned(),
-                        outcome: outcome.to_string(),
-                    });
-                };
-                if !commit.eq_ignore_ascii_case(reviewed.trim()) {
-                    return Err(DelegateError::CommitChanged {
-                        bead: bead.to_owned(),
-                        reviewed: one_line(&reviewed, COMMIT_CHARS),
-                        head: commit.clone(),
-                    });
-                }
-                let commit = commit.clone();
+                let commit = checked_commit(bead, &outcome, &reviewed)?;
                 let stored = commit.clone();
                 self.change_entry(id, bead, now, move |entry| {
                     entry.state = BeadState::Verified;
@@ -333,11 +320,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                 })
             }
             Checks::Failed => {
-                if detail.status == BeadStatus::Closed {
-                    self.beads
-                        .set_status(&bead_id, BeadStatus::InProgress)
-                        .await?;
-                }
+                self.reopen(&bead_id, detail.status).await?;
                 self.set_entry(id, bead, now, BeadState::Failed, note)
                     .await?;
                 Ok(VerifyReport {
@@ -497,6 +480,15 @@ impl<H: WorkerHost> Steps<'_, H> {
         }))
     }
 
+    /// Gives a bead that the worker closed the status `in_progress` again,
+    /// so `bd` does not show success. `status` is the present status.
+    pub(super) async fn reopen(&self, bead: &BeadId, status: BeadStatus) -> Result<()> {
+        if status == BeadStatus::Closed {
+            self.beads.set_status(bead, BeadStatus::InProgress).await?;
+        }
+        Ok(())
+    }
+
     /// The outcome of the worker of `entry` for a bead with `bead_status`.
     async fn outcome(&self, entry: &BeadEntry, bead_status: BeadStatus) -> WorkerOutcome {
         let facts = match &entry.session {
@@ -643,7 +635,7 @@ impl<H: WorkerHost> Steps<'_, H> {
 
     /// Changes the entry of `bead` in the record of the run `id`. Makes an
     /// entry in the state `running` first when the run has none.
-    async fn change_entry(
+    pub(super) async fn change_entry(
         &self,
         id: &str,
         bead: &str,
@@ -796,6 +788,30 @@ fn check_can_start(run: &RunRecord) -> Result<()> {
         RunState::Paused => Err(DelegateError::RunPaused { id: run.id.clone() }),
         RunState::Active | RunState::HandedOff => Ok(()),
     }
+}
+
+/// The commit of a check that passed. The outcome must be
+/// [`WorkerOutcome::ReadyForCheck`] with the commit `reviewed`, which the
+/// coordinator examined.
+pub(super) fn checked_commit(
+    bead: &str,
+    outcome: &WorkerOutcome,
+    reviewed: &str,
+) -> Result<String> {
+    let WorkerOutcome::ReadyForCheck { commit } = outcome else {
+        return Err(DelegateError::NotReady {
+            bead: bead.to_owned(),
+            outcome: outcome.to_string(),
+        });
+    };
+    if !commit.eq_ignore_ascii_case(reviewed.trim()) {
+        return Err(DelegateError::CommitChanged {
+            bead: bead.to_owned(),
+            reviewed: one_line(reviewed, COMMIT_CHARS),
+            head: commit.clone(),
+        });
+    }
+    Ok(commit.clone())
 }
 
 /// The entry of `bead` when its state is one of `states`.

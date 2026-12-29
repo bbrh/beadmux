@@ -194,6 +194,93 @@ pub enum DelegateError {
         /// The worktree.
         path: PathBuf,
     },
+    /// The proposal has no combined revision that a step can use.
+    #[error("the proposal of the delegated run {id} has no head commit. Integrate its beads first")]
+    NoHead {
+        /// The run id.
+        id: String,
+    },
+    /// A review did not start.
+    #[error("the review of the proposal did not start: {0}")]
+    ReviewStart(String),
+    /// The session is not a review session.
+    #[error("{0} is not a review session that bdm knows")]
+    NotReviewSession(String),
+    /// A session that did the work cannot review it.
+    #[error(
+        "the session {0} is a worker or a coordinator of the work, so it cannot review the proposal"
+    )]
+    NotIndependent(String),
+    /// The review examined another commit than the present head.
+    #[error(
+        "the review {session} examined the commit {commit}, not the present head {head} of the \
+         proposal. Start a new review"
+    )]
+    ReviewCommit {
+        /// The review session.
+        session: String,
+        /// The commit of the review.
+        commit: String,
+        /// The present head.
+        head: String,
+    },
+    /// The review compared the head with another base.
+    #[error(
+        "the review {session} has the base {}, not the base {base} of the proposal",
+        found.as_deref().unwrap_or("of another pull request")
+    )]
+    ReviewBase {
+        /// The review session.
+        session: String,
+        /// The base commit of the review. `None`: the review is of a pull
+        /// request that is not the pull request of the proposal.
+        found: Option<String>,
+        /// The base commit of the proposal.
+        base: String,
+    },
+    /// The record has the review already.
+    #[error("the proposal has the review {0} already")]
+    ReviewExists(String),
+    /// The proposal has no review of this session.
+    #[error("the proposal has no review {0}")]
+    UnknownReview(String),
+    /// Findings need a completed review.
+    #[error("the review {0} is not complete, so it has no findings")]
+    ReviewNotComplete(String),
+    /// The proposal has no finding with this number.
+    #[error("the proposal has no finding {0}")]
+    UnknownFinding(u32),
+    /// The state of the finding does not permit the change.
+    #[error("the finding {id} is {state}, so it cannot change")]
+    FindingClosed {
+        /// The number of the finding.
+        id: u32,
+        /// The state of the finding.
+        state: &'static str,
+    },
+    /// A finding is fixed only after a review of a later head.
+    #[error(
+        "the finding {0} stays open: no review of a later head is complete. Integrate the fix and \
+         review the new head first"
+    )]
+    NoLaterReview(u32),
+    /// The operator did not decide about a disputed finding.
+    #[error("the finding {id} waits for the decision {decision}")]
+    DecisionOpen {
+        /// The number of the finding.
+        id: u32,
+        /// The id of the decision record.
+        decision: String,
+    },
+    /// The id is not the id of a decision record.
+    #[error("{0:?} is not the id of a decision record. Ask the operator with `bdm decisions ask`")]
+    NotDecision(String),
+    /// A finding or its answer is not usable.
+    #[error("{0}")]
+    InvalidFinding(String),
+    /// A fix is not usable.
+    #[error("{0}")]
+    InvalidFix(String),
     /// A git command of a deliver run failed.
     #[error(transparent)]
     Git(#[from] PullRequestError),
