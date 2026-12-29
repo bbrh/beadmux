@@ -8,10 +8,10 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use beadmux_core::Paths;
 use beadmux_core::delegate::{
     BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode, RunScope, RunStore,
 };
+use beadmux_core::{AgentSession, Paths, SessionStore};
 use chrono::Utc;
 use serde_json::{Value, json};
 
@@ -86,6 +86,14 @@ for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/$BDM_SESSION.tmp"
 mv "$dir/$BDM_SESSION.tmp" "$dir/$BDM_SESSION"
 echo "fake agent ready"
 while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+/// Says that no tmux server runs. Without a tmux that answers, `bdm` takes
+/// each `BDM_SESSION` for an agent session, also without a record.
+const NO_TMUX: &str = r#"#!/bin/sh
+if [ "$1" = "-V" ]; then echo 'tmux 3.5a'; exit 0; fi
+echo 'no server running on /nowhere' >&2
+exit 1
 "#;
 
 fn bead(id: &str, kind: &str, parent: Option<&str>, assignee: Option<&str>) -> Value {
@@ -983,7 +991,18 @@ fn a_plan_run_writes_beads_only_at_the_accept_and_starts_no_session() {
 #[test]
 fn only_the_right_caller_runs_the_steps_of_a_deliver_run() {
     let fx = Fixture::without_server();
+    beadmux_testutil::write_executable(fx.base.join("bin/tmux"), NO_TMUX);
     let id = run_record(&fx, RunMode::Deliver);
+    // A name without a session record is the operator, so the agent has one.
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let session: AgentSession = serde_json::from_value(json!({
+        "name": "bdm-t-e_1", "bead_id": "t-e.1", "agent": "claude",
+        "agent_session_id": null, "workdir": fx.project, "created_at": Utc::now(),
+    }))
+    .expect("session record");
+    SessionStore::for_workspace(&paths, &fx.project.join(".beads"))
+        .update(|all| all.push(session))
+        .expect("session store");
     // An agent that is not the coordinator runs no step.
     for args in [
         &["integrate"] as &[&str],
@@ -1014,7 +1033,6 @@ fn only_the_right_caller_runs_the_steps_of_a_deliver_run() {
     assert_refused(&output, &format!("the delegated run {id} is a deliver run"));
 
     // Only the operator gives a taken-over bead back.
-    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
     let store = RunStore::for_workspace(&paths, &fx.project.join(".beads"));
     let manual = store.update(&id, Utc::now(), |run| {
         let entry = BeadEntry::new(BeadState::Manual, Utc::now());
@@ -1031,8 +1049,13 @@ fn only_the_right_caller_runs_the_steps_of_a_deliver_run() {
     let failed = ["delegate", "verify", "t-e.1", "--checks", "failed"];
     assert_refused(&fx.bdm_from(COORDINATOR, &failed), refusal);
     // The operator gets past the guard. This run has no proposal record.
-    assert_refused(&fx.bdm(&verify), "proposal");
+    // Each refusal changes nothing.
+    let file = store.record_file(&id).expect("record file");
+    let before = std::fs::read(&file).expect("run record");
+    assert_refused(&fx.bdm(&verify), "has no proposal record");
     assert_refused(&fx.bdm(&failed), "a failed check has no effect");
+    assert_eq!(std::fs::read(&file).expect("run record"), before);
+    assert!(fx.writes().is_empty());
 
     // The status and the end work also without a proposal record.
     let status = fx.bdm_ok(&["delegate", "status"]);
@@ -1055,7 +1078,7 @@ fn only_the_right_caller_runs_the_steps_of_a_deliver_run() {
     let id = run_record(&fx, RunMode::Plan);
     let expected = format!("the delegated run {id} is not a deliver run");
     assert_refused(&fx.bdm(&reject), &expected);
-    assert_refused(&fx.bdm(&["delegate", "integrate"]), "is not available");
+    assert_refused(&fx.bdm(&["delegate", "integrate"]), &expected);
 }
 
 #[test]
