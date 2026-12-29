@@ -296,6 +296,7 @@ impl<H: DeliverHost> Steps<'_, H> {
     /// [`Checks::Passed`] writes the commit to [`ProposalBead::verified`].
     /// The bead needs no fix before, because a session branch can also move
     /// without one.
+    /// A bead that the operator took over needs [`Steps::verify_takeover`].
     pub async fn verify_fix(
         &self,
         id: &str,
@@ -321,25 +322,8 @@ impl<H: DeliverHost> Steps<'_, H> {
         let outcome = self.fixed_outcome(target, status).await;
         let commit = match &checks {
             Checks::Passed { commit } => {
-                let commit = checked_commit(bead, &outcome, commit)?.to_ascii_lowercase();
-                if !is_commit_id(&commit) {
-                    return Err(DelegateError::InvalidFix(format!(
-                        "{commit:?} is not a full commit id"
-                    )));
-                }
-                let verified = commit.clone();
-                let name = bead.to_owned();
-                self.proposals()
-                    .update_async(id, now, move |record| {
-                        let entry = record.beads.iter_mut().find(|entry| entry.bead == name);
-                        if let Some(entry) = entry {
-                            entry.verified = verified;
-                            if let Some(fix) = &mut entry.fix {
-                                fix.verified = true;
-                            }
-                        }
-                        Ok(())
-                    })
+                let commit = self
+                    .record_verified(id, bead, &outcome, commit, now)
                     .await?;
                 entry.state = BeadState::Verified;
                 entry.commit = Some(commit.clone());
@@ -361,6 +345,95 @@ impl<H: DeliverHost> Steps<'_, H> {
             outcome,
             commit,
         })
+    }
+
+    /// Records the check of the operator for the bead `bead` of the deliver
+    /// run `id` that the operator took over: the bead is verified at the
+    /// commit `commit`, and the run can use it again. The caller makes sure
+    /// that the operator runs this step.
+    ///
+    /// The work is not the work of the agent, so the status of the worker
+    /// session and its result file do not count. The bead must be closed, and
+    /// the worktree must be clean and at `commit`.
+    pub async fn verify_takeover(
+        &self,
+        id: &str,
+        bead: &str,
+        commit: &str,
+        note: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<VerifyReport> {
+        let _steps = self.store.lock_steps_async(id).await?;
+        let run = self.store.load_async(id).await?;
+        check_open(&run)?;
+        let proposal = self.proposals().load_async(id).await?;
+        let target = target(&proposal, bead)?;
+        let entry = run.beads.get(bead).ok_or_else(|| DelegateError::NotInRun {
+            bead: bead.to_owned(),
+        })?;
+        if entry.state != BeadState::Manual {
+            return Err(wrong_state(bead, entry.state, "verify the takeover of"));
+        }
+        let worktree = match &target.session {
+            Some(session) => self.host.facts(session).await.worktree,
+            None => None,
+        };
+        let outcome = classify(&WorkerFacts {
+            status: Some(AgentStatus::Idle),
+            result: ResultState::Present,
+            bead_status: self.beads.show(&BeadId::new(bead)).await?.status,
+            worktree,
+        });
+        let commit = self
+            .record_verified(id, bead, &outcome, commit, now)
+            .await?;
+        let entry = BeadEntry {
+            state: BeadState::Verified,
+            commit: Some(commit.clone()),
+            note,
+            ..entry.clone()
+        };
+        self.change_entry(id, bead, now, move |stored| *stored = entry)
+            .await?;
+        Ok(VerifyReport {
+            bead: bead.to_owned(),
+            state: BeadState::Verified,
+            outcome,
+            commit: Some(commit),
+        })
+    }
+
+    /// Checks the commit `reviewed` with `outcome` and writes it to
+    /// [`ProposalBead::verified`]. Gives the full commit id.
+    async fn record_verified(
+        &self,
+        id: &str,
+        bead: &str,
+        outcome: &WorkerOutcome,
+        reviewed: &str,
+        now: DateTime<Utc>,
+    ) -> Result<String> {
+        let commit = checked_commit(bead, outcome, reviewed)?.to_ascii_lowercase();
+        if !is_commit_id(&commit) {
+            return Err(DelegateError::InvalidFix(format!(
+                "{commit:?} is not a full commit id"
+            )));
+        }
+        let verified = commit.clone();
+        let name = bead.to_owned();
+        self.proposals()
+            .update_async(id, now, move |record| {
+                let entry = record.beads.iter_mut().find(|entry| entry.bead == name);
+                if let Some(entry) = entry {
+                    entry.verified = verified;
+                    if let Some(fix) = &mut entry.fix {
+                        fix.verified = true;
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(commit)
     }
 
     /// The outcome of the worker of the bead `bead` of the deliver run

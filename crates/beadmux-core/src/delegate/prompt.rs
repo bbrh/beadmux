@@ -227,6 +227,10 @@ Then ask again with a new question.
 Each fix counts one attempt. After the last attempt, or when the session of a worker is gone,
 the bead goes to the operator. You can also give it to the operator:
 `bdm delegate escalate <bead> --file <file>`.
+A bead that waits for the operator, or that the operator took over, prevents a ready proposal.
+An escalated bead needs a new fix that you verify, or a verify of its present commit after the
+operator solved the problem. Do not verify it before that. Only the operator verifies a bead that the
+operator took over. bdm refuses this from you. Then start again at step 1.
 
 ## A session without a result
 

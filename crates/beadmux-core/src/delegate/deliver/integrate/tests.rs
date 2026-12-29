@@ -453,6 +453,21 @@ async fn a_conflict_with_the_base_names_only_the_bead() {
 }
 
 #[tokio::test]
+async fn a_commit_of_the_operator_on_the_branch_of_a_bead_is_its_work() {
+    let mut w = World::new();
+    let a = w.worker("a", 1, "main");
+    commit(&a, "a.txt", "1");
+    let run = w.deliver(&[]).await;
+    w.moved(&run).await;
+    git(&a, &["config", "user.name", "operator"]);
+    git(&a, &["config", "user.email", "operator@example.com"]);
+    let own = commit(&a, "a.txt", "by the operator");
+    w.verify(&run, "a");
+    assert_eq!(w.moved(&run).await, own);
+    assert_eq!(w.proposal(&run).bead("a").unwrap().commits.len(), 2);
+}
+
+#[tokio::test]
 async fn a_commit_that_no_bead_of_the_scope_made_holds() {
     let mut w = World::new();
     let (a, b) = (w.worker("a", 1, "main"), w.worker("b", 1, "main"));

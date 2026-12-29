@@ -18,7 +18,7 @@ Send the check test to the worker of the responsible bead with `bdm delegate fix
 Start a review of the present head with `bdm delegate review`.
 Run the checks of the present head with `bdm delegate check`.
 ---
-The operator has the bead bdtest-hkd.1, and the run does not take new work from it. End the run with `bdm delegate reject`.
+The operator has the bead bdtest-hkd.1, and the proposal waits for it. When the bead is closed and its worktree is clean, the operator runs `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`. The coordinator cannot do this. Then run `bdm delegate integrate`. Or the operator refuses the proposal with `bdm delegate reject`.
 ---
 The bead bdtest-hkd.1 needs the operator. Its session is bdm-bdtest-hkd_1. When only this session stopped, continue it with `bdm resume bdm-bdtest-hkd_1` and send the fix again. After the branch has the right commit, record it with `bdm delegate verify bdtest-hkd.1 --checks passed --commit <id>`, or take the bead over with `bdm delegate takeover bdtest-hkd.1`.
 ---
