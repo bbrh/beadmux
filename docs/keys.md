@@ -281,11 +281,10 @@ see [The approval points](delegation.md#the-approval-points).
 ### The run view
 
 For a plan run or an implement run that is not ended, the run view shows the
-recovery summary of
-`bdm delegate recover`: the completed work, the active workers, the blockers,
-the unresolved checks, the pending questions and the changes since your last
-visit. A bead that needs you comes first. When the window shows the summary, it
-counts as your visit.
+recovery summary of `bdm delegate recover`: the completed work, the active
+workers, the blockers, the unresolved checks, the pending questions and the
+changes since your last visit. A bead that needs you comes first. When the
+window shows the summary, it counts as your visit.
 
 `Tab` shows the report of `bdm delegate status` in place of the summary. An
 ended run and a deliver run have only the report. The report has the run, its
@@ -320,6 +319,8 @@ window shows what the action does and asks: `y` or `Enter` confirms, `n` or
 `Esc` cancels. When the state changes during the question, nothing happens: the
 status bar shows the error, and the summary loads again. For another bead, close
 the window, select the bead in the tree and press `O`.
+[Recover a run](delegation.md#recover-a-run) gives the full procedure and the
+meaning of each finding.
 
 A deliver run has no recovery for now. The window shows its report, and the keys
 `c`, `t`, `w` and `s` only tell you this.

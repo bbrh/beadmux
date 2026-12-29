@@ -154,6 +154,7 @@ bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, 
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
 bdm delegate deliver         # opt-in: a project agent makes one reviewed proposal from the finished beads
 bdm delegate status          # show the delegated run of the project
+bdm delegate recover         # show what is left of the run after a crash or a reboot, and what you can do
 bdm doctor                   # check the setup
 ```
 

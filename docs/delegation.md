@@ -38,6 +38,8 @@ enabled = false
 
 Then `bdm delegate plan`, `bdm delegate implement` and `bdm delegate
 deliver` start nothing and exit with the status 1, and `O` opens no window.
+For a run that is not ended, see [the setting](#after-a-reboot) in the
+recovery.
 
 ## The terms
 
@@ -356,8 +358,8 @@ state `failed`.
 
 `bdm` writes to the run record before and after each claim, launch and
 prompt. After a crash, the record shows the action that was possibly done.
-Such a bead keeps the state `running`, and it is not a success.
-`bdm delegate recover` shows the bead and the commands that are possible.
+Such a bead keeps the state `running`, and it is not a success. See
+[An interrupted step](#an-interrupted-step).
 
 ### Worktrees, dependencies and overlap
 
@@ -860,9 +862,9 @@ bdm delegate handoff
   publishes nothing. `bdm delegate resume` continues the run.
 - **Takeover.** The bead gets the state `manual`, and the run does not
   touch it again. Its session, its worktree and its claim stay. You
-  continue with the manual workflow, for example in the live focus of the
-  worker. In a deliver run, the proposal waits until you give the bead back.
-  See [Escalation and takeover](#escalation-and-takeover).
+  continue with the manual workflow. In a deliver run, the proposal waits
+  until you give the bead back. See
+  [The manual takeover](#the-manual-takeover).
 - **Handoff.** The run ends, and the command prints the report of the run:
   each bead with its state, session, worktree, branch and commit, and what
   you must do. The operator or the coordinator can end a run. An ended run
@@ -879,6 +881,450 @@ In the Delegate window, `p` pauses or continues, `m` takes the bead of the
 selected tree row over, `H` ends the run, and `X` rejects the proposal of a
 deliver run.
 
+## Recover a run
+
+A run can lose its coordinator or its workers, for example after a crash or a
+reboot. `bdm` then compares the run record with `bd`, the agent sessions, the
+worktrees and git. It shows what it found, and you select what starts again.
+`bdm` starts nothing by itself.
+
+**A deliver run has no recovery for now** (bdd-qqlz). `bdm delegate recover` and
+each recovery command refuse it, and nothing changes. The keys `c`, `t`, `w` and
+`s` only tell you this. `bdm delegate status` shows the run, and `pause`,
+`resume`, `takeover`, `reject` and `handoff` work. The other parts of this
+section are for a plan run and an implement run.
+
+A manual project needs no run record. Without a run, `bdm` makes no run
+record, shows no notice, and starts and resumes agents as before.
+
+### See what is left
+
+```sh
+bdm delegate recover
+bdm delegate recover --json
+bdm delegate recover run-0123abcd
+```
+
+In the TUI, `O` shows the same summary for the run that is not ended. The
+summary has these parts:
+
+| Part | Content |
+| --- | --- |
+| `Completed work` | The verified beads that did not change after the verify |
+| `Active workers` | The beads with a live worker of the run |
+| `Blockers` | The beads that need you before the run can go on with them |
+| `Unresolved checks` | The beads whose result needs a check, or whose check failed or does not agree with the branch now |
+| `Taken over` | The beads that you took over |
+| `Pending questions` | The questions of the run that are not done. See [the questions](#the-questions-of-a-run) |
+| `Coordinator` | One finding, and the commands that are possible |
+| `Beads of the run` | For each bead: its state, its attempts, one finding, its session, its worktree, its branch, and the commands that are possible. The beads that need you come first |
+| `Changes since your last visit` | The changes in the run record, in `bd` and of the sessions after your last visit |
+
+A line that starts with `>` is a possible action. A line without a command
+tells you what to examine.
+
+**The visit.** The summary counts as your visit when it was on the screen: the
+text of `bdm delegate recover`, or the summary in the Delegate window. The next
+summary shows only later changes. These things are not a visit: `--json`, a
+command of an agent session, `bdm delegate status`, the report that `Tab`
+shows, the question of an action, and the notice of the TUI.
+
+**The order.** Read the summary, do one action, and read the summary again. Each
+recovery action reads the state again. When the finding is not the finding that
+you saw, `bdm` does nothing and tells you the two findings.
+
+### After a restart of the TUI
+
+The sessions run in tmux, so the coordinator and the workers continue when the
+TUI stops. Nothing starts at the restart, and no worker starts a second time.
+
+1. Start `bdm`. When the run needs you, the status bar shows
+   `Press O: the delegated run run-0123abcd needs you.` No notice shows when the
+   coordinator lives without a dialog and no bead needs you.
+2. Press `O` to see the summary. `Tab` shows the report of
+   `bdm delegate status`, and `Tab` again shows the summary.
+3. Do the actions that the summary shows. For an action on a bead, select the
+   bead in the tree before you press `O`.
+
+`O` also shows the summary when there was no notice.
+
+### After the loss of the coordinator
+
+The workers continue without a coordinator, but nobody checks their results and
+no new worker starts.
+
+1. Read the finding of the coordinator in the summary.
+2. Press `c` in the Delegate window, or use the command:
+
+   ```sh
+   bdm delegate replace-coordinator
+   ```
+
+   `bdm` shows the finding, the completed work and the active workers, and asks
+   `Start this coordinator?`.
+
+The run keeps its scope, its limits and its state. The new coordinator gets the
+list of the completed beads and of the beads that you took over, with the
+instruction not to touch them. It goes on with the workers that live.
+
+`bdm` refuses each later step of the old coordinator and tells it to stop its
+work. `bdm` does not stop its session.
+
+`bdm` replaces only a coordinator that does not live. To replace a coordinator
+that lives, stop it first with `bdm stop <session>`.
+
+You can also resume the old coordinator with `r` or `bdm resume <session>`. It
+then has the same conversation and stays the coordinator of the run. Do this
+before you give the run a new coordinator.
+
+**An interrupted start.** When the start of a coordinator stopped before its
+end, a session of this start can live. The summary then shows
+`the start of a coordinator stopped before its end, and it possibly made one of: …`.
+`bdm` cannot prove which session is the coordinator. Thus it refuses a new
+coordinator, and it never adopts one.
+
+1. Look at each session of the list: `bdm attach <session>`. A project session
+   that you started yourself at the same time can also be in the list.
+2. Stop each session of the list: `bdm stop <session>`. You can resume your own
+   session later.
+3. Give the run a new coordinator.
+
+### After a reboot
+
+After a reboot, no agent lives. The session records, the worktrees, the branches
+and the claims are still there. Changes that are not committed are still in the
+worktrees.
+
+1. Read the summary with `bdm delegate recover` or `O`.
+2. Give the run a new coordinator first (`c`,
+   `bdm delegate replace-coordinator`). Then the workers have a coordinator that
+   checks them. A worker also needs a coordinator with a session record as its
+   owner: without this record, `restart` refuses.
+
+   A new coordinator can start workers on other beads immediately. If you do not
+   want this, pause the run first with `p` or `bdm delegate pause`. A paused run
+   stays paused with its new coordinator. After `bdm delegate resume`, tell the
+   coordinator in its terminal to continue, because it stops when it sees that
+   the run is paused.
+3. For each bead with the finding `the worker is gone`, look at the work. The
+   summary shows the path of the worktree, the number of files with changes, the
+   branch and the number of commits:
+
+   ```sh
+   git -C <worktree> status
+   git -C <worktree> diff
+   git -C <worktree> log --oneline -10
+   ```
+
+   In the TUI, `T` starts a terminal in the worktree.
+4. Settle the interrupted steps, if there are some. See
+   [An interrupted step](#an-interrupted-step).
+5. Select what to do with each bead:
+   - Continue with a new worker: `t` in the Delegate window, or
+
+     ```sh
+     bdm delegate restart app-31
+     ```
+
+     Then tell the coordinator in its terminal about the new worker.
+   - Continue by hand: take the bead over. See
+     [The manual takeover](#the-manual-takeover).
+   - Leave it. The bead keeps its claim, its worktree and its slot.
+
+**`restart` and `retry`.** The two are different:
+
+| | `bdm delegate restart <bead>` | `bdm delegate retry <bead> --file <file>` |
+| --- | --- | --- |
+| The worker | It is gone or exited | It lives and is idle |
+| What `bdm` does | Starts a new session with a new conversation in the same worktree and on the same branch. All commits and all changes stay | Sends a prompt to the session |
+| Who can do it | The operator | The coordinator or the operator |
+| The TUI | `t` | No key, because it needs a text |
+
+Each of the two counts one attempt, and each needs an active run and an attempt
+that is left. When the bead had all attempts, `restart` refuses, and `retry`
+gives the bead the state `escalated`. Then take the bead over.
+
+`restart` also needs these conditions:
+
+- `bd` shows the bead as in progress, and the claimant of the run has it.
+- A bead in the state `failed` needs a free worker slot, and no bead that runs
+  has the same area.
+- The worktree has the recorded branch checked out, and the branch has the commit
+  where the work started.
+
+A worker that closed its bead and is gone without a complete result needs a
+failed check first. The check sets the bead to in progress again:
+
+```sh
+bdm delegate verify app-31 --checks failed
+bdm delegate restart app-31
+```
+
+A result that was complete before the reboot stays complete. Such a bead needs
+only the check of the coordinator, and no new worker.
+
+You can also resume the old worker with `r` or `bdm resume <session>`. It has the
+same conversation, and the run knows it as its worker. A resume counts no
+attempt, and `bdm` does no check of `restart` for it.
+
+**A paused run.** In a paused run, `dispatch`, `retry` and `restart` refuse.
+`recover`, `replace-coordinator`, `adopt`, `settle`, `verify`, `escalate`,
+`takeover` and `handoff` work.
+
+**The setting.** With `delegate.enabled = false`, `replace-coordinator` and
+`restart` refuse, because they start a session. The other commands work. `O`
+opens no window.
+
+### An interrupted step
+
+`bdm` writes what it will do to the run record before each claim, launch and
+prompt. When a step stops before its end, the bead has the finding
+`a step stopped in the phase …`. The step was possibly done. It is never a
+success, and `bdm` does not do it again by itself.
+
+| Phase | What stopped |
+| --- | --- |
+| `claiming` | The claim of the bead |
+| `claimed` | The run has the claim, and the launch did not begin |
+| `launching` | The start of the worker |
+| `prompting` | The prompt of a retry |
+
+- **`adopt`** (`w`, `bdm delegate adopt <bead>`): the start stopped, and `bdm` can
+  prove that one session is its worker. The finding ends with
+  `, and its worker is the session <session>`. `bdm` does the checks of a start and
+  records the session as the worker. It starts and stops no session. When a check
+  fails, nothing changes: take the bead over.
+- **`settle`** (`s`, `bdm delegate settle <bead>`): the finding ends with
+  `, and no worker exists`, or the prompt of a retry stopped. `bdm` gives the
+  bead a clear state. It starts no session, sends no prompt, and changes no
+  worktree and no branch.
+- **Neither**: the finding ends with
+  `, and bdm cannot prove that its worker is one of: <sessions>`. Look at these
+  sessions. Stop a session that is not necessary with
+  `bdm stop <session>`, and read the summary again. Or take the bead over.
+
+The result of `settle`:
+
+| Before | After |
+| --- | --- |
+| A start without a worker or an abandoned claim, and `bdm` can prove the claim of the run | `failed`. The claim is released, and a dispatch can start the bead again |
+| A start without a worker, and nobody has the claim | `failed`. A dispatch can start the bead again |
+| A start without a worker or an abandoned claim, and `bdm` cannot prove the claim | `escalated`. The claim stays |
+| A restart without a worker | `failed`. The claim, the worktree and the branch stay. `restart` is possible again |
+| A prompt of a retry | `running`. The prompt counts as sent, because the worker possibly has it. An older result does not count |
+| Another person has the bead | `escalated`. `bdm` does not change the bead in `bd` |
+| The bead was `escalated` | `escalated`, with its reason and its claim |
+
+**Why `bdm` keeps a claim.** The claimant of the run is also your own `bd` actor.
+Thus an assignee in `bd` does not prove that the run made the claim: you can have
+claimed the bead yourself. `bdm` releases a claim only when the run record shows
+that the claim came to its end, no worker exists, and the bead did not change in
+`bd` after it. In each other case, the claim stays and the bead waits for you.
+
+The run does not start an escalated bead again. Take it over. If nobody works on
+the bead, release the claim yourself, for a manual start or a later run:
+
+```sh
+bdm delegate takeover app-33
+bd update app-33 --status open --assignee ""
+```
+
+### The findings of the coordinator
+
+The first column has the name in the field `finding` of
+`bdm delegate recover --json`. The handoff is possible for each finding of a run
+that is not ended. A paused run also shows `bdm delegate resume`.
+
+| Finding | Text | What you can do |
+| --- | --- | --- |
+| `live` | `the coordinator lives (<status>)` | Nothing is necessary. `bdm attach <session>` shows it |
+| `dialog` | `the coordinator shows a dialog, and only the operator answers it` | Attach and answer the dialog |
+| `gone` | `the coordinator is gone` | Its tmux session does not exist. Replace the coordinator |
+| `exited` | `the coordinator exited` | Its agent ended. Replace the coordinator |
+| `not_started` | `the run has no coordinator session` | Replace the coordinator |
+| `reused_name` | `another session has the name of the coordinator, and it is not the coordinator` | Replace the coordinator. The other session does not change |
+| `interrupted` | `the start of a coordinator stopped before its end, and no new session exists` | Replace the coordinator |
+| `interrupted` | `the start of a coordinator stopped before its end, and it possibly made one of: <sessions>` | Stop these sessions, then replace the coordinator. See [the interrupted start](#after-the-loss-of-the-coordinator) |
+| `unknown_identity` | `the run record has only the name of the coordinator, and a live session has it` | An older `bdm` made the run record. Attach and decide if the session is the coordinator. If not, stop it with `bdm stop`, then replace the coordinator |
+| `in_step` | `another command starts a coordinator now` | Wait, and read the summary again |
+| `unknown` | `bdm cannot read the agent sessions` | Examine tmux with `bdm doctor`, and look at `bdm ls` |
+| `handed_off` | `the run ended with a handoff` | The run is ended. Use the manual workflow |
+
+### The findings of a bead
+
+A takeover is possible for each finding, but not for `manual`, `verified`,
+`verified_changed`, `missing_bead` and `in_step`, and not when `bdm` cannot read
+the bead in `bd`. The table names the takeover only where it is the usual action.
+When the worker lives, `bdm attach <session>` is also possible. A command that
+gives work to a worker shows only when the run is active, an attempt is left and
+a slot is free.
+
+| Finding | Text | Meaning, and what you can do |
+| --- | --- | --- |
+| `working` | `the worker works` | Nothing is necessary |
+| `dialog` | `the worker shows a dialog, and only the operator answers it` | Attach and answer the dialog |
+| `complete` | `the result is ready for the check (commit <id>)` | The coordinator checks it. Without a coordinator, examine the commit and use `bdm delegate verify <bead> --checks passed --commit <id>` |
+| `incomplete` | One of [the outcomes](#an-incomplete-result) | The worker is idle or exited, and its result is not complete. Use `retry` for a live worker. Use `restart` for an exited worker, after a failed check when the bead is closed |
+| `stale_result` | `the result of the worker is older than the last attempt` | The worker did not write its result again after the last prompt. Do the same as for `incomplete`. The prompt must tell the worker to write its result file again |
+| `check_failed` | `the last check failed` | Nothing changed after the check. Use `retry` for a live worker, `restart` for an exited one |
+| `worker_gone` | `the worker is gone, and its worktree or its branch has work` | The tmux session does not exist, and there is no complete result. Look at the work, then use `restart` or take the bead over |
+| `worker_gone` | `the worker is gone, and it left no work` | The same, without commits and without changes. Use `restart` |
+| `manual_edit` | `the run did not record who made <n> new commits and the changes in <n> files that are not committed` | Somebody changed the worktree after a check or after a complete result. See [below](#findings-without-an-automatic-action) |
+| `launch_failed` | `the last launch failed, and no worker exists` | The bead has no claim. `bdm delegate dispatch <bead>` starts it again |
+| `abandoned_claim` | `the run has the claim of the bead, and no worker exists` | Use `settle` |
+| `interrupted` | `a step stopped in the phase <phase>, …` | Use `adopt` or `settle`, or look at the sessions. See [An interrupted step](#an-interrupted-step) |
+| `in_step` | `another command works on the bead now (phase <phase>)` | Wait, and read the summary again |
+| `escalated` | `the bead waits for the operator` | The line `Note` has the reason. The run does not start the bead again. Take it over |
+| `claimed_by_other` | `<assignee> has the bead` | Another person has the bead in `bd`. Ask this person. The run does not touch it. When a step stopped on it, `settle` gives it a clear state |
+| `unrecorded_session` | `the session <session> works on the bead, and the run did not record it` | Somebody started an agent on the bead. Stop the session, or let it work and take the bead over |
+| `reused_name` | `another session has the name <session> now, and it is not the worker` | See [below](#findings-without-an-automatic-action) |
+| `unknown_identity` | `the run record does not have the identity of the session <session>` | See [below](#findings-without-an-automatic-action) |
+| `missing_worktree` | `the worktree of the worker is missing` | See [below](#findings-without-an-automatic-action) |
+| `branch_changed` | `the session branch does not exist` | See [below](#findings-without-an-automatic-action) |
+| `branch_changed` | `the worktree does not have the session branch` | See [below](#findings-without-an-automatic-action) |
+| `branch_changed` | `the session branch does not have the commit where the work started` | See [below](#findings-without-an-automatic-action) |
+| `branch_changed` | `the session branch is at the commit <id> and does not have the commit of the last check` | See [below](#findings-without-an-automatic-action) |
+| `missing_bead` | `bd does not have the bead` | Look for the bead with `bd show <bead>`: somebody possibly deleted it. The run can do nothing with it |
+| `unknown` | `bdm does not know <fact>` | `bdm` cannot read a fact, so it does not guess. Find the cause, then read the summary again. The facts are the bead in bd, the agent sessions, the status of the worker, the result file of the worker, the git state of the worktree, the session branch, the commit where the work started, and the commit of the check |
+| `manual` | `the operator took the bead over` | The bead is yours. The run does not touch it |
+| `verified` | `the bead is verified` | Nothing is necessary |
+| `verified_changed` | One of [the changes](#a-verified-bead-that-changed) | The verified bead is not the same now |
+
+#### An incomplete result
+
+The text of `incomplete` is the first fact that is not correct:
+
+- `the worker exited with the exit code <n>`
+- `the worker wrote no result file`
+- `the result file of the worker is empty`
+- `the worker did not close the bead (status <status>)`
+- `the session branch has no new commit`
+
+#### Findings without an automatic action
+
+For these findings, `bdm` cannot decide what is correct. It shows what to
+examine, and no command that gives work to a worker. The exception is
+`manual_edit`: it can also permit `retry`, `restart` or a failed check.
+
+- **`reused_name`**: somebody removed the session of the worker, and another
+  session got its name. `bdm` uses no fact of this other session. The worktree
+  and the branch in the summary have the work of the run. Take the bead over and
+  continue there.
+- **`unknown_identity`**: the run record has only the name of the session, for
+  example because an older `bdm` made the record. Look at the session with
+  `bdm ls`, and at the worktree and the branch. Then take the bead over.
+- **`missing_worktree`**: the branch has the commits of the worker. Changes that
+  were not committed are lost with the worktree. To continue in the run, make the
+  worktree again at the same path and on the same branch. The summary shows the
+  two values. Then the summary shows a new finding, for example `worker_gone`:
+
+  ```sh
+  git worktree prune
+  git worktree add <worktree> <branch>
+  ```
+
+- **`branch_changed`**: somebody deleted or changed the session branch, or the
+  worktree has another branch. Look at `git status`, `git log` and `git reflog`
+  in the worktree. If you put the branch back, the finding changes. If the new
+  state is correct, take the bead over.
+- **`manual_edit`**: you or another program changed the worktree. Look at
+  `git status`, `git diff` and `git log`. After a complete result, commit the
+  change or remove it: the finding is then `complete`, and the coordinator checks
+  the new head commit. After a failed check, `retry` or `restart` gives the
+  worktree with your changes to a worker. Or take the bead over.
+
+#### A verified bead that changed
+
+A verified bead is ended for the run. The run does not check it again, does not
+start it again, and refuses a takeover of it. The run record keeps the verified
+commit. A dependent bead starts at the verified commit, not at a later one.
+
+| Text | What you can do |
+| --- | --- |
+| `the bead is not closed after the verify (status <status>)` | Somebody opened the bead again. Look at `bd show <bead>`. Close it if the work is good. Else do the new work by hand, or in a later run. A dependent bead waits until the bead is closed |
+| `the bead changed in bd after the verify` | Usually a comment or a label. The verified commit is the same. This change alone gives no notice |
+| `the branch of the verified bead does not exist, for example after a merge` | Correct after a merge that deleted the branch. Else look for the verified commit in `git reflog` |
+| `the branch is at the commit <id>, not at the verified commit` | Nobody checked the new commits in the run. Compare them with the verified commit before you integrate the branch |
+| `the worktree of the verified bead has <n> files with changes that are not committed` | The changes are not a part of the verified work. Commit them or remove them |
+
+### The actions
+
+The names are the values of the field `action` of
+`bdm delegate recover --json`. The first four are the recovery actions. Only the
+operator can do them, and each one asks first. `--yes` omits the question.
+`replace-coordinator` and `restart` also have `--size <COLSxROWS>`.
+
+| Action | Command | Key | Effect |
+| --- | --- | --- | --- |
+| `replace_coordinator` | `bdm delegate replace-coordinator` | `c` | Starts a new coordinator |
+| `restart` | `bdm delegate restart <bead>` | `t` | Starts a worker again in the same worktree |
+| `adopt` | `bdm delegate adopt <bead>` | `w` | Records the session of an interrupted start as the worker |
+| `settle` | `bdm delegate settle <bead>` | `s` | Gives an interrupted step or an abandoned claim a clear state |
+| `prompt` | `bdm delegate retry <bead> --file <file>` | none | Sends the idle worker a prompt |
+| `verify` | `bdm delegate verify <bead> --checks passed --commit <id>` or `--checks failed` | none | Records a check |
+| `dispatch` | `bdm delegate dispatch <bead>` | none | Starts a new worker on a bead without a claim |
+| `takeover` | `bdm delegate takeover <bead>` | `m` | Gives you the bead |
+| `resume` | `bdm delegate resume` | `p` | Continues the paused run. It starts no session |
+| `handoff` | `bdm delegate handoff` | `H` | Ends the run |
+| `attach` | `bdm attach <session>` | `f` on the session in the tree | Shows the live session |
+| `inspect` | none | none | The text tells you what to examine |
+
+The keys are the keys of the Delegate window, but not `f`. `takeover` and
+`handoff` ask only in the Delegate window, not in the shell.
+
+### The questions of a run
+
+A question of the run is a [decision record](decisions.md). The summary shows
+each question that is not done, and `bdm decisions show <id>` shows its text and
+its options.
+
+| State in the JSON | Text | What you can do |
+| --- | --- | --- |
+| `open` | `waits for your answer` | Answer it |
+| `deferred` | `you deferred it` | Answer it later |
+| `answer_waits` | `the asker did not take the answer` | You answered. When the asker is gone, tell the answer to the new session |
+| `missing` | `bd does not have this record` | Somebody deleted the record. Nothing is necessary |
+
+### The manual takeover
+
+A takeover gives you one bead of the run, and the run continues with the other
+beads:
+
+```sh
+bdm delegate takeover app-32
+```
+
+In the Delegate window, select the bead in the tree first, then press `O` and
+`m`.
+
+- The state `manual` is in the run record. Thus it stays after a restart of the
+  TUI, a reboot and a new coordinator. No command of the run changes the bead
+  again, and there is no command that gives it back to the run. A deliver run is
+  different: see [Escalation and takeover](#escalation-and-takeover).
+- The session, the worktree, the branch and the claim stay. A live worker
+  continues to work until you stop it.
+- The bead uses no worker slot of the run after the takeover.
+- A bead that depends on it can start when you close the bead. Its worktree has
+  your commits only when they are in the base branch. Integrate your branch
+  before you close the bead.
+
+To continue by hand:
+
+1. Go to the work. For a live worker, use `Enter` or `f` on its row in the tree,
+   or `bdm attach <session>`. For a worker that is gone, `r` or
+   `bdm resume <session>` starts the same conversation again in the worktree. Or
+   work without an agent: `T` starts a terminal in the worktree.
+2. Commit the work on its branch, and examine it.
+3. Integrate the branch, for example with `u` or `bdm pr <session>`.
+4. Close the bead: `bd close <bead>`.
+
+**A takeover or a handoff.** Take a bead over before the end of the run when the
+other beads must continue in the run. End the run when you want all beads. After
+`bdm delegate handoff`, a takeover is not possible and not necessary: the
+sessions, the worktrees and the claims stay, and all beads are in the manual
+workflow. `bdm delegate recover <run id>` shows the findings of an ended run,
+without commands that change the run.
+
 ## What `bdm` never does in a run
 
 - `bdm` makes no push and no pull request without the authorization that you
@@ -886,12 +1332,22 @@ deliver run.
 - `bdm` never merges into your base branch, never pushes the target branch,
   never merges a pull request and never makes a release.
 - `bdm` answers no dialog of an agent.
-- `bdm` stops no session and removes no worktree.
+- `bdm` removes no worktree and no branch, and discards no change.
+- `bdm` stops no session of a run. The one exception is a worker that fails the
+  check directly after its launch, for example because its worktree has commits
+  that the run does not know.
 - `bdm` starts no worker in the project root.
 - `bdm` runs no check on the computer outside a sandbox.
 - `bdm` starts nothing between two commands. There is no daemon: each
   `bdm delegate` command reads the run record, `bd`, tmux and git, does
   one step and ends.
+- `bdm` does not start a coordinator or a worker again by itself, also not
+  after a restart of the TUI or a reboot.
+- `bdm` does not send a prompt or make a commit a second time.
+- `bdm` does not release the claim of another person, or a claim that it cannot
+  prove to be a claim of the run.
+- `bdm` does not count an interrupted step, an old result or the result of
+  another session as a success.
 
 ## The limits of a run
 
@@ -929,7 +1385,7 @@ rules, in this order:
 2. `BDM_SESSION` has a name: this session is the caller. `bdm` sets the
    variable in the environment of each agent. A name that is not the
    coordinator of the run and not an agent session of this workspace is an
-   unknown caller. It can run only `status` and `proposal`.
+   unknown caller. It can run only `status`, `recover` and `proposal`.
 3. The caller is the operator. For the commands that only the operator can
    run, the command must also be able to write in the project root. An agent
    in a sandbox with a read-only project root cannot do this.
@@ -979,3 +1435,15 @@ a sandbox. See [sandbox.md](sandbox.md).
   run does this on its proposal branch.
 - The Delegate window has no key for the coordinator commands of a deliver
   run, for example `publish` and `verify`. Use a shell.
+- The recovery does not support a deliver run for now (bdd-qqlz).
+- For a process that is not below the pane of an agent session, the caller
+  checks go by `BDM_SESSION` (see above). Such a process with the name of the
+  current coordinator is the coordinator for `bdm`.
+- `bdm delegate status` does not compare the time of a result with the last
+  prompt. Thus it can show `ready_for_check` for an old result.
+  `bdm delegate verify` refuses this result, and `bdm delegate recover` shows
+  `stale_result`.
+- `verify --checks failed` and `retry` read the bead before they write. `bdm`
+  does not see a change that another person makes between the read and the write.
+- `retry` refuses a bead that another person has. It does not refuse a bead
+  without an assignee, so the worker then gets the prompt.

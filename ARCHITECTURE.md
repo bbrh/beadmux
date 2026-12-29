@@ -4581,6 +4581,8 @@ the description for the operator.
   memory between two steps.
 - A project has one run that is not ended (`RunStore::open_run`,
   `DelegateError::RunOpen`).
+- A manual project needs no run record. Without a run, `bdm` writes no record,
+  and the start and the resume of an agent do not change.
 
 **The modules.** The core has no UI dependency:
 
@@ -4843,7 +4845,7 @@ of the workspace with a `pane_pid` that is an ancestor of `bdm`
 | --- | --- |
 | `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject`, `verify` of a bead in the state `manual`, and each recovery action | `require_operator`: only the operator. `check_operator` (8.29) also refuses a process that cannot write in the project root. `plan_start` does the same for `plan`, `implement` and `deliver`. |
 | `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff`, `integrate`, `review`, `findings`, `fix`, `check`, `summary`, `publish` | `check_coordinator`: the coordinator of the run, or the operator. |
-| `status`, `proposal` | No check. The commands only read. |
+| `status`, `recover`, `proposal` | No check. The commands only read. `recover` records a visit only for the operator. |
 
 A step of a plan or implement run does `check_coordinator` while it holds the
 step lock, against the record of that time. Thus a replacement cannot occur
@@ -5049,7 +5051,8 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   result is `DelegateError::NotReady`, and nothing changes. Thus the
   coordinator cannot report a success that the facts do not show. The result
   file must also be newer than the last start or prompt. An older result, or
-  a result without a time, gives `NotReady`.
+  a result without a time, gives `NotReady`. `Steps::status` does not compare
+  the times, so it can show `ready_for_check` for an old result.
 - `Checks::Passed` has the commit that the coordinator examined
   (`bdm delegate verify --commit`). The head commit of the session branch
   must be this commit. Else the result is `DelegateError::CommitChanged`,
@@ -5069,7 +5072,10 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   its attempt stays in `history` with the phase `failed`. At `max_attempts`, the
   worker gets no prompt and the bead becomes `escalated`
   (`RetryReport::Escalated`). A paused run and an ended run give an error. A
-  bead that another person has gives `DelegateError::Refused`.
+  bead that another person has gives `DelegateError::Refused`. A bead without an
+  assignee passes.
+- `verify` and `retry` read the bead before they write, and the write or the prompt
+  has no condition. Thus they do not see a change of another person between the two.
 - `Steps::escalate` gives a bead to the operator with a note. A verified bead
   and a manual bead give `DelegateError::WrongState`. The
   escalation uses the foreground: the coordinator tells the operator in
@@ -5173,7 +5179,7 @@ each action give `DelegateError::DeliverRecovery` for it before a change. Only
 | `replace_coordinator` | The coordinator is `gone`, `exited`, `not_started` or `reused_name`, or its start is `interrupted` without a possible session. | Starts a new coordinator, and the old identity goes to `replaced`. The state of the run stays. |
 | `restart` | The run is active. The worker does not live, and the finding is `worker_gone`, `incomplete`, `stale_result`, `check_failed` or `manual_edit`. The claimant has the bead in progress. An attempt, a slot and the areas are free. The coordinator has a session record, because it is the owner of the worker. | Starts a worker in the worktree and on the branch of the old one, and counts one attempt. |
 | `adopt` | `interrupted` in the phase `launching` with a certain worker. | Records the session as the worker, after the checks of a launch. |
-| `settle` | `interrupted` without a certain launch, `abandoned_claim`, or `claimed_by_other` with an open attempt. | Gives a clear state. Starts and sends nothing. |
+| `settle` | `interrupted` without a possible worker or with the certain worker of a prompt, `abandoned_claim`, or `claimed_by_other` with an open attempt. | Gives a clear state. Starts and sends nothing. |
 
 - Two replacements at the same time give one coordinator: the second one waits
   for the lock and then sees another finding.
@@ -5247,8 +5253,9 @@ current coordinator looks like the current coordinator.
   from agents. Thus the text shows each of them on one line and without
   control characters (`one_line`). `bdm delegate dispatch` shows each
   reason in the same way. The commands `status`, `proposal`, `propose`,
-  `apply` and `dispatch` print text from `bd` or from an agent. They
-  remove each escape sequence from it (`print_untrusted`).
+  `apply`, `dispatch`, `recover` and the recovery actions print text from `bd`
+  or from an agent. They remove each escape sequence from it
+  (`print_untrusted`).
 - `pause` and `resume` change the state between `active` and `paused`. A
   paused run starts no session, sends no retry and no fix, and does not
   integrate or publish. The sessions continue.
@@ -5487,9 +5494,10 @@ and after each action. The tests of `faults.rs` are complete sequences: a
 step stops before or after the claim, the launch, the prompt, the read of the
 result, the change of a status or the release of a claim, and the operator
 recovers the run. `Test::check` has the rules that hold after each step. The
-two files share the machine, `bd` and the repository of `fixture.rs`. `crates/beadmux/tests/delegate.rs`
-runs the binary with a fake `bd`, a fake agent and a private tmux server. The
-tests of the state after a reboot use a fake `tmux` without a server.
+two files share the machine, `bd` and the repository of `fixture.rs`.
+`crates/beadmux/tests/delegate.rs` runs the binary with a fake `bd`, a fake agent
+and a private tmux server. The tests of the state after a reboot use a fake
+`tmux` without a server.
 The tests of the Delegate window give keys and messages to `update` and
 compare snapshots. One test compares the commands of `t`, `Enter`, `w`,
 `P` and `S` with and without a run. `crates/beadmux/tests/deliver.rs` runs
@@ -8708,11 +8716,11 @@ escape applies to the system prompt of a project session.
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 | Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |
 | Integration | `bdm history` with the binary: off by default, the project file, an agent as the caller, the read of one project without a write, and a dry run of a share. | Temporary directories for `HOME`, the configuration, the data and each provider, and a fake `bd` script. No tmux. |
-| Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the reconcile step, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
+| Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the reconcile step, the recovery actions, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
 | Unit | The Delegate window (8.21): the keys of the start form and of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
-| Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. |
+| Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, the recovery commands, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. The state after a reboot: a fake `tmux` without a server. |
 | Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
-| Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
+| Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
 
 The tests never start the real `claude` or the real `vercel`, and never
 show a real desktop notification. The tests of the conversation history
