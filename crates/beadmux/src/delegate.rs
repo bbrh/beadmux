@@ -30,10 +30,10 @@ use beadmux_core::delegate::deliver::{
 use beadmux_core::delegate::{
     ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun,
     Prerequisite, ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus,
-    RunStore, SessionFacts, StartPoint, StartPointError, Steps, VerifyReport, WorkerHost,
-    WorkerOutcome, WorkerRequest, apply, check_goal, check_plan_mode, check_worker_start,
-    default_goal, first_prompt, handoff, one_line, pause, prepare_start_point, preview,
-    read_proposal, resume, scope_beads, scope_text, write_brief,
+    RunStore, SessionFacts, SessionIdentity, StartPoint, StartPointError, Steps, VerifyReport,
+    WorkerHost, WorkerOutcome, WorkerRequest, apply, check_goal, check_plan_mode,
+    check_worker_start, default_goal, first_prompt, handoff, one_line, pause, prepare_start_point,
+    preview, read_proposal, resume, scope_beads, scope_text, write_brief,
 };
 use beadmux_core::paths::CHECK_REPORT_FILE_NAME;
 use beadmux_core::promote::{PromoteConfig, StartValues};
@@ -1609,13 +1609,13 @@ async fn start_coordinator(
         unlock: false,
     };
     let view = runtime.start_project_session_with(options).await?;
+    let session = SessionIdentity::of(&view.session);
     let name = view.session.name;
     // Before the check of the agent: the guard of the start commands needs
     // the name at once.
-    let session = name.clone();
     store
         .update_async(&run.id, Utc::now(), move |record| {
-            record.coordinator_session = Some(session);
+            record.set_coordinator(session);
             Ok(())
         })
         .await?;
@@ -1761,6 +1761,7 @@ impl WorkerHost for RuntimeHost<'_> {
             .await
             .map_err(|error| error.to_string())?;
         let session = started.view.session;
+        let identity = SessionIdentity::of(&session);
         let name = session.name.clone();
         let base = session.base().map(str::to_owned);
         let Some(tree) = session.worktree else {
@@ -1783,17 +1784,21 @@ impl WorkerHost for RuntimeHost<'_> {
         // start point and the start of the worktree.
         let (root, point) = (self.project_root, request.start_point);
         let checked = check_worker_start(root, &tree.path, point, base.as_deref());
-        if let Err(error) = checked.await {
-            stop(runtime, &name).await;
-            return Err(format!("the session {name} cannot do its work: {error}"));
-        }
+        let base_commit = match checked.await {
+            Ok(head) => head,
+            Err(error) => {
+                stop(runtime, &name).await;
+                return Err(format!("the session {name} cannot do its work: {error}"));
+            }
+        };
         if let Some(status) = exited_at_once(runtime, &name).await {
             return Err(format!("the agent in {name} exited at once: {status}"));
         }
         Ok(Launched {
-            session: name,
+            session: identity,
             worktree: Some(tree.path),
             branch: Some(tree.branch),
+            base_commit: Some(base_commit),
         })
     }
 
@@ -1811,6 +1816,7 @@ impl WorkerHost for RuntimeHost<'_> {
             .await
             .unwrap_or(ResultState::Unsafe);
         SessionFacts {
+            identity: Some(SessionIdentity::of(&view.session)),
             status: Some(view.status),
             result,
             worktree: match view.worktree_state {
@@ -2168,6 +2174,7 @@ pub mod fixtures {
             },
             coordinator: RunAgent::default(),
             coordinator_session: session.map(str::to_owned),
+            coordinator_start: None,
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),
@@ -2177,6 +2184,8 @@ pub mod fixtures {
             note: None,
             beads: BTreeMap::new(),
             applied: BTreeMap::new(),
+            decisions: Vec::new(),
+            last_visit: None,
         }
     }
 

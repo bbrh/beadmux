@@ -1314,7 +1314,7 @@ fn dispatch_text(report: &DispatchReport) -> String {
         let worker = &started.worker;
         text.push_str(&format!(
             "  {}: session {}, attempt {}",
-            started.bead, worker.session, started.attempt
+            started.bead, worker.session.name, started.attempt
         ));
         if let Some(branch) = &worker.branch {
             text.push_str(&format!(", branch {branch}"));
@@ -1357,7 +1357,7 @@ fn dispatch_json(report: &DispatchReport) -> serde_json::Value {
             json!({
                 "bead": started.bead,
                 "attempt": started.attempt,
-                "session": started.worker.session,
+                "session": started.worker.session.name,
                 "worktree": started.worker.worktree,
                 "branch": started.worker.branch,
             })
@@ -1459,7 +1459,7 @@ mod tests {
 
     use beadmux_core::delegate::{
         Held, HoldReason, Launched, NotStarted, RUN_VERSION, Reused, RunLimits, RunRecord,
-        RunScope, RunState, Started,
+        RunScope, RunState, SessionIdentity, Started,
     };
     use chrono::TimeZone;
     use clap::Parser;
@@ -1950,6 +1950,7 @@ mod tests {
             },
             coordinator: RunAgent::default(),
             coordinator_session: Some("bdm-root-repo".to_owned()),
+            coordinator_start: None,
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),
@@ -1959,6 +1960,8 @@ mod tests {
             note: None,
             beads: BTreeMap::new(),
             applied: BTreeMap::new(),
+            decisions: Vec::new(),
+            last_visit: None,
         }
     }
 
@@ -1974,9 +1977,10 @@ mod tests {
                 bead: "x.1".to_owned(),
                 attempt: 1,
                 worker: Launched {
-                    session: "bdm-x_1".to_owned(),
+                    session: SessionIdentity::unknown("bdm-x_1"),
                     worktree: Some(PathBuf::from("/repo/.bdm/worktrees/bdm-x_1")),
                     branch: Some("bead/x.1".to_owned()),
+                    base_commit: None,
                 },
             }],
             failed: vec![not_started("x.2", "the worker did not start: no agent")],

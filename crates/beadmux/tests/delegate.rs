@@ -768,6 +768,8 @@ fn an_implement_run_starts_workers_only_with_the_dispatch_and_in_the_limit() {
     assert_eq!(run["state"], "active");
     assert_eq!(run["limits"]["max_workers"], 1);
     assert_eq!(run["coordinator_session"], COORDINATOR);
+    assert_eq!(run["coordinator_start"]["name"], COORDINATOR);
+    assert!(run["coordinator_start"]["started_at"].is_string(), "{run}");
     assert_eq!(run["claimant"], ACTOR);
 
     // The coordinator is a project session without an owner. Its first
@@ -828,6 +830,19 @@ fn an_implement_run_starts_workers_only_with_the_dispatch_and_in_the_limit() {
     assert!(tree.join("README.md").is_file());
     assert_eq!(held(&report, "t-e.2")["reason"], "no_slot");
     assert_eq!(held(&report, "t-e.3")["reason"], "owned");
+    // The record has the identity of the worker and its base commit. A
+    // later command knows the worker by this identity.
+    let record = Path::new(brief).with_file_name("run.json");
+    let record = std::fs::read(record).expect("run record");
+    let record: Value = serde_json::from_slice(&record).expect("run record");
+    let attempt = &record["beads"]["t-e.1"]["history"][0];
+    assert_eq!(attempt["phase"], "launched", "{record}");
+    assert_eq!(attempt["session"]["name"], "bdm-t-e_1");
+    assert!(attempt["session"]["started_at"].is_string(), "{record}");
+    assert!(attempt["base_commit"].is_string(), "{record}");
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert!(status["coordinator_status"].is_string(), "{status}");
+    assert!(status["beads"][0]["status"].is_string(), "{status}");
     let claim = format!(
         "update --if-assignee  --if-status open --assignee {ACTOR} --status in_progress -- t-e.1"
     );

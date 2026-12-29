@@ -4587,7 +4587,7 @@ the description for the operator.
 | File in `crates/beadmux-core/src/delegate/` | Content |
 | --- | --- |
 | `mod.rs` | `DelegateError`, with the text of each refusal. |
-| `run.rs` | `RunRecord`, `RunMode`, `RunState`, `BeadState`, `BeadEntry` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`). |
+| `run.rs` | `RunRecord`, `RunMode`, `RunState`, `BeadState`, `BeadEntry`, `Attempt`, `AttemptPhase`, `SessionIdentity`, `DecisionRef` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`, `record_visit`, `refer_decision`). |
 | `select.rs` | The dispatch selection: `select`, `scope_beads`, `Selection`, `HoldReason`. No I/O. |
 | `outcome.rs` | The outcome of a worker from facts: `classify`, `WorkerFacts`, `WorkerOutcome`. No I/O. |
 | `start_point.rs` | The start commit of a worker: `prepare_start_point`, `check_worker_start`, `StartPoint`. |
@@ -4666,16 +4666,85 @@ The fields of `RunRecord`:
 | `limits` | `max_workers` and `max_attempts`. |
 | `coordinator`, `worker` | The agent choice of each: an agent id, a model and an effort level. In a deliver run, `worker` is the choice for the reviews and the checks. |
 | `coordinator_session` | The session name of the coordinator. |
+| `coordinator_start` | The identity of the coordinator session. |
 | `claimant` | The `bd` actor that claims the beads. |
 | `project_root` | The project root at the start. |
 | `created_at`, `updated_at`, `ended_at` | The times. |
 | `note` | A note about the end of the run. |
 | `beads` | A map from a bead id to its `BeadEntry`. |
 | `applied` | A map from a key of a proposal to the id of the bead that an accept made. |
+| `decisions` | The questions of the run: references to decision records (8.22). |
+| `last_visit` | The time of the last visit of the operator. |
 
 A `BeadEntry` has `state` (`running`, `verified`, `failed`, `escalated` or
-`manual`), `attempts`, `session`, `sessions`, `worktree`, `branch`,
-`commit`, `note` and `updated_at`.
+`manual`), `attempts`, `session`, `sessions`, `history`, `worktree`,
+`branch`, `commit`, `note` and `updated_at`.
+
+**The session identity.** A session name is free again after a removal
+(8.20), so a name does not identify a session. `SessionIdentity` has the
+name, `started_at` and `resume_id`:
+
+- `started_at` is `created_at` of the session record. A resume keeps it. A
+  later session with the same name has another value. Two identities are the
+  same (`is_same`) when the name and `started_at` are the same.
+- `resume_id` is the agent session id, when `bdm` knows it. It is not a part
+  of the comparison, because some agents give it later. A retry and a verify
+  store the value of that time.
+- An identity without `started_at` is unknown. It is the same as no session.
+- When `bdm` loses `sessions.json`, it adopts the session with the time of
+  tmux (10.2). Then the identity does not agree with the run record, and the
+  session is not a session of the run.
+
+`WorkerHost::facts` gives the identity of the session that has the name now.
+The steps do not use the facts of a session whose identity is not the
+recorded one: `verify` and `retry` refuse, and `status` shows no session. A
+recorded identity that is unknown cannot tell the two apart, so the steps
+then use the name only. The caller checks compare the name only.
+
+**The attempts.** `history` has one `Attempt` for each start and each retry:
+`number`, `kind` (`start` or `retry`), `phase` with its time `phase_at`,
+`session`, `worktree`, `branch`, `base_commit`, `result_commit` and `check`
+(`passed` or `failed`, with its time).
+
+- `base_commit` is the head of the worktree at the start or at the prompt.
+  `result_commit` is the head at the check. An unknown commit is `null`.
+- The run writes an intent before each external action, and the completion
+  after it. After a crash, the intent shows an action that was possibly
+  done. An intent is never success.
+
+| External action | Intent | Completion |
+| --- | --- | --- |
+| The claim | `claiming` | `claimed` |
+| The launch | `launching` | `launched` |
+| The prompt of a retry | `prompting` | `prompted` |
+
+- The phase `failed` is the end of an attempt whose worker got no work.
+- `BeadEntry::open_attempt` gives the last attempt when its step did not
+  come to its end: an intent, or `claimed` without a launch.
+- `phase_at` has the clock of the machine (`WorkerHost::now`). A worker of
+  an attempt in the phase `launching` has a later `started_at`.
+- `attempts` counts from the intent of the launch or of the prompt, so the
+  limit holds after a crash. An interrupted claim, a start point that needs
+  the operator and a prompt that fails do not count. The next attempt then
+  has the same `number`.
+
+**The pending questions.** `RunRecord::escalations` gives the escalated
+beads with their reason and time. The entry of the bead has these values, so
+the record has no second list. `bdm decisions ask` adds a `DecisionRef` to
+the run that is not ended, when `--run` has the run id, or when the asker is
+the coordinator or a worker of the run. The reference has the id of the
+decision record, the bead and the time. Beads keeps the state, so a reader
+examines the record: an answered record is not pending. The sandbox of a
+worker can refuse the write. Then only the decision record has the question,
+with the session in `Data::session`.
+
+**The last visit.** `RunStore::record_visit` stores the time. No step calls
+it: `status` changes nothing.
+
+**The versions.** `RUN_VERSION` is 2. A record of version 1 loads, and the
+next write stores it as version 2. Its session identities are unknown and
+its `history` is empty: `bdm` does not guess them. The names, the counts and
+the commits stay. A newer version gives `UnsupportedVersion`.
 
 **The start of a run.** `Delegation::plan_start` reads the run that is not
 ended, the beads and the claimant, and calls `check_start`. `check_start`
@@ -4843,16 +4912,20 @@ plan run, a paused run and an ended run give an error, and nothing starts.
 A bead that had all attempts gets the state `escalated`. For each bead
 that starts, `dispatch` does these steps:
 
-1. Claim the bead for the claimant with
+1. Write the entry of the bead in the state `running`, with a new attempt
+   in the phase `claiming`.
+2. Claim the bead for the claimant with
    `BeadsClient::claim_unassigned`: `bd update --if-assignee ""
    --if-status open --assignee <claimant> --status in_progress`. A bead
-   that is not free starts nothing.
-2. Prepare the start point (`WorkerHost::start_point`).
-3. Write the entry of the bead in the state `running`, without a session.
-   Thus a process that stops during the launch leaves an entry that the
-   operator sees.
-4. Launch the worker (`WorkerHost::launch`). A failure releases the
-   claim, counts one attempt and gives the state `failed`.
+   that is not free starts nothing, and its entry gets its old value. When
+   `bd` gives an error, `dispatch` reads the bead. If the claimant has the
+   bead, or if `bd` does not answer, the claim is possibly done: the entry
+   and its intent stay. Else the entry gets its old value.
+3. Prepare the start point (`WorkerHost::start_point`).
+4. Write the phase `launching` and count the attempt.
+5. Launch the worker (`WorkerHost::launch`), and write its session and the
+   phase `launched`. A failure releases the claim and gives the state
+   `failed`.
 
 `RuntimeHost::launch` starts the worker with `Runtime::start_agent_with`.
 The options ask for a worktree (`worktree: Some(true)`), so a worker never
@@ -4927,8 +5000,9 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   branch.
 - `Checks::Failed` gives the state `failed`. A bead that the worker closed
   gets the status `in_progress` again.
-- `Steps::retry` sends a follow-up prompt to the idle worker
-  (`WorkerHost::send`) and counts one attempt. At `max_attempts`, the
+- `Steps::retry` counts one attempt and sends a follow-up prompt to the
+  idle worker (`WorkerHost::send`). A prompt that fails does not count, and
+  its attempt stays in `history` with the phase `failed`. At `max_attempts`, the
   worker gets no prompt and the bead becomes `escalated`
   (`RetryReport::Escalated`). A paused run and an ended run give an error.
 - `Steps::escalate` gives a bead to the operator with a note. The
@@ -5150,7 +5224,8 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
 
 **Tests.** The unit tests of the core use a fake `WorkerHost` and the fake
 beads client: independent, overlapping, dependent and claimed beads, the
-limit of workers, pause and handoff. `crates/beadmux/tests/delegate.rs`
+limit of workers, pause and handoff. Three tests stop a step after its
+external action, as a crash does. `crates/beadmux/tests/delegate.rs`
 runs the binary with a fake `bd`, a fake agent and a private tmux server.
 The tests of the Delegate window give keys and messages to `update` and
 compare snapshots. One test compares the commands of `t`, `Enter`, `w`,

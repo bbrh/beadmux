@@ -700,6 +700,7 @@ async fn a_review_of_an_old_commit_or_of_another_scope_is_refused() {
             status: Some(AgentStatus::Idle),
             result: ResultState::Present,
             worktree: None,
+            identity: None,
         };
         state.facts.insert("bdm-pr7".to_owned(), facts);
     });

@@ -47,7 +47,7 @@ deliver` start nothing and exit with the status 1, and `O` opens no window.
 - Worker: an agent session that an implement run starts on one bead, in a
   git worktree of its own. A worker is a helper session of the coordinator.
 - Run record: the file `run.json` of a run. It has the scope, the run
-  limits and the state of each bead that the run touched.
+  limits, the state of each bead that the run touched, and its attempts.
 - Run limits: `max_workers` and `max_attempts` of one run.
 - Claimant: the one `bd` actor that claims the beads of a run.
 
@@ -354,6 +354,11 @@ the setting `agents.<id>.actor`.
 A launch that fails releases the claim, counts one attempt and gives the
 state `failed`.
 
+`bdm` writes to the run record before and after each claim, launch and
+prompt. After a crash, the record shows the action that was possibly done.
+Such a bead keeps the state `running`, and it is not a success. Examine the
+bead and its session, then take the bead over.
+
 ### Worktrees, dependencies and overlap
 
 - A worker always runs in a git worktree of its own. A worker never runs
@@ -416,6 +421,10 @@ success.
 and counts one attempt. The first start also counts one attempt. When the
 bead had `max_attempts` attempts, the worker gets no prompt and the bead
 gets the state `escalated`.
+
+The run record identifies a worker by its session name and its start time.
+When you remove a worker and another session gets its name, that session is
+not the worker: `verify` and `retry` refuse it.
 
 The coordinator cannot use `bdm send` for a worker of its run: `bdm`
 refuses it. Thus each prompt counts.

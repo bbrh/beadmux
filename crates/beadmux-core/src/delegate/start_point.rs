@@ -194,14 +194,15 @@ const OPERATOR_STEPS: &str = "Take the bead over, or integrate or remove the bra
 ///   base.
 /// - [`StartPoint::Branch`]: the worktree is at the commit of the blocker.
 ///
-/// Else the result is [`StartPointError::Hold`]: the worktree has commits
-/// that the run does not know, and the worker must not continue.
+/// The result is the head commit of the worktree: the base commit of the
+/// attempt. Else the result is [`StartPointError::Hold`]: the worktree has
+/// commits that the run does not know, and the worker must not continue.
 pub async fn check_worker_start(
     project_root: &Path,
     worktree: &Path,
     point: &StartPoint,
     base_branch: Option<&str>,
-) -> Result<(), StartPointError> {
+) -> Result<String, StartPointError> {
     let base = base_of(project_root, base_branch).await?;
     let args: Vec<OsString> = vec![
         "rev-parse".into(),
@@ -215,7 +216,7 @@ pub async fn check_worker_start(
         StartPoint::Branch { commit, .. } => head.eq_ignore_ascii_case(commit),
     };
     if known {
-        return Ok(());
+        return Ok(head.to_owned());
     }
     let expected = match point {
         StartPoint::Base => format!("a commit of {}", base.text),
@@ -461,9 +462,10 @@ mod tests {
         let (dir, root) = repo();
         // A new branch at HEAD is a known start.
         let tree = add_worktree(dir.path(), &root, "bead/x.1");
-        check_worker_start(&root, &tree, &StartPoint::Base, None)
+        let base = check_worker_start(&root, &tree, &StartPoint::Base, None)
             .await
             .unwrap();
+        assert_eq!(base, git(&root, &["rev-parse", "HEAD"]));
         // HEAD of the project root can get commits after the start.
         commit(&root, "later.txt");
         check_worker_start(&root, &tree, &StartPoint::Base, None)

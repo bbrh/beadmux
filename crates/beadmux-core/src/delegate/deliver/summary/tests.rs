@@ -40,6 +40,7 @@ fn run(id: &str, mode: RunMode, goal: &str) -> RunRecord {
         },
         coordinator: RunAgent::default(),
         coordinator_session: None,
+        coordinator_start: None,
         worker: RunAgent::default(),
         claimant: "Operator".to_owned(),
         project_root: PathBuf::from("/srv/project"),
@@ -49,6 +50,8 @@ fn run(id: &str, mode: RunMode, goal: &str) -> RunRecord {
         note: None,
         beads: BTreeMap::new(),
         applied: BTreeMap::new(),
+        decisions: Vec::new(),
+        last_visit: None,
     }
 }
 

@@ -8,16 +8,22 @@
 //!
 //! The order of a dispatch for one bead:
 //!
-//! 1. Claim the bead for the claimant, only when it is free
+//! 1. Write the entry of the bead in the state `running` with a new
+//!    [`Attempt`] in the phase `claiming`.
+//! 2. Claim the bead for the claimant, only when it is free
 //!    ([`BeadsClient::claim_unassigned`]). A bead that is not free starts
-//!    nothing.
-//! 2. Prepare the start point ([`WorkerHost::start_point`]).
-//! 3. Write the entry of the bead in the state `running`, without a
-//!    session. Thus a process that stops during the launch leaves an entry
-//!    that the operator sees.
-//! 4. Launch the worker ([`WorkerHost::launch`]). A failure releases the
-//!    claim, counts one attempt and gives the state `failed`. It never
-//!    counts as success.
+//!    nothing, and the entry gets its old value. Else the phase is
+//!    `claimed`.
+//! 3. Prepare the start point ([`WorkerHost::start_point`]).
+//! 4. Write the phase `launching` and count the attempt.
+//! 5. Launch the worker ([`WorkerHost::launch`]), and write its session and
+//!    the phase `launched`. A failure releases the claim and gives the
+//!    state `failed`. It never counts as success.
+//!
+//! A retry writes the phase `prompting` and counts the attempt before it
+//! sends the prompt, and writes the phase `prompted` after it. Thus a
+//! process that stops leaves an intent for each external action that it
+//! possibly did.
 //!
 //! The machine is behind the trait [`WorkerHost`]: git, tmux and the agent
 //! sessions. The binary implements it with the runtime, and the tests use
@@ -33,7 +39,10 @@ use chrono::{DateTime, Utc};
 use super::deliver::DeliverPart;
 use super::handoff::one_line;
 use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
-use super::run::{BeadEntry, BeadState, RunMode, RunRecord, RunState, RunStore};
+use super::run::{
+    Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, CheckOutcome, RunMode,
+    RunRecord, RunState, RunStore, SessionIdentity,
+};
 use super::select::{
     Held, HoldReason, Prerequisite, SelectInput, Selection, Start, scope_beads, select,
 };
@@ -43,6 +52,9 @@ use crate::session::model::AgentStatus;
 
 /// The note of a bead that had all attempts of the run.
 pub(super) const ATTEMPTS_SPENT: &str = "The attempts of the run are spent.";
+/// The end of the reason when a claim gave an error and the bead is possibly
+/// claimed.
+const CLAIM_UNKNOWN: &str = ". The bead is possibly claimed, so the run keeps it";
 /// The longest commit id of a check that an error shows, in characters.
 const COMMIT_CHARS: usize = 80;
 
@@ -63,16 +75,24 @@ pub struct WorkerRequest<'a> {
 /// A worker that started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launched {
-    /// The session name of the worker.
-    pub session: String,
+    /// The session of the worker.
+    pub session: SessionIdentity,
     /// The worktree of the worker.
     pub worktree: Option<PathBuf>,
     /// The branch of the worktree.
     pub branch: Option<String>,
+    /// The head commit of the worktree at the start.
+    pub base_commit: Option<String>,
 }
 
 /// What the steps of a run need from the machine.
 pub trait WorkerHost: Sync {
+    /// The time now, for the phases of an attempt. It has the same clock as
+    /// the start times of the sessions.
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+
     /// The beads with a live agent session: the bead id and the name of
     /// one such session.
     fn live_sessions(&self) -> impl Future<Output = BTreeMap<String, String>> + Send;
@@ -305,13 +325,32 @@ impl<H: WorkerHost> Steps<'_, H> {
         let entry = entry_in(&run, bead, &[BeadState::Running], "verify")?;
         let bead_id = BeadId::new(bead);
         let detail = self.beads.show(&bead_id).await?;
-        let outcome = self.outcome(entry, detail.status).await;
+        let facts = self.worker_facts(entry).await;
+        let session = facts.as_ref().and_then(|facts| facts.identity.clone());
+        let head = facts
+            .as_ref()
+            .and_then(|facts| facts.worktree.as_ref()?.head.clone());
+        let outcome = classify(&WorkerFacts::of(facts, detail.status));
+        let check = move |entry: &mut BeadEntry, outcome, head| {
+            // A failed attempt has no result.
+            let mut attempts = entry.history.iter_mut().rev();
+            let Some(attempt) = attempts.find(|a| a.phase != AttemptPhase::Failed) else {
+                return;
+            };
+            attempt.check = Some(AttemptCheck { outcome, at: now });
+            attempt.result_commit = head;
+            // Some agents give their session id after the start.
+            if session.is_some() {
+                attempt.session = session;
+            }
+        };
         match checks {
             Checks::Passed { commit: reviewed } => {
                 let commit = checked_commit(bead, &outcome, &reviewed)?;
                 let stored = commit.clone();
                 self.change_entry(id, bead, now, move |entry| {
                     entry.state = BeadState::Verified;
+                    check(entry, CheckOutcome::Passed, Some(stored.clone()));
                     entry.commit = Some(stored);
                     entry.note = note;
                 })
@@ -325,8 +364,12 @@ impl<H: WorkerHost> Steps<'_, H> {
             }
             Checks::Failed => {
                 self.reopen(&bead_id, detail.status).await?;
-                self.set_entry(id, bead, now, BeadState::Failed, note)
-                    .await?;
+                self.change_entry(id, bead, now, move |entry| {
+                    entry.state = BeadState::Failed;
+                    check(entry, CheckOutcome::Failed, head);
+                    entry.note = note;
+                })
+                .await?;
                 Ok(VerifyReport {
                     bead: bead.to_owned(),
                     state: BeadState::Failed,
@@ -338,7 +381,8 @@ impl<H: WorkerHost> Steps<'_, H> {
     }
 
     /// Sends the follow-up prompt `prompt` to the worker of the bead `bead`
-    /// of the run `id` and counts one attempt. The worker must be idle.
+    /// of the run `id` and counts one attempt. The worker must be idle. A
+    /// prompt that does not get to the worker counts no attempt.
     ///
     /// A bead that had all attempts gets no prompt: it becomes escalated
     /// ([`RetryReport::Escalated`]). A plan run, a paused run and an ended
@@ -368,21 +412,53 @@ impl<H: WorkerHost> Steps<'_, H> {
                 bead: bead.to_owned(),
             });
         };
-        let status = self.host.facts(&session).await.status;
-        if status != Some(AgentStatus::Idle) {
+        let facts = self.worker_facts(entry).await;
+        let facts = facts.unwrap_or_else(SessionFacts::unknown);
+        if facts.status != Some(AgentStatus::Idle) {
+            let status = facts.status.map(|status| status.to_string());
             return Err(DelegateError::WorkerNotIdle {
                 session,
-                status: status.map_or_else(|| "unknown".to_owned(), |status| status.to_string()),
+                status: status.unwrap_or_else(|| "unknown".to_owned()),
             });
         }
-        if let Err(reason) = self.host.send(&session, prompt).await {
-            return Err(DelegateError::Send { session, reason });
-        }
         let attempt = entry.attempts.saturating_add(1);
+        let intent = Attempt {
+            session: facts
+                .identity
+                .or_else(|| Some(SessionIdentity::unknown(&session))),
+            worktree: entry.worktree.clone(),
+            branch: entry.branch.clone(),
+            base_commit: facts.worktree.and_then(|counts| counts.head),
+            ..Attempt::new(
+                attempt,
+                AttemptKind::Retry,
+                AttemptPhase::Prompting,
+                self.host.now(),
+            )
+        };
         self.change_entry(id, bead, now, move |entry| {
             entry.state = BeadState::Running;
             entry.attempts = attempt;
             entry.note = None;
+            entry.history.push(intent);
+        })
+        .await?;
+        if let Err(reason) = self.host.send(&session, prompt).await {
+            // The attempt does not count, but the prompt can be in the
+            // input of the agent. Thus the attempt stays in the history.
+            let (at, before) = (self.host.now(), entry.clone());
+            self.change_entry(id, bead, now, move |entry| {
+                entry.state = before.state;
+                entry.attempts = before.attempts;
+                entry.note = before.note;
+                enter(entry, AttemptPhase::Failed, at);
+            })
+            .await?;
+            return Err(DelegateError::Send { session, reason });
+        }
+        let at = self.host.now();
+        self.change_entry(id, bead, now, move |entry| {
+            enter(entry, AttemptPhase::Prompted, at);
         })
         .await?;
         Ok(RetryReport::Sent { session, attempt })
@@ -421,17 +497,14 @@ impl<H: WorkerHost> Steps<'_, H> {
             RunMode::Plan | RunMode::Deliver => Selection::default(),
             RunMode::Implement => self.select_in(&run, &beads, &[]).await?,
         };
-        let coordinator = match &run.coordinator_session {
-            Some(session) => self.host.facts(session).await.status,
+        let coordinator = match &run.coordinator_identity() {
+            Some(session) => self.session_facts(session).await.status,
             None => None,
         };
         let mut workers = Vec::new();
         for (id, entry) in &run.beads {
             let bead = beads.iter().find(|bead| bead.id.as_str() == id);
-            let facts = match &entry.session {
-                Some(session) => Some(self.host.facts(session).await),
-                None => None,
-            };
+            let facts = self.worker_facts(entry).await;
             let status = facts.as_ref().and_then(|facts| facts.status);
             let outcome = match (bead, &facts) {
                 (Some(bead), Some(_)) => {
@@ -494,16 +567,28 @@ impl<H: WorkerHost> Steps<'_, H> {
         Ok(())
     }
 
-    /// The outcome of the worker of `entry` for a bead with `bead_status`.
-    async fn outcome(&self, entry: &BeadEntry, bead_status: BeadStatus) -> WorkerOutcome {
-        let facts = match &entry.session {
-            Some(session) => Some(self.host.facts(session).await),
+    /// The facts of the worker session of `entry`. `None`: the entry has no
+    /// session.
+    async fn worker_facts(&self, entry: &BeadEntry) -> Option<SessionFacts> {
+        match entry.identity() {
+            Some(session) => Some(self.session_facts(&session).await),
             None => None,
-        };
-        classify(&WorkerFacts::of(facts, bead_status))
+        }
     }
 
-    /// The steps 1 to 4 of the module docs for one bead.
+    /// The facts of the session `recorded` of the run record. The facts of
+    /// another session with the same name are not facts of the run. A
+    /// recorded identity that is unknown cannot tell the two apart.
+    async fn session_facts(&self, recorded: &SessionIdentity) -> SessionFacts {
+        let facts = self.host.facts(&recorded.name).await;
+        let same = facts.identity.as_ref().is_some_and(|s| s.is_same(recorded));
+        if recorded.is_known() && !same {
+            return SessionFacts::unknown();
+        }
+        facts
+    }
+
+    /// The steps 1 to 5 of the module docs for one bead.
     async fn start_one(
         &self,
         run: &RunRecord,
@@ -511,25 +596,52 @@ impl<H: WorkerHost> Steps<'_, H> {
         now: DateTime<Utc>,
     ) -> Result<StartResult> {
         let bead_id = BeadId::new(&start.bead);
+        let intent = Attempt::new(
+            start.attempt,
+            AttemptKind::Start,
+            AttemptPhase::Claiming,
+            self.host.now(),
+        );
+        self.change_entry(&run.id, &start.bead, now, move |entry| {
+            entry.state = BeadState::Running;
+            entry.note = None;
+            entry.history.push(intent);
+        })
+        .await?;
         match self.beads.claim_unassigned(&bead_id, &run.claimant).await {
-            Ok(true) => {}
+            Ok(true) => {
+                self.enter_phase(run, start, AttemptPhase::Claimed, now)
+                    .await?;
+            }
             Ok(false) => {
+                self.withdraw_claim(run, start, now).await?;
                 let reason = "the bead was not free at the claim".to_owned();
                 return Ok(StartResult::Skipped(reason));
             }
             Err(error) => {
-                return Ok(StartResult::Skipped(format!(
-                    "cannot claim the bead: {error}"
-                )));
+                let mut reason = format!("cannot claim the bead: {error}");
+                if self.is_possibly_claimed(&bead_id, &run.claimant).await {
+                    reason.push_str(CLAIM_UNKNOWN);
+                    let note = Some(reason.clone());
+                    self.set_entry(&run.id, &start.bead, now, BeadState::Running, note)
+                        .await?;
+                } else {
+                    self.withdraw_claim(run, start, now).await?;
+                }
+                return Ok(StartResult::Skipped(reason));
             }
         }
         let point = match self.host.start_point(&start.bead, &start.after).await {
             Ok(point) => point,
             Err(StartPointError::Hold(reason)) => {
                 let note = self.with_release(&bead_id, reason).await;
-                let stored = Some(note.clone());
-                self.set_entry(&run.id, &start.bead, now, BeadState::Escalated, stored)
-                    .await?;
+                let (stored, at) = (Some(note.clone()), self.host.now());
+                self.change_entry(&run.id, &start.bead, now, move |entry| {
+                    entry.state = BeadState::Escalated;
+                    entry.note = stored;
+                    enter(entry, AttemptPhase::Failed, at);
+                })
+                .await?;
                 return Ok(StartResult::Skipped(note));
             }
             Err(error @ (StartPointError::Git(_) | StartPointError::Read(_))) => {
@@ -544,13 +656,12 @@ impl<H: WorkerHost> Steps<'_, H> {
                 return self.fail_start(run, start, reason, now).await;
             }
         };
-        let attempt = start.attempt;
+        let (attempt, at) = (start.attempt, self.host.now());
         self.change_entry(&run.id, &start.bead, now, move |entry| {
-            entry.state = BeadState::Running;
             entry.attempts = attempt;
             entry.session = None;
             entry.commit = None;
-            entry.note = None;
+            enter(entry, AttemptPhase::Launching, at);
         })
         .await?;
         let request = WorkerRequest {
@@ -561,12 +672,19 @@ impl<H: WorkerHost> Steps<'_, H> {
         };
         match self.host.launch(request).await {
             Ok(worker) => {
-                let stored = worker.clone();
+                let (stored, at) = (worker.clone(), self.host.now());
                 self.change_entry(&run.id, &start.bead, now, move |entry| {
-                    entry.session = Some(stored.session.clone());
-                    entry.sessions.push(stored.session);
-                    entry.worktree = stored.worktree;
-                    entry.branch = stored.branch;
+                    entry.session = Some(stored.session.name.clone());
+                    entry.sessions.push(stored.session.name.clone());
+                    entry.worktree = stored.worktree.clone();
+                    entry.branch = stored.branch.clone();
+                    if let Some(attempt) = entry.history.last_mut() {
+                        attempt.enter(AttemptPhase::Launched, at);
+                        attempt.session = Some(stored.session);
+                        attempt.worktree = stored.worktree;
+                        attempt.branch = stored.branch;
+                        attempt.base_commit = stored.base_commit;
+                    }
                 })
                 .await?;
                 Ok(StartResult::Started(Started {
@@ -592,15 +710,60 @@ impl<H: WorkerHost> Steps<'_, H> {
         now: DateTime<Utc>,
     ) -> Result<StartResult> {
         let note = self.with_release(&BeadId::new(&start.bead), reason).await;
-        let (attempt, stored) = (start.attempt, note.clone());
+        let (attempt, stored, at) = (start.attempt, note.clone(), self.host.now());
         self.change_entry(&run.id, &start.bead, now, move |entry| {
             entry.state = BeadState::Failed;
             entry.attempts = attempt;
             entry.session = None;
             entry.note = Some(stored);
+            enter(entry, AttemptPhase::Failed, at);
         })
         .await?;
         Ok(StartResult::Failed(note))
+    }
+
+    /// Writes the phase `phase` of the last attempt of the bead of `start`.
+    async fn enter_phase(
+        &self,
+        run: &RunRecord,
+        start: &Start,
+        phase: AttemptPhase,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let at = self.host.now();
+        self.change_entry(&run.id, &start.bead, now, move |entry| {
+            enter(entry, phase, at);
+        })
+        .await
+    }
+
+    /// Removes the intent of a claim that did not occur: the entry of the
+    /// bead gets its value from `run`, the record before the dispatch.
+    async fn withdraw_claim(
+        &self,
+        run: &RunRecord,
+        start: &Start,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let (bead, before) = (start.bead.clone(), run.beads.get(&start.bead).cloned());
+        self.store
+            .update_async(&run.id, now, move |record| {
+                match before {
+                    Some(entry) => record.beads.insert(bead, entry),
+                    None => record.beads.remove(&bead),
+                };
+                Ok(())
+            })
+            .await
+    }
+
+    /// Returns false when `bd` shows that `claimant` does not have the bead
+    /// after a claim that gave an error. `bd` can fail after its write.
+    async fn is_possibly_claimed(&self, bead: &BeadId, claimant: &str) -> bool {
+        match self.beads.show(bead).await {
+            Ok(detail) => detail.assignee.as_deref() == Some(claimant),
+            Err(_) => true,
+        }
     }
 
     /// Releases the claim of the run on `bead`: the status `open` and no
@@ -719,6 +882,13 @@ enum StartResult {
     Started(Started),
     Failed(String),
     Skipped(String),
+}
+
+/// Writes the phase `phase` of the last attempt of `entry`.
+fn enter(entry: &mut BeadEntry, phase: AttemptPhase, at: DateTime<Utc>) {
+    if let Some(attempt) = entry.history.last_mut() {
+        attempt.enter(phase, at);
+    }
 }
 
 fn not_started(start: &Start, reason: String) -> NotStarted {
@@ -859,14 +1029,17 @@ fn entry_in<'a>(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
-    use beadmux_beads::{Bead, DepKind};
-    use chrono::TimeZone;
+    use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead, dependency};
+    use beadmux_beads::{Bead, BeadsError, Comment, DepKind, NewBead, VersionInfo, WhereInfo};
+    use chrono::{TimeDelta, TimeZone};
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::delegate::outcome::ResultState;
     use crate::delegate::run::{NewRun, RunAgent, RunLimits, RunScope};
     use crate::worktree::WorktreeCounts;
+
+    type BeadsResult<T> = std::result::Result<T, BeadsError>;
 
     const CLAIMANT: &str = "Operator";
 
@@ -890,14 +1063,45 @@ mod tests {
         sent: Vec<(String, String)>,
         /// A bead that another actor claims after the read of the beads.
         steal: Option<String>,
+        /// The identities of the sessions that exist.
+        identities: BTreeMap<String, SessionIdentity>,
+        /// The seconds of the clock. Each read of the clock adds one.
+        clock: i64,
+        /// The next prompt does not get to the worker.
+        fail_send: bool,
+        /// The process stops after the next launch or the next prompt.
+        stop: bool,
     }
 
     struct FakeHost {
         beads: Arc<FakeBeadsClient>,
         state: Mutex<HostState>,
+        stopped: Notify,
     }
 
     impl FakeHost {
+        /// With [`HostState::stop`]: the action is done, and the caller
+        /// never gets the result.
+        async fn stop_here(&self) {
+            if self.change(|state| state.stop) {
+                self.stopped.notify_one();
+                std::future::pending::<()>().await;
+            }
+        }
+
+        /// A new session with the name `name`.
+        fn new_session(&self, name: &str) -> SessionIdentity {
+            let identity = SessionIdentity {
+                name: name.to_owned(),
+                started_at: Some(self.now()),
+                resume_id: None,
+            };
+            self.change(|state| {
+                state.identities.insert(name.to_owned(), identity.clone());
+            });
+            identity
+        }
+
         fn change<T>(&self, change: impl FnOnce(&mut HostState) -> T) -> T {
             change(&mut self.state.lock().unwrap())
         }
@@ -919,6 +1123,7 @@ mod tests {
 
     fn done(commit: &str) -> SessionFacts {
         SessionFacts {
+            identity: None,
             status: Some(AgentStatus::Idle),
             result: ResultState::Present,
             worktree: Some(WorktreeCounts {
@@ -932,7 +1137,82 @@ mod tests {
         }
     }
 
+    /// A beads client whose process stops after a claim.
+    struct StopAfterClaim {
+        beads: Arc<FakeBeadsClient>,
+        stopped: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl BeadsClient for StopAfterClaim {
+        async fn claim_unassigned(&self, id: &BeadId, assignee: &str) -> BeadsResult<bool> {
+            assert!(self.beads.claim_unassigned(id, assignee).await?);
+            self.stopped.notify_one();
+            std::future::pending().await
+        }
+
+        async fn list_all(&self) -> BeadsResult<Vec<Bead>> {
+            self.beads.list_all().await
+        }
+
+        async fn ready(&self) -> BeadsResult<Vec<Bead>> {
+            self.beads.ready().await
+        }
+
+        async fn where_info(&self) -> BeadsResult<WhereInfo> {
+            self.beads.where_info().await
+        }
+
+        async fn version(&self) -> BeadsResult<VersionInfo> {
+            self.beads.version().await
+        }
+
+        async fn list_some(&self, ids: &[BeadId]) -> BeadsResult<Vec<Bead>> {
+            self.beads.list_some(ids).await
+        }
+
+        async fn show(&self, id: &BeadId) -> BeadsResult<BeadDetail> {
+            self.beads.show(id).await
+        }
+
+        async fn comments(&self, id: &BeadId) -> BeadsResult<Vec<Comment>> {
+            self.beads.comments(id).await
+        }
+
+        async fn claim_all(&self, ids: &[BeadId]) -> BeadsResult<()> {
+            self.beads.claim_all(ids).await
+        }
+
+        async fn set_status_all(&self, ids: &[BeadId], status: BeadStatus) -> BeadsResult<()> {
+            self.beads.set_status_all(ids, status).await
+        }
+
+        async fn close_all(&self, ids: &[BeadId], reason: &str) -> BeadsResult<()> {
+            self.beads.close_all(ids, reason).await
+        }
+
+        async fn reopen_all(&self, ids: &[BeadId]) -> BeadsResult<()> {
+            self.beads.reopen_all(ids).await
+        }
+
+        async fn create(&self, bead: &NewBead) -> BeadsResult<BeadId> {
+            self.beads.create(bead).await
+        }
+
+        async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> BeadsResult<()> {
+            self.beads.edit(id, edit).await
+        }
+    }
+
     impl WorkerHost for FakeHost {
+        fn now(&self) -> DateTime<Utc> {
+            let seconds = self.change(|state| {
+                state.clock += 1;
+                state.clock
+            });
+            at(30) + TimeDelta::seconds(seconds)
+        }
+
         async fn live_sessions(&self) -> BTreeMap<String, String> {
             let steal = self.change(|state| state.steal.take());
             if let Some(bead) = steal {
@@ -972,37 +1252,47 @@ mod tests {
             assert_eq!(request.bead.status, BeadStatus::InProgress);
             assert_eq!(request.bead.assignee.as_deref(), Some(CLAIMANT));
             let point = request.start_point.clone();
-            self.change(|state| {
+            let identity = self.new_session(&session_of(&bead));
+            let launched = self.change(|state| {
                 state.launches.push((bead.clone(), request.attempt, point));
                 if state.fail_launch.contains(&bead) {
                     return Err("the agent exited at once".to_owned());
                 }
                 let session = session_of(&bead);
                 let facts = SessionFacts {
+                    identity: None,
                     status: Some(AgentStatus::Running),
                     result: ResultState::Missing,
                     worktree: None,
                 };
-                state.facts.insert(session.clone(), facts);
+                state.facts.insert(session, facts);
                 Ok(Launched {
-                    session,
+                    session: identity,
                     worktree: Some(PathBuf::from(format!("/repo/.bdm/worktrees/bdm-{bead}"))),
                     branch: Some(format!("bead/{bead}")),
+                    base_commit: Some("000ba5e".to_owned()),
                 })
-            })
+            });
+            self.stop_here().await;
+            launched
         }
 
         async fn facts(&self, session: &str) -> SessionFacts {
-            self.change(|state| state.facts.get(session).cloned())
-                .unwrap_or(SessionFacts {
-                    status: None,
-                    result: ResultState::Missing,
-                    worktree: None,
-                })
+            self.change(|state| {
+                let facts = state.facts.get(session).cloned();
+                SessionFacts {
+                    identity: state.identities.get(session).cloned(),
+                    ..facts.unwrap_or_else(SessionFacts::unknown)
+                }
+            })
         }
 
         async fn send(&self, session: &str, text: &str) -> std::result::Result<(), String> {
+            if self.change(|state| std::mem::take(&mut state.fail_send)) {
+                return Err("tmux failed".to_owned());
+            }
             self.change(|state| state.sent.push((session.to_owned(), text.to_owned())));
+            self.stop_here().await;
             Ok(())
         }
     }
@@ -1077,6 +1367,7 @@ mod tests {
             let host = FakeHost {
                 beads: Arc::clone(&beads),
                 state: Mutex::new(HostState::default()),
+                stopped: Notify::new(),
             };
             World {
                 _dir: dir,
@@ -1165,7 +1456,7 @@ mod tests {
         assert_eq!(entry.sessions, ["bdm-x.1"]);
         assert_eq!(entry.branch.as_deref(), Some("bead/x.1"));
         assert_eq!(report.run, world.record());
-        assert_eq!(report.started[0].worker.session, "bdm-x.1");
+        assert_eq!(report.started[0].worker.session.name, "bdm-x.1");
         // The bead of alice did not change.
         assert_eq!(world.bead("x.6").await.assignee.as_deref(), Some("alice"));
 
@@ -1321,6 +1612,7 @@ mod tests {
             .await
             .unwrap();
         let waiting = SessionFacts {
+            identity: None,
             status: Some(AgentStatus::Waiting),
             ..done("0123abc")
         };
@@ -1476,6 +1768,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let waiting = SessionFacts {
+            identity: None,
             status: Some(AgentStatus::Waiting),
             ..done("0123abc")
         };
@@ -1720,6 +2013,7 @@ mod tests {
             })
             .unwrap();
         let idle = SessionFacts {
+            identity: None,
             status: Some(AgentStatus::Idle),
             result: ResultState::Missing,
             worktree: None,
@@ -1770,5 +2064,260 @@ mod tests {
         assert!(matches!(held(&report, "x.6"), HoldReason::Owned { .. }));
         assert_eq!(held(&report, "y.9"), &HoldReason::UnknownBead);
         assert_eq!(world.host.launched(), ["x.2"]);
+    }
+
+    /// The phase, the kind and the number of each attempt.
+    fn phases(entry: &BeadEntry) -> Vec<(u8, AttemptKind, AttemptPhase)> {
+        let attempts = entry.history.iter();
+        attempts.map(|a| (a.number, a.kind, a.phase)).collect()
+    }
+
+    /// Runs `step` until `stopped`, and then drops it as a crash does.
+    async fn crash<T: std::fmt::Debug>(step: impl Future<Output = T>, stopped: &Notify) {
+        tokio::select! {
+            result = step => panic!("the step came to its end: {result:?}"),
+            () = stopped.notified() => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_the_claim_leaves_the_intent_of_the_claim() {
+        let world = World::new(1, 2);
+        let beads = StopAfterClaim {
+            beads: Arc::clone(&world.beads),
+            stopped: Notify::new(),
+        };
+        let steps = Steps {
+            beads: &beads,
+            ..world.steps()
+        };
+        crash(steps.dispatch(&world.run, &[], at(1)), &beads.stopped).await;
+
+        assert_eq!(world.bead("x.1").await.assignee.as_deref(), Some(CLAIMANT));
+        assert!(world.host.launched().is_empty());
+        let entry = world.entry("x.1");
+        let claiming = (1, AttemptKind::Start, AttemptPhase::Claiming);
+        assert_eq!(phases(&entry), [claiming]);
+        assert_eq!((entry.state, entry.attempts), (BeadState::Running, 0));
+        assert!(entry.open_attempt().is_some_and(|a| a.phase.is_intent()));
+        // The intent is not success, and no dispatch starts the bead again.
+        assert!(matches!(
+            world.verify("x.1", passed("0123abc")).await,
+            Err(DelegateError::NotReady { .. })
+        ));
+        assert!(world.dispatch().await.started.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_the_launch_leaves_the_intent_of_the_launch() {
+        let world = World::new(1, 2);
+        world.host.change(|state| state.stop = true);
+        let steps = world.steps();
+        crash(steps.dispatch(&world.run, &[], at(1)), &world.host.stopped).await;
+
+        assert_eq!(world.host.launched(), ["x.1"]);
+        let entry = world.entry("x.1");
+        let launching = (1, AttemptKind::Start, AttemptPhase::Launching);
+        assert_eq!(phases(&entry), [launching]);
+        assert_eq!((entry.state, entry.attempts), (BeadState::Running, 1));
+        assert_eq!((&entry.session, entry.identity()), (&None, None));
+        let attempt = entry.open_attempt().unwrap();
+        assert!(attempt.phase.is_intent());
+        assert_eq!(attempt.session, None);
+        // The worker started after the intent.
+        let worker = world.host.facts("bdm-x.1").await.identity.unwrap();
+        assert!(worker.started_at.unwrap() > attempt.phase_at);
+        // Also with a complete result, the intent is not success.
+        world.worker_completes("x.1", "0123abc").await;
+        assert!(matches!(
+            world.verify("x.1", passed("0123abc")).await,
+            Err(DelegateError::NotReady { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_the_prompt_leaves_the_intent_and_the_counted_attempt() {
+        let world = World::new(1, 2);
+        world.dispatch().await;
+        world.worker_completes("x.1", "0123abc").await;
+        world.verify("x.1", Checks::Failed).await.unwrap();
+        world.host.change(|state| state.stop = true);
+        let steps = world.steps();
+        crash(
+            steps.retry(&world.run, "x.1", "Fix it.", at(3)),
+            &world.host.stopped,
+        )
+        .await;
+
+        assert_eq!(world.host.change(|state| state.sent.len()), 1);
+        let entry = world.entry("x.1");
+        let started = (1, AttemptKind::Start, AttemptPhase::Launched);
+        let prompting = (2, AttemptKind::Retry, AttemptPhase::Prompting);
+        assert_eq!(phases(&entry), [started, prompting]);
+        assert_eq!((entry.state, entry.attempts), (BeadState::Running, 2));
+        assert!(entry.open_attempt().is_some_and(|a| a.phase.is_intent()));
+        // The attempt counts, so the limit holds after the crash.
+        world.host.change(|state| state.stop = false);
+        let retry = steps.retry(&world.run, "x.1", "More.", at(4)).await;
+        assert_eq!(retry.unwrap(), RetryReport::Escalated { attempts: 2 });
+    }
+
+    #[tokio::test]
+    async fn two_attempts_keep_their_session_their_commits_and_their_check() {
+        let world = World::new(1, 2);
+        world.dispatch().await;
+        world.worker_completes("x.1", "0123abc").await;
+        world.verify("x.1", Checks::Failed).await.unwrap();
+        // bdm finds the session id of the agent after the start.
+        world.host.change(|state| {
+            let session = state.identities.get_mut("bdm-x.1").unwrap();
+            session.resume_id = Some("ses_1".to_owned());
+        });
+        let steps = world.steps();
+        steps
+            .retry(&world.run, "x.1", "Fix it.", at(3))
+            .await
+            .unwrap();
+        world.worker_completes("x.1", "0456def").await;
+        world.verify("x.1", passed("0456def")).await.unwrap();
+
+        let entry = world.entry("x.1");
+        let [first, second] = entry.history.as_slice() else {
+            panic!("{entry:?}");
+        };
+        assert_eq!((first.number, first.kind), (1, AttemptKind::Start));
+        assert_eq!(first.phase, AttemptPhase::Launched);
+        assert_eq!(first.base_commit.as_deref(), Some("000ba5e"));
+        assert_eq!(first.result_commit.as_deref(), Some("0123abc"));
+        let check = |outcome| Some(AttemptCheck { outcome, at: at(2) });
+        assert_eq!(first.check, check(CheckOutcome::Failed));
+        assert_eq!((second.number, second.kind), (2, AttemptKind::Retry));
+        assert_eq!(second.phase, AttemptPhase::Prompted);
+        assert_eq!(second.base_commit.as_deref(), Some("0123abc"));
+        assert_eq!(second.result_commit.as_deref(), Some("0456def"));
+        assert_eq!(second.check, check(CheckOutcome::Passed));
+        for attempt in [first, second] {
+            assert_eq!(attempt.branch.as_deref(), Some("bead/x.1"));
+            assert_eq!(attempt.worktree, entry.worktree);
+        }
+        let (one, two) = (
+            first.session.as_ref().unwrap(),
+            second.session.as_ref().unwrap(),
+        );
+        assert!(one.is_same(two));
+        assert_eq!(one.resume_id, None);
+        assert_eq!(two.resume_id.as_deref(), Some("ses_1"));
+        assert_eq!(entry.open_attempt(), None);
+    }
+
+    #[tokio::test]
+    async fn a_later_session_with_the_name_of_a_worker_is_not_the_worker() {
+        let world = World::new(1, 3);
+        world.dispatch().await;
+        world.worker_completes("x.1", "0123abc").await;
+        let before = world.record();
+        let old = before.beads["x.1"].identity().unwrap();
+        // The operator removed the worker, and a new session has its name.
+        let new = world.host.new_session("bdm-x.1");
+        assert_eq!(old.name, new.name);
+        assert!(!old.is_same(&new));
+        match world.verify("x.1", passed("0123abc")).await {
+            Err(DelegateError::NotReady { outcome, .. }) => {
+                assert_eq!(outcome, "the bead has no worker session");
+            }
+            other => panic!("{other:?}"),
+        }
+        let steps = world.steps();
+        assert!(matches!(
+            steps.retry(&world.run, "x.1", "More.", at(3)).await,
+            Err(DelegateError::WorkerNotIdle { .. })
+        ));
+        assert!(world.host.change(|state| state.sent.is_empty()));
+        let status = steps.status(&world.run).await.unwrap();
+        assert_eq!(status.workers[0].status, None);
+        assert_eq!(world.record(), before);
+    }
+
+    #[tokio::test]
+    async fn a_retry_of_an_old_entry_records_the_session_that_gets_the_prompt() {
+        let world = World::new(1, 3);
+        world.dispatch().await;
+        world.host.finish("x.1", done("0123abc"));
+        // A record of version 1 has no attempts.
+        world
+            .store
+            .update(&world.run, at(2), |record| {
+                record.beads.get_mut("x.1").unwrap().history.clear();
+                Ok(())
+            })
+            .unwrap();
+        assert!(!world.entry("x.1").identity().unwrap().is_known());
+        let steps = world.steps();
+        steps
+            .retry(&world.run, "x.1", "More.", at(3))
+            .await
+            .unwrap();
+        let entry = world.entry("x.1");
+        let prompted = (2, AttemptKind::Retry, AttemptPhase::Prompted);
+        assert_eq!(phases(&entry), [prompted]);
+        assert_eq!(entry.identity(), world.host.facts("bdm-x.1").await.identity);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_fails_counts_no_attempt_and_stays_in_the_history() {
+        let world = World::new(1, 2);
+        world.dispatch().await;
+        world.worker_completes("x.1", "0123abc").await;
+        let note = Some("A test fails.".to_owned());
+        let steps = world.steps();
+        steps
+            .verify(&world.run, "x.1", Checks::Failed, note.clone(), at(2))
+            .await
+            .unwrap();
+        world.host.change(|state| state.fail_send = true);
+        assert!(matches!(
+            steps.retry(&world.run, "x.1", "Fix it.", at(3)).await,
+            Err(DelegateError::Send { .. })
+        ));
+        let entry = world.entry("x.1");
+        assert_eq!((entry.state, entry.attempts), (BeadState::Failed, 1));
+        assert_eq!(entry.note, note);
+        let started = (1, AttemptKind::Start, AttemptPhase::Launched);
+        let failed = (2, AttemptKind::Retry, AttemptPhase::Failed);
+        assert_eq!(phases(&entry), [started, failed]);
+        assert_eq!(entry.open_attempt(), None);
+
+        let sent = steps.retry(&world.run, "x.1", "Fix it.", at(4)).await;
+        assert!(matches!(
+            sent.unwrap(),
+            RetryReport::Sent { attempt: 2, .. }
+        ));
+        let prompted = (2, AttemptKind::Retry, AttemptPhase::Prompted);
+        assert_eq!(phases(&world.entry("x.1")), [started, failed, prompted]);
+    }
+
+    #[tokio::test]
+    async fn a_claim_with_an_error_keeps_its_intent_only_when_it_is_possibly_done() {
+        let error = || BeadsError::Timeout {
+            command: "bd update".to_owned(),
+            timeout: std::time::Duration::from_secs(30),
+        };
+        // bd shows that the bead is free: the run did nothing.
+        let world = World::new(1, 2);
+        world.beads.fail_next(FakeOp::ClaimUnassigned, error());
+        let report = world.dispatch().await;
+        assert!(report.skipped[0].reason.starts_with("cannot claim"));
+        assert!(world.record().beads.is_empty());
+
+        // bd does not answer: the claim is possibly done.
+        world.beads.fail_next(FakeOp::ClaimUnassigned, error());
+        world.beads.fail_next(FakeOp::Show, error());
+        let report = world.dispatch().await;
+        assert!(report.skipped[0].reason.ends_with(CLAIM_UNKNOWN));
+        let entry = world.entry("x.1");
+        let claiming = (1, AttemptKind::Start, AttemptPhase::Claiming);
+        assert_eq!(phases(&entry), [claiming]);
+        assert_eq!(entry.note.as_ref(), Some(&report.skipped[0].reason));
+        assert!(world.host.launched().is_empty());
     }
 }

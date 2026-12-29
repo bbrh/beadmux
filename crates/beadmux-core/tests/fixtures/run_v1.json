@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "id": "run-0123abcd",
+  "mode": "implement",
+  "state": "active",
+  "goal": "Make the parser faster.",
+  "scope": {
+    "epic": "x",
+    "beads": [
+      "y.7"
+    ]
+  },
+  "limits": {
+    "max_workers": 2,
+    "max_attempts": 3
+  },
+  "coordinator": {
+    "agent": "claude",
+    "model": null,
+    "effort": null
+  },
+  "coordinator_session": "bdm-root-repo",
+  "worker": {
+    "agent": "codex",
+    "model": "m",
+    "effort": "high"
+  },
+  "claimant": "Operator",
+  "project_root": "/repo",
+  "created_at": "2026-12-20T10:00:00Z",
+  "updated_at": "2026-12-20T10:07:00Z",
+  "ended_at": null,
+  "note": "A note.",
+  "beads": {
+    "x.1": {
+      "state": "running",
+      "attempts": 2,
+      "session": "bdm-x_1",
+      "sessions": [
+        "bdm-x_1"
+      ],
+      "worktree": "/repo/.bdm/worktrees/bdm-x_1",
+      "branch": "bead/x.1",
+      "commit": null,
+      "note": null,
+      "updated_at": "2026-12-20T10:05:00Z"
+    },
+    "x.2": {
+      "state": "escalated",
+      "attempts": 1,
+      "session": "bdm-x_2",
+      "sessions": [
+        "bdm-x_2"
+      ],
+      "worktree": "/repo/.bdm/worktrees/bdm-x_2",
+      "branch": "bead/x.2",
+      "commit": null,
+      "note": "Which parser?",
+      "updated_at": "2026-12-20T10:07:00Z"
+    }
+  },
+  "applied": {
+    "parser": "x.1"
+  }
+}
