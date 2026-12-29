@@ -45,7 +45,7 @@ use super::deliver::DeliverPart;
 use super::git_facts::{GitFacts, GitQuery};
 use super::handoff::one_line;
 use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
-use super::reconcile::SeenSession;
+use super::reconcile::{Finding, SeenSession, UnknownFact, given_at};
 use super::run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, CheckOutcome, RunMode,
     RunRecord, RunState, RunStore, SessionIdentity, StepLock,
@@ -416,11 +416,14 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// commit of the session branch must be the commit of the check: a
     /// branch can get a commit after the coordinator examined it. Else the
     /// result is [`DelegateError::CommitChanged`], and nothing changes.
-    /// Then the bead is verified with this commit.
+    /// Then the bead is verified with this commit. A result that is older
+    /// than the last start or prompt gives [`DelegateError::NotReady`].
     ///
     /// [`Checks::Failed`] gives the state `failed`. A bead that the worker
     /// closed gets the status `in_progress` again, so `bd` does not show
-    /// success.
+    /// success. The bead of another person does not change in `bd`. A start
+    /// that stopped before its end has no result: a failed check of it gives
+    /// [`DelegateError::Refused`], because its worker possibly lives.
     pub async fn verify(
         &self,
         id: &str,
@@ -433,6 +436,26 @@ impl<H: WorkerHost> Steps<'_, H> {
         check_implement(&run)?;
         check_not_ended(&run)?;
         let entry = entry_in(&run, bead, &[BeadState::Running], "verify")?;
+        let stopped = entry.open_attempt().map(|attempt| attempt.phase);
+        if let Some(phase) = stopped.filter(|phase| *phase != AttemptPhase::Prompting) {
+            let reason = format!(
+                "a step stopped in the phase {}. The operator recovers it first with `bdm \
+                 delegate recover`",
+                phase.as_str()
+            );
+            let bead = bead.to_owned();
+            return Err(match checks {
+                Checks::Passed { .. } => DelegateError::NotReady {
+                    bead,
+                    outcome: reason,
+                },
+                Checks::Failed => DelegateError::Refused {
+                    bead,
+                    step: "verify",
+                    reason,
+                },
+            });
+        }
         let bead_id = BeadId::new(bead);
         let detail = self.beads.show(&bead_id).await?;
         let facts = self.worker_facts(entry).await;
@@ -440,6 +463,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let head = facts
             .as_ref()
             .and_then(|facts| facts.worktree.as_ref()?.head.clone());
+        let result_at = facts.as_ref().and_then(|facts| facts.result_at);
         let outcome = classify(&WorkerFacts::of(facts, detail.status));
         let check = move |entry: &mut BeadEntry, outcome, head| {
             // A failed attempt has no result.
@@ -456,6 +480,14 @@ impl<H: WorkerHost> Steps<'_, H> {
         };
         match checks {
             Checks::Passed { commit: reviewed } => {
+                if let WorkerOutcome::ReadyForCheck { .. } = &outcome
+                    && let Some(problem) = old_result(entry, result_at)
+                {
+                    return Err(DelegateError::NotReady {
+                        bead: bead.to_owned(),
+                        outcome: problem.to_string(),
+                    });
+                }
                 let commit = checked_commit(bead, &outcome, &reviewed)?;
                 let stored = commit.clone();
                 self.change_entry(id, bead, now, move |entry| {
@@ -473,7 +505,9 @@ impl<H: WorkerHost> Steps<'_, H> {
                 })
             }
             Checks::Failed => {
-                self.reopen(&bead_id, detail.status).await?;
+                if other_person(&run, &detail).is_none() {
+                    self.reopen(&bead_id, detail.status).await?;
+                }
                 self.change_entry(id, bead, now, move |entry| {
                     entry.state = BeadState::Failed;
                     check(entry, CheckOutcome::Failed, head);
@@ -496,7 +530,8 @@ impl<H: WorkerHost> Steps<'_, H> {
     ///
     /// A bead that had all attempts gets no prompt: it becomes escalated
     /// ([`RetryReport::Escalated`]). A plan run, a paused run and an ended
-    /// run give an error.
+    /// run give an error. A bead that another person has gives
+    /// [`DelegateError::Refused`].
     pub async fn retry(
         &self,
         id: &str,
@@ -521,6 +556,14 @@ impl<H: WorkerHost> Steps<'_, H> {
                 bead: bead.to_owned(),
             });
         };
+        let detail = self.beads.show(&BeadId::new(bead)).await?;
+        if let Some(other) = other_person(&run, &detail) {
+            return Err(DelegateError::Refused {
+                bead: bead.to_owned(),
+                step: "retry",
+                reason: format!("{other} has the bead"),
+            });
+        }
         let facts = self.worker_facts(entry).await;
         let facts = facts.unwrap_or_else(SessionFacts::unknown);
         if facts.status != Some(AgentStatus::Idle) {
@@ -1143,6 +1186,24 @@ pub(super) fn checked_commit(
     Ok(commit.clone())
 }
 
+/// The assignee of `bead` when it is not the claimant of `run`.
+fn other_person<'a>(run: &RunRecord, bead: &'a BeadDetail) -> Option<&'a str> {
+    let assignee = bead.assignee.as_deref().filter(|a| !a.trim().is_empty());
+    assignee.filter(|assignee| *assignee != run.claimant)
+}
+
+/// The problem of a result file from the time `result_at`: it must be newer
+/// than the last work that the run gave to the worker. An entry of version 1
+/// does not have the time of this work.
+fn old_result(entry: &BeadEntry, result_at: Option<DateTime<Utc>>) -> Option<Finding> {
+    let Some(result_at) = result_at else {
+        return Some(Finding::Unknown(UnknownFact::Result));
+    };
+    given_at(entry)
+        .is_some_and(|given_at| result_at < given_at)
+        .then_some(Finding::StaleResult)
+}
+
 /// The entry of `bead` when its state is one of `states`.
 fn entry_in<'a>(
     run: &'a RunRecord,
@@ -1169,18 +1230,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead, dependency};
-    use beadmux_beads::{
-        Bead, BeadEdit, BeadsError, Comment, DepKind, NewBead, VersionInfo, WhereInfo,
-    };
+    use beadmux_beads::{Bead, BeadEdit, BeadsError, DepKind};
     use chrono::{TimeDelta, TimeZone};
     use tokio::sync::Notify;
 
     use super::*;
+    use crate::delegate::fixture::{Bd, Machine, Point, Stop};
     use crate::delegate::outcome::ResultState;
     use crate::delegate::run::{NewRun, RunAgent, RunLimits, RunScope};
     use crate::worktree::WorktreeCounts;
-
-    type BeadsResult<T> = std::result::Result<T, BeadsError>;
 
     const CLAIMANT: &str = "Operator";
 
@@ -1256,6 +1314,10 @@ mod tests {
         /// The worker of `bead` ends its turn: the status and the facts of
         /// a complete result, or of a result with a problem.
         fn finish(&self, bead: &str, facts: SessionFacts) {
+            let facts = SessionFacts {
+                result_at: Some(self.now()),
+                ..facts
+            };
             self.change(|state| state.facts.insert(session_of(bead), facts));
         }
     }
@@ -1278,73 +1340,6 @@ mod tests {
                 head: Some(commit.to_owned()),
                 outside: None,
             }),
-        }
-    }
-
-    /// A beads client whose process stops after a claim.
-    struct StopAfterClaim {
-        beads: Arc<FakeBeadsClient>,
-        stopped: Notify,
-    }
-
-    #[async_trait::async_trait]
-    impl BeadsClient for StopAfterClaim {
-        async fn claim_unassigned(&self, id: &BeadId, assignee: &str) -> BeadsResult<bool> {
-            assert!(self.beads.claim_unassigned(id, assignee).await?);
-            self.stopped.notify_one();
-            std::future::pending().await
-        }
-
-        async fn list_all(&self) -> BeadsResult<Vec<Bead>> {
-            self.beads.list_all().await
-        }
-
-        async fn ready(&self) -> BeadsResult<Vec<Bead>> {
-            self.beads.ready().await
-        }
-
-        async fn where_info(&self) -> BeadsResult<WhereInfo> {
-            self.beads.where_info().await
-        }
-
-        async fn version(&self) -> BeadsResult<VersionInfo> {
-            self.beads.version().await
-        }
-
-        async fn list_some(&self, ids: &[BeadId]) -> BeadsResult<Vec<Bead>> {
-            self.beads.list_some(ids).await
-        }
-
-        async fn show(&self, id: &BeadId) -> BeadsResult<BeadDetail> {
-            self.beads.show(id).await
-        }
-
-        async fn comments(&self, id: &BeadId) -> BeadsResult<Vec<Comment>> {
-            self.beads.comments(id).await
-        }
-
-        async fn claim_all(&self, ids: &[BeadId]) -> BeadsResult<()> {
-            self.beads.claim_all(ids).await
-        }
-
-        async fn set_status_all(&self, ids: &[BeadId], status: BeadStatus) -> BeadsResult<()> {
-            self.beads.set_status_all(ids, status).await
-        }
-
-        async fn close_all(&self, ids: &[BeadId], reason: &str) -> BeadsResult<()> {
-            self.beads.close_all(ids, reason).await
-        }
-
-        async fn reopen_all(&self, ids: &[BeadId]) -> BeadsResult<()> {
-            self.beads.reopen_all(ids).await
-        }
-
-        async fn create(&self, bead: &NewBead) -> BeadsResult<BeadId> {
-            self.beads.create(bead).await
-        }
-
-        async fn edit(&self, id: &BeadId, edit: &BeadEdit) -> BeadsResult<()> {
-            self.beads.edit(id, edit).await
         }
     }
 
@@ -2306,15 +2301,18 @@ mod tests {
     #[tokio::test]
     async fn a_stop_after_the_claim_leaves_the_intent_of_the_claim() {
         let world = World::new(1, 2);
-        let beads = StopAfterClaim {
-            beads: Arc::clone(&world.beads),
-            stopped: Notify::new(),
-        };
+        let machine = Machine::new();
+        let beads = Bd::new(Arc::clone(&world.beads), Arc::clone(&machine));
         let steps = Steps {
             beads: &beads,
             ..world.steps()
         };
-        crash(steps.dispatch(&world.run, &[], at(1)), &beads.stopped).await;
+        machine
+            .crash(
+                Stop::After(Point::Claim),
+                steps.dispatch(&world.run, &[], at(1)),
+            )
+            .await;
 
         assert_eq!(world.bead("x.1").await.assignee.as_deref(), Some(CLAIMANT));
         assert!(world.host.launched().is_empty());

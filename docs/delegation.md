@@ -395,7 +395,8 @@ facts are true:
 
 - The worker session is idle or exited without an error. It does not show
   a dialog.
-- The result file of the worker exists and has text.
+- The result file of the worker exists and has text, and it is newer than the
+  last start or prompt of the worker.
 - The bead is closed in `bd`.
 - The worktree has no change that is not committed.
 - The session branch has one or more commits that are not in the base
@@ -413,14 +414,16 @@ the field `head` of its bead.
 
 `--checks failed` gives the state `failed`. When the worker closed the
 bead, `bdm` sets the status `in_progress` again, so `bd` does not show a
-success.
+success. `bdm` does not change a bead that another person has. When the start
+of the worker stopped before its end, `verify` refuses the bead: recover it
+first with `bdm delegate recover`.
 
 ### Retry and escalation
 
 `bdm delegate retry` sends a follow-up prompt to the idle worker of a bead
 and counts one attempt. The first start also counts one attempt. When the
 bead had `max_attempts` attempts, the worker gets no prompt and the bead
-gets the state `escalated`.
+gets the state `escalated`. A bead that another person has gets no prompt.
 
 The run record identifies a worker by its session name and its start time.
 When you remove a worker and another session gets its name, that session is

@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use beadmux_beads::{Bead, BeadStatus};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use super::dispatch::{Steps, WorkerHost};
 use super::git_facts::{BranchFact, GitFacts, GitQuery, Relation, TreeFact};
@@ -36,6 +36,9 @@ use super::run::{
 use super::{DelegateError, Result};
 use crate::decisions::{DeliveryState, Record, State};
 use crate::session::model::{AgentStatus, Worktree};
+
+/// `bd` stores its times in full seconds, and it can round them up.
+pub(super) const BD_CLOCK: Duration = Duration::seconds(1);
 
 /// One agent session of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -946,7 +949,7 @@ fn classify_verified(input: &BeadInput<'_>, bead: &Bead) -> Finding {
         });
     }
     let check = last_work(entry).and_then(|attempt| attempt.check);
-    let verified_at = check.map_or(entry.updated_at, |check| check.at);
+    let verified_at = check.map_or(entry.updated_at, |check| check.at) + BD_CLOCK;
     if bead.updated_at > verified_at || bead.closed_at.is_some_and(|at| at > verified_at) {
         return changed(VerifiedChange::Bead);
     }
@@ -1016,6 +1019,9 @@ fn classify_work(input: &BeadInput<'_>, bead: &Bead, worker: Option<&SeenSession
     };
     if last_work(entry).is_some_and(|attempt| attempt.check.is_some()) {
         return match result {
+            // The check did not know the commit, for example of a worker
+            // without a session record.
+            Relation::NotAsked if is_gone && checked_commit(entry).is_none() => gone,
             Relation::NotAsked | Relation::Unreadable => unknown(UnknownFact::ResultCommit),
             Relation::Lost => {
                 Finding::BranchChanged(BranchChange::ResultLost { head: head.clone() })
@@ -1079,7 +1085,7 @@ fn classify_work(input: &BeadInput<'_>, bead: &Bead, worker: Option<&SeenSession
 
 /// The time when the worker got its last work. A result that is older is a
 /// result of earlier work.
-fn given_at(entry: &BeadEntry) -> Option<DateTime<Utc>> {
+pub(super) fn given_at(entry: &BeadEntry) -> Option<DateTime<Utc>> {
     let attempt = last_work(entry)?;
     match attempt.kind {
         AttemptKind::Start => attempt.session.as_ref()?.started_at,

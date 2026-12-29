@@ -34,6 +34,11 @@ pub mod select;
 pub mod start_point;
 mod text;
 
+#[cfg(test)]
+mod faults;
+#[cfg(test)]
+mod fixture;
+
 use std::path::PathBuf;
 
 use beadmux_beads::BeadsError;

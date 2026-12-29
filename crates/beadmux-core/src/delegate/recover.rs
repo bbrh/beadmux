@@ -19,7 +19,7 @@
 //!   two coordinators or two workers.
 
 use beadmux_beads::{BeadDetail, BeadId, BeadStatus};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 
 use super::dispatch::{
     AdoptRequest, Launched, RestartRequest, Started, Steps, WorkerHost, check_can_start,
@@ -27,17 +27,14 @@ use super::dispatch::{
 };
 use super::git_facts::BranchFact;
 use super::reconcile::{
-    BeadReport, CoordinatorFinding, Finding, InterruptedWorker, SeenSession, check_recoverable,
-    start_commit, unrecorded,
+    BD_CLOCK, BeadReport, CoordinatorFinding, Finding, InterruptedWorker, SeenSession,
+    check_recoverable, start_commit, unrecorded,
 };
 use super::run::{Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, RunRecord, StepLock};
 use super::select::{HoldReason, overlap};
 use super::start_point::StartPoint;
 use super::{DelegateError, Result};
 use crate::worktree::default_branch;
-
-/// `bd` stores its times in full seconds, and it can round them up.
-const BD_CLOCK: Duration = Duration::seconds(1);
 
 /// The result of [`Steps::settle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,6 +454,7 @@ impl<H: WorkerHost> Steps<'_, H> {
     ///   worktree and the branch stay.
     /// - A prompt counts as sent, because the worker possibly has it.
     /// - A bead that another person has becomes escalated.
+    /// - An escalated bead stays escalated with its note and its claim.
     ///
     /// A session that is possibly the worker gives [`DelegateError::Refused`].
     pub async fn settle(&self, id: &str, bead: &str, seen: &Finding) -> Result<Settled> {
@@ -506,6 +504,15 @@ impl<H: WorkerHost> Steps<'_, H> {
                 settle_other(entry, assignee)
             }
             _ => return Err(refuse(seen.to_string())),
+        };
+        let outcome = match entry.state {
+            BeadState::Escalated => Outcome {
+                state: BeadState::Escalated,
+                release: false,
+                note: entry.note.clone().or(outcome.note),
+                ..outcome
+            },
+            _ => outcome,
         };
         if outcome.release && !self.beads.release_claim(&bead_id, &run.claimant).await? {
             return Err(DelegateError::StateChanged {
@@ -645,455 +652,18 @@ fn settle_other(entry: &BeadEntry, assignee: &str) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-
-    use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
+    use beadmux_beads::fake::FakeOp;
     use beadmux_beads::{Bead, BeadEdit, BeadsClient, BeadsError};
     use chrono::TimeDelta;
-    use tokio::sync::Notify;
 
     use super::*;
     use crate::delegate::caller::StepCaller;
-    use crate::delegate::dispatch::{Checks, RestartError, WorkerRequest, handoff, pause, resume};
-    use crate::delegate::git_facts::{GitFacts, GitQuery, read_git_facts};
-    use crate::delegate::outcome::{ResultState, SessionFacts};
-    use crate::delegate::run::{
-        AttemptCheck, CheckOutcome, NewRun, RunAgent, RunLimits, RunMode, RunScope, RunStore,
-        SessionIdentity,
+    use crate::delegate::dispatch::{Checks, handoff, pause, resume};
+    use crate::delegate::fixture::{
+        BEAD, CLAIMANT, COORDINATOR, WORKER, World, claimed, git, session,
     };
-    use crate::delegate::select::Prerequisite;
-    use crate::delegate::start_point::StartPointError;
-    use crate::session::model::{AgentStatus, Worktree};
-    use crate::worktree;
-
-    type HostResult<T> = std::result::Result<T, String>;
-
-    const CLAIMANT: &str = "Operator";
-    const BEAD: &str = "x-1";
-    const WORKER: &str = "bdm-x-1";
-    const COORDINATOR: &str = "bdm-root-repo";
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.email=test@example.com", "-c", "user.name=test"])
-            .args(args)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .output()
-            .unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "git {args:?}: {error}");
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    }
-
-    /// The machine: a real repository, and sessions that exist only here.
-    struct Host {
-        repo: PathBuf,
-        sessions: Mutex<Vec<SeenSession>>,
-        /// The names of the sessions that this host started.
-        starts: Mutex<Vec<String>>,
-        fail_start: Mutex<Option<String>>,
-        exits_at_once: Mutex<bool>,
-        /// The process stops after the next start.
-        stop: Mutex<bool>,
-        stopped: Notify,
-        adoption: Mutex<HostResult<()>>,
-    }
-
-    impl Host {
-        fn add(&self, name: &str, bead: &str, tree: Option<Worktree>) -> SessionIdentity {
-            let identity = SessionIdentity {
-                name: name.to_owned(),
-                started_at: Some(Utc::now()),
-                resume_id: None,
-            };
-            let is_worker = !bead.is_empty();
-            let mut sessions = self.sessions.lock().unwrap();
-            sessions.retain(|session| session.identity.name != name);
-            sessions.push(SeenSession {
-                identity: identity.clone(),
-                bead: bead.to_owned(),
-                owner: is_worker.then(|| COORDINATOR.to_owned()),
-                status: AgentStatus::Running,
-                in_tmux: true,
-                ended_at: None,
-                worktree: tree,
-                is_review: false,
-            });
-            identity
-        }
-
-        /// Starts a session as a real host does, with the faults of a test.
-        async fn start(
-            &self,
-            name: &str,
-            bead: &str,
-            tree: Option<Worktree>,
-        ) -> HostResult<SessionIdentity> {
-            if let Some(reason) = self.fail_start.lock().unwrap().take() {
-                return Err(reason);
-            }
-            let identity = self.add(name, bead, tree);
-            self.starts.lock().unwrap().push(name.to_owned());
-            if *self.stop.lock().unwrap() {
-                self.stopped.notify_one();
-                std::future::pending::<()>().await;
-            }
-            Ok(identity)
-        }
-
-        fn change(&self, name: &str, change: impl FnOnce(&mut SeenSession)) {
-            let mut sessions = self.sessions.lock().unwrap();
-            let found = sessions.iter_mut().find(|s| s.identity.name == name);
-            change(found.unwrap());
-        }
-
-        fn starts(&self) -> Vec<String> {
-            self.starts.lock().unwrap().clone()
-        }
-    }
-
-    impl WorkerHost for Host {
-        async fn live_sessions(&self) -> BTreeMap<String, String> {
-            BTreeMap::new()
-        }
-
-        async fn start_point(
-            &self,
-            _bead: &str,
-            _after: &[Prerequisite],
-        ) -> std::result::Result<StartPoint, StartPointError> {
-            Ok(StartPoint::Base)
-        }
-
-        async fn launch(&self, request: WorkerRequest<'_>) -> HostResult<Launched> {
-            let bead = request.bead.id.as_str();
-            let session = self.start(&format!("bdm-{bead}"), bead, None).await?;
-            Ok(Launched {
-                session,
-                worktree: None,
-                branch: None,
-                base_commit: None,
-            })
-        }
-
-        async fn restart(
-            &self,
-            request: RestartRequest<'_>,
-        ) -> std::result::Result<Launched, RestartError> {
-            let failed = |reason| RestartError {
-                reason,
-                session: None,
-            };
-            let tree = Worktree {
-                path: request.worktree.to_path_buf(),
-                branch: request.branch.to_owned(),
-                chosen: false,
-            };
-            let reused = worktree::reuse(&self.repo, &tree, request.head).await;
-            reused.map_err(|error| failed(error.to_string()))?;
-            let started = self.start(&request.gone.name, request.bead.id.as_str(), Some(tree));
-            let session = started.await.map_err(failed)?;
-            if *self.exits_at_once.lock().unwrap() {
-                self.change(&session.name, |s| s.in_tmux = false);
-                return Err(RestartError {
-                    reason: "the agent exited at once".to_owned(),
-                    session: Some(session),
-                });
-            }
-            Ok(Launched {
-                session,
-                worktree: Some(request.worktree.to_path_buf()),
-                branch: Some(request.branch.to_owned()),
-                base_commit: None,
-            })
-        }
-
-        async fn check_adoption(&self, request: AdoptRequest<'_>) -> HostResult<Launched> {
-            self.adoption.lock().unwrap().clone()?;
-            let sessions = self.sessions.lock().unwrap();
-            let found = sessions
-                .iter()
-                .find(|s| s.identity.is_same(request.session));
-            let tree = found.and_then(|s| s.worktree.clone()).unwrap();
-            Ok(Launched {
-                session: request.session.clone(),
-                worktree: Some(tree.path),
-                branch: Some(tree.branch),
-                base_commit: Some("000ba5e".to_owned()),
-            })
-        }
-
-        async fn start_coordinator(&self, run: &RunRecord) -> HostResult<SessionIdentity> {
-            let name = format!("{COORDINATOR}-{}", run.replaced.len() + 2);
-            self.start(&name, "", None).await
-        }
-
-        async fn exited_at_once(&self, name: &str) -> Option<String> {
-            let exits = *self.exits_at_once.lock().unwrap();
-            exits.then(|| {
-                self.change(name, |s| s.in_tmux = false);
-                "exited (1)".to_owned()
-            })
-        }
-
-        async fn facts(&self, session: &str) -> SessionFacts {
-            let sessions = self.sessions.lock().unwrap();
-            let found = sessions.iter().find(|s| s.identity.name == session);
-            SessionFacts {
-                identity: found.map(|s| s.identity.clone()),
-                status: found.map(|s| s.status),
-                result: ResultState::Missing,
-                result_at: None,
-                worktree: None,
-            }
-        }
-
-        async fn sessions(&self) -> Option<Vec<SeenSession>> {
-            Some(self.sessions.lock().unwrap().clone())
-        }
-
-        async fn git_facts(&self, queries: &[GitQuery]) -> Vec<GitFacts> {
-            read_git_facts(&self.repo, queries).await
-        }
-
-        async fn send(&self, session: &str, _text: &str) -> HostResult<()> {
-            panic!("a prompt for {session}")
-        }
-    }
-
-    struct World {
-        _dir: tempfile::TempDir,
-        store: RunStore,
-        beads: FakeBeadsClient,
-        host: Host,
-        id: String,
-        tree: Worktree,
-    }
-
-    impl World {
-        /// A run after a reboot: its coordinator and its worker on `x-1` are
-        /// gone. The worktree of the worker has a commit, an edit and a new
-        /// file.
-        fn new() -> World {
-            let dir = tempfile::tempdir().unwrap();
-            let base = std::fs::canonicalize(dir.path()).unwrap();
-            let repo = base.join("repo");
-            std::fs::create_dir(&repo).unwrap();
-            git(&repo, &["init", "-q", "-b", "main"]);
-            std::fs::write(repo.join("a.txt"), "one\n").unwrap();
-            git(&repo, &["add", "a.txt"]);
-            git(&repo, &["commit", "-q", "-m", "init"]);
-            let start = git(&repo, &["rev-parse", "HEAD"]);
-            let tree = Worktree {
-                path: repo.join(".bdm/worktrees/bdm-x-1"),
-                branch: "bead/x-1".to_owned(),
-                chosen: false,
-            };
-            let path = tree.path.to_str().unwrap();
-            git(
-                &repo,
-                &["worktree", "add", "-q", "-b", "bead/x-1", path, "main"],
-            );
-            std::fs::write(tree.path.join("b.txt"), "commit\n").unwrap();
-            git(&tree.path, &["add", "b.txt"]);
-            git(&tree.path, &["commit", "-q", "-m", "work"]);
-            std::fs::write(tree.path.join("a.txt"), "edit\n").unwrap();
-            std::fs::write(tree.path.join("new.txt"), "new\n").unwrap();
-
-            let store = RunStore::new(base.join("runs"));
-            let new = NewRun {
-                mode: RunMode::Implement,
-                source_run: None,
-                goal: "Do it.".to_owned(),
-                scope: RunScope {
-                    epic: None,
-                    beads: vec![BEAD.to_owned(), "x-2".to_owned()],
-                },
-                limits: RunLimits {
-                    max_workers: 1,
-                    max_attempts: 2,
-                },
-                coordinator: RunAgent::default(),
-                worker: RunAgent::default(),
-                claimant: CLAIMANT.to_owned(),
-                project_root: repo.clone(),
-            };
-            let long_ago = Utc::now() - TimeDelta::hours(2);
-            let id = store.create(new, long_ago).unwrap().id;
-            let identity = |name: &str| SessionIdentity {
-                name: name.to_owned(),
-                started_at: Some(long_ago + TimeDelta::minutes(1)),
-                resume_id: None,
-            };
-            let mut entry = BeadEntry::new(BeadState::Running, long_ago);
-            entry.attempts = 1;
-            entry.session = Some(WORKER.to_owned());
-            entry.sessions = vec![WORKER.to_owned()];
-            entry.worktree = Some(tree.path.clone());
-            entry.branch = Some(tree.branch.clone());
-            entry.history = vec![Attempt {
-                session: Some(identity(WORKER)),
-                worktree: Some(tree.path.clone()),
-                branch: Some(tree.branch.clone()),
-                base_commit: Some(start),
-                ..Attempt::new(1, AttemptKind::Start, AttemptPhase::Launched, long_ago)
-            }];
-            store
-                .update(&id, long_ago, |run| {
-                    run.set_coordinator(identity(COORDINATOR));
-                    run.beads.insert(BEAD.to_owned(), entry);
-                    Ok(())
-                })
-                .unwrap();
-            let world = World {
-                _dir: dir,
-                store,
-                beads: FakeBeadsClient::with_beads(vec![claimed(CLAIMANT), bead("x-2", "Two")]),
-                host: Host {
-                    repo,
-                    sessions: Mutex::default(),
-                    starts: Mutex::default(),
-                    fail_start: Mutex::default(),
-                    exits_at_once: Mutex::default(),
-                    stop: Mutex::default(),
-                    stopped: Notify::new(),
-                    adoption: Mutex::new(Ok(())),
-                },
-                id,
-                tree,
-            };
-            for name in [COORDINATOR, WORKER] {
-                let of_worker = name == WORKER;
-                let bead = if of_worker { BEAD } else { "" };
-                world
-                    .host
-                    .add(name, bead, of_worker.then(|| world.tree.clone()));
-                world.host.change(name, |session| {
-                    session.identity = identity(name);
-                    session.in_tmux = false;
-                    session.status = AgentStatus::Exited { code: None };
-                });
-            }
-            world
-        }
-
-        fn steps<'a>(&'a self, caller: &'a StepCaller) -> Steps<'a, Host> {
-            Steps {
-                store: &self.store,
-                beads: &self.beads,
-                host: &self.host,
-                caller,
-            }
-        }
-
-        fn operator(&self) -> Steps<'_, Host> {
-            self.steps(&StepCaller::Operator)
-        }
-
-        fn record(&self) -> RunRecord {
-            self.store.load(&self.id).unwrap()
-        }
-
-        fn entry(&self) -> BeadEntry {
-            self.record().beads[BEAD].clone()
-        }
-
-        fn update(&self, change: impl FnOnce(&mut RunRecord)) {
-            let changed = self.store.update(&self.id, Utc::now(), |run| {
-                change(run);
-                Ok(())
-            });
-            changed.unwrap();
-        }
-
-        fn update_entry(&self, change: impl FnOnce(&mut BeadEntry)) {
-            self.update(|run| change(run.beads.get_mut(BEAD).unwrap()));
-        }
-
-        /// The last attempt is a start that stopped in `phase`.
-        fn interrupt(&self, phase: AttemptPhase) {
-            self.update_entry(|entry| {
-                entry.session = None;
-                entry.sessions.clear();
-                entry.history = vec![Attempt::new(1, AttemptKind::Start, phase, Utc::now())];
-            });
-        }
-
-        async fn finding(&self) -> Finding {
-            let found = self.operator().reconcile(&self.id).await.unwrap();
-            found.beads.into_iter().next().unwrap().finding
-        }
-
-        async fn coordinator_finding(&self) -> CoordinatorFinding {
-            let found = self.operator().reconcile(&self.id).await.unwrap();
-            found.coordinator.finding
-        }
-
-        async fn restart(&self) -> Result<Started> {
-            let seen = self.finding().await;
-            self.operator().restart(&self.id, BEAD, &seen).await
-        }
-
-        async fn adopt(&self) -> Result<Launched> {
-            let seen = self.finding().await;
-            self.operator().adopt(&self.id, BEAD, &seen).await
-        }
-
-        async fn settle(&self) -> Result<Settled> {
-            let seen = self.finding().await;
-            self.operator().settle(&self.id, BEAD, &seen).await
-        }
-
-        async fn replace(&self) -> Result<RunRecord> {
-            let seen = self.coordinator_finding().await;
-            self.operator().replace_coordinator(&self.id, &seen).await
-        }
-
-        async fn bead(&self) -> BeadDetail {
-            self.beads.show(&BeadId::new(BEAD)).await.unwrap()
-        }
-
-        /// The state of the worktree: its commits, its changes and the
-        /// content of its files.
-        fn work(&self) -> Vec<String> {
-            let tree = &self.tree.path;
-            let read = |name: &str| std::fs::read_to_string(tree.join(name)).unwrap();
-            vec![
-                git(tree, &["log", "--format=%H %D"]),
-                git(tree, &["status", "--porcelain"]),
-                git(tree, &["worktree", "list"]),
-                read("a.txt") + &read("b.txt") + &read("new.txt"),
-            ]
-        }
-
-        /// Runs `step` until the host stops after a start, as a crash.
-        async fn crash<T: std::fmt::Debug>(&self, step: impl Future<Output = T>) {
-            *self.host.stop.lock().unwrap() = true;
-            tokio::select! {
-                done = step => panic!("the step came to its end: {done:?}"),
-                () = self.host.stopped.notified() => {}
-            }
-            *self.host.stop.lock().unwrap() = false;
-        }
-    }
-
-    /// The bead `x-1` in progress for `assignee`, without a later change.
-    fn claimed(assignee: &str) -> Bead {
-        let mut bead = bead(BEAD, "One");
-        bead.status = BeadStatus::InProgress;
-        bead.assignee = Some(assignee.to_owned());
-        bead.updated_at = Utc::now() - TimeDelta::hours(1);
-        bead
-    }
-
-    fn session(identity: &SessionIdentity) -> StepCaller {
-        StepCaller::Session(identity.clone())
-    }
+    use crate::delegate::run::{AttemptCheck, CheckOutcome, RunMode, SessionIdentity};
+    use crate::session::model::AgentStatus;
 
     #[tokio::test]
     async fn two_replacements_at_the_same_time_give_one_coordinator() {
@@ -1707,12 +1277,12 @@ mod tests {
             ),
         ];
         for (name, phase, change, state, released) in table {
-            let mut world = World::new();
+            let world = World::new();
             world.interrupt(phase);
             world.host.sessions.lock().unwrap().clear();
             let mut bead = claimed(CLAIMANT);
             change(&mut bead);
-            world.beads = FakeBeadsClient::with_beads(vec![bead]);
+            world.beads.set_beads(vec![bead]);
             let before = world.bead().await;
             let settled = world.settle().await.unwrap();
             assert_eq!(
