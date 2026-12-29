@@ -24,6 +24,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Deserialize;
+use tempfile::TempPath;
 use tokio::process::Command;
 
 use crate::error::{CoreError, io_err};
@@ -375,37 +376,49 @@ pub async fn open<R: Runner>(runner: &R, pr: &PullRequest) -> Result<Opened, Pul
     }
     let text = body(&pr.bead_id, &pr.description, subjects.lines());
     Ok(Opened {
-        url: create(runner, pr, text).await?,
+        url: create(runner, pr, None, text).await?,
         created: true,
         commits,
     })
 }
 
-/// Opens a pull request with the body `text` for a branch that `origin` has,
-/// and returns its URL.
+/// Opens a pull request with the body `text` for a branch that the remote
+/// has, and returns its URL. `repository` is `<host>/<owner>/<name>`.
+/// `None`: `gh` selects the repository from the remotes of the project.
 pub(crate) async fn create<R: Runner>(
     runner: &R,
     pr: &PullRequest,
+    repository: Option<&str>,
     text: String,
 ) -> Result<String, PullRequestError> {
-    let file = blocking(move || {
+    let file = temp_file(".md", text).await?;
+    let url = run_create(runner, pr, repository, &file).await;
+    remove_temp(file).await?;
+    url
+}
+
+/// Writes `text` to a new temporary file with the mode 0600.
+pub(crate) async fn temp_file(suffix: &'static str, text: String) -> Result<TempPath, CoreError> {
+    blocking(move || {
         let mut file = tempfile::Builder::new()
             .prefix("bdm-pr-")
-            .suffix(".md")
+            .suffix(suffix)
             .tempfile()
             .map_err(io_err("create", std::env::temp_dir()))?;
         std::io::Write::write_all(&mut file, text.as_bytes())
             .map_err(io_err("write", file.path()))?;
         Ok(file.into_temp_path())
     })
-    .await?;
-    let url = run_create(runner, pr, &file).await;
+    .await
+}
+
+/// Removes a file of [`temp_file`].
+pub(crate) async fn remove_temp(file: TempPath) -> Result<(), CoreError> {
     blocking(move || {
         let path = file.to_path_buf();
         file.close().map_err(io_err("remove", path))
     })
-    .await?;
-    url
+    .await
 }
 
 /// The ref of the base branch for the commit count: the local branch, else
@@ -462,6 +475,7 @@ async fn open_pull_request<R: Runner>(
 async fn run_create<R: Runner>(
     runner: &R,
     pr: &PullRequest,
+    repository: Option<&str>,
     body: &Path,
 ) -> Result<String, PullRequestError> {
     let title = match pr.title.trim() {
@@ -484,6 +498,8 @@ async fn run_create<R: Runner>(
     let mut body_arg = OsString::from("--body-file=");
     body_arg.push(body);
     call.args.push(body_arg);
+    call.args
+        .extend(repository.map(|name| OsString::from(format!("--repo={name}"))));
     let stdout = stdout_of(runner, &call).await?;
     stdout
         .lines()

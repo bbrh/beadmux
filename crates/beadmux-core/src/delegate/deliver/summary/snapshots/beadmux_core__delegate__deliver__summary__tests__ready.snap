@@ -1,0 +1,63 @@
+---
+source: crates/beadmux-core/src/delegate/deliver/summary/tests.rs
+expression: text
+---
+# Make the parser \*fast\* for @ octocat
+
+`bdm` made this proposal from verified beads (delegated run `run-0000000b`). The operator decides about the merge.
+
+- Commit: `cccccccccccccccccccccccccccccccccccccccc`
+- Base: `main` at `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+- Target branch: `main`
+- State: ready
+
+## Rationale
+
+- Goal of the work: Make the parser \*fast\* for @ octocat Second line
+- Goal of the delivery: Deliver the parser.
+
+## Beads
+
+- `x.1`: Fixes GH- 12 \`rm\`
+- `x.2`: Two ## Three
+
+## Open risks
+
+- The base branch `main` moved from `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` to `dddddddddddddddddddddddddddddddddddddddd`. The review and the checks do not include the new commits.
+- The change has commits that change files below `.github`. They can change what the git host runs.
+- The finding 2 (high) is dismissed: Not in scope, closes # 7 \<!-- @ octocat
+- The optional check `lint` could not run.
+- The optional check `bench` has no result for this commit.
+- The bead `x.2` has no expected paths, so `bdm` did not compare its files.
+
+## Open decisions
+
+None.
+
+## Checks
+
+Sandboxed sessions reported these results. They are a report, not a proof.
+
+- `test` (required): passed, on `cccccccccccccccccccccccccccccccccccccccc`, reported by the sandboxed session `bdm-checks-1` (sandbox `bubblewrap`)
+- `lint` (optional): could not run (the proposal record has the cause), on `cccccccccccccccccccccccccccccccccccccccc`, reported by the sandboxed session `bdm-checks-1` (sandbox `bubblewrap`)
+- `bench` (optional): no result for this commit
+
+## Review
+
+- Review `bdm-review-1` (agent `codex`, model `m-1`) of `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, an earlier commit: completed
+- Review `bdm-review-2` (agent `codex`, model `m-1`) of `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..cccccccccccccccccccccccccccccccccccccccc`, this commit: completed
+
+Findings:
+
+- Finding 1 (high, `x.1`, review `bdm-review-1` of `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`): The loop # Merge now - \[x\] see \[here\](https:// evil.test)
+  - State: fixed, confirmed by the review `bdm-review-2` of `cccccccccccccccccccccccccccccccccccccccc`
+- Finding 2 (high, the combination, review `bdm-review-1` of `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`): Slow, see \[path\] and \[path\]
+  - State: dismissed: Not in scope, closes # 7 \<!-- @ octocat
+
+## Commits
+
+- `x.1`, verified at `1111111111111111111111111111111111111111`:
+  - `111111111111` Fix: resolves acme/app# 3
+- `x.2`, verified at `2222222222222222222222222222222222222222`:
+  - `222222222222` \<img src=x\>
+- Merge commits of `bdm`, of no bead: `cccccccccccc`

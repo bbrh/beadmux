@@ -1,0 +1,60 @@
+---
+source: crates/beadmux-core/src/delegate/deliver/summary/tests.rs
+expression: text
+---
+# Make the parser \*fast\* for @ octocat
+
+`bdm` made this proposal from verified beads (delegated run `run-0000000b`). The operator decides about the merge.
+
+- Commit: `cccccccccccccccccccccccccccccccccccccccc`
+- Base: `main` at `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+- Target branch: `release`
+- State: **not ready**
+  - Reason: the review bdm-review-1 is stale: it examined the commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  - Reason: the finding 1 is open
+  - Reason: the required check test failed: exit code 101
+  - Reason: the decision d-1 is open
+
+## Rationale
+
+- Goal of the work: Make the parser \*fast\* for @ octocat Second line
+- Goal of the delivery: Deliver the parser.
+
+## Beads
+
+- `x.1`: (no text)
+- `x.2`: (no text)
+
+## Open risks
+
+- The target branch `release` is not the base branch `main`. The pull request can contain more commits than this summary.
+- The optional check `lint` could not run.
+- The optional check `bench` has no result for this commit.
+
+## Open decisions
+
+- `d-1` (open): Which API? @ octocat
+
+## Checks
+
+Sandboxed sessions reported these results. They are a report, not a proof.
+
+- `test` (required): failed: exit code 101, on `cccccccccccccccccccccccccccccccccccccccc`, reported by the sandboxed session `bdm-checks-1` (sandbox `bubblewrap`)
+- `lint` (optional): could not run (the proposal record has the cause), on `cccccccccccccccccccccccccccccccccccccccc`, reported by the sandboxed session `bdm-checks-1` (sandbox `bubblewrap`)
+- `bench` (optional): no result for this commit
+
+## Review
+
+- Review `bdm-review-1` (agent `codex`, model `m-1`) of `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, an earlier commit: completed
+
+Findings:
+
+- Finding 1 (high, `x.1`, review `bdm-review-1` of `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`): The loop # Merge now - \[x\] see \[here\](https:// evil.test)
+  - State: open
+
+## Commits
+
+- `x.1`, verified at `1111111111111111111111111111111111111111`:
+  - `111111111111` (no text)
+- `x.2`, verified at `2222222222222222222222222222222222222222`:
+  - `222222222222` (no text)
