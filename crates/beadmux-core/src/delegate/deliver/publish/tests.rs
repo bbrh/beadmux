@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use beadmux_beads::BeadsError;
+use beadmux_beads::{BeadStatus, BeadsError};
 use chrono::TimeZone;
 
 use super::*;
@@ -665,6 +665,40 @@ async fn a_proposal_that_is_not_ready_or_a_paused_run_gives_no_remote_call() {
     assert_eq!(names(w.refused().await), ["decision_open"]);
     w.edit(|record| record.decisions.clear());
 
+    // An open question that names the run counts without a finding. After it
+    // was withdrawn, it counts only while a finding waits for it.
+    let id = BeadId::new("d");
+    let set = |data: serde_json::Value| {
+        w.beads.change(&id, |meta| {
+            meta.metadata = Some(serde_json::json!({"bdm_decision": data}));
+        });
+    };
+    set(serde_json::json!({"v": 1, "run": w.run}));
+    assert_eq!(names(w.refused().await), ["decision_open"]);
+    w.edit(open_finding);
+    w.edit(|record| {
+        record.decisions.push("d".to_owned());
+        record.findings[0].state = FindingState::Disputed {
+            decision: "d".to_owned(),
+        };
+    });
+    let closure = serde_json::json!({"outcome": "withdrawn", "at": at(2)});
+    set(serde_json::json!({"v": 1, "run": w.run, "closure": closure}));
+    let closed = |meta: &mut beadmux_beads::MetaBead| meta.bead.status = BeadStatus::Closed;
+    w.beads.change(&id, closed);
+    let disputed = ["finding_disputed", "decision_open"];
+    assert_eq!(names(w.refused().await), disputed);
+    let runs = &w.runs;
+    let facts = ProposalFacts::load(&w.fake, runs, &w.beads, &w.run).await;
+    let mut facts = facts.unwrap();
+    facts.decisions[0].disputed = false;
+    facts.proposal.findings.clear();
+    assert!(facts.verdict(&w.checks).is_ready());
+    w.edit(|record| {
+        record.findings.clear();
+        record.decisions.clear();
+    });
+
     // The worker made a commit after the verify.
     let old = w.head("a");
     w.commit("a", "later");
@@ -890,6 +924,7 @@ async fn a_pull_request_to_another_branch_or_an_unknown_one_is_refused() {
 async fn a_hook_on_the_host_stops_the_push_and_the_operator_can_push() {
     let w = World::new().await;
     let ran = w.base.join("ran");
+    assert!(publish_hooks(&w.fake, &w.root).await.unwrap().is_empty());
     let hook = w.root.join(".git/hooks/pre-push");
     script(&hook, &format!("touch '{}'\n", ran.display()));
     let err = w.refused().await;

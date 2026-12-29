@@ -22,6 +22,9 @@ pub struct ProposalDecision {
     pub title: Option<String>,
     /// The state of the record. `None`: `bd` has no such record.
     pub state: Option<State>,
+    /// True when a finding waits for this decision
+    /// ([`FindingState::Disputed`]).
+    pub disputed: bool,
 }
 
 impl ProposalDecision {
@@ -29,6 +32,14 @@ impl ProposalDecision {
     /// closed without an answer is not answered.
     pub fn is_answered(&self) -> bool {
         self.state == Some(State::Answered)
+    }
+
+    /// Returns true when the decision prevents a ready proposal. A question
+    /// that was closed without an answer does not count any more after the
+    /// coordinator gave its finding another answer.
+    pub fn is_open(&self) -> bool {
+        let settled = self.state == Some(State::Closed) && !self.disputed;
+        !self.is_answered() && !settled
     }
 }
 
@@ -46,7 +57,8 @@ pub struct ProposalFacts {
     pub branch: Option<String>,
     /// The commit of the session branch of each bead, by bead id.
     pub branch_heads: BTreeMap<String, String>,
-    /// The decisions of the proposal and of its disputed findings.
+    /// The decisions of the proposal and of its disputed findings, and each
+    /// open question that names the run (`bdm decisions ask --run`).
     pub decisions: Vec<ProposalDecision>,
 }
 
@@ -100,8 +112,15 @@ impl ProposalFacts {
             .filter(|decision| decision.is_answered())
             .map(|decision| decision.id.clone())
             .collect();
+        let mut proposal = self.proposal.clone();
+        proposal.decisions = self
+            .decisions
+            .iter()
+            .filter(|decision| decision.is_answered() || decision.is_open())
+            .map(|decision| decision.id.clone())
+            .collect();
         verdict(&VerdictInput {
-            proposal: &self.proposal,
+            proposal: &proposal,
             run: &self.run,
             source: &self.source,
             branch_heads: &self.branch_heads,
@@ -115,14 +134,23 @@ async fn decisions<B: Backend>(
     beads: &B,
     proposal: &ProposalRecord,
 ) -> Result<Vec<ProposalDecision>> {
-    let disputes = proposal
+    let disputes: BTreeSet<&String> = proposal
         .findings
         .iter()
         .filter_map(|finding| match &finding.state {
             FindingState::Disputed { decision } => Some(decision),
             _ => None,
-        });
-    let ids: BTreeSet<&String> = proposal.decisions.iter().chain(disputes).collect();
+        })
+        .collect();
+    let all = beads.records().await?;
+    let asked: Vec<String> = all
+        .iter()
+        .filter_map(Record::from_meta)
+        .filter(|record| record.is_live() && record.data.run.as_ref() == Some(&proposal.run))
+        .map(|record| record.id.0)
+        .collect();
+    let known = proposal.decisions.iter().chain(&asked);
+    let ids: BTreeSet<&String> = known.chain(disputes.iter().copied()).collect();
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -137,6 +165,7 @@ async fn decisions<B: Backend>(
                 id: id.clone(),
                 title: record.map(|record| record.title.clone()),
                 state: record.map(Record::state),
+                disputed: disputes.contains(id),
             }
         })
         .collect())

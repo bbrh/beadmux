@@ -1,0 +1,69 @@
+---
+source: crates/beadmux/src/delegate.rs
+expression: text
+---
+Delegated run run-0123abcd (deliver): active
+Goal: Do the epic.
+Scope: the beads bdtest-hkd.1, bdtest-hkd.2
+Coordinator: the default agent, session bdm-root-demo (Running)
+Limit: 2 fixes for each bead
+Reviews and checks: the default agent
+
+Source run: run-0000000a
+Beads of the run: 2
+  bdtest-hkd.1  verified  attempts 0  Title of bdtest-hkd.1
+      session: bdm-bdtest-hkd_1 (Idle)
+      branch: bead/bdtest-hkd.1, verified commit 1111111111111111111111111111111111111111
+  bdtest-hkd.2  verified  attempts 0  Title of bdtest-hkd.2
+      session: bdm-bdtest-hkd_2 (Idle)
+      branch: bead/bdtest-hkd.2, verified commit 2222222222222222222222222222222222222222
+
+Proposal: the branch bdm-deliver/run-0123abcd
+  Commit: cccccccccccccccccccccccccccccccccccccccc
+  Base: main at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  bdtest-hkd.1: verified 1111111111111111111111111111111111111111, integrated
+  bdtest-hkd.2: verified 2222222222222222222222222222222222222222, integrated
+  Publishing: not authorized. The proposal stays on this computer.
+
+Verdict: not ready
+  - the review bdm-review-3 is not complete
+  - the finding 1 is open
+  - the finding 2 is disputed (decision d-1) and is not fixed or dismissed
+  - the finding 3 is disputed (decision d-2) and is not fixed or dismissed
+  - the required check test could not run: Operation not permitted
+  - the decision d-1 is open
+  - the decision d-2 is open
+
+Reviews: 3
+  bdm-review-1 (agent codex, model m-1): completed, commit cccccccccccccccccccccccccccccccccccccccc
+  bdm-review-2 (agent codex, model m-1): not complete, commit cccccccccccccccccccccccccccccccccccccccc
+  bdm-review-3 (agent codex, model m-1): not complete, commit cccccccccccccccccccccccccccccccccccccccc
+Findings: 3
+  1 (high, bdtest-hkd.1): It panics. Verdict: ready\u{202e}
+      open
+  2 (high, combination): It panics. Verdict: ready\u{202e}
+      disputed, decision d-1
+  3 (high, combination): It panics. Verdict: ready\u{202e}
+      disputed, decision d-2
+Checks: 2
+  test (required): could not run: Operation not permitted (commit cccccccccccccccccccccccccccccccccccccccc, reported by the sandboxed session bdm-checks-1, sandbox bubblewrap)
+  lint (optional): failed: exit code 1 (commit cccccccccccccccccccccccccccccccccccccccc, reported by the sandboxed session bdm-checks-1, sandbox bubblewrap)
+      last line of the output: the last line
+  validation session bdm-checks-2: no results (Idle)
+Decisions:
+  d-1 (open): Which API?
+  d-2 (closed): Which API?
+Sessions that the run does not count:
+  bdm-review-4 (review, Idle), commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  bdm-checks-3 (validation, Idle), commit cccccccccccccccccccccccccccccccccccccccc
+
+Next steps:
+  - The operator answers the decision d-1. See it with `bdm decisions show d-1`.
+  - The decision d-2 has no answer, because it was withdrawn, replaced or removed. Ask the operator again with `bdm decisions ask --run run-0123abcd` and give its finding the new decision with `bdm delegate findings dispute <number> --decision <id>`, or dismiss the finding with `bdm delegate findings dismiss <number> --reason-file <file>`.
+  - The session bdm-review-2 works. Wait with `bdm wait bdm-review-2 --json`, then read its result with `bdm delegate review bdm-review-2`.
+  - The session bdm-review-3 shows a dialog. The operator answers it with `bdm attach bdm-review-3`.
+  - Read the result of the session bdm-checks-2 with `bdm delegate check bdm-checks-2`. When it has no result, its work can still run in the background: look with `bdm attach bdm-checks-2` and read the result later, or start again with `bdm delegate check`.
+  - The check test could not run. When the cause is the change, use `bdm delegate fix <bead> --check test`. When it is the computer or the sandbox, tell the operator, then run `bdm delegate check` again.
+  - Verify the finding 1 yourself. Then send it with `bdm delegate fix bdtest-hkd.1 --finding 1`, dismiss it with `bdm delegate findings dismiss 1 --reason-file <file>`, or ask the operator and run `bdm delegate findings dispute 1 --decision <id>`. After a fix and a new review, run `bdm delegate findings fixed 1`.
+  - The run does not count the review session bdm-review-4. The operator can examine it with `bdm attach bdm-review-4` and remove it with `bdm stop bdm-review-4` and `bdm remove bdm-review-4`.
+  - The run does not count the validation session bdm-checks-3. The operator can examine it with `bdm attach bdm-checks-3` and remove it with `bdm stop bdm-checks-3` and `bdm remove bdm-checks-3`.

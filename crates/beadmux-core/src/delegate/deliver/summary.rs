@@ -248,7 +248,7 @@ impl Text<'_> {
     }
 
     fn decisions(&self) -> Vec<String> {
-        let open = self.facts.decisions.iter().filter(|d| !d.is_answered());
+        let open = self.facts.decisions.iter().filter(|d| d.is_open());
         open.map(|decision| {
             let title = decision.title.as_deref().unwrap_or_default();
             let state = decision.state.map_or("not found", |state| state.as_str());

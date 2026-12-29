@@ -979,6 +979,63 @@ fn a_plan_run_writes_beads_only_at_the_accept_and_starts_no_session() {
 }
 
 #[test]
+fn only_the_right_caller_runs_the_steps_of_a_deliver_run() {
+    let fx = Fixture::without_server();
+    let id = run_record(&fx, RunMode::Deliver);
+    // An agent that is not the coordinator runs no step.
+    for args in [
+        &["integrate"] as &[&str],
+        &["review"],
+        &["review", "bdm-review-1"],
+        &["check"],
+        &["findings", "fixed", "1"],
+        &["fix", "t-e.1", "--finding", "1"],
+        &["summary"],
+        &["publish"],
+    ] {
+        let args = [&["delegate"], args].concat();
+        let output = fx.bdm_from("bdm-t-e_1", &args);
+        assert_refused(&output, "only the coordinator of the delegated run");
+    }
+    // Only the operator rejects, and not without a confirmation.
+    let reject = ["delegate", "reject", "--yes"];
+    for caller in [COORDINATOR, "bdm-t-e_1"] {
+        let output = fx.bdm_from(caller, &reject);
+        assert_refused(&output, "only the operator can reject a proposal");
+    }
+    let output = fx.bdm(&["delegate", "reject"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Give --yes"), "{stderr}");
+    // The steps of an implement run do not apply.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "dispatch"]);
+    assert_refused(&output, &format!("the delegated run {id} is a deliver run"));
+
+    // The status and the end work also without a proposal record.
+    let status = fx.bdm_ok(&["delegate", "status"]);
+    let first = format!("Delegated run {id} (deliver): active\n");
+    assert!(status.starts_with(&first), "{status}");
+    assert!(
+        status.contains("bdm cannot read the proposal: "),
+        "{status}"
+    );
+    let text = fx.bdm_ok(&reject);
+    assert!(text.contains("All branches, worktrees and sessions stay"));
+    let json = fx.bdm_ok(&["delegate", "status", "--json"]);
+    let value: Value = serde_json::from_str(&json).expect("one JSON object");
+    assert_eq!(value["state"], "handed_off");
+    assert_eq!(value["note"], "The operator rejected the proposal.");
+    assert!(value["deliver"]["error"].is_string(), "{value}");
+    assert!(fx.writes().is_empty());
+
+    // A plan run has no proposal of commits to reject.
+    let id = run_record(&fx, RunMode::Plan);
+    let expected = format!("the delegated run {id} is not a deliver run");
+    assert_refused(&fx.bdm(&reject), &expected);
+    assert_refused(&fx.bdm(&["delegate", "integrate"]), "is not available");
+}
+
+#[test]
 fn a_project_can_turn_the_delegated_runs_off() {
     let fx = Fixture::new();
     std::fs::write(
@@ -987,6 +1044,8 @@ fn a_project_can_turn_the_delegated_runs_off() {
     )
     .expect("project settings");
     let output = fx.bdm(&["delegate", "implement", "--epic", "t-e", "--yes"]);
+    assert_refused(&output, "delegated runs are off for this project");
+    let output = fx.bdm(&["delegate", "deliver", "--yes"]);
     assert_refused(&output, "delegated runs are off for this project");
     assert!(fx.sessions().is_empty());
     // The manual workflow does not change.

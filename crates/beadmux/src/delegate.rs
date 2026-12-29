@@ -14,35 +14,47 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, bd_actor};
+use beadmux_core::agent::launch::check_validation;
+use beadmux_core::config::CheckConfig;
+use beadmux_core::decisions::printable;
 use beadmux_core::delegate::deliver::{
-    DeliverHost, ReviewRequest, ReviewSession, SessionResult, TreeState, ValidationHost,
-    ValidationRequest, ValidationSession,
+    DeliverHost, DeliverPart, DeliverStatus, EvidenceKind, EvidenceSession, Finding, FindingChange,
+    FixReport, FixRequest, HoldAnswer, HoldFix, HoldKind, IntegrationInput, IntegrationReport,
+    NewFinding, NewProposal, ProposalFacts, ProposalRecord, ProposalStore, PublishInput,
+    PublishReport, Publisher, ReviewEvidence, ReviewReport, ReviewRequest, ReviewSession,
+    SessionResult, SummaryReport, TreeState, ValidationHost, ValidationReport, ValidationRequest,
+    ValidationRun, ValidationSession, Verdict, authorize, integrate, prepare, proposal_branch,
+    publish_hooks, reject,
 };
 use beadmux_core::delegate::{
-    ApplyPlan, ApplyReport, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
+    ApplyPlan, ApplyReport, Checks, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
     ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore,
-    SessionFacts, StartPoint, StartPointError, Steps, WorkerHost, WorkerOutcome, WorkerRequest,
-    apply, check_goal, check_plan_mode, check_worker_start, default_goal, first_prompt, handoff,
-    pause, prepare_start_point, preview, read_proposal, resume, scope_beads, scope_text,
-    write_brief,
+    SessionFacts, StartPoint, StartPointError, Steps, VerifyReport, WorkerHost, WorkerOutcome,
+    WorkerRequest, apply, check_goal, check_plan_mode, check_worker_start, default_goal,
+    first_prompt, handoff, one_line, pause, prepare_start_point, preview, read_proposal, resume,
+    scope_beads, scope_text, write_brief,
 };
 use beadmux_core::paths::CHECK_REPORT_FILE_NAME;
 use beadmux_core::promote::{PromoteConfig, StartValues};
-use beadmux_core::runtime::{Runtime, StartOptions};
-use beadmux_core::worktree::review_base;
+use beadmux_core::pull_request::SystemRunner;
+use beadmux_core::runtime::{Runtime, SessionView, StartOptions};
+use beadmux_core::worktree::{base_branch, review_base};
 use beadmux_core::{
-    BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, WorktreeState,
+    AgentSession, BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, WorktreeState,
 };
 use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 use crate::cli::result::{ResultError, read_result, read_result_file, read_untrusted_file};
-use crate::context::{AgentCli, AppContext, check_agent_start};
+use crate::context::{AgentCli, AppContext, check_agent_start, workspace_bd};
 use crate::promotion::read_for_session;
 
 /// The wait after a start before the check for an agent that exited at once.
 const START_CHECK_DELAY: Duration = Duration::from_millis(500);
+
+/// The longest title of a bead in the start question, in characters.
+const TITLE_CHARS: usize = 100;
 
 /// Who runs a command of a delegated run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +105,8 @@ pub enum StartKind {
 /// - The coordinator of a plan run starts no session.
 /// - The coordinator of an implement run starts a worker only with
 ///   `bdm delegate dispatch`. It can start a review session.
+/// - The coordinator of a deliver run starts a session only with `bdm
+///   delegate review` and `bdm delegate check`.
 /// - A run whose coordinator session is not recorded holds each agent
 ///   caller, because the caller can be the coordinator.
 ///
@@ -116,8 +130,8 @@ pub fn guard(open: Option<&RunRecord>, caller: &str, kind: StartKind) -> Result<
             // The other sessions of a deliver run are evidence, so the
             // coordinator cannot start one with a manual command.
             (RunMode::Deliver, _) => Err(format!(
-                "the delegated run {id} is a deliver run. Its coordinator starts no session \
-                 with a manual command"
+                "the delegated run {id} is a deliver run. Its coordinator starts a session only \
+                 with `bdm delegate review` and `bdm delegate check`"
             )),
             (RunMode::Implement, StartKind::Review) => Ok(()),
             (RunMode::Implement, StartKind::Bead) => Err(format!(
@@ -152,13 +166,47 @@ pub async fn guard_start(
 /// session that gets the prompt.
 ///
 /// A prompt for a worker of the run goes through `bdm delegate retry`, so
-/// each prompt counts one attempt and the limit of attempts holds. Each
-/// other send passes.
-pub fn send_guard(open: Option<&RunRecord>, caller: &str, target: &str) -> Result<(), String> {
+/// each prompt counts one attempt and the limit of attempts holds. In a
+/// deliver run (`deliver`), it goes through `bdm delegate fix`, also for a
+/// worker of the source run. The reviewers and the validation sessions of a
+/// deliver run get no prompt, because their work is evidence. Each other
+/// send passes.
+pub fn send_guard(
+    open: Option<&RunRecord>,
+    deliver: Option<&DeliverRecords>,
+    caller: &str,
+    target: &str,
+) -> Result<(), String> {
     let Some(run) = open else {
         return Ok(());
     };
     if run.coordinator_session.as_deref() != Some(caller) {
+        return Ok(());
+    }
+    if run.mode == RunMode::Deliver {
+        let source = deliver.and_then(|records| records.source.as_ref());
+        let bead = run
+            .bead_of_session(target)
+            .or_else(|| source.and_then(|source| source.bead_of_session(target)));
+        if let Some(bead) = bead {
+            return Err(format!(
+                "the agent session {target} is the worker of the bead {bead} for the delegated run \
+                 {}. Send it a problem with `bdm delegate fix {bead}`, so the prompt counts as one \
+                 attempt",
+                run.id
+            ));
+        }
+        let evidence = deliver
+            .and_then(|records| records.proposal.as_ref())
+            .is_some_and(|p| p.review(target).is_some() || p.validation(target).is_some());
+        if evidence {
+            return Err(format!(
+                "the agent session {target} gives evidence for the delegated run {}, so its \
+                 coordinator sends it no prompt. Start a new session with `bdm delegate review` or \
+                 `bdm delegate check`",
+                run.id
+            ));
+        }
         return Ok(());
     }
     match run.bead_of_session(target) {
@@ -170,6 +218,15 @@ pub fn send_guard(open: Option<&RunRecord>, caller: &str, target: &str) -> Resul
             run.id
         )),
     }
+}
+
+/// The records of a deliver run for [`send_guard`].
+#[derive(Debug, Default)]
+pub struct DeliverRecords {
+    /// The source run.
+    pub source: Option<RunRecord>,
+    /// The proposal. `None`: the run has no proposal record.
+    pub proposal: Option<ProposalRecord>,
 }
 
 /// Runs [`send_guard`] for `bdm send` in the workspace of `ctx`. Without
@@ -184,7 +241,19 @@ pub async fn guard_send(
         return Ok(());
     };
     let open = open_run(ctx).await?;
-    send_guard(open.as_ref(), caller, target).map_err(anyhow::Error::msg)
+    let mut records = DeliverRecords::default();
+    if let Some(run) = open.as_ref().filter(|run| run.mode == RunMode::Deliver) {
+        let store = RunStore::for_workspace(&ctx.paths, &ctx.workspace.path);
+        if let Some(source) = &run.source_run {
+            records.source = Some(store.load_async(source).await?);
+        }
+        records.proposal = match ProposalStore::new(&store).load_async(&run.id).await {
+            Ok(proposal) => Some(proposal),
+            Err(DelegateError::NoProposal { .. }) => None,
+            Err(error) => return Err(error.into()),
+        };
+    }
+    send_guard(open.as_ref(), Some(&records), caller, target).map_err(anyhow::Error::msg)
 }
 
 /// The run of the workspace of `ctx` that is not ended.
@@ -214,8 +283,26 @@ pub struct StartRequest {
     pub max_attempts: Option<u8>,
     /// The agent choice of the coordinator.
     pub coordinator: RunAgent,
-    /// The agent choice of the workers.
+    /// The agent choice of the workers. In a deliver run: of the review
+    /// sessions and of the validation sessions.
     pub worker: RunAgent,
+    /// Deliver: the id of the source run. `None`: the newest implement run.
+    pub source: Option<String>,
+    /// Deliver: the base branch. `None`: the setting `agent.base_branch`,
+    /// else the branch of the project root.
+    pub base: Option<String>,
+    /// Deliver: where the run can publish. `None`: the run is local only.
+    pub publish: Option<PublishChoice>,
+}
+
+/// The publishing that the operator authorizes at the start of a deliver
+/// run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishChoice {
+    /// The name of the remote.
+    pub remote: String,
+    /// The target branch of the pull request.
+    pub target: String,
 }
 
 impl StartRequest {
@@ -231,6 +318,9 @@ impl StartRequest {
             max_attempts: None,
             coordinator: RunAgent::default(),
             worker: RunAgent::default(),
+            source: None,
+            base: None,
+            publish: None,
         }
     }
 }
@@ -240,6 +330,9 @@ impl StartRequest {
 pub struct StartPlan {
     /// The inputs of the run record.
     pub new: NewRun,
+    /// The first proposal record of a deliver run, with the publishing
+    /// authorization. `None` in the other modes.
+    pub proposal: Option<NewProposal>,
     /// The text that the operator reads before the confirmation.
     pub summary: String,
 }
@@ -260,6 +353,21 @@ pub struct StartFacts<'a> {
     pub claimant: &'a str,
     /// Tells if an agent definition has this id.
     pub known_agent: &'a (dyn Fn(&str) -> bool + Sync),
+    /// The facts of a deliver run.
+    pub deliver: Option<&'a DeliverFacts>,
+}
+
+/// The facts for the start of a deliver run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliverFacts {
+    /// The id of the source run.
+    pub source: String,
+    /// The base, the beads and the publishing authorization.
+    pub proposal: NewProposal,
+    /// The checks of the operator for the project.
+    pub checks: Vec<CheckConfig>,
+    /// The hooks that will stop a publish. Empty without an authorization.
+    pub hooks: Vec<String>,
 }
 
 /// Checks the start request `request` of a run and gives the run to start
@@ -271,38 +379,19 @@ pub struct StartFacts<'a> {
 /// settings give.
 pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<StartPlan, String> {
     let delegate = &facts.config.delegate;
-    if !delegate.enabled {
-        return Err(
-            "delegated runs are off for this project (delegate.enabled = false). \
-             The manual workflow does not change"
-                .to_owned(),
-        );
-    }
-    match facts.caller {
-        Caller::Operator => {}
-        Caller::Coordinator => {
-            return Err("only the operator can start a delegated run. \
-                 This command runs in the coordinator session of a run"
-                .to_owned());
-        }
-        Caller::Agent(name) => {
-            return Err(format!(
-                "only the operator can start a delegated run. This command runs in the agent session {name}"
-            ));
-        }
-    }
-    if let Some(run) = facts.open_run {
-        return Err(DelegateError::RunOpen { id: run.id.clone() }.to_string());
-    }
+    check_permitted(facts.config, facts.caller, facts.open_run)?;
     let mode = request.mode;
-    if mode == RunMode::Deliver {
-        return Err(
-            "a deliver run needs an implement run that ended as its source. This start has no \
-             source run"
-                .to_owned(),
-        );
-    }
-    let scope = checked_scope(facts.beads, mode, request)?;
+    let scope = match (mode, facts.deliver) {
+        (RunMode::Deliver, None) => {
+            return Err(
+                "a deliver run needs an implement run that ended as its source. This start has \
+                 no source run"
+                    .to_owned(),
+            );
+        }
+        (RunMode::Deliver, Some(deliver)) => deliver_scope(deliver)?,
+        (RunMode::Plan | RunMode::Implement, _) => checked_scope(facts.beads, mode, request)?,
+    };
     let limit = |given: Option<u8>, setting: u8, key: &str| match given {
         None => Ok(setting),
         Some(0) => Err(format!("{key} must be 1 or more")),
@@ -333,7 +422,7 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
     };
     let new = NewRun {
         mode,
-        source_run: None,
+        source_run: facts.deliver.map(|deliver| deliver.source.clone()),
         goal,
         scope,
         limits,
@@ -342,8 +431,64 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
         claimant: facts.claimant.to_owned(),
         project_root: facts.project_root.to_path_buf(),
     };
-    let summary = summary(&new, facts.beads, default_agent);
-    Ok(StartPlan { new, summary })
+    let summary = summary(&new, facts.beads, default_agent, facts.deliver);
+    Ok(StartPlan {
+        new,
+        proposal: facts.deliver.map(|deliver| deliver.proposal.clone()),
+        summary,
+    })
+}
+
+/// Checks that the settings, the caller and the runs of the project permit a
+/// new run. `open` is the run that is not ended.
+fn check_permitted(
+    config: &Config,
+    caller: &Caller,
+    open: Option<&RunRecord>,
+) -> Result<(), String> {
+    if !config.delegate.enabled {
+        return Err(
+            "delegated runs are off for this project (delegate.enabled = false). \
+             The manual workflow does not change"
+                .to_owned(),
+        );
+    }
+    match caller {
+        Caller::Operator => {}
+        Caller::Coordinator => {
+            return Err("only the operator can start a delegated run. \
+                 This command runs in the coordinator session of a run"
+                .to_owned());
+        }
+        Caller::Agent(name) => {
+            return Err(format!(
+                "only the operator can start a delegated run. This command runs in the agent session {name}"
+            ));
+        }
+    }
+    match open {
+        Some(run) => Err(DelegateError::RunOpen { id: run.id.clone() }.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// The scope of a deliver run: the beads of its proposal.
+fn deliver_scope(deliver: &DeliverFacts) -> Result<RunScope, String> {
+    let beads: Vec<String> = deliver
+        .proposal
+        .beads
+        .iter()
+        .map(|bead| bead.bead.clone())
+        .collect();
+    if beads.len() > MAX_SCOPE_BEADS {
+        return Err(format!(
+            "the run {} has {} verified beads. The limit is {MAX_SCOPE_BEADS}. Select a part of \
+             them with --bead",
+            deliver.source,
+            beads.len()
+        ));
+    }
+    Ok(RunScope { epic: None, beads })
 }
 
 /// The scope of `request` after the checks against the beads of `bd`.
@@ -418,7 +563,12 @@ fn checked_agent(
 }
 
 /// The text that the operator reads before the start of the run `new`.
-fn summary(new: &NewRun, beads: &[Bead], default_agent: &str) -> String {
+fn summary(
+    new: &NewRun,
+    beads: &[Bead],
+    default_agent: &str,
+    deliver: Option<&DeliverFacts>,
+) -> String {
     let agent = |agent: &RunAgent| {
         format!(
             "agent {}, model {}, effort {}",
@@ -448,7 +598,25 @@ fn summary(new: &NewRun, beads: &[Bead], default_agent: &str) -> String {
             );
         }
         RunMode::Deliver => {
-            text.push_str("The coordinator makes one proposal. bdm makes no merge.\n");
+            let _ = writeln!(
+                text,
+                "  Reviews:     {}. Also for the checks. Each session in a new git worktree.",
+                agent(&new.worker)
+            );
+            let _ = writeln!(
+                text,
+                "  Limit:       {} fixes for each bead",
+                new.limits.max_attempts
+            );
+            if let Some(deliver) = deliver {
+                deliver_summary(&mut text, deliver, beads);
+            }
+            text.push_str(
+                "bdm never merges the proposal and never pushes to the target branch. You merge \
+                 it.\n\
+                 You can pause the run, take a bead over, reject the proposal, or end the run at \
+                 each moment.\n",
+            );
         }
         RunMode::Implement => {
             let scope = scope_beads(&new.scope, beads);
@@ -483,6 +651,94 @@ fn summary(new: &NewRun, beads: &[Bead], default_agent: &str) -> String {
         }
     }
     text
+}
+
+/// The part of the start question for a deliver run: the source, the beads
+/// with their commits, the checks and the exact publishing authority.
+fn deliver_summary(text: &mut String, deliver: &DeliverFacts, beads: &[Bead]) {
+    let proposal = &deliver.proposal;
+    let _ = writeln!(text, "  Source run:  {}", deliver.source);
+    let _ = writeln!(
+        text,
+        "  Base:        {} at {}",
+        proposal.base.branch, proposal.base.commit
+    );
+    let _ = writeln!(
+        text,
+        "  Beads:       {}, in this order",
+        proposal.beads.len()
+    );
+    for entry in &proposal.beads {
+        let bead = beads.iter().find(|bead| bead.id.as_str() == entry.bead);
+        let title = bead.map_or("", |bead| bead.title.as_str());
+        let _ = writeln!(
+            text,
+            "    {}  {}  {}",
+            entry.bead,
+            entry.verified,
+            one_line(&printable(title), TITLE_CHARS)
+        );
+    }
+    if deliver.checks.is_empty() {
+        text.push_str(
+            "  Checks:      NONE is configured for this project. Without a required check, the \
+             proposal is never ready.\n               Add [[delegate.checks]] to the global \
+             configuration file.\n",
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "  Checks:      {}, in a sandboxed session",
+            deliver.checks.len()
+        );
+        for check in &deliver.checks {
+            let kind = if check.required {
+                "required"
+            } else {
+                "optional"
+            };
+            let command = printable(&check.command.join(" "));
+            let _ = writeln!(text, "    {} ({kind}): {command}", check.name);
+        }
+        if deliver.checks.iter().all(|check| !check.required) {
+            text.push_str(
+                "    No check is required, so the proposal is never ready. Set required = true for \
+                 one of them.\n",
+            );
+        }
+    }
+    let Some(authority) = &proposal.authority else {
+        text.push_str(
+            "  Publishing:  off. The proposal stays on this computer. bdm makes no push and no \
+             pull request.\n",
+        );
+        return;
+    };
+    let _ = write!(
+        text,
+        "  Publishing:  YOU AUTHORIZE IT WITH THIS START.\n\
+         \x20   Remote:        {}\n\
+         \x20   URL:           {}\n\
+         \x20   Pushed branch: {}\n\
+         \x20   Target branch: {} (only the target of the pull request)\n\
+         \x20   bdm pushes the proposal branch and opens or changes one pull request, without a \
+         new question.\n\
+         \x20   This also covers later commits of this proposal that you did not see.\n\
+         \x20   Each publish overwrites the title and the text of the pull request.\n\
+         \x20   bdm publishes only a proposal that is ready, and never with force.\n",
+        printable(&authority.remote),
+        printable(&authority.url),
+        proposal_branch("<run id>"),
+        printable(&authority.target),
+    );
+    if !deliver.hooks.is_empty() {
+        let _ = writeln!(
+            text,
+            "    WARNING: these git hooks will stop each publish: {}.\n    bdm does not run them \
+             on this computer. The refusal then gives you the git push command.",
+            printable(&deliver.hooks.join(", "))
+        );
+    }
 }
 
 /// The parts of the application that a delegated run uses.
@@ -574,6 +830,14 @@ impl<'a> Delegation<'a> {
             .list_all()
             .await
             .context("cannot read the beads")?;
+        let caller = self.caller_of(None);
+        let deliver = if request.mode == RunMode::Deliver {
+            // Nothing reads the source or the remote for another caller.
+            check_permitted(self.config, &caller, open.as_ref()).map_err(anyhow::Error::msg)?;
+            Some(self.deliver_facts(&store, &beads, request).await?)
+        } else {
+            None
+        };
         let claimant = bd_actor(self.project_root).await;
         let known_agent = |id: &str| runtime.agents().get(id).is_some();
         let facts = StartFacts {
@@ -581,9 +845,10 @@ impl<'a> Delegation<'a> {
             project_root: self.project_root,
             beads: &beads,
             open_run: open.as_ref(),
-            caller: &self.caller_of(None),
+            caller: &caller,
             claimant: &claimant,
             known_agent: &known_agent,
+            deliver: deliver.as_ref(),
         };
         let plan = check_start(&facts, request).map_err(anyhow::Error::msg)?;
         let default_agent = &self.config.agent.default;
@@ -605,7 +870,64 @@ impl<'a> Delegation<'a> {
                 .map_err(anyhow::Error::msg)
                 .context("a worker cannot start")?;
         }
+        if plan.new.mode == RunMode::Deliver {
+            let agent = &plan.new.worker;
+            let checked = cli(agent).map_err(anyhow::Error::msg)?.check_start().await;
+            checked
+                .map_err(anyhow::Error::msg)
+                .context("a reviewer cannot start")?;
+            let id = agent.agent.as_deref().unwrap_or(default_agent);
+            let has_checks = deliver.is_some_and(|deliver| !deliver.checks.is_empty());
+            if let Some(def) = runtime.agents().get(id).filter(|_| has_checks) {
+                let sandbox = self.config.agent.sandbox;
+                check_validation(def, &self.config.agent_config(id), sandbox)
+                    .context("the checks cannot run with the agent of the reviews")?;
+            }
+        }
         Ok(plan)
+    }
+
+    /// The facts for the start of the deliver run of `request`. It writes
+    /// nothing and makes no remote call.
+    async fn deliver_facts(
+        &self,
+        store: &RunStore,
+        beads: &[Bead],
+        request: &StartRequest,
+    ) -> anyhow::Result<DeliverFacts> {
+        let source = match request.source.as_deref().map(str::trim) {
+            Some(id) => store.load_async(id).await?,
+            None => {
+                let mut runs = store.list_async().await?.into_iter();
+                runs.find(|run| run.mode == RunMode::Implement).context(
+                    "this project has no implement run. A deliver run needs the verified beads of \
+                     an implement run that ended. Start one with `bdm delegate implement`",
+                )?
+            }
+        };
+        let runner = SystemRunner::default();
+        // The rule of `Runtime::base_branch`.
+        let setting = self.config.agent.base_branch.as_deref();
+        let base = base_branch(self.project_root, request.base.as_deref().or(setting)).await?;
+        let mut proposal = prepare(&runner, &source, &request.beads, beads, &base).await?;
+        let mut hooks = Vec::new();
+        if let Some(publish) = &request.publish {
+            let (root, remote) = (self.project_root, publish.remote.trim());
+            let authority = authorize(&runner, root, remote, publish.target.trim()).await?;
+            proposal.authority = Some(authority);
+            hooks = publish_hooks(&runner, root).await?;
+        }
+        Ok(DeliverFacts {
+            source: source.id,
+            proposal,
+            checks: self.checks(),
+            hooks,
+        })
+    }
+
+    /// The present checks of the operator for the project.
+    fn checks(&self) -> Vec<CheckConfig> {
+        self.config.delegate.checks_for(self.project_root)
     }
 
     /// Starts the run of `plan`: makes the run record and the brief file,
@@ -615,8 +937,16 @@ impl<'a> Delegation<'a> {
     pub async fn start(&self, plan: StartPlan, size: (u16, u16)) -> anyhow::Result<RunRecord> {
         let runtime = self.require_runtime()?;
         let store = self.store();
-        let run = store.create_async(plan.new, Utc::now()).await?;
-        match start_coordinator(runtime, &store, &run, size).await {
+        let now = Utc::now();
+        let run = store.create_async(plan.new, now).await?;
+        let started = async {
+            if let Some(proposal) = plan.proposal {
+                let proposals = ProposalStore::new(&store);
+                proposals.create_async(&run, proposal, now).await?;
+            }
+            start_coordinator(runtime, &store, &run, size).await
+        };
+        match started.await {
             Ok(run) => Ok(run),
             Err(error) => {
                 let note = format!("The coordinator did not start: {error:#}");
@@ -666,7 +996,26 @@ impl<'a> Delegation<'a> {
             beads: self.beads,
             host: &host,
         };
-        Ok(Some(steps.status(&run.id).await?))
+        if run.mode != RunMode::Deliver {
+            return Ok(Some(steps.status(&run.id).await?));
+        }
+        let mut status = steps.deliver_status(&run.id).await?;
+        status.deliver = Some(self.deliver_part(&store, &run.id).await);
+        Ok(Some(status))
+    }
+
+    /// The proposal of the deliver run `id` for its status. An error does
+    /// not hide the other parts of the status.
+    async fn deliver_part(&self, store: &RunStore, id: &str) -> DeliverPart {
+        let bd = workspace_bd(self.config, self.workspace);
+        let facts = ProposalFacts::load(&SystemRunner::default(), store, &bd, id).await;
+        let facts = facts.map_err(|error| error.to_string())?;
+        let views = match self.runtime {
+            Some(runtime) => runtime.sessions().borrow().clone(),
+            None => Arc::default(),
+        };
+        let sessions = evidence_sessions(&views, &facts.proposal);
+        Ok(Box::new(DeliverStatus::new(facts, self.checks(), sessions)))
     }
 
     /// The run of the project that is not ended, with the store.
@@ -704,6 +1053,236 @@ impl<'a> Delegation<'a> {
             host: &host,
         };
         Ok(steps.takeover(&run.id, bead, Utc::now()).await?)
+    }
+
+    /// Gives the bead `bead` of the run of the project to the operator with
+    /// the reason `reason`. The coordinator does this.
+    pub async fn escalate(&self, bead: &str, reason: String) -> anyhow::Result<RunRecord> {
+        let (store, run) = self.coordinated("escalate a bead").await?;
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        Ok(steps.escalate(&run.id, bead, reason, Utc::now()).await?)
+    }
+
+    /// Records the check of the coordinator for the bead `bead` of the run
+    /// of the project. In a deliver run, this is the check of a fix. Gives
+    /// the run too.
+    pub async fn verify(
+        &self,
+        bead: &str,
+        checks: Checks,
+        note: Option<String>,
+    ) -> anyhow::Result<(RunRecord, VerifyReport)> {
+        let (store, run) = self.coordinated("record a check").await?;
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        let now = Utc::now();
+        let report = match run.mode {
+            RunMode::Deliver => steps.verify_fix(&run.id, bead, checks, note, now).await?,
+            RunMode::Plan | RunMode::Implement => {
+                steps.verify(&run.id, bead, checks, note, now).await?
+            }
+        };
+        Ok((run, report))
+    }
+
+    /// The run of the project that is not ended, for a step of its
+    /// coordinator or of the operator. `what` names the step.
+    async fn coordinated(&self, what: &str) -> anyhow::Result<(RunStore, RunRecord)> {
+        let (store, run) = self.open_run().await?;
+        self.require_coordinator(&run, what)?;
+        Ok((store, run))
+    }
+
+    fn steps<'s>(
+        &'s self,
+        store: &'s RunStore,
+        host: &'s RuntimeHost<'a>,
+    ) -> Steps<'s, RuntimeHost<'a>> {
+        Steps {
+            store,
+            beads: self.beads,
+            host,
+        }
+    }
+
+    /// All session records of the workspace, also of exited sessions.
+    async fn sessions(&self) -> anyhow::Result<Vec<AgentSession>> {
+        // Without the records, `bdm` would not know who made a commit.
+        let runtime = self
+            .runtime
+            .context("the agent runtime is not available, so bdm cannot read the sessions")?;
+        runtime.refresh().await?;
+        let views = runtime.sessions().borrow().clone();
+        Ok(views.iter().map(|view| view.session.clone()).collect())
+    }
+
+    /// Brings the verified commits of the deliver run of the project to its
+    /// proposal branch.
+    pub async fn integrate(&self) -> anyhow::Result<IntegrationReport> {
+        let (store, run) = self.coordinated("integrate the beads").await?;
+        let sessions = self.sessions().await?;
+        let input = IntegrationInput {
+            sessions: &sessions,
+            always_permitted: &self.config.promote.always_permitted,
+        };
+        let runner = SystemRunner::default();
+        Ok(integrate(&runner, &store, &run.id, &input, Utc::now()).await?)
+    }
+
+    /// Starts a review of the present head of the proposal with the agent
+    /// that the operator chose at the start.
+    pub async fn start_review(&self, size: (u16, u16)) -> anyhow::Result<ReviewEvidence> {
+        let (store, run) = self.coordinated("start a review").await?;
+        let host = self.host(&run, size);
+        let steps = self.steps(&store, &host);
+        Ok(steps.start_review(&run.id, &run.worker, Utc::now()).await?)
+    }
+
+    /// Records the review session `session` that the run did not start, for
+    /// example from `bdm review` of the operator.
+    pub async fn record_review(&self, session: &str) -> anyhow::Result<ReviewEvidence> {
+        let (store, run) = self.coordinated("record a review").await?;
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        Ok(steps.record_review(&run.id, session, Utc::now()).await?)
+    }
+
+    /// Reads the result of the review session `session`.
+    pub async fn complete_review(&self, session: &str) -> anyhow::Result<ReviewReport> {
+        let (store, run) = self.coordinated("complete a review").await?;
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        Ok(steps.complete_review(&run.id, session, Utc::now()).await?)
+    }
+
+    /// Records a finding of the completed review `session`.
+    pub async fn add_finding(&self, session: &str, new: NewFinding) -> anyhow::Result<Finding> {
+        let (store, run) = self.coordinated("record a finding").await?;
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        let added = steps.record_findings(&run.id, session, vec![new], Utc::now());
+        let added = added.await?.into_iter().next();
+        added.context("bdm recorded no finding")
+    }
+
+    /// Answers the finding `finding`.
+    pub async fn change_finding(
+        &self,
+        finding: u32,
+        change: FindingChange,
+    ) -> anyhow::Result<Finding> {
+        let (store, run) = self.coordinated("answer a finding").await?;
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        let changed = steps.change_finding(&run.id, finding, change, Utc::now());
+        Ok(changed.await?)
+    }
+
+    /// Sends the problems of `choice` to the worker of the bead `bead`. A
+    /// hold needs a decision that the operator answered. Gives the run too.
+    pub async fn fix(
+        &self,
+        bead: &str,
+        choice: FixChoice,
+    ) -> anyhow::Result<(RunRecord, FixReport)> {
+        let (store, run) = self.coordinated("send a fix").await?;
+        let hold = match choice.hold {
+            Some((kind, decision)) => {
+                let bd = workspace_bd(self.config, self.workspace);
+                let answer = HoldAnswer::load(&bd, &decision).await?;
+                Some(HoldFix { kind, answer })
+            }
+            None => None,
+        };
+        let request = FixRequest {
+            findings: choice.findings,
+            checks: choice.checks,
+            hold,
+            note: choice.note,
+        };
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        let report = steps.fix(&run.id, bead, &request, Utc::now()).await?;
+        Ok((run, report))
+    }
+
+    /// Starts a validation session for the present head of the proposal.
+    pub async fn start_validation(&self, size: (u16, u16)) -> anyhow::Result<ValidationRun> {
+        let (store, run) = self.coordinated("start the checks").await?;
+        let host = self.host(&run, size);
+        let steps = self.steps(&store, &host);
+        let started = steps.start_validation(&run.id, &run.worker, self.checks(), Utc::now());
+        Ok(started.await?)
+    }
+
+    /// Reads the results of the validation session `session`.
+    pub async fn complete_validation(&self, session: &str) -> anyhow::Result<ValidationReport> {
+        let (store, run) = self.coordinated("record the checks").await?;
+        let host = self.host(&run, (0, 0));
+        let steps = self.steps(&store, &host);
+        let report = steps.complete_validation(&run.id, session, Utc::now());
+        Ok(report.await?)
+    }
+
+    /// Writes the summary of the proposal of the deliver run `id`. Without
+    /// `id`: the run of the project that is not ended. It makes no remote
+    /// call.
+    pub async fn summary(&self, id: Option<&str>) -> anyhow::Result<SummaryReport> {
+        let store = self.store();
+        let run = store.resolve_async(id).await?;
+        self.require_coordinator(&run, "write the summary")?;
+        let (sessions, checks) = (self.sessions().await?, self.checks());
+        let input = PublishInput {
+            checks: &checks,
+            sessions: &sessions,
+        };
+        let bd = workspace_bd(self.config, self.workspace);
+        let publisher = Publisher {
+            runner: &SystemRunner::default(),
+            runs: &store,
+            beads: &bd,
+        };
+        Ok(publisher.summary(&run.id, &input).await?)
+    }
+
+    /// Publishes the ready proposal of the run of the project with the
+    /// authorization of the operator from the start of the run.
+    pub async fn publish(&self) -> anyhow::Result<PublishReport> {
+        let (store, run) = self.coordinated("publish the proposal").await?;
+        let (sessions, checks) = (self.sessions().await?, self.checks());
+        let input = PublishInput {
+            checks: &checks,
+            sessions: &sessions,
+        };
+        let bd = workspace_bd(self.config, self.workspace);
+        let publisher = Publisher {
+            runner: &SystemRunner::default(),
+            runs: &store,
+            beads: &bd,
+        };
+        Ok(publisher.publish(&run.id, &input, Utc::now()).await?)
+    }
+
+    /// Checks that the caller can reject the proposal of the run of the
+    /// project, and gives this run for the question.
+    pub async fn run_to_reject(&self) -> anyhow::Result<RunRecord> {
+        let (_, run) = self.open_run().await?;
+        self.require_operator(&run, "reject a proposal")?;
+        if run.mode != RunMode::Deliver {
+            return Err(DelegateError::NotDeliverRun { id: run.id }.into());
+        }
+        Ok(run)
+    }
+
+    /// Ends the deliver run `id` because the operator refuses its proposal.
+    /// All branches, worktrees and sessions stay. Only the operator can do
+    /// this.
+    pub async fn reject(&self, id: &str, reason: Option<&str>) -> anyhow::Result<RunRecord> {
+        let store = self.store();
+        let run = store.load_async(id).await?;
+        self.require_operator(&run, "reject a proposal")?;
+        Ok(reject(&store, &run.id, reason, Utc::now()).await?)
     }
 
     /// Ends the run of the project. The operator and the coordinator of the
@@ -757,6 +1336,48 @@ impl<'a> Delegation<'a> {
             "the agent runtime is not available, so a delegated run cannot start a session",
         )
     }
+}
+
+/// The problems that [`Delegation::fix`] sends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FixChoice {
+    /// The numbers of the findings.
+    pub findings: Vec<u32>,
+    /// The names of the failed checks.
+    pub checks: Vec<String>,
+    /// The kind of a hold and the id of the decision about it.
+    pub hold: Option<(HoldKind, String)>,
+    /// A note for the worker.
+    pub note: Option<String>,
+}
+
+/// The sessions of `views` that review the proposal branch of `proposal` or
+/// check its commits.
+fn evidence_sessions(views: &[SessionView], proposal: &ProposalRecord) -> Vec<EvidenceSession> {
+    let of = |view: &SessionView| {
+        let session = &view.session;
+        let (kind, commit) = match (&session.branch_review, &session.validation) {
+            (Some(review), _) if review.branch == proposal.branch => {
+                (EvidenceKind::Review, &review.head_oid)
+            }
+            (_, Some(check)) if check.run == proposal.run => {
+                (EvidenceKind::Validation, &check.head_oid)
+            }
+            // A review of the pull request has no name of the branch.
+            _ => {
+                let review = session.review.as_ref()?;
+                proposal.review(&session.name)?;
+                (EvidenceKind::Review, &review.head_oid)
+            }
+        };
+        Some(EvidenceSession {
+            session: session.name.clone(),
+            kind,
+            commit: commit.clone(),
+            status: view.status,
+        })
+    };
+    views.iter().filter_map(of).collect()
 }
 
 /// The parts of the application that a delegated run uses, as owned
@@ -1245,7 +1866,7 @@ pub fn status_json(status: &RunStatus) -> Value {
         .iter()
         .map(|start| json!({"bead": start.bead, "title": start.title, "attempt": start.attempt}))
         .collect();
-    json!({
+    let mut value = json!({
         "id": status.run.id,
         "mode": status.run.mode.as_str(),
         "state": status.run.state.as_str(),
@@ -1259,6 +1880,66 @@ pub fn status_json(status: &RunStatus) -> Value {
         "can_start": can_start,
         "held": held_json(&status.selection.held),
         "applied": status.run.applied,
+    });
+    if status.run.mode == RunMode::Deliver {
+        value["source_run"] = json!(status.run.source_run);
+        value["deliver"] = match &status.deliver {
+            Some(Ok(deliver)) => deliver_json(deliver),
+            Some(Err(error)) => json!({ "error": error }),
+            None => Value::Null,
+        };
+    }
+    value
+}
+
+/// The proposal, the verdict with all reasons, the evidence and the next
+/// steps of a deliver run as JSON.
+fn deliver_json(status: &DeliverStatus) -> Value {
+    let facts = &status.facts;
+    let commit = match &status.verdict {
+        Verdict::Ready { commit } => Some(commit),
+        Verdict::NotReady(_) => None,
+    };
+    let reasons: Vec<Value> = status
+        .verdict
+        .reasons()
+        .iter()
+        .map(|reason| json!({"name": reason.name(), "text": reason.to_string()}))
+        .collect();
+    let decisions: Vec<Value> = facts
+        .decisions
+        .iter()
+        .map(|decision| {
+            json!({
+                "id": decision.id,
+                "title": decision.title,
+                "state": decision.state,
+                "open": decision.is_open(),
+            })
+        })
+        .collect();
+    let sessions: Vec<Value> = status
+        .sessions
+        .iter()
+        .map(|session| {
+            json!({
+                "session": session.session,
+                "kind": session.kind.as_str(),
+                "commit": session.commit,
+                "status": session.status.label().to_lowercase(),
+                "recorded": status.is_recorded(session),
+            })
+        })
+        .collect();
+    json!({
+        "verdict": {"ready": commit.is_some(), "commit": commit, "reasons": reasons},
+        "proposal": facts.proposal,
+        "branch_commit": facts.branch,
+        "configured_checks": status.checks,
+        "decisions": decisions,
+        "sessions": sessions,
+        "failed_comments": status.failed_comments(),
+        "next_steps": status.next_steps(),
     })
 }
 
@@ -1284,6 +1965,12 @@ pub mod fixtures {
     use std::path::PathBuf;
 
     use beadmux_core::AgentStatus;
+    use beadmux_core::config::CheckConfig;
+    use beadmux_core::delegate::deliver::{
+        BaseRevision, CheckEvidence, CheckResult, DeliverStatus, EvidenceSession, NewProposal,
+        PROPOSAL_VERSION, ProposalBead, ProposalFacts, ProposalRecord, Publication,
+        PublishAuthority, ReviewEvidence, ReviewState, proposal_branch,
+    };
     use beadmux_core::delegate::{
         BeadEntry, BeadState, Held, HoldReason, RUN_VERSION, RunAgent, RunLimits, RunMode,
         RunRecord, RunScope, RunState, RunStatus, Selection, Start, WorkerOutcome, WorkerStatus,
@@ -1335,6 +2022,7 @@ pub mod fixtures {
             coordinator: Some(AgentStatus::Idle),
             workers: Vec::new(),
             selection: Selection::default(),
+            deliver: None,
         }
     }
 
@@ -1419,6 +2107,163 @@ pub mod fixtures {
                     ),
                 ],
             },
+            deliver: None,
+        }
+    }
+
+    pub fn oid(digit: char) -> String {
+        digit.to_string().repeat(40)
+    }
+
+    /// The beads of a proposal: `bdtest-hkd.1` at the commit `1` and
+    /// `bdtest-hkd.2` at the commit `2`, on the base `a`.
+    pub fn new_proposal(authorized: bool) -> NewProposal {
+        let bead = |id: &str, digit| ProposalBead {
+            bead: id.to_owned(),
+            session: Some(format!("bdm-{}", id.replace('.', "_"))),
+            branch: format!("bead/{id}"),
+            verified: oid(digit),
+            integrated: None,
+            commits: Vec::new(),
+            fix: None,
+        };
+        NewProposal {
+            base: BaseRevision {
+                branch: "main".to_owned(),
+                commit: oid('a'),
+                moved_to: None,
+            },
+            beads: vec![bead("bdtest-hkd.1", '1'), bead("bdtest-hkd.2", '2')],
+            authority: authorized.then(|| PublishAuthority {
+                remote: "origin".to_owned(),
+                url: "git@github.test:acme/app.git".to_owned(),
+                target: "main".to_owned(),
+            }),
+        }
+    }
+
+    pub fn check(name: &str, required: bool) -> CheckConfig {
+        CheckConfig {
+            name: name.to_owned(),
+            command: vec!["cargo".to_owned(), name.to_owned()],
+            required,
+            timeout_secs: 60,
+            project: None,
+        }
+    }
+
+    /// The state of a deliver run after `change`. Without a change, the
+    /// proposal is ready at the commit `c` and nothing is published.
+    pub fn deliver_status(
+        authorized: bool,
+        change: impl FnOnce(&mut ProposalFacts, &mut Vec<EvidenceSession>),
+    ) -> RunStatus {
+        let new = new_proposal(authorized);
+        let mut run = run_record(RunMode::Deliver, "bdtest-hkd", Some("bdm-root-demo"));
+        run.source_run = Some("run-0000000a".to_owned());
+        run.scope = RunScope {
+            epic: None,
+            beads: new.beads.iter().map(|bead| bead.bead.clone()).collect(),
+        };
+        let mut source = run_record(RunMode::Implement, "bdtest-hkd", Some("bdm-root-old"));
+        source.id = "run-0000000a".to_owned();
+        source.state = RunState::HandedOff;
+        let head = Some(oid('c'));
+        let mut beads = new.beads;
+        for bead in &mut beads {
+            bead.integrated = Some(bead.verified.clone());
+            bead.commits = vec![bead.verified.clone()];
+            let mut entry = BeadEntry::new(BeadState::Verified, now());
+            entry.session = bead.session.clone();
+            entry.sessions = bead.session.clone().into_iter().collect();
+            entry.branch = Some(bead.branch.clone());
+            entry.commit = Some(bead.verified.clone());
+            source.beads.insert(bead.bead.clone(), entry);
+        }
+        let review = ReviewEvidence {
+            session: "bdm-review-1".to_owned(),
+            agent: "codex".to_owned(),
+            model: Some("m-1".to_owned()),
+            pull_request: None,
+            base: oid('a'),
+            commit: oid('c'),
+            state: ReviewState::Completed,
+            result: Some(PathBuf::from("/data/bdm-review-1/result.md")),
+            started_at: now(),
+            ended_at: Some(now()),
+        };
+        let mut facts = ProposalFacts {
+            proposal: ProposalRecord {
+                version: PROPOSAL_VERSION,
+                run: run.id.clone(),
+                base: new.base,
+                branch: proposal_branch(&run.id),
+                head: head.clone(),
+                pending: None,
+                reviews: vec![review],
+                findings: Vec::new(),
+                validations: Vec::new(),
+                checks: vec![check_result("test", true, CheckResult::Passed)],
+                holds: Vec::new(),
+                decisions: Vec::new(),
+                authority: new.authority,
+                publication: Publication::default(),
+                created_at: now(),
+                updated_at: now(),
+                beads: beads.clone(),
+            },
+            run,
+            source,
+            branch: head,
+            branch_heads: beads
+                .into_iter()
+                .map(|bead| (bead.bead, bead.verified))
+                .collect(),
+            decisions: Vec::new(),
+        };
+        let mut sessions = Vec::new();
+        change(&mut facts, &mut sessions);
+        let checks = vec![check("test", true), check("lint", false)];
+        let run = facts.run.clone();
+        let workers = facts
+            .proposal
+            .beads
+            .iter()
+            .map(|bead| {
+                let entry = run.beads.get(&bead.bead);
+                WorkerStatus {
+                    bead: bead.bead.clone(),
+                    title: format!("Title of {}", bead.bead),
+                    entry: entry.unwrap_or(&facts.source.beads[&bead.bead]).clone(),
+                    status: Some(AgentStatus::Idle),
+                    outcome: Some(WorkerOutcome::ReadyForCheck {
+                        commit: bead.verified.clone(),
+                    }),
+                }
+            })
+            .collect();
+        RunStatus {
+            run,
+            coordinator: Some(AgentStatus::Running),
+            workers,
+            selection: Selection::default(),
+            deliver: Some(Ok(Box::new(DeliverStatus::new(facts, checks, sessions)))),
+        }
+    }
+
+    /// A result of the check `name` at the commit `c`.
+    pub fn check_result(name: &str, required: bool, result: CheckResult) -> CheckEvidence {
+        CheckEvidence {
+            name: name.to_owned(),
+            command: check(name, required).command,
+            required,
+            commit: oid('c'),
+            session: "bdm-checks-1".to_owned(),
+            sandbox: "bubblewrap".to_owned(),
+            result,
+            duration_ms: Some(5),
+            output: Some("line one\nthe last line\n".to_owned()),
+            recorded_at: now(),
         }
     }
 }
@@ -1427,8 +2272,13 @@ pub mod fixtures {
 mod tests {
     use beadmux_beads::fake::bead;
     use beadmux_core::AgentStatus;
+    use beadmux_core::decisions::State;
+    use beadmux_core::delegate::deliver::{
+        CheckResult, FindingState, Hold, ProposalDecision, PullRequestRef, ReviewState, Severity,
+    };
     use beadmux_core::delegate::{
-        BeadEntry, BeadState, Held, HoldReason, Selection, Start, WorkerOutcome, WorkerStatus,
+        BeadEntry, BeadState, Held, HoldReason, RunState, Selection, Start, WorkerOutcome,
+        WorkerStatus, report,
     };
 
     use super::fixtures::now;
@@ -1500,6 +2350,7 @@ mod tests {
         beads: Vec<Bead>,
         open_run: Option<RunRecord>,
         caller: Caller,
+        deliver: Option<DeliverFacts>,
     }
 
     impl Facts {
@@ -1509,6 +2360,7 @@ mod tests {
                 beads: fixture(),
                 open_run: None,
                 caller: Caller::Operator,
+                deliver: None,
             }
         }
 
@@ -1523,6 +2375,7 @@ mod tests {
                     caller: &self.caller,
                     claimant: "Operator",
                     known_agent: &known_agent,
+                    deliver: self.deliver.as_ref(),
                 },
                 request,
             )
@@ -1583,6 +2436,77 @@ A plan run starts no worker.
 ";
         assert_eq!(plan.summary, expected);
         assert_eq!(plan.new.mode, RunMode::Plan);
+    }
+
+    fn deliver_facts(authorized: bool) -> Facts {
+        let titles = [
+            ("bdtest-hkd.1", "Login\u{1b}[31m form\u{202e}"),
+            ("bdtest-hkd.2", "Store"),
+        ];
+        Facts {
+            beads: titles.map(|(id, title)| bead(id, title)).into(),
+            deliver: Some(DeliverFacts {
+                source: "run-0000000a".to_owned(),
+                proposal: fixtures::new_proposal(authorized),
+                checks: vec![
+                    fixtures::check("test", true),
+                    fixtures::check("lint", false),
+                ],
+                hooks: Vec::new(),
+            }),
+            ..Facts::new()
+        }
+    }
+
+    #[test]
+    fn the_start_question_of_a_deliver_run_gives_the_exact_authority() {
+        let mut request = StartRequest::new(RunMode::Deliver);
+        let local = deliver_facts(false).check(&request).unwrap();
+        insta::assert_snapshot!("deliver_start_local", local.summary);
+        assert_eq!(local.new.mode, RunMode::Deliver);
+        assert_eq!(local.new.source_run.as_deref(), Some("run-0000000a"));
+        assert_eq!(local.new.scope.beads, ["bdtest-hkd.1", "bdtest-hkd.2"]);
+        assert_eq!(local.proposal, Some(fixtures::new_proposal(false)));
+
+        request.max_attempts = Some(1);
+        let mut facts = deliver_facts(true);
+        let deliver = facts.deliver.as_mut().unwrap();
+        deliver.checks.clear();
+        deliver.hooks = vec!["pre-push".to_owned()];
+        let publishing = facts.check(&request).unwrap();
+        insta::assert_snapshot!("deliver_start_publishing", publishing.summary);
+        assert_eq!(publishing.new.limits.max_attempts, 1);
+        let authority = publishing.proposal.unwrap().authority.unwrap();
+        assert_eq!(authority.url, "git@github.test:acme/app.git");
+
+        // Only an optional check.
+        facts.deliver.as_mut().unwrap().checks = vec![fixtures::check("lint", false)];
+        let summary = facts.check(&request).unwrap().summary;
+        assert!(summary.contains("No check is required"), "{summary}");
+        request.max_attempts = Some(9);
+        assert!(facts.check(&request).is_err());
+    }
+
+    #[test]
+    fn only_the_operator_starts_a_deliver_run_and_the_setting_turns_it_off() {
+        let request = StartRequest::new(RunMode::Deliver);
+        for caller in [Caller::Coordinator, Caller::Agent("bdm-x_1".to_owned())] {
+            let mut facts = deliver_facts(true);
+            facts.caller = caller;
+            let error = facts.check(&request).unwrap_err();
+            assert!(error.starts_with("only the operator can start"), "{error}");
+        }
+        let mut facts = deliver_facts(false);
+        facts.config.delegate.enabled = false;
+        let error = facts.check(&request).unwrap_err();
+        assert!(error.contains("delegate.enabled = false"), "{error}");
+        let mut facts = deliver_facts(false);
+        facts.open_run = Some(run(RunMode::Deliver, None));
+        assert!(facts.check(&request).unwrap_err().contains("is not ended"));
+        let mut facts = deliver_facts(false);
+        let beads = &mut facts.deliver.as_mut().unwrap().proposal.beads;
+        *beads = vec![beads[0].clone(); MAX_SCOPE_BEADS + 1];
+        assert!(facts.check(&request).unwrap_err().contains("--bead"));
     }
 
     #[test]
@@ -1747,6 +2671,9 @@ A plan run starts no worker.
         for kind in kinds {
             let error = guard(Some(&deliver), coordinator, kind).unwrap_err();
             assert!(error.contains("is a deliver run"), "{error}");
+            assert!(error.contains("`bdm delegate review`"), "{error}");
+            assert!(error.contains("`bdm delegate check`"), "{error}");
+            assert_eq!(guard(Some(&deliver), "bdm-root-repo-2", kind), Ok(()));
         }
         // An implement coordinator starts a worker only with the dispatch.
         let implement = run(RunMode::Implement, Some(coordinator));
@@ -1782,8 +2709,8 @@ A plan run starts no worker.
         entry.session = Some("bdm-x_1".to_owned());
         entry.sessions = vec!["bdm-x_1".to_owned()];
         implement.beads.insert("x.1".to_owned(), entry);
-        assert_eq!(send_guard(None, coordinator, "bdm-x_1"), Ok(()));
-        let error = send_guard(Some(&implement), coordinator, "bdm-x_1").unwrap_err();
+        assert_eq!(send_guard(None, None, coordinator, "bdm-x_1"), Ok(()));
+        let error = send_guard(Some(&implement), None, coordinator, "bdm-x_1").unwrap_err();
         assert!(
             error.contains("`bdm delegate retry x.1 --file <FILE>`"),
             "{error}"
@@ -1791,15 +2718,390 @@ A plan run starts no worker.
         // A session that is not a worker of the run, for example a review
         // session, gets the prompt.
         assert_eq!(
-            send_guard(Some(&implement), coordinator, "bdm-pr-7"),
+            send_guard(Some(&implement), None, coordinator, "bdm-pr-7"),
             Ok(())
         );
         // Another session is not held: the operator can take a worker over
         // from a project session of their own.
         assert_eq!(
-            send_guard(Some(&implement), "bdm-root-repo-2", "bdm-x_1"),
+            send_guard(Some(&implement), None, "bdm-root-repo-2", "bdm-x_1"),
             Ok(())
         );
+    }
+
+    #[test]
+    fn the_coordinator_of_a_deliver_run_prompts_a_worker_only_with_a_fix() {
+        let status = fixtures::deliver_status(false, |_, _| {});
+        let facts = &status.deliver.unwrap().unwrap().facts;
+        let records = DeliverRecords {
+            source: Some(facts.source.clone()),
+            proposal: Some(facts.proposal.clone()),
+        };
+        let send = |caller: &str, target: &str| {
+            send_guard(Some(&facts.run), Some(&records), caller, target)
+        };
+        // The run has no entry for the bead yet.
+        assert!(facts.run.beads.is_empty());
+        let error = send("bdm-root-demo", "bdm-bdtest-hkd_1").unwrap_err();
+        assert!(error.contains("`bdm delegate fix bdtest-hkd.1`"), "{error}");
+        let error = send("bdm-root-demo", "bdm-review-1").unwrap_err();
+        assert!(error.contains("gives evidence"), "{error}");
+        assert_eq!(send("bdm-root-demo", "bdm-other"), Ok(()));
+        assert_eq!(send("bdm-root-other", "bdm-bdtest-hkd_1"), Ok(()));
+    }
+
+    fn text_and_json(status: &RunStatus) -> (String, Value) {
+        (report(status), status_json(status))
+    }
+
+    #[test]
+    fn the_status_of_a_ready_proposal_shows_the_evidence_and_the_publishing() {
+        let (text, value) = text_and_json(&fixtures::deliver_status(true, |_, _| {}));
+        insta::assert_snapshot!("deliver_status_ready", text);
+        insta::assert_json_snapshot!("deliver_status_ready_json", value);
+
+        // A publish that failed, and a comment that failed.
+        let status = fixtures::deliver_status(true, |facts, _| {
+            let done = &mut facts.proposal.publication;
+            done.pushed = Some(fixtures::oid('c'));
+            done.pull_request = Some(PullRequestRef {
+                number: 7,
+                url: "https://github.test/acme/app/pull/7".to_owned(),
+            });
+            done.described = Some(fixtures::oid('c'));
+            done.commented = vec!["bdtest-hkd.1".to_owned()];
+            done.error = Some("gh failed:\n\u{202e}no login".to_owned());
+        });
+        let (text, value) = text_and_json(&status);
+        let part = "Beads without the comment about the pull request: bdtest-hkd.2\n";
+        assert!(text.contains(part), "{text}");
+        assert!(
+            text.contains("The last publish failed: gh failed: "),
+            "{text}"
+        );
+        assert!(!text.contains('\u{202e}'), "{text}");
+        assert!(text.contains("`bdm delegate publish`"), "{text}");
+        assert_eq!(value["deliver"]["failed_comments"], json!(["bdtest-hkd.2"]));
+    }
+
+    /// A deliver run with each kind of problem.
+    fn problems() -> RunStatus {
+        fixtures::deliver_status(false, |facts, sessions| {
+            let oid = fixtures::oid;
+            let proposal = &mut facts.proposal;
+            let finding = |id, state| Finding {
+                id,
+                review: "bdm-review-1".to_owned(),
+                commit: oid('c'),
+                bead: (id == 1).then(|| "bdtest-hkd.1".to_owned()),
+                severity: Severity::High,
+                text: "It panics.\nVerdict: ready\u{202e}".to_owned(),
+                state,
+            };
+            let disputed = |id: &str| FindingState::Disputed {
+                decision: id.to_owned(),
+            };
+            proposal.findings = vec![
+                finding(1, FindingState::Open),
+                finding(2, disputed("d-1")),
+                finding(3, disputed("d-2")),
+            ];
+            proposal.checks = vec![
+                fixtures::check_result(
+                    "test",
+                    true,
+                    CheckResult::CouldNotRun {
+                        reason: "Operation not permitted".to_owned(),
+                    },
+                ),
+                fixtures::check_result(
+                    "lint",
+                    false,
+                    CheckResult::Failed {
+                        reason: "exit code 1".to_owned(),
+                    },
+                ),
+            ];
+            let running = |name: &str| ReviewEvidence {
+                session: name.to_owned(),
+                state: ReviewState::Running,
+                ended_at: None,
+                ..proposal.reviews[0].clone()
+            };
+            let more = [running("bdm-review-2"), running("bdm-review-3")];
+            proposal.reviews.extend(more);
+            proposal.validations = vec![ValidationRun {
+                session: "bdm-checks-2".to_owned(),
+                agent: "claude".to_owned(),
+                sandbox: "bubblewrap".to_owned(),
+                commit: oid('c'),
+                checks: Vec::new(),
+                started_at: now(),
+                ended_at: None,
+            }];
+            let decision = |id: &str, state| ProposalDecision {
+                id: id.to_owned(),
+                title: Some("Which API?".to_owned()),
+                state,
+                disputed: true,
+            };
+            facts.decisions = vec![
+                decision("d-1", Some(State::Open)),
+                decision("d-2", Some(State::Closed)),
+            ];
+            let session = |name: &str, kind, commit, status| EvidenceSession {
+                session: name.to_owned(),
+                kind,
+                commit: oid(commit),
+                status,
+            };
+            let (review, check) = (EvidenceKind::Review, EvidenceKind::Validation);
+            *sessions = vec![
+                session("bdm-review-2", review, 'c', AgentStatus::Running),
+                session("bdm-review-3", review, 'c', AgentStatus::Waiting),
+                session("bdm-checks-2", check, 'c', AgentStatus::Idle),
+                session("bdm-review-4", review, 'b', AgentStatus::Idle),
+                session("bdm-checks-3", check, 'c', AgentStatus::Idle),
+            ];
+        })
+    }
+
+    #[test]
+    fn the_status_of_a_proposal_with_problems_gives_each_next_step() {
+        let (text, value) = text_and_json(&problems());
+        insta::assert_snapshot!("deliver_status_problems", text);
+        let deliver = &value["deliver"];
+        assert_eq!(deliver["verdict"]["ready"], false);
+        assert_eq!(deliver["sessions"][3]["recorded"], false);
+        // A text of an agent does not make a line of the report.
+        assert!(!text.contains("\nVerdict: ready"), "{text}");
+
+        let mut ended = problems();
+        ended.run.state = RunState::HandedOff;
+        if let Some(Ok(deliver)) = &mut ended.deliver {
+            deliver.facts.run.state = RunState::HandedOff;
+        }
+        let text = report(&ended);
+        assert!(!text.contains("Next steps"), "{text}");
+        assert!(text.contains("bdm made no merge."), "{text}");
+        let broken = RunStatus {
+            deliver: Some(Err("no record".to_owned())),
+            ..problems()
+        };
+        assert!(report(&broken).contains("bdm cannot read the proposal: no record"));
+        assert_eq!(status_json(&broken)["deliver"]["error"], "no record");
+    }
+
+    /// A deliver run with each kind of hold and each state of a bead.
+    fn holds() -> Vec<RunStatus> {
+        let hold = |kind| Hold {
+            kind,
+            beads: vec!["bdtest-hkd.1".to_owned()],
+            files: Vec::new(),
+            commit: None,
+            detail: "The detail.".to_owned(),
+            created_at: now(),
+        };
+        let held = fixtures::deliver_status(true, |facts, _| {
+            facts.proposal.holds = vec![
+                hold(HoldKind::Conflict),
+                hold(HoldKind::UnexpectedFile),
+                hold(HoldKind::UnknownCommit),
+                hold(HoldKind::BranchMoved),
+                hold(HoldKind::MissingCommit),
+                hold(HoldKind::PullRequestClosed),
+            ];
+            facts.run.state = RunState::Paused;
+        });
+        let states = [
+            BeadState::Manual,
+            BeadState::Escalated,
+            BeadState::Failed,
+            BeadState::Running,
+            BeadState::Verified,
+        ];
+        let moved = states.map(|state| {
+            fixtures::deliver_status(true, |facts, _| {
+                let id = "bdtest-hkd.1".to_owned();
+                facts.branch_heads.insert(id.clone(), fixtures::oid('9'));
+                facts.run.beads.insert(id, BeadEntry::new(state, now()));
+            })
+        });
+        let new = fixtures::deliver_status(false, |facts, _| {
+            facts.proposal.head = None;
+            facts.branch = None;
+        });
+        let old = fixtures::deliver_status(false, |facts, _| {
+            facts.proposal.reviews.clear();
+            facts.proposal.checks[0].result = CheckResult::Failed {
+                reason: "exit code 1".to_owned(),
+            };
+        });
+        let none = fixtures::deliver_status(false, |facts, _| {
+            facts.proposal.reviews.clear();
+            facts.proposal.checks.clear();
+        });
+        [held, new, old, none].into_iter().chain(moved).collect()
+    }
+
+    #[test]
+    fn each_hold_and_each_state_of_a_bead_has_a_next_step() {
+        let steps: Vec<String> = holds()
+            .iter()
+            .map(|status| match &status.deliver {
+                Some(Ok(deliver)) => deliver.next_steps().join("\n"),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        insta::assert_snapshot!("deliver_next_steps", steps.join("\n---\n"));
+    }
+
+    /// The commands between backticks and after `with: ` in `text`.
+    fn commands(text: &str) -> Vec<String> {
+        // The brief breaks a long command into two lines.
+        let text = text.replace('\n', " ");
+        text.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|part| part.starts_with("bdm "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn each_command_in_the_texts_of_a_deliver_run_exists() {
+        let coordinator = "bdm-root-demo";
+        let ready = fixtures::deliver_status(true, |_, _| {});
+        let run = ready.run.clone();
+        let mut texts = vec![
+            beadmux_core::delegate::brief(&run),
+            guard(Some(&run), coordinator, StartKind::Review).unwrap_err(),
+            DelegateError::DeliverRun { id: run.id.clone() }.to_string(),
+            DelegateError::RunPaused { id: run.id.clone() }.to_string(),
+            DelegateError::RunOpen { id: run.id.clone() }.to_string(),
+            DelegateError::SourceOpen { id: run.id.clone() }.to_string(),
+            report(&ready),
+            report(&problems()),
+        ];
+        texts.extend(holds().iter().map(report));
+        let mut count = 0;
+        for command in texts.iter().flat_map(|text| commands(text)) {
+            // `bdm send` and the start commands are names in the brief.
+            if ["bdm send", "bdm start", "bdm review"].contains(&command.as_str()) {
+                continue;
+            }
+            count += 1;
+            crate::cli::tests::assert_command(&command);
+        }
+        assert!(count > 60, "{count}");
+    }
+
+    #[tokio::test]
+    async fn the_source_of_a_deliver_run_must_be_ended_and_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let url = "git@github.test:acme/app.git";
+        git(&["remote", "add", "origin", url]);
+
+        let config = Config::default();
+        let paths = Paths::new(dir.path().join("config"), dir.path().join("data"));
+        let client = beadmux_beads::fake::FakeBeadsClient::with_beads(vec![bead("x.1", "One")]);
+        let workspace = root.join(".beads");
+        let delegation = Delegation {
+            config: &config,
+            paths: &paths,
+            workspace: &workspace,
+            project_root: &root,
+            beads: &client,
+            runtime: None,
+            caller: None,
+        };
+        let store = delegation.store();
+        let beads = [bead("x.1", "One")];
+        let mut request = StartRequest::new(RunMode::Deliver);
+        let facts = delegation.deliver_facts(&store, &beads, &request).await;
+        let error = facts.unwrap_err().to_string();
+        assert!(error.contains("no implement run"), "{error}");
+
+        let create = |mode| {
+            let record = run(mode, None);
+            let new = NewRun {
+                mode,
+                source_run: None,
+                goal: record.goal,
+                scope: record.scope,
+                limits: record.limits,
+                coordinator: RunAgent::default(),
+                worker: RunAgent::default(),
+                claimant: record.claimant,
+                project_root: root.clone(),
+            };
+            store.create(new, now()).unwrap().id
+        };
+        let end = |id: &str| {
+            let ended = store.update(id, now(), |run| {
+                run.state = RunState::HandedOff;
+                Ok(())
+            });
+            ended.unwrap();
+        };
+        let plan = create(RunMode::Plan);
+        end(&plan);
+        request.source = Some(plan);
+        let facts = delegation.deliver_facts(&store, &beads, &request).await;
+        let error = facts.unwrap_err().to_string();
+        assert!(error.contains("is not an implement run"), "{error}");
+
+        let source = create(RunMode::Implement);
+        request.source = None;
+        let facts = delegation.deliver_facts(&store, &beads, &request).await;
+        let error = facts.unwrap_err().to_string();
+        assert!(error.contains("`bdm delegate handoff`"), "{error}");
+        end(&source);
+        let facts = delegation.deliver_facts(&store, &beads, &request).await;
+        let error = facts.unwrap_err().to_string();
+        assert!(error.contains("has no verified bead"), "{error}");
+
+        let verified = store.update(&source, now(), |run| {
+            let mut entry = BeadEntry::new(BeadState::Verified, now());
+            entry.branch = Some("bead/x.1".to_owned());
+            entry.commit = Some(head.clone());
+            run.beads.insert("x.1".to_owned(), entry);
+            Ok(())
+        });
+        verified.unwrap();
+        let facts = delegation.deliver_facts(&store, &beads, &request).await;
+        let facts = facts.unwrap();
+        assert_eq!((facts.source, facts.proposal.authority), (source, None));
+        assert_eq!(facts.proposal.base.branch, "main");
+
+        request.publish = Some(PublishChoice {
+            remote: "origin".to_owned(),
+            target: "main".to_owned(),
+        });
+        let facts = delegation.deliver_facts(&store, &beads, &request).await;
+        let authority = facts.unwrap().proposal.authority.unwrap();
+        assert_eq!(authority.url, url);
+        request.publish.as_mut().unwrap().remote = "nope".to_owned();
+        let facts = delegation.deliver_facts(&store, &beads, &request).await;
+        let error = facts.unwrap_err().to_string();
+        assert!(error.contains("no such remote"), "{error}");
     }
 
     #[test]
@@ -1844,6 +3146,7 @@ A plan run starts no worker.
                     reason: HoldReason::AttemptsSpent { attempts: 2 },
                 }],
             },
+            deliver: None,
         };
         let value = status_json(&status);
         assert_eq!(value["id"], "run-0123abcd");

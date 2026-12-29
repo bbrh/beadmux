@@ -96,8 +96,8 @@ pub enum DelegateError {
     },
     /// The step needs a plan run or an implement run.
     #[error(
-        "the delegated run {id} is a deliver run. It delivers verified beads, so this step does \
-         not apply to it"
+        "the delegated run {id} is a deliver run, which does not have this step. `bdm delegate \
+         status` shows its next steps"
     )]
     DeliverRun {
         /// The run id.
@@ -288,6 +288,14 @@ pub enum DelegateError {
     /// The id is not the id of a decision record.
     #[error("{0:?} is not the id of a decision record. Ask the operator with `bdm decisions ask`")]
     NotDecision(String),
+    /// The decision record has no answer that a worker can follow.
+    #[error("the decision {id} gives the worker no task: {reason}")]
+    NoAnswer {
+        /// The id of the decision record.
+        id: String,
+        /// The cause.
+        reason: String,
+    },
     /// A finding or its answer is not usable.
     #[error("{0}")]
     InvalidFinding(String),

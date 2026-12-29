@@ -1,0 +1,177 @@
+---
+source: crates/beadmux/src/delegate.rs
+expression: value
+---
+{
+  "applied": {},
+  "beads": [
+    {
+      "attempts": 0,
+      "bead": "bdtest-hkd.1",
+      "branch": "bead/bdtest-hkd.1",
+      "commit": "1111111111111111111111111111111111111111",
+      "facts": "the result is ready for the check (commit 1111111111111111111111111111111111111111)",
+      "head": "1111111111111111111111111111111111111111",
+      "note": null,
+      "outcome": "ready_for_check",
+      "session": "bdm-bdtest-hkd_1",
+      "state": "verified",
+      "status": "idle",
+      "title": "Title of bdtest-hkd.1",
+      "worktree": null
+    },
+    {
+      "attempts": 0,
+      "bead": "bdtest-hkd.2",
+      "branch": "bead/bdtest-hkd.2",
+      "commit": "2222222222222222222222222222222222222222",
+      "facts": "the result is ready for the check (commit 2222222222222222222222222222222222222222)",
+      "head": "2222222222222222222222222222222222222222",
+      "note": null,
+      "outcome": "ready_for_check",
+      "session": "bdm-bdtest-hkd_2",
+      "state": "verified",
+      "status": "idle",
+      "title": "Title of bdtest-hkd.2",
+      "worktree": null
+    }
+  ],
+  "can_start": [],
+  "coordinator_session": "bdm-root-demo",
+  "coordinator_status": "running",
+  "deliver": {
+    "branch_commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "configured_checks": [
+      {
+        "command": [
+          "cargo",
+          "test"
+        ],
+        "name": "test",
+        "required": true,
+        "timeout_secs": 60
+      },
+      {
+        "command": [
+          "cargo",
+          "lint"
+        ],
+        "name": "lint",
+        "required": false,
+        "timeout_secs": 60
+      }
+    ],
+    "decisions": [],
+    "failed_comments": [],
+    "next_steps": [
+      "Publish the ready proposal with `bdm delegate publish`.",
+      "The operator examines the branch bdm-deliver/run-0123abcd and the text of `bdm delegate summary`, and merges the proposal. bdm never merges it. End the run with `bdm delegate handoff`, or refuse the proposal with `bdm delegate reject`."
+    ],
+    "proposal": {
+      "authority": {
+        "remote": "origin",
+        "target": "main",
+        "url": "git@github.test:acme/app.git"
+      },
+      "base": {
+        "branch": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "moved_to": null
+      },
+      "beads": [
+        {
+          "bead": "bdtest-hkd.1",
+          "branch": "bead/bdtest-hkd.1",
+          "commits": [
+            "1111111111111111111111111111111111111111"
+          ],
+          "integrated": "1111111111111111111111111111111111111111",
+          "session": "bdm-bdtest-hkd_1",
+          "verified": "1111111111111111111111111111111111111111"
+        },
+        {
+          "bead": "bdtest-hkd.2",
+          "branch": "bead/bdtest-hkd.2",
+          "commits": [
+            "2222222222222222222222222222222222222222"
+          ],
+          "integrated": "2222222222222222222222222222222222222222",
+          "session": "bdm-bdtest-hkd_2",
+          "verified": "2222222222222222222222222222222222222222"
+        }
+      ],
+      "branch": "bdm-deliver/run-0123abcd",
+      "checks": [
+        {
+          "command": [
+            "cargo",
+            "test"
+          ],
+          "commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "duration_ms": 5,
+          "name": "test",
+          "output": "line one\nthe last line\n",
+          "recorded_at": "2026-12-20T10:00:00Z",
+          "required": true,
+          "result": "passed",
+          "sandbox": "bubblewrap",
+          "session": "bdm-checks-1"
+        }
+      ],
+      "created_at": "2026-12-20T10:00:00Z",
+      "decisions": [],
+      "findings": [],
+      "head": "cccccccccccccccccccccccccccccccccccccccc",
+      "holds": [],
+      "publication": {
+        "commented": [],
+        "described": null,
+        "error": null,
+        "pull_request": null,
+        "pushed": null
+      },
+      "reviews": [
+        {
+          "agent": "codex",
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "ended_at": "2026-12-20T10:00:00Z",
+          "model": "m-1",
+          "pull_request": null,
+          "result": "/data/bdm-review-1/result.md",
+          "session": "bdm-review-1",
+          "started_at": "2026-12-20T10:00:00Z",
+          "state": "completed"
+        }
+      ],
+      "run": "run-0123abcd",
+      "updated_at": "2026-12-20T10:00:00Z",
+      "validations": [],
+      "version": 1
+    },
+    "sessions": [],
+    "verdict": {
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ready": true,
+      "reasons": []
+    }
+  },
+  "goal": "Do the epic.",
+  "held": [],
+  "id": "run-0123abcd",
+  "limits": {
+    "max_attempts": 2,
+    "max_workers": 2
+  },
+  "mode": "deliver",
+  "note": null,
+  "scope": {
+    "beads": [
+      "bdtest-hkd.1",
+      "bdtest-hkd.2"
+    ],
+    "epic": null
+  },
+  "source_run": "run-0000000a",
+  "state": "active"
+}

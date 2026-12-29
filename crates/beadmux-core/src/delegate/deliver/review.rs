@@ -222,6 +222,20 @@ pub enum FindingChange {
     },
 }
 
+impl<H> Steps<'_, H> {
+    pub(super) fn proposals(&self) -> ProposalStore {
+        ProposalStore::new(self.store)
+    }
+
+    /// The source run of the deliver run `run`.
+    pub(super) async fn source(&self, run: &RunRecord) -> Result<Option<RunRecord>> {
+        match &run.source_run {
+            Some(source) => Ok(Some(self.store.load_async(source).await?)),
+            None => Ok(None),
+        }
+    }
+}
+
 impl<H: DeliverHost> Steps<'_, H> {
     /// Starts a review of the present head of the proposal of the deliver
     /// run `id` with the agent choice `agent`, and records it. The run must
@@ -444,18 +458,6 @@ impl<H: DeliverHost> Steps<'_, H> {
                     state: state.as_str(),
                 })
             }
-        }
-    }
-
-    pub(super) fn proposals(&self) -> ProposalStore {
-        ProposalStore::new(self.store)
-    }
-
-    /// The source run of the deliver run `run`.
-    pub(super) async fn source(&self, run: &RunRecord) -> Result<Option<RunRecord>> {
-        match &run.source_run {
-            Some(source) => Ok(Some(self.store.load_async(source).await?)),
-            None => Ok(None),
         }
     }
 
